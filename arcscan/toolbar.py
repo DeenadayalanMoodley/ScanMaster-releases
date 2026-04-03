@@ -121,8 +121,10 @@ def build_formatting_toolbar(parent: wx.Window, frame: wx.Frame) -> wx.ToolBar:
 
     # --- Font name combobox -------------------------------------------
     font_names = sorted(wx.FontEnumerator.GetFacenames())
+    _preferred = "Arial"
+    default_font = _preferred if _preferred in font_names else (font_names[0] if font_names else "")
     font_combo = wx.ComboBox(tb, id=ID.ID_TB_FONT_NAME,
-                             value="Times New Roman",
+                             value=default_font,
                              choices=font_names,
                              style=wx.CB_DROPDOWN,
                              size=wx.Size(180, -1))

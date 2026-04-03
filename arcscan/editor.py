@@ -18,6 +18,48 @@ full document is readable by any AT that uses UIA or MSAA.
 
 import wx
 
+# ---------------------------------------------------------------------------
+# Windows-only ctypes helpers for paragraph formatting via RICHEDIT50W.
+# PARAFORMAT2 is defined once here and reused by apply_bullets, remove_bullets,
+# and has_bullets.  The entire block is guarded by platform so it is never
+# evaluated on Linux/macOS.
+# ---------------------------------------------------------------------------
+if wx.Platform == "__WXMSW__":
+    import ctypes as _ctypes
+
+    _EM_SETPARAFORMAT = 0x0447   # WM_USER + 71
+    _EM_GETPARAFORMAT = 0x043D   # WM_USER + 61
+    _PFM_NUMBERING    = 0x00000020
+    _PFN_BULLET       = 0x0001
+
+    class _PARAFORMAT2(_ctypes.Structure):
+        _fields_ = [
+            ("cbSize",           _ctypes.c_uint),
+            ("dwMask",           _ctypes.c_uint),
+            ("wNumbering",       _ctypes.c_ushort),
+            ("wEffects",         _ctypes.c_ushort),
+            ("dxStartIndent",    _ctypes.c_long),
+            ("dxRightIndent",    _ctypes.c_long),
+            ("dxOffset",         _ctypes.c_long),
+            ("wAlignment",       _ctypes.c_ushort),
+            ("cTabCount",        _ctypes.c_short),
+            ("rgxTabs",          _ctypes.c_long * 32),
+            ("dySpaceBefore",    _ctypes.c_long),
+            ("dySpaceAfter",     _ctypes.c_long),
+            ("dyLineSpacing",    _ctypes.c_long),
+            ("sStyle",           _ctypes.c_short),
+            ("bLineSpacingRule", _ctypes.c_ubyte),
+            ("bOutlineLevel",    _ctypes.c_ubyte),
+            ("wShadingWeight",   _ctypes.c_ushort),
+            ("wShadingStyle",    _ctypes.c_ushort),
+            ("wNumberingStart",  _ctypes.c_ushort),
+            ("wNumberingStyle",  _ctypes.c_ushort),
+            ("wNumberingTab",    _ctypes.c_ushort),
+            ("wBorderSpace",     _ctypes.c_ushort),
+            ("wBorderWidth",     _ctypes.c_ushort),
+            ("wBorders",         _ctypes.c_ushort),
+        ]
+
 
 # Default zoom scale (1.0 = 100 %).
 DEFAULT_ZOOM = 1.0
@@ -109,6 +151,87 @@ class ArcScanEditor(wx.TextCtrl):
         """Toggle underline on the current selection."""
         self._toggle_font_style(underline_toggle=True)
 
+    def apply_strikethrough(self) -> None:
+        """Toggle strikethrough on the current selection."""
+        start, end = self.GetSelection()
+        if start == end:
+            return
+        attr = wx.TextAttr()
+        if not self.GetStyle(start, attr):
+            return
+        new_attr = wx.TextAttr()
+        new_attr.SetFontStrikethrough(not attr.GetFontStrikethrough())
+        self.SetStyle(start, end, new_attr)
+
+    def apply_font(self, font: wx.Font) -> None:
+        """Apply *font* to the current selection via wx.TextAttr."""
+        start, end = self.GetSelection()
+        if start == end:
+            return
+        attr = wx.TextAttr()
+        attr.SetFont(font)
+        self.SetStyle(start, end, attr)
+
+    def apply_alignment(self, alignment: int) -> None:
+        """Set paragraph alignment for the selection or the current paragraph."""
+        start, end = self.GetSelection()
+        if start == end:
+            start, end = self._get_paragraph_range()
+        attr = wx.TextAttr()
+        attr.SetAlignment(alignment)
+        self.SetStyle(start, end, attr)
+
+    def apply_paragraph_spacing(self, before: int, after: int, line: int) -> None:
+        """Set paragraph spacing on the selection or the current paragraph."""
+        start, end = self.GetSelection()
+        if start == end:
+            start, end = self._get_paragraph_range()
+        attr = wx.TextAttr()
+        attr.SetParagraphSpacingBefore(before)
+        attr.SetParagraphSpacingAfter(after)
+        attr.SetLineSpacing(line)
+        self.SetStyle(start, end, attr)
+
+    def apply_indent(self, left: int, right: int, first: int) -> None:
+        """Set paragraph indentation on the selection or the current paragraph."""
+        start, end = self.GetSelection()
+        if start == end:
+            start, end = self._get_paragraph_range()
+        attr = wx.TextAttr()
+        attr.SetLeftIndent(left, first)
+        attr.SetRightIndent(right)
+        self.SetStyle(start, end, attr)
+
+    def apply_bullets(self) -> None:
+        """Apply bullet-list formatting to the selection via EM_SETPARAFORMAT."""
+        if wx.Platform != "__WXMSW__":
+            return
+        self._send_paraformat(enable=True)
+
+    def remove_bullets(self) -> None:
+        """Remove bullet-list formatting from the selection via EM_SETPARAFORMAT."""
+        if wx.Platform != "__WXMSW__":
+            return
+        self._send_paraformat(enable=False)
+
+    def has_bullets(self) -> bool:
+        """Return True if the paragraph at the cursor currently has bullet formatting."""
+        if wx.Platform != "__WXMSW__":
+            return False
+        pf = _PARAFORMAT2()
+        pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.addressof(pf)
+        )
+        return bool(pf.dwMask & _PFM_NUMBERING) and pf.wNumbering == _PFN_BULLET
+
+    def get_char_attr(self) -> wx.TextAttr:
+        """Return wx.TextAttr at the current cursor position."""
+        pos  = self.GetInsertionPoint()
+        attr = wx.TextAttr()
+        self.GetStyle(pos, attr)
+        return attr
+
     def apply_heading(self, level: int) -> None:
         """Apply a heading-sized bold font (H1–H6) or body size (0 = Normal)."""
         start, end = self.GetSelection()
@@ -161,6 +284,26 @@ class ArcScanEditor(wx.TextCtrl):
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _get_paragraph_range(self) -> tuple[int, int]:
+        """Return (start, end) character positions for the current paragraph."""
+        pos  = self.GetInsertionPoint()
+        text = self.GetValue()
+        start = text.rfind('\n', 0, pos)
+        start = 0 if start == -1 else start + 1
+        end   = text.find('\n', pos)
+        end   = len(text) if end == -1 else end
+        return start, end
+
+    def _send_paraformat(self, enable: bool) -> None:
+        """Send EM_SETPARAFORMAT to set or clear bullet numbering."""
+        pf           = _PARAFORMAT2()
+        pf.cbSize    = _ctypes.sizeof(_PARAFORMAT2)
+        pf.dwMask    = _PFM_NUMBERING
+        pf.wNumbering = _PFN_BULLET if enable else 0
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETPARAFORMAT, 0, _ctypes.addressof(pf)
+        )
 
     def _toggle_font_style(
         self,

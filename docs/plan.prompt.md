@@ -42,6 +42,8 @@ ArcScan/             <- git root
     menubar.py       <- all 7 menus
     statusbar.py     <- custom wx.StatusBar (4 fields)
     toolbar.py       <- Standard + Formatting toolbars
+    styles.py        <- StyleRegistry: built-in styles + user-creatable custom styles
+    dialogs.py       <- ParagraphDialog, StylesDialog
   docs/
     PRD.md
     plan.prompt.md   <- this file
@@ -49,7 +51,7 @@ ArcScan/             <- git root
 
 ---
 
-## Phase 1 — Accessible Shell (current phase)
+## Phase 1 — Accessible Shell (complete)
 
 ### Goal
 Complete, runnable, accessible skeleton. No business logic for spell-check, table insertion, etc. — stubs only.
@@ -133,7 +135,12 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 - Recent files: `wx.FileHistory(maxFiles=10)` saved to `wx.Config`
 - **Native file format: `.rtf`** (Rich Text Format); `wx.TextCtrl.LoadFile`/`SaveFile` with the RICHEDIT50W control
 - **Zoom: `EM_SETZOOM` (0x04E1) via `ctypes.windll.user32.SendMessageW`** — natively supported by RICHEDIT50W. `RichTextCtrl.SetScale()` must not be used (that was for the old RichTextCtrl).
-- Font/paragraph dialogs: `wx.FontDialog` / `wx.richtext.RichTextFormattingDialog` (to be wired in Phase 2)
+- Font dialog: `wx.FontDialog`; Paragraph dialog: custom `ParagraphDialog` in `arcscan/dialogs.py`; `wx.richtext.RichTextFormattingDialog` is NOT used (requires `RichTextCtrl`)
+- Styles storage: `/ArcScan/Styles/` key in `wx.Config`; stored as JSON string (list of style dicts); built-in styles regenerated at startup
+- Bullets: `EM_SETPARAFORMAT` (message 0x0443) with `PARAFORMAT2.wNumbering = PFN_BULLET`; ctypes-only; platform-guarded with `sys.platform == 'win32'`
+- Toolbar format sync: `EVT_UPDATE_UI` bound on `MainFrame` for Bold/Italic/Underline toggle buttons; `get_char_attr()` returns `wx.TextAttr` at cursor
+- Paragraph/Style dialogs: `ParagraphDialog` and `StylesDialog` in `arcscan/dialogs.py`
+- Save-As file type enforcement: `wx.FileDialog.GetFilterIndex()` determines extension; `.rtf` for index 0, `.txt` for index 1
 - Spell check: `pyenchant` — listed in requirements but not wired until Phase 2
 - Dirty-flag startup: `wx.CallAfter(_finish_startup)` calls `DiscardEdits()` on first event-loop iteration; `EVT_TEXT` gated by `_doc_ready` flag
 - Empty-document close: `_prompt_save_if_dirty` checks `GetValue().strip()`; bypasses save prompt when content is empty
@@ -155,18 +162,24 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 | Alt+F4 forwarded via `self.Close()` in `_on_char_hook` | RICHEDIT50W consumes WM_SYSKEYDOWN so Windows never sees Alt+F4 without explicit forwarding |
 | Dirty flag gated by `_doc_ready` + `wx.CallAfter` | RICHEDIT50W fires EVT_TEXT during its own Win32 init; must discard that before marking document as ready |
 | Empty-content check before save prompt | If user types then deletes all text, `IsModified()` is True but there is nothing to save |
+| Tables deferred to Phase 3 | RICHEDIT50W does not expose a table API; table support requires raw RTF generation — out of scope for Phase 2 |
+| Bullets via `EM_SETPARAFORMAT` / `PARAFORMAT2` | The only correct API for paragraph-level bullet formatting in RICHEDIT50W; `wx.richtext.RichTextAttr` is not used |
+| Named styles persisted as JSON in `wx.Config` | Simple, human-readable, requires no extra deps; user styles survive restarts |
+| `wx.richtext.RichTextFormattingDialog` replaced | That dialog requires `RichTextCtrl`; Phase 2 uses `wx.FontDialog` + custom `ParagraphDialog` and `StylesDialog` |
 
 ---
 
-## Phase Roadmap (future)
+## Phase Roadmap
 
 | Phase | Focus |
 |---|---|
-| 2 | Spell check (pyenchant), Find & Replace dialog, Word Count dialog, Preferences dialog |
-| 3 | Table insertion, image insertion, footnotes/endnotes |
-| 4 | Print/Print Preview, Page Setup, export to DOCX/ODT/PDF |
-| 5 | Outline view, styles system, document themes |
-| 6 | Full accessibility audit + screen reader testing matrix (Narrator, NVDA, JAWS) |
+| 1 — Accessible Shell | (complete) Project structure, menus, toolbars, status bar, accessible editor, file open/save, RTF format |
+| 2 — Full Formatting | (complete) Fix broken format handlers; bullets, named styles, toolbar font population, EVT_UPDATE_UI, Save As enforcement |
+| 3 — Rich Content | (next) Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
+| 4 — Core Editing Tools | Find & Replace dialog, spell check (pyenchant), Word Count dialog, Preferences dialog |
+| 5 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
+| 6 — Document Structure | Outline view, document themes, table of contents |
+| 7 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
 
 ---
 
@@ -183,3 +196,83 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 - [x] Alt+F4 closes the application without activating the menu bar
 - [x] Fresh application launch produces no save prompt on close
 - [x] Typing and deleting all text produces no save prompt on close
+
+---
+
+## Phase 2 — Full Formatting (current phase)
+
+### Goal
+All formatting menu and toolbar handlers work correctly using the native RICHEDIT50W / TE_RICH2 API. Named styles system with user-creatable styles. Bullets via EM_SETPARAFORMAT. Toolbar font controls fully functional with EVT_UPDATE_UI sync.
+
+### Phase 2A — Fix Bold / Italic / Underline Handlers (`arcscan/main_frame.py`)
+- [x] `on_format_bold` — change `editor.ApplyBoldToSelection()` → `editor.apply_bold()`
+- [x] `on_format_italic` — change `editor.ApplyItalicToSelection()` → `editor.apply_italic()`
+- [x] `on_format_underline` — change `editor.ApplyUnderlineToSelection()` → `editor.apply_underline()`
+
+### Phase 2B — Extend Editor API (`arcscan/editor.py`)
+- [x] `apply_strikethrough()` — toggle strikethrough on selection via `wx.TextAttr.SetFontStrikethrough()`
+- [x] `apply_font(font: wx.Font)` — apply font family/size/style to selection via `wx.TextAttr`
+- [x] `apply_alignment(alignment: int)` — set paragraph alignment (`wx.TEXT_ALIGNMENT_*`)
+- [x] `apply_paragraph_spacing(before: int, after: int, line: int)` — set paragraph spacing via `wx.TextAttr`
+- [x] `apply_indent(left: int, right: int, first: int)` — set paragraph indent via `wx.TextAttr`
+- [x] `apply_bullets()` / `remove_bullets()` — via `EM_SETPARAFORMAT` / `PARAFORMAT2` ctypes
+- [x] `has_bullets()` — query current paragraph bullet state via `EM_GETPARAFORMAT`
+- [x] `get_char_attr() -> wx.TextAttr` — return `wx.TextAttr` at cursor position
+
+### Phase 2C — Named Styles System (`arcscan/styles.py`)
+- [x] `StyleRegistry` class — holds built-in styles + user styles
+- [x] Built-in styles: Normal, Heading 1–6, Quote, Code
+- [x] User style CRUD: `add_style()`, `update_style()`, `delete_style(name)`
+- [x] Persist user styles to `/ArcScan/Styles/` key in `wx.Config` as JSON
+- [x] Load styles on `StyleRegistry.__init__`; provide `apply_style(editor, name)` method
+
+### Phase 2D — Toolbar Font Controls (`arcscan/toolbar.py`)
+- [x] Populate font-name combobox from `wx.FontEnumerator.GetFacenames()` on toolbar creation
+- [x] Sort font names alphabetically; set default to "Arial" or first available
+
+### Phase 2E — Fix Toolbar Font Handlers (`arcscan/main_frame.py`)
+- [x] `on_tb_font_name` — read selected name from combobox; call `editor.apply_font(...)` with updated face name
+- [x] `on_tb_font_size` — read value from size combobox; call `editor.apply_font(...)` with updated point size
+- [x] `on_tb_style` — look up style in `StyleRegistry`; call `style_registry.apply_style(editor, name)`
+
+### Phase 2F — Fix Format Menu Handlers (`arcscan/main_frame.py`)
+- [x] `on_format_strikethrough` — call `editor.apply_strikethrough()`
+- [x] `on_format_font` — open `wx.FontDialog`; on OK call `editor.apply_font(dlg.GetFontData().GetChosenFont())`
+- [x] `on_format_paragraph` — open `ParagraphDialog`; on OK call editor alignment/spacing/indent methods
+- [x] `on_format_bullets` — call `editor.apply_bullets()` or `editor.remove_bullets()` based on `has_bullets()`
+- [x] `on_format_styles` — open `StylesDialog`
+
+### Phase 2G — New Dialogs (`arcscan/dialogs.py`)
+- [x] `ParagraphDialog` — alignment radio buttons, indent spinners, spacing spinners; pre-populated from current paragraph `wx.TextAttr`
+- [x] `StylesDialog` — list of all styles; New/Edit/Delete buttons; apply selected style to selection on OK
+
+### Phase 2H — EVT_UPDATE_UI Sync (`arcscan/main_frame.py`)
+- [x] Bind `EVT_UPDATE_UI` for Bold toggle: check `editor.get_char_attr().GetFontWeight() == wx.FONTWEIGHT_BOLD`
+- [x] Bind `EVT_UPDATE_UI` for Italic toggle: check `editor.get_char_attr().GetFontStyle() == wx.FONTSTYLE_ITALIC`
+- [x] Bind `EVT_UPDATE_UI` for Underline toggle: check `editor.get_char_attr().GetFontUnderlined()`
+
+### Phase 2I — Save As File Type Enforcement (`arcscan/main_frame.py`)
+- [x] In `_do_save_as`: after dialog OK, read `dlg.GetFilterIndex()`; enforce `.rtf` for index 0, `.txt` for index 1
+
+### Phase 2J — Documentation & Commit
+- [x] Update `docs/plan.prompt.md` Phase 2 checkboxes
+- [ ] Commit: `feat: Phase 2 - full formatting`
+- [ ] Push to origin/main
+
+---
+
+## Phase 2 Verification Checklist
+- [x] `python main.py` opens without error; all Phase 1 features still work
+- [x] Format > Bold/Italic/Underline apply correct formatting (no `AttributeError`)
+- [x] Format > Strikethrough toggles strikethrough on selection
+- [x] Format > Font opens `wx.FontDialog`; confirming applies font to selection
+- [x] Format > Paragraph opens `ParagraphDialog`; applying changes alignment/indent/spacing
+- [x] Format > Bullets & Numbering toggles bullet list via `EM_SETPARAFORMAT`
+- [x] Formatting toolbar font-name combobox populated with system fonts on startup
+- [x] Selecting font name from toolbar applies font to selection
+- [x] Entering font size in toolbar applies size to selection
+- [x] Bold/Italic/Underline toolbar buttons reflect cursor formatting (EVT_UPDATE_UI)
+- [x] Styles dropdown lists all built-in styles; selecting one applies it to current paragraph
+- [x] Format > Styles opens `StylesDialog`; user can create, edit, delete custom styles; changes persist
+- [x] File > Save As: RTF filter saves `.rtf`; TXT filter saves `.txt`
+- [x] Windows Narrator announces Bold/Italic/Underline button pressed/not-pressed state

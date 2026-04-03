@@ -32,6 +32,8 @@ from arcscan.editor    import ArcScanEditor
 from arcscan.statusbar import ArcScanStatusBar
 from arcscan.menubar   import build_menubar
 from arcscan.toolbar   import build_standard_toolbar, build_formatting_toolbar
+from arcscan.styles    import StyleRegistry
+from arcscan.dialogs   import ParagraphDialog, StylesDialog
 
 # Wildcard string for the open/save file dialogs.
 FILE_WILDCARD = (
@@ -76,6 +78,10 @@ class MainFrame(wx.Frame):
         self._config = wx.Config(APP_NAME)
         self._config.SetPath(CONFIG_PATH)
         self._file_history.Load(self._config)
+
+        # Named styles registry — created before _build_ui so the toolbar
+        # style choice can be populated during construction.
+        self._style_registry = StyleRegistry(self._config)
 
         self._build_ui()
         self._restore_view_prefs()
@@ -128,6 +134,14 @@ class MainFrame(wx.Frame):
 
         self._update_title()
         self._update_zoom_status()
+        self._update_style_choice()
+
+        # EVT_UPDATE_UI for Bold/Italic/Underline toolbar toggle buttons so
+        # they reflect the cursor formatting.  Same IDs are shared by the
+        # Format menu items, so the menu checked-state is also kept in sync.
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,      id=wx.ID_BOLD)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,    id=wx.ID_ITALIC)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline, id=wx.ID_UNDERLINE)
 
     # ------------------------------------------------------------------
     # Persistence
@@ -210,6 +224,18 @@ class MainFrame(wx.Frame):
         pct = round(self._editor.get_zoom() * 100)
         self._statusbar.set_zoom(pct)
 
+    def _update_style_choice(self) -> None:
+        """Sync the Styles drop-down on the formatting toolbar with StyleRegistry."""
+        ctrl = wx.Window.FindWindowById(ID.ID_TB_STYLE_CHOICE, self)
+        if ctrl is None:
+            return
+        current = ctrl.GetStringSelection()
+        ctrl.Clear()
+        for name in self._style_registry.get_names():
+            ctrl.Append(name)
+        idx = ctrl.FindString(current)
+        ctrl.SetSelection(idx if idx != wx.NOT_FOUND else 0)
+
     def _sync_view_menu_checkitems(self) -> None:
         """Keep View menu check-items in sync with actual widget visibility."""
         mb = self.GetMenuBar()
@@ -273,7 +299,15 @@ class MainFrame(wx.Frame):
         )
         if dlg.ShowModal() == wx.ID_OK:
             path = dlg.GetPath()
+            idx  = dlg.GetFilterIndex()
             dlg.Destroy()
+            # Enforce correct extension based on the selected filter:
+            #   index 0 → .rtf,  index 1 → .txt
+            ext_map = {0: ".rtf", 1: ".txt"}
+            if idx in ext_map:
+                base, ext = os.path.splitext(path)
+                if ext.lower() != ext_map[idx]:
+                    path = base + ext_map[idx]
             ok = self._editor.save_file(path)
             if ok:
                 self._doc_path = path
@@ -390,6 +424,24 @@ class MainFrame(wx.Frame):
     def _on_caret_moved(self, event: wx.Event) -> None:
         self._update_status_position()
         event.Skip()
+
+    def _on_update_ui_bold(self, event: wx.UpdateUIEvent) -> None:
+        try:
+            event.Check(self._editor.get_char_attr().GetFontWeight() == wx.FONTWEIGHT_BOLD)
+        except Exception:
+            event.Check(False)
+
+    def _on_update_ui_italic(self, event: wx.UpdateUIEvent) -> None:
+        try:
+            event.Check(self._editor.get_char_attr().GetFontStyle() == wx.FONTSTYLE_ITALIC)
+        except Exception:
+            event.Check(False)
+
+    def _on_update_ui_underline(self, event: wx.UpdateUIEvent) -> None:
+        try:
+            event.Check(self._editor.get_char_attr().GetFontUnderlined())
+        except Exception:
+            event.Check(False)
 
     # ==================================================================
     # Menu / toolbar event handlers
@@ -590,116 +642,106 @@ class MainFrame(wx.Frame):
     # --- Format -------------------------------------------------------
 
     def on_format_bold(self, _event: wx.Event) -> None:
-        self._editor.ApplyBoldToSelection()
+        self._editor.apply_bold()
 
     def on_format_italic(self, _event: wx.Event) -> None:
-        self._editor.ApplyItalicToSelection()
+        self._editor.apply_italic()
 
     def on_format_underline(self, _event: wx.Event) -> None:
-        self._editor.ApplyUnderlineToSelection()
+        self._editor.apply_underline()
 
     def on_format_strikethrough(self, _event: wx.Event) -> None:
-        r = self._editor.GetSelectionRange()
-        if not r.IsValid() or r.GetLength() == 0:
-            return
-        attr = rt.RichTextAttr()
-        attr.SetFlags(wx.TEXT_ATTR_EFFECTS)
-        self._editor.GetStyleForRange(r, attr)
-        effects  = attr.GetTextEffects()
-        is_strike = bool(effects & wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)
-        new_attr = rt.RichTextAttr()
-        new_attr.SetFlags(wx.TEXT_ATTR_EFFECTS)
-        if is_strike:
-            new_effects = effects & ~wx.TEXT_ATTR_EFFECT_STRIKETHROUGH
-        else:
-            new_effects = effects | wx.TEXT_ATTR_EFFECT_STRIKETHROUGH
-        new_attr.SetTextEffects(new_effects)
-        new_attr.SetTextEffectFlags(wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)
-        self._editor.SetStyleEx(r, new_attr)
+        self._editor.apply_strikethrough()
 
-    def on_format_font(self, _event: wx.Event) -> None:  # noqa: ID_FORMAT_FONT
-        """Open the system Font dialog and apply the chosen font."""
-        font_data = wx.FontData()
-        font_data.EnableEffects(True)
-        attr = rt.RichTextAttr()
-        r = self._editor.GetSelectionRange()
-        if r.IsValid() and r.GetLength() > 0:
-            self._editor.GetStyleForRange(r, attr)
-        else:
-            attr = self._editor.GetDefaultStyleEx()
+    def on_format_font(self, _event: wx.Event) -> None:
+        """Open the system Font dialog; apply the chosen font to the selection."""
+        fd = wx.FontData()
+        fd.EnableEffects(True)
+        attr = self._editor.get_char_attr()
         if attr.HasFont():
-            font_data.SetInitialFont(attr.GetFont())
-        dlg = wx.FontDialog(self, font_data)
+            font = attr.GetFont()
+            if font.IsOk():
+                fd.SetInitialFont(font)
+        dlg = wx.FontDialog(self, fd)
         if dlg.ShowModal() == wx.ID_OK:
-            chosen   = dlg.GetFontData().GetChosenFont()
-            new_attr = rt.RichTextAttr()
-            new_attr.SetFont(chosen)
-            if r.IsValid() and r.GetLength() > 0:
-                self._editor.SetStyleEx(r, new_attr)
-            else:
-                self._editor.SetDefaultStyle(new_attr)
+            self._editor.apply_font(dlg.GetFontData().GetChosenFont())
         dlg.Destroy()
 
     def on_format_paragraph(self, _event: wx.Event) -> None:
-        flags = (rt.RICHTEXT_FORMAT_INDENTS_SPACING | rt.RICHTEXT_FORMAT_TABS)
-        dlg   = rt.RichTextFormattingDialog(flags, self)
-        dlg.GetStyle().Copy(self._editor.GetDefaultStyleEx())
+        """Open ParagraphDialog; apply alignment, indent, and spacing on OK."""
+        attr = self._editor.get_char_attr()
+        dlg  = ParagraphDialog(self, attr)
         if dlg.ShowModal() == wx.ID_OK:
-            r = self._editor.GetSelectionRange()
-            if r.IsValid() and r.GetLength() > 0:
-                self._editor.SetStyleEx(r, dlg.GetStyle())
-            else:
-                self._editor.SetDefaultStyle(dlg.GetStyle())
+            self._editor.apply_alignment(dlg.get_alignment())
+            left, right, first = dlg.get_indent()
+            self._editor.apply_indent(left, right, first)
+            before, after, line = dlg.get_spacing()
+            self._editor.apply_paragraph_spacing(before, after, line)
         dlg.Destroy()
 
     def on_format_bullets(self, _event: wx.Event) -> None:
-        dlg = rt.RichTextFormattingDialog(rt.RICHTEXT_FORMAT_BULLETS, self)
-        dlg.GetStyle().Copy(self._editor.GetDefaultStyleEx())
-        if dlg.ShowModal() == wx.ID_OK:
-            r = self._editor.GetSelectionRange()
-            if r.IsValid() and r.GetLength() > 0:
-                self._editor.SetStyleEx(r, dlg.GetStyle())
-            else:
-                self._editor.SetDefaultStyle(dlg.GetStyle())
-        dlg.Destroy()
+        """Toggle bullets on the current paragraph via EM_SETPARAFORMAT."""
+        if self._editor.has_bullets():
+            self._editor.remove_bullets()
+        else:
+            self._editor.apply_bullets()
 
     def on_format_borders(self, _event: wx.Event) -> None:
         wx.MessageBox("Borders and Shading \u2014 coming in a future release.",
                       APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
 
     def on_format_styles(self, _event: wx.Event) -> None:
-        wx.MessageBox("Styles editor \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open StylesDialog; apply the selected style on OK."""
+        dlg = StylesDialog(self, self._style_registry)
+        if dlg.ShowModal() == wx.ID_OK:
+            name = dlg.get_selected_style()
+            if name:
+                self._style_registry.apply_style(self._editor, name)
+            self._update_style_choice()
+        dlg.Destroy()
 
     # --- Formatting toolbar controls ----------------------------------
 
     def on_tb_font_name(self, event: wx.CommandEvent) -> None:
+        """Apply the selected font face name to the current selection."""
         name = event.GetString().strip()
         if not name:
+            self._editor.SetFocus()
             return
-        attr = rt.RichTextAttr()
-        attr.SetFontFaceName(name)
-        r = self._editor.GetSelectionRange()
-        if r.IsValid() and r.GetLength() > 0:
-            self._editor.SetStyleEx(r, attr)
-        else:
-            self._editor.SetDefaultStyle(attr)
+        start, end = self._editor.GetSelection()
+        if start == end:
+            self._editor.SetFocus()
+            return
+        attr = wx.TextAttr()
+        font = (
+            attr.GetFont()
+            if self._editor.GetStyle(start, attr) and attr.GetFont().IsOk()
+            else self._editor.GetFont()
+        )
+        font.SetFaceName(name)
+        self._editor.apply_font(font)
         self._editor.SetFocus()
 
     def on_tb_font_size(self, event: wx.CommandEvent) -> None:
+        """Apply the entered font size to the current selection."""
         try:
             size = int(event.GetString().strip())
         except (ValueError, TypeError):
             return
         if not (1 <= size <= 999):
             return
-        attr = rt.RichTextAttr()
-        attr.SetFontSize(size)
-        r = self._editor.GetSelectionRange()
-        if r.IsValid() and r.GetLength() > 0:
-            self._editor.SetStyleEx(r, attr)
-        else:
-            self._editor.SetDefaultStyle(attr)
+        start, end = self._editor.GetSelection()
+        if start == end:
+            self._editor.SetFocus()
+            return
+        attr = wx.TextAttr()
+        font = (
+            attr.GetFont()
+            if self._editor.GetStyle(start, attr) and attr.GetFont().IsOk()
+            else self._editor.GetFont()
+        )
+        font.SetPointSize(size)
+        self._editor.apply_font(font)
         self._editor.SetFocus()
 
     def on_tb_heading(self, event: wx.CommandEvent) -> None:
@@ -710,7 +752,7 @@ class MainFrame(wx.Frame):
     def on_tb_style(self, event: wx.CommandEvent) -> None:
         name = event.GetString()
         if name:
-            self._editor.apply_named_style(name)
+            self._style_registry.apply_style(self._editor, name)
         self._editor.SetFocus()
 
     # --- Tools --------------------------------------------------------

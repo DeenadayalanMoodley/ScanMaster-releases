@@ -1,6 +1,6 @@
 # ArcScan — Product Requirements Document
 
-**Version:** 1.1
+**Version:** 1.2
 **Date:** 2026-04-03
 **Status:** Active
 **Owner:** DeenadayalanMoodley
@@ -11,6 +11,7 @@
 |---|---|---|
 | 1.0 | 2026-04-03 | Initial draft |
 | 1.1 | 2026-04-03 | Editor changed to native RICHEDIT50W (see A-11); native format changed to RTF; Alt/F4 and dirty-flag bugs resolved |
+| 1.2 | 2026-04-03 | Phase 2 scope: fixed formatting APIs, bullets via EM_SETPARAFORMAT, user-creatable named styles, toolbar font population, file-type enforcement on Save As |
 
 ---
 
@@ -60,13 +61,13 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | ED-01 | Full rich-text editing via `wx.TextCtrl` with `wx.TE_RICH2` style (native Windows RICHEDIT50W control) | Must Have |
 | ED-02 | Character formatting: bold, italic, underline, strikethrough, font family, font size, font colour | Must Have |
 | ED-03 | Paragraph formatting: alignment (left, centre, right, justify), indentation, spacing, line height | Must Have |
-| ED-04 | Heading styles: Heading 1 through Heading 6 | Must Have |
-| ED-05 | Named styles system (Normal, Heading 1-6, Quote, Code, etc.) | Must Have |
-| ED-06 | Bullets and numbered lists | Must Have |
+| ED-04 | Heading styles: Heading 1 through Heading 6, applied via toolbar heading dropdown and Format > Styles | Must Have |
+| ED-05 | Named styles system: built-in styles (Normal, Heading 1–6, Quote, Code) plus user-creatable, editable, and deletable custom styles; persisted in `wx.Config` as JSON | Must Have |
+| ED-06 | Bullets and numbered lists via `EM_SETPARAFORMAT` / `PARAFORMAT2` (Windows-only ctypes; platform-guarded) | Must Have |
 | ED-07 | Undo/Redo with unlimited history | Must Have |
 | ED-08 | Find and Find & Replace | Must Have |
 | ED-09 | Word count (live in status bar; full dialog via Tools menu) | Must Have |
-| ED-10 | Table insertion and basic editing | Should Have |
+| ED-10 | Table insertion and basic editing (deferred to Phase 3 — RICHEDIT50W does not expose a table API; table support requires custom RTF generation) | Phase 3 |
 | ED-11 | Image insertion (inline) | Should Have |
 | ED-12 | Hyperlink insertion and activation | Should Have |
 | ED-13 | Footnotes and endnotes | Should Have |
@@ -97,7 +98,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | UI-01 | Single Document Interface (SDI) | Must Have |
 | UI-02 | Menu bar with 7 menus: File, Edit, View, Insert, Format, Tools, Help | Must Have |
 | UI-03 | Standard toolbar (toggleable): New, Open, Save, Cut, Copy, Paste, Select All, Undo, Redo | Must Have |
-| UI-04 | Formatting toolbar (toggleable): Font name, Font size, Bold, Italic, Underline, Heading level, Styles | Must Have |
+| UI-04 | Formatting toolbar (toggleable): Font name combobox (populated from system fonts via `wx.FontEnumerator`), Font size combobox, Bold/Italic/Underline toggle buttons (reflect cursor formatting via `EVT_UPDATE_UI`), Heading level dropdown, Styles dropdown | Must Have |
 | UI-05 | Status bar (toggleable): document status, cursor position, word count, zoom level | Must Have |
 | UI-06 | View modes: Draft, Print, Web, Outline (stubs in v1; full implementation in later release) | Should Have |
 | UI-07 | Zoom In / Zoom Out / Reset Zoom | Should Have |
@@ -174,12 +175,13 @@ These requirements are non-negotiable and apply to every UI component.
 
 | Phase | Deliverables |
 |---|---|
-| 1 — Accessible Shell | Project structure, all menus, two toolbars, status bar, RichTextCtrl, file open/save, PRD, plan prompt |
-| 2 — Core Editing | Find & Replace dialog, spell check, word count dialog, Preferences dialog, font/paragraph dialogs |
-| 3 — Rich Content | Table insertion, image insertion, footnotes/endnotes, hyperlinks, symbols |
-| 4 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
-| 5 — Document Structure | Styles system, Outline view, document themes, table of contents |
-| 6 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
+| 1 — Accessible Shell (done) | Project structure, all menus, two toolbars, status bar, native RICHEDIT50W editor, file open/save, RTF format, PRD, plan prompt |
+| 2 — Full Formatting (current) | Fix all broken format handlers; bold/italic/underline/strikethrough/font/paragraph via TE_RICH2 API; bullets via EM_SETPARAFORMAT; named styles with user-creatable styles; toolbar font population; EVT_UPDATE_UI sync; file-type enforcement on Save As |
+| 3 — Rich Content | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
+| 4 — Core Editing Tools | Find & Replace dialog, spell check (pyenchant), word count dialog, Preferences dialog |
+| 5 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
+| 6 — Document Structure | Outline view, document themes, table of contents |
+| 7 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
 
 ---
 
@@ -210,3 +212,22 @@ These requirements are non-negotiable and apply to every UI component.
 | Alt+F4 activated the menu bar instead of closing | The previous Alt fix posted SC_KEYMENU on key-down, before F4 was seen | Alt+F4 is intercepted explicitly in `_on_char_hook` and forwards to `self.Close()`; lone-Alt activation moved to key-up |
 | Save prompt appeared on a fresh empty document | RICHEDIT50W fires `EVT_TEXT` during its own Win32 initialisation, setting the modification flag before the user touches anything | `wx.CallAfter(_finish_startup)` calls `DiscardEdits()` on the first event-loop iteration; `EVT_TEXT` is ignored until `_doc_ready = True` |
 | Save prompt appeared after typing and deleting all text | `IsModified()` remained `True` even when the document was empty | `_prompt_save_if_dirty` checks `GetValue().strip()`; an empty document skips the prompt and calls `DiscardEdits()` |
+
+---
+
+## 12. Acceptance Criteria (Phase 2)
+
+1. `python main.py` opens without error; all Phase 1 features remain working.
+2. Format > Bold, Italic, and Underline apply correct formatting to selected text using the TE_RICH2 API (no `AttributeError`).
+3. Format > Strikethrough toggles strikethrough on the selected text.
+4. Format > Font opens `wx.FontDialog`; confirming the dialog applies font family, size, style, and colour to the selection.
+5. Format > Paragraph opens `ParagraphDialog`; applying settings modifies alignment, indentation, and spacing of the selected paragraph(s).
+6. Format > Bullets & Numbering toggles a bulleted list via `EM_SETPARAFORMAT` / `PARAFORMAT2`; the bullet character appears in the editor.
+7. The formatting toolbar font-name combobox is populated with system fonts on startup.
+8. Selecting a font name from the toolbar combobox applies that font to the selection.
+9. Entering a font size in the toolbar size combobox applies that size to the selection.
+10. The Bold, Italic, and Underline toolbar toggle buttons reflect the formatting of the character at the cursor (via `EVT_UPDATE_UI`).
+11. The Styles dropdown on the formatting toolbar lists all built-in styles; selecting one applies it to the current paragraph.
+12. Format > Styles opens `StylesDialog`; the user can create a new style, edit an existing custom style, and delete a custom style; custom styles persist across application restarts.
+13. File > Save As: selecting `Rich Text Format (*.rtf)` always saves with a `.rtf` extension; selecting `Plain Text (*.txt)` always saves with a `.txt` extension (enforced via `GetFilterIndex`).
+14. Windows Narrator correctly announces Bold, Italic, and Underline button pressed/not-pressed state when toggled.
