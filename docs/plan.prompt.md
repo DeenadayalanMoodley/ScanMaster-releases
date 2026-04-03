@@ -21,7 +21,7 @@ tools:
 - **GUI framework**: wxPython 4.2.x
 - **Primary accessibility target**: Windows screen readers (Narrator, NVDA, JAWS) via MSAA/UIA
 - **Repository**: DeenadayalanMoodley/ArcScan (branch: main)
-- **Project root (git)**: `d:\Projects\ArcScan\ArcScan\`
+- **Project root (git)**: `d:\Projects\ArcScan\`
 - **venv**: `d:\Projects\ArcScan\.venv\`
 
 ---
