@@ -138,7 +138,12 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 - Font dialog: `wx.FontDialog`; Paragraph dialog: custom `ParagraphDialog` in `arcscan/dialogs.py`; `wx.richtext.RichTextFormattingDialog` is NOT used (requires `RichTextCtrl`)
 - Styles storage: `/ArcScan/Styles/` key in `wx.Config`; stored as JSON string (list of style dicts); built-in styles regenerated at startup
 - Bullets: `EM_SETPARAFORMAT` (message 0x0443) with `PARAFORMAT2.wNumbering = PFN_BULLET`; ctypes-only; platform-guarded with `sys.platform == 'win32'`
-- Toolbar format sync: `EVT_UPDATE_UI` bound on `MainFrame` for Bold/Italic/Underline toggle buttons; `get_char_attr()` returns `wx.TextAttr` at cursor
+- **Format menu Bold/Italic/Underline use custom IDs** (`ID_FORMAT_BOLD/ITALIC/UNDERLINE`): `wx.ID_BOLD` etc. are wx stock IDs that RICHEDIT50W intercepts when it has focus, consuming the `WM_COMMAND` before the frame handler runs. Custom IDs bypass this. Toolbar keeps `wx.ID_BOLD` etc. because `EVT_TOOL` is not affected.
+- **Format menu check state via `EVT_MENU_OPEN`**: `EVT_UPDATE_UI` for the new custom IDs works, but as belt-and-braces `_on_menu_open` also calls `Check()` directly on stored `wx.MenuItem` refs (`_mi_bold`, `_mi_italic`, `_mi_underline`) every time any menu opens.
+- **`is_bold()` / `is_italic()` / `is_underline()` use `EM_GETCHARFORMAT(SCF_SELECTION)`**: the authoritative RICHEDIT50W query; correct at end-of-document, after explicit format toggles, and at any caret position. `GetStyle(insertion_point)` fails silently at end-of-document.
+- **`EM_SETCHARFORMAT(SCF_SELECTION)` for no-selection toggle**: `SetDefaultStyle` only updates wx's cache; `EM_SETCHARFORMAT` updates RICHEDIT's internal typing format so the next typed character inherits the toggled style and `EM_GETCHARFORMAT` reflects it immediately.
+- **All `SendMessageW` struct pointers use `ctypes.byref()`**: `ctypes.addressof()` returns a plain Python `int`; without `argtypes`, ctypes defaults to `c_int` (32-bit), overflowing any 64-bit address. `byref()` always marshals a correctly-sized pointer.
+- Toolbar format sync: `EVT_UPDATE_UI` bound on `MainFrame` for Bold/Italic/Underline toggle buttons; `is_bold()`/`is_italic()`/`is_underline()` use `EM_GETCHARFORMAT(SCF_SELECTION)`
 - Paragraph/Style dialogs: `ParagraphDialog` and `StylesDialog` in `arcscan/dialogs.py`
 - Save-As file type enforcement: `wx.FileDialog.GetFilterIndex()` determines extension; `.rtf` for index 0, `.txt` for index 1
 - Spell check: `pyenchant` — listed in requirements but not wired until Phase 2
@@ -158,7 +163,11 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 | Zoom via `EM_SETZOOM` (ctypes) | RICHEDIT50W Win32 message; only correct zoom API for this control |
 | Draft/Web/Print/Outline views as stubs | Full implementation is Phase 5 |
 | Formatting toolbar comboboxes in toolbar (not statusbar) | Standard word processor UX; test with Narrator |
-| `docs/plan.prompt.md` uses `.prompt.md` YAML frontmatter | Invocable directly in Copilot Chat as agent prompt |
+| `wx.ID_BOLD/ITALIC/UNDERLINE` not used as Format menu IDs | Those stock IDs are intercepted by RICHEDIT50W when it has focus; our `EVT_MENU` handler was never reached. Custom IDs (`ID_FORMAT_BOLD` etc.) bypass the interception. Toolbar keeps stock IDs as `EVT_TOOL` is unaffected. |
+| `EVT_MENU_OPEN` for Format menu check state | `EVT_UPDATE_UI` for stock IDs is unreliable with a focused TextCtrl on Windows; calling `Check()` directly on stored `wx.MenuItem` refs in `EVT_MENU_OPEN` is guaranteed |
+| `EM_GETCHARFORMAT(SCF_SELECTION)` for bold/italic/underline query | `GetStyle(insertion_point)` silently fails at end-of-document; `EM_GETCHARFORMAT` is the authoritative RICHEDIT50W query |
+| `EM_SETCHARFORMAT(SCF_SELECTION)` for no-selection toggle | `SetDefaultStyle` only updates wx's cache; `EM_SETCHARFORMAT` updates RICHEDIT's internal typing format immediately |
+| `ctypes.byref()` instead of `ctypes.addressof()` for `SendMessageW` struct args | `addressof()` returns a 64-bit int truncated to `c_int` (32-bit) by default; `byref()` is always a correctly-sized pointer |
 | Alt+F4 forwarded via `self.Close()` in `_on_char_hook` | RICHEDIT50W consumes WM_SYSKEYDOWN so Windows never sees Alt+F4 without explicit forwarding |
 | Dirty flag gated by `_doc_ready` + `wx.CallAfter` | RICHEDIT50W fires EVT_TEXT during its own Win32 init; must discard that before marking document as ready |
 | Empty-content check before save prompt | If user types then deletes all text, `IsModified()` is True but there is nothing to save |
@@ -174,7 +183,7 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 | Phase | Focus |
 |---|---|
 | 1 — Accessible Shell | (complete) Project structure, menus, toolbars, status bar, accessible editor, file open/save, RTF format |
-| 2 — Full Formatting | (complete) Fix broken format handlers; bullets, named styles, toolbar font population, EVT_UPDATE_UI, Save As enforcement |
+| 2 — Full Formatting | (complete) Fix broken format handlers; bullets, named styles, toolbar font population, EVT_UPDATE_UI, Save As enforcement; Format menu check state; ctypes byref fix |
 | 3 — Rich Content | (next) Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
 | 4 — Core Editing Tools | Find & Replace dialog, spell check (pyenchant), Word Count dialog, Preferences dialog |
 | 5 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
@@ -199,10 +208,10 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 
 ---
 
-## Phase 2 — Full Formatting (current phase)
+## Phase 2 — Full Formatting (complete)
 
 ### Goal
-All formatting menu and toolbar handlers work correctly using the native RICHEDIT50W / TE_RICH2 API. Named styles system with user-creatable styles. Bullets via EM_SETPARAFORMAT. Toolbar font controls fully functional with EVT_UPDATE_UI sync.
+All formatting menu and toolbar handlers work correctly using the native RICHEDIT50W / TE_RICH2 API. Named styles system with user-creatable styles. Bullets via EM_SETPARAFORMAT. Toolbar font controls fully functional with EVT_UPDATE_UI sync. Format menu Bold/Italic/Underline check state correct. ctypes pointer overflow resolved.
 
 ### Phase 2A — Fix Bold / Italic / Underline Handlers (`arcscan/main_frame.py`)
 - [x] `on_format_bold` — change `editor.ApplyBoldToSelection()` → `editor.apply_bold()`
@@ -247,17 +256,28 @@ All formatting menu and toolbar handlers work correctly using the native RICHEDI
 - [x] `StylesDialog` — list of all styles; New/Edit/Delete buttons; apply selected style to selection on OK
 
 ### Phase 2H — EVT_UPDATE_UI Sync (`arcscan/main_frame.py`)
-- [x] Bind `EVT_UPDATE_UI` for Bold toggle: check `editor.get_char_attr().GetFontWeight() == wx.FONTWEIGHT_BOLD`
-- [x] Bind `EVT_UPDATE_UI` for Italic toggle: check `editor.get_char_attr().GetFontStyle() == wx.FONTSTYLE_ITALIC`
-- [x] Bind `EVT_UPDATE_UI` for Underline toggle: check `editor.get_char_attr().GetFontUnderlined()`
+- [x] Bind `EVT_UPDATE_UI` for Bold toggle: check `editor.is_bold()` (uses `EM_GETCHARFORMAT(SCF_SELECTION)`)
+- [x] Bind `EVT_UPDATE_UI` for Italic toggle: check `editor.is_italic()`
+- [x] Bind `EVT_UPDATE_UI` for Underline toggle: check `editor.is_underline()`
 
 ### Phase 2I — Save As File Type Enforcement (`arcscan/main_frame.py`)
 - [x] In `_do_save_as`: after dialog OK, read `dlg.GetFilterIndex()`; enforce `.rtf` for index 0, `.txt` for index 1
 
 ### Phase 2J — Documentation & Commit
 - [x] Update `docs/plan.prompt.md` Phase 2 checkboxes
-- [ ] Commit: `feat: Phase 2 - full formatting`
+- [x] Commit: `feat: Phase 2 - full formatting`
 - [ ] Push to origin/main
+
+### Phase 2K — Format Menu Bold/Italic/Underline Bug Fixes
+- [x] Add `ID_FORMAT_BOLD`, `ID_FORMAT_ITALIC`, `ID_FORMAT_UNDERLINE` custom IDs to `arcscan/ids.py`; document why stock IDs cannot be used
+- [x] Update `arcscan/menubar.py` Format menu to use custom IDs for Bold/Italic/Underline `AppendCheckItem` and `EVT_MENU` bindings; store `frame._mi_bold`, `frame._mi_italic`, `frame._mi_underline` references
+- [x] Add `EVT_MENU_OPEN` binding in `arcscan/main_frame.py`; `_on_menu_open` handler calls `Check()` directly on stored `wx.MenuItem` refs
+- [x] Add `EVT_UPDATE_UI` bindings for the new custom IDs (toolbar keeps `wx.ID_BOLD` etc.)
+- [x] Add `_CHARFORMATW` struct + char-format constants (`_EM_GETCHARFORMAT`, `_EM_SETCHARFORMAT`, `_SCF_SELECTION`, `_CFE_*`, `_CFM_*`) to `__WXMSW__` ctypes block in `arcscan/editor.py`
+- [x] Add `is_bold()`, `is_italic()`, `is_underline()` methods using `EM_GETCHARFORMAT(SCF_SELECTION)`
+- [x] Add `_get_cf_effects()` helper; fix no-selection path in `_toggle_font_style()` to use `EM_SETCHARFORMAT(SCF_SELECTION)`
+- [x] Fix all `SendMessageW` struct pointer arguments: replace `ctypes.addressof()` with `ctypes.byref()` throughout `arcscan/editor.py`
+- [x] Commit: `fix: make Format menu Bold/Italic/Underline work correctly`
 
 ---
 
@@ -276,3 +296,7 @@ All formatting menu and toolbar handlers work correctly using the native RICHEDI
 - [x] Format > Styles opens `StylesDialog`; user can create, edit, delete custom styles; changes persist
 - [x] File > Save As: RTF filter saves `.rtf`; TXT filter saves `.txt`
 - [x] Windows Narrator announces Bold/Italic/Underline button pressed/not-pressed state
+- [x] Format > Bold fires `on_format_bold` when editor has focus (custom ID bypasses RICHEDIT50W stock-ID interception)
+- [x] Format > Bold menu item shows check mark when cursor is in bold text; no check mark otherwise
+- [x] Pressing Ctrl+B with no selection toggles bold typing format; subsequent typed text is bold/not-bold accordingly
+- [x] No `OverflowError` / `ctypes.ArgumentError` from `SendMessageW` on 64-bit Windows

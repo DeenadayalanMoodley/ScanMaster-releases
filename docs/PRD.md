@@ -1,7 +1,7 @@
 # ArcScan — Product Requirements Document
 
-**Version:** 1.2
-**Date:** 2026-04-03
+**Version:** 1.3
+**Date:** 2026-04-04
 **Status:** Active
 **Owner:** DeenadayalanMoodley
 
@@ -12,6 +12,7 @@
 | 1.0 | 2026-04-03 | Initial draft |
 | 1.1 | 2026-04-03 | Editor changed to native RICHEDIT50W (see A-11); native format changed to RTF; Alt/F4 and dirty-flag bugs resolved |
 | 1.2 | 2026-04-03 | Phase 2 scope: fixed formatting APIs, bullets via EM_SETPARAFORMAT, user-creatable named styles, toolbar font population, file-type enforcement on Save As |
+| 1.3 | 2026-04-04 | Phase 2 bugs resolved: Format menu Bold/Italic/Underline now fire correctly; check state syncs on menu open; ctypes pointer overflow fixed |
 
 ---
 
@@ -171,13 +172,24 @@ These requirements are non-negotiable and apply to every UI component.
 
 ---
 
+## 13. Bugs Resolved (Phase 2)
+
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Format > Bold/Italic/Underline did not fire when editor had focus | `wx.ID_BOLD/ITALIC/UNDERLINE` are wxWidgets stock IDs; when those IDs appear in a menu command and a `wx.TextCtrl` (RICHEDIT50W) has focus, wx routes the `WM_COMMAND` to the focused child first which intercepts and consumes the event | Replaced with custom IDs (`ID_FORMAT_BOLD/ITALIC/UNDERLINE` in `ids.py`); stock IDs are kept only for the toolbar where `EVT_TOOL` bypasses this routing |
+| Format menu Bold/Italic/Underline items never showed a check mark | `EVT_UPDATE_UI` for `wx.ID_BOLD` etc. is intercepted by RICHEDIT50W before the frame handler runs; `GetStyle()` at end-of-document also silently fails | Added `EVT_MENU_OPEN` handler that calls `Check()` directly on stored `wx.MenuItem` references just before the menu draws; added `is_bold()`/`is_italic()`/`is_underline()` methods using `EM_GETCHARFORMAT(SCF_SELECTION)` |
+| `is_bold()` / `_get_cf_effects()` crashed with `OverflowError` | `ctypes.addressof()` returns a 64-bit integer; with no `argtypes` declared, ctypes treated it as `c_int` (32-bit), overflowing any address above ~2 GB on 64-bit Windows | Replaced all `ctypes.addressof(struct)` arguments to `SendMessageW` with `ctypes.byref(struct)`, which ctypes always marshals as a correctly-sized pointer |
+| Toggle bold/italic/underline with no selection did nothing | `_toggle_font_style()` had an early `return` when `start == end` | No-selection path now sends `EM_SETCHARFORMAT(SCF_SELECTION)` so RICHEDIT's internal typing format is updated and the next typed character inherits the new style |
+
+---
+
 ## 9. Phase Roadmap
 
 | Phase | Deliverables |
 |---|---|
 | 1 — Accessible Shell (done) | Project structure, all menus, two toolbars, status bar, native RICHEDIT50W editor, file open/save, RTF format, PRD, plan prompt |
-| 2 — Full Formatting (current) | Fix all broken format handlers; bold/italic/underline/strikethrough/font/paragraph via TE_RICH2 API; bullets via EM_SETPARAFORMAT; named styles with user-creatable styles; toolbar font population; EVT_UPDATE_UI sync; file-type enforcement on Save As |
-| 3 — Rich Content | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
+| 2 — Full Formatting (done) | Fix all broken format handlers; bold/italic/underline/strikethrough/font/paragraph via TE_RICH2 API; bullets via EM_SETPARAFORMAT; named styles with user-creatable styles; toolbar font population; EVT_UPDATE_UI sync; file-type enforcement on Save As; Format menu check state via EVT_MENU_OPEN; ctypes byref fix |
+| 3 — Rich Content (next) | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
 | 4 — Core Editing Tools | Find & Replace dialog, spell check (pyenchant), word count dialog, Preferences dialog |
 | 5 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
 | 6 — Document Structure | Outline view, document themes, table of contents |
@@ -226,7 +238,7 @@ These requirements are non-negotiable and apply to every UI component.
 7. The formatting toolbar font-name combobox is populated with system fonts on startup.
 8. Selecting a font name from the toolbar combobox applies that font to the selection.
 9. Entering a font size in the toolbar size combobox applies that size to the selection.
-10. The Bold, Italic, and Underline toolbar toggle buttons reflect the formatting of the character at the cursor (via `EVT_UPDATE_UI`).
+10. The Bold, Italic, and Underline toolbar toggle buttons reflect the formatting of the character at the cursor (via `EVT_UPDATE_UI`). The Format menu Bold/Italic/Underline items show a check mark that reflects the current cursor formatting (via `EVT_MENU_OPEN` calling `Check()` directly on the stored `wx.MenuItem` references).
 11. The Styles dropdown on the formatting toolbar lists all built-in styles; selecting one applies it to the current paragraph.
 12. Format > Styles opens `StylesDialog`; the user can create a new style, edit an existing custom style, and delete a custom style; custom styles persist across application restarts.
 13. File > Save As: selecting `Rich Text Format (*.rtf)` always saves with a `.rtf` extension; selecting `Plain Text (*.txt)` always saves with a `.txt` extension (enforced via `GetFilterIndex`).
