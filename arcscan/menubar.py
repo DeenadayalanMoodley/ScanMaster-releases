@@ -189,9 +189,9 @@ def _build_insert_menu(frame: wx.Frame) -> wx.Menu:
 def _build_format_menu(frame: wx.Frame) -> wx.Menu:
     m = wx.Menu()
 
-    m.Append(wx.ID_BOLD,   "&Bold\tCtrl+B",               "Apply bold formatting")
-    m.Append(wx.ID_ITALIC, "&Italic\tCtrl+I",             "Apply italic formatting")
-    m.Append(wx.ID_UNDERLINE,
+    m.AppendCheckItem(wx.ID_BOLD,   "&Bold\tCtrl+B",               "Apply bold formatting")
+    m.AppendCheckItem(wx.ID_ITALIC, "&Italic\tCtrl+I",             "Apply italic formatting")
+    m.AppendCheckItem(wx.ID_UNDERLINE,
                            "&Underline\tCtrl+U",          "Apply underline formatting")
     m.Append(ID.ID_FORMAT_STRIKETHROUGH,
                            "Strike&through\tCtrl+Shift+K","Apply strikethrough formatting")

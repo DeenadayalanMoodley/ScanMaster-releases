@@ -164,43 +164,53 @@ class ArcScanEditor(wx.TextCtrl):
         self.SetStyle(start, end, new_attr)
 
     def apply_font(self, font: wx.Font) -> None:
-        """Apply *font* to the current selection via wx.TextAttr."""
+        """Apply *font* to the current selection, or set as typing default if nothing is selected."""
         start, end = self.GetSelection()
-        if start == end:
-            return
         attr = wx.TextAttr()
         attr.SetFont(font)
-        self.SetStyle(start, end, attr)
+        if start == end:
+            self.SetDefaultStyle(attr)
+        else:
+            self.SetStyle(start, end, attr)
 
     def apply_alignment(self, alignment: int) -> None:
         """Set paragraph alignment for the selection or the current paragraph."""
         start, end = self.GetSelection()
         if start == end:
-            start, end = self._get_paragraph_range()
+            start, end = self.get_paragraph_range()
         attr = wx.TextAttr()
         attr.SetAlignment(alignment)
-        self.SetStyle(start, end, attr)
+        if start == end:
+            self.SetDefaultStyle(attr)
+        else:
+            self.SetStyle(start, end, attr)
 
     def apply_paragraph_spacing(self, before: int, after: int, line: int) -> None:
         """Set paragraph spacing on the selection or the current paragraph."""
         start, end = self.GetSelection()
         if start == end:
-            start, end = self._get_paragraph_range()
+            start, end = self.get_paragraph_range()
         attr = wx.TextAttr()
         attr.SetParagraphSpacingBefore(before)
         attr.SetParagraphSpacingAfter(after)
         attr.SetLineSpacing(line)
-        self.SetStyle(start, end, attr)
+        if start == end:
+            self.SetDefaultStyle(attr)
+        else:
+            self.SetStyle(start, end, attr)
 
     def apply_indent(self, left: int, right: int, first: int) -> None:
         """Set paragraph indentation on the selection or the current paragraph."""
         start, end = self.GetSelection()
         if start == end:
-            start, end = self._get_paragraph_range()
+            start, end = self.get_paragraph_range()
         attr = wx.TextAttr()
         attr.SetLeftIndent(left, first)
         attr.SetRightIndent(right)
-        self.SetStyle(start, end, attr)
+        if start == end:
+            self.SetDefaultStyle(attr)
+        else:
+            self.SetStyle(start, end, attr)
 
     def apply_bullets(self) -> None:
         """Apply bullet-list formatting to the selection via EM_SETPARAFORMAT."""
@@ -285,7 +295,7 @@ class ArcScanEditor(wx.TextCtrl):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _get_paragraph_range(self) -> tuple[int, int]:
+    def get_paragraph_range(self) -> tuple[int, int]:
         """Return (start, end) character positions for the current paragraph."""
         pos  = self.GetInsertionPoint()
         text = self.GetValue()

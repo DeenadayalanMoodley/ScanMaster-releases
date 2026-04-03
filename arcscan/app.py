@@ -1,5 +1,6 @@
 """ArcScan application class."""
 
+import traceback
 import wx
 
 
@@ -32,3 +33,11 @@ class ArcScanApp(wx.App):
         frame.Show()
         self.SetTopWindow(frame)
         return True
+
+    def OnExceptionInEventHandler(self) -> None:
+        """Surface exceptions from event handlers instead of swallowing them."""
+        wx.MessageBox(
+            traceback.format_exc(),
+            "Unhandled exception",
+            wx.OK | wx.ICON_ERROR,
+        )

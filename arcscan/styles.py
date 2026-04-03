@@ -178,15 +178,13 @@ class StyleRegistry:
     # ------------------------------------------------------------------
 
     def apply_style(self, editor, name: str) -> None:
-        """Apply the named style to the current selection in *editor*.
+        """Apply the named style to the current selection or current paragraph.
 
-        Does nothing if no text is selected or if the style is not found.
+        Falls back to the current paragraph when nothing is selected, and to
+        SetDefaultStyle when the document is empty.
         """
         style = self._styles.get(name)
         if style is None:
-            return
-        start, end = editor.GetSelection()
-        if start == end:
             return
         weight = wx.FONTWEIGHT_BOLD   if style.get("bold",    False) else wx.FONTWEIGHT_NORMAL
         fstyle = wx.FONTSTYLE_ITALIC  if style.get("italic",  False) else wx.FONTSTYLE_NORMAL
@@ -203,7 +201,13 @@ class StyleRegistry:
         attr = wx.TextAttr()
         attr.SetFont(font)
         attr.SetAlignment(style.get("alignment", wx.TEXT_ALIGNMENT_LEFT))
-        editor.SetStyle(start, end, attr)
+        start, end = editor.GetSelection()
+        if start == end:
+            start, end = editor.get_paragraph_range()
+        if start == end:
+            editor.SetDefaultStyle(attr)
+        else:
+            editor.SetStyle(start, end, attr)
 
     # ------------------------------------------------------------------
     # Persistence

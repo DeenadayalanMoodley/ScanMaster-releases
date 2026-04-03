@@ -40,6 +40,7 @@ class ParagraphDialog(wx.Dialog):
         self.Fit()
         self.SetMinSize(self.GetSize())
         self.CenterOnParent()
+        wx.CallAfter(self._rb_left.SetFocus)
 
     # ------------------------------------------------------------------
     # Construction
@@ -47,11 +48,14 @@ class ParagraphDialog(wx.Dialog):
 
     def _init_controls(self, attr: wx.TextAttr) -> None:
         # --- Alignment section -----------------------------------------
+        # Child controls are parented to their StaticBox (not the dialog) so
+        # that the Windows GROUPBOX control does not render over them in
+        # wxPython 4.2+ on Windows.
         self._align_box  = wx.StaticBox(self, label="Alignment")
-        self._rb_left    = wx.RadioButton(self, label="&Left",      style=wx.RB_GROUP)
-        self._rb_centre  = wx.RadioButton(self, label="&Centre")
-        self._rb_right   = wx.RadioButton(self, label="&Right")
-        self._rb_justify = wx.RadioButton(self, label="&Justified")
+        self._rb_left    = wx.RadioButton(self._align_box, label="&Left",      style=wx.RB_GROUP)
+        self._rb_centre  = wx.RadioButton(self._align_box, label="&Centre")
+        self._rb_right   = wx.RadioButton(self._align_box, label="&Right")
+        self._rb_justify = wx.RadioButton(self._align_box, label="&Justified")
 
         alignment = (
             attr.GetAlignment()
@@ -73,16 +77,16 @@ class ParagraphDialog(wx.Dialog):
         right_val = attr.GetRightIndent()   if attr.HasRightIndent()   else 0
         first_val = attr.GetLeftSubIndent() if attr.HasLeftIndent()    else 0
 
-        self._lbl_left  = wx.StaticText(self, label="&Left:")
-        self._spin_left = wx.SpinCtrl(self, min=0, max=10000, initial=left_val)
+        self._lbl_left  = wx.StaticText(self._indent_box, label="&Left:")
+        self._spin_left = wx.SpinCtrl(self._indent_box, min=0, max=10000, initial=left_val)
         self._spin_left.SetName("Indent Left")
 
-        self._lbl_right  = wx.StaticText(self, label="&Right:")
-        self._spin_right = wx.SpinCtrl(self, min=0, max=10000, initial=right_val)
+        self._lbl_right  = wx.StaticText(self._indent_box, label="&Right:")
+        self._spin_right = wx.SpinCtrl(self._indent_box, min=0, max=10000, initial=right_val)
         self._spin_right.SetName("Indent Right")
 
-        self._lbl_first  = wx.StaticText(self, label="&First line:")
-        self._spin_first = wx.SpinCtrl(self, min=-10000, max=10000, initial=first_val)
+        self._lbl_first  = wx.StaticText(self._indent_box, label="&First line:")
+        self._spin_first = wx.SpinCtrl(self._indent_box, min=-10000, max=10000, initial=first_val)
         self._spin_first.SetName("Indent First Line")
 
         # --- Spacing section ------------------------------------------
@@ -92,16 +96,16 @@ class ParagraphDialog(wx.Dialog):
         after_val  = attr.GetParagraphSpacingAfter()  if attr.HasParagraphSpacingAfter()  else 0
         line_val   = attr.GetLineSpacing()             if attr.HasLineSpacing()            else 0
 
-        self._lbl_before  = wx.StaticText(self, label="&Before:")
-        self._spin_before = wx.SpinCtrl(self, min=0, max=10000, initial=before_val)
+        self._lbl_before  = wx.StaticText(self._spacing_box, label="&Before:")
+        self._spin_before = wx.SpinCtrl(self._spacing_box, min=0, max=10000, initial=before_val)
         self._spin_before.SetName("Spacing Before")
 
-        self._lbl_after  = wx.StaticText(self, label="&After:")
-        self._spin_after = wx.SpinCtrl(self, min=0, max=10000, initial=after_val)
+        self._lbl_after  = wx.StaticText(self._spacing_box, label="&After:")
+        self._spin_after = wx.SpinCtrl(self._spacing_box, min=0, max=10000, initial=after_val)
         self._spin_after.SetName("Spacing After")
 
-        self._lbl_line  = wx.StaticText(self, label="&Line:")
-        self._spin_line = wx.SpinCtrl(self, min=0, max=10000, initial=line_val)
+        self._lbl_line  = wx.StaticText(self._spacing_box, label="&Line:")
+        self._spin_line = wx.SpinCtrl(self._spacing_box, min=0, max=10000, initial=line_val)
         self._spin_line.SetName("Line Spacing")
 
     def _layout(self) -> None:
