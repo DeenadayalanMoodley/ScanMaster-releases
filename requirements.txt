@@ -1,0 +1,3 @@
+wxPython>=4.2.0
+# pyenchant>=3.2.0   # spell checking -- enable in Phase 2
+# Pillow>=10.0.0      # image insertion -- enable in Phase 3

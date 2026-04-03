@@ -1,0 +1,799 @@
+"""ArcScan main window frame.
+
+Responsibilities:
+- Compose the editor, menu bar, toolbars, and status bar.
+- Own all menu/toolbar event handlers.
+- Keep document state (current path, dirty flag).
+- Persist view preferences (toolbar/status bar visibility) via wx.Config.
+- Update the frame title to reflect current document and dirty state.
+- Update the status bar on caret movement, zoom change, and document edits.
+
+Layout strategy:
+    wx.Frame
+    ├─ wx.StatusBar          (SetStatusBar — positioned by frame)
+    └─ wx.Panel (main_panel)
+       └─ wx.BoxSizer (vertical)
+          ├─ wx.ToolBar  Standard toolbar
+          ├─ wx.ToolBar  Formatting toolbar
+          └─ ArcScanEditor (fills remaining space)
+
+Both toolbars are children of main_panel so they can be shown/hidden
+via the sizer without disturbing the frame's built-in toolbar slot.
+"""
+
+import os
+import sys
+import wx
+import wx.adv
+
+from arcscan.app       import APP_NAME, CONFIG_PATH
+from arcscan           import ids as ID
+from arcscan.editor    import ArcScanEditor
+from arcscan.statusbar import ArcScanStatusBar
+from arcscan.menubar   import build_menubar
+from arcscan.toolbar   import build_standard_toolbar, build_formatting_toolbar
+
+# Wildcard string for the open/save file dialogs.
+FILE_WILDCARD = (
+    "Rich Text Format (*.rtf)|*.rtf|"
+    "Plain Text (*.txt)|*.txt|"
+    "All files (*.*)|*.*"
+)
+
+# wx.Config keys (relative to CONFIG_PATH set in __init__).
+KEY_TOOLBAR_STANDARD   = "View/StandardToolbar"
+KEY_TOOLBAR_FORMATTING = "View/FormattingToolbar"
+KEY_STATUSBAR          = "View/StatusBar"
+KEY_WIN_X              = "Window/X"
+KEY_WIN_Y              = "Window/Y"
+KEY_WIN_W              = "Window/Width"
+KEY_WIN_H              = "Window/Height"
+KEY_WIN_MAXIMISED      = "Window/Maximised"
+
+INITIAL_WIDTH  = 960
+INITIAL_HEIGHT = 700
+
+
+class MainFrame(wx.Frame):
+    """Top-level application window for ArcScan."""
+
+    def __init__(self) -> None:
+        super().__init__(None, title=APP_NAME,
+                         size=wx.Size(INITIAL_WIDTH, INITIAL_HEIGHT))
+
+        self._doc_path: str | None = None
+        # True while Alt is held alone; cleared when any other key is pressed.
+        self._alt_pending: bool = False
+        # Guards against the spurious EVT_TEXT that RICHEDIT50W fires when
+        # the control is first shown.  Set to True by _finish_startup() after
+        # the first event-loop iteration, once DiscardEdits() has been called.
+        self._doc_ready: bool = False
+
+        # wx.FileHistory for File > Recent Files.
+        self._file_history = wx.FileHistory(maxFiles=10)
+
+        # wx.Config — single instance shared across the app.
+        self._config = wx.Config(APP_NAME)
+        self._config.SetPath(CONFIG_PATH)
+        self._file_history.Load(self._config)
+
+        self._build_ui()
+        self._restore_view_prefs()
+        self._restore_window_geometry()
+
+        self.Bind(wx.EVT_CLOSE,      self._on_close)
+        self.Bind(wx.EVT_CHAR_HOOK,  self._on_char_hook)
+
+        # Defer clearing RICHEDIT's initial modification state until the
+        # first event-loop iteration so any startup EVT_TEXT is discarded.
+        wx.CallAfter(self._finish_startup)
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        # Status bar — SetStatusBar positions it at the bottom automatically.
+        self._statusbar = ArcScanStatusBar(self)
+        self.SetStatusBar(self._statusbar)
+
+        # Main panel — fills the client area above the status bar.
+        self._main_panel = wx.Panel(self)
+
+        # Both toolbars are children of the panel so they participate in
+        # the panel's sizer layout (hide/show works correctly).
+        self._tb_standard   = build_standard_toolbar(self._main_panel, self)
+        self._tb_formatting = build_formatting_toolbar(self._main_panel, self)
+
+        # Editor — also a child of the panel.
+        self._editor = ArcScanEditor(self._main_panel)
+
+        # Vertical sizer: standard toolbar, formatting toolbar, editor.
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(self._tb_standard,   0, wx.EXPAND)
+        sizer.Add(self._tb_formatting, 0, wx.EXPAND)
+        sizer.Add(self._editor,        1, wx.EXPAND)
+        self._main_panel.SetSizer(sizer)
+
+        # Menu bar — built after toolbars so View check-items can be synced.
+        mb = build_menubar(self, self._file_history)
+        self.SetMenuBar(mb)
+
+        # Wire up editor events.
+        self._editor.Bind(wx.EVT_TEXT,    self._on_text_changed)
+        self._editor.Bind(wx.EVT_LEFT_UP, self._on_caret_moved)
+        self._editor.Bind(wx.EVT_KEY_UP,  self._on_caret_moved)
+        # Alt key-up is used to activate the menu bar (lone Alt only).
+        self._editor.Bind(wx.EVT_KEY_UP,  self._on_editor_key_up)
+
+        self._update_title()
+        self._update_zoom_status()
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    def _restore_view_prefs(self) -> None:
+        cfg = self._config
+        show_std = cfg.ReadBool(KEY_TOOLBAR_STANDARD,   True)
+        show_fmt = cfg.ReadBool(KEY_TOOLBAR_FORMATTING, True)
+        show_sb  = cfg.ReadBool(KEY_STATUSBAR,          True)
+
+        self._tb_standard.Show(show_std)
+        self._tb_formatting.Show(show_fmt)
+        self._statusbar.Show(show_sb)
+        self._main_panel.Layout()
+
+        self._sync_view_menu_checkitems()
+
+    def _save_view_prefs(self) -> None:
+        cfg = self._config
+        cfg.WriteBool(KEY_TOOLBAR_STANDARD,   self._tb_standard.IsShown())
+        cfg.WriteBool(KEY_TOOLBAR_FORMATTING, self._tb_formatting.IsShown())
+        cfg.WriteBool(KEY_STATUSBAR,          self._statusbar.IsShown())
+        cfg.Flush()
+
+    def _restore_window_geometry(self) -> None:
+        cfg = self._config
+        if cfg.HasEntry(KEY_WIN_X):
+            x = cfg.ReadInt(KEY_WIN_X, 50)
+            y = cfg.ReadInt(KEY_WIN_Y, 50)
+            w = cfg.ReadInt(KEY_WIN_W, INITIAL_WIDTH)
+            h = cfg.ReadInt(KEY_WIN_H, INITIAL_HEIGHT)
+            self.SetPosition(wx.Point(x, y))
+            self.SetSize(wx.Size(w, h))
+        if cfg.ReadBool(KEY_WIN_MAXIMISED, False):
+            self.Maximize()
+
+    def _save_window_geometry(self) -> None:
+        cfg = self._config
+        if not self.IsMaximized():
+            pos  = self.GetPosition()
+            size = self.GetSize()
+            cfg.WriteInt(KEY_WIN_X, pos.x)
+            cfg.WriteInt(KEY_WIN_Y, pos.y)
+            cfg.WriteInt(KEY_WIN_W, size.width)
+            cfg.WriteInt(KEY_WIN_H, size.height)
+        cfg.WriteBool(KEY_WIN_MAXIMISED, self.IsMaximized())
+        cfg.Flush()
+
+    # ------------------------------------------------------------------
+    # Title and status bar
+    # ------------------------------------------------------------------
+
+    def _update_title(self) -> None:
+        name  = os.path.basename(self._doc_path) if self._doc_path else "Untitled"
+        dirty = " *" if self._editor.IsModified() else ""
+        self.SetTitle(f"{APP_NAME} \u2014 {name}{dirty}")
+
+    def _update_status_position(self) -> None:
+        """Compute line/col from raw text and update the status bar field."""
+        try:
+            caret = self._editor.GetInsertionPoint()  # 0-based insertion point
+            text  = self._editor.GetValue()
+            caret = max(0, min(caret, len(text)))
+            text_to_caret = text[:caret]
+            line    = text_to_caret.count("\n") + 1
+            last_nl = text_to_caret.rfind("\n")
+            # Column is 1-based: chars after last newline, or pos+1 on first line.
+            col = (caret - last_nl) if last_nl >= 0 else (caret + 1)
+            self._statusbar.set_position(line, col)
+        except Exception:
+            pass
+
+    def _update_word_count(self) -> None:
+        text  = self._editor.GetValue()
+        words = len(text.split()) if text.strip() else 0
+        self._statusbar.set_word_count(words)
+
+    def _update_zoom_status(self) -> None:
+        pct = round(self._editor.get_zoom() * 100)
+        self._statusbar.set_zoom(pct)
+
+    def _sync_view_menu_checkitems(self) -> None:
+        """Keep View menu check-items in sync with actual widget visibility."""
+        mb = self.GetMenuBar()
+        if mb is None:
+            return
+        mb.Check(ID.ID_VIEW_TOOLBAR_STANDARD,   self._tb_standard.IsShown())
+        mb.Check(ID.ID_VIEW_TOOLBAR_FORMATTING, self._tb_formatting.IsShown())
+        mb.Check(ID.ID_VIEW_STATUSBAR,          self._statusbar.IsShown())
+
+    # ------------------------------------------------------------------
+    # Document state helpers
+    # ------------------------------------------------------------------
+
+    def _prompt_save_if_dirty(self) -> bool:
+        """Prompt to save if modified. Returns False if user cancelled.
+
+        If the editor has been modified but its content is now empty, the
+        user typed and then deleted everything — treat that as no changes
+        worth saving and allow the operation to proceed silently.
+        """
+        if not self._editor.IsModified():
+            return True
+        if not self._editor.GetValue().strip():
+            # Content is empty — nothing to save, reset flag and continue.
+            self._editor.DiscardEdits()
+            return True
+        name   = os.path.basename(self._doc_path) if self._doc_path else "Untitled"
+        result = wx.MessageBox(
+            f'Do you want to save changes to "{name}"?',
+            APP_NAME,
+            wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION,
+            self,
+        )
+        if result == wx.YES:
+            return self._do_save()
+        if result == wx.CANCEL:
+            return False
+        return True  # NO — discard changes
+
+    def _do_save(self) -> bool:
+        """Save to current path, or fall back to Save As. Returns success."""
+        if self._doc_path:
+            ok = self._editor.save_file(self._doc_path)
+            if ok:
+                self._file_history.AddFileToHistory(self._doc_path)
+                self._file_history.Save(self._config)
+                self._update_title()
+                self._statusbar.set_status(os.path.basename(self._doc_path))
+            return ok
+        return self._do_save_as()
+
+    def _do_save_as(self) -> bool:
+        """Show Save As dialog and save. Returns success."""
+        default = os.path.basename(self._doc_path) if self._doc_path else "Untitled.rtf"
+        dlg = wx.FileDialog(
+            self,
+            message="Save As",
+            defaultFile=default,
+            wildcard=FILE_WILDCARD,
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            path = dlg.GetPath()
+            dlg.Destroy()
+            ok = self._editor.save_file(path)
+            if ok:
+                self._doc_path = path
+                self._file_history.AddFileToHistory(path)
+                self._file_history.Save(self._config)
+                self._update_title()
+                self._statusbar.set_status(os.path.basename(path))
+            return ok
+        dlg.Destroy()
+        return False
+
+    # ------------------------------------------------------------------
+    # Internal event handlers
+    # ------------------------------------------------------------------
+
+    def _on_char_hook(self, event: wx.KeyEvent) -> None:
+        """Keyboard pre-filter for menu-bar accessibility on Windows.
+
+        Responsibilities
+        ----------------
+        1. Alt alone  → start tracking; activate menu bar on Alt *release*
+           (handled in _on_editor_key_up) so that Alt+key combos such as
+           Alt+F4 are not accidentally intercepted.
+        2. Alt+F4     → close the application (WM_SYSKEYDOWN is consumed by
+           the child editor before Windows can post WM_SYSCOMMAND SC_CLOSE).
+        3. F10 alone  → activate menu bar immediately (standard Windows).
+        4. Any other key while Alt is tracked → cancel pending activation.
+        """
+        if sys.platform != "win32":
+            event.Skip()
+            return
+
+        key      = event.GetKeyCode()
+        no_ctrl  = not event.ControlDown()
+        no_shift = not event.ShiftDown()
+
+        # Alt+F4 — close (system shortcut; must be forwarded explicitly
+        # because the editor consumes WM_SYSKEYDOWN).
+        if key == wx.WXK_F4 and event.AltDown() and no_ctrl and no_shift:
+            self._alt_pending = False
+            self.Close()
+            return
+
+        # Any key pressed while Alt is held cancels lone-Alt tracking.
+        if event.AltDown() and key not in (wx.WXK_ALT, wx.WXK_SHIFT, wx.WXK_CONTROL):
+            self._alt_pending = False
+            event.Skip()
+            return
+
+        # F10 alone — activate menu bar immediately on key-down.
+        if key == wx.WXK_F10 and no_ctrl and no_shift and not event.AltDown():
+            import ctypes
+            ctypes.windll.user32.PostMessageW(
+                self.GetHandle(), 0x0112, 0xF100, 0  # WM_SYSCOMMAND SC_KEYMENU
+            )
+            return
+
+        # Alt pressed alone — begin tracking; menu fires on release.
+        if key == wx.WXK_ALT and no_ctrl and no_shift:
+            self._alt_pending = True
+            event.Skip()  # Let native handling proceed for other Alt uses.
+            return
+
+        event.Skip()
+
+    def _on_editor_key_up(self, event: wx.KeyEvent) -> None:
+        """Activate the menu bar when Alt is released without another key."""
+        if (
+            sys.platform == "win32"
+            and event.GetKeyCode() == wx.WXK_ALT
+            and self._alt_pending
+        ):
+            self._alt_pending = False
+            import ctypes
+            ctypes.windll.user32.PostMessageW(
+                self.GetHandle(), 0x0112, 0xF100, 0  # WM_SYSCOMMAND SC_KEYMENU
+            )
+            return  # Consumed — do not call Skip().
+        self._alt_pending = False
+        event.Skip()
+
+    def _on_close(self, event: wx.CloseEvent) -> None:
+        if event.CanVeto() and not self._prompt_save_if_dirty():
+            event.Veto()
+            return
+        self._save_view_prefs()
+        self._save_window_geometry()
+        self._file_history.Save(self._config)
+        self.Destroy()
+
+    def _finish_startup(self) -> None:
+        """Called on the first event-loop iteration after the frame is shown.
+
+        RICHEDIT50W sets its internal modification flag during its own Win32
+        initialisation, which fires EVT_TEXT before the user touches the
+        document.  Calling DiscardEdits() here resets that flag, then we set
+        _doc_ready = True so that subsequent EVT_TEXT events are treated as
+        real user changes.
+        """
+        self._editor.DiscardEdits()
+        self._doc_ready = True
+        self._update_title()   # Ensure title shows no '*' on startup.
+
+    def _on_text_changed(self, event: wx.Event) -> None:
+        # Ignore EVT_TEXT fired before startup is fully complete (e.g.
+        # RICHEDIT50W's internal initialisation event on first Show()).
+        if not self._doc_ready:
+            event.Skip()
+            return
+        self._update_title()
+        self._update_word_count()
+        event.Skip()
+
+    def _on_caret_moved(self, event: wx.Event) -> None:
+        self._update_status_position()
+        event.Skip()
+
+    # ==================================================================
+    # Menu / toolbar event handlers
+    # All are public so menubar.py / toolbar.py can bind them.
+    # ==================================================================
+
+    # --- File ---------------------------------------------------------
+
+    def on_file_new(self, _event: wx.Event) -> None:
+        if not self._prompt_save_if_dirty():
+            return
+        self._editor.new_document()
+        self._doc_path = None
+        self._update_title()
+        self._statusbar.set_status("Ready")
+        self._update_word_count()
+
+    def on_file_open(self, _event: wx.Event) -> None:
+        if not self._prompt_save_if_dirty():
+            return
+        dlg = wx.FileDialog(
+            self,
+            message="Open Document",
+            wildcard=FILE_WILDCARD,
+            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            path = dlg.GetPath()
+            dlg.Destroy()
+            if self._editor.load_file(path):
+                self._doc_path = path
+                self._file_history.AddFileToHistory(path)
+                self._file_history.Save(self._config)
+                self._update_title()
+                self._statusbar.set_status(os.path.basename(path))
+                self._update_word_count()
+            else:
+                wx.MessageBox(f"Could not open:\n{path}",
+                              APP_NAME, wx.OK | wx.ICON_ERROR, self)
+        else:
+            dlg.Destroy()
+
+    def on_file_save(self, _event: wx.Event) -> None:
+        self._do_save()
+
+    def on_file_save_as(self, _event: wx.Event) -> None:
+        self._do_save_as()
+
+    def on_file_history(self, event: wx.CommandEvent) -> None:
+        idx  = event.GetId() - wx.ID_FILE1
+        path = self._file_history.GetHistoryFile(idx)
+        if not os.path.exists(path):
+            wx.MessageBox(f"File not found:\n{path}",
+                          APP_NAME, wx.OK | wx.ICON_ERROR, self)
+            self._file_history.RemoveFileFromHistory(idx)
+            return
+        if not self._prompt_save_if_dirty():
+            return
+        if self._editor.load_file(path):
+            self._doc_path = path
+            self._update_title()
+            self._statusbar.set_status(os.path.basename(path))
+            self._update_word_count()
+
+    def on_file_page_setup(self, _event: wx.Event) -> None:
+        wx.MessageBox("Page Setup \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_file_print_preview(self, _event: wx.Event) -> None:
+        wx.MessageBox("Print Preview \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_file_print(self, _event: wx.Event) -> None:
+        wx.MessageBox("Print \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_file_exit(self, _event: wx.Event) -> None:
+        self.Close()
+
+    # --- Edit ---------------------------------------------------------
+
+    def on_edit_undo(self, _event: wx.Event) -> None:
+        if self._editor.CanUndo():
+            self._editor.Undo()
+
+    def on_edit_redo(self, _event: wx.Event) -> None:
+        if self._editor.CanRedo():
+            self._editor.Redo()
+
+    def on_edit_cut(self, _event: wx.Event) -> None:
+        self._editor.Cut()
+
+    def on_edit_copy(self, _event: wx.Event) -> None:
+        self._editor.Copy()
+
+    def on_edit_paste(self, _event: wx.Event) -> None:
+        self._editor.Paste()
+
+    def on_edit_paste_special(self, _event: wx.Event) -> None:
+        wx.MessageBox("Paste Special \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_edit_select_all(self, _event: wx.Event) -> None:
+        self._editor.SelectAll()
+
+    def on_edit_find(self, _event: wx.Event) -> None:
+        wx.MessageBox("Find \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_edit_find_replace(self, _event: wx.Event) -> None:
+        wx.MessageBox("Find & Replace \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    # --- View ---------------------------------------------------------
+
+    def on_view_toolbar_standard(self, _event: wx.Event) -> None:
+        self._tb_standard.Show(not self._tb_standard.IsShown())
+        self._main_panel.Layout()
+        self._sync_view_menu_checkitems()
+        self._save_view_prefs()
+
+    def on_view_toolbar_formatting(self, _event: wx.Event) -> None:
+        self._tb_formatting.Show(not self._tb_formatting.IsShown())
+        self._main_panel.Layout()
+        self._sync_view_menu_checkitems()
+        self._save_view_prefs()
+
+    def on_view_statusbar(self, _event: wx.Event) -> None:
+        self._statusbar.Show(not self._statusbar.IsShown())
+        self.SendSizeEvent()
+        self._sync_view_menu_checkitems()
+        self._save_view_prefs()
+
+    def on_view_mode(self, event: wx.CommandEvent) -> None:
+        names = {
+            ID.ID_VIEW_DRAFT:   "Draft",
+            ID.ID_VIEW_PRINT:   "Print",
+            ID.ID_VIEW_WEB:     "Web",
+            ID.ID_VIEW_OUTLINE: "Outline",
+        }
+        name = names.get(event.GetId(), "Unknown")
+        wx.MessageBox(f"{name} View \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_zoom_in(self, _event: wx.Event) -> None:
+        self._editor.zoom_in()
+        self._update_zoom_status()
+
+    def on_zoom_out(self, _event: wx.Event) -> None:
+        self._editor.zoom_out()
+        self._update_zoom_status()
+
+    def on_zoom_reset(self, _event: wx.Event) -> None:
+        self._editor.zoom_reset()
+        self._update_zoom_status()
+
+    # --- Insert -------------------------------------------------------
+
+    def on_insert_table(self, _event: wx.Event) -> None:
+        wx.MessageBox("Insert Table \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_tab_stop(self, _event: wx.Event) -> None:
+        self._editor.WriteText("\t")
+
+    def on_insert_para(self, _event: wx.Event) -> None:
+        self._editor.Newline()
+
+    def on_insert_page_break(self, _event: wx.Event) -> None:
+        wx.MessageBox("Page Break \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_image(self, _event: wx.Event) -> None:
+        wx.MessageBox("Insert Image \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_symbol(self, _event: wx.Event) -> None:
+        wx.MessageBox("Insert Symbol \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_hyperlink(self, _event: wx.Event) -> None:
+        wx.MessageBox("Insert Hyperlink \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_footnote(self, _event: wx.Event) -> None:
+        wx.MessageBox("Footnote \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_endnote(self, _event: wx.Event) -> None:
+        wx.MessageBox("Endnote \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_insert_datetime(self, _event: wx.Event) -> None:
+        import datetime
+        now = datetime.datetime.now().strftime("%d %B %Y  %H:%M")
+        self._editor.WriteText(now)
+
+    # --- Format -------------------------------------------------------
+
+    def on_format_bold(self, _event: wx.Event) -> None:
+        self._editor.ApplyBoldToSelection()
+
+    def on_format_italic(self, _event: wx.Event) -> None:
+        self._editor.ApplyItalicToSelection()
+
+    def on_format_underline(self, _event: wx.Event) -> None:
+        self._editor.ApplyUnderlineToSelection()
+
+    def on_format_strikethrough(self, _event: wx.Event) -> None:
+        r = self._editor.GetSelectionRange()
+        if not r.IsValid() or r.GetLength() == 0:
+            return
+        attr = rt.RichTextAttr()
+        attr.SetFlags(wx.TEXT_ATTR_EFFECTS)
+        self._editor.GetStyleForRange(r, attr)
+        effects  = attr.GetTextEffects()
+        is_strike = bool(effects & wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)
+        new_attr = rt.RichTextAttr()
+        new_attr.SetFlags(wx.TEXT_ATTR_EFFECTS)
+        if is_strike:
+            new_effects = effects & ~wx.TEXT_ATTR_EFFECT_STRIKETHROUGH
+        else:
+            new_effects = effects | wx.TEXT_ATTR_EFFECT_STRIKETHROUGH
+        new_attr.SetTextEffects(new_effects)
+        new_attr.SetTextEffectFlags(wx.TEXT_ATTR_EFFECT_STRIKETHROUGH)
+        self._editor.SetStyleEx(r, new_attr)
+
+    def on_format_font(self, _event: wx.Event) -> None:  # noqa: ID_FORMAT_FONT
+        """Open the system Font dialog and apply the chosen font."""
+        font_data = wx.FontData()
+        font_data.EnableEffects(True)
+        attr = rt.RichTextAttr()
+        r = self._editor.GetSelectionRange()
+        if r.IsValid() and r.GetLength() > 0:
+            self._editor.GetStyleForRange(r, attr)
+        else:
+            attr = self._editor.GetDefaultStyleEx()
+        if attr.HasFont():
+            font_data.SetInitialFont(attr.GetFont())
+        dlg = wx.FontDialog(self, font_data)
+        if dlg.ShowModal() == wx.ID_OK:
+            chosen   = dlg.GetFontData().GetChosenFont()
+            new_attr = rt.RichTextAttr()
+            new_attr.SetFont(chosen)
+            if r.IsValid() and r.GetLength() > 0:
+                self._editor.SetStyleEx(r, new_attr)
+            else:
+                self._editor.SetDefaultStyle(new_attr)
+        dlg.Destroy()
+
+    def on_format_paragraph(self, _event: wx.Event) -> None:
+        flags = (rt.RICHTEXT_FORMAT_INDENTS_SPACING | rt.RICHTEXT_FORMAT_TABS)
+        dlg   = rt.RichTextFormattingDialog(flags, self)
+        dlg.GetStyle().Copy(self._editor.GetDefaultStyleEx())
+        if dlg.ShowModal() == wx.ID_OK:
+            r = self._editor.GetSelectionRange()
+            if r.IsValid() and r.GetLength() > 0:
+                self._editor.SetStyleEx(r, dlg.GetStyle())
+            else:
+                self._editor.SetDefaultStyle(dlg.GetStyle())
+        dlg.Destroy()
+
+    def on_format_bullets(self, _event: wx.Event) -> None:
+        dlg = rt.RichTextFormattingDialog(rt.RICHTEXT_FORMAT_BULLETS, self)
+        dlg.GetStyle().Copy(self._editor.GetDefaultStyleEx())
+        if dlg.ShowModal() == wx.ID_OK:
+            r = self._editor.GetSelectionRange()
+            if r.IsValid() and r.GetLength() > 0:
+                self._editor.SetStyleEx(r, dlg.GetStyle())
+            else:
+                self._editor.SetDefaultStyle(dlg.GetStyle())
+        dlg.Destroy()
+
+    def on_format_borders(self, _event: wx.Event) -> None:
+        wx.MessageBox("Borders and Shading \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_format_styles(self, _event: wx.Event) -> None:
+        wx.MessageBox("Styles editor \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    # --- Formatting toolbar controls ----------------------------------
+
+    def on_tb_font_name(self, event: wx.CommandEvent) -> None:
+        name = event.GetString().strip()
+        if not name:
+            return
+        attr = rt.RichTextAttr()
+        attr.SetFontFaceName(name)
+        r = self._editor.GetSelectionRange()
+        if r.IsValid() and r.GetLength() > 0:
+            self._editor.SetStyleEx(r, attr)
+        else:
+            self._editor.SetDefaultStyle(attr)
+        self._editor.SetFocus()
+
+    def on_tb_font_size(self, event: wx.CommandEvent) -> None:
+        try:
+            size = int(event.GetString().strip())
+        except (ValueError, TypeError):
+            return
+        if not (1 <= size <= 999):
+            return
+        attr = rt.RichTextAttr()
+        attr.SetFontSize(size)
+        r = self._editor.GetSelectionRange()
+        if r.IsValid() and r.GetLength() > 0:
+            self._editor.SetStyleEx(r, attr)
+        else:
+            self._editor.SetDefaultStyle(attr)
+        self._editor.SetFocus()
+
+    def on_tb_heading(self, event: wx.CommandEvent) -> None:
+        level = event.GetSelection()   # 0 = Normal, 1-6 = Heading N
+        self._editor.apply_heading(level)
+        self._editor.SetFocus()
+
+    def on_tb_style(self, event: wx.CommandEvent) -> None:
+        name = event.GetString()
+        if name:
+            self._editor.apply_named_style(name)
+        self._editor.SetFocus()
+
+    # --- Tools --------------------------------------------------------
+
+    def on_tools_spell_check(self, _event: wx.Event) -> None:
+        wx.MessageBox("Spell Check \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_tools_dict_lookup(self, _event: wx.Event) -> None:
+        wx.MessageBox("Dictionary Lookup \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_tools_word_count(self, _event: wx.Event) -> None:
+        text  = self._editor.GetValue()
+        words = len(text.split()) if text.strip() else 0
+        chars = len(text)
+        paras = max(1, text.count("\n") + 1) if text else 0
+        wx.MessageBox(
+            f"Words:          {words}\n"
+            f"Characters:     {chars}\n"
+            f"Paragraphs:     {paras}",
+            "Word Count",
+            wx.OK | wx.ICON_INFORMATION,
+            self,
+        )
+
+    def on_tools_preferences(self, _event: wx.Event) -> None:
+        wx.MessageBox("Preferences \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    # --- Help ---------------------------------------------------------
+
+    def on_help_manual(self, _event: wx.Event) -> None:
+        wx.MessageBox("User Manual \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_help_quick_start(self, _event: wx.Event) -> None:
+        wx.MessageBox("Quick Start Guide \u2014 coming in a future release.",
+                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+
+    def on_help_keystrokes(self, _event: wx.Event) -> None:
+        shortcuts = (
+            "Ctrl+N          New document\n"
+            "Ctrl+O          Open document\n"
+            "Ctrl+S          Save\n"
+            "Ctrl+Shift+S    Save As\n"
+            "Ctrl+P          Print\n"
+            "Ctrl+Z          Undo\n"
+            "Ctrl+Y          Redo\n"
+            "Ctrl+X          Cut\n"
+            "Ctrl+C          Copy\n"
+            "Ctrl+V          Paste\n"
+            "Ctrl+A          Select All\n"
+            "Ctrl+F          Find\n"
+            "Ctrl+H          Find & Replace\n"
+            "Ctrl+B          Bold\n"
+            "Ctrl+I          Italic\n"
+            "Ctrl+U          Underline\n"
+            "Ctrl+Shift+K    Strikethrough\n"
+            "Ctrl+K          Insert Hyperlink\n"
+            "Ctrl++          Zoom In\n"
+            "Ctrl+-          Zoom Out\n"
+            "Ctrl+0          Reset Zoom\n"
+            "F7              Spell Check\n"
+            "Ctrl+Shift+D    Dictionary Lookup\n"
+            "Ctrl+Shift+W    Word Count\n"
+            "Ctrl+,          Preferences\n"
+            "F1              User Manual\n"
+            "Alt+F4          Exit\n"
+        )
+        wx.MessageBox(shortcuts, "Keystroke Reference", wx.OK, self)
+
+    def on_help_about(self, _event: wx.Event) -> None:
+        info = wx.adv.AboutDialogInfo()
+        info.SetName(APP_NAME)
+        info.SetVersion("1.0.0")
+        info.SetDescription(
+            "An accessible rich-text word processor\n"
+            "built with Python and wxPython."
+        )
+        info.SetCopyright("\u00a9 2026 DeenadayalanMoodley")
+        info.SetWebSite("https://github.com/DeenadayalanMoodley/ArcScan")
+        info.SetLicence(
+            "Released under the licence included with this distribution."
+        )
+        wx.adv.AboutBox(info, self)
