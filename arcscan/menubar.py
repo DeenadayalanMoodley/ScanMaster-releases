@@ -189,10 +189,12 @@ def _build_insert_menu(frame: wx.Frame) -> wx.Menu:
 def _build_format_menu(frame: wx.Frame) -> wx.Menu:
     m = wx.Menu()
 
-    m.AppendCheckItem(wx.ID_BOLD,   "&Bold\tCtrl+B",               "Apply bold formatting")
-    m.AppendCheckItem(wx.ID_ITALIC, "&Italic\tCtrl+I",             "Apply italic formatting")
-    m.AppendCheckItem(wx.ID_UNDERLINE,
-                           "&Underline\tCtrl+U",          "Apply underline formatting")
+    # Store references so EVT_MENU_OPEN can directly set the check state.
+    # EVT_UPDATE_UI alone is not reliable for these IDs on Windows because
+    # RICHEDIT50W intercepts the standard wx stock-ID update events.
+    frame._mi_bold      = m.AppendCheckItem(ID.ID_FORMAT_BOLD,      "&Bold\tCtrl+B",      "Apply bold formatting")
+    frame._mi_italic    = m.AppendCheckItem(ID.ID_FORMAT_ITALIC,    "&Italic\tCtrl+I",    "Apply italic formatting")
+    frame._mi_underline = m.AppendCheckItem(ID.ID_FORMAT_UNDERLINE, "&Underline\tCtrl+U", "Apply underline formatting")
     m.Append(ID.ID_FORMAT_STRIKETHROUGH,
                            "Strike&through\tCtrl+Shift+K","Apply strikethrough formatting")
     m.AppendSeparator()
@@ -206,9 +208,9 @@ def _build_format_menu(frame: wx.Frame) -> wx.Menu:
     m.AppendSeparator()
     m.Append(ID.ID_FORMAT_STYLES, "&Styles...",           "Manage paragraph and character styles")
 
-    frame.Bind(wx.EVT_MENU, frame.on_format_bold,            id=wx.ID_BOLD)
-    frame.Bind(wx.EVT_MENU, frame.on_format_italic,          id=wx.ID_ITALIC)
-    frame.Bind(wx.EVT_MENU, frame.on_format_underline,       id=wx.ID_UNDERLINE)
+    frame.Bind(wx.EVT_MENU, frame.on_format_bold,            id=ID.ID_FORMAT_BOLD)
+    frame.Bind(wx.EVT_MENU, frame.on_format_italic,          id=ID.ID_FORMAT_ITALIC)
+    frame.Bind(wx.EVT_MENU, frame.on_format_underline,       id=ID.ID_FORMAT_UNDERLINE)
     frame.Bind(wx.EVT_MENU, frame.on_format_strikethrough,   id=ID.ID_FORMAT_STRIKETHROUGH)
     frame.Bind(wx.EVT_MENU, frame.on_format_font,            id=ID.ID_FORMAT_FONT)
     frame.Bind(wx.EVT_MENU, frame.on_format_paragraph,       id=ID.ID_FORMAT_PARAGRAPH)

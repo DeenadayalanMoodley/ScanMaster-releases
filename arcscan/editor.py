@@ -32,6 +32,32 @@ if wx.Platform == "__WXMSW__":
     _PFM_NUMBERING    = 0x00000020
     _PFN_BULLET       = 0x0001
 
+    # Character formatting constants (EM_GETCHARFORMAT / EM_SETCHARFORMAT)
+    _EM_GETCHARFORMAT = 0x043A   # WM_USER + 58
+    _EM_SETCHARFORMAT = 0x0444   # WM_USER + 68
+    _SCF_SELECTION    = 0x0001   # Apply to current selection / caret
+    _CFM_BOLD         = 0x00000001
+    _CFM_ITALIC       = 0x00000002
+    _CFM_UNDERLINE    = 0x00000004
+    _CFE_BOLD         = 0x00000001
+    _CFE_ITALIC       = 0x00000002
+    _CFE_UNDERLINE    = 0x00000004
+
+    class _CHARFORMATW(_ctypes.Structure):
+        """CHARFORMATW — first 12 meaningful fields are cbSize/dwMask/dwEffects.
+        The full layout (to match sizeof=92) is declared so cbSize is correct."""
+        _fields_ = [
+            ("cbSize",          _ctypes.c_uint),
+            ("dwMask",          _ctypes.c_uint),
+            ("dwEffects",       _ctypes.c_uint),
+            ("yHeight",         _ctypes.c_int),
+            ("yOffset",         _ctypes.c_int),
+            ("crTextColor",     _ctypes.c_uint),
+            ("bCharSet",        _ctypes.c_ubyte),
+            ("bPitchAndFamily", _ctypes.c_ubyte),
+            ("szFaceName",      _ctypes.c_wchar * 32),
+        ]
+
     class _PARAFORMAT2(_ctypes.Structure):
         _fields_ = [
             ("cbSize",           _ctypes.c_uint),
@@ -231,7 +257,7 @@ class ArcScanEditor(wx.TextCtrl):
         pf = _PARAFORMAT2()
         pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
         _ctypes.windll.user32.SendMessageW(
-            self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.addressof(pf)
+            self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.byref(pf)
         )
         return bool(pf.dwMask & _PFM_NUMBERING) and pf.wNumbering == _PFN_BULLET
 
@@ -312,8 +338,45 @@ class ArcScanEditor(wx.TextCtrl):
         pf.dwMask    = _PFM_NUMBERING
         pf.wNumbering = _PFN_BULLET if enable else 0
         _ctypes.windll.user32.SendMessageW(
-            self.GetHandle(), _EM_SETPARAFORMAT, 0, _ctypes.addressof(pf)
+            self.GetHandle(), _EM_SETPARAFORMAT, 0, _ctypes.byref(pf)
         )
+
+    def is_bold(self) -> bool:
+        """Return True if the current caret/selection character format is bold."""
+        if wx.Platform == "__WXMSW__":
+            return bool(self._get_cf_effects() & _CFE_BOLD)
+        f = self.get_char_attr().GetFont()
+        return f.IsOk() and f.GetWeight() == wx.FONTWEIGHT_BOLD
+
+    def is_italic(self) -> bool:
+        """Return True if the current caret/selection character format is italic."""
+        if wx.Platform == "__WXMSW__":
+            return bool(self._get_cf_effects() & _CFE_ITALIC)
+        f = self.get_char_attr().GetFont()
+        return f.IsOk() and f.GetStyle() == wx.FONTSTYLE_ITALIC
+
+    def is_underline(self) -> bool:
+        """Return True if the current caret/selection character format is underlined."""
+        if wx.Platform == "__WXMSW__":
+            return bool(self._get_cf_effects() & _CFE_UNDERLINE)
+        f = self.get_char_attr().GetFont()
+        return f.IsOk() and f.GetUnderlined()
+
+    def _get_cf_effects(self) -> int:
+        """Read dwEffects from EM_GETCHARFORMAT(SCF_SELECTION).
+
+        Returns the character effects flags for the current selection or
+        (when nothing is selected) the current typing format at the caret.
+        This is the authoritative RICHEDIT50W way to query bold/italic/underline
+        state — it is correct at end-of-document, after explicit format toggles,
+        and after cursor movement into differently-styled text.
+        """
+        cf = _CHARFORMATW()
+        cf.cbSize = _ctypes.sizeof(_CHARFORMATW)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf)
+        )
+        return cf.dwEffects
 
     def _toggle_font_style(
         self,
@@ -322,30 +385,84 @@ class ArcScanEditor(wx.TextCtrl):
         underline_toggle: bool = False,
     ) -> None:
         start, end = self.GetSelection()
-        if start == end:
-            return
-        attr = wx.TextAttr()
-        if not self.GetStyle(start, attr):
-            return
-        font = attr.GetFont()
-        if not font.IsOk():
-            font = self.GetFont()
-        if weight_toggle:
-            font.SetWeight(
-                wx.FONTWEIGHT_NORMAL
-                if font.GetWeight() == wx.FONTWEIGHT_BOLD
-                else wx.FONTWEIGHT_BOLD
-            )
-        if italic_toggle:
-            font.SetStyle(
-                wx.FONTSTYLE_NORMAL
-                if font.GetStyle() == wx.FONTSTYLE_ITALIC
-                else wx.FONTSTYLE_ITALIC
-            )
-        if underline_toggle:
-            font.SetUnderlined(not font.GetUnderlined())
-        attr.SetFont(font)
-        self.SetStyle(start, end, attr)
+        has_selection = start != end
+
+        if has_selection:
+            # Apply to the explicit selection via wx SetStyle.
+            attr = wx.TextAttr()
+            if not self.GetStyle(start, attr):
+                return
+            font = attr.GetFont()
+            if not font.IsOk():
+                font = self.GetFont()
+            if weight_toggle:
+                font.SetWeight(
+                    wx.FONTWEIGHT_NORMAL
+                    if font.GetWeight() == wx.FONTWEIGHT_BOLD
+                    else wx.FONTWEIGHT_BOLD
+                )
+            if italic_toggle:
+                font.SetStyle(
+                    wx.FONTSTYLE_NORMAL
+                    if font.GetStyle() == wx.FONTSTYLE_ITALIC
+                    else wx.FONTSTYLE_ITALIC
+                )
+            if underline_toggle:
+                font.SetUnderlined(not font.GetUnderlined())
+            attr.SetFont(font)
+            self.SetStyle(start, end, attr)
+        else:
+            if wx.Platform == "__WXMSW__":
+                # No selection: toggle the current typing char format via
+                # EM_SETCHARFORMAT(SCF_SELECTION).  This updates RICHEDIT50W's
+                # internal current char format so that EM_GETCHARFORMAT(SCF_SELECTION)
+                # immediately reflects the new state — wx's SetDefaultStyle does not.
+                effects = self._get_cf_effects()
+                cf = _CHARFORMATW()
+                cf.cbSize = _ctypes.sizeof(_CHARFORMATW)
+                if weight_toggle:
+                    cf.dwMask |= _CFM_BOLD
+                    new_bold = not bool(effects & _CFE_BOLD)
+                    if new_bold:
+                        cf.dwEffects |= _CFE_BOLD
+                if italic_toggle:
+                    cf.dwMask |= _CFM_ITALIC
+                    new_italic = not bool(effects & _CFE_ITALIC)
+                    if new_italic:
+                        cf.dwEffects |= _CFE_ITALIC
+                if underline_toggle:
+                    cf.dwMask |= _CFM_UNDERLINE
+                    new_underline = not bool(effects & _CFE_UNDERLINE)
+                    if new_underline:
+                        cf.dwEffects |= _CFE_UNDERLINE
+                _ctypes.windll.user32.SendMessageW(
+                    self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION,
+                    _ctypes.byref(cf)
+                )
+            else:
+                # Non-Windows fallback.
+                attr = wx.TextAttr()
+                if not self.GetStyle(start, attr):
+                    return
+                font = attr.GetFont()
+                if not font.IsOk():
+                    font = self.GetFont()
+                if weight_toggle:
+                    font.SetWeight(
+                        wx.FONTWEIGHT_NORMAL
+                        if font.GetWeight() == wx.FONTWEIGHT_BOLD
+                        else wx.FONTWEIGHT_BOLD
+                    )
+                if italic_toggle:
+                    font.SetStyle(
+                        wx.FONTSTYLE_NORMAL
+                        if font.GetStyle() == wx.FONTSTYLE_ITALIC
+                        else wx.FONTSTYLE_ITALIC
+                    )
+                if underline_toggle:
+                    font.SetUnderlined(not font.GetUnderlined())
+                attr.SetFont(font)
+                self.SetDefaultStyle(attr)
 
     # ------------------------------------------------------------------
     # Internal event handlers

@@ -58,6 +58,14 @@ ID_INSERT_DATETIME  = wx.NewIdRef()
 # ---------------------------------------------------------------------------
 # Format menu
 # ---------------------------------------------------------------------------
+# Bold/Italic/Underline intentionally use custom IDs rather than wx.ID_BOLD
+# etc.  wx.ID_BOLD/ITALIC/UNDERLINE are wxWidgets stock IDs: when they appear
+# in a menu command and the TextCtrl (RICHEDIT50W) has focus, wx routes the
+# WM_COMMAND to the TextCtrl first, which intercepts and consumes them before
+# our frame handler is ever reached.  Custom IDs bypass that routing entirely.
+ID_FORMAT_BOLD          = wx.NewIdRef()
+ID_FORMAT_ITALIC        = wx.NewIdRef()
+ID_FORMAT_UNDERLINE     = wx.NewIdRef()
 ID_FORMAT_STRIKETHROUGH     = wx.NewIdRef()
 ID_FORMAT_FONT              = wx.NewIdRef()
 ID_FORMAT_PARAGRAPH         = wx.NewIdRef()

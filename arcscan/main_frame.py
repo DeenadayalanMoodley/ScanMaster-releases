@@ -136,12 +136,21 @@ class MainFrame(wx.Frame):
         self._update_zoom_status()
         self._update_style_choice()
 
-        # EVT_UPDATE_UI for Bold/Italic/Underline toolbar toggle buttons so
-        # they reflect the cursor formatting.  Same IDs are shared by the
-        # Format menu items, so the menu checked-state is also kept in sync.
+        # EVT_UPDATE_UI keeps the toolbar toggle buttons (Bold/Italic/Underline)
+        # in sync with the caret formatting.  For the Format *menu* items we
+        # cannot rely on EVT_UPDATE_UI because RICHEDIT50W intercepts those
+        # stock IDs on Windows before our handler runs.  EVT_MENU_OPEN is used
+        # instead to set the check state directly just before the menu draws.
         self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,      id=wx.ID_BOLD)
         self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,    id=wx.ID_ITALIC)
         self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline, id=wx.ID_UNDERLINE)
+        # Custom IDs used by the Format menu (not stock IDs, so not intercepted
+        # by the TextCtrl).  EVT_UPDATE_UI for these is belt-and-braces;
+        # EVT_MENU_OPEN also sets check state directly for reliability.
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,      id=ID.ID_FORMAT_BOLD)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,    id=ID.ID_FORMAT_ITALIC)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline, id=ID.ID_FORMAT_UNDERLINE)
+        self.Bind(wx.EVT_MENU_OPEN, self._on_menu_open)
 
     # ------------------------------------------------------------------
     # Persistence
@@ -427,21 +436,36 @@ class MainFrame(wx.Frame):
 
     def _on_update_ui_bold(self, event: wx.UpdateUIEvent) -> None:
         try:
-            event.Check(self._editor.get_char_attr().GetFontWeight() == wx.FONTWEIGHT_BOLD)
+            event.Check(self._editor.is_bold())
         except Exception:
             event.Check(False)
 
     def _on_update_ui_italic(self, event: wx.UpdateUIEvent) -> None:
         try:
-            event.Check(self._editor.get_char_attr().GetFontStyle() == wx.FONTSTYLE_ITALIC)
+            event.Check(self._editor.is_italic())
         except Exception:
             event.Check(False)
 
     def _on_update_ui_underline(self, event: wx.UpdateUIEvent) -> None:
         try:
-            event.Check(self._editor.get_char_attr().GetFontUnderlined())
+            event.Check(self._editor.is_underline())
         except Exception:
             event.Check(False)
+
+    def _on_menu_open(self, event: wx.MenuEvent) -> None:
+        """Sync Bold/Italic/Underline check state just before any menu popup draws.
+
+        EVT_UPDATE_UI is unreliable for wx.ID_BOLD/ITALIC/UNDERLINE on Windows
+        because RICHEDIT50W intercepts those stock IDs before our handler runs.
+        Calling Check() directly in EVT_MENU_OPEN is the guaranteed alternative.
+        """
+        try:
+            self._mi_bold.Check(self._editor.is_bold())
+            self._mi_italic.Check(self._editor.is_italic())
+            self._mi_underline.Check(self._editor.is_underline())
+        except Exception:
+            pass
+        event.Skip()
 
     # ==================================================================
     # Menu / toolbar event handlers
