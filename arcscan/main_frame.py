@@ -22,7 +22,6 @@ via the sizer without disturbing the frame's built-in toolbar slot.
 """
 
 import os
-import sys
 import wx
 import wx.adv
 
@@ -33,7 +32,17 @@ from arcscan.statusbar import ArcScanStatusBar
 from arcscan.menubar   import build_menubar
 from arcscan.toolbar   import build_standard_toolbar, build_formatting_toolbar
 from arcscan.styles    import StyleRegistry
-from arcscan.dialogs   import ParagraphDialog, StylesDialog
+from arcscan.dialogs   import (
+    ParagraphDialog,
+    StylesDialog,
+    TableDialog,
+    HyperlinkDialog,
+    SymbolDialog,
+    NoteDialog,
+    WordCountDialog,
+    SpellCheckDialog,
+    PreferencesDialog,
+)
 
 # Wildcard string for the open/save file dialogs.
 FILE_WILDCARD = (
@@ -64,6 +73,9 @@ class MainFrame(wx.Frame):
                          size=wx.Size(INITIAL_WIDTH, INITIAL_HEIGHT))
 
         self._doc_path: str | None = None
+        # Find & Replace modeless dialog state.
+        self._find_data: wx.FindReplaceData | None = None
+        self._find_dlg:  wx.FindReplaceDialog | None = None
         # True while Alt is held alone; cleared when any other key is pressed.
         self._alt_pending: bool = False
         # Guards against the spurious EVT_TEXT that RICHEDIT50W fires when
@@ -151,6 +163,13 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,    id=ID.ID_FORMAT_ITALIC)
         self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline, id=ID.ID_FORMAT_UNDERLINE)
         self.Bind(wx.EVT_MENU_OPEN, self._on_menu_open)
+
+        # Find & Replace dialog events (modeless; fired on the parent frame).
+        self.Bind(wx.EVT_FIND,             self._on_find)
+        self.Bind(wx.EVT_FIND_NEXT,        self._on_find)
+        self.Bind(wx.EVT_FIND_REPLACE,     self._on_find_replace)
+        self.Bind(wx.EVT_FIND_REPLACE_ALL, self._on_find_replace_all)
+        self.Bind(wx.EVT_FIND_CLOSE,       self._on_find_close)
 
     # ------------------------------------------------------------------
     # Persistence
@@ -333,7 +352,7 @@ class MainFrame(wx.Frame):
     # ------------------------------------------------------------------
 
     def _on_char_hook(self, event: wx.KeyEvent) -> None:
-        """Keyboard pre-filter for menu-bar accessibility on Windows.
+        """Keyboard pre-filter for menu-bar accessibility.
 
         Responsibilities
         ----------------
@@ -345,10 +364,6 @@ class MainFrame(wx.Frame):
         3. F10 alone  → activate menu bar immediately (standard Windows).
         4. Any other key while Alt is tracked → cancel pending activation.
         """
-        if sys.platform != "win32":
-            event.Skip()
-            return
-
         key      = event.GetKeyCode()
         no_ctrl  = not event.ControlDown()
         no_shift = not event.ShiftDown()
@@ -384,11 +399,7 @@ class MainFrame(wx.Frame):
 
     def _on_editor_key_up(self, event: wx.KeyEvent) -> None:
         """Activate the menu bar when Alt is released without another key."""
-        if (
-            sys.platform == "win32"
-            and event.GetKeyCode() == wx.WXK_ALT
-            and self._alt_pending
-        ):
+        if event.GetKeyCode() == wx.WXK_ALT and self._alt_pending:
             self._alt_pending = False
             import ctypes
             ctypes.windll.user32.PostMessageW(
@@ -402,6 +413,10 @@ class MainFrame(wx.Frame):
         if event.CanVeto() and not self._prompt_save_if_dirty():
             event.Veto()
             return
+        # Destroy the modeless Find dialog before tearing down the frame.
+        if self._find_dlg is not None:
+            self._find_dlg.Destroy()
+            self._find_dlg = None
         self._save_view_prefs()
         self._save_window_geometry()
         self._file_history.Save(self._config)
@@ -572,12 +587,10 @@ class MainFrame(wx.Frame):
         self._editor.SelectAll()
 
     def on_edit_find(self, _event: wx.Event) -> None:
-        wx.MessageBox("Find \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        self._show_find_replace(replace_mode=False)
 
     def on_edit_find_replace(self, _event: wx.Event) -> None:
-        wx.MessageBox("Find & Replace \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        self._show_find_replace(replace_mode=True)
 
     # --- View ---------------------------------------------------------
 
@@ -625,8 +638,29 @@ class MainFrame(wx.Frame):
     # --- Insert -------------------------------------------------------
 
     def on_insert_table(self, _event: wx.Event) -> None:
-        wx.MessageBox("Insert Table \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open TableDialog, then insert a native RICHEDIT50W table.
+
+        On Windows, streams correctly-formed RTF table markup via EM_STREAMIN
+        so RICHEDIT50W creates a real table structure.  Screen readers
+        (NVDA, JAWS, Narrator) navigate between cells with Tab / Shift+Tab
+        and announce row N, column N via the UIA TableItem pattern.
+
+        On non-Windows, falls back to a Unicode box-drawing text table.
+        """
+        dlg = TableDialog(self)
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        rows   = dlg.get_rows()
+        cols   = dlg.get_cols()
+        header = dlg.has_header()
+        dlg.Destroy()
+
+        if not self._editor.insert_table(rows, cols, header):
+            wx.MessageBox(
+                "Table insertion failed.",
+                APP_NAME, wx.OK | wx.ICON_ERROR, self,
+            )
 
     def on_insert_tab_stop(self, _event: wx.Event) -> None:
         self._editor.WriteText("\t")
@@ -639,24 +673,84 @@ class MainFrame(wx.Frame):
                       APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
 
     def on_insert_image(self, _event: wx.Event) -> None:
-        wx.MessageBox("Insert Image \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open a file dialog; embed the chosen image inline via \\pict RTF."""
+        wildcard = (
+            "Image files (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tiff|"
+            "All files (*.*)|*.*"
+        )
+        dlg = wx.FileDialog(
+            self,
+            message="Insert Image",
+            wildcard=wildcard,
+            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            path = dlg.GetPath()
+            dlg.Destroy()
+            ok = self._editor.insert_image(path)
+            if not ok:
+                wx.MessageBox(
+                    f"Could not insert image:\n{path}\n\n"
+                    "Check that the file is a supported image format "
+                    "(BMP, PNG, JPEG, GIF, TIFF).",
+                    APP_NAME, wx.OK | wx.ICON_ERROR, self,
+                )
+        else:
+            dlg.Destroy()
 
     def on_insert_symbol(self, _event: wx.Event) -> None:
-        wx.MessageBox("Insert Symbol \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open SymbolDialog; insert the chosen character at the caret."""
+        dlg = SymbolDialog(self)
+        if dlg.ShowModal() == wx.ID_OK:
+            ch = dlg.get_character()
+            if ch:
+                self._editor.WriteText(ch)
+        dlg.Destroy()
 
     def on_insert_hyperlink(self, _event: wx.Event) -> None:
-        wx.MessageBox("Insert Hyperlink \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open HyperlinkDialog; insert the link as RTF \\field markup."""
+        start, end = self._editor.GetSelection()
+        selected_text = self._editor.GetStringSelection()
+        dlg = HyperlinkDialog(self, display_text=selected_text)
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        display = dlg.get_display_text() or dlg.get_url()
+        url     = dlg.get_url()
+        dlg.Destroy()
+        if not url:
+            return
+        # RTF hyperlink via \field / \fldinst / \fldrslt
+        safe_url     = url.replace("\\", "\\\\").replace("}", "\\}")
+        safe_display = display.replace("\\", "\\\\").replace("}", "\\}")
+        rtf_frag = (
+            r"{\rtf1\ansi"
+            r"{\field"
+            r"{\*\fldinst{\fldtype}"
+            rf" HYPERLINK \"{safe_url}\"" + "}"
+            rf"{{\fldrslt {{\cs1\ul\cf1 {safe_display}}}}}"
+            "}}"
+        )
+        if not self._editor._stream_rtf_at_selection(rtf_frag.encode("ascii", errors="replace")):
+            self._editor.WriteText(f"{display} <{url}>")
 
     def on_insert_footnote(self, _event: wx.Event) -> None:
-        wx.MessageBox("Footnote \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open NoteDialog; insert [Footnote: <text>] inline at the caret."""
+        dlg = NoteDialog(self, note_type="Footnote")
+        if dlg.ShowModal() == wx.ID_OK:
+            text = dlg.get_note_text()
+            if text:
+                self._editor.WriteText(f"[Footnote: {text}]")
+        dlg.Destroy()
 
     def on_insert_endnote(self, _event: wx.Event) -> None:
-        wx.MessageBox("Endnote \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open NoteDialog; insert [Endnote: <text>] inline at the caret."""
+        dlg = NoteDialog(self, note_type="Endnote")
+        if dlg.ShowModal() == wx.ID_OK:
+            text = dlg.get_note_text()
+            if text:
+                self._editor.WriteText(f"[Endnote: {text}]")
+        dlg.Destroy()
 
     def on_insert_datetime(self, _event: wx.Event) -> None:
         import datetime
@@ -724,6 +818,78 @@ class MainFrame(wx.Frame):
             self._update_style_choice()
         dlg.Destroy()
 
+    # --- Find & Replace helpers (modeless wx.FindReplaceDialog) ------
+
+    def _show_find_replace(self, replace_mode: bool = False) -> None:
+        """Open (or raise) the modeless Find / Find & Replace dialog."""
+        if self._find_dlg is not None:
+            # Dialog already open — just bring it to the front.
+            self._find_dlg.Raise()
+            return
+        if self._find_data is None:
+            self._find_data = wx.FindReplaceData(wx.FR_DOWN)
+        style = wx.FR_REPLACEDIALOG if replace_mode else 0
+        title = "Find \u0026 Replace" if replace_mode else "Find"
+        self._find_dlg = wx.FindReplaceDialog(
+            self, self._find_data, title, style
+        )
+        self._find_dlg.Show()
+
+    def _on_find(self, event: wx.FindDialogEvent) -> None:
+        """Handle EVT_FIND and EVT_FIND_NEXT from the modeless dialog."""
+        find_str = event.GetFindString()
+        flags    = event.GetFlags()
+        found    = self._editor.find_text(find_str, flags)
+        if not found:
+            wx.MessageBox(
+                f'\u201c{find_str}\u201d not found.',
+                "Find",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+
+    def _on_find_replace(self, event: wx.FindDialogEvent) -> None:
+        """Handle EVT_FIND_REPLACE: replace current match then find next."""
+        find_str    = event.GetFindString()
+        replace_str = event.GetReplaceString()
+        flags       = event.GetFlags()
+        # Check whether the current selection already IS the match.
+        sel = self._editor.GetStringSelection()
+        case_sensitive = bool(flags & wx.FR_MATCHCASE)
+        is_match = (sel == find_str) if case_sensitive else (
+            sel.casefold() == find_str.casefold()
+        )
+        if is_match:
+            self._editor.replace_selection(replace_str)
+        # Advance to the next occurrence.
+        found = self._editor.find_text(find_str, flags)
+        if not found and not is_match:
+            wx.MessageBox(
+                f'\u201c{find_str}\u201d not found.',
+                "Find \u0026 Replace",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+
+    def _on_find_replace_all(self, event: wx.FindDialogEvent) -> None:
+        """Handle EVT_FIND_REPLACE_ALL: replace all matches."""
+        find_str    = event.GetFindString()
+        replace_str = event.GetReplaceString()
+        flags       = event.GetFlags()
+        count = self._editor.replace_all(find_str, replace_str, flags)
+        wx.MessageBox(
+            f"{count} replacement{'s' if count != 1 else ''} made.",
+            "Replace All",
+            wx.OK | wx.ICON_INFORMATION,
+            self,
+        )
+
+    def _on_find_close(self, _event: wx.FindDialogEvent) -> None:
+        """Clean up when the Find dialog is dismissed."""
+        if self._find_dlg is not None:
+            self._find_dlg.Destroy()
+            self._find_dlg = None
+
     # --- Formatting toolbar controls ----------------------------------
 
     def on_tb_font_name(self, event: wx.CommandEvent) -> None:
@@ -782,30 +948,40 @@ class MainFrame(wx.Frame):
     # --- Tools --------------------------------------------------------
 
     def on_tools_spell_check(self, _event: wx.Event) -> None:
-        wx.MessageBox("Spell Check \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open the spell-check dialog (requires pyenchant)."""
+        try:
+            import enchant  # noqa: F401
+        except ImportError:
+            wx.MessageBox(
+                "Spell checking requires pyenchant.\n"
+                "Run:  pip install pyenchant\n\n"
+                "You may also need to install Aspell or Hunspell dictionaries "
+                "for your language.",
+                APP_NAME,
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+            return
+        dlg = SpellCheckDialog(self, self._editor)
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def on_tools_dict_lookup(self, _event: wx.Event) -> None:
         wx.MessageBox("Dictionary Lookup \u2014 coming in a future release.",
                       APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
 
     def on_tools_word_count(self, _event: wx.Event) -> None:
-        text  = self._editor.GetValue()
-        words = len(text.split()) if text.strip() else 0
-        chars = len(text)
-        paras = max(1, text.count("\n") + 1) if text else 0
-        wx.MessageBox(
-            f"Words:          {words}\n"
-            f"Characters:     {chars}\n"
-            f"Paragraphs:     {paras}",
-            "Word Count",
-            wx.OK | wx.ICON_INFORMATION,
-            self,
-        )
+        """Open the Word Count dialog."""
+        dlg = WordCountDialog(self, self._editor.GetValue())
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def on_tools_preferences(self, _event: wx.Event) -> None:
-        wx.MessageBox("Preferences \u2014 coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open the Preferences dialog; save settings on OK."""
+        dlg = PreferencesDialog(self, self._config)
+        if dlg.ShowModal() == wx.ID_OK:
+            dlg.save_prefs()
+        dlg.Destroy()
 
     # --- Help ---------------------------------------------------------
 

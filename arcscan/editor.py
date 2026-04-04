@@ -16,75 +16,70 @@ support.  Every keystroke is announced, caret movement is tracked, and the
 full document is readable by any AT that uses UIA or MSAA.
 """
 
+import ctypes as _ctypes
 import wx
 
 # ---------------------------------------------------------------------------
-# Windows-only ctypes helpers for paragraph formatting via RICHEDIT50W.
-# PARAFORMAT2 is defined once here and reused by apply_bullets, remove_bullets,
-# and has_bullets.  The entire block is guarded by platform so it is never
-# evaluated on Linux/macOS.
+# ctypes helpers for RICHEDIT50W paragraph and character formatting.
 # ---------------------------------------------------------------------------
-if wx.Platform == "__WXMSW__":
-    import ctypes as _ctypes
+_EM_SETPARAFORMAT = 0x0447   # WM_USER + 71
+_EM_GETPARAFORMAT = 0x043D   # WM_USER + 61
+_PFM_NUMBERING    = 0x00000020
+_PFN_BULLET       = 0x0001
 
-    _EM_SETPARAFORMAT = 0x0447   # WM_USER + 71
-    _EM_GETPARAFORMAT = 0x043D   # WM_USER + 61
-    _PFM_NUMBERING    = 0x00000020
-    _PFN_BULLET       = 0x0001
+# Character formatting constants (EM_GETCHARFORMAT / EM_SETCHARFORMAT)
+_EM_GETCHARFORMAT = 0x043A   # WM_USER + 58
+_EM_SETCHARFORMAT = 0x0444   # WM_USER + 68
+_SCF_SELECTION    = 0x0001   # Apply to current selection / caret
+_CFM_BOLD         = 0x00000001
+_CFM_ITALIC       = 0x00000002
+_CFM_UNDERLINE    = 0x00000004
+_CFE_BOLD         = 0x00000001
+_CFE_ITALIC       = 0x00000002
+_CFE_UNDERLINE    = 0x00000004
 
-    # Character formatting constants (EM_GETCHARFORMAT / EM_SETCHARFORMAT)
-    _EM_GETCHARFORMAT = 0x043A   # WM_USER + 58
-    _EM_SETCHARFORMAT = 0x0444   # WM_USER + 68
-    _SCF_SELECTION    = 0x0001   # Apply to current selection / caret
-    _CFM_BOLD         = 0x00000001
-    _CFM_ITALIC       = 0x00000002
-    _CFM_UNDERLINE    = 0x00000004
-    _CFE_BOLD         = 0x00000001
-    _CFE_ITALIC       = 0x00000002
-    _CFE_UNDERLINE    = 0x00000004
+class _CHARFORMATW(_ctypes.Structure):
+    """CHARFORMATW — first 12 meaningful fields are cbSize/dwMask/dwEffects.
+    The full layout (to match sizeof=92) is declared so cbSize is correct."""
+    _fields_ = [
+        ("cbSize",          _ctypes.c_uint),
+        ("dwMask",          _ctypes.c_uint),
+        ("dwEffects",       _ctypes.c_uint),
+        ("yHeight",         _ctypes.c_int),
+        ("yOffset",         _ctypes.c_int),
+        ("crTextColor",     _ctypes.c_uint),
+        ("bCharSet",        _ctypes.c_ubyte),
+        ("bPitchAndFamily", _ctypes.c_ubyte),
+        ("szFaceName",      _ctypes.c_wchar * 32),
+    ]
 
-    class _CHARFORMATW(_ctypes.Structure):
-        """CHARFORMATW — first 12 meaningful fields are cbSize/dwMask/dwEffects.
-        The full layout (to match sizeof=92) is declared so cbSize is correct."""
-        _fields_ = [
-            ("cbSize",          _ctypes.c_uint),
-            ("dwMask",          _ctypes.c_uint),
-            ("dwEffects",       _ctypes.c_uint),
-            ("yHeight",         _ctypes.c_int),
-            ("yOffset",         _ctypes.c_int),
-            ("crTextColor",     _ctypes.c_uint),
-            ("bCharSet",        _ctypes.c_ubyte),
-            ("bPitchAndFamily", _ctypes.c_ubyte),
-            ("szFaceName",      _ctypes.c_wchar * 32),
-        ]
-
-    class _PARAFORMAT2(_ctypes.Structure):
-        _fields_ = [
-            ("cbSize",           _ctypes.c_uint),
-            ("dwMask",           _ctypes.c_uint),
-            ("wNumbering",       _ctypes.c_ushort),
-            ("wEffects",         _ctypes.c_ushort),
-            ("dxStartIndent",    _ctypes.c_long),
-            ("dxRightIndent",    _ctypes.c_long),
-            ("dxOffset",         _ctypes.c_long),
-            ("wAlignment",       _ctypes.c_ushort),
-            ("cTabCount",        _ctypes.c_short),
-            ("rgxTabs",          _ctypes.c_long * 32),
-            ("dySpaceBefore",    _ctypes.c_long),
-            ("dySpaceAfter",     _ctypes.c_long),
-            ("dyLineSpacing",    _ctypes.c_long),
-            ("sStyle",           _ctypes.c_short),
-            ("bLineSpacingRule", _ctypes.c_ubyte),
-            ("bOutlineLevel",    _ctypes.c_ubyte),
-            ("wShadingWeight",   _ctypes.c_ushort),
-            ("wShadingStyle",    _ctypes.c_ushort),
-            ("wNumberingStart",  _ctypes.c_ushort),
-            ("wNumberingStyle",  _ctypes.c_ushort),
-            ("wNumberingTab",    _ctypes.c_ushort),
-            ("wBorderSpace",     _ctypes.c_ushort),
-            ("wBorderWidth",     _ctypes.c_ushort),
-            ("wBorders",         _ctypes.c_ushort),
-        ]
+class _PARAFORMAT2(_ctypes.Structure):
+    _fields_ = [
+        ("cbSize",           _ctypes.c_uint),
+        ("dwMask",           _ctypes.c_uint),
+        ("wNumbering",       _ctypes.c_ushort),
+        ("wEffects",         _ctypes.c_ushort),
+        ("dxStartIndent",    _ctypes.c_long),
+        ("dxRightIndent",    _ctypes.c_long),
+        ("dxOffset",         _ctypes.c_long),
+        ("wAlignment",       _ctypes.c_ushort),
+        ("cTabCount",        _ctypes.c_short),
+        ("rgxTabs",          _ctypes.c_long * 32),
+        ("dySpaceBefore",    _ctypes.c_long),
+        ("dySpaceAfter",     _ctypes.c_long),
+        ("dyLineSpacing",    _ctypes.c_long),
+        ("sStyle",           _ctypes.c_short),
+        ("bLineSpacingRule", _ctypes.c_ubyte),
+        ("bOutlineLevel",    _ctypes.c_ubyte),
+        ("wShadingWeight",   _ctypes.c_ushort),
+        ("wShadingStyle",    _ctypes.c_ushort),
+        ("wNumberingStart",  _ctypes.c_ushort),
+        ("wNumberingStyle",  _ctypes.c_ushort),
+        ("wNumberingTab",    _ctypes.c_ushort),
+        ("wBorderSpace",     _ctypes.c_ushort),
+        ("wBorderWidth",     _ctypes.c_ushort),
+        ("wBorders",         _ctypes.c_ushort),
+    ]
 
 
 # Default zoom scale (1.0 = 100 %).
@@ -143,14 +138,10 @@ class ArcScanEditor(wx.TextCtrl):
     def set_zoom(self, level: float) -> None:
         level = max(ZOOM_MIN, min(ZOOM_MAX, level))
         self._zoom = level
-        # EM_SETZOOM (0x04E1) is supported by RICHEDIT50W on Windows.
-        if wx.Platform == "__WXMSW__":
-            import ctypes
-            numerator   = int(level * 100)
-            denominator = 100
-            ctypes.windll.user32.SendMessageW(
-                self.GetHandle(), 0x04E1, numerator, denominator
-            )
+        # EM_SETZOOM (0x04E1) — native RICHEDIT50W zoom message.
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), 0x04E1, int(level * 100), 100
+        )
 
     def zoom_in(self) -> None:
         self.set_zoom(self._zoom + ZOOM_STEP)
@@ -240,20 +231,14 @@ class ArcScanEditor(wx.TextCtrl):
 
     def apply_bullets(self) -> None:
         """Apply bullet-list formatting to the selection via EM_SETPARAFORMAT."""
-        if wx.Platform != "__WXMSW__":
-            return
         self._send_paraformat(enable=True)
 
     def remove_bullets(self) -> None:
         """Remove bullet-list formatting from the selection via EM_SETPARAFORMAT."""
-        if wx.Platform != "__WXMSW__":
-            return
         self._send_paraformat(enable=False)
 
     def has_bullets(self) -> bool:
         """Return True if the paragraph at the cursor currently has bullet formatting."""
-        if wx.Platform != "__WXMSW__":
-            return False
         pf = _PARAFORMAT2()
         pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
         _ctypes.windll.user32.SendMessageW(
@@ -292,6 +277,308 @@ class ArcScanEditor(wx.TextCtrl):
 
     def apply_named_style(self, name: str) -> None:
         """No-op: named paragraph styles are not supported by wx.TextCtrl."""
+
+    # ------------------------------------------------------------------
+    # Find and Replace (Phase 4)
+    # ------------------------------------------------------------------
+
+    def find_text(self, find_str: str, flags: int = wx.FR_DOWN) -> bool:
+        """Search for *find_str*; select the match and return True if found.
+
+        *flags* is a bitmask of ``wx.FR_DOWN`` (0x1), ``wx.FR_MATCHCASE``
+        (0x4), and ``wx.FR_WHOLEWORD`` (0x2) — the same values fired by
+        ``wx.FindReplaceDialog`` events.
+
+        When searching forward (``FR_DOWN``), the search starts from the end
+        of the current selection.  When searching backward, it starts from the
+        start of the selection.  Wraps around automatically if no match is
+        found before the document edge.
+
+        Returns True if a match was found and selected.
+        """
+        import re as _re
+
+        text = self.GetValue()
+        if not text or not find_str:
+            return False
+
+        forward    = bool(flags & wx.FR_DOWN)
+        match_case = bool(flags & wx.FR_MATCHCASE)
+        whole_word = bool(flags & wx.FR_WHOLEWORD)
+
+        pattern = _re.escape(find_str)
+        if whole_word:
+            pattern = r"\b" + pattern + r"\b"
+        re_flags = 0 if match_case else _re.IGNORECASE
+
+        try:
+            rx = _re.compile(pattern, re_flags)
+        except _re.error:
+            return False
+
+        sel_start, sel_end = self.GetSelection()
+
+        if forward:
+            # Start after the end of the current selection.
+            matches = list(rx.finditer(text, sel_end))
+            if not matches:
+                # Wrap: search from the beginning.
+                matches = list(rx.finditer(text, 0))
+            if not matches:
+                return False
+            m = matches[0]
+        else:
+            # Search backwards: find all matches before current selection start.
+            matches = list(rx.finditer(text, 0, sel_start))
+            if not matches:
+                # Wrap: search from the end.
+                matches = list(rx.finditer(text))
+            if not matches:
+                return False
+            m = matches[-1]
+
+        self.SetSelection(m.start(), m.end())
+        self.ShowPosition(m.start())
+        return True
+
+    def replace_selection(self, replacement: str) -> None:
+        """Replace the current selection with *replacement*.
+
+        Does nothing if there is no selection.
+        """
+        start, end = self.GetSelection()
+        if start == end:
+            return
+        self.Replace(start, end, replacement)
+
+    def replace_all(self, find_str: str, replacement: str,
+                    flags: int = wx.FR_DOWN) -> int:
+        """Replace every occurrence of *find_str* with *replacement*.
+
+        Uses individual ``Replace()`` calls from end to start so positions
+        remain valid and RICHEDIT50W's built-in undo history is preserved
+        (the whole operation is undoable in a single Ctrl+Z).
+
+        Returns the number of replacements made.
+        """
+        import re as _re
+
+        text = self.GetValue()
+        if not text or not find_str:
+            return 0
+
+        match_case = bool(flags & wx.FR_MATCHCASE)
+        whole_word = bool(flags & wx.FR_WHOLEWORD)
+
+        pattern = _re.escape(find_str)
+        if whole_word:
+            pattern = r"\b" + pattern + r"\b"
+        re_flags = 0 if match_case else _re.IGNORECASE
+
+        try:
+            rx      = _re.compile(pattern, re_flags)
+            matches = list(rx.finditer(text))
+        except _re.error:
+            return 0
+
+        if not matches:
+            return 0
+
+        # Replace from end to start so earlier offsets remain valid.
+        for m in reversed(matches):
+            self.Replace(m.start(), m.end(), replacement)
+
+        return len(matches)
+
+    # ------------------------------------------------------------------
+    # Rich content insertion (Phase 3)
+    # ------------------------------------------------------------------
+
+    def insert_table(self, rows: int, cols: int, header: bool) -> bool:
+        """Insert a native RICHEDIT50W table via EM_STREAMIN + correctly-formed RTF.
+
+        Each cell is a real RICHEDIT table cell exposed via UIA TableItem pattern,
+        so screen readers (NVDA, JAWS, Narrator) announce row N, column N as the
+        user presses Tab / Shift+Tab to navigate between cells.
+
+        RTF table structure (one row)::
+
+            \\trowd\\trgaph108\\trleft0
+            [per column: \\cellx<right_edge_in_twips>]
+            [per cell:   \\pard\\intbl [content]\\cell]
+            \\row
+
+        All rows are followed by ``\\pard`` to exit table mode.
+        """
+        cell_w = 1440   # 1440 twips = 1 inch per column
+
+        # NOTE: border specifications (\clbrdrt etc.) are intentionally omitted.
+        # Chained per-column border specs before \cellx trigger a crash in
+        # RICHEDIT50W's RTF parser when streamed via EM_STREAMIN+SFF_SELECTION.
+        # Borders can be applied programmatically after insertion if needed.
+        def _col_defs() -> str:
+            # Column definitions: repeated identically for every row.
+            return "".join(
+                f"\\cellx{(c + 1) * cell_w}" for c in range(cols)
+            )
+
+        def _make_row(row_idx: int) -> str:
+            is_head = header and row_idx == 0
+            # \\trowd resets row defaults; \\trgaph = half-gap between cells.
+            row_start = f"\\trowd\\trgaph108\\trleft0{_col_defs()}"
+            cells = ""
+            for c in range(cols):
+                label = (
+                    f"Head {c + 1}" if is_head else f"R{row_idx + 1}C{c + 1}"
+                )
+                if is_head:
+                    # \\pard resets paragraph props; \\intbl marks cell content;
+                    # \\b / \\b0 apply bold; \\cell ends the cell.
+                    cells += f"\\pard\\intbl\\b {label}\\b0\\cell"
+                else:
+                    cells += f"\\pard\\intbl {label}\\cell"
+            return row_start + cells + "\\row"
+
+        all_rows = "".join(_make_row(r) for r in range(rows))
+        # Wrap in a minimal complete RTF document.  \\pard after the rows exits
+        # table mode so subsequent typing is normal paragraph text.
+        rtf_doc = "{\\rtf1\\ansi " + all_rows + "\\pard}"
+        return self._stream_rtf_at_selection(rtf_doc.encode("ascii"))
+
+    def insert_image(self, path: str) -> bool:
+        """Insert an image at the current caret position as an inline OLE picture.
+
+        Loads the image with ``wx.Image`` (handles BMP, PNG, JPEG, GIF, TIFF and
+        more without external dependencies), places it on the Windows clipboard
+        as CF_DIB, then sends WM_PASTE (0x0302) to the RICHEDIT50W HWND.
+        RICHEDIT50W reads CF_DIB from the clipboard and embeds the bitmap as an
+        inline OLE picture object at the current caret/selection.
+
+        The EM_STREAMIN path is deliberately avoided for images: hex-encoding
+        pixel data as a ``\\pngblip`` RTF ``\\pict`` block produces payloads
+        that are hundreds of kilobytes for typical images, which overflows
+        RICHEDIT50W's internal RTF parser buffer in ``SFF_SELECTION`` mode and
+        terminates the process with an access violation.
+        """
+        try:
+            wx_img = wx.Image(path, wx.BITMAP_TYPE_ANY)
+            if not wx_img.IsOk():
+                return False
+
+            bmp = wx_img.ConvertToBitmap()
+            if not bmp.IsOk():
+                return False
+
+            # Place on clipboard as CF_DIB (device-independent bitmap).
+            # wx.BitmapDataObject sets both CF_BITMAP and CF_DIB.
+            if not wx.TheClipboard.Open():
+                return False
+            wx.TheClipboard.SetData(wx.BitmapDataObject(bmp))
+            wx.TheClipboard.Close()
+
+            # WM_PASTE: RICHEDIT50W reads CF_DIB and embeds the image as an
+            # OLE picture at the caret.  A private WinDLL binding with
+            # argtypes prevents 32-bit truncation of HWND / LPARAM on x64.
+            _u32 = _ctypes.WinDLL("user32")
+            _u32.SendMessageW.argtypes = [
+                _ctypes.c_void_p,   # HWND
+                _ctypes.c_uint,     # Msg
+                _ctypes.c_size_t,   # wParam
+                _ctypes.c_ssize_t,  # lParam
+            ]
+            _u32.SendMessageW.restype = _ctypes.c_ssize_t
+            _u32.SendMessageW(self.GetHandle(), 0x0302, 0, 0)  # WM_PASTE
+            return True
+        except Exception:
+            return False
+
+    def _stream_rtf_at_selection(self, rtf_bytes: bytes) -> bool:
+        """Insert *rtf_bytes* into the editor at the current selection via EM_STREAMIN.
+
+        Uses ``SFF_SELECTION | SF_RTF`` so the RTF is inserted at the caret
+        (or replaces the selection) without touching the rest of the document.
+
+        A private ``WinDLL`` instance is used with explicit ``argtypes`` on
+        every Win32 call.  Without ``argtypes``, ctypes defaults to passing
+        arguments as ``c_int`` (32-bit), which truncates 64-bit pointer values
+        on x64 Windows — including the ``LPARAM`` (``EDITSTREAM *``) passed to
+        ``SendMessageW`` and the ``HGLOBAL`` value returned by ``GlobalAlloc``.
+        Truncating that pointer makes RICHEDIT50W dereference garbage, causing
+        the process-terminating access violation that was observed previously.
+        """
+        _EM_STREAMIN   = 0x0449   # WM_USER + 73
+        _SF_RTF        = 0x0002
+        _SFF_SELECTION = 0x8000
+
+        # Private DLL binding; does not mutate the globally-shared windll objects.
+        _u32 = _ctypes.WinDLL("user32")
+        _u32.SendMessageW.argtypes = [
+            _ctypes.c_void_p,   # HWND
+            _ctypes.c_uint,     # UINT  uMsg
+            _ctypes.c_size_t,   # WPARAM (pointer-sized unsigned)
+            _ctypes.c_void_p,   # LPARAM — pointer to EDITSTREAM struct
+        ]
+        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+
+        # EDITSTREAMCALLBACK:
+        #   __stdcall DWORD fn(DWORD_PTR dwCookie, LPBYTE pbBuff, LONG cb, LONG *pcb)
+        _EDITSTREAMCALLBACK = _ctypes.WINFUNCTYPE(
+            _ctypes.c_ulong,                      # return: DWORD (0 = no error)
+            _ctypes.c_void_p,                     # DWORD_PTR dwCookie
+            _ctypes.c_void_p,                     # LPBYTE pbBuff  (raw address)
+            _ctypes.c_long,                       # LONG cb
+            _ctypes.POINTER(_ctypes.c_long),      # LONG *pcb
+        )
+
+        state = {"offset": 0}
+
+        def _callback(cookie, buf, cb, pcb):
+            # Wrap entire body: Python 3.12 terminates the process for any
+            # unhandled exception that escapes a WINFUNCTYPE thunk.
+            try:
+                remaining = len(rtf_bytes) - state["offset"]
+                to_copy   = max(0, min(cb, remaining))
+                if to_copy > 0 and buf:   # buf is None when RICHEDIT passes NULL
+                    chunk = rtf_bytes[state["offset"]: state["offset"] + to_copy]
+                    _ctypes.memmove(buf, chunk, to_copy)
+                    state["offset"] += to_copy
+                else:
+                    to_copy = 0
+                pcb[0] = to_copy
+                return 0
+            except Exception:
+                try:
+                    pcb[0] = 0
+                except Exception:
+                    pass
+                return 1   # non-zero → RICHEDIT sets dwError and stops streaming
+
+        cb_func = _EDITSTREAMCALLBACK(_callback)
+
+        # EDITSTREAM layout on x64 Windows (LLP64 / sizeof = 24):
+        #   offset  0 : DWORD_PTR dwCookie    → c_void_p            (8 bytes)
+        #   offset  8 : DWORD     dwError     → c_ulong             (4 bytes)
+        #   offset 12 : [4 bytes natural padding for 8-byte pointer alignment]
+        #   offset 16 : pfnCallback           → _EDITSTREAMCALLBACK (8 bytes)
+        class _EDITSTREAM(_ctypes.Structure):
+            _fields_ = [
+                ("dwCookie",    _ctypes.c_void_p),
+                ("dwError",     _ctypes.c_ulong),
+                ("pfnCallback", _EDITSTREAMCALLBACK),
+            ]
+
+        es = _EDITSTREAM()
+        es.dwCookie    = 0
+        es.pfnCallback = cb_func   # ctypes keeps cb_func alive through the struct
+
+        # byref(es) passes the address of es as a c_void_p — correct for LPARAM.
+        _u32.SendMessageW(
+            self.GetHandle(),
+            _EM_STREAMIN,
+            _SF_RTF | _SFF_SELECTION,
+            _ctypes.byref(es),
+        )
+        return es.dwError == 0
 
     # ------------------------------------------------------------------
     # File I/O
@@ -342,25 +629,13 @@ class ArcScanEditor(wx.TextCtrl):
         )
 
     def is_bold(self) -> bool:
-        """Return True if the current caret/selection character format is bold."""
-        if wx.Platform == "__WXMSW__":
-            return bool(self._get_cf_effects() & _CFE_BOLD)
-        f = self.get_char_attr().GetFont()
-        return f.IsOk() and f.GetWeight() == wx.FONTWEIGHT_BOLD
+        return bool(self._get_cf_effects() & _CFE_BOLD)
 
     def is_italic(self) -> bool:
-        """Return True if the current caret/selection character format is italic."""
-        if wx.Platform == "__WXMSW__":
-            return bool(self._get_cf_effects() & _CFE_ITALIC)
-        f = self.get_char_attr().GetFont()
-        return f.IsOk() and f.GetStyle() == wx.FONTSTYLE_ITALIC
+        return bool(self._get_cf_effects() & _CFE_ITALIC)
 
     def is_underline(self) -> bool:
-        """Return True if the current caret/selection character format is underlined."""
-        if wx.Platform == "__WXMSW__":
-            return bool(self._get_cf_effects() & _CFE_UNDERLINE)
-        f = self.get_char_attr().GetFont()
-        return f.IsOk() and f.GetUnderlined()
+        return bool(self._get_cf_effects() & _CFE_UNDERLINE)
 
     def _get_cf_effects(self) -> int:
         """Read dwEffects from EM_GETCHARFORMAT(SCF_SELECTION).
@@ -412,57 +687,29 @@ class ArcScanEditor(wx.TextCtrl):
             attr.SetFont(font)
             self.SetStyle(start, end, attr)
         else:
-            if wx.Platform == "__WXMSW__":
-                # No selection: toggle the current typing char format via
-                # EM_SETCHARFORMAT(SCF_SELECTION).  This updates RICHEDIT50W's
-                # internal current char format so that EM_GETCHARFORMAT(SCF_SELECTION)
-                # immediately reflects the new state — wx's SetDefaultStyle does not.
-                effects = self._get_cf_effects()
-                cf = _CHARFORMATW()
-                cf.cbSize = _ctypes.sizeof(_CHARFORMATW)
-                if weight_toggle:
-                    cf.dwMask |= _CFM_BOLD
-                    new_bold = not bool(effects & _CFE_BOLD)
-                    if new_bold:
-                        cf.dwEffects |= _CFE_BOLD
-                if italic_toggle:
-                    cf.dwMask |= _CFM_ITALIC
-                    new_italic = not bool(effects & _CFE_ITALIC)
-                    if new_italic:
-                        cf.dwEffects |= _CFE_ITALIC
-                if underline_toggle:
-                    cf.dwMask |= _CFM_UNDERLINE
-                    new_underline = not bool(effects & _CFE_UNDERLINE)
-                    if new_underline:
-                        cf.dwEffects |= _CFE_UNDERLINE
-                _ctypes.windll.user32.SendMessageW(
-                    self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION,
-                    _ctypes.byref(cf)
-                )
-            else:
-                # Non-Windows fallback.
-                attr = wx.TextAttr()
-                if not self.GetStyle(start, attr):
-                    return
-                font = attr.GetFont()
-                if not font.IsOk():
-                    font = self.GetFont()
-                if weight_toggle:
-                    font.SetWeight(
-                        wx.FONTWEIGHT_NORMAL
-                        if font.GetWeight() == wx.FONTWEIGHT_BOLD
-                        else wx.FONTWEIGHT_BOLD
-                    )
-                if italic_toggle:
-                    font.SetStyle(
-                        wx.FONTSTYLE_NORMAL
-                        if font.GetStyle() == wx.FONTSTYLE_ITALIC
-                        else wx.FONTSTYLE_ITALIC
-                    )
-                if underline_toggle:
-                    font.SetUnderlined(not font.GetUnderlined())
-                attr.SetFont(font)
-                self.SetDefaultStyle(attr)
+            # No selection: toggle the current typing char format via
+            # EM_SETCHARFORMAT(SCF_SELECTION).  This updates RICHEDIT50W's
+            # internal current char format so that EM_GETCHARFORMAT(SCF_SELECTION)
+            # immediately reflects the new state — wx's SetDefaultStyle does not.
+            effects = self._get_cf_effects()
+            cf = _CHARFORMATW()
+            cf.cbSize = _ctypes.sizeof(_CHARFORMATW)
+            if weight_toggle:
+                cf.dwMask |= _CFM_BOLD
+                if not bool(effects & _CFE_BOLD):
+                    cf.dwEffects |= _CFE_BOLD
+            if italic_toggle:
+                cf.dwMask |= _CFM_ITALIC
+                if not bool(effects & _CFE_ITALIC):
+                    cf.dwEffects |= _CFE_ITALIC
+            if underline_toggle:
+                cf.dwMask |= _CFM_UNDERLINE
+                if not bool(effects & _CFE_UNDERLINE):
+                    cf.dwEffects |= _CFE_UNDERLINE
+            _ctypes.windll.user32.SendMessageW(
+                self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION,
+                _ctypes.byref(cf)
+            )
 
     # ------------------------------------------------------------------
     # Internal event handlers

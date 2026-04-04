@@ -33,17 +33,36 @@ ArcScan/             <- git root
   LICENSE
   main.py            <- entry point
   requirements.txt
+  arcscan.spec       <- PyInstaller spec for portable USB build
   arcscan/
     __init__.py
-    app.py           <- wx.App subclass, wx.Config, wx.FileHistory
+    app.py           <- wx.App subclass, locale, wx.FileHistory
     editor.py        <- wx.TextCtrl (TE_RICH2 / RICHEDIT50W) wrapper, accessible to screen readers
     ids.py           <- all wx ID constants centralised
-    main_frame.py    <- wx.Frame, composes all components
-    menubar.py       <- all 7 menus
+    main_frame.py    <- wx.Frame, composes all components; format dispatch open/save
+    menubar.py       <- all 8 menus (File, Edit, View, Insert, Format, Tools, Scan, Help)
     statusbar.py     <- custom wx.StatusBar (4 fields)
     toolbar.py       <- Standard + Formatting toolbars
     styles.py        <- StyleRegistry: built-in styles + user-creatable custom styles
-    dialogs.py       <- ParagraphDialog, StylesDialog
+    dialogs.py       <- ParagraphDialog, StylesDialog, ScanDialog
+    utils/
+      __init__.py
+      app_paths.py   <- get_app_dir(), get_config_path(), find_tool(); PyInstaller-aware
+    formats/
+      __init__.py
+      document_model.py  <- ArcScanDocument dataclass; to_xml()/from_xml() via ElementTree
+      axf_format.py      <- AXFWriter/AXFReader; ZIP container (.axf) read/write
+      rtf_bridge.py      <- RTF helpers for import path
+      docx_format.py     <- DOCX import + export (python-docx + Pandoc)
+      odt_format.py      <- ODT import + export (odfpy + Pandoc)
+      pdf_format.py      <- PDF import text-extract (PyMuPDF), export (reportlab)
+      chm_format.py      <- CHM import only (hh.exe -decompile; Windows only)
+      image_format.py    <- Image open, embed as \pict RTF (Pillow)
+      pandoc_bridge.py   <- Optional Pandoc detection + convert(); uses find_tool("pandoc")
+    scan/
+      __init__.py
+      wia_scanner.py     <- WIA scanning via pywin32/win32com; Windows only
+      ocr_handler.py     <- pytesseract OCR wrapper; gracefully disabled; uses find_tool("tesseract")
   docs/
     PRD.md
     plan.prompt.md   <- this file
@@ -100,6 +119,9 @@ Bold (`Ctrl+B`), Italic (`Ctrl+I`), Underline (`Ctrl+U`), Strikethrough (`Ctrl+S
 ### Tools
 Spell Check (`F7`), Dictionary Lookup (`Ctrl+Shift+D`), —, Word Count (`Ctrl+Shift+W`), —, Preferences (`Ctrl+,`)
 
+### Scan
+Scan Document (`Ctrl+Shift+Q`), —, Scan Settings; menu hidden on non-Windows platforms
+
 ### Help
 User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 
@@ -129,14 +151,19 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 ---
 
 ## Key Implementation Notes
-- `wx.Config` key prefix: `/ArcScan/`
+- **Portability**: `wx.Config(APP_NAME)` replaced with `wx.FileConfig(appName=APP_NAME, localFilename=str(get_config_path()))`; `get_config_path()` returns `app_dir / "arcscan.ini"`; `app_dir` is `Path(sys._MEIPASS).parent` in a PyInstaller bundle, else the git root resolved from `__file__`
+- `wx.FileConfig` key prefix: `/ArcScan/`
 - Toolbar visibility keys: `/ArcScan/View/StandardToolbar` (bool), `/ArcScan/View/FormattingToolbar` (bool)
 - Status bar visibility key: `/ArcScan/View/StatusBar` (bool)
-- Recent files: `wx.FileHistory(maxFiles=10)` saved to `wx.Config`
-- **Native file format: `.rtf`** (Rich Text Format); `wx.TextCtrl.LoadFile`/`SaveFile` with the RICHEDIT50W control
+- Recent files: `wx.FileHistory(maxFiles=10)` saved to `wx.FileConfig`
+- **Native on-disk format: `.axf`** (ZIP container: `document.rtf` + `metadata.xml` + `styles.xml` + `images/`); RICHEDIT50W loads/saves RTF internally; the `.axf` layer wraps the RTF bytes
+- **Legacy `.rtf` open**: `LoadFile` directly into RICHEDIT50W; user offered to save as `.axf` on next Save
+- **Format dispatch**: `_open_document(path)` and `_save_document(path)` in `main_frame.py` route by file extension to the correct module in `arcscan/formats/`
+- **Pandoc sidecar**: `find_tool("pandoc")` checks `<app_dir>/tools/pandoc.exe` first, then `shutil.which("pandoc")`; placing `pandoc.exe` in `tools/` enables conversions without a system-wide install
+- **Tesseract sidecar**: same pattern via `find_tool("tesseract")`; `pytesseract.pytesseract.tesseract_cmd` set to the located path before any OCR call
 - **Zoom: `EM_SETZOOM` (0x04E1) via `ctypes.windll.user32.SendMessageW`** — natively supported by RICHEDIT50W. `RichTextCtrl.SetScale()` must not be used (that was for the old RichTextCtrl).
 - Font dialog: `wx.FontDialog`; Paragraph dialog: custom `ParagraphDialog` in `arcscan/dialogs.py`; `wx.richtext.RichTextFormattingDialog` is NOT used (requires `RichTextCtrl`)
-- Styles storage: `/ArcScan/Styles/` key in `wx.Config`; stored as JSON string (list of style dicts); built-in styles regenerated at startup
+- Styles storage: `/ArcScan/Styles/` key in `wx.FileConfig` (`arcscan.ini`); stored as JSON string (list of style dicts); built-in styles regenerated at startup
 - Bullets: `EM_SETPARAFORMAT` (message 0x0443) with `PARAFORMAT2.wNumbering = PFN_BULLET`; ctypes-only; platform-guarded with `sys.platform == 'win32'`
 - **Format menu Bold/Italic/Underline use custom IDs** (`ID_FORMAT_BOLD/ITALIC/UNDERLINE`): `wx.ID_BOLD` etc. are wx stock IDs that RICHEDIT50W intercepts when it has focus, consuming the `WM_COMMAND` before the frame handler runs. Custom IDs bypass this. Toolbar keeps `wx.ID_BOLD` etc. because `EVT_TOOL` is not affected.
 - **Format menu check state via `EVT_MENU_OPEN`**: `EVT_UPDATE_UI` for the new custom IDs works, but as belt-and-braces `_on_menu_open` also calls `Check()` directly on stored `wx.MenuItem` refs (`_mi_bold`, `_mi_italic`, `_mi_underline`) every time any menu opens.
@@ -175,6 +202,13 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 | Bullets via `EM_SETPARAFORMAT` / `PARAFORMAT2` | The only correct API for paragraph-level bullet formatting in RICHEDIT50W; `wx.richtext.RichTextAttr` is not used |
 | Named styles persisted as JSON in `wx.Config` | Simple, human-readable, requires no extra deps; user styles survive restarts |
 | `wx.richtext.RichTextFormattingDialog` replaced | That dialog requires `RichTextCtrl`; Phase 2 uses `wx.FontDialog` + custom `ParagraphDialog` and `StylesDialog` |
+| `wx.Config` to `wx.FileConfig` | `wx.Config` defaults to the Windows registry; `wx.FileConfig` with a path relative to the application directory makes the app fully portable with no registry footprint |
+| `.axf` ZIP container as native format | RTF is kept as RICHEDIT50W's internal format; wrapping it in a ZIP alongside `metadata.xml` and `styles.xml` gives a document-portable format without needing an external RTF serialiser |
+| PyInstaller `--onedir` not `--onefile` | `--onefile` extracts to `%TEMP%` on every launch, making writes occur outside the removable drive; `--onedir` keeps everything in one folder that can live entirely on the USB stick |
+| TWAIN excluded; WIA via `pywin32` used instead | The `twain` PyPI package targets Python 2.6/2.7 32-bit and is abandoned; Windows Image Acquisition (WIA) COM API via `pywin32` is the correct Windows 10/11 scanning interface |
+| `pychm` excluded; `hh.exe -decompile` used instead | `pychm` has no pre-built Windows wheel and requires compiling `chmlib`; `hh.exe -decompile` is built into Windows and requires no install |
+| `fpdf2` excluded | `fpdf2` requires Python 3.10+; `reportlab` is used for PDF export and supports Python 3.9+ |
+| All optional dependencies degrade gracefully | Features (DOCX, ODT, PDF, OCR, scanning) show an informative disabled state rather than crashing when their library or tool is absent |
 
 ---
 
@@ -184,11 +218,13 @@ User Manual (`F1`), Quick Start Guide, Keystroke Reference, —, About ArcScan
 |---|---|
 | 1 — Accessible Shell | (complete) Project structure, menus, toolbars, status bar, accessible editor, file open/save, RTF format |
 | 2 — Full Formatting | (complete) Fix broken format handlers; bullets, named styles, toolbar font population, EVT_UPDATE_UI, Save As enforcement; Format menu check state; ctypes byref fix |
-| 3 — Rich Content | (next) Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
-| 4 — Core Editing Tools | Find & Replace dialog, spell check (pyenchant), Word Count dialog, Preferences dialog |
-| 5 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
-| 6 — Document Structure | Outline view, document themes, table of contents |
-| 7 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
+| 3 — Rich Content | (complete) Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
+| 4 — Core Editing Tools | (complete) Find & Replace (wx.FindReplaceDialog + editor backend), spell check (pyenchant, SpellCheckDialog), Word Count dialog, Preferences dialog with in-app Hunspell dictionary downloader |
+| P — Portability Foundation | `wx.Config` to `wx.FileConfig` (`arcscan.ini`); `utils/app_paths.py`; `find_tool()` sidecar; PyInstaller spec; no registry writes |
+| 5 — XML Format + Multi-Format + Scanning | ArcScanDocument model; `.axf` ZIP container; format dispatch; DOCX/ODT/PDF/CHM import + export; image file open; Scan menu + WIA + OCR |
+| 6 — Print & Export | Print, Print Preview, Page Setup; HTML export via Pandoc |
+| 7 — Document Structure | Outline view, document themes, table of contents |
+| 8 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
 
 ---
 
@@ -298,5 +334,205 @@ All formatting menu and toolbar handlers work correctly using the native RICHEDI
 - [x] Windows Narrator announces Bold/Italic/Underline button pressed/not-pressed state
 - [x] Format > Bold fires `on_format_bold` when editor has focus (custom ID bypasses RICHEDIT50W stock-ID interception)
 - [x] Format > Bold menu item shows check mark when cursor is in bold text; no check mark otherwise
+
+---
+
+## Phase 3 — Rich Content (complete)
+
+### Goal
+Table insertion via custom RTF generation and EM_STREAMIN. Image insertion via Pillow + `\pict` RTF embedding. Hyperlink insertion via RTF `\field` markup. Footnote and endnote insertion as inline annotations. Symbol picker dialog.
+
+### Phase 3A — Table Insertion (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `TableDialog` — rows spinner, columns spinner, header-row checkbox; all controls labelled; logical tab order
+- [x] `on_insert_table` in `main_frame.py` — open `TableDialog`; generate RTF table via `_stream_rtf_at_selection`; bold first row when header option is set; plain-text ASCII fallback on non-Windows
+
+### Phase 3B — Image Insertion (`arcscan/editor.py`, `arcscan/main_frame.py`)
+- [x] `insert_image(path)` in `ArcScanEditor` — Pillow open; convert to RGB BMP; embed as RTF `\pict\dibitmap` via `_stream_rtf_at_selection`; gracefully returns False if Pillow not installed
+- [x] `_stream_rtf_at_selection(rtf_bytes)` helper — `EM_STREAMIN` with `SFF_SELECTION | SF_RTF`; EDITSTREAM callback pattern; `ctypes.byref()` for struct pointer
+- [x] `on_insert_image` in `main_frame.py` — native `wx.FileDialog` for image files; calls `editor.insert_image()`; shows informative error if Pillow absent
+
+### Phase 3C — Hyperlink Insertion (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `HyperlinkDialog` — display text field (pre-populated from selection), URL field; logical tab order
+- [x] `on_insert_hyperlink` in `main_frame.py` — open `HyperlinkDialog`; insert RTF `\field\fldinst HYPERLINK\fldrslt` via `_stream_rtf_at_selection`; plain-text `display <url>` fallback on non-Windows or on stream failure
+
+### Phase 3D — Footnote & Endnote (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `NoteDialog` — shared dialog for both note types; `note_type` arg controls title and label; multi-line text area; logical tab order
+- [x] `on_insert_footnote` — open `NoteDialog("Footnote")`; insert `[Footnote: <text>]` at caret
+- [x] `on_insert_endnote` — open `NoteDialog("Endnote")`; insert `[Endnote: <text>]` at caret
+
+### Phase 3E — Symbol Picker (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `SymbolDialog` — block selector (17 Unicode blocks); character grid (`wx.ListCtrl` report view, 16 chars/row); code-point + Unicode name info label; double-click activates OK
+- [x] `on_insert_symbol` — open `SymbolDialog`; write selected character to editor
+
+### Phase 3 Verification Checklist
+- [ ] Insert > Table opens `TableDialog`; confirming inserts RTF table with border lines; Narrator announces the dialog controls
+- [ ] Header row checkbox: first row renders bold
+- [ ] Insert > Image opens file dialog; choosing a PNG/JPG embeds the image inline; informative error shown if Pillow is absent
+- [ ] Insert > Hyperlink opens `HyperlinkDialog` pre-populated with selected text; confirming inserts a clickable RTF hyperlink field
+- [ ] Insert > Footnote opens `NoteDialog`; text entered appears as `[Footnote: …]` in the document
+- [ ] Insert > Endnote opens `NoteDialog`; text entered appears as `[Endnote: …]` in the document
+- [ ] Insert > Symbol opens `SymbolDialog`; switching block reloads the grid; selecting a character and clicking OK inserts it; Narrator announces the selected code point and name
+- [ ] All new dialogs are keyboard-navigable; no controls without labels
+
+---
+
+## Phase 4 — Core Editing Tools (complete)
+
+### Goal
+Fully functional Find & Replace, interactive spell checking via pyenchant,
+a proper Word Count dialog, and a multi-page Preferences dialog.
+
+### Phase 4A — Find & Replace backend (`arcscan/editor.py`)
+- [x] `find_text(find_str, flags)` — regex-backed search; honours `FR_DOWN`, `FR_MATCHCASE`, `FR_WHOLEWORD`; wraps around; selects and scrolls to match
+- [x] `replace_selection(replacement)` — replaces current RICHEDIT50W selection
+- [x] `replace_all(find_str, replacement, flags)` — per-match `Replace()` calls from end to start; preserves undo history; returns count
+
+### Phase 4B — Find & Replace dialog (`arcscan/main_frame.py`)
+- [x] `_find_data: wx.FindReplaceData` and `_find_dlg: wx.FindReplaceDialog` state on `MainFrame`
+- [x] `_show_find_replace(replace_mode)` — opens native `wx.FindReplaceDialog` modeless; raises if already open
+- [x] `EVT_FIND` / `EVT_FIND_NEXT` → `_on_find` — calls `editor.find_text()`; informative message on no-match
+- [x] `EVT_FIND_REPLACE` → `_on_find_replace` — replaces current match then advances
+- [x] `EVT_FIND_REPLACE_ALL` → `_on_find_replace_all` — calls `editor.replace_all()`; reports count
+- [x] `EVT_FIND_CLOSE` → `_on_find_close` — destroys dialog, clears reference
+- [x] `_on_close` updated to destroy find dialog before frame teardown
+- [x] `on_edit_find` and `on_edit_find_replace` stubs replaced
+
+### Phase 4C — Word Count dialog (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `WordCountDialog` — modal; shows Words, Characters (with spaces), Characters (without spaces), Lines, Paragraphs; every value has `SetName()` for screen reader announcement
+- [x] `on_tools_word_count` stub replaced with `WordCountDialog` open/show/destroy
+
+### Phase 4D — Spell Check dialog (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `SpellCheckDialog` — iterates misspelled words from `[A-Za-z']+` tokeniser; Ignore / Ignore All / Add to Dictionary / Change / Change All; suggestions from `enchant.Dict.suggest()`; misspelled word highlighted in editor
+- [x] Graceful degradation: informative `wx.MessageBox` when pyenchant is absent or has no installed dictionary
+- [x] `on_tools_spell_check` stub replaced; ImportError guard before opening dialog
+- [x] `pyenchant>=3.2.0` uncommented in `requirements.txt`
+
+### Phase 4E — Preferences dialog (`arcscan/dialogs.py`, `arcscan/main_frame.py`)
+- [x] `PreferencesDialog` — two-page `wx.Notebook`: General (default font via `wx.FontPickerCtrl`, autosave interval spinner) and Spelling (language `wx.ComboBox` populated from `enchant.list_languages()` or built-in fallback)
+- [x] Config keys: `Prefs/DefaultFont`, `Prefs/DefaultFontSize`, `Prefs/SpellLang`, `Prefs/AutosaveInterval`
+- [x] `save_prefs()` writes all values to `wx.Config` and flushes
+- [x] `on_tools_preferences` stub replaced
+
+### Phase 4F — In-app dictionary downloader (`arcscan/dialogs.py`)
+- [x] `_DICT_PATHS` class constant — maps 34 language tags to their LibreOffice dictionaries repo path prefixes
+- [x] `_BASE_URL` class constant pointing to `https://raw.githubusercontent.com/LibreOffice/dictionaries/master/`
+- [x] `_is_lang_installed(lang)` static method — calls `enchant.dict_exists(lang)`; returns `False` on any exception
+- [x] `_get_lang_choices()` changed from `@staticmethod` to `@classmethod`; builds list from `_DICT_PATHS.keys()` (all downloadable languages) then merges `enchant.list_languages()` extras; previous `@staticmethod` only returned installed languages so the Download button was always disabled
+- [x] `_get_dict_install_dir()` static method — walks the enchant package directory tree (`os.walk(os.path.dirname(enchant.__file__))`) and returns the first directory that contains a `.dic` file; falls back to searching for a `hunspell/` or `myspell/` subdirectory name; avoids `enchant.utils.get_default_base_dirs()` which is absent on pyenchant 3.x
+- [x] `_btn_download` — `wx.Button` label `"&Download Dictionary"` with `SetName()` (accessibility A-04); placed right-aligned below the language combo box
+- [x] `_update_download_btn()` — enables button when the selected language is not installed and enchant is present; disables with an explanatory tooltip otherwise
+- [x] `_on_lang_changed` — bound to both `EVT_COMBOBOX` and `EVT_TEXT`; calls `_update_download_btn()` on every change
+- [x] `_on_download_dict` — resolves install dir; looks up URL prefix from `_DICT_PATHS` (falls back to `<prefix>/<lang>` pattern); disables button; shows `wx.ProgressDialog`; downloads `.aff` then `.dic` on a daemon `threading.Thread`
+- [x] `_on_download_success` — destroys progress dialog, re-evaluates button state, shows confirmation message
+- [x] `_on_download_failed` — destroys progress dialog, removes partial files, re-evaluates button state, shows error message
+- [x] Added `import os`, `import threading`, `import urllib.request` to `arcscan/dialogs.py`
+
+## Phase 4 Verification Checklist
+- [ ] `python main.py` opens without error; all Phase 1–3 features still work
+- [ ] Edit > Find opens native Find dialog; Ctrl+F works; find wraps around; "not found" message shown when no match
+- [ ] Edit > Find & Replace opens native dialog in replace mode; Replace replaces current match and advances; Replace All reports count; Ctrl+H works
+- [ ] Find dialog raises (not duplicated) when already open; closes cleanly on X button
+- [ ] Tools > Word Count opens WordCountDialog; correct counts for words, characters (with/without spaces), lines, paragraphs
+- [ ] Tools > Spell Check with pyenchant installed: iterates errors, Ignore/Ignore All/Change/Change All/Add work correctly; completion message shown
+- [ ] Tools > Spell Check without pyenchant: informative message shown, no crash
+- [ ] Tools > Preferences opens PreferencesDialog with two tabs; OK saves to arcscan.ini; Cancel discards
+- [ ] Preferences > Spelling tab: language already installed (e.g. en_US) — Download button is disabled with tooltip "'en_US' is already installed."
+- [ ] Preferences > Spelling tab: selecting a language not yet installed — Download button becomes enabled with explanatory tooltip
+- [ ] Pressing Download shows a two-step progress dialog; on success, confirmation message displayed and button becomes disabled
+- [ ] Network failure during download: progress dialog closed, partial files cleaned up, error message shown, button re-enabled
+- [ ] pyenchant absent: Download button disabled with tooltip explaining unavailability
+- [ ] Windows Narrator announces all dialog controls in all four new dialogs
+- [ ] Keyboard-only: all dialogs fully operable without a mouse
+
+---
+
+## Phase 4 Bugs Resolved
+
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Download button always disabled regardless of selected language | `_get_lang_choices()` called `enchant.list_languages()` which returns only already-installed languages; every item in the dropdown was installed so `_update_download_btn()` always disabled the button | Changed `_get_lang_choices()` to a `@classmethod` that builds the list from `_DICT_PATHS.keys()` (all 34 downloadable languages) then merges installed extras via `enchant.list_languages()` |
+| "Cannot determine the dictionary install directory" error on every download attempt | `_get_dict_install_dir()` called `enchant.utils.get_default_base_dirs()` which does not exist on pyenchant 3.x | Replaced with `os.walk(os.path.dirname(enchant.__file__))` to find the first directory containing a `.dic` file — the `hunspell/` sub-folder that pyenchant ships its bundled dictionaries in |
+
+---
+
+## Phase P — Portability Foundation (planned)
+
+### Goal
+Remove all registry and `%APPDATA%` writes. Store all configuration in `arcscan.ini` next to the executable. Provide a `find_tool()` utility for optional external tool sidecar detection. Produce a PyInstaller `--onedir` distributable for USB deployment.
+
+### Phase PA — App Paths Utility (`arcscan/utils/app_paths.py`)
+- [ ] `get_app_dir() -> Path` — `Path(sys._MEIPASS).parent` in PyInstaller bundle; else git root resolved from `__file__`
+- [ ] `get_config_path() -> Path` — `get_app_dir() / "arcscan.ini"`
+- [ ] `find_tool(name: str) -> str | None` — checks `get_app_dir() / "tools" / f"{name}.exe"` (Windows), then `shutil.which(name)`
+
+### Phase PB — wx.Config to wx.FileConfig (`arcscan/main_frame.py`)
+- [ ] Replace `self._config = wx.Config(APP_NAME)` with `self._config = wx.FileConfig(appName=APP_NAME, localFilename=str(get_config_path()))`
+- [ ] Import `get_config_path` from `arcscan.utils.app_paths`
+
+### Phase PC — PyInstaller Spec (`arcscan.spec`)
+- [ ] Create `arcscan.spec` — `--onedir`, `datas` includes `arcscan/`, `--name ArcScan`, `--windowed`
+- [ ] Document build command: `pyinstaller arcscan.spec` produces `dist/ArcScan/`
+
+## Phase P Verification Checklist
+- [ ] `python main.py` opens without error; all Phase 1 + 2 features intact
+- [ ] `arcscan.ini` created in project root on first launch; no registry keys written
+- [ ] Window geometry, toolbar visibility, recent files, and styles all restored from `arcscan.ini` on relaunch
+- [ ] `pyinstaller arcscan.spec` completes successfully; `dist/ArcScan/ArcScan.exe` launches
+- [ ] `arcscan.ini` created in `dist/ArcScan/` on first launch from the bundle
+- [ ] Copying `dist/ArcScan/` to a USB drive; `ArcScan.exe` runs on a machine without Python installed
+
+---
+
+## Phase 5 — XML Format + Multi-Format + Scanning (planned)
+
+### Goal
+Introduce `.axf` as the native on-disk format. Add a format dispatch layer and import/export modules for DOCX, ODT, PDF, CHM, and image files. Add a Scan menu with WIA scanner and OCR support. Depends on Phase P.
+
+### Phase 5A — ArcScanDocument Model + AXF Container
+- [ ] `arcscan/formats/document_model.py` — `ArcScanDocument` dataclass (`title`, `author`, `created`, `modified`, `keywords`, `description`); `to_xml() -> str`; `from_xml(xml_str) -> ArcScanDocument`; uses `xml.etree.ElementTree` (stdlib)
+- [ ] `arcscan/formats/axf_format.py` — `AXFWriter.save(doc, rtf_bytes, path)`; `AXFReader.open(path) -> tuple[ArcScanDocument, bytes]`; ZIP members: `document.rtf`, `metadata.xml`, `styles.xml`, `images/`
+- [ ] `arcscan/formats/pandoc_bridge.py` — `is_pandoc_available() -> bool`; `convert(src_path, from_fmt, to_fmt) -> str | None`; uses `find_tool("pandoc")`
+
+### Phase 5B — File Pipeline Refactor (`arcscan/main_frame.py`)
+- [ ] `_open_document(path)` — dispatch by extension: `.axf`, `.rtf`, `.docx`, `.odt`, `.pdf`, `.chm`, image exts
+- [ ] `_save_document(path)` — dispatch by extension: `.axf`, `.rtf`, `.docx`, `.odt`, `.pdf`, `.txt`
+- [ ] Update `wildcard` in `menubar.py` to include all supported formats; prime filter = `*.axf`
+- [ ] Update `wx.FileHistory` to handle `.axf` as primary extension
+
+### Phase 5C — DOCX + ODT Import/Export
+- [ ] `arcscan/formats/docx_format.py` — `import_docx(path) -> bytes`; `export_docx(rtf_bytes, out_path)`
+- [ ] `arcscan/formats/odt_format.py` — `import_odt(path) -> bytes`; `export_odt(rtf_bytes, out_path)`
+- [ ] Add `python-docx>=1.0.0` and `odfpy>=1.4.0` to `requirements.txt`
+
+### Phase 5D — PDF Import + Export
+- [ ] `arcscan/formats/pdf_format.py` — `import_pdf(path) -> bytes` (PyMuPDF text extract); `export_pdf(rtf_bytes, out_path)` (Pandoc or reportlab)
+- [ ] Add `PyMuPDF>=1.24.0` and `reportlab>=4.0.0` to `requirements.txt`
+
+### Phase 5E — CHM Import (Windows only)
+- [ ] `arcscan/formats/chm_format.py` — `import_chm(path) -> bytes`; `hh.exe -decompile` subprocess; HTML strip to RTF; `sys.platform == 'win32'` guard
+
+### Phase 5F — Scanning + OCR
+- [ ] `arcscan/scan/wia_scanner.py` — `list_devices() -> list[str]`; `acquire(device_id) -> PIL.Image`; `pywin32` WIA COM; Windows-only guard
+- [ ] `arcscan/scan/ocr_handler.py` — `is_available() -> bool`; `ocr_image(img) -> str`; `find_tool("tesseract")`; graceful fallback
+- [ ] `ScanDialog` in `arcscan/dialogs.py` — device picker + radio "Insert as Image" / "OCR to text" / "Both"; all controls labelled, logical tab order
+- [ ] Scan menu in `arcscan/menubar.py`: Scan Document (`Ctrl+Shift+Q`), Scan Settings; hidden on non-Windows
+- [ ] `ID_SCAN_DOCUMENT`, `ID_SCAN_SETTINGS` in `arcscan/ids.py`
+- [ ] Add `pywin32>=306` and `pytesseract>=0.3.10` to `requirements.txt`
+
+### Phase 5G — Image Format Opening
+- [ ] `arcscan/formats/image_format.py` — `import_image(path) -> bytes`; Pillow open; embed as `\pict` RTF hex blob
+
+## Phase 5 Verification Checklist
+- [ ] Open `.axf` — loads correctly; save; reopen — content, metadata, and styles intact
+- [ ] Open legacy `.rtf` — content loads; save as `.axf` — valid ZIP with `document.rtf` + `metadata.xml`
+- [ ] Open `.docx` — text and basic formatting (bold, italic, headings) visible in editor
+- [ ] Open `.odt` — text and basic formatting visible in editor
+- [ ] Open `.pdf` — text extracted and visible in editor; user informed layout may differ
+- [ ] Open `.chm` on Windows — text extracted from content pages and visible
+- [ ] Open `.png` / `.jpg` — image inserted inline in document
+- [ ] Scan Document (Windows, scanner attached) — ScanDialog lists device; both image and OCR paths work
+- [ ] Place `pandoc.exe` in `<app_dir>/tools/` — DOCX export uses it without system PATH entry
+- [ ] Scan menu absent from menu bar on non-Windows
+- [ ] All new dialogs keyboard-navigable; Narrator announces all ScanDialog controls correctly
 - [x] Pressing Ctrl+B with no selection toggles bold typing format; subsequent typed text is bold/not-bold accordingly
 - [x] No `OverflowError` / `ctypes.ArgumentError` from `SendMessageW` on 64-bit Windows

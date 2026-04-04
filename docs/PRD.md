@@ -1,6 +1,6 @@
 # ArcScan — Product Requirements Document
 
-**Version:** 1.3
+**Version:** 1.6
 **Date:** 2026-04-04
 **Status:** Active
 **Owner:** DeenadayalanMoodley
@@ -13,6 +13,9 @@
 | 1.1 | 2026-04-03 | Editor changed to native RICHEDIT50W (see A-11); native format changed to RTF; Alt/F4 and dirty-flag bugs resolved |
 | 1.2 | 2026-04-03 | Phase 2 scope: fixed formatting APIs, bullets via EM_SETPARAFORMAT, user-creatable named styles, toolbar font population, file-type enforcement on Save As |
 | 1.3 | 2026-04-04 | Phase 2 bugs resolved: Format menu Bold/Italic/Underline now fire correctly; check state syncs on menu open; ctypes pointer overflow fixed |
+| 1.4 | 2026-04-04 | Phase P + Phase 5 scope: ArcScan XML native format (.axf), multi-format import/export (DOCX, ODT, PDF, CHM, images), scanning via WIA + OCR, portable distribution (no registry, run from USB) |
+| 1.5 | 2026-04-04 | Phase 4 complete; Preferences > Spelling tab enhanced with in-app Hunspell dictionary downloader (LibreOffice dictionaries source, threaded download, auto-disable when already installed) |
+| 1.6 | 2026-04-04 | Phase 4 bug fixes: Download button was always disabled (language list only contained installed languages); dictionary install directory lookup crashed on pyenchant 3.x (missing API) |
 
 ---
 
@@ -27,7 +30,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 1. Deliver a complete word processor with rich-text editing, file management, formatting, and document structure tools.
 2. Be fully accessible to Windows screen readers (Narrator, NVDA, JAWS) out of the box, with no extra configuration required.
 3. Provide a clean, single-document interface that is straightforward to navigate by keyboard alone.
-4. Ship as a pure Python application with minimal external dependencies.
+4. Ship as a portable application that runs from removable media (USB drive) with no registry writes, no writes to `%APPDATA%`, and all configuration stored next to the executable.
 
 ---
 
@@ -39,7 +42,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 - Mobile or web versions
 - Macro/scripting engine
 - Built-in grammar checker
-- Full DOCX/ODT round-trip fidelity (export only in v1)
+- Full DOCX/ODT layout fidelity (text and basic formatting are preserved; complex layouts such as multi-column, tracked changes, and embedded objects may not round-trip perfectly)
 
 ---
 
@@ -63,7 +66,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | ED-02 | Character formatting: bold, italic, underline, strikethrough, font family, font size, font colour | Must Have |
 | ED-03 | Paragraph formatting: alignment (left, centre, right, justify), indentation, spacing, line height | Must Have |
 | ED-04 | Heading styles: Heading 1 through Heading 6, applied via toolbar heading dropdown and Format > Styles | Must Have |
-| ED-05 | Named styles system: built-in styles (Normal, Heading 1–6, Quote, Code) plus user-creatable, editable, and deletable custom styles; persisted in `wx.Config` as JSON | Must Have |
+| ED-05 | Named styles system: built-in styles (Normal, Heading 1–6, Quote, Code) plus user-creatable, editable, and deletable custom styles; persisted in `arcscan.ini` (`wx.FileConfig`) as JSON | Must Have |
 | ED-06 | Bullets and numbered lists via `EM_SETPARAFORMAT` / `PARAFORMAT2` (Windows-only ctypes; platform-guarded) | Must Have |
 | ED-07 | Undo/Redo with unlimited history | Must Have |
 | ED-08 | Find and Find & Replace | Must Have |
@@ -84,13 +87,22 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | FM-02 | Open document via file dialog | Must Have |
 | FM-03 | Save document (saves to current path; opens Save As on first save) | Must Have |
 | FM-04 | Save As via file dialog | Must Have |
-| FM-05 | Native format: `.rtf` (Rich Text Format, natively supported by RICHEDIT50W) | Must Have |
-| FM-06 | Export to plain text `.txt` | Should Have |
-| FM-07 | ~~Export to HTML~~ (not supported by RICHEDIT50W `SaveFile`; deferred to Phase 4 via external lib) | Deferred |
+| FM-05 | Native on-disk format: `.axf` (ArcScan XML Format — a ZIP container holding `document.rtf`, `metadata.xml`, `styles.xml`, and an `images/` folder); RICHEDIT50W still uses RTF internally | Must Have |
+| FM-06 | Export to / import from plain text `.txt` | Should Have |
+| FM-07 | ~~Export to HTML~~ (not supported by RICHEDIT50W `SaveFile`; deferred to Phase 6 via Pandoc) | Deferred |
 | FM-08 | Recent files list (10 entries, persisted across sessions) | Must Have |
 | FM-09 | Page Setup dialog | Should Have |
 | FM-10 | Print dialog | Should Have |
 | FM-11 | Print Preview | Should Have |
+| FM-12 | Open legacy `.rtf` files (RICHEDIT50W `LoadFile`; offered to save as `.axf` on next Save) | Must Have |
+| FM-13 | Import Microsoft Word `.docx` (text and basic formatting via `python-docx`; Pandoc preferred when available) | Should Have |
+| FM-14 | Export to Microsoft Word `.docx` (via Pandoc or `python-docx`) | Should Have |
+| FM-15 | Import OpenDocument Text `.odt` (via `odfpy`; Pandoc preferred when available) | Should Have |
+| FM-16 | Export to OpenDocument Text `.odt` (via Pandoc or `odfpy`) | Should Have |
+| FM-17 | Import PDF `.pdf` — text extraction only (via PyMuPDF); layout is not preserved; user is informed of this limitation | Should Have |
+| FM-18 | Export to PDF `.pdf` (via Pandoc or `reportlab`) | Should Have |
+| FM-19 | Import CHM `.chm` — read-only; text extracted via `hh.exe -decompile` (Windows only) | Should Have |
+| FM-20 | Open image files (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.tiff`, `.gif`) — inserts image as inline `\pict` object in document | Should Have |
 
 ### 5.3 User Interface
 
@@ -103,7 +115,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | UI-05 | Status bar (toggleable): document status, cursor position, word count, zoom level | Must Have |
 | UI-06 | View modes: Draft, Print, Web, Outline (stubs in v1; full implementation in later release) | Should Have |
 | UI-07 | Zoom In / Zoom Out / Reset Zoom | Should Have |
-| UI-08 | Toolbar and status bar visibility persisted across sessions (wx.Config) | Must Have |
+| UI-08 | Toolbar and status bar visibility persisted across sessions (`wx.FileConfig`, stored in `arcscan.ini` next to executable) | Must Have |
 | UI-09 | Frame title reflects filename and dirty state: `"ArcScan — [filename] *"` | Must Have |
 
 ### 5.4 Tools
@@ -114,6 +126,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | TO-02 | Dictionary lookup (`Ctrl+Shift+D`) | Should Have |
 | TO-03 | Word count dialog (`Ctrl+Shift+W`) — characters, words, paragraphs, lines | Must Have |
 | TO-04 | Preferences dialog (`Ctrl+,`) — font defaults, spell check language, autosave interval | Should Have |
+| TO-05 | In-app Hunspell dictionary downloader in Preferences > Spelling tab: language picker shows a Download button; button is disabled when the selected language is already installed (via `enchant.dict_exists()`); clicking downloads `.aff` + `.dic` from the LibreOffice dictionaries GitHub repository on a daemon thread; progress dialog shown during download; partial files cleaned up on failure | Should Have |
 
 ### 5.5 Help
 
@@ -123,6 +136,25 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | HE-02 | Quick Start Guide | Must Have |
 | HE-03 | Keystroke Reference (full list of keyboard shortcuts) | Must Have |
 | HE-04 | About dialog (version, licence, link to repository) | Must Have |
+
+### 5.6 Scanning
+
+| ID | Requirement | Priority |
+|---|---|---|
+| SC-01 | Scan menu with Scan Document (`Ctrl+Shift+Q`) and Scan Settings items | Should Have |
+| SC-02 | Scan Document opens `ScanDialog`; lists connected WIA-compatible devices; user selects a device before acquiring | Should Have |
+| SC-03 | Scan output mode: "Insert as Image" (inline `\pict` in editor), "OCR to text" (Tesseract), or "Both" (image followed by OCR text) | Should Have |
+| SC-04 | WIA scanning via `pywin32` / `win32com.client` Windows Image Acquisition COM API (Windows only; Scan menu hidden on non-Windows platforms) | Should Have |
+| SC-05 | OCR via `pytesseract`; gracefully disabled with an informative message if Tesseract binary is not found on `PATH` or in `<app_dir>/tools/` | Should Have |
+
+### 5.7 Portability
+
+| ID | Requirement | Priority |
+|---|---|---|
+| PO-01 | Application writes no data to the Windows registry; all configuration is stored in `arcscan.ini` in the same directory as the executable | Must Have |
+| PO-02 | Application writes no data to `%APPDATA%`, `%LOCALAPPDATA%`, or `~/.config`; the entire application directory is self-contained | Must Have |
+| PO-03 | Application can be packaged with PyInstaller `--onedir` into a self-contained `dist/ArcScan/` folder that runs from a USB drive on any Windows 10/11 machine | Should Have |
+| PO-04 | Optional external tools (Pandoc, Tesseract) are detected in `<app_dir>/tools/` first, then on system `PATH`; placing the binaries in `tools/` is sufficient to enable the feature without a system-wide install | Should Have |
 
 ---
 
@@ -159,16 +191,34 @@ These requirements are non-negotiable and apply to every UI component.
 | TR-04 | Pillow (optional at runtime; image insertion gracefully disabled if not installed) |
 | TR-05 | Application must run on Windows 10/11; Linux and macOS support is a stretch goal |
 | TR-06 | No compiled extensions required beyond wxPython itself |
-| TR-07 | Configuration stored via `wx.Config` (registry on Windows, `~/.config` on Linux/macOS) |
-| TR-08 | Native file format is RTF (`.rtf`), written and read by the RICHEDIT50W control's built-in `LoadFile`/`SaveFile` methods |
+| TR-07 | Configuration stored via `wx.FileConfig` in `arcscan.ini` next to the executable; no registry writes; portable across machines |
+| TR-08 | Native on-disk format is `.axf` (ZIP container: `document.rtf` + `metadata.xml` + `styles.xml` + `images/`); legacy `.rtf` files can be opened and are up-converted to `.axf` on Save |
+| TR-09 | `python-docx` (optional at runtime; DOCX import/export gracefully disabled if not installed) |
+| TR-10 | `odfpy` (optional at runtime; ODT import/export gracefully disabled if not installed) |
+| TR-11 | `PyMuPDF` — AGPL licence; acceptable for open-source distribution (optional at runtime; PDF import gracefully disabled if not installed) |
+| TR-12 | `reportlab` (optional at runtime; PDF export gracefully disabled if not installed) |
+| TR-13 | `pypandoc` (optional at runtime; Pandoc binary must be separately installed or placed in `<app_dir>/tools/pandoc.exe`; preferred conversion engine when available) |
+| TR-14 | `pywin32` (optional at runtime; required for WIA scanning; gracefully disabled if not installed or not on Windows) |
+| TR-15 | `pytesseract` (optional at runtime; requires Tesseract binary installed separately or placed in `<app_dir>/tools/`; OCR gracefully disabled if not found) |
 
 ---
 
 ## 8. Constraints
 
 - Developed by a single developer; keep architecture simple and maintainable
-- No paid third-party libraries
+- No paid third-party libraries (PyMuPDF AGPL is acceptable for open-source distribution)
 - Must work with the system Python installation + a venv; no conda or nix required
+- Application must be portable: no registry writes, no writes outside the application directory; all optional features degrade gracefully when their dependencies are absent
+- PyInstaller `--onedir` is the packaging target for USB distribution; `--onefile` must not be used (extracts to `%TEMP%` on every launch)
+
+---
+
+## 15. Bugs Resolved (Phase 4)
+
+| Bug | Root Cause | Fix |
+|---|---|---|
+| Download button in Preferences > Spelling always disabled regardless of language chosen | `_get_lang_choices()` called `enchant.list_languages()`, which returns only already-installed languages; every entry in the dropdown was installed so `_update_download_btn()` always disabled the button | `_get_lang_choices()` changed to a `@classmethod` that seeds the list from `_DICT_PATHS.keys()` (all 34 downloadable languages) then merges any extras from `enchant.list_languages()` |
+| "Cannot determine the dictionary install directory" error when attempting any download | `_get_dict_install_dir()` called `enchant.utils.get_default_base_dirs()`, which does not exist on pyenchant 3.x | Replaced with `os.walk(os.path.dirname(enchant.__file__))` to locate the first directory already containing `.dic` files — the `hunspell/` sub-folder that pyenchant ships its bundled dictionaries in |
 
 ---
 
@@ -190,10 +240,12 @@ These requirements are non-negotiable and apply to every UI component.
 | 1 — Accessible Shell (done) | Project structure, all menus, two toolbars, status bar, native RICHEDIT50W editor, file open/save, RTF format, PRD, plan prompt |
 | 2 — Full Formatting (done) | Fix all broken format handlers; bold/italic/underline/strikethrough/font/paragraph via TE_RICH2 API; bullets via EM_SETPARAFORMAT; named styles with user-creatable styles; toolbar font population; EVT_UPDATE_UI sync; file-type enforcement on Save As; Format menu check state via EVT_MENU_OPEN; ctypes byref fix |
 | 3 — Rich Content (next) | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
-| 4 — Core Editing Tools | Find & Replace dialog, spell check (pyenchant), word count dialog, Preferences dialog |
-| 5 — Print & Export | Print, Print Preview, Page Setup, export to HTML/TXT/PDF |
-| 6 — Document Structure | Outline view, document themes, table of contents |
-| 7 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
+| 4 — Core Editing Tools (done) | Find & Replace dialog, spell check (pyenchant), word count dialog, Preferences dialog with in-app dictionary downloader |
+| P — Portability Foundation | `wx.Config` to `wx.FileConfig` (`arcscan.ini`); `utils/app_paths.py`; `find_tool()` sidecar pattern; PyInstaller spec; no registry writes |
+| 5 — XML Format + Multi-Format + Scanning | ArcScanDocument model; `.axf` ZIP container (native format); format dispatch layer; DOCX/ODT/PDF/CHM import and export; image file opening; Scan menu + WIA scanning + OCR (pytesseract) |
+| 6 — Print & Export | Print, Print Preview, Page Setup; HTML export via Pandoc |
+| 7 — Document Structure | Outline view, document themes, table of contents |
+| 8 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |
 
 ---
 
@@ -243,3 +295,15 @@ These requirements are non-negotiable and apply to every UI component.
 12. Format > Styles opens `StylesDialog`; the user can create a new style, edit an existing custom style, and delete a custom style; custom styles persist across application restarts.
 13. File > Save As: selecting `Rich Text Format (*.rtf)` always saves with a `.rtf` extension; selecting `Plain Text (*.txt)` always saves with a `.txt` extension (enforced via `GetFilterIndex`).
 14. Windows Narrator correctly announces Bold, Italic, and Underline button pressed/not-pressed state when toggled.
+
+---
+
+## 14. Acceptance Criteria (Phase P — Portability)
+
+1. `python main.py` opens without error; all Phase 1 and Phase 2 features remain working.
+2. `arcscan.ini` is created in the project root directory on first launch; no registry keys are written.
+3. Window geometry, toolbar visibility, status bar visibility, recent files list, and named styles all restore correctly from `arcscan.ini` on application relaunch.
+4. Deleting `arcscan.ini` and relaunching produces a clean default state without error.
+5. `pyinstaller arcscan.spec` completes without error and produces `dist/ArcScan/ArcScan.exe`.
+6. `ArcScan.exe` launches correctly from `dist/ArcScan/`; `arcscan.ini` is created in that same folder on first run.
+7. Copying `dist/ArcScan/` in its entirety to a USB drive and running `ArcScan.exe` from the USB works correctly on a Windows 10/11 machine without Python installed.

@@ -3,7 +3,18 @@
 ParagraphDialog   -- paragraph alignment, indent, and spacing settings.
 StylesDialog      -- manage named styles (list all, create, edit, delete).
 StyleEditDialog   -- sub-dialog for creating or editing a single style.
+TableDialog       -- table dimensions before insertion (Phase 3).
+HyperlinkDialog   -- display text and URL for hyperlink insertion (Phase 3).
+SymbolDialog      -- Unicode symbol/character picker (Phase 3).
+NoteDialog        -- footnote / endnote text entry (Phase 3).
+WordCountDialog   -- document statistics (Phase 4).
+SpellCheckDialog  -- interactive spell checker via pyenchant (Phase 4).
+PreferencesDialog -- application preferences with General and Spelling tabs (Phase 4).
 """
+
+import os
+import threading
+import urllib.request
 
 import wx
 
@@ -205,6 +216,7 @@ class StyleEditDialog(wx.Dialog):
         self.Fit()
         self.SetMinSize(self.GetSize())
         self.CenterOnParent()
+        wx.CallAfter(self._txt_name.SetFocus)
 
     def _init_controls(self, style: dict, name_editable: bool) -> None:
         self._lbl_name = wx.StaticText(self, label="Style &name:")
@@ -318,6 +330,7 @@ class StylesDialog(wx.Dialog):
         self.Fit()
         self.SetMinSize(wx.Size(380, 300))
         self.CenterOnParent()
+        wx.CallAfter(self._list.SetFocus)
 
     # ------------------------------------------------------------------
     # Construction
@@ -450,3 +463,1059 @@ class StylesDialog(wx.Dialog):
     def get_selected_style(self) -> str:
         """Return the name of the currently selected style, or an empty string."""
         return self._list.GetStringSelection()
+
+
+# ---------------------------------------------------------------------------
+# TableDialog  (Phase 3)
+# ---------------------------------------------------------------------------
+
+class TableDialog(wx.Dialog):
+    """Dialog for specifying table dimensions before insertion.
+
+    The user picks the number of rows and columns.  An optional header-row
+    checkbox marks the first row as a column-header row (bold text).
+
+    Accessibility notes:
+    - Every spinner has a preceding ``StaticText`` label and ``SetName()``.
+    - Controls are reachable by Tab in logical order.
+    - ``CreateButtonSizer`` produces correct OK/Cancel IDs for MSAA/UIA.
+    """
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(
+            parent,
+            title="Insert Table",
+            style=wx.DEFAULT_DIALOG_STYLE,
+        )
+        self._init_controls()
+        self._layout()
+        self.Fit()
+        self.SetMinSize(self.GetSize())
+        self.CenterOnParent()
+        wx.CallAfter(self._sp_rows.SetFocus)
+
+    def _init_controls(self) -> None:
+        self._lbl_rows = wx.StaticText(self, label="&Rows:")
+        self._sp_rows  = wx.SpinCtrl(self, min=1, max=100, initial=3)
+        self._sp_rows.SetName("Number of Rows")
+
+        self._lbl_cols = wx.StaticText(self, label="&Columns:")
+        self._sp_cols  = wx.SpinCtrl(self, min=1, max=26, initial=3)
+        self._sp_cols.SetName("Number of Columns")
+
+        self._chk_header = wx.CheckBox(self, label="First row is a &header row")
+        self._chk_header.SetName("Header Row")
+        self._chk_header.SetValue(True)
+
+    def _layout(self) -> None:
+        grid = wx.FlexGridSizer(rows=2, cols=2, vgap=6, hgap=8)
+        grid.AddGrowableCol(1, 1)
+        grid.Add(self._lbl_rows, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._sp_rows,  1, wx.EXPAND)
+        grid.Add(self._lbl_cols, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._sp_cols,  1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(grid,              0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(self._chk_header,  0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+        outer.SetMinSize(wx.Size(260, -1))
+
+    def get_rows(self) -> int:
+        """Return the chosen row count."""
+        return self._sp_rows.GetValue()
+
+    def get_cols(self) -> int:
+        """Return the chosen column count."""
+        return self._sp_cols.GetValue()
+
+    def has_header(self) -> bool:
+        """Return True if the user wants the first row treated as a header."""
+        return self._chk_header.GetValue()
+
+
+# ---------------------------------------------------------------------------
+# HyperlinkDialog  (Phase 3)
+# ---------------------------------------------------------------------------
+
+class HyperlinkDialog(wx.Dialog):
+    """Dialog for inserting or editing a hyperlink.
+
+    Prompts for display text and the URL.  When the editor already has a
+    selection, ``display_text`` is pre-populated from it.
+
+    Accessibility notes:
+    - Both text controls have descriptive labels and ``SetName()`` values.
+    - Tab order: Display Text → URL → OK → Cancel.
+    """
+
+    def __init__(
+        self, parent: wx.Window, display_text: str = "", url: str = "https://"
+    ) -> None:
+        super().__init__(
+            parent,
+            title="Insert Hyperlink",
+            style=wx.DEFAULT_DIALOG_STYLE,
+        )
+        self._init_controls(display_text, url)
+        self._layout()
+        self.Fit()
+        self.SetMinSize(self.GetSize())
+        self.CenterOnParent()
+        wx.CallAfter(self._txt_text.SetFocus)
+
+    def _init_controls(self, display_text: str, url: str) -> None:
+        self._lbl_text = wx.StaticText(self, label="&Display text:")
+        self._txt_text = wx.TextCtrl(self, value=display_text)
+        self._txt_text.SetName("Display Text")
+
+        self._lbl_url = wx.StaticText(self, label="&URL:")
+        self._txt_url = wx.TextCtrl(self, value=url)
+        self._txt_url.SetName("URL")
+
+    def _layout(self) -> None:
+        grid = wx.FlexGridSizer(rows=2, cols=2, vgap=6, hgap=8)
+        grid.AddGrowableCol(1, 1)
+        grid.Add(self._lbl_text, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._txt_text, 1, wx.EXPAND)
+        grid.Add(self._lbl_url,  0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._txt_url,  1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(grid, 0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+        outer.SetMinSize(wx.Size(380, -1))
+
+    def get_display_text(self) -> str:
+        """Return the display text the user entered (stripped)."""
+        return self._txt_text.GetValue().strip()
+
+    def get_url(self) -> str:
+        """Return the URL the user entered (stripped)."""
+        return self._txt_url.GetValue().strip()
+
+
+# ---------------------------------------------------------------------------
+# SymbolDialog  (Phase 3)
+# ---------------------------------------------------------------------------
+
+class SymbolDialog(wx.Dialog):
+    """Dialog for picking and inserting a Unicode symbol or special character.
+
+    Presents a scrollable grid of characters from the selected Unicode block.
+    The user selects a block from a drop-down, clicks a character cell, and
+    presses OK (or double-clicks) to insert it.
+
+    Accessibility notes:
+    - The character grid uses a ``wx.ListCtrl`` in report view so individual
+      cells are exposed to UIA/MSAA via ``IAccessibleTable``.
+    - The code-point and character-name fields below the grid update when a
+      cell is selected, giving screen reader users the information without
+      requiring them to read the grid visually.
+    - Every interactive control has a label or ``SetName()``.
+    """
+
+    # Unicode blocks exposed in the UI.  Each entry is (label, first, last).
+    _BLOCKS: list[tuple[str, int, int]] = [
+        ("Basic Latin (ASCII)",             0x0020, 0x007E),
+        ("Latin-1 Supplement",              0x00A0, 0x00FF),
+        ("Latin Extended-A",                0x0100, 0x017F),
+        ("General Punctuation",             0x2000, 0x206F),
+        ("Currency Symbols",                0x20A0, 0x20CF),
+        ("Letterlike Symbols",              0x2100, 0x214F),
+        ("Arrows",                          0x2190, 0x21FF),
+        ("Mathematical Operators",          0x2200, 0x22FF),
+        ("Miscellaneous Technical",         0x2300, 0x23FF),
+        ("Box Drawing",                     0x2500, 0x257F),
+        ("Geometric Shapes",                0x25A0, 0x25FF),
+        ("Miscellaneous Symbols",           0x2600, 0x26FF),
+        ("Dingbats",                        0x2700, 0x27BF),
+        ("Greek and Coptic",                0x0370, 0x03FF),
+        ("Cyrillic",                        0x0400, 0x04FF),
+        ("Hebrew",                          0x0590, 0x05FF),
+        ("Arabic",                          0x0600, 0x06FF),
+    ]
+
+    _COLS = 16   # characters per row in the grid
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(
+            parent,
+            title="Insert Symbol",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._selected_char: str = ""
+        self._current_chars: list[str] = []
+        self._init_controls()
+        self._layout()
+        self.Fit()
+        self.SetMinSize(wx.Size(480, 360))
+        self.CenterOnParent()
+        self._populate_grid(0)
+        wx.CallAfter(self._cb_block.SetFocus)
+
+    # ------------------------------------------------------------------
+    def _init_controls(self) -> None:
+        block_labels = [b[0] for b in self._BLOCKS]
+
+        self._lbl_block = wx.StaticText(self, label="&Character set:")
+        self._cb_block  = wx.Choice(self, choices=block_labels)
+        self._cb_block.SetName("Character Set")
+        self._cb_block.SetSelection(0)
+        self._cb_block.Bind(wx.EVT_CHOICE, self._on_block_changed)
+
+        # Character grid — ListCtrl in report (table) view.
+        self._grid = wx.ListCtrl(
+            self,
+            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE,
+        )
+        self._grid.SetName("Character Grid")
+        for col in range(self._COLS):
+            self._grid.InsertColumn(col, "", width=28)
+        # EVT_LEFT_DOWN + HitTestSubItem is used instead of EVT_LIST_ITEM_SELECTED
+        # because LC_REPORT mode selects entire rows, not cells.  GetColumn() on
+        # a LIST_ITEM_SELECTED event always returns 0 regardless of which column
+        # was clicked, so only the first character of every row would be inserted.
+        self._grid.Bind(wx.EVT_LEFT_DOWN,             self._on_grid_click)
+        self._grid.Bind(wx.EVT_LIST_ITEM_ACTIVATED,   self._on_char_activated)
+
+        self._lbl_info = wx.StaticText(
+            self,
+            label="No character selected",
+            style=wx.ST_NO_AUTORESIZE,
+        )
+        self._lbl_info.SetName("Selected Character Info")
+
+    def _layout(self) -> None:
+        block_row = wx.BoxSizer(wx.HORIZONTAL)
+        block_row.Add(self._lbl_block, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        block_row.Add(self._cb_block,  1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(block_row,  0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self._grid, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(self._lbl_info, 0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+    def _populate_grid(self, block_idx: int) -> None:
+        self._grid.DeleteAllItems()
+        self._selected_char = ""
+        self._lbl_info.SetLabel("No character selected")
+
+        _, first, last = self._BLOCKS[block_idx]
+        chars: list[str] = []
+        for cp in range(first, last + 1):
+            try:
+                ch = chr(cp)
+                chars.append(ch)
+            except (ValueError, OverflowError):
+                pass
+        self._current_chars = chars
+
+        # Fill the grid row-by-row.
+        for row_idx in range(0, len(chars), self._COLS):
+            row_chars = chars[row_idx: row_idx + self._COLS]
+            item = self._grid.InsertItem(self._grid.GetItemCount(), row_chars[0])
+            for col, ch in enumerate(row_chars[1:], start=1):
+                self._grid.SetItem(item, col, ch)
+
+    def _on_block_changed(self, event: wx.CommandEvent) -> None:
+        self._populate_grid(event.GetSelection())
+
+    def _on_grid_click(self, event: wx.MouseEvent) -> None:
+        """Identify the exact cell (row, col) that was clicked via HitTestSubItem."""
+        row, _flags, col = self._grid.HitTestSubItem(event.GetPosition())
+        if row >= 0 and col >= 0:
+            flat_idx = row * self._COLS + col
+            if 0 <= flat_idx < len(self._current_chars):
+                ch = self._current_chars[flat_idx]
+                self._selected_char = ch
+                import unicodedata as _ud
+                try:
+                    name = _ud.name(ch)
+                except ValueError:
+                    name = "(no name)"
+                self._lbl_info.SetLabel(f"U+{ord(ch):04X}  {ch!r}  {name}")
+        event.Skip()   # allow ListCtrl to handle row selection highlight
+
+    def _on_char_activated(self, event: wx.ListEvent) -> None:
+        """Close with OK on double-click or Enter; _selected_char was set on click."""
+        if self._selected_char:
+            self.EndModal(wx.ID_OK)
+
+    # ------------------------------------------------------------------
+    def get_character(self) -> str:
+        """Return the selected character, or an empty string if none selected."""
+        return self._selected_char
+
+
+# ---------------------------------------------------------------------------
+# NoteDialog  (Phase 3 — shared by Footnote and Endnote insertion)
+# ---------------------------------------------------------------------------
+
+class NoteDialog(wx.Dialog):
+    """Dialog for entering the text of a footnote or endnote.
+
+    Used by both Insert > Footnote and Insert > Endnote.  The ``note_type``
+    argument controls the dialog title and the label shown to the user.
+
+    Because RICHEDIT50W does not natively support footnote/endnote objects
+    the note text is inserted inline as a parenthetical annotation:
+        [Footnote: <text>]  or  [Endnote: <text>]
+
+    Accessibility notes:
+    - The text area has a preceding label and a descriptive ``SetName()``.
+    - Tab order: Note Text area → OK → Cancel.
+    """
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        note_type: str = "Footnote",   # "Footnote" or "Endnote"
+    ) -> None:
+        super().__init__(
+            parent,
+            title=f"Insert {note_type}",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._note_type = note_type
+        self._init_controls()
+        self._layout()
+        self.Fit()
+        self.SetMinSize(wx.Size(380, 200))
+        self.CenterOnParent()
+        wx.CallAfter(self._txt_note.SetFocus)   # focus already set correctly
+
+    def _init_controls(self) -> None:
+        self._lbl_note = wx.StaticText(self, label=f"&{self._note_type} text:")
+        self._txt_note = wx.TextCtrl(
+            self,
+            style=wx.TE_MULTILINE | wx.TE_PROCESS_ENTER,
+        )
+        self._txt_note.SetName(f"{self._note_type} Text")
+
+    def _layout(self) -> None:
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._lbl_note, 0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self._txt_note, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    def get_note_text(self) -> str:
+        """Return the note text the user entered (stripped)."""
+        return self._txt_note.GetValue().strip()
+
+
+# ---------------------------------------------------------------------------
+# WordCountDialog  (Phase 4)
+# ---------------------------------------------------------------------------
+
+class WordCountDialog(wx.Dialog):
+    """Modal dialog displaying document statistics.
+
+    Shows word count, character counts (with and without spaces),
+    paragraph count, and line count.
+
+    Accessibility notes:
+    - All value labels use ``SetName()`` with a plain description so screen
+      readers announce the statistic name alongside its value.
+    - The single OK button is reached by Tab and activated by Enter.
+    """
+
+    def __init__(self, parent: wx.Window, text: str) -> None:
+        super().__init__(parent, title="Word Count",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        self._init_controls(text)
+        self._layout()
+        self.Fit()
+        self.SetMinSize(self.GetSize())
+        self.CenterOnParent()
+        wx.CallAfter(self.FindWindowById(wx.ID_OK).SetFocus)
+
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _compute(text: str) -> dict:
+        """Return a dict of document statistics computed from *text*."""
+        words      = len(text.split()) if text.strip() else 0
+        chars_sp   = len(text)
+        chars_nosp = sum(1 for c in text if not c.isspace())
+        lines      = (text.count("\n") + 1) if text else 0
+        paras      = len([p for p in text.split("\n") if p.strip()])
+        paras      = paras or (1 if text.strip() else 0)
+        return {
+            "words":      words,
+            "chars_sp":   chars_sp,
+            "chars_nosp": chars_nosp,
+            "lines":      lines,
+            "paras":      paras,
+        }
+
+    def _init_controls(self, text: str) -> None:
+        stats = self._compute(text)
+        rows = [
+            ("&Words:",                           str(stats["words"])),
+            ("&Characters (with spaces):",         str(stats["chars_sp"])),
+            ("Characters (w&ithout spaces):",      str(stats["chars_nosp"])),
+            ("&Lines:",                            str(stats["lines"])),
+            ("&Paragraphs:",                       str(stats["paras"])),
+        ]
+        self._rows: list[tuple[wx.StaticText, wx.StaticText]] = []
+        for label, value in rows:
+            lbl = wx.StaticText(self, label=label)
+            val = wx.StaticText(self, label=value,
+                                style=wx.ALIGN_RIGHT | wx.ST_NO_AUTORESIZE)
+            val.SetName(label.replace("&", "").replace(":", "").strip())
+            self._rows.append((lbl, val))
+
+    def _layout(self) -> None:
+        grid = wx.FlexGridSizer(rows=len(self._rows), cols=2, vgap=6, hgap=20)
+        grid.AddGrowableCol(1, 1)
+        for lbl, val in self._rows:
+            grid.Add(lbl, 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(val, 1, wx.ALIGN_CENTER_VERTICAL | wx.ALIGN_RIGHT)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(grid, 0, wx.EXPAND | wx.ALL, 16)
+        outer.Add(self.CreateButtonSizer(wx.OK), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+        outer.SetMinSize(wx.Size(300, -1))
+
+
+# ---------------------------------------------------------------------------
+# SpellCheckDialog  (Phase 4)
+# ---------------------------------------------------------------------------
+
+class SpellCheckDialog(wx.Dialog):
+    """Interactive spell-check dialog backed by pyenchant.
+
+    Iterates through misspelled words in document order.  The user can:
+    - **Ignore** the current word once.
+    - **Ignore All** all occurrences of the current word in this session.
+    - **Add to Dictionary** to add the word to the personal word list.
+    - **Change** the current occurrence to the text in the Change-to field.
+    - **Change All** every occurrence of the word in the document.
+
+    Accessibility notes:
+    - Every control has a preceding label or ``SetName()``.
+    - The misspelled word is reflected in the main editor selection so screen
+      readers can read the word in its surrounding context by navigating the
+      editor (the dialog is modal but the editor is still readable via AT).
+    - Suggestions list is announced as a list; arrow keys work on it.
+    - Tab order: Misspelled Word → Context → Suggestions → Change-to →
+      Ignore → Ignore All → Add → Change → Change All → Close.
+    """
+
+    def __init__(self, parent: wx.Window, editor: wx.TextCtrl) -> None:
+        super().__init__(parent, title="Spell Check",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._editor    = editor
+        self._ignore_all: set[str] = set()
+        self._dict      = None
+        self._errors: list[tuple[str, int, int]] = []   # (word, start, end)
+        self._err_idx: int = 0
+
+        self._init_controls()
+        self._layout()
+        self.Fit()
+        self.SetMinSize(wx.Size(460, 340))
+        self.CenterOnParent()
+
+        if self._load_dict():
+            self._find_errors()
+            wx.CallAfter(self._show_current)
+        else:
+            # _load_dict already showed an error message; close gracefully.
+            wx.CallAfter(self.EndModal, wx.ID_CANCEL)
+
+    # ------------------------------------------------------------------
+    # Initialisation
+    # ------------------------------------------------------------------
+
+    def _load_dict(self) -> bool:
+        """Try to create an enchant.Dict; return True on success."""
+        try:
+            import enchant  # noqa: F401 — checked below
+        except ImportError:
+            wx.MessageBox(
+                "pyenchant is not installed.\n"
+                "Run:  pip install pyenchant\n\n"
+                "You may also need Aspell or Hunspell dictionaries for your language.",
+                "Spell Check",
+                wx.OK | wx.ICON_WARNING,
+                self,
+            )
+            return False
+
+        import enchant  # type: ignore[import]
+
+        # Try to find a usable dictionary.  Fall back through common locales.
+        for lang in ("en_US", "en_GB", "en"):
+            try:
+                self._dict = enchant.Dict(lang)
+                return True
+            except enchant.errors.DictNotFoundError:
+                continue
+        # Last resort: ask enchant for the default
+        try:
+            self._dict = enchant.Dict()
+            return True
+        except Exception:
+            pass
+
+        wx.MessageBox(
+            "No spelling dictionary is available.\n"
+            "Install an Aspell or Hunspell dictionary for your language\n"
+            "(e.g.  aspell-en  on Linux, or Aspell-en on Windows).",
+            "Spell Check",
+            wx.OK | wx.ICON_WARNING,
+            self,
+        )
+        return False
+
+    def _find_errors(self) -> None:
+        """Scan the document and rebuild ``self._errors``."""
+        import re
+        text = self._editor.GetValue()
+        self._errors  = []
+        self._err_idx = 0
+        for m in re.finditer(r"[A-Za-z']+", text):
+            word = m.group().strip("'")
+            if (
+                word
+                and len(word) > 1
+                and word not in self._ignore_all
+                and not self._dict.check(word)
+            ):
+                self._errors.append((word, m.start(), m.end()))
+
+    def _init_controls(self) -> None:
+        self._lbl_word    = wx.StaticText(self, label="Not in dictionary:")
+        self._txt_word    = wx.TextCtrl(self, style=wx.TE_READONLY)
+        self._txt_word.SetName("Misspelled Word")
+
+        self._lbl_ctx     = wx.StaticText(self, label="In context:")
+        self._txt_ctx     = wx.TextCtrl(
+            self, style=wx.TE_READONLY | wx.TE_MULTILINE, size=(-1, 54)
+        )
+        self._txt_ctx.SetName("Word in Context")
+
+        self._lbl_sugg    = wx.StaticText(self, label="&Suggestions:")
+        self._lst_sugg    = wx.ListBox(self, style=wx.LB_SINGLE)
+        self._lst_sugg.SetName("Spelling Suggestions")
+
+        self._lbl_change  = wx.StaticText(self, label="Change &to:")
+        self._txt_change  = wx.TextCtrl(self)
+        self._txt_change.SetName("Change To")
+
+        self._btn_ignore     = wx.Button(self, label="&Ignore")
+        self._btn_ignore_all = wx.Button(self, label="Ignore &All")
+        self._btn_add        = wx.Button(self, label="A&dd to Dictionary")
+        self._btn_change     = wx.Button(self, label="&Change")
+        self._btn_change_all = wx.Button(self, label="Change A&ll")
+        self._btn_close      = wx.Button(self, wx.ID_CANCEL, label="&Close")
+
+        self._lst_sugg.Bind(wx.EVT_LISTBOX,  self._on_sugg_selected)
+        self._btn_ignore.Bind(wx.EVT_BUTTON,     lambda _e: self._advance())
+        self._btn_ignore_all.Bind(wx.EVT_BUTTON, self._on_ignore_all)
+        self._btn_add.Bind(wx.EVT_BUTTON,        self._on_add)
+        self._btn_change.Bind(wx.EVT_BUTTON,     self._on_change)
+        self._btn_change_all.Bind(wx.EVT_BUTTON, self._on_change_all)
+        self._btn_close.Bind(wx.EVT_BUTTON,
+                             lambda _e: self.EndModal(wx.ID_CANCEL))
+
+    def _layout(self) -> None:
+        word_row = wx.BoxSizer(wx.HORIZONTAL)
+        word_row.Add(self._lbl_word, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        word_row.Add(self._txt_word, 1, wx.EXPAND)
+
+        change_row = wx.BoxSizer(wx.HORIZONTAL)
+        change_row.Add(self._lbl_change, 0,
+                       wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        change_row.Add(self._txt_change, 1, wx.EXPAND)
+
+        btn_col = wx.BoxSizer(wx.VERTICAL)
+        for btn in (self._btn_ignore, self._btn_ignore_all, self._btn_add,
+                    self._btn_change, self._btn_change_all, self._btn_close):
+            btn_col.Add(btn, 0, wx.EXPAND | wx.BOTTOM, 4)
+
+        left = wx.BoxSizer(wx.VERTICAL)
+        left.Add(word_row,        0, wx.EXPAND | wx.BOTTOM, 6)
+        left.Add(self._lbl_ctx,   0, wx.BOTTOM, 2)
+        left.Add(self._txt_ctx,   0, wx.EXPAND | wx.BOTTOM, 6)
+        left.Add(self._lbl_sugg,  0, wx.BOTTOM, 2)
+        left.Add(self._lst_sugg,  1, wx.EXPAND | wx.BOTTOM, 6)
+        left.Add(change_row,      0, wx.EXPAND)
+
+        main_row = wx.BoxSizer(wx.HORIZONTAL)
+        main_row.Add(left,    1, wx.EXPAND | wx.RIGHT, 8)
+        main_row.Add(btn_col, 0, wx.ALIGN_TOP)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(main_row, 1, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+    # Navigation helpers
+    # ------------------------------------------------------------------
+
+    def _show_current(self) -> None:
+        """Display the current error and populate suggestions."""
+        # Skip any errors that now belong to the ignore-all set.
+        while self._err_idx < len(self._errors):
+            if self._errors[self._err_idx][0] in self._ignore_all:
+                self._err_idx += 1
+            else:
+                break
+
+        if self._err_idx >= len(self._errors):
+            wx.MessageBox(
+                "Spell check complete.",
+                "Spell Check",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+            self.EndModal(wx.ID_OK)
+            return
+
+        word, start, end = self._errors[self._err_idx]
+        # Highlight the misspelled word in the editor.
+        self._editor.SetSelection(start, end)
+
+        self._txt_word.SetValue(word)
+
+        text  = self._editor.GetValue()
+        ctx_s = max(0, start - 40)
+        ctx_e = min(len(text), end + 40)
+        self._txt_ctx.SetValue(text[ctx_s:ctx_e])
+
+        try:
+            sugg = (self._dict.suggest(word) or [])[:8]
+        except Exception:
+            sugg = []
+
+        self._lst_sugg.Clear()
+        for s in sugg:
+            self._lst_sugg.Append(s)
+
+        if sugg:
+            self._lst_sugg.SetSelection(0)
+            self._txt_change.SetValue(sugg[0])
+        else:
+            self._txt_change.SetValue(word)
+
+        self._txt_word.SetFocus()
+
+    def _advance(self) -> None:
+        """Move past the current error and show the next one."""
+        self._err_idx += 1
+        self._show_current()
+
+    # ------------------------------------------------------------------
+    # Event handlers
+    # ------------------------------------------------------------------
+
+    def _on_sugg_selected(self, _event: wx.Event) -> None:
+        sel = self._lst_sugg.GetStringSelection()
+        if sel:
+            self._txt_change.SetValue(sel)
+
+    def _on_ignore_all(self, _event: wx.Event) -> None:
+        if self._err_idx < len(self._errors):
+            self._ignore_all.add(self._errors[self._err_idx][0])
+        self._advance()
+
+    def _on_add(self, _event: wx.Event) -> None:
+        if self._err_idx < len(self._errors):
+            word = self._errors[self._err_idx][0]
+            try:
+                self._dict.add(word)
+            except Exception:
+                pass
+            # Treat as no longer misspelled for the rest of this session.
+            self._ignore_all.add(word)
+        self._advance()
+
+    def _on_change(self, _event: wx.Event) -> None:
+        if self._err_idx >= len(self._errors):
+            return
+        replacement = self._txt_change.GetValue()
+        if not replacement:
+            return
+        word, start, end = self._errors[self._err_idx]
+        self._editor.Replace(start, end, replacement)
+        # Adjust stored positions of subsequent errors by the length delta.
+        delta = len(replacement) - len(word)
+        if delta:
+            updated = []
+            for i, (w, s, e) in enumerate(self._errors):
+                if i <= self._err_idx:
+                    updated.append((w, s, e))
+                else:
+                    updated.append((w, s + delta, e + delta))
+            self._errors = updated
+        self._advance()
+
+    def _on_change_all(self, _event: wx.Event) -> None:
+        if self._err_idx >= len(self._errors):
+            return
+        word        = self._errors[self._err_idx][0]
+        replacement = self._txt_change.GetValue()
+        if not replacement:
+            return
+        # Replace all occurrences (whole word, case-sensitive).
+        self._editor.replace_all(
+            word, replacement, wx.FR_MATCHCASE | wx.FR_WHOLEWORD
+        )
+        # Re-scan from scratch so all positions are accurate.
+        self._find_errors()
+        self._show_current()
+
+
+# ---------------------------------------------------------------------------
+# PreferencesDialog  (Phase 4)
+# ---------------------------------------------------------------------------
+
+class PreferencesDialog(wx.Dialog):
+    """Application preferences dialog.
+
+    Organised as a two-page Notebook:
+
+    - **General** tab: default document font (``wx.FontPickerCtrl``),
+      autosave interval in minutes (0 = disabled).
+    - **Spelling** tab: spell-check language selection.
+
+    Settings are written to the supplied ``wx.Config`` instance when
+    ``save_prefs()`` is called (typically on ``wx.ID_OK``).
+
+    Config keys (relative to the path already set on the config object):
+        ``Prefs/DefaultFont``        face name string
+        ``Prefs/DefaultFontSize``    integer point size
+        ``Prefs/SpellLang``          BCP-47 language tag string (e.g. ``en_US``)
+        ``Prefs/AutosaveInterval``   integer minutes (0 = off)
+
+    Accessibility notes:
+    - Every control has a preceding label or ``SetName()``.
+    - ``wx.Notebook`` tabs announce their names; the active tab page is
+      exposed to UIA/MSAA so screen readers can navigate controls within it.
+    - Full keyboard navigation: Tab moves between controls; Enter activates OK.
+    """
+
+    _KEY_FONT      = "Prefs/DefaultFont"
+    _KEY_FONT_SIZE = "Prefs/DefaultFontSize"
+    _KEY_SPELL     = "Prefs/SpellLang"
+    _KEY_AUTOSAVE  = "Prefs/AutosaveInterval"
+
+    _BASE_URL = (
+        "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/"
+    )
+    # Maps language tag -> path prefix under _BASE_URL (without .aff / .dic).
+    _DICT_PATHS: dict[str, str] = {
+        "af_ZA": "af_ZA/af_ZA", "bg_BG": "bg_BG/bg_BG",
+        "ca":    "ca/ca",        "cs_CZ": "cs_CZ/cs_CZ",
+        "da_DK": "da_DK/da_DK", "de_AT": "de/de_AT",
+        "de_CH": "de/de_CH",    "de_DE": "de/de_DE",
+        "el_GR": "el_GR/el_GR", "en_AU": "en/en_AU",
+        "en_CA": "en/en_CA",    "en_GB": "en/en_GB",
+        "en_US": "en/en_US",    "en_ZA": "en/en_ZA",
+        "es_ES": "es/es_ES",    "es_MX": "es/es_MX",
+        "et_EE": "et_EE/et_EE", "fi_FI": "fi_FI/fi_FI",
+        "fr_FR": "fr_FR/fr_FR", "he_IL": "he_IL/he_IL",
+        "hr_HR": "hr_HR/hr_HR", "hu_HU": "hu_HU/hu_HU",
+        "it_IT": "it_IT/it_IT", "lt_LT": "lt_LT/lt_LT",
+        "nb_NO": "nb_NO/nb_NO", "nl_NL": "nl_NL/nl_NL",
+        "pl_PL": "pl_PL/pl_PL", "pt_BR": "pt_BR/pt_BR",
+        "pt_PT": "pt_PT/pt_PT", "ro_RO": "ro_RO/ro_RO",
+        "ru_RU": "ru_RU/ru_RU", "sk_SK": "sk_SK/sk_SK",
+        "sl_SI": "sl_SI/sl_SI", "sv_SE": "sv_SE/sv_SE",
+        "tr_TR": "tr_TR/tr_TR", "uk_UA": "uk_UA/uk_UA",
+    }
+
+    def __init__(self, parent: wx.Window, config: wx.Config) -> None:
+        super().__init__(
+            parent,
+            title="Preferences",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._config = config
+        self._init_controls()
+        self._layout()
+        self.Fit()
+        self.SetMinSize(self.GetSize())
+        self.CenterOnParent()
+        wx.CallAfter(self._notebook.SetFocus)
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        self._notebook = wx.Notebook(self)
+
+        # -- General page ------------------------------------------
+        self._page_general = wx.Panel(self._notebook)
+
+        face = self._config.Read(self._KEY_FONT, "Times New Roman")
+        size = self._config.ReadInt(self._KEY_FONT_SIZE, 12)
+        init_font = wx.Font(
+            size, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL,
+            wx.FONTWEIGHT_NORMAL, False, face,
+        )
+        self._lbl_font = wx.StaticText(self._page_general,
+                                       label="Default &font:")
+        self._fp_font  = wx.FontPickerCtrl(
+            self._page_general,
+            font=init_font if init_font.IsOk() else wx.NullFont,
+        )
+        self._fp_font.SetName("Default Font")
+
+        self._lbl_save = wx.StaticText(
+            self._page_general,
+            label="&Autosave interval (minutes, 0 = off):",
+        )
+        self._sp_save  = wx.SpinCtrl(
+            self._page_general,
+            min=0, max=60,
+            initial=self._config.ReadInt(self._KEY_AUTOSAVE, 0),
+        )
+        self._sp_save.SetName("Autosave Interval")
+
+        # -- Spelling page -----------------------------------------
+        self._page_spell = wx.Panel(self._notebook)
+
+        self._lbl_lang = wx.StaticText(self._page_spell,
+                                        label="&Spell check language:")
+        lang_choices = self._get_lang_choices()
+        current_lang = self._config.Read(self._KEY_SPELL, "en_US")
+        self._cb_lang = wx.ComboBox(
+            self._page_spell,
+            value=current_lang,
+            choices=lang_choices,
+            style=wx.CB_DROPDOWN,
+        )
+        self._cb_lang.SetName("Spell Check Language")
+        self._cb_lang.Bind(wx.EVT_COMBOBOX, self._on_lang_changed)
+        self._cb_lang.Bind(wx.EVT_TEXT,     self._on_lang_changed)
+
+        self._btn_download = wx.Button(
+            self._page_spell, label="&Download Dictionary",
+        )
+        self._btn_download.SetName("Download Dictionary")
+        self._btn_download.Bind(wx.EVT_BUTTON, self._on_download_dict)
+        self._update_download_btn()
+
+        self._notebook.AddPage(self._page_general, "&General")
+        self._notebook.AddPage(self._page_spell,   "&Spelling")
+
+    @classmethod
+    def _get_lang_choices(cls) -> list[str]:
+        """Return all downloadable language tags plus any extras already installed.
+
+        Always uses ``_DICT_PATHS`` as the base so every downloadable language
+        appears in the list regardless of whether it is currently installed.
+        Any additional languages reported by ``enchant.list_languages()`` that
+        are not already in the list are appended so nothing installed is hidden.
+        """
+        tags: set[str] = set(cls._DICT_PATHS.keys())
+        try:
+            import enchant  # type: ignore[import]
+            tags.update(enchant.list_languages())
+        except Exception:
+            pass
+        return sorted(tags)
+
+    # ------------------------------------------------------------------
+    # Download helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_lang_installed(lang: str) -> bool:
+        """Return True if pyenchant can provide a dictionary for *lang*."""
+        try:
+            import enchant  # type: ignore[import]
+            return enchant.dict_exists(lang)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _get_dict_install_dir() -> str | None:
+        """Return the Hunspell directory to install dictionaries into, or None.
+
+        Locates the directory by finding where pyenchant already stores its
+        bundled ``.dic`` files (e.g. ``<enchant_package>/data/.../hunspell/``).
+        This is more reliable than ``enchant.utils.get_default_base_dirs()``,
+        which is not present on all pyenchant versions.
+        """
+        try:
+            import enchant  # type: ignore[import]
+            enchant_dir = os.path.dirname(enchant.__file__)
+            # Walk the enchant package tree; return the first directory that
+            # contains a .dic file — that is where new ones should go.
+            for root, _dirs, files in os.walk(enchant_dir):
+                if any(f.endswith(".dic") for f in files):
+                    return root
+            # No .dic files found yet (empty install?). Look for any existing
+            # 'hunspell' sub-directory and return it (creating if necessary).
+            for root, _dirs, _files in os.walk(enchant_dir):
+                if os.path.basename(root).lower() in ("hunspell", "myspell"):
+                    return root
+        except Exception:
+            pass
+        return None
+
+    def _update_download_btn(self) -> None:
+        """Enable Download only when the selected language is not yet installed."""
+        lang = self._cb_lang.GetValue().strip()
+        if not lang:
+            self._btn_download.Disable()
+            return
+        try:
+            import enchant  # type: ignore[import]  # noqa: F401
+        except ImportError:
+            self._btn_download.Disable()
+            self._btn_download.SetToolTip(
+                "pyenchant is not installed; dictionary download is unavailable."
+            )
+            return
+        if self._is_lang_installed(lang):
+            self._btn_download.Disable()
+            self._btn_download.SetToolTip(f"'{lang}' is already installed.")
+        else:
+            self._btn_download.Enable()
+            self._btn_download.SetToolTip(
+                f"Download the Hunspell dictionary files for '{lang}'."
+            )
+
+    def _on_lang_changed(self, event: wx.CommandEvent) -> None:
+        self._update_download_btn()
+        event.Skip()
+
+    def _on_download_dict(self, event: wx.CommandEvent) -> None:
+        """Download .aff and .dic files for the selected language."""
+        lang = self._cb_lang.GetValue().strip()
+        if not lang:
+            return
+
+        install_dir = self._get_dict_install_dir()
+        if install_dir is None:
+            wx.MessageBox(
+                "Cannot determine the dictionary install directory.\n"
+                "Ensure pyenchant is installed and try again.",
+                "Download Failed", wx.OK | wx.ICON_ERROR, self,
+            )
+            return
+
+        path_prefix = self._DICT_PATHS.get(lang)
+        if path_prefix is None:
+            # Fallback pattern: <two-letter-prefix>/<lang>
+            path_prefix = f"{lang.split('_')[0]}/{lang}"
+
+        aff_url  = f"{self._BASE_URL}{path_prefix}.aff"
+        dic_url  = f"{self._BASE_URL}{path_prefix}.dic"
+        aff_dest = os.path.join(install_dir, f"{lang}.aff")
+        dic_dest = os.path.join(install_dir, f"{lang}.dic")
+
+        self._btn_download.Disable()
+        pdlg = wx.ProgressDialog(
+            "Downloading Dictionary",
+            f"Downloading {lang}.aff \u2026",
+            maximum=2,
+            parent=self,
+            style=wx.PD_APP_MODAL | wx.PD_AUTO_HIDE | wx.PD_SMOOTH,
+        )
+
+        def _worker() -> None:
+            try:
+                urllib.request.urlretrieve(aff_url, aff_dest)
+                wx.CallAfter(pdlg.Update, 1, f"Downloading {lang}.dic \u2026")
+                urllib.request.urlretrieve(dic_url, dic_dest)
+                wx.CallAfter(pdlg.Update, 2)
+                wx.CallAfter(self._on_download_success, lang, pdlg)
+            except Exception as exc:  # noqa: BLE001
+                wx.CallAfter(
+                    self._on_download_failed, lang, pdlg,
+                    aff_dest, dic_dest, str(exc),
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_download_success(self, lang: str, pdlg: wx.ProgressDialog) -> None:
+        pdlg.Destroy()
+        self._update_download_btn()
+        wx.MessageBox(
+            f"Dictionary '{lang}' installed successfully.",
+            "Download Complete", wx.OK | wx.ICON_INFORMATION, self,
+        )
+
+    def _on_download_failed(
+        self,
+        lang: str,
+        pdlg: wx.ProgressDialog,
+        aff_dest: str,
+        dic_dest: str,
+        error: str,
+    ) -> None:
+        pdlg.Destroy()
+        for path in (aff_dest, dic_dest):
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+        self._update_download_btn()
+        wx.MessageBox(
+            f"Failed to download dictionary '{lang}':\n\n{error}\n\n"
+            "Please check your internet connection and try again.",
+            "Download Failed", wx.OK | wx.ICON_ERROR, self,
+        )
+
+    def _layout(self) -> None:
+        # General page
+        gen = wx.FlexGridSizer(rows=2, cols=2, vgap=8, hgap=8)
+        gen.AddGrowableCol(1, 1)
+        gen.Add(self._lbl_font, 0, wx.ALIGN_CENTER_VERTICAL)
+        gen.Add(self._fp_font,  1, wx.EXPAND)
+        gen.Add(self._lbl_save, 0, wx.ALIGN_CENTER_VERTICAL)
+        gen.Add(self._sp_save,  1, wx.EXPAND)
+        gen_outer = wx.BoxSizer(wx.VERTICAL)
+        gen_outer.Add(gen, 0, wx.EXPAND | wx.ALL, 12)
+        self._page_general.SetSizer(gen_outer)
+
+        # Spelling page
+        lang_row = wx.BoxSizer(wx.HORIZONTAL)
+        lang_row.Add(self._lbl_lang, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        lang_row.Add(self._cb_lang, 1, wx.EXPAND)
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.AddStretchSpacer()
+        btn_row.Add(self._btn_download, 0)
+
+        spl_outer = wx.BoxSizer(wx.VERTICAL)
+        spl_outer.Add(lang_row, 0, wx.EXPAND | wx.ALL, 12)
+        spl_outer.Add(btn_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        self._page_spell.SetSizer(spl_outer)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._notebook, 1, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+        outer.SetMinSize(wx.Size(440, -1))
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def save_prefs(self) -> None:
+        """Write preference values back to the config object and flush."""
+        font = self._fp_font.GetSelectedFont()
+        if font.IsOk():
+            self._config.Write(self._KEY_FONT, font.GetFaceName())
+            self._config.WriteInt(self._KEY_FONT_SIZE, font.GetPointSize())
+        self._config.WriteInt(self._KEY_AUTOSAVE, self._sp_save.GetValue())
+        self._config.Write(self._KEY_SPELL, self._cb_lang.GetValue().strip())
+        self._config.Flush()
