@@ -23,5 +23,14 @@ env/
 Thumbs.db
 .DS_Store
 
-# Distribution / packaging
-*.spec
+# ArcScan runtime data
+preferences.db
+preferences.db-shm
+preferences.db-wal
+*.log
+
+# Binary tool bundles (too large for git; see build.py)
+tools/
+
+# Local IDE / Claude config
+.claude/
