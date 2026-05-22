@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Speech and Navigation — ArcScan Help</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+h1 { color: #2c5aa0; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
+td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
+th { background: #f0f0f0; }
+</style>
+</head>
+<body>
+<h1>Speech and Navigation</h1>
+
+<h2>Text-to-Speech</h2>
+<p>ArcScan uses the Windows Speech API (SAPI 5) for text-to-speech. SAPI is built
+into Windows; no additional software is required. The voices available depend on
+the language packs installed on your system.</p>
+
+<h2>Speech Commands</h2>
+<table>
+  <tr><th>Action</th><th>Shortcut</th></tr>
+  <tr><td>Read entire document</td><td><kbd>Ctrl+F5</kbd></td></tr>
+  <tr><td>Read from cursor to end</td><td><kbd>F5</kbd></td></tr>
+  <tr><td>Stop speech</td><td><kbd>Escape</kbd></td></tr>
+  <tr><td>Pause / Resume</td><td><kbd>Ctrl+Space</kbd></td></tr>
+  <tr><td>Read current character</td><td>Speech &rsaquo; Read Character</td></tr>
+  <tr><td>Read current word</td><td>Speech &rsaquo; Read Word</td></tr>
+  <tr><td>Read current line</td><td>Speech &rsaquo; Read Line</td></tr>
+  <tr><td>Read current sentence</td><td>Speech &rsaquo; Read Sentence</td></tr>
+  <tr><td>Read current paragraph</td><td>Speech &rsaquo; Read Paragraph</td></tr>
+  <tr><td>Speech settings</td><td><kbd>Ctrl+Shift+Alt+S</kbd></td></tr>
+</table>
+
+<h2>Choosing a Voice</h2>
+<p>Open <strong>Speech &rsaquo; Speech Settings…</strong> to open the voice selector.
+Voices are organised in a tree: Engine &rarr; Language &rarr; Voice name.
+Select a voice, then adjust rate (−10 to +10) and volume (0–100) with the sliders.
+Click <em>Test</em> to hear the current settings. Click <em>OK</em> to apply.</p>
+
+<h2>Speech Profiles</h2>
+<p>Save named profiles (e.g. "Fast English", "Slow Afrikaans") via the
+<em>Save Profile</em> button in the Speech Settings dialog. The active profile
+is stored in the database and restored on next launch.</p>
+
+<h2>Pronunciation Dictionary</h2>
+<p>In Speech Settings, open the <em>Pronunciation</em> tab to add custom pronunciations.
+For example, add <em>ArcScan</em> → <em>Ark Skan</em> to correct how the application name
+is spoken. Rules are stored at four scopes (from most general to most specific):
+Global, Engine, Language, Voice.</p>
+
+<h2>Panel Navigation (F6)</h2>
+<p>ArcScan uses a focus cycle that works well with screen readers:</p>
+<ul>
+  <li><kbd>F6</kbd> &mdash; move focus forward through panels</li>
+  <li><kbd>Shift+F6</kbd> &mdash; move focus backward</li>
+</ul>
+<p>The cycle is: <strong>Editor &rarr; Status Bar &rarr; Standard Toolbar &rarr; Formatting Toolbar &rarr; Editor</strong>.</p>
+<p>Within a toolbar, use the <kbd>Left</kbd> and <kbd>Right</kbd> arrow keys to move between
+buttons. Press <kbd>Enter</kbd> or <kbd>Space</kbd> to activate, and <kbd>Escape</kbd> to
+return focus to the editor.</p>
+
+<h2>Screen Reader Compatibility</h2>
+<p>ArcScan is designed to work with Narrator (built into Windows), NVDA, and JAWS.
+The RICHEDIT50W control used for editing is natively accessible. All dialogs use
+standard wxPython controls with proper labels. The status bar fields announce
+page number, zoom level, and caret position.</p>
+</body>
+</html>

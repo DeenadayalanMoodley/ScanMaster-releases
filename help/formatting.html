@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Rich Text Formatting — ArcScan Help</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+h1 { color: #2c5aa0; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
+td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
+th { background: #f0f0f0; }
+</style>
+</head>
+<body>
+<h1>Rich Text Formatting</h1>
+
+<h2>Character Formatting</h2>
+<table>
+  <tr><th>Format</th><th>Shortcut</th><th>Menu</th></tr>
+  <tr><td>Bold</td><td><kbd>Ctrl+B</kbd></td><td>Format &rsaquo; Bold</td></tr>
+  <tr><td>Italic</td><td><kbd>Ctrl+I</kbd></td><td>Format &rsaquo; Italic</td></tr>
+  <tr><td>Underline</td><td><kbd>Ctrl+U</kbd></td><td>Format &rsaquo; Underline</td></tr>
+  <tr><td>Strikethrough</td><td><kbd>Ctrl+Shift+K</kbd></td><td>Format &rsaquo; Strikethrough</td></tr>
+  <tr><td>Font &amp; Size</td><td><kbd>Ctrl+D</kbd></td><td>Format &rsaquo; Font…</td></tr>
+  <tr><td>Superscript / Subscript</td><td>&mdash;</td><td>Format &rsaquo; Superscript / Subscript</td></tr>
+</table>
+
+<h2>Paragraph Formatting</h2>
+<table>
+  <tr><th>Format</th><th>Shortcut</th></tr>
+  <tr><td>Align Left</td><td><kbd>Ctrl+L</kbd></td></tr>
+  <tr><td>Align Centre</td><td><kbd>Ctrl+E</kbd></td></tr>
+  <tr><td>Align Right</td><td><kbd>Ctrl+R</kbd></td></tr>
+  <tr><td>Justify</td><td><kbd>Ctrl+J</kbd></td></tr>
+  <tr><td>Bulleted List</td><td><kbd>Ctrl+Shift+L</kbd></td></tr>
+  <tr><td>Numbered List</td><td><kbd>Ctrl+Shift+N</kbd></td></tr>
+  <tr><td>Increase Indent</td><td><kbd>Ctrl+M</kbd></td></tr>
+  <tr><td>Decrease Indent</td><td><kbd>Ctrl+Shift+M</kbd></td></tr>
+  <tr><td>Paragraph spacing, line height…</td><td><kbd>Ctrl+Shift+P</kbd></td></tr>
+</table>
+
+<h2>Styles</h2>
+<p>Use named styles to apply consistent formatting. Open <strong>Format &rsaquo; Styles…</strong>
+(<kbd>Ctrl+Shift+S</kbd>) to view, create, and edit styles. Built-in styles include
+Normal, Heading 1–6, Quote, Code, Header, and Footer.</p>
+<p>Apply a style by selecting text, opening the style dialog, and choosing a style name.</p>
+
+<h2>Zoom</h2>
+<p>Adjust the editor zoom for low-vision use:</p>
+<ul>
+  <li><kbd>Ctrl++</kbd> &mdash; zoom in</li>
+  <li><kbd>Ctrl+-</kbd> &mdash; zoom out</li>
+  <li><kbd>Ctrl+0</kbd> &mdash; reset to 100%</li>
+</ul>
+<p>Preset zoom levels (75%–250%) are available from the toolbar dropdown. The zoom
+level is saved per-session in Preferences.</p>
+
+<h2>Tables</h2>
+<p>Insert a table with <strong>Insert &rsaquo; Table…</strong> (<kbd>Ctrl+T</kbd>).
+Specify the number of rows and columns. Navigate cells with <kbd>Tab</kbd> (next cell)
+and <kbd>Shift+Tab</kbd> (previous cell).</p>
+
+<h2>Headers and Footers</h2>
+<p>Add document-level header and footer text via <strong>Insert &rsaquo; Header / Footer…</strong>.
+The text is embedded in the RTF and appears when the document is exported.</p>
+
+<h2>Footnotes and Endnotes</h2>
+<p>Insert a footnote at the cursor with <strong>Insert &rsaquo; Footnote…</strong>
+(<kbd>Ctrl+Alt+F</kbd>) or an endnote with <strong>Insert &rsaquo; Endnote…</strong>
+(<kbd>Ctrl+Alt+E</kbd>). Enter the note text in the dialog; it is embedded in the RTF.</p>
+
+<h2>Hyperlinks</h2>
+<p>Select text and press <kbd>Ctrl+K</kbd> to insert a hyperlink. Enter the URL in the
+dialog. Hyperlinks are stored in the RTF and are clickable in compatible viewers.</p>
+
+<h2>Find and Replace</h2>
+<p>Open Find with <kbd>Ctrl+F</kbd> or Find &amp; Replace with <kbd>Ctrl+H</kbd>.
+Enable <em>Regular expressions</em> in the dialog to use Python regex patterns,
+including capture-group replacements with <code>\1</code>, <code>\2</code>, etc.</p>
+</body>
+</html>

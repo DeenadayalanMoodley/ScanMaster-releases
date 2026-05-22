@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Scanning and OCR — ArcScan Help</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+h1 { color: #2c5aa0; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
+th { background: #f0f0f0; }
+</style>
+</head>
+<body>
+<h1>Scanning and OCR</h1>
+
+<h2>Scanning from a WIA Scanner</h2>
+<p>Open the scan dialog with <strong>Scan &rsaquo; Scan Document</strong> or <kbd>Ctrl+Shift+Q</kbd>.
+Select your scanner from the Device dropdown, then choose settings:</p>
+<table>
+  <tr><th>Setting</th><th>Options</th><th>Notes</th></tr>
+  <tr><td>DPI</td><td>75, 150, 300, 600</td><td>300 DPI recommended for OCR</td></tr>
+  <tr><td>Colour mode</td><td>Colour, Grayscale, Black &amp; White</td><td>Grayscale is fastest for text</td></tr>
+  <tr><td>Scan mode</td><td>Single Page, Multi-Page (ADF), Manual Multi-Page</td><td>See below</td></tr>
+  <tr><td>OCR engine</td><td>Tesseract, PaddleOCR</td><td>Tesseract is default</td></tr>
+  <tr><td>Output</td><td>Image + Text, Text only, Image only</td><td></td></tr>
+  <tr><td>Destination</td><td>Current document, New document</td><td></td></tr>
+</table>
+
+<h2>Scan Modes</h2>
+<dl>
+  <dt><strong>Single Page</strong></dt>
+  <dd>Scans one sheet and immediately inserts it as a new page.</dd>
+  <dt><strong>Multi-Page (ADF)</strong></dt>
+  <dd>Feeds all sheets from the Automatic Document Feeder; each sheet becomes a separate page. Click <em>Done</em> when complete.</dd>
+  <dt><strong>Manual Multi-Page</strong></dt>
+  <dd>Scans one sheet at a time from a flatbed. After each scan, click <em>Scan Next Page</em> to scan another, or <em>Done</em> to finish and insert all pages.</dd>
+</dl>
+
+<h2>Capturing from a Camera</h2>
+<p>Open <strong>Scan &rsaquo; Scan with Camera</strong> or press <kbd>Ctrl+Shift+C</kbd>.
+A live preview appears. Select the camera from the dropdown, then click <strong>Capture</strong>.
+The captured image is run through OCR and inserted as a new page.</p>
+
+<h2>OCR Engines</h2>
+<dl>
+  <dt><strong>Tesseract</strong></dt>
+  <dd>ArcScan looks for <code>tools\tesseract\tesseract.exe</code> first, then the system PATH. Supports 100+ languages via language packs.</dd>
+  <dt><strong>PaddleOCR</strong></dt>
+  <dd>Install via <code>pip install paddleocr paddlepaddle</code>. Better accuracy on some Asian scripts and handwriting.</dd>
+</dl>
+
+<h2>Image Preprocessing</h2>
+<p>Before OCR, ArcScan automatically:</p>
+<ol>
+  <li>Converts the image to grayscale</li>
+  <li>Binarizes it using Otsu&rsquo;s method (optimal threshold per image)</li>
+</ol>
+<p>This improves recognition accuracy on most scanned documents.</p>
+
+<h2>Importing PDF Files</h2>
+<p>Use <strong>File &rsaquo; Open</strong> and select a PDF. ArcScan uses PyMuPDF to render
+each page as an image and extracts embedded text. If PyMuPDF is unavailable,
+Pandoc is tried as a fallback for text-based PDFs.</p>
+</body>
+</html>

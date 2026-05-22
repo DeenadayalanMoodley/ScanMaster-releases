@@ -1,0 +1,15 @@
+[OPTIONS]
+Title=ArcScan Help
+Default topic=index.html
+Contents file=arcscan.hhc
+
+[FILES]
+index.html
+getting_started.html
+scanning_ocr.html
+page_management.html
+formatting.html
+speech_navigation.html
+keyboard_manager.html
+preferences.html
+keyboard_shortcuts.html

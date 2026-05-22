@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Keyboard Manager — ArcScan Help</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+h1 { color: #2c5aa0; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<h1>Keyboard Manager and Profiles</h1>
+
+<h2>Overview</h2>
+<p>Every feature in ArcScan is registered by a dot-notation name (e.g.
+<code>format.bold</code>, <code>speech.read_all</code>) and has a default key chord.
+The Keyboard Manager lets you reassign any shortcut and save named profiles
+(e.g. "Default", "Screen Reader", "Custom").</p>
+<p>Open the Keyboard Manager with <strong>Tools &rsaquo; Keyboard Manager…</strong>
+(<kbd>Ctrl+Alt+K</kbd>).</p>
+
+<h2>Reassigning a Shortcut</h2>
+<ol>
+  <li>Open the Keyboard Manager dialog.</li>
+  <li>In the feature tree on the left, expand a category and select a feature.</li>
+  <li>The current key chord is shown on the right.</li>
+  <li>Click <em>Press new key</em> and type the desired chord (e.g. <kbd>Ctrl+Shift+B</kbd>).</li>
+  <li>If the chord conflicts with another feature, the conflict is shown inline.</li>
+  <li>Click <em>Save</em> to apply. The new binding takes effect immediately.</li>
+  <li>Use <em>Reset to Default</em> to restore the original chord for a feature.</li>
+</ol>
+
+<h2>Feature Categories</h2>
+<ul>
+  <li><strong>file</strong> — New, Open, Save, Save As, Close Tab, Print</li>
+  <li><strong>edit</strong> — Undo, Redo, Find, Find &amp; Replace, Go to Page, Select All</li>
+  <li><strong>format</strong> — Bold, Italic, Underline, Font, Paragraph, Alignment, Lists, Zoom</li>
+  <li><strong>insert</strong> — Table, Hyperlink, Image, Page, Symbol, Footnote, Endnote, Header, Footer</li>
+  <li><strong>pages</strong> — Next, Previous, First, Last, Go To, Move Up/Down, Delete, Reorder</li>
+  <li><strong>speech</strong> — Read All, Read from Cursor, Stop, Pause, Read Character/Word/Line/Sentence/Paragraph, Settings</li>
+  <li><strong>tools</strong> — Spell Check, Word Count, Preferences, Keyboard Manager, Autocorrect, Dictionary, Grammar, AI</li>
+  <li><strong>scan</strong> — Scan Document, Scan with Camera</li>
+  <li><strong>nav</strong> — Next Panel (F6), Previous Panel (Shift+F6)</li>
+  <li><strong>doc</strong> — Next Tab, Previous Tab</li>
+</ul>
+
+<h2>Managing Profiles</h2>
+<p>A profile is a complete set of key bindings saved under a name. Profiles are
+stored in the SQLite database and persist across sessions.</p>
+<ul>
+  <li><em>New Profile</em> — creates a copy of the current bindings under a new name</li>
+  <li><em>Rename Profile</em> — renames the selected profile</li>
+  <li><em>Delete Profile</em> — removes a profile (the Default profile cannot be deleted)</li>
+  <li><em>Set Active Profile</em> — applies a profile; ArcScan loads it on next launch</li>
+</ul>
+
+<h2>Tips</h2>
+<ul>
+  <li>If you use a screen reader that intercepts keys like <kbd>Insert</kbd> or numpad keys,
+  create a "Screen Reader" profile with alternative chords for speech commands.</li>
+  <li>Chord conflicts are shown immediately — you do not need to save to see them.</li>
+  <li>All changes are saved to the database instantly when you click <em>Save</em>.</li>
+</ul>
+</body>
+</html>

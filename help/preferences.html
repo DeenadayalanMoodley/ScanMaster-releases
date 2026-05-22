@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Preferences Reference — ArcScan Help</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+h1 { color: #2c5aa0; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+h3 { color: #555; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+dt { font-weight: bold; margin-top: 6px; }
+dd { margin-left: 20px; }
+</style>
+</head>
+<body>
+<h1>Preferences Reference</h1>
+<p>Open Preferences with <strong>Tools &rsaquo; Preferences…</strong> (<kbd>Ctrl+,</kbd>).
+Settings are organised into tabs on the left. All changes are saved to
+<code>preferences.db</code> in the application directory and take effect immediately
+unless noted.</p>
+
+<h2>General</h2>
+<dl>
+  <dt>Default document language</dt>
+  <dd>The BCP47 language tag used for spell checking and SAPI voice selection in new documents.</dd>
+  <dt>Restore last session on startup</dt>
+  <dd>Re-opens the documents that were open when ArcScan was last closed.</dd>
+  <dt>Maximum recent files</dt>
+  <dd>How many files appear in the File &rsaquo; Recent Files list (1–50).</dd>
+</dl>
+
+<h2>Appearance</h2>
+<dl>
+  <dt>Editor font</dt>
+  <dd>The default font face and size for the editing area (does not change existing RTF content).</dd>
+  <dt>Default zoom</dt>
+  <dd>The zoom percentage applied when opening a new document (75–250%).</dd>
+  <dt>Show standard toolbar</dt>
+  <dd>Toggle visibility of the standard toolbar.</dd>
+  <dt>Show formatting toolbar</dt>
+  <dd>Toggle visibility of the formatting toolbar.</dd>
+</dl>
+
+<h2>Languages</h2>
+<dl>
+  <dt>Installed languages</dt>
+  <dd>Lists all languages in the database. Use <em>Install Dictionary</em> to download the
+  Hunspell spell-check dictionary for a language, and <em>Remove</em> to uninstall it.</dd>
+  <dt>Tesseract language packs</dt>
+  <dd>Shows which OCR language data files are present in <code>tools\tesseract\tessdata\</code>.</dd>
+</dl>
+
+<h2>Spelling</h2>
+<dl>
+  <dt>Spell check language</dt>
+  <dd>The Hunspell language used by the interactive spell checker (F7).</dd>
+  <dt>Ignore words in ALL CAPS</dt>
+  <dd>Skip spell checking for fully capitalised words.</dd>
+  <dt>Ignore words with numbers</dt>
+  <dd>Skip words that contain digits.</dd>
+</dl>
+
+<h2>OCR</h2>
+<dl>
+  <dt>Default OCR engine</dt>
+  <dd>Tesseract or PaddleOCR. Applies to all new scans.</dd>
+  <dt>Default OCR language</dt>
+  <dd>The Tesseract language code (e.g. <code>eng</code>, <code>eng+afr</code>) used for new scans.</dd>
+  <dt>Default DPI</dt>
+  <dd>Scanner resolution for new scans (75–600).</dd>
+  <dt>Default colour mode</dt>
+  <dd>Colour, Grayscale, or Black &amp; White for new scans.</dd>
+</dl>
+
+<h2>Speech</h2>
+<dl>
+  <dt>Active speech profile</dt>
+  <dd>The named profile applied on launch. Edit profiles in Speech &rsaquo; Speech Settings.</dd>
+  <dt>Pause between sentences (ms)</dt>
+  <dd>Milliseconds of silence inserted between sentences during Read All.</dd>
+  <dt>Pause between paragraphs (ms)</dt>
+  <dd>Milliseconds of silence inserted between paragraphs during Read All.</dd>
+</dl>
+
+<h2>Keyboard</h2>
+<dl>
+  <dt>Active keyboard profile</dt>
+  <dd>The named key-binding profile applied on launch. Edit profiles in Tools &rsaquo; Keyboard Manager.</dd>
+</dl>
+
+<h2>Autocorrect</h2>
+<dl>
+  <dt>Enable autocorrect</dt>
+  <dd>Master switch. When off, no trigger substitutions are applied.</dd>
+  <dt>Edit rules…</dt>
+  <dd>Opens the Autocorrect dialog where you can add, edit, and delete rules.</dd>
+</dl>
+
+<h2>AI</h2>
+<dl>
+  <dt>Anthropic API key</dt>
+  <dd>API key for the Claude AI assistant. Stored in the database (not encrypted by default).</dd>
+  <dt>OpenAI API key</dt>
+  <dd>API key for OpenAI ChatGPT. Stored in the database.</dd>
+  <dt>Default AI provider</dt>
+  <dd>Claude (Anthropic) or OpenAI. Pre-selects the provider in the AI Assistant dialog.</dd>
+</dl>
+
+<h2>Advanced</h2>
+<dl>
+  <dt>Pandoc executable path</dt>
+  <dd>Override the default Pandoc search path. Leave blank to use <code>tools\pandoc.exe</code> or the system PATH.</dd>
+  <dt>Tesseract executable path</dt>
+  <dd>Override the default Tesseract path. Leave blank to use <code>tools\tesseract\tesseract.exe</code>.</dd>
+  <dt>Database file location</dt>
+  <dd>Shows the current path to <code>preferences.db</code>. Read-only.</dd>
+</dl>
+</body>
+</html>

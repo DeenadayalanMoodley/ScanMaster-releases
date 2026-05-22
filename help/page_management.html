@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Page Management — ArcScan Help</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+h1 { color: #2c5aa0; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<h1>Page Management</h1>
+<p>Each ArcScan document is a sequence of pages. Every page has two regions:
+an <em>image panel</em> (the scanned image) and a <em>text editor</em> (the editable OCR text).
+Use the <strong>View</strong> menu to show Image only, Text only, or both.</p>
+
+<h2>Navigating Pages</h2>
+<ul>
+  <li><kbd>Ctrl+PgDn</kbd> &mdash; next page</li>
+  <li><kbd>Ctrl+PgUp</kbd> &mdash; previous page</li>
+  <li><kbd>Ctrl+Home</kbd> &mdash; first page</li>
+  <li><kbd>Ctrl+End</kbd> &mdash; last page</li>
+  <li><kbd>Ctrl+G</kbd> &mdash; go to a specific page number</li>
+</ul>
+<p>The status bar always shows the current page number and total page count.</p>
+
+<h2>Page Sidebar</h2>
+<p>The sidebar on the left shows a thumbnail list of all pages. Click a thumbnail to jump
+to that page. Toggle the sidebar with <strong>View &rsaquo; Page Sidebar</strong>.</p>
+
+<h2>Inserting Pages</h2>
+<ul>
+  <li><strong>Pages &rsaquo; Insert Page After</strong> &mdash; insert a blank page after the current page</li>
+  <li><strong>Pages &rsaquo; Insert Page Before</strong> &mdash; insert a blank page before the current page</li>
+  <li>Scanning automatically inserts new pages at the chosen destination</li>
+</ul>
+
+<h2>Reordering Pages</h2>
+<ul>
+  <li><kbd>Ctrl+Shift+Up</kbd> &mdash; move the current page up one position</li>
+  <li><kbd>Ctrl+Shift+Down</kbd> &mdash; move the current page down one position</li>
+  <li><strong>Pages &rsaquo; Reorder Pages</strong> &mdash; open the reorder dialog to drag pages into any order</li>
+</ul>
+
+<h2>Copying and Deleting Pages</h2>
+<ul>
+  <li><strong>Pages &rsaquo; Copy Page</strong> &mdash; duplicate the current page and insert it after</li>
+  <li><strong>Pages &rsaquo; Delete Page</strong> (<kbd>Ctrl+Shift+Delete</kbd>) &mdash; remove the current page (a document always keeps at least one page)</li>
+</ul>
+
+<h2>Saving</h2>
+<p>ArcScan saves all pages in the <code>.axf</code> format, which is a ZIP archive
+containing one RTF file and one PNG image per page, plus metadata. Use
+<strong>File &rsaquo; Save As</strong> to export to DOCX, ODT, HTML, RTF, or PDF
+(Pandoc required for DOCX/ODT/HTML/PDF).</p>
+</body>
+</html>

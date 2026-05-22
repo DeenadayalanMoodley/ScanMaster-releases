@@ -609,6 +609,11 @@ class MainFrame(wx.Frame):
             )
             return
 
+        if key == wx.WXK_F1 and no_ctrl and no_shift and no_alt:
+            self._alt_pending = False
+            self.on_help_manual()
+            return
+
         if key == wx.WXK_F6 and no_ctrl and no_alt:
             self._alt_pending = False
             self._cycle_panel_focus(-1 if event.ShiftDown() else 1)
@@ -1819,13 +1824,40 @@ class MainFrame(wx.Frame):
 
     # --- Help ---------------------------------------------------------
 
+    def _get_help_controller(self) -> "wx.html.HtmlHelpController | None":
+        if not hasattr(self, "_help_ctrl"):
+            self._help_ctrl = None
+            try:
+                import wx.html
+                hhp = os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    "help", "arcscan.hhp",
+                )
+                if os.path.exists(hhp):
+                    ctrl = wx.html.HtmlHelpController()
+                    ctrl.AddBook(hhp)
+                    self._help_ctrl = ctrl
+            except Exception:
+                pass
+        return self._help_ctrl
+
     def on_help_manual(self, _event=None) -> None:
-        wx.MessageBox("User Manual — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        ctrl = self._get_help_controller()
+        if ctrl is not None:
+            ctrl.DisplayContents()
+        else:
+            wx.MessageBox(
+                "Help files not found.\n\nExpected: help\\arcscan.hhp\n"
+                "relative to the application directory.",
+                APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
+            )
 
     def on_help_quick_start(self, _event=None) -> None:
-        wx.MessageBox("Quick Start Guide — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        ctrl = self._get_help_controller()
+        if ctrl is not None:
+            ctrl.DisplaySection("getting_started.html")
+        else:
+            self.on_help_manual()
 
     def on_help_keystrokes(self, _event=None) -> None:
         shortcuts = (
