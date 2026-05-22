@@ -48,7 +48,7 @@ class PageSidebar(wx.Panel):
 
         self._slider = wx.Slider(
             self,
-            minValue=1, maxValue=1,
+            minValue=1, maxValue=2,   # safe initial range; updated by refresh()
             style=wx.SL_VERTICAL | wx.SL_INVERSE | wx.SL_AUTOTICKS,
         )
         self._slider.SetName("Page Navigation Slider")
@@ -79,7 +79,7 @@ class PageSidebar(wx.Panel):
                 self._list.Append(f"Page {i + 1}")
 
             self._slider.SetMin(1)
-            self._slider.SetMax(max(1, n))
+            self._slider.SetMax(max(2, n))   # wx requires min < max
             self._slider.SetValue(current + 1)
 
             if 0 <= current < n:
