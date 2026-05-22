@@ -51,6 +51,8 @@ from arcscan.dialogs          import (
     HeaderFooterDialog,
     BulletsNumberingDialog,
     SpeechSettingsDialog,
+    ScanDialog,
+    CameraDialog,
 )
 from arcscan.printing         import ArcScanPrintout
 from arcscan.speech_engine    import SAPIEngine
@@ -1158,15 +1160,77 @@ class MainFrame(wx.Frame):
             self._speech.reload_pronunciation(self._db)
         dlg.Destroy()
 
-    # --- Scan stubs ---------------------------------------------------
+    # --- Scan handlers ------------------------------------------------
 
     def on_scan_document(self, _event=None) -> None:
-        wx.MessageBox("Scan Document — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        dlg = ScanDialog(self, self._db)
+        if dlg.ShowModal() == wx.ID_OK:
+            pages = dlg.get_pages()
+            new_doc = dlg.new_document_requested()
+            dlg.Destroy()
+            if pages:
+                self._insert_scanned_pages(pages, new_doc)
+        else:
+            dlg.Destroy()
 
     def on_scan_camera(self, _event=None) -> None:
-        wx.MessageBox("Scan with Camera — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        dlg = CameraDialog(self, self._db)
+        if dlg.ShowModal() == wx.ID_OK:
+            page = dlg.get_page()
+            dlg.Destroy()
+            if page is not None:
+                self._insert_scanned_pages([page], new_document=False)
+        else:
+            dlg.Destroy()
+
+    def _insert_scanned_pages(self, pages: list[dict], new_document: bool) -> None:
+        """Insert scanned page dicts into the current or a new document tab."""
+        from arcscan.document import BLANK_RTF
+
+        def _plain_to_rtf(text: str) -> str:
+            if not text:
+                return BLANK_RTF
+            escaped = (
+                text.replace("\\", "\\\\")
+                    .replace("{", "\\{")
+                    .replace("}", "\\}")
+                    .replace("\r\n", "\\par\r\n")
+                    .replace("\n", "\\par\r\n")
+                    .replace("\r", "\\par\r\n")
+            )
+            return (
+                r"{\rtf1\ansi\deff0"
+                r"{\fonttbl{\f0\froman Times New Roman;}}"
+                r"\pard\plain " + escaped + "}"
+            )
+
+        if new_document or self._get_active_view() is None:
+            doc = ArcScanDocument(title=self._next_untitled_title())
+            # Replace the default blank page with the first scanned page.
+            first = pages[0]
+            doc.pages[0].image       = first["image"]
+            doc.pages[0].rtf_content = _plain_to_rtf(first["text"])
+            doc.pages[0].is_dirty    = True
+            for p in pages[1:]:
+                doc.add_page(image=p["image"], rtf=_plain_to_rtf(p["text"]))
+            view = self._new_tab(doc)
+        else:
+            view = self._get_active_view()
+            view.save_current_page()
+            doc   = view.get_document()
+            start = doc.current_page_index + 1
+            for i, p in enumerate(pages):
+                doc.insert_page(
+                    start + i,
+                    image=p["image"],
+                    rtf=_plain_to_rtf(p["text"]),
+                )
+            self._sidebar.refresh(doc)
+            view.go_to_page(start)
+
+        self._statusbar.set_page(
+            doc.current_page_index + 1, doc.page_count
+        )
 
     # --- Insert -------------------------------------------------------
 

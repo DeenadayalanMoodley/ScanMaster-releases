@@ -2462,6 +2462,630 @@ class SpeechSettingsDialog(wx.Dialog):
         self._refresh_pron_list()
 
 
+# ---------------------------------------------------------------------------
+# ScanDialog  (Phase OCR)
+# ---------------------------------------------------------------------------
+
+class ScanDialog(wx.Dialog):
+    """Dialog for scanning one or more pages from a WIA-compatible scanner.
+
+    Scan modes
+    ----------
+    Single Page
+        One shot → one page inserted at the active cursor position.
+    Multi-Page (ADF)
+        Scanner feeds all available sheets; each becomes a separate page.
+    Manual Multi-Page
+        After each scan the user may click "Scan Next Page" or "Done".
+
+    Result
+    ------
+    After ``ShowModal()`` returns ``wx.ID_OK``, call :meth:`get_pages` to
+    obtain a list of ``{"image": PIL.Image | None, "text": str}`` dicts ready
+    to be inserted into the document.
+
+    Accessibility notes
+    -------------------
+    - Every control has a preceding label and ``SetName()``.
+    - Buttons are re-labelled and shown/hidden to reflect scanner state so
+      screen readers always announce the correct action.
+    - Progress is announced via status label updates (``SetName()`` preserved).
+    """
+
+    _DPI_CHOICES  = ["75", "150", "300", "600"]
+    _COLOR_MODES  = ["Color", "Grayscale", "Black & White"]
+    _SCAN_MODES   = ["Single Page", "Multi-Page (ADF)", "Manual Multi-Page"]
+    _OCR_ENGINES  = ["Tesseract", "PaddleOCR"]
+    _OUT_MODES    = ["Image + Text", "Image only", "Text only"]
+    _DEST_CHOICES = ["Current document", "New document"]
+
+    # Default OCR language list (Tesseract codes + display labels).
+    _OCR_LANGS = [
+        ("eng",     "English"),
+        ("afr",     "Afrikaans"),
+        ("fra",     "French"),
+        ("deu",     "German"),
+        ("spa",     "Spanish"),
+        ("ita",     "Italian"),
+        ("por",     "Portuguese"),
+        ("nld",     "Dutch"),
+        ("rus",     "Russian"),
+        ("chi_sim", "Chinese (Simplified)"),
+        ("jpn",     "Japanese"),
+        ("ara",     "Arabic"),
+    ]
+
+    def __init__(self, parent: wx.Window, db=None) -> None:
+        super().__init__(
+            parent,
+            title="Scan Document",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._db       = db
+        self._pages:   list[dict] = []
+        self._scan_cap = None    # open cv2 capture (not used by scanner)
+
+        self._init_controls()
+        self._layout()
+        self._refresh_devices()
+        self.Fit()
+        self.SetMinSize(wx.Size(520, 480))
+        self.CenterOnParent()
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        # ---- Device ----
+        self._lbl_dev = wx.StaticText(self, label="&Scanner:")
+        self._cb_dev  = wx.Choice(self, choices=["(no scanners found)"])
+        self._cb_dev.SetName("Scanner")
+        self._btn_refresh = wx.Button(self, label="&Refresh")
+        self._btn_refresh.Bind(wx.EVT_BUTTON, lambda _e: self._refresh_devices())
+
+        # ---- DPI ----
+        self._lbl_dpi = wx.StaticText(self, label="&Resolution (DPI):")
+        self._rb_dpi: list[wx.RadioButton] = []
+        for i, dpi in enumerate(self._DPI_CHOICES):
+            rb = wx.RadioButton(self, label=dpi,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            if dpi == "300":
+                rb.SetValue(True)
+            self._rb_dpi.append(rb)
+
+        # ---- Color mode ----
+        self._lbl_color = wx.StaticText(self, label="&Colour mode:")
+        self._rb_color: list[wx.RadioButton] = []
+        for i, mode in enumerate(self._COLOR_MODES):
+            rb = wx.RadioButton(self, label=mode,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            if mode == "Grayscale":
+                rb.SetValue(True)
+            self._rb_color.append(rb)
+
+        # ---- Scan mode ----
+        self._lbl_mode = wx.StaticText(self, label="&Scan mode:")
+        self._rb_mode: list[wx.RadioButton] = []
+        for i, mode in enumerate(self._SCAN_MODES):
+            rb = wx.RadioButton(self, label=mode,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            if mode == "Single Page":
+                rb.SetValue(True)
+            self._rb_mode.append(rb)
+
+        # ---- OCR ----
+        self._lbl_ocr_lang = wx.StaticText(self, label="OCR &language:")
+        lang_labels = [f"{lbl} ({code})" for code, lbl in self._OCR_LANGS]
+        self._cb_ocr_lang  = wx.Choice(self, choices=lang_labels)
+        self._cb_ocr_lang.SetName("OCR Language")
+        self._cb_ocr_lang.SetSelection(0)
+
+        self._lbl_ocr_eng = wx.StaticText(self, label="OCR &engine:")
+        self._rb_ocr: list[wx.RadioButton] = []
+        for i, eng in enumerate(self._OCR_ENGINES):
+            rb = wx.RadioButton(self, label=eng,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            self._rb_ocr.append(rb)
+        self._rb_ocr[0].SetValue(True)
+
+        # ---- Output mode ----
+        self._lbl_out = wx.StaticText(self, label="&Output:")
+        self._rb_out: list[wx.RadioButton] = []
+        for i, mode in enumerate(self._OUT_MODES):
+            rb = wx.RadioButton(self, label=mode,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            self._rb_out.append(rb)
+        self._rb_out[0].SetValue(True)
+
+        # ---- Destination ----
+        self._lbl_dest = wx.StaticText(self, label="&Insert into:")
+        self._rb_dest: list[wx.RadioButton] = []
+        for i, dest in enumerate(self._DEST_CHOICES):
+            rb = wx.RadioButton(self, label=dest,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            self._rb_dest.append(rb)
+        self._rb_dest[0].SetValue(True)
+
+        # ---- Status / progress ----
+        self._lbl_status = wx.StaticText(
+            self, label="Ready. Configure settings and click Scan.",
+            style=wx.ST_NO_AUTORESIZE,
+        )
+        self._lbl_status.SetName("Scan Status")
+
+        # ---- Action buttons ----
+        self._btn_scan      = wx.Button(self, label="&Scan")
+        self._btn_scan_next = wx.Button(self, label="Scan &Next Page")
+        self._btn_done      = wx.Button(self, wx.ID_OK, label="&Done")
+        self._btn_cancel    = wx.Button(self, wx.ID_CANCEL, label="&Cancel")
+        self._btn_scan.Bind(wx.EVT_BUTTON, self._on_scan)
+        self._btn_scan_next.Bind(wx.EVT_BUTTON, self._on_scan_next)
+        self._btn_scan_next.Hide()
+        self._btn_done.Hide()
+        self._btn_done.Bind(wx.EVT_BUTTON, lambda _e: self.EndModal(wx.ID_OK))
+
+    def _layout(self) -> None:
+        def _radio_row(radios: list[wx.RadioButton]) -> wx.BoxSizer:
+            row = wx.BoxSizer(wx.HORIZONTAL)
+            for rb in radios:
+                row.Add(rb, 0, wx.RIGHT, 8)
+            return row
+
+        grid = wx.FlexGridSizer(rows=0, cols=2, vgap=8, hgap=8)
+        grid.AddGrowableCol(1, 1)
+
+        def _add(label_ctrl, right_ctrl_or_sizer):
+            grid.Add(label_ctrl, 0, wx.ALIGN_CENTER_VERTICAL)
+            if isinstance(right_ctrl_or_sizer, wx.Window):
+                grid.Add(right_ctrl_or_sizer, 1, wx.EXPAND)
+            else:
+                grid.Add(right_ctrl_or_sizer, 1, wx.EXPAND)
+
+        # Device row (Choice + Refresh)
+        dev_row = wx.BoxSizer(wx.HORIZONTAL)
+        dev_row.Add(self._cb_dev,    1, wx.EXPAND | wx.RIGHT, 4)
+        dev_row.Add(self._btn_refresh, 0)
+        _add(self._lbl_dev,      dev_row)
+        _add(self._lbl_dpi,      _radio_row(self._rb_dpi))
+        _add(self._lbl_color,    _radio_row(self._rb_color))
+        _add(self._lbl_mode,     _radio_row(self._rb_mode))
+        _add(self._lbl_ocr_lang, self._cb_ocr_lang)
+        _add(self._lbl_ocr_eng,  _radio_row(self._rb_ocr))
+        _add(self._lbl_out,      _radio_row(self._rb_out))
+        _add(self._lbl_dest,     _radio_row(self._rb_dest))
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.Add(self._btn_scan,      0, wx.RIGHT, 4)
+        btn_row.Add(self._btn_scan_next, 0, wx.RIGHT, 4)
+        btn_row.Add(self._btn_done,      0, wx.RIGHT, 4)
+        btn_row.Add(self._btn_cancel,    0)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(grid,             0, wx.EXPAND | wx.ALL, 10)
+        outer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+        outer.Add(self._lbl_status, 0, wx.EXPAND | wx.ALL, 10)
+        outer.Add(btn_row,          0, wx.ALIGN_RIGHT | wx.ALL, 10)
+        self.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+    # Device discovery
+    # ------------------------------------------------------------------
+
+    def _refresh_devices(self) -> None:
+        from arcscan.scan_utils import list_wia_devices
+        self._devices = list_wia_devices()
+        self._cb_dev.Clear()
+        if self._devices:
+            for d in self._devices:
+                self._cb_dev.Append(d["name"])
+            self._cb_dev.SetSelection(0)
+        else:
+            self._cb_dev.Append("(no WIA scanners found)")
+            self._cb_dev.SetSelection(0)
+
+    # ------------------------------------------------------------------
+    # Scan helpers
+    # ------------------------------------------------------------------
+
+    def _selected_device_id(self) -> str | None:
+        idx = self._cb_dev.GetSelection()
+        if idx < 0 or idx >= len(self._devices):
+            return None
+        return self._devices[idx]["id"]
+
+    def _get_dpi(self) -> int:
+        for rb, dpi_str in zip(self._rb_dpi, self._DPI_CHOICES):
+            if rb.GetValue():
+                return int(dpi_str)
+        return 300
+
+    def _get_color_mode(self) -> str:
+        for rb, mode in zip(self._rb_color, self._COLOR_MODES):
+            if rb.GetValue():
+                return mode.lower()
+        return "grayscale"
+
+    def _get_scan_mode(self) -> str:
+        for rb, mode in zip(self._rb_mode, self._SCAN_MODES):
+            if rb.GetValue():
+                return mode
+        return "Single Page"
+
+    def _get_ocr_lang(self) -> str:
+        idx = self._cb_ocr_lang.GetSelection()
+        if 0 <= idx < len(self._OCR_LANGS):
+            return self._OCR_LANGS[idx][0]
+        return "eng"
+
+    def _get_ocr_engine(self) -> str:
+        for rb, eng in zip(self._rb_ocr, self._OCR_ENGINES):
+            if rb.GetValue():
+                return eng.lower()
+        return "tesseract"
+
+    def _get_output_mode(self) -> str:
+        for rb, mode in zip(self._rb_out, self._OUT_MODES):
+            if rb.GetValue():
+                return mode
+        return "Image + Text"
+
+    def _process_image(self, pil_image) -> dict:
+        """Run OCR (if requested) and return a page dict."""
+        out_mode = self._get_output_mode()
+        text     = ""
+        image    = pil_image
+
+        if out_mode in ("Image + Text", "Text only"):
+            try:
+                from arcscan.ocr_utils import ocr_image
+                text = ocr_image(pil_image, self._get_ocr_engine(), self._get_ocr_lang())
+            except Exception:
+                text = ""
+
+        if out_mode == "Text only":
+            image = None
+
+        return {"image": image, "text": text}
+
+    def _do_scan_one(self) -> dict | None:
+        """Scan one page and return its page dict, or None on error."""
+        device_id = self._selected_device_id()
+        if device_id is None:
+            wx.MessageBox("No scanner selected.", "Scan",
+                          wx.OK | wx.ICON_WARNING, self)
+            return None
+        self._lbl_status.SetLabel("Scanning… please wait.")
+        self.Update()
+        from arcscan.scan_utils import scan_page_wia
+        img = scan_page_wia(device_id, self._get_dpi(), self._get_color_mode())
+        if img is None:
+            self._lbl_status.SetLabel("Scan failed. Check the scanner and try again.")
+            wx.MessageBox("Scan failed. Ensure the scanner is connected and ready.",
+                          "Scan Error", wx.OK | wx.ICON_ERROR, self)
+            return None
+        page = self._process_image(img)
+        return page
+
+    # ------------------------------------------------------------------
+    # Action handlers
+    # ------------------------------------------------------------------
+
+    def _on_scan(self, _event: wx.CommandEvent) -> None:
+        scan_mode = self._get_scan_mode()
+
+        if scan_mode == "Single Page":
+            page = self._do_scan_one()
+            if page is not None:
+                self._pages = [page]
+                self._lbl_status.SetLabel("Scan complete.")
+                self.EndModal(wx.ID_OK)
+
+        elif scan_mode == "Multi-Page (ADF)":
+            device_id = self._selected_device_id()
+            if device_id is None:
+                wx.MessageBox("No scanner selected.", "Scan",
+                              wx.OK | wx.ICON_WARNING, self)
+                return
+            self._lbl_status.SetLabel("Scanning all ADF pages… please wait.")
+            self.Update()
+            from arcscan.scan_utils import scan_pages_adf_wia
+            imgs = scan_pages_adf_wia(
+                device_id, self._get_dpi(), self._get_color_mode()
+            )
+            if not imgs:
+                self._lbl_status.SetLabel("ADF scan failed or no pages detected.")
+                wx.MessageBox("No pages scanned. Ensure the ADF feeder is loaded.",
+                              "Scan Error", wx.OK | wx.ICON_ERROR, self)
+                return
+            self._pages = []
+            for img in imgs:
+                self._pages.append(self._process_image(img))
+            count = len(self._pages)
+            self._lbl_status.SetLabel(f"Scanned {count} page(s). Click Done to insert.")
+            # Switch to done mode
+            self._btn_scan.Disable()
+            self._btn_done.Show()
+            self._btn_scan_next.Hide()
+            self.Layout()
+
+        else:  # Manual Multi-Page
+            page = self._do_scan_one()
+            if page is not None:
+                self._pages = [page]
+                self._lbl_status.SetLabel(
+                    f"Page 1 scanned. Place next sheet and click 'Scan Next Page', "
+                    f"or click Done to finish."
+                )
+                self._btn_scan.Disable()
+                self._btn_scan_next.Show()
+                self._btn_done.Show()
+                self.Layout()
+                self._btn_scan_next.SetFocus()
+
+    def _on_scan_next(self, _event: wx.CommandEvent) -> None:
+        page = self._do_scan_one()
+        if page is not None:
+            self._pages.append(page)
+            count = len(self._pages)
+            self._lbl_status.SetLabel(
+                f"{count} page(s) scanned. Scan another page or click Done."
+            )
+
+    # ------------------------------------------------------------------
+    # Result accessor
+    # ------------------------------------------------------------------
+
+    def get_pages(self) -> list[dict]:
+        """Return list of ``{"image": PIL.Image|None, "text": str}`` dicts."""
+        return list(self._pages)
+
+    def new_document_requested(self) -> bool:
+        """True if the user selected 'New document' as destination."""
+        return self._rb_dest[1].GetValue() if len(self._rb_dest) > 1 else False
+
+
+# ---------------------------------------------------------------------------
+# CameraDialog  (Phase OCR)
+# ---------------------------------------------------------------------------
+
+class CameraDialog(wx.Dialog):
+    """Dialog for capturing a page from a camera.
+
+    Shows a live preview from the selected camera (requires opencv-python).
+    The user clicks Capture, optionally adjusts OCR settings, then OK.
+
+    Result
+    ------
+    After ``ShowModal()`` returns ``wx.ID_OK``, call :meth:`get_page` to
+    obtain a ``{"image": PIL.Image | None, "text": str}`` dict.
+
+    Accessibility notes
+    -------------------
+    - The preview panel has ``SetName("Camera Preview")`` and an accessible
+      fallback label when the camera is unavailable.
+    - Controls have labels and SetName() values for screen reader support.
+    """
+
+    _OCR_LANGS = ScanDialog._OCR_LANGS
+    _OCR_ENGINES = ScanDialog._OCR_ENGINES
+    _OUT_MODES   = ScanDialog._OUT_MODES
+
+    def __init__(self, parent: wx.Window, db=None) -> None:
+        super().__init__(
+            parent,
+            title="Capture from Camera",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._db      = db
+        self._cap     = None    # cv2.VideoCapture
+        self._timer   = None    # wx.Timer for live preview
+        self._pil_img = None    # most recent captured PIL image
+        self._page: dict | None = None
+
+        self._init_controls()
+        self._layout()
+        self._refresh_cameras()
+        self.Fit()
+        self.SetMinSize(wx.Size(580, 520))
+        self.CenterOnParent()
+        wx.CallAfter(self._start_preview)
+
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        # Camera selector
+        self._lbl_cam  = wx.StaticText(self, label="&Camera:")
+        self._cb_cam   = wx.Choice(self, choices=["(detecting cameras…)"])
+        self._cb_cam.SetName("Camera")
+        self._cb_cam.Bind(wx.EVT_CHOICE, self._on_camera_changed)
+
+        # Live preview
+        self._preview = wx.StaticBitmap(self, size=wx.Size(480, 320))
+        self._preview.SetName("Camera Preview")
+        self._preview.SetBackgroundColour(wx.BLACK)
+        self._lbl_preview_err = wx.StaticText(
+            self, label="",
+            style=wx.ST_NO_AUTORESIZE | wx.ALIGN_CENTRE_HORIZONTAL,
+        )
+
+        # OCR settings
+        self._lbl_ocr_lang = wx.StaticText(self, label="OCR &language:")
+        lang_labels = [f"{lbl} ({code})" for code, lbl in self._OCR_LANGS]
+        self._cb_ocr_lang  = wx.Choice(self, choices=lang_labels)
+        self._cb_ocr_lang.SetName("OCR Language")
+        self._cb_ocr_lang.SetSelection(0)
+
+        self._lbl_ocr_eng = wx.StaticText(self, label="OCR &engine:")
+        self._rb_ocr: list[wx.RadioButton] = []
+        for i, eng in enumerate(self._OCR_ENGINES):
+            rb = wx.RadioButton(self, label=eng,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            self._rb_ocr.append(rb)
+        self._rb_ocr[0].SetValue(True)
+
+        self._lbl_out = wx.StaticText(self, label="&Output:")
+        self._rb_out: list[wx.RadioButton] = []
+        for i, mode in enumerate(self._OUT_MODES):
+            rb = wx.RadioButton(self, label=mode,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            self._rb_out.append(rb)
+        self._rb_out[0].SetValue(True)
+
+        # Buttons
+        self._btn_capture = wx.Button(self, label="&Capture")
+        self._btn_capture.Bind(wx.EVT_BUTTON, self._on_capture)
+
+        self._lbl_status = wx.StaticText(self, label="", style=wx.ST_NO_AUTORESIZE)
+        self._lbl_status.SetName("Capture Status")
+
+        self.Bind(wx.EVT_CLOSE, self._on_close_dialog)
+
+    def _layout(self) -> None:
+        def _radio_row(radios):
+            row = wx.BoxSizer(wx.HORIZONTAL)
+            for rb in radios:
+                row.Add(rb, 0, wx.RIGHT, 8)
+            return row
+
+        cam_row = wx.BoxSizer(wx.HORIZONTAL)
+        cam_row.Add(self._lbl_cam, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        cam_row.Add(self._cb_cam, 1, wx.EXPAND)
+
+        settings_grid = wx.FlexGridSizer(rows=0, cols=2, vgap=6, hgap=8)
+        settings_grid.AddGrowableCol(1, 1)
+        settings_grid.Add(self._lbl_ocr_lang, 0, wx.ALIGN_CENTER_VERTICAL)
+        settings_grid.Add(self._cb_ocr_lang, 1, wx.EXPAND)
+        settings_grid.Add(self._lbl_ocr_eng, 0, wx.ALIGN_CENTER_VERTICAL)
+        settings_grid.Add(_radio_row(self._rb_ocr), 1, wx.EXPAND)
+        settings_grid.Add(self._lbl_out, 0, wx.ALIGN_CENTER_VERTICAL)
+        settings_grid.Add(_radio_row(self._rb_out), 1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(cam_row,               0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self._preview,         0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        outer.Add(self._lbl_preview_err, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(wx.StaticLine(self),   0, wx.EXPAND | wx.ALL, 4)
+        outer.Add(settings_grid,         0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self._lbl_status,      0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(self._btn_capture,     0, wx.ALIGN_RIGHT | wx.ALL, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+
+    def _refresh_cameras(self) -> None:
+        from arcscan.scan_utils import list_cameras
+        self._camera_indices = list_cameras()
+        self._cb_cam.Clear()
+        if self._camera_indices:
+            for idx in self._camera_indices:
+                self._cb_cam.Append(f"Camera {idx}")
+            self._cb_cam.SetSelection(0)
+        else:
+            self._cb_cam.Append("(no cameras found)")
+            self._cb_cam.SetSelection(0)
+            self._lbl_preview_err.SetLabel(
+                "No camera detected. Install opencv-python and connect a camera."
+            )
+
+    def _start_preview(self) -> None:
+        if not self._camera_indices:
+            return
+        self._stop_preview()
+        idx = self._camera_indices[self._cb_cam.GetSelection()]
+        from arcscan.scan_utils import open_camera_capture
+        self._cap = open_camera_capture(idx)
+        if self._cap is None:
+            self._lbl_preview_err.SetLabel(f"Cannot open camera {idx}.")
+            return
+        self._lbl_preview_err.SetLabel("")
+        self._timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._on_timer)
+        self._timer.Start(100)   # ~10 fps
+
+    def _stop_preview(self) -> None:
+        if self._timer is not None:
+            self._timer.Stop()
+            self._timer = None
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
+            self._cap = None
+
+    def _on_timer(self, _event: wx.TimerEvent) -> None:
+        if self._cap is None:
+            return
+        from arcscan.scan_utils import read_camera_frame_as_bitmap
+        bmp, pil = read_camera_frame_as_bitmap(self._cap)
+        if bmp is not None:
+            # Scale to preview size while preserving aspect ratio
+            pw, ph = self._preview.GetSize()
+            iw, ih = bmp.GetSize()
+            if iw > 0 and ih > 0:
+                scale = min(pw / iw, ph / ih)
+                nw = int(iw * scale)
+                nh = int(ih * scale)
+                img = bmp.ConvertToImage().Scale(nw, nh, wx.IMAGE_QUALITY_NORMAL)
+                self._preview.SetBitmap(wx.Bitmap(img))
+
+    def _on_camera_changed(self, _event: wx.CommandEvent) -> None:
+        self._stop_preview()
+        wx.CallAfter(self._start_preview)
+
+    def _on_capture(self, _event: wx.CommandEvent) -> None:
+        if self._cap is None:
+            wx.MessageBox("No camera is open.", "Capture",
+                          wx.OK | wx.ICON_WARNING, self)
+            return
+        from arcscan.scan_utils import read_camera_frame_as_bitmap
+        _bmp, pil = read_camera_frame_as_bitmap(self._cap)
+        if pil is None:
+            wx.MessageBox("Capture failed. Try again.",
+                          "Capture Error", wx.OK | wx.ICON_ERROR, self)
+            return
+        self._pil_img = pil
+        out_mode = "Image + Text"
+        for rb, mode in zip(self._rb_out, self._OUT_MODES):
+            if rb.GetValue():
+                out_mode = mode
+                break
+
+        text = ""
+        if out_mode in ("Image + Text", "Text only"):
+            self._lbl_status.SetLabel("Running OCR… please wait.")
+            self.Update()
+            try:
+                from arcscan.ocr_utils import ocr_image
+                ocr_eng = next(
+                    (e.lower() for rb, e in zip(self._rb_ocr, self._OCR_ENGINES)
+                     if rb.GetValue()), "tesseract"
+                )
+                lang_idx = self._cb_ocr_lang.GetSelection()
+                lang = self._OCR_LANGS[lang_idx][0] if 0 <= lang_idx < len(self._OCR_LANGS) else "eng"
+                text = ocr_image(pil, ocr_eng, lang)
+            except Exception:
+                text = ""
+            self._lbl_status.SetLabel("OCR complete.")
+
+        image = pil if out_mode != "Text only" else None
+        self._page = {"image": image, "text": text}
+        self._lbl_status.SetLabel("Captured. Click OK to insert, or capture again.")
+        self.FindWindowById(wx.ID_OK).Enable()
+
+    def _on_close_dialog(self, event: wx.CloseEvent) -> None:
+        self._stop_preview()
+        event.Skip()
+
+    # ------------------------------------------------------------------
+
+    def get_page(self) -> dict | None:
+        """Return ``{"image": PIL.Image|None, "text": str}`` or ``None``."""
+        return self._page
+
+
 def _bcp47_display(tag: str) -> str:
     """Return a human-readable language name for a BCP47 tag."""
     _DISPLAY: dict[str, str] = {
