@@ -26,7 +26,7 @@ def main() -> None:
     # 1. Run PyInstaller
     print("--- Running PyInstaller ---")
     result = subprocess.run(
-        [sys.executable, "-m", "PyInstaller", "--clean", "arcscan.spec"],
+        [sys.executable, "-m", "PyInstaller", "--clean", "-y", "arcscan.spec"],
         cwd=ROOT,
     )
     if result.returncode != 0:
