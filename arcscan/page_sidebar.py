@@ -48,7 +48,7 @@ class PageSidebar(wx.Panel):
 
         self._slider = wx.Slider(
             self,
-            minValue=1, maxValue=2,   # safe initial range; updated by refresh()
+            minValue=0, maxValue=1,   # 0-based page index; updated by refresh()
             style=wx.SL_VERTICAL | wx.SL_INVERSE | wx.SL_AUTOTICKS,
         )
         self._slider.SetName("Page Navigation Slider")
@@ -78,9 +78,9 @@ class PageSidebar(wx.Panel):
             for i in range(n):
                 self._list.Append(f"Page {i + 1}")
 
-            self._slider.SetMin(1)
-            self._slider.SetMax(max(2, n))   # wx requires min < max
-            self._slider.SetValue(current + 1)
+            self._slider.SetMin(0)
+            self._slider.SetMax(max(1, n - 1))  # 0-based; always > 0
+            self._slider.SetValue(current)
 
             if 0 <= current < n:
                 self._list.SetSelection(current)
@@ -95,7 +95,7 @@ class PageSidebar(wx.Panel):
         try:
             if 0 <= index < self._list.GetCount():
                 self._list.SetSelection(index)
-            self._slider.SetValue(index + 1)
+            self._slider.SetValue(index)
         finally:
             self._updating = False
 
@@ -110,13 +110,13 @@ class PageSidebar(wx.Panel):
         if idx == wx.NOT_FOUND:
             return
         self._doc_view.go_to_page(idx)
-        self._slider.SetValue(idx + 1)
+        self._slider.SetValue(idx)
         self._doc_view.get_editor().SetFocus()
 
     def _on_slider(self, _event: wx.CommandEvent) -> None:
         if self._updating or self._doc_view is None:
             return
-        idx = self._slider.GetValue() - 1
+        idx = self._slider.GetValue()
         doc = self._doc_view.get_document()
         if not (0 <= idx < doc.page_count):
             return
