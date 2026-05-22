@@ -25,9 +25,10 @@ import os
 import wx
 import wx.adv
 
-from arcscan.app       import APP_NAME
-from arcscan           import ids as ID
-from arcscan.db        import get_db
+from arcscan.app              import APP_NAME
+from arcscan                  import ids as ID
+from arcscan.db               import get_db
+from arcscan.keyboard_manager import KeyboardManager
 from arcscan.editor    import ArcScanEditor
 from arcscan.statusbar import ArcScanStatusBar
 from arcscan.menubar   import build_menubar
@@ -85,9 +86,19 @@ class MainFrame(wx.Frame):
         # Named styles registry — reads from SQLite via get_db().
         self._style_registry = StyleRegistry()
 
+        # Keyboard manager — loads active profile from SQLite.
+        self._keyboard_manager = KeyboardManager()
+
+        # Panel focus cycle state for F6 / Shift+F6 navigation.
+        # 0=editor, 1=statusbar, 2=standard toolbar, 3=formatting toolbar
+        self._panel_focus_idx: int = 0
+
         self._build_ui()
         self._restore_view_prefs()
         self._restore_window_geometry()
+
+        # Wire keyboard manager to this frame's handler methods.
+        self._keyboard_manager.wire(self)
 
         self.Bind(wx.EVT_CLOSE,      self._on_close)
         self.Bind(wx.EVT_CHAR_HOOK,  self._on_char_hook)
@@ -344,50 +355,103 @@ class MainFrame(wx.Frame):
     # ------------------------------------------------------------------
 
     def _on_char_hook(self, event: wx.KeyEvent) -> None:
-        """Keyboard pre-filter for menu-bar accessibility.
-
-        Responsibilities
-        ----------------
-        1. Alt alone  → start tracking; activate menu bar on Alt *release*
-           (handled in _on_editor_key_up) so that Alt+key combos such as
-           Alt+F4 are not accidentally intercepted.
-        2. Alt+F4     → close the application (WM_SYSKEYDOWN is consumed by
-           the child editor before Windows can post WM_SYSCOMMAND SC_CLOSE).
-        3. F10 alone  → activate menu bar immediately (standard Windows).
-        4. Any other key while Alt is tracked → cancel pending activation.
+        """Keyboard pre-filter — handles Alt/F10 menu activation, F6 panel
+        navigation, and delegates all other chords to the keyboard manager.
         """
         key      = event.GetKeyCode()
         no_ctrl  = not event.ControlDown()
         no_shift = not event.ShiftDown()
+        no_alt   = not event.AltDown()
 
-        # Alt+F4 — close (system shortcut; must be forwarded explicitly
-        # because the editor consumes WM_SYSKEYDOWN).
+        # Alt+F4 — close (system shortcut forwarded explicitly because the
+        # editor's WM_SYSKEYDOWN handling consumes it).
         if key == wx.WXK_F4 and event.AltDown() and no_ctrl and no_shift:
             self._alt_pending = False
             self.Close()
             return
 
-        # Any key pressed while Alt is held cancels lone-Alt tracking.
+        # F10 alone — activate menu bar immediately.
+        if key == wx.WXK_F10 and no_ctrl and no_shift and no_alt:
+            import ctypes
+            ctypes.windll.user32.PostMessageW(
+                self.GetHandle(), 0x0112, 0xF100, 0
+            )
+            return
+
+        # F6 / Shift+F6 — panel focus cycle (handled before keyboard manager
+        # so the user cannot accidentally override F6).
+        if key == wx.WXK_F6 and no_ctrl and no_alt:
+            self._alt_pending = False
+            if event.ShiftDown():
+                self._cycle_panel_focus(-1)
+            else:
+                self._cycle_panel_focus(1)
+            return
+
+        # Any key while Alt is held cancels lone-Alt tracking.
         if event.AltDown() and key not in (wx.WXK_ALT, wx.WXK_SHIFT, wx.WXK_CONTROL):
             self._alt_pending = False
             event.Skip()
             return
 
-        # F10 alone — activate menu bar immediately on key-down.
-        if key == wx.WXK_F10 and no_ctrl and no_shift and not event.AltDown():
-            import ctypes
-            ctypes.windll.user32.PostMessageW(
-                self.GetHandle(), 0x0112, 0xF100, 0  # WM_SYSCOMMAND SC_KEYMENU
-            )
-            return
-
-        # Alt pressed alone — begin tracking; menu fires on release.
+        # Alt pressed alone — begin tracking (activates menu on release).
         if key == wx.WXK_ALT and no_ctrl and no_shift:
             self._alt_pending = True
-            event.Skip()  # Let native handling proceed for other Alt uses.
+            event.Skip()
             return
 
+        # Delegate to keyboard manager.
+        feature = self._keyboard_manager.feature_for_event(event)
+        if feature in ("nav.next_panel", "nav.prev_panel",
+                       "doc.next_tab",  "doc.prev_tab"):
+            # These are handled specially here or need frame context.
+            if feature == "nav.next_panel":
+                self._cycle_panel_focus(1)
+            elif feature == "nav.prev_panel":
+                self._cycle_panel_focus(-1)
+            elif feature == "doc.next_tab":
+                self.on_doc_next_tab()
+            elif feature == "doc.prev_tab":
+                self.on_doc_prev_tab()
+            return
+
+        if feature is not None:
+            handler = getattr(self, "on_" + feature.replace(".", "_"), None)
+            if handler is not None:
+                handler()
+                return
+
         event.Skip()
+
+    # ------------------------------------------------------------------
+    # Panel focus cycling (F6 / Shift+F6)
+    # ------------------------------------------------------------------
+
+    def _get_panel_cycle(self) -> list:
+        """Return the ordered list of focusable panels, skipping hidden ones."""
+        panels = [self._editor]
+        if self._statusbar.IsShown():
+            panels.append(self._statusbar)
+        if self._tb_standard.IsShown():
+            panels.append(self._tb_standard)
+        if self._tb_formatting.IsShown():
+            panels.append(self._tb_formatting)
+        return panels
+
+    def _cycle_panel_focus(self, direction: int) -> None:
+        """Move focus forward (direction=1) or backward (direction=-1)."""
+        panels = self._get_panel_cycle()
+        if not panels:
+            return
+        # Find the current focus position.
+        focused = wx.Window.FindFocus()
+        current_idx = 0
+        for i, panel in enumerate(panels):
+            if panel == focused or panel.IsDescendant(focused) if focused else False:
+                current_idx = i
+                break
+        new_idx = (current_idx + direction) % len(panels)
+        panels[new_idx].SetFocus()
 
     def _on_editor_key_up(self, event: wx.KeyEvent) -> None:
         """Activate the menu bar when Alt is released without another key."""
@@ -966,6 +1030,23 @@ class MainFrame(wx.Frame):
         dlg = WordCountDialog(self, self._editor.GetValue())
         dlg.ShowModal()
         dlg.Destroy()
+
+    def on_tools_keyboard_manager(self, _event: wx.Event = None) -> None:
+        """Open the Keyboard Manager dialog."""
+        from arcscan.dialogs import KeyboardManagerDialog
+        dlg = KeyboardManagerDialog(self, self._keyboard_manager)
+        dlg.ShowModal()
+        dlg.Destroy()
+        # Reload bindings in case the user made changes.
+        self._keyboard_manager.reload()
+
+    def on_doc_next_tab(self, _event: wx.Event = None) -> None:
+        """Switch to next document tab (placeholder for multi-tab phase)."""
+        pass
+
+    def on_doc_prev_tab(self, _event: wx.Event = None) -> None:
+        """Switch to previous document tab (placeholder for multi-tab phase)."""
+        pass
 
     def on_tools_preferences(self, _event: wx.Event) -> None:
         """Open the Preferences dialog; settings saved via SQLite on OK."""

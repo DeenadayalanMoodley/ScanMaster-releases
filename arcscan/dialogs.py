@@ -1527,3 +1527,337 @@ class PreferencesDialog(wx.Dialog):
             self._db.set_setting("prefs.default_font_size", font.GetPointSize())
         self._db.set_setting("prefs.autosave_interval", self._sp_save.GetValue())
         self._db.set_setting("prefs.spell_lang",        self._cb_lang.GetValue().strip())
+
+
+# ---------------------------------------------------------------------------
+# KeyboardManagerDialog  (Phase KB)
+# ---------------------------------------------------------------------------
+
+class KeyboardManagerDialog(wx.Dialog):
+    """Dialog for viewing and customising keyboard bindings.
+
+    Layout:
+        Left: wx.TreeCtrl — features grouped by category
+        Right: current binding label + key-capture field + conflict warning
+        Bottom: Profile controls + OK/Cancel
+
+    The dialog is non-destructive: changes are written to SQLite only on
+    Save / OK so the user can Cancel without side effects.
+    """
+
+    def __init__(self, parent: wx.Window, km) -> None:
+        super().__init__(
+            parent,
+            title="Keyboard Manager",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        from arcscan.keyboard_manager import FEATURE_CATEGORIES, FEATURE_LABELS, FEATURE_REGISTRY
+        self._km = km
+        self._FEATURE_CATEGORIES = FEATURE_CATEGORIES
+        self._FEATURE_LABELS = FEATURE_LABELS
+        self._FEATURE_REGISTRY = FEATURE_REGISTRY
+        self._db = km._db
+        self._selected_feature: str | None = None
+        self._pending_chord: str = ""
+        self._capturing: bool = False
+
+        self._init_controls()
+        self._layout()
+        self._populate_tree()
+        self._populate_profile_list()
+        self.Fit()
+        self.SetMinSize(wx.Size(640, 480))
+        self.CenterOnParent()
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        # Profile row
+        self._lbl_profile = wx.StaticText(self, label="&Profile:")
+        profiles = self._db.get_keyboard_profiles()
+        active   = self._db.get_active_keyboard_profile()
+        choices  = [p["name"] for p in profiles]
+        active_name = active["name"] if active else ""
+        self._cb_profile = wx.ComboBox(
+            self, choices=choices, value=active_name,
+            style=wx.CB_READONLY,
+        )
+        self._cb_profile.SetName("Profile")
+        self._cb_profile.Bind(wx.EVT_COMBOBOX, self._on_profile_changed)
+
+        self._btn_new_profile    = wx.Button(self, label="&New Profile")
+        self._btn_delete_profile = wx.Button(self, label="&Delete Profile")
+        self._btn_new_profile.Bind(wx.EVT_BUTTON,    self._on_new_profile)
+        self._btn_delete_profile.Bind(wx.EVT_BUTTON, self._on_delete_profile)
+
+        # Feature tree
+        self._tree = wx.TreeCtrl(
+            self,
+            style=wx.TR_DEFAULT_STYLE | wx.TR_HIDE_ROOT | wx.TR_SINGLE,
+        )
+        self._tree.SetName("Features")
+        self._tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_tree_sel)
+
+        # Right panel: current binding + capture
+        self._lbl_feature_name = wx.StaticText(self, label="(no feature selected)")
+        self._lbl_current      = wx.StaticText(self, label="Current binding:")
+        self._txt_current      = wx.TextCtrl(
+            self, style=wx.TE_READONLY,
+        )
+        self._txt_current.SetName("Current Binding")
+
+        self._lbl_new          = wx.StaticText(self, label="New binding (press a key):")
+        self._txt_capture      = wx.TextCtrl(
+            self, style=wx.TE_READONLY,
+        )
+        self._txt_capture.SetName("Press Key to Capture")
+        self._txt_capture.Bind(wx.EVT_KEY_DOWN, self._on_capture_key)
+        self._txt_capture.Bind(wx.EVT_SET_FOCUS, lambda e: self._set_capturing(True))
+        self._txt_capture.Bind(wx.EVT_KILL_FOCUS, lambda e: self._set_capturing(False))
+
+        self._lbl_conflict = wx.StaticText(self, label="")
+        self._lbl_conflict.SetForegroundColour(wx.Colour(180, 0, 0))
+
+        self._btn_save     = wx.Button(self, label="&Save Binding")
+        self._btn_reset    = wx.Button(self, label="&Reset to Default")
+        self._btn_clear    = wx.Button(self, label="&Clear Binding")
+        self._btn_save.Bind(wx.EVT_BUTTON,  self._on_save_binding)
+        self._btn_reset.Bind(wx.EVT_BUTTON, self._on_reset_binding)
+        self._btn_clear.Bind(wx.EVT_BUTTON, self._on_clear_binding)
+        self._btn_save.Disable()
+        self._btn_reset.Disable()
+        self._btn_clear.Disable()
+
+    def _layout(self) -> None:
+        from arcscan.keyboard_manager import FEATURE_CATEGORIES, FEATURE_LABELS
+        # Profile row
+        prof_row = wx.BoxSizer(wx.HORIZONTAL)
+        prof_row.Add(self._lbl_profile, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        prof_row.Add(self._cb_profile,  1, wx.EXPAND | wx.RIGHT, 6)
+        prof_row.Add(self._btn_new_profile,    0, wx.RIGHT, 4)
+        prof_row.Add(self._btn_delete_profile, 0)
+
+        # Right panel
+        right = wx.BoxSizer(wx.VERTICAL)
+        right.Add(self._lbl_feature_name, 0, wx.BOTTOM, 8)
+        right.Add(self._lbl_current,      0, wx.BOTTOM, 2)
+        right.Add(self._txt_current,      0, wx.EXPAND | wx.BOTTOM, 8)
+        right.Add(self._lbl_new,          0, wx.BOTTOM, 2)
+        right.Add(self._txt_capture,      0, wx.EXPAND | wx.BOTTOM, 4)
+        right.Add(self._lbl_conflict,     0, wx.BOTTOM, 8)
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.Add(self._btn_save,  0, wx.RIGHT, 4)
+        btn_row.Add(self._btn_reset, 0, wx.RIGHT, 4)
+        btn_row.Add(self._btn_clear, 0)
+        right.Add(btn_row, 0)
+
+        # Main splitter area
+        content = wx.BoxSizer(wx.HORIZONTAL)
+        content.Add(self._tree, 1, wx.EXPAND | wx.RIGHT, 8)
+        content.Add(right,      1, wx.EXPAND)
+
+        # Outer
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(prof_row, 0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(content,  1, wx.EXPAND | wx.ALL, 8)
+        outer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    def _populate_tree(self) -> None:
+        from arcscan.keyboard_manager import FEATURE_CATEGORIES, FEATURE_LABELS, FEATURE_REGISTRY
+        self._tree.DeleteAllItems()
+        root = self._tree.AddRoot("Features")
+        self._tree_items: dict[str, wx.TreeItemId] = {}
+
+        cat_items: dict[str, wx.TreeItemId] = {}
+        for feature in FEATURE_REGISTRY:
+            cat = feature.split(".")[0]
+            if cat not in cat_items:
+                label = FEATURE_CATEGORIES.get(cat, cat.title())
+                cat_items[cat] = self._tree.AppendItem(root, label)
+            label = FEATURE_LABELS.get(feature, feature)
+            item = self._tree.AppendItem(cat_items[cat], label)
+            self._tree.SetItemData(item, feature)
+            self._tree_items[feature] = item
+
+        # Expand all categories.
+        for item in cat_items.values():
+            self._tree.Expand(item)
+
+    def _populate_profile_list(self) -> None:
+        profiles = self._db.get_keyboard_profiles()
+        active   = self._db.get_active_keyboard_profile()
+        choices  = [p["name"] for p in profiles]
+        self._cb_profile.Set(choices)
+        if active:
+            self._cb_profile.SetValue(active["name"])
+
+    def _get_active_profile_id(self) -> int | None:
+        name = self._cb_profile.GetValue()
+        for p in self._db.get_keyboard_profiles():
+            if p["name"] == name:
+                return p["id"]
+        return None
+
+    # ------------------------------------------------------------------
+    # Events
+    # ------------------------------------------------------------------
+
+    def _set_capturing(self, capturing: bool) -> None:
+        self._capturing = capturing
+        if capturing:
+            self._txt_capture.SetValue("Press a key combination...")
+        elif not self._pending_chord:
+            self._txt_capture.SetValue("")
+
+    def _on_capture_key(self, event: wx.KeyEvent) -> None:
+        from arcscan.keyboard_manager import KeyboardManager
+        key = event.GetKeyCode()
+        # Ignore pure modifier presses.
+        if key in (wx.WXK_CONTROL, wx.WXK_SHIFT, wx.WXK_ALT,
+                   wx.WXK_WINDOWS_LEFT, wx.WXK_WINDOWS_RIGHT):
+            event.Skip()
+            return
+        chord = KeyboardManager.chord_from_event(event)
+        self._pending_chord = chord
+        self._txt_capture.SetValue(chord)
+        self._update_conflict()
+        if self._selected_feature:
+            self._btn_save.Enable()
+
+    def _on_tree_sel(self, event: wx.TreeEvent) -> None:
+        item = event.GetItem()
+        feature = self._tree.GetItemData(item)
+        if not isinstance(feature, str):
+            self._selected_feature = None
+            self._lbl_feature_name.SetLabel("(no feature selected)")
+            self._txt_current.SetValue("")
+            self._txt_capture.SetValue("")
+            self._lbl_conflict.SetLabel("")
+            self._btn_save.Disable()
+            self._btn_reset.Disable()
+            self._btn_clear.Disable()
+            return
+        self._selected_feature = feature
+        from arcscan.keyboard_manager import FEATURE_LABELS
+        self._lbl_feature_name.SetLabel(FEATURE_LABELS.get(feature, feature))
+        profile_id = self._get_active_profile_id()
+        chord = self._km.get_chord_for(feature, profile_id)
+        self._txt_current.SetValue(chord)
+        self._txt_capture.SetValue("")
+        self._pending_chord = ""
+        self._lbl_conflict.SetLabel("")
+        self._btn_save.Disable()
+        self._btn_reset.Enable()
+        self._btn_clear.Enable(bool(chord))
+
+    def _update_conflict(self) -> None:
+        if not self._pending_chord or not self._selected_feature:
+            self._lbl_conflict.SetLabel("")
+            return
+        profile_id = self._get_active_profile_id()
+        if profile_id is None:
+            return
+        conflict = self._km.chord_conflicts_with(
+            self._pending_chord, self._selected_feature, profile_id
+        )
+        if conflict:
+            from arcscan.keyboard_manager import FEATURE_LABELS
+            conflict_name = FEATURE_LABELS.get(conflict, conflict)
+            self._lbl_conflict.SetLabel(
+                f'Conflict: already used by “{conflict_name}”'
+            )
+        else:
+            self._lbl_conflict.SetLabel("")
+
+    def _on_save_binding(self, _event: wx.Event) -> None:
+        if not self._selected_feature or not self._pending_chord:
+            return
+        profile_id = self._get_active_profile_id()
+        if profile_id is None:
+            return
+        self._km.set_chord(self._selected_feature, self._pending_chord, profile_id)
+        self._txt_current.SetValue(self._pending_chord)
+        self._pending_chord = ""
+        self._txt_capture.SetValue("")
+        self._lbl_conflict.SetLabel("")
+        self._btn_save.Disable()
+
+    def _on_reset_binding(self, _event: wx.Event) -> None:
+        if not self._selected_feature:
+            return
+        profile_id = self._get_active_profile_id()
+        if profile_id is None:
+            return
+        self._km.reset_chord(self._selected_feature, profile_id)
+        from arcscan.keyboard_manager import FEATURE_REGISTRY
+        default = FEATURE_REGISTRY.get(self._selected_feature, "")
+        self._txt_current.SetValue(default)
+        self._txt_capture.SetValue("")
+        self._pending_chord = ""
+        self._lbl_conflict.SetLabel("")
+        self._btn_save.Disable()
+
+    def _on_clear_binding(self, _event: wx.Event) -> None:
+        if not self._selected_feature:
+            return
+        profile_id = self._get_active_profile_id()
+        if profile_id is None:
+            return
+        self._km.set_chord(self._selected_feature, "", profile_id)
+        self._txt_current.SetValue("")
+        self._btn_clear.Disable()
+
+    def _on_profile_changed(self, _event: wx.CommandEvent) -> None:
+        profile_id = self._get_active_profile_id()
+        if profile_id is not None:
+            self._db.set_active_keyboard_profile(profile_id)
+            self._km.reload()
+        # Refresh displayed binding for selected feature.
+        if self._selected_feature:
+            chord = self._km.get_chord_for(self._selected_feature, profile_id)
+            self._txt_current.SetValue(chord)
+
+    def _on_new_profile(self, _event: wx.Event) -> None:
+        name = wx.GetTextFromUser(
+            "Enter a name for the new keyboard profile:",
+            "New Profile", "", self,
+        ).strip()
+        if not name:
+            return
+        # Copy bindings from current profile.
+        src_id = self._get_active_profile_id()
+        new_id = self._db.create_keyboard_profile(name)
+        if src_id is not None:
+            self._db.copy_bindings(src_id, new_id)
+        self._populate_profile_list()
+        self._cb_profile.SetValue(name)
+        self._db.set_active_keyboard_profile(new_id)
+        self._km.reload()
+
+    def _on_delete_profile(self, _event: wx.Event) -> None:
+        name = self._cb_profile.GetValue()
+        if name == "Default":
+            wx.MessageBox("The Default profile cannot be deleted.",
+                          "Delete Profile", wx.OK | wx.ICON_INFORMATION, self)
+            return
+        profile_id = self._get_active_profile_id()
+        if profile_id is None:
+            return
+        if wx.MessageBox(
+            f'Delete profile "{name}"? This cannot be undone.',
+            "Delete Profile", wx.YES_NO | wx.ICON_QUESTION, self,
+        ) != wx.YES:
+            return
+        self._db.delete_keyboard_profile(profile_id)
+        # Activate Default
+        for p in self._db.get_keyboard_profiles():
+            if p["name"] == "Default":
+                self._db.set_active_keyboard_profile(p["id"])
+                break
+        self._populate_profile_list()
+        self._km.reload()
