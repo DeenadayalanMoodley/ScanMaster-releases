@@ -1235,13 +1235,22 @@ class PreferencesDialog(wx.Dialog):
         "tr_TR": "tr_TR/tr_TR", "uk_UA": "uk_UA/uk_UA",
     }
 
-    def __init__(self, parent: wx.Window, config: wx.Config) -> None:
+    def __init__(self, parent: wx.Window, db=None) -> None:
         super().__init__(
             parent,
             title="Preferences",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
-        self._config = config
+        # Accept either a DBManager or (legacy) wx.Config instance.
+        if db is None:
+            from arcscan.db import get_db
+            self._db = get_db()
+        elif hasattr(db, "get_setting"):
+            self._db = db
+        else:
+            # Legacy wx.Config path — wrap minimally.
+            from arcscan.db import get_db
+            self._db = get_db()
         self._init_controls()
         self._layout()
         self.Fit()
@@ -1259,8 +1268,8 @@ class PreferencesDialog(wx.Dialog):
         # -- General page ------------------------------------------
         self._page_general = wx.Panel(self._notebook)
 
-        face = self._config.Read(self._KEY_FONT, "Times New Roman")
-        size = self._config.ReadInt(self._KEY_FONT_SIZE, 12)
+        face = self._db.get_setting("prefs.default_font", "Times New Roman")
+        size = self._db.get_setting_int("prefs.default_font_size", 12)
         init_font = wx.Font(
             size, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL,
             wx.FONTWEIGHT_NORMAL, False, face,
@@ -1280,7 +1289,7 @@ class PreferencesDialog(wx.Dialog):
         self._sp_save  = wx.SpinCtrl(
             self._page_general,
             min=0, max=60,
-            initial=self._config.ReadInt(self._KEY_AUTOSAVE, 0),
+            initial=self._db.get_setting_int("prefs.autosave_interval", 0),
         )
         self._sp_save.SetName("Autosave Interval")
 
@@ -1290,7 +1299,7 @@ class PreferencesDialog(wx.Dialog):
         self._lbl_lang = wx.StaticText(self._page_spell,
                                         label="&Spell check language:")
         lang_choices = self._get_lang_choices()
-        current_lang = self._config.Read(self._KEY_SPELL, "en_US")
+        current_lang = self._db.get_setting("prefs.spell_lang", "en_US")
         self._cb_lang = wx.ComboBox(
             self._page_spell,
             value=current_lang,
@@ -1511,11 +1520,10 @@ class PreferencesDialog(wx.Dialog):
     # ------------------------------------------------------------------
 
     def save_prefs(self) -> None:
-        """Write preference values back to the config object and flush."""
+        """Write preference values to the SQLite database."""
         font = self._fp_font.GetSelectedFont()
         if font.IsOk():
-            self._config.Write(self._KEY_FONT, font.GetFaceName())
-            self._config.WriteInt(self._KEY_FONT_SIZE, font.GetPointSize())
-        self._config.WriteInt(self._KEY_AUTOSAVE, self._sp_save.GetValue())
-        self._config.Write(self._KEY_SPELL, self._cb_lang.GetValue().strip())
-        self._config.Flush()
+            self._db.set_setting("prefs.default_font",      font.GetFaceName())
+            self._db.set_setting("prefs.default_font_size", font.GetPointSize())
+        self._db.set_setting("prefs.autosave_interval", self._sp_save.GetValue())
+        self._db.set_setting("prefs.spell_lang",        self._cb_lang.GetValue().strip())

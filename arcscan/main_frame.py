@@ -25,8 +25,9 @@ import os
 import wx
 import wx.adv
 
-from arcscan.app       import APP_NAME, CONFIG_PATH
+from arcscan.app       import APP_NAME
 from arcscan           import ids as ID
+from arcscan.db        import get_db
 from arcscan.editor    import ArcScanEditor
 from arcscan.statusbar import ArcScanStatusBar
 from arcscan.menubar   import build_menubar
@@ -51,16 +52,6 @@ FILE_WILDCARD = (
     "All files (*.*)|*.*"
 )
 
-# wx.Config keys (relative to CONFIG_PATH set in __init__).
-KEY_TOOLBAR_STANDARD   = "View/StandardToolbar"
-KEY_TOOLBAR_FORMATTING = "View/FormattingToolbar"
-KEY_STATUSBAR          = "View/StatusBar"
-KEY_WIN_X              = "Window/X"
-KEY_WIN_Y              = "Window/Y"
-KEY_WIN_W              = "Window/Width"
-KEY_WIN_H              = "Window/Height"
-KEY_WIN_MAXIMISED      = "Window/Maximised"
-
 INITIAL_WIDTH  = 960
 INITIAL_HEIGHT = 700
 
@@ -83,17 +74,16 @@ class MainFrame(wx.Frame):
         # the first event-loop iteration, once DiscardEdits() has been called.
         self._doc_ready: bool = False
 
-        # wx.FileHistory for File > Recent Files.
-        self._file_history = wx.FileHistory(maxFiles=10)
+        # SQLite database (initialised in app.py before MainFrame is created).
+        self._db = get_db()
 
-        # wx.Config — single instance shared across the app.
-        self._config = wx.Config(APP_NAME)
-        self._config.SetPath(CONFIG_PATH)
-        self._file_history.Load(self._config)
+        # wx.FileHistory for File > Recent Files — populated from SQLite.
+        self._file_history = wx.FileHistory(maxFiles=20)
+        for path in reversed(self._db.get_recent_files()):
+            self._file_history.AddFileToHistory(path)
 
-        # Named styles registry — created before _build_ui so the toolbar
-        # style choice can be populated during construction.
-        self._style_registry = StyleRegistry(self._config)
+        # Named styles registry — reads from SQLite via get_db().
+        self._style_registry = StyleRegistry()
 
         self._build_ui()
         self._restore_view_prefs()
@@ -176,10 +166,10 @@ class MainFrame(wx.Frame):
     # ------------------------------------------------------------------
 
     def _restore_view_prefs(self) -> None:
-        cfg = self._config
-        show_std = cfg.ReadBool(KEY_TOOLBAR_STANDARD,   True)
-        show_fmt = cfg.ReadBool(KEY_TOOLBAR_FORMATTING, True)
-        show_sb  = cfg.ReadBool(KEY_STATUSBAR,          True)
+        db = self._db
+        show_std = db.get_setting_bool("view.standardtoolbar", True)
+        show_fmt = db.get_setting_bool("view.formattingtoolbar", True)
+        show_sb  = db.get_setting_bool("view.statusbar", True)
 
         self._tb_standard.Show(show_std)
         self._tb_formatting.Show(show_fmt)
@@ -189,35 +179,37 @@ class MainFrame(wx.Frame):
         self._sync_view_menu_checkitems()
 
     def _save_view_prefs(self) -> None:
-        cfg = self._config
-        cfg.WriteBool(KEY_TOOLBAR_STANDARD,   self._tb_standard.IsShown())
-        cfg.WriteBool(KEY_TOOLBAR_FORMATTING, self._tb_formatting.IsShown())
-        cfg.WriteBool(KEY_STATUSBAR,          self._statusbar.IsShown())
-        cfg.Flush()
+        db = self._db
+        db.set_setting("view.standardtoolbar",   int(self._tb_standard.IsShown()))
+        db.set_setting("view.formattingtoolbar",  int(self._tb_formatting.IsShown()))
+        db.set_setting("view.statusbar",          int(self._statusbar.IsShown()))
 
     def _restore_window_geometry(self) -> None:
-        cfg = self._config
-        if cfg.HasEntry(KEY_WIN_X):
-            x = cfg.ReadInt(KEY_WIN_X, 50)
-            y = cfg.ReadInt(KEY_WIN_Y, 50)
-            w = cfg.ReadInt(KEY_WIN_W, INITIAL_WIDTH)
-            h = cfg.ReadInt(KEY_WIN_H, INITIAL_HEIGHT)
-            self.SetPosition(wx.Point(x, y))
-            self.SetSize(wx.Size(w, h))
-        if cfg.ReadBool(KEY_WIN_MAXIMISED, False):
+        db = self._db
+        x = db.get_setting("window.x")
+        if x is not None:
+            try:
+                xi = int(x)
+                yi = int(db.get_setting("window.y", "50"))
+                wi = int(db.get_setting("window.width",  str(INITIAL_WIDTH)))
+                hi = int(db.get_setting("window.height", str(INITIAL_HEIGHT)))
+                self.SetPosition(wx.Point(xi, yi))
+                self.SetSize(wx.Size(wi, hi))
+            except (ValueError, TypeError):
+                pass
+        if db.get_setting_bool("window.maximised", False):
             self.Maximize()
 
     def _save_window_geometry(self) -> None:
-        cfg = self._config
+        db = self._db
         if not self.IsMaximized():
             pos  = self.GetPosition()
             size = self.GetSize()
-            cfg.WriteInt(KEY_WIN_X, pos.x)
-            cfg.WriteInt(KEY_WIN_Y, pos.y)
-            cfg.WriteInt(KEY_WIN_W, size.width)
-            cfg.WriteInt(KEY_WIN_H, size.height)
-        cfg.WriteBool(KEY_WIN_MAXIMISED, self.IsMaximized())
-        cfg.Flush()
+            db.set_setting("window.x",      pos.x)
+            db.set_setting("window.y",      pos.y)
+            db.set_setting("window.width",  size.width)
+            db.set_setting("window.height", size.height)
+        db.set_setting("window.maximised", int(self.IsMaximized()))
 
     # ------------------------------------------------------------------
     # Title and status bar
@@ -309,7 +301,7 @@ class MainFrame(wx.Frame):
             ok = self._editor.save_file(self._doc_path)
             if ok:
                 self._file_history.AddFileToHistory(self._doc_path)
-                self._file_history.Save(self._config)
+                self._db.add_recent_file(self._doc_path)
                 self._update_title()
                 self._statusbar.set_status(os.path.basename(self._doc_path))
             return ok
@@ -340,7 +332,7 @@ class MainFrame(wx.Frame):
             if ok:
                 self._doc_path = path
                 self._file_history.AddFileToHistory(path)
-                self._file_history.Save(self._config)
+                self._db.add_recent_file(path)
                 self._update_title()
                 self._statusbar.set_status(os.path.basename(path))
             return ok
@@ -419,7 +411,6 @@ class MainFrame(wx.Frame):
             self._find_dlg = None
         self._save_view_prefs()
         self._save_window_geometry()
-        self._file_history.Save(self._config)
         self.Destroy()
 
     def _finish_startup(self) -> None:
@@ -513,7 +504,7 @@ class MainFrame(wx.Frame):
             if self._editor.load_file(path):
                 self._doc_path = path
                 self._file_history.AddFileToHistory(path)
-                self._file_history.Save(self._config)
+                self._db.add_recent_file(path)
                 self._update_title()
                 self._statusbar.set_status(os.path.basename(path))
                 self._update_word_count()
@@ -977,8 +968,8 @@ class MainFrame(wx.Frame):
         dlg.Destroy()
 
     def on_tools_preferences(self, _event: wx.Event) -> None:
-        """Open the Preferences dialog; save settings on OK."""
-        dlg = PreferencesDialog(self, self._config)
+        """Open the Preferences dialog; settings saved via SQLite on OK."""
+        dlg = PreferencesDialog(self, self._db)
         if dlg.ShowModal() == wx.ID_OK:
             dlg.save_prefs()
         dlg.Destroy()

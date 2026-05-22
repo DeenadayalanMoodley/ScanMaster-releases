@@ -1,128 +1,60 @@
-"""ArcScan named styles registry.
+"""ArcScan named styles registry — backed by SQLite via :mod:`arcscan.db`.
 
-Built-in styles: Normal, Heading 1-6, Quote, Code.
-User styles can be added, edited, and deleted.  All user styles are
-persisted under the ``Styles/UserStyles`` key in ``wx.Config`` as a
-JSON string.
+Built-in styles: Normal, Heading 1-6, Quote, Code, Header, Footer.
+User styles can be added, edited, and deleted.  All styles are stored in
+the ``styles`` table of ``preferences.db``.
+
+Backward-compat note: the old ``wx.Config``-based constructor is kept via
+an optional ``config`` parameter that is silently ignored when a
+:class:`arcscan.db.DBManager` is available.  Callers should switch to
+``StyleRegistry()`` with no arguments.
 """
 
-import json
+from __future__ import annotations
+
 import wx
 
-# wx.Config key (relative to the active config path set by the app).
-_CONFIG_STYLES_KEY = "Styles/UserStyles"
 
-# -----------------------------------------------------------------------
-# Built-in style definitions.
-# Alignment values correspond to wx.TEXT_ALIGNMENT_* constants:
-#   1 = LEFT, 2 = CENTRE, 3 = RIGHT, 4 = JUSTIFIED
-# -----------------------------------------------------------------------
-_BUILTIN_STYLES: list[dict] = [
-    {
-        "name":       "Normal",
-        "font_face":  "Times New Roman",
-        "font_size":  12,
-        "bold":       False,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Heading 1",
-        "font_face":  "Arial",
-        "font_size":  24,
-        "bold":       True,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Heading 2",
-        "font_face":  "Arial",
-        "font_size":  20,
-        "bold":       True,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Heading 3",
-        "font_face":  "Arial",
-        "font_size":  16,
-        "bold":       True,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Heading 4",
-        "font_face":  "Arial",
-        "font_size":  14,
-        "bold":       True,
-        "italic":     True,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Heading 5",
-        "font_face":  "Arial",
-        "font_size":  12,
-        "bold":       True,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Heading 6",
-        "font_face":  "Arial",
-        "font_size":  10,
-        "bold":       True,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Quote",
-        "font_face":  "Times New Roman",
-        "font_size":  12,
-        "bold":       False,
-        "italic":     True,
-        "underline":  False,
-        "alignment":  1,
-    },
-    {
-        "name":       "Code",
-        "font_face":  "Courier New",
-        "font_size":  10,
-        "bold":       False,
-        "italic":     False,
-        "underline":  False,
-        "alignment":  1,
-    },
-]
-
-# Immutable set of built-in names — used to prevent deletion/rename.
-BUILTIN_NAMES: frozenset[str] = frozenset(s["name"] for s in _BUILTIN_STYLES)
+# Immutable set of built-in style names.
+BUILTIN_NAMES: frozenset[str] = frozenset({
+    "Normal", "Heading 1", "Heading 2", "Heading 3", "Heading 4",
+    "Heading 5", "Heading 6", "Quote", "Code", "Header", "Footer",
+})
 
 
 class StyleRegistry:
     """Registry of named paragraph/character styles for ArcScan.
 
-    Holds the nine built-in styles plus any user-created custom styles.
-    User styles are persisted to ``wx.Config`` as a JSON string.
+    Reads and writes styles through :func:`arcscan.db.get_db`.  Styles
+    are cached in memory after the first load; call :meth:`reload` to
+    re-read from the database if another component has made changes.
     """
 
-    def __init__(self, config: wx.Config) -> None:
-        self._config = config
-        # Start with built-ins (deep-copied so mutations never affect defaults).
-        self._styles: dict[str, dict] = {
-            s["name"]: dict(s) for s in _BUILTIN_STYLES
-        }
-        self._load_user_styles()
+    def __init__(self, config: "wx.Config | None" = None) -> None:
+        # config parameter kept for call-site compatibility; not used.
+        self._styles: dict[str, dict] = {}
+        self._load()
+
+    # ------------------------------------------------------------------
+    # Private helpers
+    # ------------------------------------------------------------------
+
+    def _db(self):
+        from arcscan.db import get_db
+        return get_db()
+
+    def _load(self) -> None:
+        self._styles = {}
+        for row in self._db().get_all_styles():
+            self._styles[row["name"]] = dict(row)
 
     # ------------------------------------------------------------------
     # Read access
     # ------------------------------------------------------------------
+
+    def reload(self) -> None:
+        """Re-read all styles from the database."""
+        self._load()
 
     def get_style(self, name: str) -> dict | None:
         """Return a copy of the style dict, or ``None`` if not found."""
@@ -132,62 +64,61 @@ class StyleRegistry:
     def get_names(self) -> list[str]:
         """Return all style names: built-ins first (fixed order), then user
         styles sorted alphabetically."""
-        builtin = [s["name"] for s in _BUILTIN_STYLES if s["name"] in self._styles]
-        user    = sorted(n for n in self._styles if n not in BUILTIN_NAMES)
+        builtin_order = [
+            "Normal", "Heading 1", "Heading 2", "Heading 3", "Heading 4",
+            "Heading 5", "Heading 6", "Quote", "Code", "Header", "Footer",
+        ]
+        builtin = [n for n in builtin_order if n in self._styles]
+        user = sorted(n for n in self._styles if n not in BUILTIN_NAMES)
         return builtin + user
 
     def is_builtin(self, name: str) -> bool:
-        """Return ``True`` if *name* refers to a built-in style."""
         return name in BUILTIN_NAMES
 
     # ------------------------------------------------------------------
-    # Write access (user styles only)
+    # Write access
     # ------------------------------------------------------------------
 
     def add_style(self, style_dict: dict) -> None:
-        """Add a new user style.
-
-        Raises ``ValueError`` if the name already exists.
-        """
+        """Add a new user style.  Raises ``ValueError`` if name exists."""
         name = style_dict.get("name", "").strip()
         if not name:
             raise ValueError("Style name cannot be empty.")
         if name in self._styles:
-            raise ValueError(f"A style named \"{name}\" already exists.")
-        self._styles[name] = dict(style_dict)
-        self._save_user_styles()
+            raise ValueError(f'A style named "{name}" already exists.')
+        style_dict = dict(style_dict)
+        style_dict["is_builtin"] = False
+        self._db().upsert_style(style_dict)
+        self._styles[name] = style_dict
 
     def update_style(self, style_dict: dict) -> None:
-        """Update an existing user style.  Built-in styles are ignored silently."""
+        """Update an existing user style.  Built-in styles are not modified."""
         name = style_dict.get("name", "")
-        if name in BUILTIN_NAMES:
+        if name in BUILTIN_NAMES or name not in self._styles:
             return
-        if name in self._styles:
-            self._styles[name] = dict(style_dict)
-            self._save_user_styles()
+        style_dict = dict(style_dict)
+        style_dict["is_builtin"] = False
+        self._db().upsert_style(style_dict)
+        self._styles[name] = style_dict
 
     def delete_style(self, name: str) -> None:
         """Delete a user style.  Built-in styles cannot be deleted."""
         if name in BUILTIN_NAMES:
             return
+        self._db().delete_style(name)
         self._styles.pop(name, None)
-        self._save_user_styles()
 
     # ------------------------------------------------------------------
     # Apply
     # ------------------------------------------------------------------
 
     def apply_style(self, editor, name: str) -> None:
-        """Apply the named style to the current selection or current paragraph.
-
-        Falls back to the current paragraph when nothing is selected, and to
-        SetDefaultStyle when the document is empty.
-        """
+        """Apply the named style to the current selection or paragraph."""
         style = self._styles.get(name)
         if style is None:
             return
-        weight = wx.FONTWEIGHT_BOLD   if style.get("bold",    False) else wx.FONTWEIGHT_NORMAL
-        fstyle = wx.FONTSTYLE_ITALIC  if style.get("italic",  False) else wx.FONTSTYLE_NORMAL
+        weight = wx.FONTWEIGHT_BOLD if style.get("bold") else wx.FONTWEIGHT_NORMAL
+        fstyle = wx.FONTSTYLE_ITALIC if style.get("italic") else wx.FONTSTYLE_NORMAL
         font = wx.Font(
             style.get("font_size", 12),
             wx.FONTFAMILY_DEFAULT,
@@ -197,7 +128,7 @@ class StyleRegistry:
         face = style.get("font_face", "")
         if face:
             font.SetFaceName(face)
-        font.SetUnderlined(style.get("underline", False))
+        font.SetUnderlined(bool(style.get("underline", False)))
         attr = wx.TextAttr()
         attr.SetFont(font)
         attr.SetAlignment(style.get("alignment", wx.TEXT_ALIGNMENT_LEFT))
@@ -208,27 +139,3 @@ class StyleRegistry:
             editor.SetDefaultStyle(attr)
         else:
             editor.SetStyle(start, end, attr)
-
-    # ------------------------------------------------------------------
-    # Persistence
-    # ------------------------------------------------------------------
-
-    def _save_user_styles(self) -> None:
-        user_styles = [
-            s for name, s in self._styles.items()
-            if name not in BUILTIN_NAMES
-        ]
-        self._config.Write(_CONFIG_STYLES_KEY, json.dumps(user_styles, ensure_ascii=False))
-        self._config.Flush()
-
-    def _load_user_styles(self) -> None:
-        json_str = self._config.Read(_CONFIG_STYLES_KEY, "")
-        if not json_str:
-            return
-        try:
-            for entry in json.loads(json_str):
-                name = entry.get("name", "").strip()
-                if name and name not in BUILTIN_NAMES:
-                    self._styles[name] = dict(entry)
-        except (json.JSONDecodeError, TypeError, AttributeError):
-            pass

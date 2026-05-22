@@ -1,33 +1,43 @@
 """ArcScan application class."""
 
+import sys
 import traceback
+from pathlib import Path
+
 import wx
 
 
 APP_NAME    = "ArcScan"
 VENDOR_NAME = "DeenadayalanMoodley"
-CONFIG_PATH = f"/{APP_NAME}/"
+
+
+def _app_dir() -> Path:
+    """Return the directory that contains the running executable (or script)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path(__file__).parent.parent
 
 
 class ArcScanApp(wx.App):
-    """Top-level wx.App for ArcScan.
-
-    Responsibilities:
-    - Set app/vendor name for wx.Config key namespacing.
-    - Initialise locale (enables translated wx stock button labels).
-    - Create the main frame.
-    """
+    """Top-level wx.App for ArcScan."""
 
     def OnInit(self) -> bool:
         self.SetAppName(APP_NAME)
         self.SetVendorName(VENDOR_NAME)
 
-        # Locale -- use the system default locale so wx stock strings are
-        # translated.  Errors are non-fatal; English fallback is fine.
         self._locale = wx.Locale()
         self._locale.Init(wx.LANGUAGE_DEFAULT)
 
-        # Lazy import to avoid circular dependency at module load time.
+        # Initialise SQLite database before creating any UI.
+        app_dir = _app_dir()
+        db_path = app_dir / "preferences.db"
+        from arcscan.db import init_db
+        db = init_db(str(db_path))
+
+        # One-time migration from legacy arcscan.ini if it exists.
+        ini_path = app_dir / "arcscan.ini"
+        db.migrate_from_ini(str(ini_path))
+
         from arcscan.main_frame import MainFrame
         frame = MainFrame()
         frame.Show()
@@ -35,7 +45,6 @@ class ArcScanApp(wx.App):
         return True
 
     def OnExceptionInEventHandler(self) -> None:
-        """Surface exceptions from event handlers instead of swallowing them."""
         wx.MessageBox(
             traceback.format_exc(),
             "Unhandled exception",
