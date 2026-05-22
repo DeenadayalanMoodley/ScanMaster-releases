@@ -53,9 +53,14 @@ from arcscan.dialogs          import (
     SpeechSettingsDialog,
     ScanDialog,
     CameraDialog,
+    AutocorrectDialog,
+    DictionaryLookupDialog,
+    GrammarResultsDialog,
+    AIAssistantDialog,
 )
 from arcscan.printing         import ArcScanPrintout
 from arcscan.speech_engine    import SAPIEngine
+from arcscan.autocorrect      import AutocorrectManager
 
 IMPORT_WILDCARD = (
     "All Supported (*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf)|"
@@ -110,6 +115,9 @@ class MainFrame(wx.Frame):
         # Speech engine — initialised eagerly; graceful no-op if SAPI absent.
         self._speech = SAPIEngine.get_instance()
         self._speech.initialize(self._db)
+
+        # Autocorrect engine.
+        self._autocorrect = AutocorrectManager(self._db)
 
         self._file_history = wx.FileHistory(maxFiles=20)
         for path in reversed(self._db.get_recent_files()):
@@ -670,7 +678,8 @@ class MainFrame(wx.Frame):
         panels[new_idx].SetFocus()
 
     def _on_editor_key_up(self, event: wx.KeyEvent) -> None:
-        if event.GetKeyCode() == wx.WXK_ALT and self._alt_pending:
+        key = event.GetKeyCode()
+        if key == wx.WXK_ALT and self._alt_pending:
             self._alt_pending = False
             import ctypes
             ctypes.windll.user32.PostMessageW(
@@ -678,6 +687,10 @@ class MainFrame(wx.Frame):
             )
             return
         self._alt_pending = False
+        # Autocorrect on word-boundary keys.
+        editor = self._get_active_editor()
+        if editor is not None:
+            self._autocorrect.check_and_apply(editor, key)
         event.Skip()
 
     def _on_close(self, event: wx.CloseEvent) -> None:
@@ -1712,12 +1725,56 @@ class MainFrame(wx.Frame):
         dlg.Destroy()
 
     def on_tools_grammar_check(self, _event=None) -> None:
-        wx.MessageBox("Grammar Check — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        e = self._get_active_editor()
+        if e is None:
+            return
+        text = e.GetValue()
+        if not text.strip():
+            wx.MessageBox("Document is empty.", APP_NAME,
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        try:
+            import language_tool_python  # type: ignore[import]
+        except ImportError:
+            wx.MessageBox(
+                "Grammar checking requires language_tool_python.\n\n"
+                "Run:  pip install language_tool_python\n\n"
+                "Note: LanguageTool requires Java 8+.",
+                APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
+            )
+            return
+        wait = wx.BusyInfo("Running grammar check…", self)
+        try:
+            tool    = language_tool_python.LanguageTool("en-US")
+            matches = tool.check(text)
+            match_dicts = [
+                {
+                    "message":      m.message,
+                    "context":      {"text": m.context},
+                    "replacements": [{"value": r} for r in m.replacements[:3]],
+                }
+                for m in matches
+            ]
+        except Exception as exc:
+            del wait
+            wx.MessageBox(f"Grammar check failed: {exc}", APP_NAME,
+                          wx.OK | wx.ICON_ERROR, self)
+            return
+        del wait
+        dlg = GrammarResultsDialog(self, match_dicts)
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def on_tools_dict_lookup(self, _event=None) -> None:
-        wx.MessageBox("Dictionary Lookup — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        e = self._get_active_editor()
+        word = ""
+        if e is not None:
+            start, end = e.GetSelection()
+            if start != end:
+                word = e.GetValue()[start:end].strip()
+        dlg = DictionaryLookupDialog(self, word)
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def on_tools_word_count(self, _event=None) -> None:
         e = self._get_active_editor()
@@ -1728,12 +1785,24 @@ class MainFrame(wx.Frame):
         dlg.Destroy()
 
     def on_tools_autocorrect(self, _event=None) -> None:
-        wx.MessageBox("Autocorrect — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        dlg = AutocorrectDialog(self, self._db)
+        dlg.ShowModal()
+        dlg.Destroy()
+        self._autocorrect.reload_rules()
 
     def on_tools_ai_assistant(self, _event=None) -> None:
-        wx.MessageBox("AI Assistant — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        e    = self._get_active_editor()
+        sel  = ""
+        if e is not None:
+            start, end = e.GetSelection()
+            if start != end:
+                sel = e.GetValue()[start:end]
+        dlg = AIAssistantDialog(self, self._db, initial_text=sel)
+        if dlg.ShowModal() == wx.ID_OK:
+            response = dlg.get_response()
+            if response and e is not None:
+                e.WriteText(response)
+        dlg.Destroy()
 
     def on_tools_keyboard_manager(self, _event=None) -> None:
         from arcscan.dialogs import KeyboardManagerDialog

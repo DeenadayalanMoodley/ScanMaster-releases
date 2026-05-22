@@ -3086,6 +3086,526 @@ class CameraDialog(wx.Dialog):
         return self._page
 
 
+# ---------------------------------------------------------------------------
+# AutocorrectDialog  (Phase TOOLS)
+# ---------------------------------------------------------------------------
+
+class AutocorrectDialog(wx.Dialog):
+    """CRUD dialog for the autocorrect rules stored in SQLite.
+
+    Shows all rules (enabled and disabled) in a list; the user can Add,
+    Edit, Delete, and toggle Enabled state.  Changes are persisted on OK.
+    """
+
+    def __init__(self, parent, db) -> None:
+        super().__init__(
+            parent, title="Autocorrect",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._db = db
+        self._rules: list[dict] = []
+        self._init_controls()
+        self._layout()
+        self._refresh_list()
+        self.SetSize(550, 420)
+        self.CentreOnParent()
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        self._list = wx.ListCtrl(
+            self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN
+        )
+        self._list.InsertColumn(0, "Trigger",     width=140)
+        self._list.InsertColumn(1, "Replacement", width=220)
+        self._list.InsertColumn(2, "Enabled",     width=70)
+
+        self._btn_add    = wx.Button(self, label="&Add…")
+        self._btn_edit   = wx.Button(self, label="&Edit…")
+        self._btn_delete = wx.Button(self, label="&Delete")
+        self._btn_toggle = wx.Button(self, label="&Enable / Disable")
+
+        self._btn_edit.Disable()
+        self._btn_delete.Disable()
+        self._btn_toggle.Disable()
+
+        self._btn_ok     = wx.Button(self, wx.ID_OK,     label="OK")
+        self._btn_cancel = wx.Button(self, wx.ID_CANCEL, label="Cancel")
+        self._btn_ok.SetDefault()
+
+        self._list.Bind(wx.EVT_LIST_ITEM_SELECTED,   self._on_sel)
+        self._list.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._on_desel)
+        self._list.Bind(wx.EVT_LIST_ITEM_ACTIVATED,  self._on_edit)
+        self._btn_add.Bind(wx.EVT_BUTTON,    self._on_add)
+        self._btn_edit.Bind(wx.EVT_BUTTON,   self._on_edit)
+        self._btn_delete.Bind(wx.EVT_BUTTON, self._on_delete)
+        self._btn_toggle.Bind(wx.EVT_BUTTON, self._on_toggle)
+        self._btn_ok.Bind(wx.EVT_BUTTON,     self._on_ok)
+
+    def _layout(self) -> None:
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        for b in (self._btn_add, self._btn_edit,
+                  self._btn_delete, self._btn_toggle):
+            btn_row.Add(b, 0, wx.RIGHT, 4)
+
+        ok_row = wx.StdDialogButtonSizer()
+        ok_row.AddButton(self._btn_ok)
+        ok_row.AddButton(self._btn_cancel)
+        ok_row.Realize()
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(self._list, 1, wx.EXPAND | wx.ALL, 8)
+        sizer.Add(btn_row,    0, wx.LEFT | wx.BOTTOM, 8)
+        sizer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.HORIZONTAL)
+        sizer.Add(ok_row, 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(sizer)
+
+    # ------------------------------------------------------------------
+    # List management
+    # ------------------------------------------------------------------
+
+    def _refresh_list(self) -> None:
+        self._list.DeleteAllItems()
+        try:
+            self._rules = self._db.get_all_autocorrect_rules()
+        except Exception:
+            self._rules = []
+        for rule in self._rules:
+            idx = self._list.InsertItem(self._list.GetItemCount(),
+                                        rule.get("trigger_text", ""))
+            self._list.SetItem(idx, 1, rule.get("replacement", ""))
+            self._list.SetItem(idx, 2, "Yes" if rule.get("enabled") else "No")
+
+    def _selected_rule(self) -> dict | None:
+        idx = self._list.GetFirstSelected()
+        if idx == wx.NOT_FOUND or idx >= len(self._rules):
+            return None
+        return self._rules[idx]
+
+    # ------------------------------------------------------------------
+    # Event handlers
+    # ------------------------------------------------------------------
+
+    def _on_sel(self, _event) -> None:
+        self._btn_edit.Enable()
+        self._btn_delete.Enable()
+        self._btn_toggle.Enable()
+
+    def _on_desel(self, _event) -> None:
+        self._btn_edit.Disable()
+        self._btn_delete.Disable()
+        self._btn_toggle.Disable()
+
+    def _on_add(self, _event) -> None:
+        dlg = _RuleEditDialog(self, trigger="", replacement="")
+        if dlg.ShowModal() == wx.ID_OK:
+            trigger, replacement = dlg.get_values()
+            if trigger:
+                try:
+                    self._db.upsert_autocorrect(trigger, replacement)
+                except Exception:
+                    pass
+                self._refresh_list()
+        dlg.Destroy()
+
+    def _on_edit(self, _event) -> None:
+        rule = self._selected_rule()
+        if rule is None:
+            return
+        dlg = _RuleEditDialog(
+            self,
+            trigger=rule.get("trigger_text", ""),
+            replacement=rule.get("replacement", ""),
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            trigger, replacement = dlg.get_values()
+            if trigger:
+                try:
+                    self._db.upsert_autocorrect(
+                        trigger, replacement, rule_id=rule.get("id")
+                    )
+                except Exception:
+                    self._db.upsert_autocorrect(trigger, replacement)
+                self._refresh_list()
+        dlg.Destroy()
+
+    def _on_delete(self, _event) -> None:
+        rule = self._selected_rule()
+        if rule is None:
+            return
+        if wx.MessageBox(
+            f'Delete rule "{rule.get("trigger_text", "")}"?',
+            "Delete Rule", wx.YES_NO | wx.ICON_QUESTION, self,
+        ) == wx.YES:
+            try:
+                self._db.delete_autocorrect(rule["id"])
+            except Exception:
+                pass
+            self._refresh_list()
+
+    def _on_toggle(self, _event) -> None:
+        rule = self._selected_rule()
+        if rule is None:
+            return
+        try:
+            self._db.set_autocorrect_enabled(rule["id"],
+                                              not bool(rule.get("enabled")))
+        except Exception:
+            pass
+        self._refresh_list()
+
+    def _on_ok(self, _event) -> None:
+        self.EndModal(wx.ID_OK)
+
+
+class _RuleEditDialog(wx.Dialog):
+    """Simple two-field dialog for entering a trigger and replacement."""
+
+    def __init__(self, parent, trigger: str, replacement: str) -> None:
+        super().__init__(parent, title="Autocorrect Rule",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        self._txt_trigger     = wx.TextCtrl(self, value=trigger)
+        self._txt_replacement = wx.TextCtrl(self, value=replacement)
+
+        grid = wx.FlexGridSizer(2, 2, 6, 8)
+        grid.AddGrowableCol(1, 1)
+        grid.Add(wx.StaticText(self, label="Trigger:"),     0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._txt_trigger,     1, wx.EXPAND)
+        grid.Add(wx.StaticText(self, label="Replacement:"), 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.Add(self._txt_replacement, 1, wx.EXPAND)
+
+        btns = wx.StdDialogButtonSizer()
+        ok  = wx.Button(self, wx.ID_OK,     "OK")
+        can = wx.Button(self, wx.ID_CANCEL, "Cancel")
+        ok.SetDefault()
+        btns.AddButton(ok)
+        btns.AddButton(can)
+        btns.Realize()
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(grid, 0, wx.EXPAND | wx.ALL, 12)
+        sizer.Add(wx.StaticLine(self), 0, wx.EXPAND)
+        sizer.Add(btns, 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.Fit()
+        self.CentreOnParent()
+
+    def get_values(self) -> tuple[str, str]:
+        return self._txt_trigger.GetValue().strip(), self._txt_replacement.GetValue()
+
+
+# ---------------------------------------------------------------------------
+# DictionaryLookupDialog  (Phase TOOLS)
+# ---------------------------------------------------------------------------
+
+class DictionaryLookupDialog(wx.Dialog):
+    """Look up a word in WordNet (offline, via nltk) or an online source.
+
+    Displays definitions in an HtmlWindow.  Pre-populate *word* with the
+    currently selected text.
+    """
+
+    def __init__(self, parent, word: str = "") -> None:
+        super().__init__(
+            parent, title="Dictionary Lookup",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._word_ctrl  = wx.TextCtrl(self, value=word)
+        self._html       = wx.html.HtmlWindow(self)
+        self._btn_lookup = wx.Button(self, label="&Look Up")
+        self._btn_close  = wx.Button(self, wx.ID_CLOSE, label="&Close")
+        self._btn_close.SetDefault()
+
+        self._btn_lookup.Bind(wx.EVT_BUTTON, self._on_lookup)
+        self._btn_close.Bind(wx.EVT_BUTTON,  lambda e: self.EndModal(wx.ID_CLOSE))
+        self._word_ctrl.Bind(wx.EVT_TEXT_ENTER, self._on_lookup)
+
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(wx.StaticText(self, label="Word:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        row.Add(self._word_ctrl, 1, wx.EXPAND | wx.RIGHT, 6)
+        row.Add(self._btn_lookup, 0)
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.AddStretchSpacer()
+        btn_row.Add(self._btn_close)
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(row,        0, wx.EXPAND | wx.ALL, 8)
+        sizer.Add(self._html, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        sizer.Add(btn_row,    0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.SetSize(520, 480)
+        self.CentreOnParent()
+
+        if word:
+            self._do_lookup(word)
+
+    def _on_lookup(self, _event) -> None:
+        self._do_lookup(self._word_ctrl.GetValue().strip())
+
+    def _do_lookup(self, word: str) -> None:
+        if not word:
+            return
+        html = self._wordnet_html(word)
+        if not html:
+            html = self._no_results_html(word)
+        self._html.SetPage(html)
+
+    def _wordnet_html(self, word: str) -> str:
+        """Return HTML definitions from WordNet via nltk, or empty string."""
+        try:
+            from nltk.corpus import wordnet as wn  # type: ignore[import]
+            synsets = wn.synsets(word)
+        except Exception:
+            return ""
+        if not synsets:
+            return ""
+        parts = [f"<h2>{word}</h2>"]
+        for syn in synsets:
+            pos = {"n": "noun", "v": "verb", "a": "adjective",
+                   "r": "adverb", "s": "adjective satellite"}.get(syn.pos(), syn.pos())
+            parts.append(f"<p><b><i>{pos}</i></b> — {syn.definition()}</p>")
+            examples = syn.examples()
+            if examples:
+                parts.append("<ul>" + "".join(f"<li><i>{ex}</i></li>" for ex in examples) + "</ul>")
+        return "".join(parts)
+
+    def _no_results_html(self, word: str) -> str:
+        return (
+            f"<p>No offline definitions found for <b>{word}</b>.</p>"
+            "<p>Install <code>nltk</code> and download the WordNet corpus:<br>"
+            "<code>pip install nltk</code><br>"
+            "<code>python -c \"import nltk; nltk.download('wordnet')\"</code></p>"
+        )
+
+
+# ---------------------------------------------------------------------------
+# GrammarResultsDialog  (Phase TOOLS)
+# ---------------------------------------------------------------------------
+
+class GrammarResultsDialog(wx.Dialog):
+    """Display grammar checking results from LanguageTool."""
+
+    def __init__(self, parent, matches: list[dict]) -> None:
+        super().__init__(
+            parent, title="Grammar Check Results",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._matches = matches
+
+        lbl = wx.StaticText(
+            self,
+            label=f"Found {len(matches)} issue(s):" if matches else "No issues found."
+        )
+        self._list = wx.ListCtrl(
+            self, style=wx.LC_REPORT | wx.BORDER_SUNKEN
+        )
+        self._list.InsertColumn(0, "Issue",       width=260)
+        self._list.InsertColumn(1, "Suggestion",  width=160)
+        self._list.InsertColumn(2, "Context",     width=180)
+
+        for m in matches:
+            message     = m.get("message",    "")
+            replacements = m.get("replacements", [])
+            suggestion  = ", ".join(
+                r.get("value", "") if isinstance(r, dict) else str(r)
+                for r in replacements[:3]
+            )
+            context     = m.get("context", {}).get("text", "")
+            idx = self._list.InsertItem(self._list.GetItemCount(), message)
+            self._list.SetItem(idx, 1, suggestion)
+            self._list.SetItem(idx, 2, context)
+
+        btn_close = wx.Button(self, wx.ID_CLOSE, "&Close")
+        btn_close.SetDefault()
+        btn_close.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CLOSE))
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.AddStretchSpacer()
+        btn_row.Add(btn_close)
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(lbl,        0, wx.ALL, 8)
+        sizer.Add(self._list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        sizer.Add(btn_row,    0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.SetSize(640, 400)
+        self.CentreOnParent()
+
+
+# ---------------------------------------------------------------------------
+# AIAssistantDialog  (Phase TOOLS)
+# ---------------------------------------------------------------------------
+
+class AIAssistantDialog(wx.Dialog):
+    """AI writing assistant supporting Claude (Anthropic) and OpenAI.
+
+    API keys are read from the SQLite ``settings`` table
+    (``ai.anthropic_key`` / ``ai.openai_key``).  The dialog exposes:
+    - Free-form prompt field
+    - Quick-action buttons: Rephrase, Explain, Summarise, Grammar
+    - Model selector
+    - Response area
+    """
+
+    _PROVIDERS = ["Claude (Anthropic)", "OpenAI (ChatGPT)"]
+
+    def __init__(self, parent, db, initial_text: str = "") -> None:
+        super().__init__(
+            parent, title="AI Assistant",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._db           = db
+        self._initial_text = initial_text
+
+        # Controls
+        self._cmb_provider = wx.Choice(self, choices=self._PROVIDERS)
+        self._cmb_provider.SetSelection(0)
+
+        self._txt_prompt = wx.TextCtrl(
+            self, style=wx.TE_MULTILINE | wx.TE_PROCESS_ENTER,
+            size=(-1, 80)
+        )
+        self._txt_response = wx.TextCtrl(
+            self, style=wx.TE_MULTILINE | wx.TE_READONLY,
+            size=(-1, 160)
+        )
+
+        self._btn_ask       = wx.Button(self, label="&Ask AI")
+        self._btn_rephrase  = wx.Button(self, label="&Rephrase")
+        self._btn_explain   = wx.Button(self, label="E&xplain")
+        self._btn_summarise = wx.Button(self, label="&Summarise")
+        self._btn_close     = wx.Button(self, wx.ID_CLOSE, label="&Close")
+        self._btn_insert    = wx.Button(self, label="&Insert Response")
+
+        self._btn_ask.SetDefault()
+        self._btn_insert.Disable()
+
+        # Event bindings
+        self._btn_ask.Bind(wx.EVT_BUTTON,       self._on_ask)
+        self._btn_rephrase.Bind(wx.EVT_BUTTON,  lambda e: self._on_quick("Rephrase the following text:\n\n"))
+        self._btn_explain.Bind(wx.EVT_BUTTON,   lambda e: self._on_quick("Explain the following text in simple terms:\n\n"))
+        self._btn_summarise.Bind(wx.EVT_BUTTON, lambda e: self._on_quick("Summarise the following text concisely:\n\n"))
+        self._btn_close.Bind(wx.EVT_BUTTON,     lambda e: self.EndModal(wx.ID_CLOSE))
+        self._btn_insert.Bind(wx.EVT_BUTTON,    self._on_insert)
+
+        if initial_text:
+            self._txt_prompt.SetValue(initial_text)
+
+        self._layout()
+        self.SetSize(560, 520)
+        self.CentreOnParent()
+
+    # ------------------------------------------------------------------
+
+    def _layout(self) -> None:
+        import wx.html  # noqa: F401 — ensure wx.html available
+
+        prov_row = wx.BoxSizer(wx.HORIZONTAL)
+        prov_row.Add(wx.StaticText(self, label="Provider:"), 0,
+                     wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        prov_row.Add(self._cmb_provider, 1)
+
+        quick_row = wx.BoxSizer(wx.HORIZONTAL)
+        for b in (self._btn_rephrase, self._btn_explain, self._btn_summarise):
+            quick_row.Add(b, 0, wx.RIGHT, 4)
+
+        act_row = wx.BoxSizer(wx.HORIZONTAL)
+        act_row.Add(self._btn_ask)
+        act_row.AddStretchSpacer()
+        act_row.Add(self._btn_insert, 0, wx.RIGHT, 4)
+        act_row.Add(self._btn_close)
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(prov_row,   0, wx.EXPAND | wx.ALL, 8)
+        sizer.Add(wx.StaticText(self, label="Prompt:"), 0, wx.LEFT, 8)
+        sizer.Add(self._txt_prompt,   0, wx.EXPAND | wx.ALL, 8)
+        sizer.Add(quick_row,  0, wx.LEFT | wx.BOTTOM, 8)
+        sizer.Add(wx.StaticText(self, label="Response:"), 0, wx.LEFT, 8)
+        sizer.Add(self._txt_response, 1, wx.EXPAND | wx.ALL, 8)
+        sizer.Add(wx.StaticLine(self), 0, wx.EXPAND)
+        sizer.Add(act_row,    0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(sizer)
+
+    # ------------------------------------------------------------------
+
+    def _on_quick(self, prefix: str) -> None:
+        text = self._initial_text or self._txt_prompt.GetValue()
+        self._txt_prompt.SetValue(prefix + text)
+        self._on_ask(None)
+
+    def _on_ask(self, _event) -> None:
+        prompt   = self._txt_prompt.GetValue().strip()
+        provider = self._cmb_provider.GetString(self._cmb_provider.GetSelection())
+        if not prompt:
+            wx.MessageBox("Enter a prompt first.", "AI Assistant",
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self._txt_response.SetValue("Thinking…")
+        self.Update()
+        response = self._call_ai(provider, prompt)
+        self._txt_response.SetValue(response)
+        self._btn_insert.Enable(bool(response and response != "Thinking…"))
+
+    def _call_ai(self, provider: str, prompt: str) -> str:
+        if "Anthropic" in provider or "Claude" in provider:
+            return self._call_anthropic(prompt)
+        if "OpenAI" in provider:
+            return self._call_openai(prompt)
+        return "No AI provider selected."
+
+    def _call_anthropic(self, prompt: str) -> str:
+        api_key = self._db.get_setting("ai.anthropic_key") if self._db else None
+        if not api_key:
+            return (
+                "Anthropic API key not configured.\n\n"
+                "Set it in Preferences › AI › Anthropic API key."
+            )
+        try:
+            import anthropic  # type: ignore[import]
+            client = anthropic.Anthropic(api_key=api_key)
+            msg = client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=1024,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            return msg.content[0].text if msg.content else ""
+        except ImportError:
+            return "Install the anthropic package:  pip install anthropic"
+        except Exception as exc:
+            return f"Error: {exc}"
+
+    def _call_openai(self, prompt: str) -> str:
+        api_key = self._db.get_setting("ai.openai_key") if self._db else None
+        if not api_key:
+            return (
+                "OpenAI API key not configured.\n\n"
+                "Set it in Preferences › AI › OpenAI API key."
+            )
+        try:
+            from openai import OpenAI  # type: ignore[import]
+            client = OpenAI(api_key=api_key)
+            resp = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=1024,
+            )
+            return resp.choices[0].message.content or ""
+        except ImportError:
+            return "Install the openai package:  pip install openai"
+        except Exception as exc:
+            return f"Error: {exc}"
+
+    def _on_insert(self, _event) -> None:
+        self._response_to_insert = self._txt_response.GetValue()
+        self.EndModal(wx.ID_OK)
+
+    def get_response(self) -> str:
+        return getattr(self, "_response_to_insert", "")
+
+
 def _bcp47_display(tag: str) -> str:
     """Return a human-readable language name for a BCP47 tag."""
     _DISPLAY: dict[str, str] = {
