@@ -30,10 +30,17 @@ import tempfile
 from pathlib import Path
 
 
-# Bundled Tesseract binary (installed alongside the application).
-TESSERACT_BUNDLED: Path = (
-    Path(__file__).parent.parent / "tools" / "tesseract" / "tesseract.exe"
+import sys as _sys
+
+# Base directory — executable's folder when frozen, project root otherwise.
+_BASE_DIR: Path = (
+    Path(_sys.executable).parent
+    if getattr(_sys, "frozen", False)
+    else Path(__file__).parent.parent
 )
+
+# Bundled Tesseract binary (installed alongside the application).
+TESSERACT_BUNDLED: Path = _BASE_DIR / "tools" / "tesseract" / "tesseract.exe"
 
 
 # ---------------------------------------------------------------------------

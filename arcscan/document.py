@@ -509,8 +509,13 @@ def _split_rtf_at_page_breaks(rtf: str) -> list[str]:
 
 def _find_pandoc() -> str | None:
     """Return the path to the bundled or system pandoc executable, or None."""
-    import shutil
-    bundled = Path(__file__).parent.parent / "tools" / "pandoc.exe"
+    import sys, shutil
+    base = (
+        Path(sys.executable).parent
+        if getattr(sys, "frozen", False)
+        else Path(__file__).parent.parent
+    )
+    bundled = base / "tools" / "pandoc.exe"
     if bundled.exists():
         return str(bundled)
     return shutil.which("pandoc")

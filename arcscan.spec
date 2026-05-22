@@ -1,9 +1,11 @@
 # PyInstaller spec for ArcScan — single-directory (onedir) build
-# Usage:
-#   pip install pyinstaller
-#   pyinstaller arcscan.spec
 #
-# Output:  dist/ArcScan/ArcScan.exe  (portable; run from USB or any folder)
+# tools/ and help/ are NOT bundled inside the archive; they are copied
+# next to the executable by the post-build step in build.py (or manually).
+#
+# Usage:
+#   python build.py          -- build + copy tools/ and help/
+#   pyinstaller arcscan.spec -- build only (tools/ must be copied manually)
 
 import sys
 from pathlib import Path
@@ -17,13 +19,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=[
-        # Bundled Tesseract binary + language data
-        (str(ROOT / 'tools' / 'tesseract'), 'tools/tesseract'),
-        # Bundled Pandoc binary (if present)
-        *([
-            (str(ROOT / 'tools' / 'pandoc.exe'), 'tools'),
-        ] if (ROOT / 'tools' / 'pandoc.exe').exists() else []),
-        # HTML help files
+        # Help HTML files — bundled inside the exe directory
         (str(ROOT / 'help'), 'help'),
     ],
     hiddenimports=[
@@ -31,17 +27,18 @@ a = Analysis(
         'wx.html',
         'wx.adv',
         'wx.aui',
-        'wx.lib.agw',
+        'wx.lib',
         'win32com.client',
         'win32com.server',
         'pywintypes',
+        'win32api',
         'PIL',
         'PIL.Image',
         'cv2',
         'numpy',
         'pytesseract',
         'pypandoc',
-        'fitz',           # PyMuPDF
+        'fitz',
         'enchant',
     ],
     hookspath=[],
@@ -51,6 +48,7 @@ a = Analysis(
         'tkinter',
         'matplotlib',
         'scipy',
+        'test',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -69,16 +67,13 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    console=False,          # no console window
+    upx=False,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(ROOT / 'arcscan' / 'resources' / 'arcscan.ico') if (
-        ROOT / 'arcscan' / 'resources' / 'arcscan.ico'
-    ).exists() else None,
 )
 
 coll = COLLECT(
@@ -87,7 +82,7 @@ coll = COLLECT(
     a.zipfiles,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name='ArcScan',
 )
