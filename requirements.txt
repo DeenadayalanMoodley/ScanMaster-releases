@@ -1,3 +1,47 @@
+# ArcScan runtime dependencies
+# Install with:  pip install -r requirements.txt
+#
+# Optional packages are marked; ArcScan degrades gracefully when absent.
+
+# Core UI
 wxPython>=4.2.0
-pyenchant>=3.2.0     # spell checking (optional; features gracefully disabled if absent)
-# Pillow>=10.0.0      # optional: fallback for unusual image formats
+
+# Spell checking (optional)
+pyenchant>=3.2.0
+
+# Image processing — preprocessing pipeline, thumbnail generation, AXF images
+Pillow>=10.0.0
+
+# WIA scanning + SAPI speech via COM (Windows only)
+pywin32>=306
+
+# OCR — Tesseract wrapper (optional; subprocess fallback used if absent)
+pytesseract>=0.3.10
+
+# OCR — PaddleOCR (optional; large install; models stored in tools/paddle_models/)
+# paddlepaddle>=2.6.0
+# paddleocr>=2.7.0
+
+# Camera capture
+opencv-python>=4.8.0
+
+# Document import/export via Pandoc (optional; requires tools/pandoc.exe or system PATH)
+pypandoc>=1.13
+
+# PDF import — page rendering + text extraction (optional)
+PyMuPDF>=1.23.0
+
+# Grammar checking (optional; requires Java 8+ for LanguageTool server)
+# language_tool_python>=2.7
+
+# AI assistant — Claude API (optional)
+# anthropic>=0.30.0
+
+# AI assistant — OpenAI API (optional)
+# openai>=1.30.0
+
+# Offline dictionary via WordNet (optional)
+# nltk>=3.8.0
+
+# Numeric processing (Otsu binarization; usually available as a transitive dep)
+numpy>=1.24.0

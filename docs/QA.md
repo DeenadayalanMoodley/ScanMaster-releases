@@ -1,0 +1,228 @@
+# ArcScan QA — Verification Checklist and Screen Reader Test Matrix
+
+## How to Use This Document
+
+Work through each checklist item in order.  Mark each item **PASS**, **FAIL**, or
+**SKIP** (with reason).  File a GitHub issue for every FAIL before shipping.
+
+---
+
+## 1. Installation and Startup
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 1.1 | `pip install -r requirements.txt` completes without errors | No pip errors | |
+| 1.2 | `python main.py` launches | Window opens; one blank tab | |
+| 1.3 | PyInstaller build: `pyinstaller arcscan.spec` | `dist/ArcScan/ArcScan.exe` produced | |
+| 1.4 | Run `dist/ArcScan/ArcScan.exe` from a USB drive | Opens without installing Python | |
+| 1.5 | Tesseract in `tools/tesseract/` provides OCR without system install | OCR works from bundled binary | |
+
+---
+
+## 2. Document and Tab Management
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 2.1 | `Ctrl+N` | New tab titled "Untitled N" | |
+| 2.2 | `Ctrl+W` on a dirty tab | Prompt to save; Cancel keeps tab open | |
+| 2.3 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycles through tabs forward / backward | |
+| 2.4 | Open `.axf` file | All pages load with image and text | |
+| 2.5 | Open `.docx` via Pandoc | Text flows into one or more pages | |
+| 2.6 | Open `.pdf` via PyMuPDF | Each PDF page becomes a DocumentPage with image + text | |
+| 2.7 | Save As `.docx` | File opens correctly in Microsoft Word | |
+| 2.8 | Save As `.pdf` via Pandoc | PDF renders correctly | |
+| 2.9 | `Ctrl+S` on an `.axf` document | Saves silently; dirty indicator clears | |
+
+---
+
+## 3. Keyboard Manager
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 3.1 | Every feature in `FEATURE_REGISTRY` reachable by default chord | Feature fires | |
+| 3.2 | `Ctrl+Alt+K` opens Keyboard Manager | Feature tree shows all categories | |
+| 3.3 | Reassign `format.bold` to `Ctrl+Shift+B`; restart | New chord still works | |
+| 3.4 | Create new profile; activate it | Bindings from new profile apply | |
+| 3.5 | Conflict detected when two features share a chord | Conflict shown inline without saving | |
+
+---
+
+## 4. Panel Navigation (F6)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 4.1 | `F6` from editor | Focus moves to status bar | |
+| 4.2 | `F6` again | Focus moves to standard toolbar | |
+| 4.3 | `F6` again | Focus moves to formatting toolbar | |
+| 4.4 | `F6` again | Focus returns to editor | |
+| 4.5 | `Shift+F6` reverses cycle | Correct reverse order | |
+| 4.6 | Arrow keys navigate toolbar buttons | Focus moves button by button | |
+| 4.7 | `Escape` from toolbar | Focus returns to editor | |
+| 4.8 | Narrator announces each panel on focus change | Audible announcement | |
+
+---
+
+## 5. Speech (SAPI)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 5.1 | `Ctrl+F5` reads entire document | All text spoken | |
+| 5.2 | `F5` reads from cursor to end | Only text from cursor onward | |
+| 5.3 | `Escape` stops speech immediately | Speech halts within 200 ms | |
+| 5.4 | `Ctrl+Space` pauses; again resumes | Correct toggle | |
+| 5.5 | Speech Settings tree shows Engine → Language → Voice | All installed voices listed | |
+| 5.6 | Change voice; click Test | New voice speaks sample text | |
+| 5.7 | Save and reload a speech profile | Profile restored on next launch | |
+| 5.8 | Pronunciation: add "ArcScan" → "Ark Skan" (global) | All voices say "Ark Skan" | |
+| 5.9 | Read Character / Word / Line / Sentence / Paragraph | Correct text unit spoken | |
+
+---
+
+## 6. Find and Replace
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 6.1 | `Ctrl+F` finds exact text | Match highlighted | |
+| 6.2 | Regex mode: `\b(\w+)\s+\1\b` finds duplicate words | Duplicates found | |
+| 6.3 | Replace with capture group `\1` | Correct substitution | |
+| 6.4 | Whole word / match case toggles work | Correct filtering | |
+
+---
+
+## 7. Autocorrect
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 7.1 | Add rule "teh" → "the"; type "teh " | Replaced automatically | |
+| 7.2 | Disable the rule; type "teh " | No replacement | |
+| 7.3 | Delete the rule; restart | Rule is gone | |
+| 7.4 | Rules persist across restart | Saved in database | |
+
+---
+
+## 8. Scanning and Camera
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 8.1 | WIA device listed in Scan dialog | Device name appears | |
+| 8.2 | Single page scan → current document | New page with image and OCR text | |
+| 8.3 | Manual multi-page: scan 3 pages; Done | 3 DocumentPages inserted | |
+| 8.4 | ADF multi-page scan | All feeder pages become DocumentPages | |
+| 8.5 | Camera live preview runs | Video frames update at ~10 fps | |
+| 8.6 | Camera Capture button | Single frame captured; OCR applied | |
+
+---
+
+## 9. Page Management
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 9.1 | Insert Page After / Before | New blank page at correct position | |
+| 9.2 | `Ctrl+Shift+Up` / `Ctrl+Shift+Down` | Page moves; sidebar updates | |
+| 9.3 | Copy Page | Duplicate inserted after original | |
+| 9.4 | Delete Page (document with 1 page) | Page blanked, not removed | |
+| 9.5 | Page Reorder dialog | Drag reorder; sidebar reflects change | |
+| 9.6 | Status bar shows "Page N of M" | Correct after every navigation | |
+
+---
+
+## 10. Rich Text Formatting
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 10.1 | Bold / Italic / Underline / Strikethrough | Formatting applied; toolbar reflects state | |
+| 10.2 | Bullets and Numbered Lists | Correct RTF list formatting | |
+| 10.3 | Superscript / Subscript | Correct position | |
+| 10.4 | Table insert 3×3; Tab navigation | Cells navigable; text editable | |
+| 10.5 | Header / Footer dialog | Text stored in document model | |
+| 10.6 | Footnote / Endnote | RTF contains `\footnote` / `\xe` | |
+| 10.7 | Zoom 75% → 250% | Readable at all levels | |
+| 10.8 | Named style apply + persist after save/reload | Style survives round-trip | |
+
+---
+
+## 11. Preferences
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 11.1 | `Ctrl+,` opens Preferences as Listbook | Left icon list; right panel | |
+| 11.2 | Each tab shows the correct settings panel | All 10+ tabs navigable | |
+| 11.3 | Settings persist across restart | Read from `preferences.db` | |
+| 11.4 | Zoom default saved in Preferences | Applied to new documents | |
+
+---
+
+## 12. Help System
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 12.1 | `F1` opens help window | `HtmlHelpController` displays contents | |
+| 12.2 | All 9 help pages load without broken links | No 404s within the help viewer | |
+| 12.3 | Help › Quick Start opens getting_started.html directly | Correct section shown | |
+
+---
+
+## Screen Reader Test Matrix
+
+Test with each screen reader in turn.  Use the default ArcScan keyboard profile.
+
+### Narrator (Windows built-in)
+
+| Feature | Test | Pass? |
+|---------|------|-------|
+| Editor | Type text; Narrator announces each character | |
+| Editor | Arrow through text; Narrator reads word/line | |
+| F6 cycle | Each panel announced on focus | |
+| Toolbar | Arrow through buttons; button names announced | |
+| Dialogs | All labels and controls announced | |
+| Speech SAPI | Narrator and SAPI coexist without clipping | |
+
+### NVDA
+
+| Feature | Test | Pass? |
+|---------|------|-------|
+| Editor | Insert+Down reads current line | |
+| Editor | Insert+F7 opens Elements List | |
+| F6 cycle | Regions announced | |
+| SAPI speech | NVDA speech and SAPI coexist (use different output device or mute one) | |
+
+### JAWS
+
+| Feature | Test | Pass? |
+|---------|------|-------|
+| Editor | JAWS cursor follows caret | |
+| Toolbars | F6 moves to toolbar; JAWS announces buttons | |
+| Find dialog | All fields labelled | |
+
+---
+
+## WCAG 2.1 AA Checklist (Application)
+
+| Criterion | Requirement | Status |
+|-----------|-------------|--------|
+| 1.3.1 Info and Relationships | All controls have accessible names | |
+| 1.4.3 Contrast | Toolbar icons visible at high contrast | |
+| 2.1.1 Keyboard | Every feature reachable by keyboard | |
+| 2.1.2 No Keyboard Trap | Escape always returns focus to editor | |
+| 2.4.3 Focus Order | F6 cycle is logical and predictable | |
+| 2.4.7 Focus Visible | Focused control always visually distinct | |
+| 4.1.2 Name, Role, Value | All UI controls expose role and state to AT | |
+
+---
+
+## PyInstaller USB Bundle Verification
+
+```
+pyinstaller arcscan.spec
+cd dist/ArcScan
+ArcScan.exe
+```
+
+Verify on a machine **without Python installed**:
+
+- [ ] Application opens
+- [ ] Tesseract OCR works (scan a page or open a PDF)
+- [ ] Help opens (F1)
+- [ ] Speech works (Ctrl+F5)
+- [ ] Save/load `.axf` works
+- [ ] No DLL-not-found errors in the splash phase
