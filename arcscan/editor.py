@@ -25,7 +25,13 @@ import wx
 _EM_SETPARAFORMAT = 0x0447   # WM_USER + 71
 _EM_GETPARAFORMAT = 0x043D   # WM_USER + 61
 _PFM_NUMBERING    = 0x00000020
+_PFM_NUMBERINGSTART = 0x00000080
+_PFM_NUMBERINGSTYLE = 0x00002000
 _PFN_BULLET       = 0x0001
+_PFN_ARABIC       = 0x0002
+_PFN_LCLETTER     = 0x0003
+_PFN_UCLETTER     = 0x0004
+_PFN_LCROMAN      = 0x0005
 
 # Character formatting constants (EM_GETCHARFORMAT / EM_SETCHARFORMAT)
 _EM_GETCHARFORMAT = 0x043A   # WM_USER + 58
@@ -34,9 +40,22 @@ _SCF_SELECTION    = 0x0001   # Apply to current selection / caret
 _CFM_BOLD         = 0x00000001
 _CFM_ITALIC       = 0x00000002
 _CFM_UNDERLINE    = 0x00000004
+_CFM_SIZE         = 0x80000000
+_CFM_COLOR        = 0x40000000
+_CFM_FACE         = 0x20000000
+_CFM_OFFSET       = 0x10000000
+_CFM_CHARSET      = 0x08000000
 _CFE_BOLD         = 0x00000001
 _CFE_ITALIC       = 0x00000002
 _CFE_UNDERLINE    = 0x00000004
+_CFE_AUTOCOLOR    = 0x40000000
+
+# CHARFORMAT2 extended effects (super/subscript, background colour)
+_CFE_SUBSCRIPT    = 0x00010000
+_CFE_SUPERSCRIPT  = 0x00020000
+_CFM_SUBSCRIPT    = 0x00030000   # mask covers both super + sub
+_CFM_BACKCOLOR    = 0x04000000   # CHARFORMAT2 background colour mask
+
 
 class _CHARFORMATW(_ctypes.Structure):
     """CHARFORMATW — first 12 meaningful fields are cbSize/dwMask/dwEffects.
@@ -51,6 +70,39 @@ class _CHARFORMATW(_ctypes.Structure):
         ("bCharSet",        _ctypes.c_ubyte),
         ("bPitchAndFamily", _ctypes.c_ubyte),
         ("szFaceName",      _ctypes.c_wchar * 32),
+    ]
+
+
+class _CHARFORMAT2W(_ctypes.Structure):
+    """CHARFORMAT2W — CHARFORMATW extended with background colour, kerning,
+    and super/subscript effect flags.  sizeof = 116 bytes on x64 Windows.
+
+    The explicit ``_pad1`` field ensures the ``crBackColor`` field lands at
+    offset 96 (4-byte aligned after sSpacing at offset 94), matching MSVC's
+    default struct layout.
+    """
+    _fields_ = [
+        ("cbSize",          _ctypes.c_uint),
+        ("dwMask",          _ctypes.c_uint),
+        ("dwEffects",       _ctypes.c_uint),
+        ("yHeight",         _ctypes.c_int),
+        ("yOffset",         _ctypes.c_int),
+        ("crTextColor",     _ctypes.c_uint),
+        ("bCharSet",        _ctypes.c_ubyte),
+        ("bPitchAndFamily", _ctypes.c_ubyte),
+        ("szFaceName",      _ctypes.c_wchar * 32),
+        ("wWeight",         _ctypes.c_ushort),
+        ("sSpacing",        _ctypes.c_short),
+        ("_pad1",           _ctypes.c_ubyte * 2),
+        ("crBackColor",     _ctypes.c_uint),
+        ("lcid",            _ctypes.c_ulong),
+        ("dwReserved",      _ctypes.c_ulong),
+        ("sStyle",          _ctypes.c_short),
+        ("wKerning",        _ctypes.c_ushort),
+        ("bUnderlineType",  _ctypes.c_ubyte),
+        ("bAnimation",      _ctypes.c_ubyte),
+        ("bRevAuthor",      _ctypes.c_ubyte),
+        ("bReserved1",      _ctypes.c_ubyte),
     ]
 
 class _PARAFORMAT2(_ctypes.Structure):
@@ -80,6 +132,25 @@ class _PARAFORMAT2(_ctypes.Structure):
         ("wBorderWidth",     _ctypes.c_ushort),
         ("wBorders",         _ctypes.c_ushort),
     ]
+
+
+def _rtf_escape(text: str) -> str:
+    """Escape a plain-text string for embedding inside an RTF fragment."""
+    result = []
+    for ch in text:
+        if ch == "\\":
+            result.append("\\\\")
+        elif ch == "{":
+            result.append("\\{")
+        elif ch == "}":
+            result.append("\\}")
+        elif ch == "\n":
+            result.append("\\par ")
+        elif ord(ch) > 127:
+            result.append(f"\\u{ord(ch)}?")
+        elif ord(ch) >= 32:
+            result.append(ch)
+    return "".join(result)
 
 
 # Default zoom scale (1.0 = 100 %).
@@ -180,6 +251,50 @@ class ArcScanEditor(wx.TextCtrl):
         new_attr.SetFontStrikethrough(not attr.GetFontStrikethrough())
         self.SetStyle(start, end, new_attr)
 
+    def apply_superscript(self) -> None:
+        """Toggle superscript on the current selection or typing format."""
+        self._toggle_cf2_effect(_CFE_SUPERSCRIPT)
+
+    def apply_subscript(self) -> None:
+        """Toggle subscript on the current selection or typing format."""
+        self._toggle_cf2_effect(_CFE_SUBSCRIPT)
+
+    def is_superscript(self) -> bool:
+        return bool(self._get_cf2_effects() & _CFE_SUPERSCRIPT)
+
+    def is_subscript(self) -> bool:
+        return bool(self._get_cf2_effects() & _CFE_SUBSCRIPT)
+
+    def apply_text_colour(self, colour: wx.Colour) -> None:
+        """Set the text colour for the current selection or typing format."""
+        cf = _CHARFORMATW()
+        cf.cbSize   = _ctypes.sizeof(_CHARFORMATW)
+        cf.dwMask   = _CFM_COLOR
+        cf.crTextColor = (colour.Blue() << 16) | (colour.Green() << 8) | colour.Red()
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf)
+        )
+
+    def reset_text_colour(self) -> None:
+        """Reset text colour to automatic (the default foreground colour)."""
+        cf = _CHARFORMATW()
+        cf.cbSize  = _ctypes.sizeof(_CHARFORMATW)
+        cf.dwMask  = _CFM_COLOR
+        cf.dwEffects = _CFE_AUTOCOLOR
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf)
+        )
+
+    def apply_highlight_colour(self, colour: wx.Colour) -> None:
+        """Set the background (highlight) colour for the selection via CHARFORMAT2W."""
+        cf2 = _CHARFORMAT2W()
+        cf2.cbSize      = _ctypes.sizeof(_CHARFORMAT2W)
+        cf2.dwMask      = _CFM_BACKCOLOR
+        cf2.crBackColor = (colour.Blue() << 16) | (colour.Green() << 8) | colour.Red()
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf2)
+        )
+
     def apply_font(self, font: wx.Font) -> None:
         """Apply *font* to the current selection, or set as typing default if nothing is selected."""
         start, end = self.GetSelection()
@@ -245,6 +360,64 @@ class ArcScanEditor(wx.TextCtrl):
             self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.byref(pf)
         )
         return bool(pf.dwMask & _PFM_NUMBERING) and pf.wNumbering == _PFN_BULLET
+
+    def apply_numbering(self, style: int = _PFN_ARABIC) -> None:
+        """Apply numbered-list formatting to the selection or current paragraph."""
+        pf            = _PARAFORMAT2()
+        pf.cbSize     = _ctypes.sizeof(_PARAFORMAT2)
+        pf.dwMask     = _PFM_NUMBERING | _PFM_NUMBERINGSTART
+        pf.wNumbering = style
+        pf.wNumberingStart = 1
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETPARAFORMAT, 0, _ctypes.byref(pf)
+        )
+
+    def remove_numbering(self) -> None:
+        """Remove any bullet / numbered-list formatting from the selection."""
+        pf            = _PARAFORMAT2()
+        pf.cbSize     = _ctypes.sizeof(_PARAFORMAT2)
+        pf.dwMask     = _PFM_NUMBERING
+        pf.wNumbering = 0
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETPARAFORMAT, 0, _ctypes.byref(pf)
+        )
+
+    def has_numbering(self) -> bool:
+        """Return True if the cursor paragraph is a numbered list."""
+        pf = _PARAFORMAT2()
+        pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.byref(pf)
+        )
+        return (
+            bool(pf.dwMask & _PFM_NUMBERING)
+            and pf.wNumbering not in (0, _PFN_BULLET)
+        )
+
+    def get_numbering_style(self) -> int:
+        """Return the current paragraph numbering style (0 = none, see PFN_* constants)."""
+        pf = _PARAFORMAT2()
+        pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.byref(pf)
+        )
+        return pf.wNumbering if bool(pf.dwMask & _PFM_NUMBERING) else 0
+
+    def insert_page_break(self) -> bool:
+        """Insert a page-break control word at the current cursor position."""
+        return self._stream_rtf_at_selection(b"{\\rtf1\\ansi \\page\\par }")
+
+    def insert_footnote_rtf(self, text: str) -> bool:
+        """Insert an RTF footnote at the current cursor position."""
+        escaped = _rtf_escape(text)
+        rtf = f"{{\\rtf1\\ansi {{\\footnote \\pard \\plain {escaped}}}}}"
+        return self._stream_rtf_at_selection(rtf.encode("ascii", errors="replace"))
+
+    def insert_endnote_rtf(self, text: str) -> bool:
+        """Insert an RTF endnote (\\ftnalt) at the current cursor position."""
+        escaped = _rtf_escape(text)
+        rtf = f"{{\\rtf1\\ansi {{\\footnote\\ftnalt \\pard \\plain {escaped}}}}}"
+        return self._stream_rtf_at_selection(rtf.encode("ascii", errors="replace"))
 
     def get_char_attr(self) -> wx.TextAttr:
         """Return wx.TextAttr at the current cursor position."""
@@ -584,6 +757,139 @@ class ArcScanEditor(wx.TextCtrl):
     # File I/O
     # ------------------------------------------------------------------
 
+    def get_rtf(self) -> str:
+        """Stream out the full document as an RTF string via EM_STREAMOUT.
+
+        Returns an empty string on failure.
+        """
+        _EM_STREAMOUT = 0x044A   # WM_USER + 74
+        _SF_RTF = 0x0002
+
+        buf = bytearray()
+
+        _EDITSTREAMCALLBACK = _ctypes.WINFUNCTYPE(
+            _ctypes.c_ulong,
+            _ctypes.c_void_p,   # dwCookie
+            _ctypes.c_void_p,   # pbBuff  — address of data from RICHEDIT
+            _ctypes.c_long,     # cb      — bytes written into pbBuff
+            _ctypes.POINTER(_ctypes.c_long),  # pcb — bytes we consumed
+        )
+
+        def _callback(cookie, pbuf, cb, pcb):
+            try:
+                if pbuf and cb > 0:
+                    raw = (_ctypes.c_char * cb).from_address(pbuf)
+                    buf.extend(bytes(raw))
+                pcb[0] = cb
+                return 0
+            except Exception:
+                try:
+                    pcb[0] = 0
+                except Exception:
+                    pass
+                return 1
+
+        cb_func = _EDITSTREAMCALLBACK(_callback)
+
+        class _EDITSTREAM(_ctypes.Structure):
+            _fields_ = [
+                ("dwCookie",    _ctypes.c_void_p),
+                ("dwError",     _ctypes.c_ulong),
+                ("pfnCallback", _EDITSTREAMCALLBACK),
+            ]
+
+        es = _EDITSTREAM()
+        es.dwCookie    = 0
+        es.pfnCallback = cb_func
+
+        _u32 = _ctypes.WinDLL("user32")
+        _u32.SendMessageW.argtypes = [
+            _ctypes.c_void_p,
+            _ctypes.c_uint,
+            _ctypes.c_size_t,
+            _ctypes.c_void_p,
+        ]
+        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+
+        _u32.SendMessageW(
+            self.GetHandle(),
+            _EM_STREAMOUT,
+            _SF_RTF,
+            _ctypes.byref(es),
+        )
+
+        return buf.decode("latin-1", errors="replace")
+
+    def load_rtf(self, rtf: str) -> None:
+        """Replace the entire document with *rtf* via EM_STREAMIN.
+
+        Unlike :meth:`_stream_rtf_at_selection`, this replaces the whole
+        document (no ``SFF_SELECTION`` flag) and clears the undo history.
+        """
+        _EM_STREAMIN = 0x0449   # WM_USER + 73
+        _SF_RTF = 0x0002
+
+        rtf_bytes = rtf.encode("latin-1", errors="replace")
+
+        _EDITSTREAMCALLBACK = _ctypes.WINFUNCTYPE(
+            _ctypes.c_ulong,
+            _ctypes.c_void_p,
+            _ctypes.c_void_p,
+            _ctypes.c_long,
+            _ctypes.POINTER(_ctypes.c_long),
+        )
+
+        state = {"offset": 0}
+
+        def _callback(cookie, buf, cb, pcb):
+            try:
+                remaining = len(rtf_bytes) - state["offset"]
+                to_copy   = max(0, min(cb, remaining))
+                if to_copy > 0 and buf:
+                    chunk = rtf_bytes[state["offset"]: state["offset"] + to_copy]
+                    _ctypes.memmove(buf, chunk, to_copy)
+                    state["offset"] += to_copy
+                else:
+                    to_copy = 0
+                pcb[0] = to_copy
+                return 0
+            except Exception:
+                try:
+                    pcb[0] = 0
+                except Exception:
+                    pass
+                return 1
+
+        cb_func = _EDITSTREAMCALLBACK(_callback)
+
+        class _EDITSTREAM(_ctypes.Structure):
+            _fields_ = [
+                ("dwCookie",    _ctypes.c_void_p),
+                ("dwError",     _ctypes.c_ulong),
+                ("pfnCallback", _EDITSTREAMCALLBACK),
+            ]
+
+        es = _EDITSTREAM()
+        es.dwCookie    = 0
+        es.pfnCallback = cb_func
+
+        _u32 = _ctypes.WinDLL("user32")
+        _u32.SendMessageW.argtypes = [
+            _ctypes.c_void_p,
+            _ctypes.c_uint,
+            _ctypes.c_size_t,
+            _ctypes.c_void_p,
+        ]
+        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+
+        _u32.SendMessageW(
+            self.GetHandle(),
+            _EM_STREAMIN,
+            _SF_RTF,
+            _ctypes.byref(es),
+        )
+        self.DiscardEdits()
+
     def load_file(self, path: str) -> bool:
         """Load an RTF (.rtf) or plain-text file.  Returns True on success."""
         try:
@@ -607,6 +913,32 @@ class ArcScanEditor(wx.TextCtrl):
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _get_cf2_effects(self) -> int:
+        """Read dwEffects from EM_GETCHARFORMAT(SCF_SELECTION) using CHARFORMAT2W."""
+        cf2 = _CHARFORMAT2W()
+        cf2.cbSize = _ctypes.sizeof(_CHARFORMAT2W)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf2)
+        )
+        return cf2.dwEffects
+
+    def _toggle_cf2_effect(self, effect_flag: int) -> None:
+        """Toggle a CHARFORMAT2W dwEffects bit on the current selection."""
+        cf2 = _CHARFORMAT2W()
+        cf2.cbSize = _ctypes.sizeof(_CHARFORMAT2W)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf2)
+        )
+        new_cf2 = _CHARFORMAT2W()
+        new_cf2.cbSize  = _ctypes.sizeof(_CHARFORMAT2W)
+        new_cf2.dwMask  = _CFM_SUBSCRIPT   # covers both CFE_SUBSCRIPT | CFE_SUPERSCRIPT
+        if not (cf2.dwEffects & effect_flag):
+            new_cf2.dwEffects = effect_flag
+        # else dwEffects = 0 → clear the effect
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(new_cf2)
+        )
 
     def get_paragraph_range(self) -> tuple[int, int]:
         """Return (start, end) character positions for the current paragraph."""

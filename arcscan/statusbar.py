@@ -1,29 +1,30 @@
-"""ArcScan custom status bar."""
+"""ArcScan custom status bar — five fields."""
 
 import wx
 
 
 # Field indices — keep in sync with _setup_fields().
-FIELD_STATUS   = 0   # "Ready" / "Modified" / filename
+FIELD_STATUS   = 0   # "Ready" / "Saved" / filename
 FIELD_POSITION = 1   # "Ln 1, Col 1"
 FIELD_WORDS    = 2   # "Words: 0"
-FIELD_ZOOM     = 3   # "100%"
+FIELD_PAGE     = 3   # "Page 1 of 1"
+FIELD_ZOOM     = 4   # "100%"
 
 
 class ArcScanStatusBar(wx.StatusBar):
-    """Four-field status bar for ArcScan.
+    """Five-field status bar for ArcScan.
 
     Fields (left to right):
       0 — Document status / path
       1 — Cursor position (line, column)
       2 — Word count
-      3 — Zoom level
+      3 — Page indicator (current / total)
+      4 — Zoom level
 
     Accessibility notes:
     - wx.StatusBar fields are exposed to MSAA/UIA on Windows.
     - Field widths are set proportionally so text is not clipped.
-    - SetStatusText() calls on any field update the accessible value
-      immediately; no custom IAccessible override is needed.
+    - SetStatusText() updates the accessible value immediately.
     """
 
     def __init__(self, parent: wx.Window) -> None:
@@ -31,16 +32,18 @@ class ArcScanStatusBar(wx.StatusBar):
         self._setup_fields()
 
     def _setup_fields(self) -> None:
-        self.SetFieldsCount(4)
-        # Widths: -2 = 2 parts, -1 = 1 part, fixed 120 px, fixed 80 px
-        self.SetStatusWidths([-2, 150, 120, 80])
+        self.SetFieldsCount(5)
+        # Proportional (-N) and fixed (positive px) widths:
+        # Status bar takes the most space; zoom is narrow.
+        self.SetStatusWidths([-2, 150, 110, 100, 70])
         self.set_status("Ready")
         self.set_position(1, 1)
         self.set_word_count(0)
+        self.set_page(1, 1)
         self.set_zoom(100)
 
     # ------------------------------------------------------------------
-    # Public setters — each updates exactly one field
+    # Public setters
     # ------------------------------------------------------------------
 
     def set_status(self, text: str) -> None:
@@ -51,6 +54,9 @@ class ArcScanStatusBar(wx.StatusBar):
 
     def set_word_count(self, count: int) -> None:
         self.SetStatusText(f"Words: {count}", FIELD_WORDS)
+
+    def set_page(self, current: int, total: int) -> None:
+        self.SetStatusText(f"Page {current} of {total}", FIELD_PAGE)
 
     def set_zoom(self, percent: int) -> None:
         self.SetStatusText(f"{percent}%", FIELD_ZOOM)

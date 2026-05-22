@@ -1,15 +1,18 @@
 """ArcScan custom dialogs.
 
-ParagraphDialog   -- paragraph alignment, indent, and spacing settings.
-StylesDialog      -- manage named styles (list all, create, edit, delete).
-StyleEditDialog   -- sub-dialog for creating or editing a single style.
-TableDialog       -- table dimensions before insertion (Phase 3).
-HyperlinkDialog   -- display text and URL for hyperlink insertion (Phase 3).
-SymbolDialog      -- Unicode symbol/character picker (Phase 3).
-NoteDialog        -- footnote / endnote text entry (Phase 3).
-WordCountDialog   -- document statistics (Phase 4).
-SpellCheckDialog  -- interactive spell checker via pyenchant (Phase 4).
-PreferencesDialog -- application preferences with General and Spelling tabs (Phase 4).
+ParagraphDialog        -- paragraph alignment, indent, and spacing settings.
+StylesDialog           -- manage named styles (list all, create, edit, delete).
+StyleEditDialog        -- sub-dialog for creating or editing a single style.
+TableDialog            -- table dimensions before insertion (Phase 3).
+HyperlinkDialog        -- display text and URL for hyperlink insertion (Phase 3).
+SymbolDialog           -- Unicode symbol/character picker (Phase 3).
+NoteDialog             -- footnote / endnote text entry (Phase 3).
+WordCountDialog        -- document statistics (Phase 4).
+SpellCheckDialog       -- interactive spell checker via pyenchant (Phase 4).
+PreferencesDialog      -- application preferences with General and Spelling tabs (Phase 4).
+HeaderFooterDialog     -- document header and footer text (Phase FMT).
+BulletsNumberingDialog -- choose bullet or numbered list style (Phase FMT).
+SpeechSettingsDialog   -- SAPI voice tree, rate/volume, profiles, pronunciation dict (Phase SPEECH).
 """
 
 import os
@@ -1861,3 +1864,628 @@ class KeyboardManagerDialog(wx.Dialog):
                 break
         self._populate_profile_list()
         self._km.reload()
+
+
+# ---------------------------------------------------------------------------
+# HeaderFooterDialog  (Phase FMT)
+# ---------------------------------------------------------------------------
+
+class HeaderFooterDialog(wx.Dialog):
+    """Dialog for editing the document header and footer text.
+
+    The header appears at the top of each printed page; the footer at the
+    bottom.  Both are stored as plain text on ``ArcScanDocument`` and are
+    written into the exported RTF ``\\header`` and ``\\footer`` groups on save.
+
+    Accessibility notes:
+    - Both text areas have preceding labels and descriptive ``SetName()`` values.
+    - Tab order: Header → Footer → OK → Cancel.
+    """
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        header_text: str = "",
+        footer_text: str = "",
+    ) -> None:
+        super().__init__(
+            parent,
+            title="Header and Footer",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._init_controls(header_text, footer_text)
+        self._layout()
+        self.Fit()
+        self.SetMinSize(wx.Size(440, 260))
+        self.CenterOnParent()
+        wx.CallAfter(self._txt_header.SetFocus)
+
+    def _init_controls(self, header: str, footer: str) -> None:
+        self._lbl_header = wx.StaticText(self, label="&Header (appears at top of each page):")
+        self._txt_header = wx.TextCtrl(
+            self, value=header, style=wx.TE_MULTILINE, size=(-1, 60)
+        )
+        self._txt_header.SetName("Header Text")
+
+        self._lbl_footer = wx.StaticText(self, label="&Footer (appears at bottom of each page):")
+        self._txt_footer = wx.TextCtrl(
+            self, value=footer, style=wx.TE_MULTILINE, size=(-1, 60)
+        )
+        self._txt_footer.SetName("Footer Text")
+
+    def _layout(self) -> None:
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._lbl_header, 0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self._txt_header, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        outer.Add(self._lbl_footer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(self._txt_footer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    def get_header_text(self) -> str:
+        return self._txt_header.GetValue()
+
+    def get_footer_text(self) -> str:
+        return self._txt_footer.GetValue()
+
+
+# ---------------------------------------------------------------------------
+# BulletsNumberingDialog  (Phase FMT)
+# ---------------------------------------------------------------------------
+
+class BulletsNumberingDialog(wx.Dialog):
+    """Dialog for choosing a bullet or numbered-list style.
+
+    Presents five options via radio buttons:
+      - None (remove list formatting)
+      - Bullets  (•)
+      - Numbered (1, 2, 3 …)
+      - Lower-case letters (a, b, c …)
+      - Upper-case letters (A, B, C …)
+
+    Returns a ``PFN_*`` constant (0 = remove) via :meth:`get_style`.
+
+    Accessibility notes:
+    - Radio buttons use ``wx.RB_GROUP`` so the group is announced as a set.
+    - The first radio button receives focus on open.
+    """
+
+    _STYLES = [
+        ("&None (remove list formatting)", 0),
+        ("&Bullets  (•)",                  1),   # PFN_BULLET
+        ("&Numbered  (1, 2, 3 …)",         2),   # PFN_ARABIC
+        ("&Lower-case letters  (a, b, c …)", 3), # PFN_LCLETTER
+        ("&Upper-case letters  (A, B, C …)", 4), # PFN_UCLETTER
+    ]
+
+    def __init__(self, parent: wx.Window, current_style: int = 0) -> None:
+        super().__init__(
+            parent,
+            title="Bullets and Numbering",
+            style=wx.DEFAULT_DIALOG_STYLE,
+        )
+        self._init_controls(current_style)
+        self._layout()
+        self.Fit()
+        self.SetMinSize(self.GetSize())
+        self.CenterOnParent()
+        wx.CallAfter(self._radios[0].SetFocus)
+
+    def _init_controls(self, current_style: int) -> None:
+        self._radios: list[wx.RadioButton] = []
+        for i, (label, style_val) in enumerate(self._STYLES):
+            rb_style = wx.RB_GROUP if i == 0 else 0
+            rb = wx.RadioButton(self, label=label, style=rb_style)
+            if style_val == current_style:
+                rb.SetValue(True)
+            self._radios.append(rb)
+        if not any(rb.GetValue() for rb in self._radios):
+            self._radios[0].SetValue(True)
+
+    def _layout(self) -> None:
+        outer = wx.BoxSizer(wx.VERTICAL)
+        for rb in self._radios:
+            outer.Add(rb, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        outer.AddSpacer(4)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    def get_style(self) -> int:
+        """Return the selected PFN_* constant (0 = remove list formatting)."""
+        for rb, (_, style_val) in zip(self._radios, self._STYLES):
+            if rb.GetValue():
+                return style_val
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# SpeechSettingsDialog  (Phase SPEECH)
+# ---------------------------------------------------------------------------
+
+class SpeechSettingsDialog(wx.Dialog):
+    """Dialog for configuring Windows SAPI speech output.
+
+    Layout:
+    - wx.Notebook with two tabs:
+      1. "Voice" — wx.TreeCtrl (SAPI5 → language → voice) on the left;
+         rate slider, volume slider, and a Test button on the right.
+      2. "Pronunciation" — scoped word→phoneme table with Add/Edit/Delete.
+    - Bottom: profile name + Save Profile, profile choice, OK/Cancel.
+
+    On OK the selected voice, rate, and volume are applied to the engine.
+
+    Accessibility notes:
+    - Every slider has a preceding label and SetName().
+    - TreeCtrl uses TR_HIDE_ROOT so the "Features" root is not announced.
+    - Voice items are named as "<name> (<language>)" for clear screen reader
+      announcement when navigating the tree.
+    - Sliders are followed by a static value label that updates live.
+    """
+
+    def __init__(self, parent: wx.Window, engine, db=None) -> None:
+        super().__init__(
+            parent,
+            title="Speech Settings",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._engine        = engine
+        self._db            = db
+        self._selected_idx  = engine.get_current_voice_index()
+        self._voices        = engine.enumerate_voices()
+
+        self._init_controls()
+        self._layout()
+        self._populate_tree()
+        self._load_profiles()
+        self.Fit()
+        self.SetMinSize(wx.Size(660, 480))
+        self.CenterOnParent()
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        self._notebook = wx.Notebook(self)
+
+        # ---- Voice tab -----------------------------------------------
+        self._voice_page = wx.Panel(self._notebook)
+
+        self._tree = wx.TreeCtrl(
+            self._voice_page,
+            style=wx.TR_DEFAULT_STYLE | wx.TR_HIDE_ROOT | wx.TR_SINGLE,
+        )
+        self._tree.SetName("Voice Selection")
+        self._tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_voice_selected)
+
+        self._lbl_selected = wx.StaticText(
+            self._voice_page, label="No voice selected",
+            style=wx.ST_NO_AUTORESIZE,
+        )
+        font = self._lbl_selected.GetFont()
+        font.SetWeight(wx.FONTWEIGHT_BOLD)
+        self._lbl_selected.SetFont(font)
+
+        self._lbl_rate   = wx.StaticText(self._voice_page, label="&Rate:")
+        self._sl_rate    = wx.Slider(
+            self._voice_page, minValue=-10, maxValue=10,
+            value=self._engine.get_rate(),
+            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+        )
+        self._sl_rate.SetName("Speech Rate")
+        self._sl_rate.Bind(wx.EVT_SLIDER, self._on_rate_changed)
+        self._lbl_rate_val = wx.StaticText(
+            self._voice_page,
+            label=str(self._engine.get_rate()),
+            style=wx.ST_NO_AUTORESIZE,
+        )
+        self._lbl_rate_val.SetMinSize(wx.Size(30, -1))
+
+        self._lbl_vol  = wx.StaticText(self._voice_page, label="&Volume:")
+        self._sl_vol   = wx.Slider(
+            self._voice_page, minValue=0, maxValue=100,
+            value=self._engine.get_volume(),
+            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+        )
+        self._sl_vol.SetName("Volume")
+        self._sl_vol.Bind(wx.EVT_SLIDER, self._on_vol_changed)
+        self._lbl_vol_val = wx.StaticText(
+            self._voice_page,
+            label=str(self._engine.get_volume()),
+            style=wx.ST_NO_AUTORESIZE,
+        )
+        self._lbl_vol_val.SetMinSize(wx.Size(30, -1))
+
+        self._btn_test = wx.Button(self._voice_page, label="&Test Voice")
+        self._btn_test.Bind(wx.EVT_BUTTON, self._on_test)
+
+        # ---- Pronunciation tab ----------------------------------------
+        self._pron_page = wx.Panel(self._notebook)
+
+        self._lbl_scope = wx.StaticText(self._pron_page, label="&Scope:")
+        self._cb_scope  = wx.Choice(
+            self._pron_page,
+            choices=["global", "engine:SAPI5", "language:en-US", "language:en-GB",
+                     "language:af-ZA", "language:fr-FR", "language:de-DE"],
+        )
+        self._cb_scope.SetName("Pronunciation Scope")
+        self._cb_scope.SetSelection(0)
+        self._cb_scope.Bind(wx.EVT_CHOICE, self._on_scope_changed)
+
+        self._lst_pron = wx.ListCtrl(
+            self._pron_page,
+            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE,
+        )
+        self._lst_pron.SetName("Pronunciation Entries")
+        self._lst_pron.InsertColumn(0, "Word",    width=160)
+        self._lst_pron.InsertColumn(1, "Phoneme", width=280)
+        self._lst_pron.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_pron_selected)
+
+        self._btn_pron_add    = wx.Button(self._pron_page, label="&Add")
+        self._btn_pron_edit   = wx.Button(self._pron_page, label="&Edit")
+        self._btn_pron_delete = wx.Button(self._pron_page, label="&Delete")
+        self._btn_pron_add.Bind(wx.EVT_BUTTON,    self._on_pron_add)
+        self._btn_pron_edit.Bind(wx.EVT_BUTTON,   self._on_pron_edit)
+        self._btn_pron_delete.Bind(wx.EVT_BUTTON, self._on_pron_delete)
+        self._btn_pron_edit.Disable()
+        self._btn_pron_delete.Disable()
+
+        self._notebook.AddPage(self._voice_page, "&Voice")
+        self._notebook.AddPage(self._pron_page,  "&Pronunciation")
+
+        # ---- Profile row (below notebook) ----------------------------
+        self._lbl_profile  = wx.StaticText(self, label="&Profile:")
+        self._cb_profile   = wx.Choice(self, choices=[])
+        self._cb_profile.SetName("Speech Profile")
+        self._cb_profile.Bind(wx.EVT_CHOICE, self._on_profile_load)
+
+        self._txt_prof_name = wx.TextCtrl(self, value="Default")
+        self._txt_prof_name.SetName("Profile Name")
+        self._btn_save_prof = wx.Button(self, label="&Save Profile")
+        self._btn_save_prof.Bind(wx.EVT_BUTTON, self._on_save_profile)
+        self._btn_del_prof  = wx.Button(self, label="&Delete Profile")
+        self._btn_del_prof.Bind(wx.EVT_BUTTON,  self._on_delete_profile)
+
+    def _layout(self) -> None:
+        # Voice page
+        right = wx.BoxSizer(wx.VERTICAL)
+        right.Add(self._lbl_selected, 0, wx.EXPAND | wx.BOTTOM, 12)
+
+        rate_row = wx.BoxSizer(wx.HORIZONTAL)
+        rate_row.Add(self._lbl_rate, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        rate_row.Add(self._sl_rate,  1, wx.EXPAND)
+        rate_row.Add(self._lbl_rate_val, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 6)
+        right.Add(rate_row, 0, wx.EXPAND | wx.BOTTOM, 8)
+
+        vol_row = wx.BoxSizer(wx.HORIZONTAL)
+        vol_row.Add(self._lbl_vol,   0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        vol_row.Add(self._sl_vol,    1, wx.EXPAND)
+        vol_row.Add(self._lbl_vol_val, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 6)
+        right.Add(vol_row, 0, wx.EXPAND | wx.BOTTOM, 12)
+        right.Add(self._btn_test, 0)
+
+        voice_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        voice_sizer.Add(self._tree, 1, wx.EXPAND | wx.ALL, 8)
+        voice_sizer.Add(right,      1, wx.EXPAND | wx.ALL, 8)
+        self._voice_page.SetSizer(voice_sizer)
+
+        # Pronunciation page
+        scope_row = wx.BoxSizer(wx.HORIZONTAL)
+        scope_row.Add(self._lbl_scope, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        scope_row.Add(self._cb_scope,  1, wx.EXPAND)
+
+        pron_btn_col = wx.BoxSizer(wx.VERTICAL)
+        pron_btn_col.Add(self._btn_pron_add,    0, wx.EXPAND | wx.BOTTOM, 4)
+        pron_btn_col.Add(self._btn_pron_edit,   0, wx.EXPAND | wx.BOTTOM, 4)
+        pron_btn_col.Add(self._btn_pron_delete, 0, wx.EXPAND)
+
+        pron_main = wx.BoxSizer(wx.HORIZONTAL)
+        pron_main.Add(self._lst_pron, 1, wx.EXPAND | wx.RIGHT, 6)
+        pron_main.Add(pron_btn_col,   0, wx.ALIGN_TOP)
+
+        pron_sizer = wx.BoxSizer(wx.VERTICAL)
+        pron_sizer.Add(scope_row, 0, wx.EXPAND | wx.ALL, 8)
+        pron_sizer.Add(pron_main, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        self._pron_page.SetSizer(pron_sizer)
+
+        # Profile row
+        prof_row = wx.BoxSizer(wx.HORIZONTAL)
+        prof_row.Add(self._lbl_profile,   0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        prof_row.Add(self._cb_profile,    1, wx.EXPAND | wx.RIGHT, 8)
+        prof_row.Add(self._txt_prof_name, 1, wx.EXPAND | wx.RIGHT, 4)
+        prof_row.Add(self._btn_save_prof, 0, wx.RIGHT, 4)
+        prof_row.Add(self._btn_del_prof,  0)
+
+        # Outer
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._notebook, 1, wx.EXPAND | wx.ALL, 8)
+        outer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(prof_row, 0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(wx.StaticLine(self), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+    # Voice tab events
+    # ------------------------------------------------------------------
+
+    def _on_voice_selected(self, event: wx.TreeEvent) -> None:
+        item = event.GetItem()
+        voice_id = self._tree.GetItemData(item)
+        if isinstance(voice_id, int):
+            self._selected_idx = voice_id
+            name = self._tree.GetItemText(item)
+            self._lbl_selected.SetLabel(name)
+        event.Skip()
+
+    def _on_rate_changed(self, _event: wx.CommandEvent) -> None:
+        val = self._sl_rate.GetValue()
+        self._lbl_rate_val.SetLabel(str(val))
+
+    def _on_vol_changed(self, _event: wx.CommandEvent) -> None:
+        val = self._sl_vol.GetValue()
+        self._lbl_vol_val.SetLabel(str(val))
+
+    def _on_test(self, _event: wx.CommandEvent) -> None:
+        if not self._engine.is_available():
+            wx.MessageBox(
+                "SAPI is not available on this system.\n"
+                "Ensure Microsoft Speech API 5 is installed.",
+                "Speech Settings", wx.OK | wx.ICON_WARNING, self,
+            )
+            return
+        if self._selected_idx >= 0:
+            self._engine.set_voice_by_index(self._selected_idx)
+        self._engine.set_rate(self._sl_rate.GetValue())
+        self._engine.set_volume(self._sl_vol.GetValue())
+        self._engine.speak("Testing speech output. Hello from ArcScan.")
+
+    # ------------------------------------------------------------------
+    # Pronunciation tab events
+    # ------------------------------------------------------------------
+
+    def _refresh_pron_list(self) -> None:
+        self._lst_pron.DeleteAllItems()
+        if self._db is None:
+            return
+        scope = self._cb_scope.GetString(self._cb_scope.GetSelection())
+        try:
+            entries = self._db.get_pronunciation_entries(scope)
+        except Exception:
+            return
+        for e in entries:
+            idx = self._lst_pron.InsertItem(self._lst_pron.GetItemCount(), e["word"])
+            self._lst_pron.SetItem(idx, 1, e["phoneme"])
+            self._lst_pron.SetItemData(idx, e["id"])
+        self._btn_pron_edit.Disable()
+        self._btn_pron_delete.Disable()
+
+    def _on_scope_changed(self, _event: wx.CommandEvent) -> None:
+        self._refresh_pron_list()
+
+    def _on_pron_selected(self, _event: wx.ListEvent) -> None:
+        self._btn_pron_edit.Enable()
+        self._btn_pron_delete.Enable()
+
+    def _on_pron_add(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            return
+        scope = self._cb_scope.GetString(self._cb_scope.GetSelection())
+        word = wx.GetTextFromUser("Word:", "Add Pronunciation", "", self).strip()
+        if not word:
+            return
+        phoneme = wx.GetTextFromUser(
+            f"IPA phoneme for \"{word}\":", "Add Pronunciation", "", self
+        ).strip()
+        if not phoneme:
+            return
+        try:
+            self._db.upsert_pronunciation(scope, word, phoneme)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Add Pronunciation", wx.OK | wx.ICON_ERROR, self)
+        self._refresh_pron_list()
+
+    def _on_pron_edit(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            return
+        idx = self._lst_pron.GetFirstSelected()
+        if idx < 0:
+            return
+        scope   = self._cb_scope.GetString(self._cb_scope.GetSelection())
+        word    = self._lst_pron.GetItemText(idx, 0)
+        phoneme = self._lst_pron.GetItemText(idx, 1)
+        new_phoneme = wx.GetTextFromUser(
+            f"IPA phoneme for \"{word}\":", "Edit Pronunciation", phoneme, self
+        ).strip()
+        if new_phoneme and new_phoneme != phoneme:
+            try:
+                self._db.upsert_pronunciation(scope, word, new_phoneme)
+            except Exception as exc:
+                wx.MessageBox(str(exc), "Edit Pronunciation",
+                              wx.OK | wx.ICON_ERROR, self)
+            self._refresh_pron_list()
+
+    def _on_pron_delete(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            return
+        idx = self._lst_pron.GetFirstSelected()
+        if idx < 0:
+            return
+        entry_id = self._lst_pron.GetItemData(idx)
+        word     = self._lst_pron.GetItemText(idx, 0)
+        if wx.MessageBox(
+            f'Delete pronunciation for "{word}"?',
+            "Delete Pronunciation", wx.YES_NO | wx.ICON_QUESTION, self,
+        ) == wx.YES:
+            try:
+                self._db.delete_pronunciation(entry_id)
+            except Exception:
+                pass
+            self._refresh_pron_list()
+
+    # ------------------------------------------------------------------
+    # Profile management
+    # ------------------------------------------------------------------
+
+    def _load_profiles(self) -> None:
+        if self._db is None:
+            return
+        try:
+            profiles = self._db.get_speech_profiles()
+            names    = [p["name"] for p in profiles]
+            self._cb_profile.Set(names)
+            active = self._db.get_active_speech_profile()
+            if active:
+                self._cb_profile.SetStringSelection(active["name"])
+                self._txt_prof_name.SetValue(active["name"])
+        except Exception:
+            pass
+
+    def _on_profile_load(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            return
+        name = self._cb_profile.GetStringSelection()
+        if not name:
+            return
+        try:
+            for p in self._db.get_speech_profiles():
+                if p["name"] == name:
+                    self._sl_rate.SetValue(p.get("rate", 0))
+                    self._lbl_rate_val.SetLabel(str(p.get("rate", 0)))
+                    self._sl_vol.SetValue(p.get("volume", 100))
+                    self._lbl_vol_val.SetLabel(str(p.get("volume", 100)))
+                    self._txt_prof_name.SetValue(name)
+                    voice_name = p.get("voice_id", "")
+                    if voice_name:
+                        for v in self._voices:
+                            if v["name"] == voice_name:
+                                self._selected_idx = v["id"]
+                                if v["id"] in self._tree_item_map:
+                                    self._tree.SelectItem(
+                                        self._tree_item_map[v["id"]]
+                                    )
+                                break
+                    break
+        except Exception:
+            pass
+
+    def _on_save_profile(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            return
+        name = self._txt_prof_name.GetValue().strip()
+        if not name:
+            wx.MessageBox("Enter a profile name.", "Save Profile",
+                          wx.OK | wx.ICON_WARNING, self)
+            return
+        voice_name = ""
+        if 0 <= self._selected_idx < len(self._voices):
+            voice_name = self._voices[self._selected_idx]["name"]
+        profile = {
+            "name":    name,
+            "rate":    self._sl_rate.GetValue(),
+            "volume":  self._sl_vol.GetValue(),
+            "voice_id": voice_name,
+            "is_active": 1,
+        }
+        try:
+            self._db.upsert_speech_profile(profile)
+            self._load_profiles()
+            self._cb_profile.SetStringSelection(name)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Save Profile", wx.OK | wx.ICON_ERROR, self)
+
+    def _on_delete_profile(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            return
+        name = self._cb_profile.GetStringSelection()
+        if not name:
+            return
+        if name == "Default":
+            wx.MessageBox("The Default profile cannot be deleted.", "Delete Profile",
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        if wx.MessageBox(
+            f'Delete profile "{name}"?',
+            "Delete Profile", wx.YES_NO | wx.ICON_QUESTION, self,
+        ) != wx.YES:
+            return
+        try:
+            for p in self._db.get_speech_profiles():
+                if p["name"] == name:
+                    self._db.delete_speech_profile(p["id"])
+                    break
+            self._load_profiles()
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Delete Profile", wx.OK | wx.ICON_ERROR, self)
+
+    # ------------------------------------------------------------------
+    # Public result accessor
+    # ------------------------------------------------------------------
+
+    def apply_to_engine(self) -> None:
+        """Apply the dialog's voice/rate/volume settings to the engine."""
+        if self._selected_idx >= 0:
+            self._engine.set_voice_by_index(self._selected_idx)
+        self._engine.set_rate(self._sl_rate.GetValue())
+        self._engine.set_volume(self._sl_vol.GetValue())
+
+    # ------------------------------------------------------------------
+    # Tree population
+    # ------------------------------------------------------------------
+
+    def _populate_tree(self) -> None:
+        self._tree.DeleteAllItems()
+        root = self._tree.AddRoot("Speech")
+        self._tree_item_map: dict[int, wx.TreeItemId] = {}
+
+        by_lang: dict[str, list[dict]] = {}
+        for v in self._voices:
+            by_lang.setdefault(v["language_bcp47"], []).append(v)
+
+        engine_item = self._tree.AppendItem(root, "SAPI5")
+
+        for lang_bcp47 in sorted(by_lang.keys()):
+            lang_item = self._tree.AppendItem(engine_item, _bcp47_display(lang_bcp47))
+            for voice in by_lang[lang_bcp47]:
+                voice_item = self._tree.AppendItem(lang_item, voice["name"])
+                self._tree.SetItemData(voice_item, voice["id"])
+                self._tree_item_map[voice["id"]] = voice_item
+                if voice["id"] == self._selected_idx:
+                    self._tree.SelectItem(voice_item)
+                    self._lbl_selected.SetLabel(voice["name"])
+            self._tree.Expand(lang_item)
+        self._tree.Expand(engine_item)
+
+        if not self._voices:
+            self._tree.AppendItem(engine_item, "(no voices installed)")
+
+        self._refresh_pron_list()
+
+
+def _bcp47_display(tag: str) -> str:
+    """Return a human-readable language name for a BCP47 tag."""
+    _DISPLAY: dict[str, str] = {
+        "af-ZA": "Afrikaans",               "ar-SA": "Arabic",
+        "bg-BG": "Bulgarian",               "cs-CZ": "Czech",
+        "da-DK": "Danish",                  "de-AT": "German (Austria)",
+        "de-CH": "German (Switzerland)",    "de-DE": "German (Germany)",
+        "el-GR": "Greek",                   "en-AU": "English (Australia)",
+        "en-CA": "English (Canada)",        "en-GB": "English (United Kingdom)",
+        "en-NZ": "English (New Zealand)",   "en-US": "English (United States)",
+        "en-ZA": "English (South Africa)",  "es-ES": "Spanish (Spain)",
+        "es-MX": "Spanish (Mexico)",        "fi-FI": "Finnish",
+        "fr-BE": "French (Belgium)",        "fr-CA": "French (Canada)",
+        "fr-FR": "French (France)",         "he-IL": "Hebrew",
+        "hu-HU": "Hungarian",               "is-IS": "Icelandic",
+        "it-IT": "Italian",                 "ja-JP": "Japanese",
+        "ko-KR": "Korean",                  "nb-NO": "Norwegian Bokmål",
+        "nl-BE": "Dutch (Belgium)",         "nl-NL": "Dutch (Netherlands)",
+        "pl-PL": "Polish",                  "pt-BR": "Portuguese (Brazil)",
+        "pt-PT": "Portuguese (Portugal)",   "ro-RO": "Romanian",
+        "ru-RU": "Russian",                 "sk-SK": "Slovak",
+        "sl-SI": "Slovenian",               "sv-SE": "Swedish",
+        "th-TH": "Thai",                    "tr-TR": "Turkish",
+        "uk-UA": "Ukrainian",               "zh-CN": "Chinese (Simplified)",
+        "zh-HK": "Chinese (Hong Kong)",     "zh-TW": "Chinese (Traditional)",
+    }
+    return _DISPLAY.get(tag, tag)

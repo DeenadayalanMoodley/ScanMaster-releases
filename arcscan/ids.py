@@ -67,6 +67,10 @@ ID_FORMAT_BOLD          = wx.NewIdRef()
 ID_FORMAT_ITALIC        = wx.NewIdRef()
 ID_FORMAT_UNDERLINE     = wx.NewIdRef()
 ID_FORMAT_STRIKETHROUGH     = wx.NewIdRef()
+ID_FORMAT_SUPERSCRIPT       = wx.NewIdRef()
+ID_FORMAT_SUBSCRIPT         = wx.NewIdRef()
+ID_FORMAT_COLOUR            = wx.NewIdRef()
+ID_FORMAT_HIGHLIGHT         = wx.NewIdRef()
 ID_FORMAT_FONT              = wx.NewIdRef()
 ID_FORMAT_PARAGRAPH         = wx.NewIdRef()
 ID_FORMAT_BULLETS_NUMBERING = wx.NewIdRef()
@@ -74,12 +78,76 @@ ID_FORMAT_BORDERS_SHADING   = wx.NewIdRef()
 ID_FORMAT_STYLES            = wx.NewIdRef()
 
 # ---------------------------------------------------------------------------
+# Insert menu — header / footer
+# ---------------------------------------------------------------------------
+ID_INSERT_HEADER_FOOTER = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
 # Tools menu
 # ---------------------------------------------------------------------------
-ID_TOOLS_SPELL_CHECK   = wx.NewIdRef()
-ID_TOOLS_DICT_LOOKUP   = wx.NewIdRef()
-ID_TOOLS_WORD_COUNT    = wx.NewIdRef()
-ID_TOOLS_PREFERENCES   = wx.NewIdRef()
+ID_TOOLS_SPELL_CHECK      = wx.NewIdRef()
+ID_TOOLS_GRAMMAR_CHECK    = wx.NewIdRef()
+ID_TOOLS_DICT_LOOKUP      = wx.NewIdRef()
+ID_TOOLS_WORD_COUNT       = wx.NewIdRef()
+ID_TOOLS_AUTOCORRECT      = wx.NewIdRef()
+ID_TOOLS_KEYBOARD_MANAGER = wx.NewIdRef()
+ID_TOOLS_AI_ASSISTANT     = wx.NewIdRef()
+ID_TOOLS_PREFERENCES      = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Pages menu
+# ---------------------------------------------------------------------------
+ID_PAGES_NEXT          = wx.NewIdRef()
+ID_PAGES_PREVIOUS      = wx.NewIdRef()
+ID_PAGES_FIRST         = wx.NewIdRef()
+ID_PAGES_LAST          = wx.NewIdRef()
+ID_PAGES_GOTO          = wx.NewIdRef()
+ID_PAGES_INSERT_AFTER  = wx.NewIdRef()
+ID_PAGES_INSERT_BEFORE = wx.NewIdRef()
+ID_PAGES_DELETE        = wx.NewIdRef()
+ID_PAGES_COPY          = wx.NewIdRef()
+ID_PAGES_MOVE_UP       = wx.NewIdRef()
+ID_PAGES_MOVE_DOWN     = wx.NewIdRef()
+ID_PAGES_REORDER       = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Speech menu
+# ---------------------------------------------------------------------------
+ID_SPEECH_READ_ALL       = wx.NewIdRef()
+ID_SPEECH_READ_CURSOR    = wx.NewIdRef()
+ID_SPEECH_STOP           = wx.NewIdRef()
+ID_SPEECH_PAUSE          = wx.NewIdRef()
+ID_SPEECH_READ_CHAR      = wx.NewIdRef()
+ID_SPEECH_READ_WORD      = wx.NewIdRef()
+ID_SPEECH_READ_LINE      = wx.NewIdRef()
+ID_SPEECH_READ_SENTENCE  = wx.NewIdRef()
+ID_SPEECH_READ_PARAGRAPH = wx.NewIdRef()
+ID_SPEECH_READ_PAGE      = wx.NewIdRef()
+ID_SPEECH_SETTINGS       = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Scan menu
+# ---------------------------------------------------------------------------
+ID_SCAN_DOCUMENT = wx.NewIdRef()
+ID_SCAN_CAMERA   = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# View menu — page sidebar and document view modes
+# ---------------------------------------------------------------------------
+ID_VIEW_SIDEBAR    = wx.NewIdRef()
+ID_VIEW_MODE_IMAGE = wx.NewIdRef()
+ID_VIEW_MODE_TEXT  = wx.NewIdRef()
+ID_VIEW_MODE_BOTH  = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# File menu — close tab
+# ---------------------------------------------------------------------------
+ID_FILE_CLOSE_TAB = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Edit menu — go to page
+# ---------------------------------------------------------------------------
+ID_EDIT_GO_TO_PAGE = wx.NewIdRef()
 
 # ---------------------------------------------------------------------------
 # Help menu
