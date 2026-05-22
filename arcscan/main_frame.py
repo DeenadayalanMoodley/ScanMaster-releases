@@ -57,12 +57,32 @@ from arcscan.dialogs          import (
 from arcscan.printing         import ArcScanPrintout
 from arcscan.speech_engine    import SAPIEngine
 
-FILE_WILDCARD = (
+IMPORT_WILDCARD = (
+    "All Supported (*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf)|"
+    "*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf|"
     "ArcScan Document (*.axf)|*.axf|"
     "Rich Text Format (*.rtf)|*.rtf|"
     "Plain Text (*.txt)|*.txt|"
+    "Word Document (*.docx)|*.docx|"
+    "OpenDocument Text (*.odt)|*.odt|"
+    "HTML (*.html;*.htm)|*.html;*.htm|"
+    "PDF (*.pdf)|*.pdf|"
     "All files (*.*)|*.*"
 )
+
+EXPORT_WILDCARD = (
+    "ArcScan Document (*.axf)|*.axf|"
+    "Rich Text Format (*.rtf)|*.rtf|"
+    "Plain Text (*.txt)|*.txt|"
+    "Word Document (*.docx)|*.docx|"
+    "OpenDocument Text (*.odt)|*.odt|"
+    "HTML (*.html)|*.html|"
+    "PDF (*.pdf)|*.pdf|"
+    "All files (*.*)|*.*"
+)
+
+# Keep old name as alias so any remaining references still resolve.
+FILE_WILDCARD = IMPORT_WILDCARD
 
 INITIAL_WIDTH  = 1024
 INITIAL_HEIGHT = 720
@@ -269,6 +289,13 @@ class MainFrame(wx.Frame):
             doc = ArcScanDocument.from_rtf_file(path)
         elif ext == ".txt":
             doc = ArcScanDocument.from_txt_file(path)
+        elif ext in (".docx", ".odt", ".html", ".htm"):
+            doc = ArcScanDocument.from_pandoc(path)
+        elif ext == ".pdf":
+            doc = ArcScanDocument.from_pdf_pymupdf(path)
+            if doc is None:
+                # Fall back to Pandoc for text-based PDFs.
+                doc = ArcScanDocument.from_pandoc(path)
 
         if doc is not None:
             view = self._new_tab(doc)
@@ -447,10 +474,7 @@ class MainFrame(wx.Frame):
         if not doc.path:
             return self._do_save_as()
         ext = os.path.splitext(doc.path)[1].lower()
-        if ext == ".axf":
-            ok = doc.save_to_axf(doc.path)
-        else:
-            ok = view.get_editor().save_file(doc.path)
+        ok  = self._export_document(doc, view, doc.path, ext)
         if ok:
             for page in doc.pages:
                 page.is_dirty = False
@@ -473,7 +497,7 @@ class MainFrame(wx.Frame):
             self,
             message="Save As",
             defaultFile=default,
-            wildcard=FILE_WILDCARD,
+            wildcard=EXPORT_WILDCARD,
             style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
         )
         if dlg.ShowModal() != wx.ID_OK:
@@ -482,19 +506,19 @@ class MainFrame(wx.Frame):
         path = dlg.GetPath()
         idx  = dlg.GetFilterIndex()
         dlg.Destroy()
-        ext_map = {0: ".axf", 1: ".rtf", 2: ".txt"}
-        if idx in ext_map:
-            base, ext = os.path.splitext(path)
-            if ext.lower() != ext_map[idx]:
-                path = base + ext_map[idx]
+        # Filter index → canonical extension
+        _ext_map = {0: ".axf", 1: ".rtf", 2: ".txt", 3: ".docx",
+                    4: ".odt", 5: ".html", 6: ".pdf"}
+        if idx in _ext_map:
+            base, cur_ext = os.path.splitext(path)
+            if cur_ext.lower() != _ext_map[idx]:
+                path = base + _ext_map[idx]
         ext = os.path.splitext(path)[1].lower()
-        if ext == ".axf":
-            ok = doc.save_to_axf(path)
-        else:
-            ok = view.get_editor().save_file(path)
+        ok  = self._export_document(doc, view, path, ext)
         if ok:
-            doc.path  = path
-            doc.title = os.path.splitext(os.path.basename(path))[0]
+            if ext == ".axf":
+                doc.path  = path
+                doc.title = os.path.splitext(os.path.basename(path))[0]
             for page in doc.pages:
                 page.is_dirty = False
             view.get_editor().DiscardEdits()
@@ -504,6 +528,30 @@ class MainFrame(wx.Frame):
             self._file_history.AddFileToHistory(path)
             self._statusbar.set_status(os.path.basename(path))
         return ok
+
+    def _export_document(self, doc, view, path: str, ext: str) -> bool:
+        """Export *doc* to *path* in the format implied by *ext*."""
+        if ext == ".axf":
+            return doc.save_to_axf(path)
+        if ext == ".rtf":
+            return doc.export_rtf(path)
+        if ext == ".txt":
+            return view.get_editor().save_file(path)
+        # Pandoc-based export.
+        _pandoc_fmts = {".docx": "docx", ".odt": "odt",
+                        ".html": "html", ".pdf": "pdf"}
+        fmt = _pandoc_fmts.get(ext)
+        if fmt:
+            ok = doc.export_via_pandoc(path, fmt)
+            if not ok:
+                wx.MessageBox(
+                    f"Export to {ext.upper()} failed.\n\n"
+                    "Ensure Pandoc is installed (tools\\pandoc.exe or system PATH).",
+                    APP_NAME, wx.OK | wx.ICON_ERROR, self,
+                )
+            return ok
+        # Fallback: ask RICHEDIT to save.
+        return view.get_editor().save_file(path)
 
     def _prompt_save_if_dirty(self) -> bool:
         """Prompt to save the active document if dirty. Returns False if cancelled."""

@@ -300,20 +300,106 @@ class ArcScanDocument:
         """Create a document from a plain-text file (one page, plain text)."""
         try:
             text = Path(path).read_text(encoding="utf-8", errors="replace")
-            # Wrap in minimal RTF.
-            safe = text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
-            safe = safe.replace("\n", "\\par\n")
-            rtf = (
-                r"{\rtf1\ansi\deff0"
-                r"{\fonttbl{\f0\froman\fcharset0 Times New Roman;}}"
-                r"\pard\plain\f0\fs24 " + safe + "}"
-            )
             doc = cls(title=Path(path).stem)
             doc.pages = []
-            doc.add_page(rtf=rtf)
+            doc.add_page(rtf=_plain_text_to_rtf(text))
             return doc
         except Exception:
             return None
+
+    @classmethod
+    def from_pandoc(cls, path: str) -> "ArcScanDocument | None":
+        """Import a file via pypandoc (DOCX, ODT, HTML, …) and split into pages.
+
+        Each ``\\page`` marker in the converted RTF becomes a separate
+        :class:`DocumentPage`.  Returns ``None`` if pypandoc or Pandoc is not
+        available, or if conversion fails.
+        """
+        try:
+            import pypandoc  # type: ignore[import]
+            pandoc_bin = _find_pandoc()
+            if pandoc_bin:
+                pypandoc.ensure_pandoc_installed = lambda *a, **kw: None
+                os.environ.setdefault("PYPANDOC_PANDOC", pandoc_bin)
+            rtf = pypandoc.convert_file(path, "rtf")
+        except Exception:
+            return None
+        pages_rtf = _split_rtf_at_page_breaks(rtf)
+        if not pages_rtf:
+            return None
+        doc = cls(title=Path(path).stem)
+        doc.pages = []
+        for page_rtf in pages_rtf:
+            doc.add_page(rtf=page_rtf)
+        return doc
+
+    @classmethod
+    def from_pdf_pymupdf(cls, path: str) -> "ArcScanDocument | None":
+        """Import a PDF via PyMuPDF; each PDF page becomes a :class:`DocumentPage`.
+
+        The page image is rendered at ~144 DPI.  Page text is extracted and
+        stored as the RTF body.  Returns ``None`` if PyMuPDF is unavailable.
+        """
+        try:
+            import fitz  # PyMuPDF  # type: ignore[import]
+        except ImportError:
+            return None
+        try:
+            doc_pdf = fitz.open(path)
+        except Exception:
+            return None
+        doc = cls(title=Path(path).stem)
+        doc.pages = []
+        for pdf_page in doc_pdf:
+            try:
+                mat = fitz.Matrix(2, 2)   # 2× scale ≈ 144 DPI
+                pix = pdf_page.get_pixmap(matrix=mat)
+                try:
+                    from PIL import Image
+                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                except Exception:
+                    img = None
+                text = pdf_page.get_text()
+            except Exception:
+                img  = None
+                text = ""
+            doc.add_page(image=img, rtf=_plain_text_to_rtf(text))
+        doc_pdf.close()
+        return doc
+
+    def export_via_pandoc(self, path: str, to_format: str) -> bool:
+        """Export all pages to *path* via pypandoc.
+
+        *to_format* is a Pandoc output format name: ``"docx"``, ``"odt"``,
+        ``"html"``, ``"pdf"``, etc.  Returns ``True`` on success.
+        """
+        try:
+            import pypandoc  # type: ignore[import]
+            pandoc_bin = _find_pandoc()
+            if pandoc_bin:
+                os.environ.setdefault("PYPANDOC_PANDOC", pandoc_bin)
+            combined = self._build_combined_rtf()
+            pypandoc.convert_text(
+                combined,
+                to_format,
+                format="rtf",
+                outputfile=path,
+                extra_args=["--wrap=none"],
+            )
+            return True
+        except Exception:
+            return False
+
+    def _build_combined_rtf(self) -> str:
+        """Concatenate all pages with ``\\page`` markers into one RTF string."""
+        parts = []
+        for i, page in enumerate(self.pages):
+            rtf = page.rtf_content.strip()
+            if i > 0:
+                parts.append("\\page\n" + _strip_rtf_header(rtf))
+            else:
+                parts.append(rtf)
+        return "\n".join(parts)
 
     # ------------------------------------------------------------------
     # Metadata
@@ -359,16 +445,72 @@ def _strip_rtf_header(rtf: str) -> str:
     This is a best-effort extraction: find the last top-level opening brace
     content by skipping known header groups.
     """
-    # Simple heuristic: find \\pard or \\plain and return from there to the
-    # closing brace (minus one level).
     for marker in (r"\pard", r"\plain", r"\par "):
         idx = rtf.find(marker)
         if idx != -1:
             body = rtf[idx:]
-            # Remove trailing closing braces that belong to the outer wrapper.
             body = body.rstrip()
             if body.endswith("}"):
                 body = body[:-1]
             return body
-    # Fallback: return as-is.
     return rtf
+
+
+def _plain_text_to_rtf(text: str) -> str:
+    """Wrap plain text in a minimal valid RTF envelope."""
+    if not text:
+        return BLANK_RTF
+    escaped = (
+        text.replace("\\", "\\\\")
+            .replace("{",  "\\{")
+            .replace("}",  "\\}")
+            .replace("\r\n", "\\par\r\n")
+            .replace("\n",   "\\par\r\n")
+            .replace("\r",   "\\par\r\n")
+    )
+    return (
+        r"{\rtf1\ansi\deff0"
+        r"{\fonttbl{\f0\froman\fcharset0 Times New Roman;}}"
+        r"\pard\plain\f0\fs24 " + escaped + "}"
+    )
+
+
+def _split_rtf_at_page_breaks(rtf: str) -> list[str]:
+    """Split an RTF string at ``\\page`` markers into per-page RTF strings.
+
+    The RTF header (font/colour tables etc.) from the first chunk is
+    prepended to every subsequent chunk so each is a valid standalone RTF.
+    """
+    import re
+
+    # Isolate the RTF header (everything before the first \pard).
+    header_end = rtf.find(r"\pard")
+    if header_end == -1:
+        # No \pard found; treat entire string as one page.
+        return [rtf] if rtf.strip() else []
+    header = rtf[:header_end]
+
+    # Split body on \page (possibly followed by \par or whitespace).
+    body = rtf[header_end:]
+    chunks = re.split(r"\\page\b[\\]?(?:par\b)?", body)
+
+    pages: list[str] = []
+    for chunk in chunks:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        # Ensure each chunk ends with a closing brace matching the header open.
+        if not chunk.endswith("}"):
+            chunk += "}"
+        pages.append(header + chunk)
+
+    return pages if pages else [rtf]
+
+
+def _find_pandoc() -> str | None:
+    """Return the path to the bundled or system pandoc executable, or None."""
+    import shutil
+    bundled = Path(__file__).parent.parent / "tools" / "pandoc.exe"
+    if bundled.exists():
+        return str(bundled)
+    return shutil.which("pandoc")
