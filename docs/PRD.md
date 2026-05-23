@@ -3,7 +3,7 @@
 **Version:** 1.6
 **Date:** 2026-04-04
 **Status:** Active
-**Owner:** DeenadayalanMoodley
+**Owner:** Deenadayalan Moodley
 
 ### Change History
 
