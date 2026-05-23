@@ -128,8 +128,28 @@ ID_SPEECH_SETTINGS       = wx.NewIdRef()
 # ---------------------------------------------------------------------------
 # Scan menu
 # ---------------------------------------------------------------------------
-ID_SCAN_DOCUMENT = wx.NewIdRef()
-ID_SCAN_CAMERA   = wx.NewIdRef()
+ID_SCAN_DOCUMENT       = wx.NewIdRef()
+ID_SCAN_CAMERA         = wx.NewIdRef()
+ID_SCAN_ONLY           = wx.NewIdRef()   # Acquire images, no OCR
+ID_SCAN_AND_RECOGNIZE  = wx.NewIdRef()   # Acquire images + OCR
+ID_RECOGNIZE_ONLY      = wx.NewIdRef()   # OCR existing images (opens OcrRunnerDialog)
+ID_SCAN_BEFORE         = wx.NewIdRef()   # Insert scanned page before current
+ID_SCAN_AFTER          = wx.NewIdRef()   # Insert scanned page after current
+ID_SCAN_AT_BEGIN       = wx.NewIdRef()   # Insert at document beginning
+ID_SCAN_AT_END         = wx.NewIdRef()   # Insert at document end
+ID_SCAN_OCR_LANG_MGR   = wx.NewIdRef()   # Manage OCR language packs
+
+# ---------------------------------------------------------------------------
+# Speech menu — bidirectional navigation
+# ---------------------------------------------------------------------------
+ID_SPEECH_PREV_WORD      = wx.NewIdRef()
+ID_SPEECH_NEXT_WORD      = wx.NewIdRef()
+ID_SPEECH_PREV_LINE      = wx.NewIdRef()
+ID_SPEECH_NEXT_LINE      = wx.NewIdRef()
+ID_SPEECH_PREV_SENTENCE  = wx.NewIdRef()
+ID_SPEECH_NEXT_SENTENCE  = wx.NewIdRef()
+ID_SPEECH_PREV_PARAGRAPH = wx.NewIdRef()
+ID_SPEECH_NEXT_PARAGRAPH = wx.NewIdRef()
 
 # ---------------------------------------------------------------------------
 # View menu — page sidebar and document view modes

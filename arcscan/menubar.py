@@ -271,31 +271,57 @@ def _build_pages_menu(frame: wx.Frame) -> wx.Menu:
 def _build_speech_menu(frame: wx.Frame) -> wx.Menu:
     m = wx.Menu()
 
-    m.Append(ID.ID_SPEECH_READ_ALL,       "Read &All\tCtrl+F5",       "Read the entire document aloud")
-    m.Append(ID.ID_SPEECH_READ_CURSOR,    "Read from &Cursor\tF5",    "Read from the cursor to end")
-    m.Append(ID.ID_SPEECH_STOP,           "&Stop\tEscape",            "Stop reading")
+    m.Append(ID.ID_SPEECH_READ_ALL,       "Read &All\tCtrl+F5",          "Read the entire document aloud")
+    m.Append(ID.ID_SPEECH_READ_CURSOR,    "Read from &Cursor\tF5",       "Read from the cursor to end")
+    m.Append(ID.ID_SPEECH_STOP,           "&Stop\tEscape",               "Stop reading")
     m.Append(ID.ID_SPEECH_PAUSE,          "&Pause / Resume\tCtrl+Space", "Pause or resume reading")
     m.AppendSeparator()
-    m.Append(ID.ID_SPEECH_READ_CHAR,      "Read &Character",          "Read the character at the cursor")
-    m.Append(ID.ID_SPEECH_READ_WORD,      "Read &Word",               "Read the word at the cursor")
-    m.Append(ID.ID_SPEECH_READ_LINE,      "Read &Line",               "Read the current line")
-    m.Append(ID.ID_SPEECH_READ_SENTENCE,  "Read Se&ntence",           "Read the current sentence")
-    m.Append(ID.ID_SPEECH_READ_PARAGRAPH, "Read &Paragraph",          "Read the current paragraph")
-    m.Append(ID.ID_SPEECH_READ_PAGE,      "Read Pa&ge",               "Read the current page")
-    m.AppendSeparator()
-    m.Append(ID.ID_SPEECH_SETTINGS,       "Speech &Settings...",      "Configure voices, rate, pitch, and more")
 
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_all,       id=ID.ID_SPEECH_READ_ALL)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_cursor,    id=ID.ID_SPEECH_READ_CURSOR)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_stop,           id=ID.ID_SPEECH_STOP)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_pause,          id=ID.ID_SPEECH_PAUSE)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_char,      id=ID.ID_SPEECH_READ_CHAR)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_word,      id=ID.ID_SPEECH_READ_WORD)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_line,      id=ID.ID_SPEECH_READ_LINE)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_sentence,  id=ID.ID_SPEECH_READ_SENTENCE)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_paragraph, id=ID.ID_SPEECH_READ_PARAGRAPH)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_read_page,      id=ID.ID_SPEECH_READ_PAGE)
-    frame.Bind(wx.EVT_MENU, frame.on_speech_settings,       id=ID.ID_SPEECH_SETTINGS)
+    # Forward reading at each granularity
+    m.Append(ID.ID_SPEECH_READ_CHAR,      "Read &Character",             "Read the character at the cursor")
+    m.Append(ID.ID_SPEECH_READ_WORD,      "Read &Word",                  "Read the word at the cursor")
+    m.Append(ID.ID_SPEECH_READ_LINE,      "Read &Line",                  "Read the current line")
+    m.Append(ID.ID_SPEECH_READ_SENTENCE,  "Read Se&ntence",              "Read the current sentence")
+    m.Append(ID.ID_SPEECH_READ_PARAGRAPH, "Read &Paragraph",             "Read the current paragraph")
+    m.Append(ID.ID_SPEECH_READ_PAGE,      "Read Pa&ge",                  "Read the current page")
+    m.AppendSeparator()
+
+    # Backward navigation
+    m.Append(ID.ID_SPEECH_PREV_WORD,      "Previous &Word\tAlt+Left",    "Move to and read the previous word")
+    m.Append(ID.ID_SPEECH_NEXT_WORD,      "Ne&xt Word\tAlt+Right",       "Move to and read the next word")
+    m.Append(ID.ID_SPEECH_PREV_LINE,      "Previous L&ine\tAlt+Up",      "Move to and read the previous line")
+    m.Append(ID.ID_SPEECH_NEXT_LINE,      "Next Li&ne\tAlt+Down",        "Move to and read the next line")
+    m.Append(ID.ID_SPEECH_PREV_SENTENCE,  "Previous Se&ntence\tCtrl+Shift+[",
+             "Move to and read the previous sentence")
+    m.Append(ID.ID_SPEECH_NEXT_SENTENCE,  "Next Sente&nce\tCtrl+Shift+]",
+             "Move to and read the next sentence")
+    m.Append(ID.ID_SPEECH_PREV_PARAGRAPH, "Previous Para&graph\tCtrl+Shift+{",
+             "Move to and read the previous paragraph")
+    m.Append(ID.ID_SPEECH_NEXT_PARAGRAPH, "Next Paragr&aph\tCtrl+Shift+}",
+             "Move to and read the next paragraph")
+    m.AppendSeparator()
+
+    m.Append(ID.ID_SPEECH_SETTINGS, "Speech &Settings...", "Configure voices, rate, pitch, and more")
+
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_all,        id=ID.ID_SPEECH_READ_ALL)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_cursor,     id=ID.ID_SPEECH_READ_CURSOR)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_stop,            id=ID.ID_SPEECH_STOP)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_pause,           id=ID.ID_SPEECH_PAUSE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_char,       id=ID.ID_SPEECH_READ_CHAR)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_word,       id=ID.ID_SPEECH_READ_WORD)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_line,       id=ID.ID_SPEECH_READ_LINE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_sentence,   id=ID.ID_SPEECH_READ_SENTENCE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_paragraph,  id=ID.ID_SPEECH_READ_PARAGRAPH)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_read_page,       id=ID.ID_SPEECH_READ_PAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_prev_word,       id=ID.ID_SPEECH_PREV_WORD)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_next_word,       id=ID.ID_SPEECH_NEXT_WORD)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_prev_line,       id=ID.ID_SPEECH_PREV_LINE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_next_line,       id=ID.ID_SPEECH_NEXT_LINE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_prev_sentence,   id=ID.ID_SPEECH_PREV_SENTENCE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_next_sentence,   id=ID.ID_SPEECH_NEXT_SENTENCE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_prev_paragraph,  id=ID.ID_SPEECH_PREV_PARAGRAPH)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_next_paragraph,  id=ID.ID_SPEECH_NEXT_PARAGRAPH)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_settings,        id=ID.ID_SPEECH_SETTINGS)
 
     return m
 
@@ -303,15 +329,57 @@ def _build_speech_menu(frame: wx.Frame) -> wx.Menu:
 def _build_scan_menu(frame: wx.Frame) -> wx.Menu:
     m = wx.Menu()
 
+    # Primary scan entry-point (opens full ScanDialog)
     m.Append(ID.ID_SCAN_DOCUMENT,
              "Scan &Document...\tCtrl+Shift+Q",
-             "Scan using a flatbed or ADF scanner")
+             "Open the scan dialog with all options")
+    m.AppendSeparator()
+
+    # Operation types
+    m.Append(ID.ID_SCAN_ONLY,
+             "Scan &Only...",
+             "Acquire page images without running OCR")
+    m.Append(ID.ID_SCAN_AND_RECOGNIZE,
+             "Scan and &Recognize...",
+             "Acquire page images and run OCR")
+    m.Append(ID.ID_RECOGNIZE_ONLY,
+             "Recognize &Pages...",
+             "Run OCR on existing image pages")
+    m.AppendSeparator()
+
+    # Insertion positions
+    m.Append(ID.ID_SCAN_BEFORE,
+             "Scan &Before Current Page",
+             "Insert scanned page(s) before the current page")
+    m.Append(ID.ID_SCAN_AFTER,
+             "Scan &After Current Page",
+             "Insert scanned page(s) after the current page")
+    m.Append(ID.ID_SCAN_AT_BEGIN,
+             "Scan at &Beginning",
+             "Insert scanned page(s) at the start of the document")
+    m.Append(ID.ID_SCAN_AT_END,
+             "Scan at &End",
+             "Insert scanned page(s) at the end of the document")
+    m.AppendSeparator()
+
+    # Camera and language management
     m.Append(ID.ID_SCAN_CAMERA,
              "Capture from &Camera...\tCtrl+Shift+C",
              "Capture a page image using a webcam")
+    m.Append(ID.ID_SCAN_OCR_LANG_MGR,
+             "Manage OCR &Languages...",
+             "Install or remove Tesseract language packs")
 
-    frame.Bind(wx.EVT_MENU, frame.on_scan_document, id=ID.ID_SCAN_DOCUMENT)
-    frame.Bind(wx.EVT_MENU, frame.on_scan_camera,   id=ID.ID_SCAN_CAMERA)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_document,       id=ID.ID_SCAN_DOCUMENT)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_only,           id=ID.ID_SCAN_ONLY)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_and_recognize,  id=ID.ID_SCAN_AND_RECOGNIZE)
+    frame.Bind(wx.EVT_MENU, frame.on_recognize_only,      id=ID.ID_RECOGNIZE_ONLY)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_before,         id=ID.ID_SCAN_BEFORE)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_after,          id=ID.ID_SCAN_AFTER)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_at_begin,       id=ID.ID_SCAN_AT_BEGIN)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_at_end,         id=ID.ID_SCAN_AT_END)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_camera,         id=ID.ID_SCAN_CAMERA)
+    frame.Bind(wx.EVT_MENU, frame.on_scan_ocr_lang_mgr,  id=ID.ID_SCAN_OCR_LANG_MGR)
 
     return m
 

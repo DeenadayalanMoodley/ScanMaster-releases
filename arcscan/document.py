@@ -53,6 +53,10 @@ class DocumentPage:
         Tesseract language code string (e.g. ``"eng"`` or ``"eng+afr"``).
     is_dirty : bool
         ``True`` if the page has unsaved changes.
+    layout_blocks : dict
+        Structured layout detection results from the last OCR or PDF import.
+        Shape: ``{"mediabox": (w, h), "text_blocks": [...], "image_blocks": [...], "drawings": [...]}``.
+        Not persisted to AXF (derived on import/OCR).
     """
 
     page_number: int
@@ -60,6 +64,7 @@ class DocumentPage:
     rtf_content: str = BLANK_RTF
     ocr_language: str = "eng"
     is_dirty: bool = False
+    layout_blocks: dict = field(default_factory=dict)
 
 
 class ArcScanDocument:
@@ -333,39 +338,119 @@ class ArcScanDocument:
             doc.add_page(rtf=page_rtf)
         return doc
 
-    @classmethod
-    def from_pdf_pymupdf(cls, path: str) -> "ArcScanDocument | None":
-        """Import a PDF via PyMuPDF; each PDF page becomes a :class:`DocumentPage`.
+    @staticmethod
+    def pdf_check_text(path: str) -> tuple[int, int]:
+        """Return ``(total_pages, pages_with_text)`` for a PDF.
 
-        The page image is rendered at ~144 DPI.  Page text is extracted and
-        stored as the RTF body.  Returns ``None`` if PyMuPDF is unavailable.
+        A page is counted as having extractable text when it has ≥ 50
+        characters after stripping whitespace.  Returns ``(0, 0)`` if
+        PyMuPDF is unavailable or the file cannot be opened.
         """
         try:
-            import fitz  # PyMuPDF  # type: ignore[import]
+            import fitz  # type: ignore[import]
+            doc = fitz.open(path)
+            total = len(doc)
+            with_text = sum(
+                1 for p in doc if len(p.get_text("text").strip()) >= 50
+            )
+            doc.close()
+            return total, with_text
+        except Exception:
+            return 0, 0
+
+    @classmethod
+    def from_pdf_with_options(
+        cls,
+        path: str,
+        method: str = "auto",
+        ocr_engine: str = "tesseract",
+        ocr_lang: str = "eng",
+        dpi: int = 150,
+        progress_callback=None,
+    ) -> "ArcScanDocument | None":
+        """Import a PDF with user-specified text-extraction method.
+
+        Parameters
+        ----------
+        method:
+            ``"auto"`` — text extraction when available, else OCR.
+            ``"text"`` — always use PyMuPDF text extraction.
+            ``"tesseract"`` — always OCR with Tesseract.
+            ``"paddle"`` — always OCR with PaddleOCR.
+        ocr_engine:
+            Fallback engine for ``"auto"`` mode (``"tesseract"`` or ``"paddle"``).
+        ocr_lang:
+            Tesseract language code (e.g. ``"eng"``).
+        dpi:
+            Render resolution for page images (75 / 150 / 300).
+        progress_callback:
+            Optional ``callable(current_page: int, total: int)`` called for
+            each page processed.  Runs on the caller's thread.
+        """
+        try:
+            import fitz  # type: ignore[import]
         except ImportError:
             return None
         try:
             doc_pdf = fitz.open(path)
         except Exception:
             return None
+
+        from arcscan.ocr_utils import ocr_image, detect_pdf_page_elements
+
+        scale = dpi / 72.0
         doc = cls(title=Path(path).stem)
         doc.pages = []
-        for pdf_page in doc_pdf:
+        total = len(doc_pdf)
+
+        for page_num, pdf_page in enumerate(doc_pdf):
+            if progress_callback is not None:
+                try:
+                    progress_callback(page_num + 1, total)
+                except Exception:
+                    pass
             try:
-                mat = fitz.Matrix(2, 2)   # 2× scale ≈ 144 DPI
+                mat = fitz.Matrix(scale, scale)
                 pix = pdf_page.get_pixmap(matrix=mat)
                 try:
                     from PIL import Image
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                 except Exception:
                     img = None
-                text = pdf_page.get_text()
+
+                elements = detect_pdf_page_elements(pdf_page)
+                extracted_text = pdf_page.get_text("text")
+                page_has_text = len(extracted_text.strip()) >= 50
+
+                if method == "text":
+                    text = extracted_text
+                elif method == "tesseract":
+                    text = ocr_image(img, "tesseract", ocr_lang) if img else extracted_text
+                elif method == "paddle":
+                    text = ocr_image(img, "paddle", ocr_lang) if img else extracted_text
+                else:  # "auto"
+                    if page_has_text:
+                        text = extracted_text
+                    else:
+                        text = ocr_image(img, ocr_engine, ocr_lang) if img else ""
+
+                page = doc.add_page(image=img, rtf=_plain_text_to_rtf(text))
+                page.layout_blocks = elements
             except Exception:
-                img  = None
-                text = ""
-            doc.add_page(image=img, rtf=_plain_text_to_rtf(text))
+                doc.add_page(image=None, rtf=BLANK_RTF)
+
         doc_pdf.close()
         return doc
+
+    @classmethod
+    def from_pdf_pymupdf(cls, path: str) -> "ArcScanDocument | None":
+        """Import a PDF via PyMuPDF using text extraction (fast path).
+
+        Each PDF page becomes one :class:`DocumentPage`.  Delegates to
+        :meth:`from_pdf_with_options` with ``method="text"``.
+        Returns ``None`` if PyMuPDF is unavailable.
+        """
+        return cls.from_pdf_with_options(path, method="text")
 
     def export_via_pandoc(self, path: str, to_format: str) -> bool:
         """Export all pages to *path* via pypandoc.

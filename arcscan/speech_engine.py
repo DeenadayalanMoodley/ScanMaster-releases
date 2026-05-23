@@ -339,6 +339,82 @@ class SAPIEngine:
         self.speak(text if text.strip() else "page is empty")
 
     # ------------------------------------------------------------------
+    # Bidirectional navigation helpers
+    # ------------------------------------------------------------------
+
+    def speak_prev_word(self, editor) -> None:
+        """Move caret to the previous word and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _prev_word_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        word = _word_at(text, new_pos)
+        self.speak(word if word else "blank")
+
+    def speak_next_word(self, editor) -> None:
+        """Move caret to the next word and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _next_word_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        word = _word_at(text, new_pos)
+        self.speak(word if word else "blank")
+
+    def speak_prev_line(self, editor) -> None:
+        """Move caret to the start of the previous line and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _prev_line_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        line = _line_at(text, new_pos)
+        self.speak(line.strip() if line and line.strip() else "blank line")
+
+    def speak_next_line(self, editor) -> None:
+        """Move caret to the start of the next line and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _next_line_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        line = _line_at(text, new_pos)
+        self.speak(line.strip() if line and line.strip() else "blank line")
+
+    def speak_prev_sentence(self, editor) -> None:
+        """Move caret to the previous sentence and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _prev_sentence_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        sent = _sentence_at(text, new_pos)
+        self.speak(sent if sent else "blank")
+
+    def speak_next_sentence(self, editor) -> None:
+        """Move caret to the next sentence and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _next_sentence_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        sent = _sentence_at(text, new_pos)
+        self.speak(sent if sent else "blank")
+
+    def speak_prev_paragraph(self, editor) -> None:
+        """Move caret to the previous paragraph and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _prev_paragraph_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        para = _paragraph_at(text, new_pos)
+        self.speak(para if para else "blank paragraph")
+
+    def speak_next_paragraph(self, editor) -> None:
+        """Move caret to the next paragraph and speak it."""
+        text = editor.GetValue()
+        pos  = editor.GetInsertionPoint()
+        new_pos = _next_paragraph_start(text, pos)
+        editor.SetInsertionPoint(new_pos)
+        para = _paragraph_at(text, new_pos)
+        self.speak(para if para else "blank paragraph")
+
+    # ------------------------------------------------------------------
     # Pronunciation dictionary
     # ------------------------------------------------------------------
 
@@ -456,3 +532,120 @@ def _paragraph_at(text: str, pos: int) -> str:
         if s <= pos <= e:
             return text[s:e].strip()
     return text[spans[-1][0]:].strip() if spans else ""
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional navigation helpers
+# ---------------------------------------------------------------------------
+
+def _prev_word_start(text: str, pos: int) -> int:
+    """Return the start position of the word before *pos*."""
+    if not text or pos <= 0:
+        return 0
+    p = pos - 1
+    # Skip back over any trailing non-word chars
+    while p > 0 and not (text[p].isalnum() or text[p] == "'"):
+        p -= 1
+    # Skip back over the word
+    while p > 0 and (text[p - 1].isalnum() or text[p - 1] == "'"):
+        p -= 1
+    return max(0, p)
+
+
+def _next_word_start(text: str, pos: int) -> int:
+    """Return the start position of the next word after *pos*."""
+    if not text:
+        return 0
+    p = pos
+    # Skip forward over current word characters
+    while p < len(text) and (text[p].isalnum() or text[p] == "'"):
+        p += 1
+    # Skip forward over non-word characters to reach the next word
+    while p < len(text) and not (text[p].isalnum() or text[p] == "'"):
+        p += 1
+    return min(p, len(text))
+
+
+def _prev_line_start(text: str, pos: int) -> int:
+    """Return the start position of the line before the one containing *pos*."""
+    if not text or pos <= 0:
+        return 0
+    # Find start of current line
+    cur_start = text.rfind("\n", 0, pos)
+    cur_start = 0 if cur_start < 0 else cur_start + 1
+    if cur_start <= 0:
+        return 0
+    # Find start of previous line
+    prev_end = cur_start - 1   # the \n before current line
+    prev_start = text.rfind("\n", 0, prev_end)
+    return 0 if prev_start < 0 else prev_start + 1
+
+
+def _next_line_start(text: str, pos: int) -> int:
+    """Return the start position of the line after the one containing *pos*."""
+    if not text:
+        return 0
+    nl = text.find("\n", pos)
+    if nl < 0 or nl + 1 >= len(text):
+        return len(text)
+    return nl + 1
+
+
+def _sentence_boundaries(text: str) -> list[int]:
+    """Return sorted list of sentence-start positions (including 0 and len)."""
+    bounds = [0]
+    for m in re.finditer(r"[.!?]+\s+", text):
+        bounds.append(m.end())
+    bounds.append(len(text))
+    return bounds
+
+
+def _prev_sentence_start(text: str, pos: int) -> int:
+    """Return the start position of the sentence before the one at *pos*."""
+    bounds = _sentence_boundaries(text)
+    # Find which sentence contains pos
+    for i in range(len(bounds) - 1):
+        if bounds[i] <= pos < bounds[i + 1]:
+            # Return start of previous sentence
+            return bounds[max(0, i - 1)]
+    return bounds[-2] if len(bounds) >= 2 else 0
+
+
+def _next_sentence_start(text: str, pos: int) -> int:
+    """Return the start position of the next sentence after *pos*."""
+    bounds = _sentence_boundaries(text)
+    for i in range(len(bounds) - 1):
+        if bounds[i] <= pos < bounds[i + 1]:
+            return bounds[min(i + 1, len(bounds) - 1)]
+    return len(text)
+
+
+def _paragraph_spans(text: str) -> list[tuple[int, int]]:
+    """Return list of (start, end) for each paragraph."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for m in re.finditer(r"\n+", text):
+        spans.append((start, m.start()))
+        start = m.end()
+    spans.append((start, len(text)))
+    return spans
+
+
+def _prev_paragraph_start(text: str, pos: int) -> int:
+    """Return the start position of the paragraph before the one at *pos*."""
+    spans = _paragraph_spans(text)
+    for i, (s, e) in enumerate(spans):
+        if s <= pos <= e:
+            return spans[max(0, i - 1)][0]
+    return 0
+
+
+def _next_paragraph_start(text: str, pos: int) -> int:
+    """Return the start position of the paragraph after the one at *pos*."""
+    spans = _paragraph_spans(text)
+    for i, (s, e) in enumerate(spans):
+        if s <= pos <= e:
+            if i + 1 < len(spans):
+                return spans[i + 1][0]
+            return len(text)
+    return len(text)

@@ -23,6 +23,7 @@ Layout strategy::
 """
 
 import os
+import threading
 import wx
 import wx.adv
 import wx.aui
@@ -57,6 +58,8 @@ from arcscan.dialogs          import (
     DictionaryLookupDialog,
     GrammarResultsDialog,
     AIAssistantDialog,
+    PdfImportDialog,
+    OcrRunnerDialog,
 )
 from arcscan.printing         import ArcScanPrintout
 from arcscan.speech_engine    import SAPIEngine
@@ -288,6 +291,21 @@ class MainFrame(wx.Frame):
 
     def _open_file_in_tab(self, path: str) -> None:
         ext = os.path.splitext(path)[1].lower()
+
+        if ext == ".pdf":
+            self._open_pdf_with_dialog(path)
+            return
+
+        if ext in (".docx", ".odt", ".html", ".htm"):
+            # Pandoc conversion on a background thread to avoid UI freeze.
+            self._statusbar.set_status(f"Opening {os.path.basename(path)}…")
+            threading.Thread(
+                target=self._pandoc_open_worker,
+                args=(path,),
+                daemon=True,
+            ).start()
+            return
+
         doc = None
         if ext == ".axf":
             d = ArcScanDocument()
@@ -297,21 +315,9 @@ class MainFrame(wx.Frame):
             doc = ArcScanDocument.from_rtf_file(path)
         elif ext == ".txt":
             doc = ArcScanDocument.from_txt_file(path)
-        elif ext in (".docx", ".odt", ".html", ".htm"):
-            doc = ArcScanDocument.from_pandoc(path)
-        elif ext == ".pdf":
-            doc = ArcScanDocument.from_pdf_pymupdf(path)
-            if doc is None:
-                # Fall back to Pandoc for text-based PDFs.
-                doc = ArcScanDocument.from_pandoc(path)
 
         if doc is not None:
-            view = self._new_tab(doc)
-            self._update_tab_title(view)
-            self._db.add_recent_file(path)
-            self._file_history.AddFileToHistory(path)
-            self._update_title()
-            self._statusbar.set_status(os.path.basename(path))
+            self._finish_file_open(path, doc)
         else:
             # Fallback: raw load via RICHEDIT
             d = ArcScanDocument(title=os.path.splitext(os.path.basename(path))[0])
@@ -333,6 +339,82 @@ class MainFrame(wx.Frame):
                     f"Could not open:\n{path}",
                     APP_NAME, wx.OK | wx.ICON_ERROR, self,
                 )
+
+    def _open_pdf_with_dialog(self, path: str) -> None:
+        """Show PdfImportDialog then load the PDF on a background thread."""
+        try:
+            total, with_text = ArcScanDocument.pdf_check_text(path)
+        except Exception:
+            total, with_text = 0, 0
+        if total == 0:
+            wx.MessageBox(
+                f"Could not read PDF:\n{path}",
+                APP_NAME, wx.OK | wx.ICON_ERROR, self,
+            )
+            return
+        dlg = PdfImportDialog(self, total, with_text)
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        method   = dlg.get_method()
+        ocr_lang = dlg.get_ocr_lang()
+        dpi      = dlg.get_dpi()
+        dlg.Destroy()
+        self._statusbar.set_status(f"Opening {os.path.basename(path)}…")
+        threading.Thread(
+            target=self._pdf_open_worker,
+            args=(path, method, ocr_lang, dpi),
+            daemon=True,
+        ).start()
+
+    def _pdf_open_worker(
+        self, path: str, method: str, ocr_lang: str, dpi: int,
+    ) -> None:
+        def _progress(cur: int, total: int) -> None:
+            wx.CallAfter(
+                self._statusbar.set_status,
+                f"Importing page {cur} of {total}…",
+            )
+        try:
+            doc = ArcScanDocument.from_pdf_with_options(
+                path,
+                method=method,
+                ocr_lang=ocr_lang,
+                dpi=dpi,
+                progress_callback=_progress,
+            )
+        except Exception as exc:
+            wx.CallAfter(
+                wx.MessageBox,
+                f"Failed to open PDF:\n{exc}",
+                APP_NAME, wx.OK | wx.ICON_ERROR,
+            )
+            wx.CallAfter(self._statusbar.set_status, "")
+            return
+        wx.CallAfter(self._finish_file_open, path, doc)
+
+    def _pandoc_open_worker(self, path: str) -> None:
+        try:
+            doc = ArcScanDocument.from_pandoc(path)
+        except Exception:
+            doc = None
+        wx.CallAfter(self._finish_file_open, path, doc)
+
+    def _finish_file_open(self, path: str, doc) -> None:
+        """Called on the UI thread once a document has been loaded."""
+        if doc is not None:
+            view = self._new_tab(doc)
+            self._update_tab_title(view)
+            self._db.add_recent_file(path)
+            self._file_history.AddFileToHistory(path)
+            self._update_title()
+            self._statusbar.set_status(os.path.basename(path))
+        else:
+            wx.MessageBox(
+                f"Could not open:\n{path}",
+                APP_NAME, wx.OK | wx.ICON_ERROR, self,
+            )
+            self._statusbar.set_status("")
 
     # ------------------------------------------------------------------
     # Persistence
@@ -1245,18 +1327,147 @@ class MainFrame(wx.Frame):
             self._speech.reload_pronunciation(self._db)
         dlg.Destroy()
 
+    # --- Speech bidirectional navigation --------------------------------
+
+    def on_speech_prev_word(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_prev_word(e)
+
+    def on_speech_next_word(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_next_word(e)
+
+    def on_speech_prev_line(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_prev_line(e)
+
+    def on_speech_next_line(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_next_line(e)
+
+    def on_speech_prev_sentence(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_prev_sentence(e)
+
+    def on_speech_next_sentence(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_next_sentence(e)
+
+    def on_speech_prev_paragraph(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_prev_paragraph(e)
+
+    def on_speech_next_paragraph(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e and self._speech.is_available():
+            self._speech.speak_next_paragraph(e)
+
     # --- Scan handlers ------------------------------------------------
 
-    def on_scan_document(self, _event=None) -> None:
-        dlg = ScanDialog(self, self._db)
-        if dlg.ShowModal() == wx.ID_OK:
-            pages = dlg.get_pages()
-            new_doc = dlg.new_document_requested()
-            dlg.Destroy()
+    # ------------------------------------------------------------------
+    # Scan helpers
+    # ------------------------------------------------------------------
+
+    def _open_scan_dialog(
+        self,
+        op_type: str = "Scan and Recognize",
+        insert_pos: str = "After current page",
+    ) -> None:
+        """Open the ScanDialog, pre-selecting operation type and insertion position."""
+        view = self._get_active_view()
+        doc  = view.get_document() if view else None
+        idx  = doc.current_page_index if doc else 0
+
+        def _on_bg_done(pages: list[dict], new_document: bool) -> None:
             if pages:
-                self._insert_scanned_pages(pages, new_doc)
+                self._insert_scanned_pages(pages, new_document, insert_pos)
+
+        dlg = ScanDialog(
+            self, self._db,
+            result_callback=_on_bg_done,
+            document=doc,
+            current_page_idx=idx,
+        )
+        # Pre-select the requested operation type
+        for rb, m in zip(dlg._rb_op, dlg._OP_TYPES):
+            if m == op_type:
+                rb.SetValue(True)
+                dlg._on_op_type_changed(None)
+                break
+        # Pre-select insertion position
+        for rb, m in zip(dlg._rb_insert, dlg._INSERT_POS):
+            if m == insert_pos:
+                rb.SetValue(True)
+                break
+
+        if dlg.wants_background():
+            dlg.Show()
         else:
-            dlg.Destroy()
+            if dlg.ShowModal() == wx.ID_OK:
+                pages   = dlg.get_pages()
+                new_doc = dlg.new_document_requested()
+                dlg.Destroy()
+                if pages:
+                    self._insert_scanned_pages(pages, new_doc, insert_pos)
+            else:
+                # "Recognize Only" was selected — open OcrRunnerDialog instead
+                if any(
+                    rb.GetValue() and m == "Recognize Only"
+                    for rb, m in zip(dlg._rb_op, dlg._OP_TYPES)
+                ):
+                    dlg.Destroy()
+                    self.on_recognize_only()
+                else:
+                    dlg.Destroy()
+
+    def on_scan_document(self, _event=None) -> None:
+        self._open_scan_dialog()
+
+    def on_scan_only(self, _event=None) -> None:
+        self._open_scan_dialog(op_type="Scan Only")
+
+    def on_scan_and_recognize(self, _event=None) -> None:
+        self._open_scan_dialog(op_type="Scan and Recognize")
+
+    def on_recognize_only(self, _event=None) -> None:
+        view = self._get_active_view()
+        if view is None:
+            wx.MessageBox("No document is open.", APP_NAME,
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        doc = view.get_document()
+        dlg = OcrRunnerDialog(
+            self, doc,
+            current_idx=doc.current_page_index,
+            on_complete=view.update_page_content,
+        )
+        dlg.Show()
+
+    def on_scan_before(self, _event=None) -> None:
+        self._open_scan_dialog(insert_pos="Before current page")
+
+    def on_scan_after(self, _event=None) -> None:
+        self._open_scan_dialog(insert_pos="After current page")
+
+    def on_scan_at_begin(self, _event=None) -> None:
+        self._open_scan_dialog(insert_pos="At beginning")
+
+    def on_scan_at_end(self, _event=None) -> None:
+        self._open_scan_dialog(insert_pos="At end")
+
+    def on_scan_ocr_lang_mgr(self, _event=None) -> None:
+        dlg = PreferencesDialog(self, self._db)
+        dlg.select_tab("OCR")
+        if dlg.ShowModal() == wx.ID_OK:
+            dlg.save_prefs()
+        dlg.Destroy()
 
     def on_scan_camera(self, _event=None) -> None:
         dlg = CameraDialog(self, self._db)
@@ -1268,8 +1479,24 @@ class MainFrame(wx.Frame):
         else:
             dlg.Destroy()
 
-    def _insert_scanned_pages(self, pages: list[dict], new_document: bool) -> None:
-        """Insert scanned page dicts into the current or a new document tab."""
+    def _insert_scanned_pages(
+        self,
+        pages: list[dict],
+        new_document: bool,
+        insert_pos: str = "After current page",
+    ) -> None:
+        """Insert scanned page dicts into the current or a new document tab.
+
+        Parameters
+        ----------
+        pages:
+            List of ``{"image": PIL.Image|None, "text": str}`` dicts.
+        new_document:
+            When True, always open a new tab.
+        insert_pos:
+            One of ``"After current page"``, ``"Before current page"``,
+            ``"At beginning"``, ``"At end"``.
+        """
         from arcscan.document import BLANK_RTF
 
         def _plain_to_rtf(text: str) -> str:
@@ -1291,27 +1518,38 @@ class MainFrame(wx.Frame):
 
         if new_document or self._get_active_view() is None:
             doc = ArcScanDocument(title=self._next_untitled_title())
-            # Replace the default blank page with the first scanned page.
             first = pages[0]
             doc.pages[0].image       = first["image"]
-            doc.pages[0].rtf_content = _plain_to_rtf(first["text"])
+            doc.pages[0].rtf_content = _plain_to_rtf(first.get("text", ""))
             doc.pages[0].is_dirty    = True
             for p in pages[1:]:
-                doc.add_page(image=p["image"], rtf=_plain_to_rtf(p["text"]))
+                doc.add_page(image=p["image"], rtf=_plain_to_rtf(p.get("text", "")))
             view = self._new_tab(doc)
         else:
             view = self._get_active_view()
             view.save_current_page()
-            doc   = view.get_document()
-            start = doc.current_page_index + 1
+            doc = view.get_document()
+
+            # Determine insertion index based on position
+            cur = doc.current_page_index
+            if insert_pos == "Before current page":
+                start = cur
+            elif insert_pos == "At beginning":
+                start = 0
+            elif insert_pos == "At end":
+                start = doc.page_count  # append
+            else:  # "After current page" (default)
+                start = cur + 1
+
             for i, p in enumerate(pages):
                 doc.insert_page(
                     start + i,
                     image=p["image"],
-                    rtf=_plain_to_rtf(p["text"]),
+                    rtf=_plain_to_rtf(p.get("text", "")),
                 )
             self._sidebar.refresh(doc)
-            view.go_to_page(start)
+            nav_to = min(start, doc.page_count - 1)
+            view.go_to_page(nav_to)
 
         self._statusbar.set_page(
             doc.current_page_index + 1, doc.page_count

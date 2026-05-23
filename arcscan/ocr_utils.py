@@ -200,6 +200,195 @@ def ocr_with_paddle(image, lang: str = "en") -> str:
         return ""
 
 
+def list_tesseract_langs() -> list[str]:
+    """Return sorted list of installed Tesseract language codes.
+
+    Runs ``tesseract --list-langs`` and parses the output.
+    Falls back to ``["eng"]`` if Tesseract is unavailable.
+    """
+    tess = _find_tesseract()
+    if not tess:
+        return ["eng"]
+    try:
+        result = subprocess.run(
+            [tess, "--list-langs"],
+            capture_output=True, text=True, timeout=10,
+        )
+        langs: list[str] = []
+        for line in (result.stderr + result.stdout).splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            lo = line.lower()
+            if lo.startswith("list") or lo.startswith("tess") or lo.startswith("error"):
+                continue
+            langs.append(line)
+        return sorted(set(langs)) if langs else ["eng"]
+    except Exception:
+        return ["eng"]
+
+
+def detect_pdf_page_elements(pdf_page) -> dict:
+    """Return structured layout info for a PyMuPDF page.
+
+    Returns a dict with keys ``mediabox``, ``text_blocks``,
+    ``image_blocks``, and ``drawings``.
+    """
+    result: dict = {
+        "mediabox":    (0, 0),
+        "text_blocks": [],
+        "image_blocks": [],
+        "drawings":    [],
+    }
+    try:
+        rect = pdf_page.rect
+        result["mediabox"] = (rect.width, rect.height)
+        for b in pdf_page.get_text("blocks"):
+            if len(b) < 7:
+                continue
+            bbox = (b[0], b[1], b[2], b[3])
+            if b[6] == 0:   # text block
+                result["text_blocks"].append({"bbox": bbox, "text": b[4]})
+            elif b[6] == 1:  # image block
+                result["image_blocks"].append({"bbox": bbox})
+        for path in pdf_page.get_drawings()[:20]:
+            r = path.get("rect")
+            if r is not None:
+                result["drawings"].append({"rect": (r.x0, r.y0, r.x1, r.y1)})
+    except Exception:
+        pass
+    return result
+
+
+def detect_image_page_elements(image, lang: str = "eng") -> dict:
+    """Detect text blocks in a PIL image via Tesseract hOCR data.
+
+    Returns the same shape as :func:`detect_pdf_page_elements`.
+    """
+    result: dict = {
+        "mediabox":    (0, 0),
+        "text_blocks": [],
+        "image_blocks": [],
+        "drawings":    [],
+    }
+    try:
+        w, h = image.size
+        result["mediabox"] = (w, h)
+    except Exception:
+        pass
+    try:
+        import pytesseract
+        if TESSERACT_BUNDLED.exists():
+            pytesseract.pytesseract.tesseract_cmd = str(TESSERACT_BUNDLED)
+        data = pytesseract.image_to_data(
+            image, lang=lang, output_type=pytesseract.Output.DICT,
+        )
+        n = len(data["text"])
+        for i in range(n):
+            txt = str(data["text"][i]).strip()
+            try:
+                conf = int(data["conf"][i])
+            except (ValueError, TypeError):
+                conf = -1
+            if not txt or conf < 30:
+                continue
+            x, y, bw, bh = (
+                data["left"][i], data["top"][i],
+                data["width"][i], data["height"][i],
+            )
+            result["text_blocks"].append({
+                "bbox": (x, y, x + bw, y + bh),
+                "text": txt,
+                "conf": conf,
+                "level": data["level"][i],
+            })
+    except Exception:
+        pass
+    return result
+
+
+def preprocess_for_ocr(image, options: dict) -> object:
+    """Apply image-processing corrections to *image* before OCR.
+
+    *options* keys (all optional, default False/None):
+
+    ``deskew``
+        Detect and correct skew angle using Tesseract OSD.
+    ``auto_rotate``
+        Correct 90/180/270° rotation using Tesseract OSD.
+    ``rotation``
+        Explicit rotation in degrees (0, 90, 180, 270).
+    ``despeckle``
+        Apply a 3×3 median filter to reduce noise.
+    ``remove_watermark``
+        Lighten near-white pixels (removes faint watermarks).
+    ``enhance_contrast``
+        Apply ×2 contrast enhancement.
+    """
+    try:
+        from PIL import Image as _PIL, ImageFilter, ImageEnhance
+    except ImportError:
+        return image
+
+    img = image.copy()
+
+    # 1. Auto-rotate / deskew via Tesseract OSD
+    if options.get("auto_rotate") or options.get("deskew"):
+        try:
+            import pytesseract
+            if TESSERACT_BUNDLED.exists():
+                pytesseract.pytesseract.tesseract_cmd = str(TESSERACT_BUNDLED)
+            osd = pytesseract.image_to_osd(img, output_type=pytesseract.Output.DICT)
+            if options.get("auto_rotate"):
+                angle = int(osd.get("rotate", 0))
+                if angle:
+                    img = img.rotate(-angle, expand=True)
+            if options.get("deskew"):
+                skew = float(osd.get("orientation_conf", 0))
+                script_deg = float(osd.get("script", 0)) if isinstance(osd.get("script"), (int, float)) else 0
+                # Use deskew angle if confidence is reasonable
+                if abs(skew) < 15 and abs(skew) > 0.1:
+                    img = img.rotate(skew, expand=True, fillcolor=255)
+        except Exception:
+            pass
+
+    # 2. Explicit rotation
+    rot = options.get("rotation", 0)
+    if rot and rot != 0:
+        try:
+            img = img.rotate(-int(rot), expand=True)
+        except Exception:
+            pass
+
+    # 3. Remove watermark — lighten near-white content
+    if options.get("remove_watermark"):
+        try:
+            import numpy as np
+            arr = np.array(img.convert("RGB"), dtype=np.float32)
+            # Pixels that are light grey (watermark) → push toward white
+            mask = (arr.mean(axis=2) > 180)
+            arr[mask] = np.minimum(arr[mask] * 1.4, 255)
+            img = _PIL.fromarray(arr.astype(np.uint8), "RGB")
+        except Exception:
+            pass
+
+    # 4. Despeckle
+    if options.get("despeckle"):
+        try:
+            img = img.filter(ImageFilter.MedianFilter(3))
+        except Exception:
+            pass
+
+    # 5. Enhance contrast
+    if options.get("enhance_contrast"):
+        try:
+            img = ImageEnhance.Contrast(img).enhance(2.0)
+        except Exception:
+            pass
+
+    return img
+
+
 def ocr_image(image, engine: str = "tesseract", lang: str = "eng") -> str:
     """Preprocess *image* and OCR it with the chosen engine.
 
