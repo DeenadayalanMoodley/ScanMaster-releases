@@ -2714,6 +2714,7 @@ class ScanDialog(wx.Dialog):
     _INSERT_POS  = ["After current page", "Before current page",
                     "At beginning", "At end"]
     _OCR_ENGINES = ["Tesseract", "PaddleOCR"]
+    _OUT_MODES   = ["Image only", "Image + Text", "Text only"]
     _DEST_CHOICES = ["Current document", "New document"]
     _OCR_LANGS   = [
         ("eng", "English"), ("afr", "Afrikaans"), ("fra", "French"),
