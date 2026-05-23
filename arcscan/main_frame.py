@@ -468,17 +468,17 @@ class MainFrame(wx.Frame):
         """Show a brief message box summarising a completed PDF/document import."""
         if pages_with_text == 0 and n_pages > 0:
             wx.MessageBox(
-                f"Imported {n_pages} page(s) from "{filename}".\n\n"
-                "No recognisable text was found on any page. "
-                "If this is a scanned document, re-import it and choose "
-                ""Tesseract OCR" or "PaddleOCR" as the import method to "
-                "extract text via optical character recognition.",
+                f'Imported {n_pages} page(s) from "{filename}".\n\n'
+                "No recognisable text was found on any page.\n"
+                "If this is a scanned document, re-import it and choose\n"
+                '"Tesseract OCR" or "PaddleOCR" as the import method\n'
+                "to extract text via optical character recognition.",
                 APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
             )
         else:
             wx.MessageBox(
-                f"Imported {n_pages} page(s) from "{filename}" "
-                f"({pages_with_text} with text).",
+                f'Imported {n_pages} page(s) from "{filename}" '
+                f'({pages_with_text} page(s) with text).',
                 APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
             )
 
