@@ -735,45 +735,82 @@ class ArcScanEditor(wx.TextCtrl):
     def get_rtf(self) -> str:
         """Return the full document content as an RTF string.
 
-        Uses wx.TextCtrl.SaveFile via a temp .rtf file so wxWidgets' own
-        C++ EM_STREAMOUT callback (CFG-registered) does the work.  Python
-        ctypes callbacks are not in the CFG bitmap and cause riched20.dll to
-        terminate the process when used with EM_STREAMOUT directly.
+        wx.TextCtrl.LoadFile/SaveFile always treat files as plain text on
+        this platform, and EM_STREAMOUT with a Python callback is blocked by
+        Windows CFG.  Instead: select-all + WM_COPY puts the rich content on
+        the clipboard in "Rich Text Format" which we then read back.
         """
-        import tempfile, os
-        with tempfile.NamedTemporaryFile(suffix=".rtf", delete=False) as f:
-            fname = f.name
-        try:
-            self.SaveFile(fname, 2)   # 2 = wxTEXT_TYPE_RTF
-            with open(fname, "rb") as f:
-                return f.read().decode("latin-1", errors="replace")
-        except Exception:
+        hwnd = self.GetHandle()
+        if not hwnd:
             return ""
-        finally:
-            try:
-                os.unlink(fname)
-            except Exception:
-                pass
+
+        _k32 = _ctypes.WinDLL("kernel32")
+        _u32 = _ctypes.WinDLL("user32")
+        _k32.GlobalSize.argtypes   = [_ctypes.c_void_p]
+        _k32.GlobalSize.restype    = _ctypes.c_size_t
+        _k32.GlobalLock.argtypes   = [_ctypes.c_void_p]
+        _k32.GlobalLock.restype    = _ctypes.c_void_p
+        _k32.GlobalUnlock.argtypes = [_ctypes.c_void_p]
+        _u32.RegisterClipboardFormatW.argtypes = [_ctypes.c_wchar_p]
+        _u32.RegisterClipboardFormatW.restype  = _ctypes.c_uint
+        _u32.OpenClipboard.argtypes   = [_ctypes.c_void_p]
+        _u32.GetClipboardData.argtypes = [_ctypes.c_uint]
+        _u32.GetClipboardData.restype  = _ctypes.c_void_p
+        _u32.CloseClipboard.argtypes  = []
+        _u32.SendMessageW.argtypes = [
+            _ctypes.c_void_p, _ctypes.c_uint,
+            _ctypes.c_size_t, _ctypes.c_ssize_t,
+        ]
+        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+
+        CF_RTF    = _u32.RegisterClipboardFormatW("Rich Text Format")
+        EM_SETSEL = 0x00B1
+        WM_COPY   = 0x0301
+
+        # Select all, copy to clipboard, collapse selection back
+        pos = self.GetInsertionPoint()
+        _u32.SendMessageW(hwnd, EM_SETSEL, 0, -1)
+        _u32.SendMessageW(hwnd, WM_COPY,   0,  0)
+        self.SetInsertionPoint(pos)
+
+        result = b""
+        if _u32.OpenClipboard(hwnd):
+            h = _u32.GetClipboardData(CF_RTF)
+            if h:
+                sz = _k32.GlobalSize(h)
+                p  = _k32.GlobalLock(h)
+                if p and sz:
+                    result = bytes((_ctypes.c_char * sz).from_address(p)).rstrip(b"\x00")
+                _k32.GlobalUnlock(h)
+            _u32.CloseClipboard()
+
+        return result.decode("latin-1", errors="replace") if result else ""
 
     def load_rtf(self, rtf: str) -> None:
         """Replace the entire document with *rtf*.
 
-        Uses wx.TextCtrl.LoadFile via a temp .rtf file so wxWidgets' own
-        C++ EM_STREAMIN callback (CFG-registered) does the work.
+        wx.TextCtrl.LoadFile always treats files as plain text (RTF format
+        is not honoured).  Instead: select-all then use the same clipboard
+        paste used by _stream_rtf_at_selection — EM_PASTESPECIAL replaces
+        the whole-document selection with the RTF from the clipboard.
         """
-        import tempfile, os
-        with tempfile.NamedTemporaryFile(suffix=".rtf", mode="wb", delete=False) as f:
-            f.write(rtf.encode("latin-1", errors="replace"))
-            fname = f.name
-        try:
-            self.LoadFile(fname, 2)   # 2 = wxTEXT_TYPE_RTF
-        except Exception:
-            pass
-        finally:
-            try:
-                os.unlink(fname)
-            except Exception:
-                pass
+        hwnd = self.GetHandle()
+        if not hwnd:
+            self.Clear()
+            return
+
+        _u32 = _ctypes.WinDLL("user32")
+        _u32.SendMessageW.argtypes = [
+            _ctypes.c_void_p, _ctypes.c_uint,
+            _ctypes.c_size_t, _ctypes.c_ssize_t,
+        ]
+        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+
+        # Select all existing content so EM_PASTESPECIAL replaces it.
+        _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL
+
+        # Reuse the clipboard paste helper from _stream_rtf_at_selection.
+        self._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
         self.DiscardEdits()
 
     def load_file(self, path: str) -> bool:
