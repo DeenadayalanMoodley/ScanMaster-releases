@@ -2786,6 +2786,12 @@ class ScanDialog(wx.Dialog):
         self._cb_dev.SetName("Scanner")
         self._btn_refresh = wx.Button(self, label="&Refresh")
         self._btn_refresh.Bind(wx.EVT_BUTTON, lambda _: self._refresh_devices())
+        self._btn_test = wx.Button(self, label="&Test Connection")
+        self._btn_test.SetName("Test Connection")
+        self._btn_test.SetToolTip(
+            "Attempt to connect to the selected scanner and report whether it is reachable."
+        )
+        self._btn_test.Bind(wx.EVT_BUTTON, self._on_test_connection)
 
         self._lbl_dpi = wx.StaticText(self, label="&Resolution (DPI):")
         self._rb_dpi: list[wx.RadioButton] = []
@@ -2866,7 +2872,10 @@ class ScanDialog(wx.Dialog):
         self._btn_scan      = wx.Button(self, label="&Scan")
         self._btn_scan_next = wx.Button(self, label="Scan &Next Page")
         self._btn_done      = wx.Button(self, wx.ID_OK, label="&Done")
-        self._btn_cancel    = wx.Button(self, wx.ID_CANCEL, label="&Cancel")
+        # Plain ID (not wx.ID_CANCEL) so wxWidgets does NOT auto-dismiss the
+        # modal dialog before our handler can inspect scanning state.
+        self._btn_cancel    = wx.Button(self, label="&Cancel")
+        self._btn_cancel.SetName("Cancel")
         self._btn_scan.Bind(wx.EVT_BUTTON, self._on_scan)
         self._btn_scan_next.Bind(wx.EVT_BUTTON, self._on_scan_next)
         self._btn_done.Bind(wx.EVT_BUTTON, lambda _: self._finish())
@@ -2893,7 +2902,8 @@ class ScanDialog(wx.Dialog):
 
         dev_row = wx.BoxSizer(wx.HORIZONTAL)
         dev_row.Add(self._cb_dev, 1, wx.EXPAND | wx.RIGHT, 4)
-        dev_row.Add(self._btn_refresh, 0)
+        dev_row.Add(self._btn_refresh,  0, wx.RIGHT, 4)
+        dev_row.Add(self._btn_test,     0)
 
         _add(self._lbl_op,        _radio_row(self._rb_op))
         _add(self._lbl_dev,       dev_row)
@@ -3042,13 +3052,16 @@ class ScanDialog(wx.Dialog):
         self._scanning = active
         self._btn_scan.Enable(not active)
         self._btn_scan_next.Enable(not active)
+        self._btn_test.Enable(not active)
         self._gauge.Show(active)
         if active:
             self._gauge.Pulse()
             self._btn_cancel.SetLabel("&Cancel Scan")
+            self._btn_cancel.Enable(True)   # Always keep Cancel reachable
         else:
             self._gauge.Hide()
             self._btn_cancel.SetLabel("&Cancel")
+            self._btn_cancel.Enable(True)
         self.Layout()
 
     # ------------------------------------------------------------------
@@ -3133,9 +3146,14 @@ class ScanDialog(wx.Dialog):
     def _on_scan_failed(self, msg: str) -> None:
         if not self._alive:
             return
-        self._set_scanning_ui(False)
+        self._set_scanning_ui(False)      # restores Cancel label + enables it
         self._countdown_timer.Stop()
         self._set_status(msg)
+        # If we were in a cancelled state, offer to close with any pages already
+        # collected rather than just sitting with an error message.
+        if self._cancel_event.is_set() and self._pages:
+            self._btn_done.Show()
+            self.Layout()
 
     # ------------------------------------------------------------------
     # ADF multi-page (batch)
@@ -3256,9 +3274,17 @@ class ScanDialog(wx.Dialog):
 
     def _on_cancel_btn(self, _event: wx.CommandEvent) -> None:
         if self._scanning:
+            # Signal the worker thread.  WIA blocking calls can take several
+            # seconds to time out on a network scanner; keep the dialog open
+            # and tell the user to wait.  The worker checks _cancel_event
+            # after each WIA call and will call _on_scan_failed when done.
             self._cancel_event.set()
             self._countdown_timer.Stop()
-            self._set_status("Cancelling…")
+            self._btn_cancel.SetLabel("(cancelling…)")
+            self._btn_cancel.Disable()
+            self._set_status(
+                "Cancellation requested — waiting for scanner to respond…"
+            )
         elif self._countdown_timer.IsRunning():
             self._countdown_timer.Stop()
             self._set_status("Countdown cancelled. Click Scan to start.")
@@ -3266,7 +3292,44 @@ class ScanDialog(wx.Dialog):
             if self._pages:
                 self._finish()
             else:
-                self.EndModal(wx.ID_CANCEL)
+                # No scanning in progress — close normally.
+                if self.IsModal():
+                    self.EndModal(wx.ID_CANCEL)
+                else:
+                    self.Close()
+
+    # ------------------------------------------------------------------
+    # Test connection
+    # ------------------------------------------------------------------
+
+    def _on_test_connection(self, _event: wx.CommandEvent) -> None:
+        device_id = self._get_selected_device_id()
+        if device_id is None:
+            wx.MessageBox("No scanner selected.", "Test Connection",
+                          wx.OK | wx.ICON_WARNING, self)
+            return
+        self._btn_test.Disable()
+        self._btn_refresh.Disable()
+        self._set_status("Testing connection to scanner…")
+        threading.Thread(
+            target=self._test_connection_worker,
+            args=(device_id,),
+            daemon=True,
+        ).start()
+
+    def _test_connection_worker(self, device_id: str) -> None:
+        from arcscan.scan_utils import test_wia_connection
+        ok, msg = test_wia_connection(device_id, timeout=8.0)
+        wx.CallAfter(self._on_test_connection_done, ok, msg)
+
+    def _on_test_connection_done(self, ok: bool, msg: str) -> None:
+        if not self._alive:
+            return
+        self._btn_test.Enable()
+        self._btn_refresh.Enable()
+        icon = wx.ICON_INFORMATION if ok else wx.ICON_WARNING
+        self._set_status(msg)
+        wx.MessageBox(msg, "Test Connection", wx.OK | icon, self)
 
     def _deliver_background(self) -> None:
         if self._result_callback:

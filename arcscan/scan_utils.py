@@ -39,23 +39,45 @@ _PROP_DATATYPE = 4103   # WIA_IPA_DATATYPE  (0=BW, 1=gray, 2=color)
 def list_wia_devices() -> list[dict]:
     """Return a list of available WIA scanning devices.
 
+    Tries both the WIA 1.0 (``WIA.DeviceManager``) and WIA 2.0
+    (``WIA.DeviceManager2``) COM servers and deduplicates by DeviceID so that
+    network MFPs visible to either manager are included.
+
     Each entry is ``{"id": str, "name": str}``.
     Returns an empty list when WIA or pywin32 is unavailable.
     """
     try:
         import win32com.client
-        dm = win32com.client.Dispatch("WIA.DeviceManager")
-        result: list[dict] = []
-        for i in range(dm.DeviceInfos.Count):
-            info = dm.DeviceInfos.Item(i + 1)
-            try:
-                name = info.Properties("Name").Value
-            except Exception:
-                name = f"Scanner {i + 1}"
-            result.append({"id": info.DeviceID, "name": name})
-        return result
-    except Exception:
+    except ImportError:
         return []
+
+    seen: dict[str, dict] = {}   # DeviceID → entry
+
+    for prog_id in ("WIA.DeviceManager2", "WIA.DeviceManager"):
+        try:
+            dm = win32com.client.Dispatch(prog_id)
+            for i in range(dm.DeviceInfos.Count):
+                info = dm.DeviceInfos.Item(i + 1)
+                dev_id = info.DeviceID
+                if dev_id in seen:
+                    continue
+                try:
+                    name = info.Properties("Name").Value
+                except Exception:
+                    name = f"Device {len(seen) + 1}"
+                # Include all device types — network MFPs may report as
+                # type 2 (camera) or 4 (video), not just 1 (scanner).
+                try:
+                    dev_type = info.Type
+                    if dev_type not in (1, 2, 3, 4):
+                        continue
+                except Exception:
+                    pass
+                seen[dev_id] = {"id": dev_id, "name": name}
+        except Exception:
+            continue
+
+    return list(seen.values())
 
 
 def _set_prop(item, prop_id: int, value) -> None:
@@ -96,18 +118,87 @@ def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
                 pass
 
 
-def _connect_device(device_id: str):
-    """Return a connected WIA Device object, or None."""
-    try:
-        import win32com.client
-        dm = win32com.client.Dispatch("WIA.DeviceManager")
-        for i in range(dm.DeviceInfos.Count):
-            info = dm.DeviceInfos.Item(i + 1)
-            if info.DeviceID == device_id:
-                return info.Connect()
-    except Exception:
-        pass
-    return None
+def _connect_device(device_id: str, timeout: float = 10.0):
+    """Return a connected WIA Device object, or None.
+
+    The connection attempt runs on a background thread capped at *timeout*
+    seconds so the calling thread (which may be a daemon worker) is never
+    blocked indefinitely by an unresponsive network scanner.
+    """
+    import threading
+
+    result: list = [None]
+    error:  list = [None]
+
+    def _do_connect() -> None:
+        try:
+            import win32com.client
+            for prog_id in ("WIA.DeviceManager2", "WIA.DeviceManager"):
+                try:
+                    dm = win32com.client.Dispatch(prog_id)
+                    for i in range(dm.DeviceInfos.Count):
+                        info = dm.DeviceInfos.Item(i + 1)
+                        if info.DeviceID == device_id:
+                            result[0] = info.Connect()
+                            return
+                except Exception:
+                    continue
+        except Exception as exc:
+            error[0] = str(exc)
+
+    t = threading.Thread(target=_do_connect, daemon=True)
+    t.start()
+    t.join(timeout)
+    return result[0]
+
+
+def test_wia_connection(device_id: str, timeout: float = 8.0) -> tuple[bool, str]:
+    """Attempt to connect to a WIA device within *timeout* seconds.
+
+    Returns ``(True, "Connected — scanner is ready.")`` on success or
+    ``(False, "<reason>")`` on failure.
+    """
+    import threading
+
+    result: list = [None]   # None = timed-out, True/False = outcome
+    msg:    list = [""]
+
+    def _probe() -> None:
+        try:
+            import win32com.client
+            found = False
+            for prog_id in ("WIA.DeviceManager2", "WIA.DeviceManager"):
+                try:
+                    dm = win32com.client.Dispatch(prog_id)
+                    for i in range(dm.DeviceInfos.Count):
+                        info = dm.DeviceInfos.Item(i + 1)
+                        if info.DeviceID == device_id:
+                            found = True
+                            dev = info.Connect()
+                            # Quick sanity check — try reading item count
+                            _ = dev.Items.Count
+                            result[0] = True
+                            msg[0] = "Connected — scanner is ready."
+                            return
+                except Exception as exc:
+                    if found:
+                        result[0] = False
+                        msg[0] = f"Found but could not connect: {exc}"
+                        return
+                    continue
+            result[0] = False
+            msg[0] = "Device ID not found in WIA device list."
+        except Exception as exc:
+            result[0] = False
+            msg[0] = str(exc)
+
+    t = threading.Thread(target=_probe, daemon=True)
+    t.start()
+    t.join(timeout)
+
+    if result[0] is None:
+        return False, f"Connection timed out after {int(timeout)}s — scanner may be offline or unreachable."
+    return bool(result[0]), msg[0]
 
 
 def scan_page_wia(
