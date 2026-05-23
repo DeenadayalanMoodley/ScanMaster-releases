@@ -407,7 +407,18 @@ class MainFrame(wx.Frame):
 
         *destination* is ``"new"`` (default) to open in a new tab, or
         ``"append"`` to append the imported pages to the active document.
+        Wrapped in a top-level try/except so wx.CallAfter errors are visible.
         """
+        try:
+            self._finish_file_open_inner(path, doc, destination)
+        except Exception as exc:
+            wx.MessageBox(
+                f"Error finishing file open:\n{exc}",
+                APP_NAME, wx.OK | wx.ICON_ERROR, self,
+            )
+            self._statusbar.set_status("")
+
+    def _finish_file_open_inner(self, path: str, doc, destination: str) -> None:
         if doc is None:
             wx.MessageBox(
                 f"Could not open:\n{path}",
@@ -415,6 +426,13 @@ class MainFrame(wx.Frame):
             )
             self._statusbar.set_status("")
             return
+
+        n_pages      = len(doc.pages) if doc.pages else 0
+        pages_w_text = sum(
+            1 for p in (doc.pages or [])
+            if p.rtf_content and len(p.rtf_content.strip()) > len("{\\rtf1") + 10
+        )
+        basename = os.path.basename(path)
 
         if destination == "append":
             view = self._get_active_view()
@@ -428,10 +446,11 @@ class MainFrame(wx.Frame):
                 view.go_to_page(first_new)
                 self._update_tab_title(view)
                 self._statusbar.set_status(
-                    f"Appended {len(doc.pages)} page(s) from {os.path.basename(path)}"
+                    f"Appended {n_pages} page(s) from {basename}"
                 )
                 self._db.add_recent_file(path)
                 self._file_history.AddFileToHistory(path)
+                self._show_import_summary(basename, n_pages, pages_w_text)
                 return
             # No active document — fall through to open as new tab
 
@@ -440,7 +459,28 @@ class MainFrame(wx.Frame):
         self._db.add_recent_file(path)
         self._file_history.AddFileToHistory(path)
         self._update_title()
-        self._statusbar.set_status(os.path.basename(path))
+        self._statusbar.set_status(basename)
+        self._show_import_summary(basename, n_pages, pages_w_text)
+
+    def _show_import_summary(
+        self, filename: str, n_pages: int, pages_with_text: int,
+    ) -> None:
+        """Show a brief message box summarising a completed PDF/document import."""
+        if pages_with_text == 0 and n_pages > 0:
+            wx.MessageBox(
+                f"Imported {n_pages} page(s) from "{filename}".\n\n"
+                "No recognisable text was found on any page. "
+                "If this is a scanned document, re-import it and choose "
+                ""Tesseract OCR" or "PaddleOCR" as the import method to "
+                "extract text via optical character recognition.",
+                APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
+            )
+        else:
+            wx.MessageBox(
+                f"Imported {n_pages} page(s) from "{filename}" "
+                f"({pages_with_text} with text).",
+                APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
+            )
 
     # ------------------------------------------------------------------
     # Persistence

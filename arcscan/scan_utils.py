@@ -6,6 +6,16 @@ Camera:   OpenCV (cv2) VideoCapture.
 Both modules are optional dependencies; every public function returns a safe
 fallback (empty list / None) when the required library is unavailable.
 
+COM threading note
+------------------
+WIA COM objects are Single-Threaded Apartment (STA) objects.  Every function
+that touches the WIA COM API creates a *single* worker thread, calls
+``pythoncom.CoInitialize()`` on that thread, performs all WIA operations, and
+then calls ``pythoncom.CoUninitialize()`` before the thread exits.  No WIA
+COM object is ever passed across thread boundaries.  The calling thread (which
+may itself be a background worker) simply blocks via ``t.join(timeout)`` and
+receives a plain Python result (PIL Image, bool, str) — never a COM object.
+
 Usage::
 
     from arcscan.scan_utils import list_wia_devices, scan_page_wia
@@ -19,6 +29,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 
 
 # WIA IPA_FORMAT GUIDs
@@ -31,44 +42,38 @@ _PROP_XRES     = 6147   # WIA_IPS_XRES
 _PROP_YRES     = 6148   # WIA_IPS_YRES
 _PROP_DATATYPE = 4103   # WIA_IPA_DATATYPE  (0=BW, 1=gray, 2=color)
 
+# Transfer formats tried in order; network MFPs may reject PNG but accept BMP
+_TRANSFER_FORMATS = [
+    (_FMT_PNG,  ".png"),
+    (_FMT_BMP,  ".bmp"),
+    (_FMT_JPEG, ".jpg"),
+]
+
+# Timeouts for scan / test operations (seconds)
+_SCAN_TIMEOUT = 60.0
+_TEST_TIMEOUT = 20.0
+
 
 # ---------------------------------------------------------------------------
-# WIA Scanner
+# COM helpers  (used only inside WIA worker threads)
 # ---------------------------------------------------------------------------
 
-def list_wia_devices() -> list[dict]:
-    """Return a list of available WIA scanning devices.
-
-    Uses the WIA 1.0 (``WIA.DeviceManager``) COM server, which is reliably
-    present on all supported Windows versions and correctly enumerates both
-    local and network-connected MFPs.
-
-    Each entry is ``{"id": str, "name": str}``.
-    Returns an empty list when WIA or pywin32 is unavailable.
-    """
+def _co_init() -> None:
+    """CoInitialize the calling thread for STA COM, silently ignoring errors."""
     try:
-        import win32com.client
-    except ImportError:
-        return []
-
-    devices: list[dict] = []
-    try:
-        dm = win32com.client.Dispatch("WIA.DeviceManager")
-        for i in range(dm.DeviceInfos.Count):
-            try:
-                info = dm.DeviceInfos.Item(i + 1)
-                dev_id = info.DeviceID
-                try:
-                    name = info.Properties("Name").Value
-                except Exception:
-                    name = f"Device {i + 1}"
-                devices.append({"id": dev_id, "name": name})
-            except Exception:
-                continue
+        import pythoncom  # type: ignore[import]
+        pythoncom.CoInitialize()
     except Exception:
         pass
 
-    return devices
+
+def _co_uninit() -> None:
+    """CoUninitialize the calling thread, silently ignoring errors."""
+    try:
+        import pythoncom  # type: ignore[import]
+        pythoncom.CoUninitialize()
+    except Exception:
+        pass
 
 
 def _set_prop(item, prop_id: int, value) -> None:
@@ -78,11 +83,25 @@ def _set_prop(item, prop_id: int, value) -> None:
         pass
 
 
-def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
-    """Set scanner properties, transfer one page, return a PIL Image or None.
+def _find_scanner_item(device):
+    """Return the first accessible scan item from a connected WIA device, or None."""
+    try:
+        count = device.Items.Count
+    except Exception:
+        return None
+    for i in range(1, count + 1):
+        try:
+            return device.Items.Item(i)
+        except Exception:
+            continue
+    return None
 
-    Tries PNG first, then BMP, then JPEG — some network MFPs reject PNG but
-    accept BMP, and some older devices only support JPEG.
+
+def _transfer_to_pil(item, dpi: int, color_mode: str):
+    """Set scan properties, transfer one page, return PIL Image or None.
+
+    Tries PNG → BMP → JPEG; network MFPs often reject PNG.
+    All operations must be called from the same COM-initialized thread.
     """
     try:
         from PIL import Image
@@ -93,13 +112,6 @@ def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
     _set_prop(item, _PROP_YRES, dpi)
     color_map = {"color": 2, "grayscale": 1, "bw": 0, "black and white": 0}
     _set_prop(item, _PROP_DATATYPE, color_map.get(color_mode.lower(), 1))
-
-    # Try formats in order of preference; network MFPs may reject PNG
-    _TRANSFER_FORMATS = [
-        (_FMT_PNG,  ".png"),
-        (_FMT_BMP,  ".bmp"),
-        (_FMT_JPEG, ".jpg"),
-    ]
 
     for fmt_guid, suffix in _TRANSFER_FORMATS:
         tmp_path = None
@@ -123,25 +135,130 @@ def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
     return None
 
 
-def _connect_device(device_id: str, timeout: float = 30.0):
-    """Return a connected WIA Device object, or None.
+def _dispatch_dm(prog_id: str):
+    """Dispatch a WIA DeviceManager COM object — must be called on a CoInit thread."""
+    import win32com.client  # type: ignore[import]
+    return win32com.client.Dispatch(prog_id)
 
-    The connection attempt runs on a background thread capped at *timeout*
-    seconds so the calling thread (which may be a daemon worker) is never
-    blocked indefinitely by an unresponsive network scanner.
 
-    Tries WIA 1.0 first; if that does not connect within the timeout the same
-    DeviceID is tried via WIA 2.0, which some network MFPs require.
+# ---------------------------------------------------------------------------
+# Public API — WIA Scanner
+# ---------------------------------------------------------------------------
+
+def list_wia_devices() -> list[dict]:
+    """Return a list of available WIA scanning devices.
+
+    Uses the WIA 1.0 (``WIA.DeviceManager``) COM server, which is reliably
+    present on all supported Windows versions and correctly enumerates both
+    local and network-connected MFPs.
+
+    Each entry is ``{"id": str, "name": str}``.
+    Returns an empty list when WIA or pywin32 is unavailable.
     """
-    import threading
+    result: list = [[]]   # [list_of_devices]
 
+    def _worker() -> None:
+        _co_init()
+        try:
+            import win32com.client  # type: ignore[import]
+            devices: list[dict] = []
+            for prog_id in ("WIA.DeviceManager", "WIA.DeviceManager2"):
+                try:
+                    dm = win32com.client.Dispatch(prog_id)
+                    seen: set[str] = {d["id"] for d in devices}
+                    for i in range(dm.DeviceInfos.Count):
+                        try:
+                            info = dm.DeviceInfos.Item(i + 1)
+                            dev_id = info.DeviceID
+                            if dev_id in seen:
+                                continue
+                            try:
+                                name = info.Properties("Name").Value
+                            except Exception:
+                                name = f"Device {len(devices) + 1}"
+                            devices.append({"id": dev_id, "name": name})
+                            seen.add(dev_id)
+                        except Exception:
+                            continue
+                    # WIA 1.0 is usually enough; stop unless it returned nothing
+                    if devices:
+                        break
+                except Exception:
+                    continue
+            result[0] = devices
+        except Exception:
+            pass
+        finally:
+            _co_uninit()
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join(10.0)
+    return result[0]
+
+
+def scan_page_wia(
+    device_id: str,
+    dpi: int = 300,
+    color_mode: str = "grayscale",
+) -> object:
+    """Acquire one page from a WIA scanner.
+
+    All COM operations run in a single STA-initialized worker thread.
+    Returns a PIL ``Image`` on success, ``None`` on failure.
+    """
     result: list = [None]
 
-    def _do_connect() -> None:
+    def _worker() -> None:
+        _co_init()
         try:
-            import win32com.client
-            # Try WIA 1.0 first (most reliable for enumeration); then WIA 2.0
-            # as fallback for network MFPs that need the newer COM server.
+            import win32com.client  # type: ignore[import]
+            for prog_id in ("WIA.DeviceManager", "WIA.DeviceManager2"):
+                try:
+                    dm = win32com.client.Dispatch(prog_id)
+                    for i in range(dm.DeviceInfos.Count):
+                        try:
+                            info = dm.DeviceInfos.Item(i + 1)
+                            if info.DeviceID != device_id:
+                                continue
+                            device = info.Connect()
+                            item   = _find_scanner_item(device)
+                            if item is not None:
+                                result[0] = _transfer_to_pil(item, dpi, color_mode)
+                            return
+                        except Exception:
+                            continue
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        finally:
+            _co_uninit()
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join(_SCAN_TIMEOUT)
+    return result[0]
+
+
+def scan_pages_adf_wia(
+    device_id: str,
+    dpi: int = 300,
+    color_mode: str = "grayscale",
+    max_pages: int = 50,
+) -> list:
+    """Scan all pages from an ADF-equipped WIA device.
+
+    All COM operations run in a single STA-initialized worker thread.
+    Returns a list of PIL ``Image`` objects (may be empty on error).
+    """
+    result: list = [[]]  # [list_of_images]
+
+    def _worker() -> None:
+        _co_init()
+        try:
+            import win32com.client  # type: ignore[import]
+            device = None
             for prog_id in ("WIA.DeviceManager", "WIA.DeviceManager2"):
                 try:
                     dm = win32com.client.Dispatch(prog_id)
@@ -149,36 +266,56 @@ def _connect_device(device_id: str, timeout: float = 30.0):
                         try:
                             info = dm.DeviceInfos.Item(i + 1)
                             if info.DeviceID == device_id:
-                                result[0] = info.Connect()
-                                return
+                                device = info.Connect()
+                                break
                         except Exception:
                             continue
+                    if device is not None:
+                        break
                 except Exception:
                     continue
+
+            if device is None:
+                return
+
+            images: list = []
+            while len(images) < max_pages:
+                try:
+                    item = _find_scanner_item(device)
+                    if item is None:
+                        break
+                    img = _transfer_to_pil(item, dpi, color_mode)
+                    if img is None:
+                        break
+                    images.append(img)
+                except Exception:
+                    break   # ADF feeder empty or scan error
+            result[0] = images
         except Exception:
             pass
+        finally:
+            _co_uninit()
 
-    t = threading.Thread(target=_do_connect, daemon=True)
+    t = threading.Thread(target=_worker, daemon=True)
     t.start()
-    t.join(timeout)
+    t.join(_SCAN_TIMEOUT * max_pages)
     return result[0]
 
 
-def test_wia_connection(device_id: str, timeout: float = 20.0) -> tuple[bool, str]:
+def test_wia_connection(device_id: str, timeout: float = _TEST_TIMEOUT) -> tuple[bool, str]:
     """Attempt to connect to a WIA device within *timeout* seconds.
 
+    All COM operations run in a single STA-initialized worker thread.
     Returns ``(True, "Connected — scanner is ready.")`` on success or
     ``(False, "<reason>")`` on failure.
     """
-    import threading
-
     result: list = [None]   # None = timed-out, True/False = outcome
     msg:    list = [""]
 
-    def _probe() -> None:
+    def _worker() -> None:
+        _co_init()
         try:
-            import win32com.client
-            # Try WIA 1.0 first, then WIA 2.0 — same fallback logic as _connect_device
+            import win32com.client  # type: ignore[import]
             for prog_id in ("WIA.DeviceManager", "WIA.DeviceManager2"):
                 try:
                     dm = win32com.client.Dispatch(prog_id)
@@ -190,13 +327,12 @@ def test_wia_connection(device_id: str, timeout: float = 20.0) -> tuple[bool, st
                                 continue
                             found = True
                             dev = info.Connect()
-                            _ = dev.Items.Count   # sanity check
+                            _ = dev.Items.Count   # quick sanity check
                             result[0] = True
                             msg[0] = "Connected — scanner is ready."
                             return
                         except Exception as exc:
                             if found:
-                                # Found the device but couldn't connect — try next manager
                                 msg[0] = f"Found but could not connect: {exc}"
                                 break
                             continue
@@ -206,94 +342,24 @@ def test_wia_connection(device_id: str, timeout: float = 20.0) -> tuple[bool, st
                     continue
             if result[0] is None:
                 result[0] = False
-                msg[0] = msg[0] or "Device ID not found in WIA device list."
+                msg[0] = msg[0] or "Device not found in WIA device list."
         except Exception as exc:
             result[0] = False
             msg[0] = str(exc)
+        finally:
+            _co_uninit()
 
-    t = threading.Thread(target=_probe, daemon=True)
+    t = threading.Thread(target=_worker, daemon=True)
     t.start()
     t.join(timeout)
 
     if result[0] is None:
         return False, (
             f"Connection timed out after {int(timeout)}s. "
-            "The scanner may be waking from sleep — try again in a moment, "
-            "or check that the device is powered on and connected to the network."
+            "The scanner may be waking from sleep — please try again, "
+            "or check the device is powered on and network-accessible."
         )
     return bool(result[0]), msg[0]
-
-
-def _find_scanner_item(device):
-    """Return the best scan item from a connected WIA device, or None.
-
-    Network MFPs may expose multiple items (flatbed, ADF, etc.).  We try
-    each item in order and return the first one that can be used for transfer.
-    Falls back gracefully if Items is inaccessible.
-    """
-    try:
-        count = device.Items.Count
-    except Exception:
-        return None
-
-    for i in range(1, count + 1):
-        try:
-            item = device.Items.Item(i)
-            # A scanner item typically exposes resolution properties.
-            # Just return the first accessible item — transfer will validate it.
-            return item
-        except Exception:
-            continue
-    return None
-
-
-def scan_page_wia(
-    device_id: str,
-    dpi: int = 300,
-    color_mode: str = "grayscale",
-):
-    """Acquire one page from a WIA scanner.
-
-    Returns a PIL ``Image`` on success, ``None`` on failure.
-    """
-    device = _connect_device(device_id)
-    if device is None:
-        return None
-    try:
-        item = _find_scanner_item(device)
-        if item is None:
-            return None
-        return _wia_transfer_to_pil(item, dpi, color_mode)
-    except Exception:
-        return None
-
-
-def scan_pages_adf_wia(
-    device_id: str,
-    dpi: int = 300,
-    color_mode: str = "grayscale",
-    max_pages: int = 50,
-) -> list:
-    """Scan all pages from an ADF-equipped WIA device.
-
-    Returns a list of PIL ``Image`` objects (may be empty on error).
-    """
-    device = _connect_device(device_id)
-    if device is None:
-        return []
-    images: list = []
-    while len(images) < max_pages:
-        try:
-            item = _find_scanner_item(device)
-            if item is None:
-                break
-            img = _wia_transfer_to_pil(item, dpi, color_mode)
-            if img is None:
-                break
-            images.append(img)
-        except Exception:
-            break   # ADF feeder empty or scan error
-    return images
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +384,7 @@ def list_cameras(max_index: int = 8) -> list[int]:
     return found
 
 
-def capture_camera_frame(device_index: int = 0):
+def capture_camera_frame(device_index: int = 0) -> object:
     """Capture a single frame from an OpenCV camera.
 
     Returns a PIL ``Image`` on success, ``None`` on failure.
@@ -326,7 +392,6 @@ def capture_camera_frame(device_index: int = 0):
     try:
         from PIL import Image
         import cv2  # type: ignore[import]
-        import numpy as np  # noqa: F401 — transitively needed by cv2 → PIL
 
         cap = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
         if not cap.isOpened():
@@ -341,7 +406,7 @@ def capture_camera_frame(device_index: int = 0):
         return None
 
 
-def open_camera_capture(device_index: int):
+def open_camera_capture(device_index: int) -> object:
     """Open a cv2.VideoCapture for live preview.
 
     Returns the capture object, or None if cv2 is unavailable or the device

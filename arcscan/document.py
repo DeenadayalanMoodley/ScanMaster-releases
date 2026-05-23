@@ -409,6 +409,9 @@ class ArcScanDocument:
                     progress_callback(page_num + 1, total)
                 except Exception:
                     pass
+
+            # Render page to a PIL image (always attempt, even if OCR/text fails)
+            img = None
             try:
                 mat = fitz.Matrix(scale, scale)
                 pix = pdf_page.get_pixmap(matrix=mat)
@@ -417,10 +420,15 @@ class ArcScanDocument:
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                 except Exception:
                     img = None
+            except Exception:
+                img = None
 
-                elements = detect_pdf_page_elements(pdf_page)
+            # Extract or recognise text (errors here must NOT discard the image)
+            text = ""
+            try:
+                elements      = detect_pdf_page_elements(pdf_page)
                 extracted_text = pdf_page.get_text("text")
-                page_has_text = len(extracted_text.strip()) >= 50
+                page_has_text  = len(extracted_text.strip()) >= 50
 
                 if method == "text":
                     text = extracted_text
@@ -433,11 +441,12 @@ class ArcScanDocument:
                         text = extracted_text
                     else:
                         text = ocr_image(img, ocr_engine, ocr_lang) if img else ""
-
-                page = doc.add_page(image=img, rtf=_plain_text_to_rtf(text))
-                page.layout_blocks = elements
             except Exception:
-                doc.add_page(image=None, rtf=BLANK_RTF)
+                elements = {}   # layout info optional — safe to skip on error
+
+            # Always add the page; the rendered image is preserved even if text failed
+            page = doc.add_page(image=img, rtf=_plain_text_to_rtf(text))
+            page.layout_blocks = elements
 
         doc_pdf.close()
         return doc
