@@ -154,10 +154,16 @@ ID_SPEECH_NEXT_PARAGRAPH = wx.NewIdRef()
 # ---------------------------------------------------------------------------
 # View menu — page sidebar and document view modes
 # ---------------------------------------------------------------------------
-ID_VIEW_SIDEBAR    = wx.NewIdRef()
-ID_VIEW_MODE_IMAGE = wx.NewIdRef()
-ID_VIEW_MODE_TEXT  = wx.NewIdRef()
-ID_VIEW_MODE_BOTH  = wx.NewIdRef()
+ID_VIEW_SIDEBAR      = wx.NewIdRef()
+ID_VIEW_MODE_IMAGE   = wx.NewIdRef()
+ID_VIEW_MODE_TEXT    = wx.NewIdRef()
+ID_VIEW_MODE_BOTH    = wx.NewIdRef()
+ID_VIEW_CONTINUOUS   = wx.NewIdRef()   # Continuous (all-pages-in-one) view
+
+# ---------------------------------------------------------------------------
+# Pages menu — page marker
+# ---------------------------------------------------------------------------
+ID_PAGES_SET_MARKER  = wx.NewIdRef()   # Set a position marker for range selection
 
 # ---------------------------------------------------------------------------
 # File menu — close tab

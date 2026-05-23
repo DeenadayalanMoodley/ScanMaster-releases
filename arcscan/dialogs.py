@@ -2713,7 +2713,7 @@ class ScanDialog(wx.Dialog):
     _COLOR_MODES = ["Color", "Grayscale", "Black & White"]
     _INSERT_POS  = ["After current page", "Before current page",
                     "At beginning", "At end"]
-    _OCR_ENGINES = ["Tesseract", "PaddleOCR"]
+    _OCR_ENGINES = ["Tesseract", "PaddleOCR", "Windows OCR"]
     _OUT_MODES   = ["Image only", "Image + Text", "Text only"]
     _DEST_CHOICES = ["Current document", "New document"]
     _OCR_LANGS   = [
@@ -3035,7 +3035,8 @@ class ScanDialog(wx.Dialog):
     def _get_ocr_engine(self) -> str:
         for rb, eng in zip(self._rb_ocr, self._OCR_ENGINES):
             if rb.GetValue():
-                return eng.lower()
+                key = eng.lower().replace(" ", "")
+                return "windows" if key == "windowsocr" else key
         return "tesseract"
 
     def _get_selected_device_id(self) -> str | None:
@@ -3088,7 +3089,7 @@ class ScanDialog(wx.Dialog):
         from arcscan.scan_utils import scan_page_wia
         wx.CallAfter(self._set_status, "Connecting to scanner…")
         try:
-            img = scan_page_wia(device_id, dpi, color_mode)
+            img, err_msg = scan_page_wia(device_id, dpi, color_mode)
         except Exception as exc:
             wx.CallAfter(self._on_scan_failed, f"Scanner error: {exc}")
             return
@@ -3098,8 +3099,7 @@ class ScanDialog(wx.Dialog):
         if img is None:
             wx.CallAfter(
                 self._on_scan_failed,
-                "Could not acquire image. Verify the scanner is online and not "
-                "in use by another application. Try 'Test Connection' first.",
+                err_msg or "Could not acquire image — verify the scanner is online and not in use.",
             )
             return
         wx.CallAfter(self._set_status, "Scanning…")
@@ -4340,6 +4340,218 @@ class PdfImportDialog(wx.Dialog):
 
 
 # ---------------------------------------------------------------------------
+# PageSelectionPanel — reusable page-range selector
+# ---------------------------------------------------------------------------
+
+class PageSelectionPanel(wx.Panel):
+    """Reusable panel for selecting a set of document pages.
+
+    Modes
+    -----
+    - ``"Current page"``     — only the currently displayed page.
+    - ``"Previous page"``    — the page before the current one.
+    - ``"Next page"``        — the page after the current one.
+    - ``"Page range"``       — an inclusive range specified by two SpinCtrls.
+    - ``"All pages"``        — every page in the document.
+    - ``"Marked selection"`` — from the page marker to the current page
+                               (or vice versa — whichever range is larger).
+
+    Parameters
+    ----------
+    parent:
+        Parent widget.
+    document:
+        The :class:`~arcscan.document.ArcScanDocument` to derive page count from.
+    current_idx:
+        Zero-based index of the currently displayed page.
+    marker:
+        Optional ``(page_index, char_position)`` tuple set by the user via
+        "Pages > Set Page Marker".  When ``None``, the "Marked selection" radio
+        is disabled.
+    """
+
+    _MODES = [
+        "Current page",
+        "Previous page",
+        "Next page",
+        "Page range",
+        "All pages",
+        "Marked selection",
+    ]
+
+    def __init__(
+        self,
+        parent: wx.Window,
+        document,
+        current_idx: int = 0,
+        marker: tuple | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._document    = document
+        self._current_idx = current_idx
+        self._marker      = marker
+        self._init_controls()
+        self._layout()
+        self._refresh()
+
+    # ------------------------------------------------------------------
+
+    def _init_controls(self) -> None:
+        total = len(self._document.pages) if self._document else 1
+
+        self._rb: list[wx.RadioButton] = []
+        for i, m in enumerate(self._MODES):
+            rb = wx.RadioButton(
+                self, label=m,
+                style=wx.RB_GROUP if i == 0 else 0,
+            )
+            rb.SetName(m)
+            rb.Bind(wx.EVT_RADIOBUTTON, self._on_mode_changed)
+            self._rb.append(rb)
+
+        # Page range sub-controls
+        self._lbl_from = wx.StaticText(self, label="&From page:")
+        self._sp_from  = wx.SpinCtrl(self, min=1, max=max(total, 1), initial=1)
+        self._sp_from.SetName("From Page")
+        self._lbl_to   = wx.StaticText(self, label="&To page:")
+        self._sp_to    = wx.SpinCtrl(self, min=1, max=max(total, 1),
+                                     initial=max(total, 1))
+        self._sp_to.SetName("To Page")
+
+        # Guard: ensure From <= To
+        self._sp_from.Bind(wx.EVT_SPINCTRL, self._on_from_changed)
+        self._sp_to.Bind(wx.EVT_SPINCTRL,   self._on_to_changed)
+
+        # Marker info label
+        self._lbl_marker = wx.StaticText(self, label="")
+        self._lbl_marker.SetName("Marker Info")
+
+    def _layout(self) -> None:
+        outer = wx.BoxSizer(wx.VERTICAL)
+        for rb in self._rb:
+            outer.Add(rb, 0, wx.LEFT | wx.BOTTOM, 4)
+
+        # Page range row (indented)
+        range_row = wx.BoxSizer(wx.HORIZONTAL)
+        range_row.Add(self._lbl_from, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        range_row.Add(self._sp_from,  0, wx.RIGHT, 12)
+        range_row.Add(self._lbl_to,   0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        range_row.Add(self._sp_to,    0)
+        outer.Add(range_row, 0, wx.LEFT, 20)
+
+        # Marker info row (indented)
+        outer.Add(self._lbl_marker, 0, wx.LEFT | wx.TOP, 4)
+        outer.AddSpacer(4)
+
+        self.SetSizer(outer)
+
+    def _refresh(self) -> None:
+        """Show/hide sub-controls based on current radio selection and marker."""
+        mode = self._current_mode()
+        is_range  = (mode == "Page range")
+        is_marker = (mode == "Marked selection")
+
+        self._lbl_from.Show(is_range)
+        self._sp_from.Show(is_range)
+        self._lbl_to.Show(is_range)
+        self._sp_to.Show(is_range)
+        self._lbl_marker.Show(is_marker)
+
+        # Update marker label
+        if self._marker is not None:
+            page_num = self._marker[0] + 1
+            self._lbl_marker.SetLabel(f"Marker: Page {page_num}")
+        else:
+            self._lbl_marker.SetLabel("No marker set — use Pages > Set Page Marker")
+
+        # Disable "Marked selection" when no marker is set
+        rb_marker = self._rb[self._MODES.index("Marked selection")]
+        rb_marker.Enable(self._marker is not None)
+        if not rb_marker.IsEnabled() and is_marker:
+            self._rb[0].SetValue(True)   # fall back to "Current page"
+
+        if self.GetSizer():
+            self.GetSizer().Layout()
+        parent = self.GetParent()
+        if parent:
+            parent.Layout()
+
+    # ------------------------------------------------------------------
+
+    def _current_mode(self) -> str:
+        for rb in self._rb:
+            if rb.GetValue():
+                return rb.GetLabel()
+        return self._MODES[0]
+
+    def _on_mode_changed(self, _event=None) -> None:
+        self._refresh()
+
+    def _on_from_changed(self, _event=None) -> None:
+        """Ensure To >= From after From changes."""
+        if self._sp_to.GetValue() < self._sp_from.GetValue():
+            self._sp_to.SetValue(self._sp_from.GetValue())
+
+    def _on_to_changed(self, _event=None) -> None:
+        """Ensure From <= To after To changes."""
+        if self._sp_from.GetValue() > self._sp_to.GetValue():
+            self._sp_from.SetValue(self._sp_to.GetValue())
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def get_target_pages(self) -> list[int]:
+        """Return a sorted list of 0-based page indices for the selected mode."""
+        if not self._document:
+            return []
+        n   = len(self._document.pages)
+        idx = self._current_idx
+        mode = self._current_mode()
+
+        if mode == "Current page":
+            return [idx] if 0 <= idx < n else []
+
+        if mode == "Previous page":
+            return [idx - 1] if idx > 0 else []
+
+        if mode == "Next page":
+            return [idx + 1] if idx + 1 < n else []
+
+        if mode == "Page range":
+            lo = max(0, self._sp_from.GetValue() - 1)   # 0-based
+            hi = min(n, self._sp_to.GetValue())          # exclusive upper bound
+            return list(range(lo, hi))
+
+        if mode == "All pages":
+            return list(range(n))
+
+        if mode == "Marked selection" and self._marker is not None:
+            marker_page = self._marker[0]
+            lo = min(marker_page, idx)
+            hi = max(marker_page, idx) + 1
+            return list(range(max(0, lo), min(n, hi)))
+
+        return []
+
+    def update_document(
+        self,
+        document,
+        current_idx: int,
+        marker: tuple | None = None,
+    ) -> None:
+        """Refresh after page count, cursor position, or marker changes."""
+        self._document    = document
+        self._current_idx = current_idx
+        self._marker      = marker
+        total = len(document.pages) if document else 1
+        for sp in (self._sp_from, self._sp_to):
+            sp.SetRange(1, max(total, 1))
+        self._sp_to.SetValue(max(total, 1))
+        self._refresh()
+
+
+# ---------------------------------------------------------------------------
 # OcrRunnerDialog  (Phase SCAN-2)
 # ---------------------------------------------------------------------------
 
@@ -4362,14 +4574,7 @@ class OcrRunnerDialog(wx.Dialog):
         Optional callable invoked on the UI thread when all pages finish.
     """
 
-    _PAGE_MODES = [
-        "Current page",
-        "Previous page",
-        "Next page",
-        "Page range",
-        "All pages",
-    ]
-    _ENGINES   = ["Tesseract", "PaddleOCR"]
+    _ENGINES   = ["Tesseract", "PaddleOCR", "Windows OCR"]
     _OUT_MODES = ["Replace existing text", "Append to existing text"]
 
     def __init__(
@@ -4378,6 +4583,7 @@ class OcrRunnerDialog(wx.Dialog):
         document,
         current_idx: int = 0,
         on_complete=None,
+        page_marker: tuple | None = None,
     ) -> None:
         super().__init__(
             parent,
@@ -4387,39 +4593,24 @@ class OcrRunnerDialog(wx.Dialog):
         self._document     = document
         self._current_idx  = current_idx
         self._on_complete  = on_complete
+        self._page_marker  = page_marker
         self._cancel_event = threading.Event()
         self._alive        = True
 
         self._init_controls()
         self._layout()
         self.Fit()
-        self.SetMinSize(wx.Size(500, -1))
+        self.SetMinSize(wx.Size(520, -1))
         self.CenterOnParent()
         self.Bind(wx.EVT_CLOSE, self._on_close)
 
     # ------------------------------------------------------------------
 
     def _init_controls(self) -> None:
-        total = len(self._document.pages) if self._document else 1
-
-        # Page selection
-        self._rb_page: list[wx.RadioButton] = []
-        for i, m in enumerate(self._PAGE_MODES):
-            rb = wx.RadioButton(
-                self, label=m,
-                style=wx.RB_GROUP if i == 0 else 0,
-            )
-            rb.SetName(f"Page Mode {m}")
-            rb.Bind(wx.EVT_RADIOBUTTON, self._on_page_mode_changed)
-            self._rb_page.append(rb)
-
-        self._lbl_from = wx.StaticText(self, label="&From page:")
-        self._sp_from  = wx.SpinCtrl(self, min=1, max=max(total, 1), initial=1)
-        self._sp_from.SetName("From Page")
-        self._lbl_to   = wx.StaticText(self, label="&To page:")
-        self._sp_to    = wx.SpinCtrl(self, min=1, max=max(total, 1),
-                                     initial=max(total, 1))
-        self._sp_to.SetName("To Page")
+        # Page selection — delegated to PageSelectionPanel
+        self._sel_panel = PageSelectionPanel(
+            self, self._document, self._current_idx, marker=self._page_marker,
+        )
 
         # Image processing checkboxes
         _proc_opts = [
@@ -4483,50 +4674,37 @@ class OcrRunnerDialog(wx.Dialog):
         self._btn_run.Bind(wx.EVT_BUTTON,    self._on_run)
         self._btn_cancel.Bind(wx.EVT_BUTTON, self._on_cancel_btn)
 
-        self._on_page_mode_changed(None)
-
-    def _on_page_mode_changed(self, _event) -> None:
-        mode = next(
-            (m for rb, m in zip(self._rb_page, self._PAGE_MODES) if rb.GetValue()),
-            self._PAGE_MODES[0],
-        )
-        is_range = mode == "Page range"
-        for w in (self._lbl_from, self._sp_from, self._lbl_to, self._sp_to):
-            w.Enable(is_range)
+        # Wire engine radio to language list refresh
+        for rb in self._rb_engine:
+            rb.Bind(wx.EVT_RADIOBUTTON, self._on_engine_changed)
 
     def _get_page_indices(self) -> list[int]:
-        mode = next(
-            (m for rb, m in zip(self._rb_page, self._PAGE_MODES) if rb.GetValue()),
-            self._PAGE_MODES[0],
-        )
-        total = len(self._document.pages)
-        if mode == "Current page":
-            idx = self._current_idx
-            return [idx] if 0 <= idx < total else []
-        if mode == "Previous page":
-            idx = self._current_idx - 1
-            return [idx] if 0 <= idx < total else []
-        if mode == "Next page":
-            idx = self._current_idx + 1
-            return [idx] if idx < total else []
-        if mode == "Page range":
-            lo = self._sp_from.GetValue() - 1
-            hi = self._sp_to.GetValue() - 1
-            return [i for i in range(lo, hi + 1) if 0 <= i < total]
-        return list(range(total))  # All pages
+        return self._sel_panel.get_target_pages()
+
+    def _on_engine_changed(self, _event=None) -> None:
+        """Refresh language list when engine selection changes."""
+        engine = self._get_engine()
+        if engine == "windows":
+            try:
+                from arcscan.ocr_utils import list_windows_ocr_langs
+                langs = list_windows_ocr_langs() or ["en-US"]
+            except Exception:
+                langs = ["en-US"]
+        else:
+            try:
+                from arcscan.ocr_utils import list_tesseract_langs
+                langs = list_tesseract_langs()
+            except Exception:
+                langs = ["eng"]
+        self._cb_lang.Set(langs)
+        if langs:
+            self._cb_lang.SetSelection(0)
 
     def _layout(self) -> None:
-        # Page selection
+        # Page selection (via PageSelectionPanel)
         page_box = wx.StaticBoxSizer(
             wx.StaticBox(self, label="Pages to recognize"), wx.VERTICAL)
-        for rb in self._rb_page:
-            page_box.Add(rb, 0, wx.LEFT | wx.TOP, 4)
-        range_row = wx.BoxSizer(wx.HORIZONTAL)
-        range_row.Add(self._lbl_from, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        range_row.Add(self._sp_from,  0, wx.RIGHT, 12)
-        range_row.Add(self._lbl_to,   0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        range_row.Add(self._sp_to,    0)
-        page_box.Add(range_row, 0, wx.LEFT | wx.TOP | wx.BOTTOM, 6)
+        page_box.Add(self._sel_panel, 0, wx.EXPAND | wx.ALL, 4)
 
         # Image processing
         proc_box = wx.StaticBoxSizer(
@@ -4577,6 +4755,15 @@ class OcrRunnerDialog(wx.Dialog):
 
     # ------------------------------------------------------------------
 
+    def _get_engine(self) -> str:
+        """Return the normalised engine identifier string."""
+        for rb, eng in zip(self._rb_engine, self._ENGINES):
+            if rb.GetValue():
+                key = eng.lower().replace(" ", "")
+                # "windowsocr" → "windows" (matches ocr_image() dispatcher)
+                return "windows" if key == "windowsocr" else key
+        return "tesseract"
+
     def _on_run(self, _event) -> None:
         if not self._document:
             return
@@ -4586,11 +4773,7 @@ class OcrRunnerDialog(wx.Dialog):
                           wx.OK | wx.ICON_INFORMATION, self)
             return
 
-        engine = next(
-            (e.lower() for rb, e in zip(self._rb_engine, self._ENGINES)
-             if rb.GetValue()),
-            "tesseract",
-        )
+        engine  = self._get_engine()
         lang_sel = self._cb_lang.GetSelection()
         lang     = self._cb_lang.GetString(lang_sel) if lang_sel >= 0 else "eng"
         replace  = self._rb_out[0].GetValue()

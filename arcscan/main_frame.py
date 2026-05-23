@@ -107,6 +107,7 @@ class MainFrame(wx.Frame):
         self._find_dlg:  wx.FindReplaceDialog | None = None
         self._alt_pending: bool = False
         self._untitled_counter: int = 0
+        self._page_marker: tuple | None = None   # (page_index, char_pos)
 
         # Page setup data persists across print/preview calls within a session.
         self._page_setup_data = wx.PageSetupDialogData()
@@ -740,6 +741,7 @@ class MainFrame(wx.Frame):
         ctrl.SetSelection(idx if idx != wx.NOT_FOUND else 0)
 
     def _sync_view_menu_checkitems(self) -> None:
+        from arcscan.document_view import VIEW_CONTINUOUS
         mb = self.GetMenuBar()
         if mb is None:
             return
@@ -747,6 +749,9 @@ class MainFrame(wx.Frame):
         mb.Check(ID.ID_VIEW_TOOLBAR_FORMATTING, self._tb_formatting.IsShown())
         mb.Check(ID.ID_VIEW_STATUSBAR,          self._statusbar.IsShown())
         mb.Check(ID.ID_VIEW_SIDEBAR,            self._sidebar.IsShown())
+        view = self._get_active_view()
+        is_continuous = (view is not None and view.get_view_mode() == VIEW_CONTINUOUS)
+        mb.Check(ID.ID_VIEW_CONTINUOUS, is_continuous)
 
     def _after_page_change(self, view: DocumentView) -> None:
         """Common update after any page navigation."""
@@ -1304,6 +1309,18 @@ class MainFrame(wx.Frame):
     def on_view_mode(self, event: wx.CommandEvent) -> None:
         pass  # replaced by on_view_mode_text/image/both
 
+    def on_view_continuous(self, _event=None) -> None:
+        """Toggle continuous (all-pages-in-one) document view."""
+        from arcscan.document_view import VIEW_CONTINUOUS, VIEW_TEXT
+        view = self._get_active_view()
+        if not view:
+            return
+        if view.get_view_mode() == VIEW_CONTINUOUS:
+            view.set_view_mode(VIEW_TEXT)
+        else:
+            view.set_view_mode(VIEW_CONTINUOUS)
+        self._sync_view_menu_checkitems()
+
     def on_zoom_in(self, _event=None) -> None:
         e = self._get_active_editor()
         if e:
@@ -1356,6 +1373,17 @@ class MainFrame(wx.Frame):
         doc = view.get_document()
         view.go_to_page(doc.page_count - 1)
         self._after_page_change(view)
+
+    def on_pages_set_marker(self, _event=None) -> None:
+        """Set the page marker at the current page and cursor position."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc    = view.get_document()
+        editor = view.get_editor()
+        self._page_marker = (doc.current_page_index, editor.GetInsertionPoint())
+        page_num = doc.current_page_index + 1
+        self._statusbar.set_status(f"Page marker set at page {page_num}.")
 
     def on_pages_goto(self, _event=None) -> None:
         view = self._get_active_view()
@@ -1655,6 +1683,7 @@ class MainFrame(wx.Frame):
             self, doc,
             current_idx=doc.current_page_index,
             on_complete=view.update_page_content,
+            page_marker=self._page_marker,
         )
         dlg.Show()
 
@@ -2374,8 +2403,7 @@ class MainFrame(wx.Frame):
             "An accessible scanning and rich-text word processor\n"
             "built with Python and wxPython."
         )
-        info.SetCopyright("© 2026 DeenadayalanMoodley")
-        info.SetWebSite("https://github.com/DeenadayalanMoodley/ArcScan")
+        info.SetCopyright("© 2026 Deenadayalan Moodley. All rights reserved.")
         info.SetLicence(
             "Released under the licence included with this distribution."
         )

@@ -389,6 +389,85 @@ def preprocess_for_ocr(image, options: dict) -> object:
     return img
 
 
+# ---------------------------------------------------------------------------
+# Windows.Media.Ocr  (WinRT — Windows 10+ built-in, no Tesseract needed)
+# ---------------------------------------------------------------------------
+
+def list_windows_ocr_langs() -> list[str]:
+    """Return BCP47 tags for languages available via Windows.Media.Ocr.
+
+    Returns an empty list when the ``winrt`` package is not installed or when
+    running on a non-Windows platform.
+    """
+    try:
+        from winrt.windows.media.ocr import OcrEngine  # type: ignore[import]
+        return sorted(str(l.language_tag)
+                      for l in OcrEngine.available_recognizer_languages)
+    except Exception:
+        return []
+
+
+import asyncio as _asyncio
+
+
+async def _windows_ocr_async(image, lang: str) -> str:
+    """Async helper — run Windows.Media.Ocr on a PIL image."""
+    from winrt.windows.media.ocr import OcrEngine          # type: ignore[import]
+    from winrt.windows.globalization import Language        # type: ignore[import]
+    from winrt.windows.graphics.imaging import (           # type: ignore[import]
+        SoftwareBitmap, BitmapPixelFormat, BitmapAlphaMode,
+    )
+    from winrt.windows.storage.streams import (            # type: ignore[import]
+        InMemoryRandomAccessStream, DataWriter,
+    )
+
+    # Build OcrEngine for the requested language (or user-profile default).
+    engine = (
+        OcrEngine.try_create_from_language(Language(lang))
+        if lang
+        else OcrEngine.try_create_from_user_profile_languages()
+    )
+    if engine is None:
+        return ""
+
+    # Convert PIL RGBA to BGRA byte buffer (WinRT SoftwareBitmap uses BGRA8).
+    img_rgba = image.convert("RGBA")
+    w, h = img_rgba.size
+    px = img_rgba.tobytes()
+    bgra = bytearray(len(px))
+    for i in range(0, len(px), 4):
+        bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3] = px[i + 2], px[i + 1], px[i], px[i + 3]
+
+    # Write raw bytes into an IBuffer via InMemoryRandomAccessStream.
+    stream = InMemoryRandomAccessStream()
+    writer = DataWriter(stream.get_output_stream_at(0))
+    writer.write_bytes(bytes(bgra))
+    await writer.store_async()
+    buf = await stream.read_async(stream.size)
+
+    bmp = SoftwareBitmap.create_copy_from_buffer(
+        buf, BitmapPixelFormat.BGRA8, w, h, BitmapAlphaMode.PREMULTIPLIED,
+    )
+
+    ocr_result = await engine.recognize_async(bmp)
+    return "\n".join(line.text for line in ocr_result.lines)
+
+
+def ocr_with_windows(image, lang: str = "") -> str:
+    """Recognise text in *image* using the Windows.Media.Ocr WinRT engine.
+
+    *lang* is a BCP47 tag such as ``"en-US"`` or ``"af-ZA"``.  Pass an
+    empty string to use the first language from the user's profile.
+
+    Returns the recognised text, or an empty string on any failure (including
+    ``winrt`` not being installed or no matching language being available).
+    """
+    try:
+        return _asyncio.run(_windows_ocr_async(image, lang))
+    except Exception:
+        return ""
+
+
 def ocr_image(image, engine: str = "tesseract", lang: str = "eng") -> str:
     """Preprocess *image* and OCR it with the chosen engine.
 
@@ -397,10 +476,11 @@ def ocr_image(image, engine: str = "tesseract", lang: str = "eng") -> str:
     image:
         A PIL ``Image`` object.
     engine:
-        ``"tesseract"`` (default) or ``"paddle"``.
+        ``"tesseract"`` (default), ``"paddle"``, or ``"windows"``.
     lang:
-        Tesseract language code (e.g. ``"eng+afr"``).  Automatically
-        converted to the PaddleOCR equivalent when ``engine="paddle"``.
+        For Tesseract: language code (e.g. ``"eng+afr"``).
+        For Windows OCR: BCP47 tag (e.g. ``"en-US"``).
+        For PaddleOCR: automatically converted from Tesseract code.
 
     Returns
     -------
@@ -412,6 +492,9 @@ def ocr_image(image, engine: str = "tesseract", lang: str = "eng") -> str:
     except Exception:
         processed = image
 
-    if engine == "paddle":
+    engine_lower = engine.lower()
+    if engine_lower in ("windows", "windowsocr"):
+        return ocr_with_windows(processed, lang=lang)
+    if engine_lower == "paddle":
         return ocr_with_paddle(processed, lang=_tesseract_to_paddle_lang(lang))
     return ocr_with_tesseract(processed, lang=lang)

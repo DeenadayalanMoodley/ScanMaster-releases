@@ -128,6 +128,11 @@ def _build_view_menu(frame: wx.Frame) -> wx.Menu:
                       "Show or hide the page navigation sidebar")
     m.AppendSeparator()
 
+    # Continuous document view toggle
+    m.AppendCheckItem(ID.ID_VIEW_CONTINUOUS, "C&ontinuous Document\tCtrl+Alt+V",
+                      "Display all pages in one scrollable view")
+    m.AppendSeparator()
+
     # Document view modes (image, text, both)
     m.AppendRadioItem(ID.ID_VIEW_MODE_TEXT,  "&Text View",         "Show text editor only")
     m.AppendRadioItem(ID.ID_VIEW_MODE_IMAGE, "&Image View",        "Show scanned image only")
@@ -142,14 +147,15 @@ def _build_view_menu(frame: wx.Frame) -> wx.Menu:
                id=ID.ID_VIEW_TOOLBAR_STANDARD)
     frame.Bind(wx.EVT_MENU, frame.on_view_toolbar_formatting,
                id=ID.ID_VIEW_TOOLBAR_FORMATTING)
-    frame.Bind(wx.EVT_MENU, frame.on_view_statusbar,   id=ID.ID_VIEW_STATUSBAR)
-    frame.Bind(wx.EVT_MENU, frame.on_view_sidebar,     id=ID.ID_VIEW_SIDEBAR)
-    frame.Bind(wx.EVT_MENU, frame.on_view_mode_text,   id=ID.ID_VIEW_MODE_TEXT)
-    frame.Bind(wx.EVT_MENU, frame.on_view_mode_image,  id=ID.ID_VIEW_MODE_IMAGE)
-    frame.Bind(wx.EVT_MENU, frame.on_view_mode_both,   id=ID.ID_VIEW_MODE_BOTH)
-    frame.Bind(wx.EVT_MENU, frame.on_zoom_in,          id=ID.ID_ZOOM_IN)
-    frame.Bind(wx.EVT_MENU, frame.on_zoom_out,         id=ID.ID_ZOOM_OUT)
-    frame.Bind(wx.EVT_MENU, frame.on_zoom_reset,       id=ID.ID_ZOOM_RESET)
+    frame.Bind(wx.EVT_MENU, frame.on_view_statusbar,    id=ID.ID_VIEW_STATUSBAR)
+    frame.Bind(wx.EVT_MENU, frame.on_view_sidebar,      id=ID.ID_VIEW_SIDEBAR)
+    frame.Bind(wx.EVT_MENU, frame.on_view_continuous,   id=ID.ID_VIEW_CONTINUOUS)
+    frame.Bind(wx.EVT_MENU, frame.on_view_mode_text,    id=ID.ID_VIEW_MODE_TEXT)
+    frame.Bind(wx.EVT_MENU, frame.on_view_mode_image,   id=ID.ID_VIEW_MODE_IMAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_view_mode_both,    id=ID.ID_VIEW_MODE_BOTH)
+    frame.Bind(wx.EVT_MENU, frame.on_zoom_in,           id=ID.ID_ZOOM_IN)
+    frame.Bind(wx.EVT_MENU, frame.on_zoom_out,          id=ID.ID_ZOOM_OUT)
+    frame.Bind(wx.EVT_MENU, frame.on_zoom_reset,        id=ID.ID_ZOOM_RESET)
 
     return m
 
@@ -243,6 +249,9 @@ def _build_pages_menu(frame: wx.Frame) -> wx.Menu:
     m.Append(ID.ID_PAGES_LAST,     "&Last Page",                "Go to the last page")
     m.Append(ID.ID_PAGES_GOTO,     "&Go to Page...\tCtrl+G",    "Jump to a specific page")
     m.AppendSeparator()
+    m.Append(ID.ID_PAGES_SET_MARKER, "Set Page &Marker\tCtrl+M",
+             "Mark this page position for use as a selection anchor")
+    m.AppendSeparator()
     m.Append(ID.ID_PAGES_INSERT_AFTER,  "Insert Page &After",  "Insert a new page after the current page")
     m.Append(ID.ID_PAGES_INSERT_BEFORE, "Insert Page &Before", "Insert a new page before the current page")
     m.Append(ID.ID_PAGES_COPY,          "&Copy Page",          "Insert a copy of the current page after it")
@@ -257,6 +266,7 @@ def _build_pages_menu(frame: wx.Frame) -> wx.Menu:
     frame.Bind(wx.EVT_MENU, frame.on_pages_first,         id=ID.ID_PAGES_FIRST)
     frame.Bind(wx.EVT_MENU, frame.on_pages_last,          id=ID.ID_PAGES_LAST)
     frame.Bind(wx.EVT_MENU, frame.on_pages_goto,          id=ID.ID_PAGES_GOTO)
+    frame.Bind(wx.EVT_MENU, frame.on_pages_set_marker,    id=ID.ID_PAGES_SET_MARKER)
     frame.Bind(wx.EVT_MENU, frame.on_pages_insert_after,  id=ID.ID_PAGES_INSERT_AFTER)
     frame.Bind(wx.EVT_MENU, frame.on_pages_insert_before, id=ID.ID_PAGES_INSERT_BEFORE)
     frame.Bind(wx.EVT_MENU, frame.on_pages_copy,          id=ID.ID_PAGES_COPY)

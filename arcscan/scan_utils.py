@@ -51,7 +51,36 @@ _TRANSFER_FORMATS = [
 
 # Timeouts for scan / test operations (seconds)
 _SCAN_TIMEOUT = 60.0
-_TEST_TIMEOUT = 20.0
+_TEST_TIMEOUT = 30.0   # increased from 20 s — network MFPs can be slow to wake
+
+# ---------------------------------------------------------------------------
+# WIA error code → friendly message mapping
+# ---------------------------------------------------------------------------
+
+_WIA_HRESULT_MSGS = {
+    0x80210001: "General scanner error — power it off and on, then retry.",
+    0x80210003: "Paper jam detected — clear the jam and retry.",
+    0x80210005: "Device reports offline — check power and network connection, then retry.",
+    0x80210006: "Scanner is busy — another application may be using it.",
+    0x80210009: "Scanner cover is open — close it and retry.",
+    0x8021000C: "Scanner is warming up — wait a moment and retry.",
+}
+
+
+def _wia_friendly_error(exc) -> str:
+    """Extract a WIA HRESULT from a COM exception and return a friendly message.
+
+    COM exceptions store the HRESULT as a signed 32-bit integer in ``exc.args[0]``.
+    Converting to unsigned 32-bit gives the standard WIA error code.
+    """
+    try:
+        hresult = exc.args[0] & 0xFFFFFFFF   # signed → unsigned
+        if hresult in _WIA_HRESULT_MSGS:
+            return _WIA_HRESULT_MSGS[hresult]
+        desc = exc.args[1] if len(exc.args) > 1 else str(exc)
+        return f"WIA error 0x{hresult:08X}: {desc}"
+    except Exception:
+        return str(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -201,13 +230,16 @@ def scan_page_wia(
     device_id: str,
     dpi: int = 300,
     color_mode: str = "grayscale",
-) -> object:
+) -> tuple:
     """Acquire one page from a WIA scanner.
 
     All COM operations run in a single STA-initialized worker thread.
-    Returns a PIL ``Image`` on success, ``None`` on failure.
+    Returns ``(PIL.Image, "")`` on success or ``(None, error_message)`` on
+    failure.  The ``error_message`` is a human-readable string (never a raw
+    COM exception repr).
     """
     result: list = [None]
+    err:    list = [""]
 
     def _worker() -> None:
         _co_init()
@@ -225,20 +257,32 @@ def scan_page_wia(
                             item   = _find_scanner_item(device)
                             if item is not None:
                                 result[0] = _transfer_to_pil(item, dpi, color_mode)
+                                if result[0] is None:
+                                    err[0] = "Image transfer failed — the scanner did not return an image."
+                            else:
+                                err[0] = "No scan item found on device."
                             return
-                        except Exception:
+                        except Exception as exc:
+                            err[0] = _wia_friendly_error(exc)
                             continue
                 except Exception:
                     continue
-        except Exception:
-            pass
+            if result[0] is None and not err[0]:
+                err[0] = "Device not found or could not be connected."
+        except Exception as exc:
+            err[0] = _wia_friendly_error(exc)
         finally:
             _co_uninit()
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
     t.join(_SCAN_TIMEOUT)
-    return result[0]
+    if result[0] is None and not err[0]:
+        err[0] = (
+            f"Scan timed out after {int(_SCAN_TIMEOUT)}s. "
+            "The scanner may be busy or unreachable."
+        )
+    return result[0], err[0]
 
 
 def scan_pages_adf_wia(
@@ -335,7 +379,20 @@ def test_wia_connection(device_id: str, timeout: float = _TEST_TIMEOUT) -> tuple
                             return
                         except Exception as exc:
                             if found:
-                                msg[0] = f"Found but could not connect: {exc}"
+                                # If WIA_ERROR_OFFLINE, give the device one
+                                # extra attempt after a short wait — network
+                                # MFPs often wake up when first probed.
+                                if (exc.args[0] & 0xFFFFFFFF) == 0x80210005:
+                                    import time as _time
+                                    _time.sleep(3)
+                                    try:
+                                        dev = info.Connect()
+                                        result[0] = True
+                                        msg[0] = "Connected — scanner is ready."
+                                        return
+                                    except Exception as exc2:
+                                        exc = exc2
+                                msg[0] = f"Could not connect: {_wia_friendly_error(exc)}"
                                 break
                             continue
                     if result[0] is True:

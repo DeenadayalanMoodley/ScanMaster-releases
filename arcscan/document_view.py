@@ -5,14 +5,29 @@ Each open document is displayed in a DocumentView.  The view owns an
 
 - Displaying the current page image (in :class:`ImagePanel`).
 - Displaying and editing the current page RTF (in :class:`~arcscan.editor.ArcScanEditor`).
-- Switching view modes: ``"image"`` / ``"text"`` / ``"both"``.
+- Switching view modes: ``"image"`` / ``"text"`` / ``"both"`` / ``"continuous"``.
 - Navigating between pages (saving RTF to the outgoing page, loading into the
   incoming page).
+
+Continuous mode
+---------------
+When ``VIEW_CONTINUOUS`` is active, all pages are concatenated into a single
+editor buffer separated by styled page-boundary markers of the form::
+
+    ════ Page N of M ════
+
+:attr:`_page_offsets` maps each 0-based page index to the character position
+where that page's text begins in the combined buffer.  :meth:`go_to_page` in
+continuous mode simply moves the cursor to the corresponding offset rather
+than reloading the editor.  When the user switches back to a single-page mode,
+:meth:`_save_from_continuous` splits the buffer at the separator pattern and
+writes each section back to the corresponding :class:`~arcscan.document.DocumentPage`.
 """
 
 from __future__ import annotations
 
 import io
+import re
 
 import wx
 
@@ -20,9 +35,32 @@ from arcscan.editor   import ArcScanEditor
 from arcscan.document import ArcScanDocument, BLANK_RTF
 
 # View mode constants
-VIEW_IMAGE = "image"
-VIEW_TEXT  = "text"
-VIEW_BOTH  = "both"
+VIEW_IMAGE      = "image"
+VIEW_TEXT       = "text"
+VIEW_BOTH       = "both"
+VIEW_CONTINUOUS = "continuous"
+
+# Pattern used to identify page-boundary separators in continuous mode.
+# Must NOT appear in normal document text.
+_SEP_RE = re.compile(r'\n\n[^\S\n]*[═]{10,}[^\n]*Page\s+\d+[^\n]*[═]{10,}[^\S\n]*\n\n')
+
+
+def _rtf_to_plain(rtf: str) -> str:
+    """Strip RTF control words and return approximate plain text.
+
+    This is a best-effort extraction used only for continuous-view display.
+    It is not a full RTF parser.
+    """
+    if not rtf or not rtf.strip().startswith('{'):
+        return rtf or ""
+    try:
+        # Remove RTF groups and control words, keep literal text
+        text = re.sub(r'\\[a-z]+(-?\d+)?[ ]?', ' ', rtf)
+        text = re.sub(r'[{}\\]', '', text)
+        text = re.sub(r'\s+', ' ', text).strip()
+        return text
+    except Exception:
+        return rtf
 
 
 class ImagePanel(wx.ScrolledWindow):
@@ -96,7 +134,8 @@ class DocumentView(wx.Panel):
         super().__init__(parent)
         self._document: ArcScanDocument = document or ArcScanDocument()
         self._view_mode: str = VIEW_TEXT
-        self._loading: bool = False   # guards re-entrant EVT_TEXT during page load
+        self._loading: bool = False       # guards re-entrant EVT_TEXT during page load
+        self._page_offsets: list[int] = []  # continuous mode: char offset of each page
 
         self._build_ui()
         self._load_current_page()
@@ -131,27 +170,52 @@ class DocumentView(wx.Panel):
         return self._view_mode
 
     def set_view_mode(self, mode: str) -> None:
-        """Switch between ``"image"``, ``"text"``, and ``"both"`` view modes."""
-        if mode not in (VIEW_IMAGE, VIEW_TEXT, VIEW_BOTH):
+        """Switch between ``"image"``, ``"text"``, ``"both"``, and ``"continuous"`` view modes."""
+        if mode not in (VIEW_IMAGE, VIEW_TEXT, VIEW_BOTH, VIEW_CONTINUOUS):
             return
+
+        # Leaving continuous mode — flush edits back to individual pages.
+        if self._view_mode == VIEW_CONTINUOUS and mode != VIEW_CONTINUOUS:
+            self._save_from_continuous()
+
         self._view_mode = mode
         s = self._content_sizer
+
+        if mode == VIEW_CONTINUOUS:
+            # Continuous: only the editor is visible; image panel hidden.
+            s.Show(self._image_panel, False)
+            s.Show(self._editor,      True)
+            self.Layout()
+            self._build_continuous_content()
+            return
+
         if mode == VIEW_TEXT:
             s.Show(self._image_panel, False)
             s.Show(self._editor,      True)
         elif mode == VIEW_IMAGE:
             s.Show(self._image_panel, True)
             s.Show(self._editor,      False)
-        else:
+        else:  # VIEW_BOTH
             s.Show(self._image_panel, True)
             s.Show(self._editor,      True)
         self.Layout()
 
     def go_to_page(self, index: int) -> None:
-        """Save the current page, then switch to page *index* (0-based)."""
+        """Save the current page, then switch to page *index* (0-based).
+
+        In ``VIEW_CONTINUOUS`` mode the editor content is not reloaded; the
+        cursor is moved to the character offset where that page begins.
+        """
         n = len(self._document.pages)
         if n == 0 or not (0 <= index < n):
             return
+
+        if self._view_mode == VIEW_CONTINUOUS:
+            self._document.current_page_index = index
+            if index < len(self._page_offsets):
+                self._editor.SetInsertionPoint(self._page_offsets[index])
+            return
+
         if index == self._document.current_page_index:
             return
         self._save_current_page()
@@ -196,3 +260,64 @@ class DocumentView(wx.Panel):
             self._image_panel.set_image(page.image)
         finally:
             self._loading = False
+        # Place the cursor at the beginning of the newly-loaded page so
+        # that a screen reader starts reading from the top.
+        wx.CallAfter(self._editor.SetInsertionPoint, 0)
+
+    # ------------------------------------------------------------------
+    # Continuous document view helpers
+    # ------------------------------------------------------------------
+
+    def _build_continuous_content(self) -> None:
+        """Concatenate all pages into one editor buffer with separators.
+
+        Populates :attr:`_page_offsets` with the character offset of the
+        first character of each page inside the combined string.
+        """
+        self._page_offsets = []
+        total = len(self._document.pages)
+        parts: list[str] = []
+        offset = 0
+
+        for idx, page in enumerate(self._document.pages):
+            self._page_offsets.append(offset)
+            text = _rtf_to_plain(page.rtf_content)
+            # Separator between pages (except after the last one)
+            if idx < total - 1:
+                sep = f"\n\n{'═' * 20}  Page {idx + 2} of {total}  {'═' * 20}\n\n"
+            else:
+                sep = ""
+            segment = text + sep
+            parts.append(segment)
+            offset += len(segment)
+
+        combined = "".join(parts)
+        self._editor.SetValue(combined)
+        # Move cursor to the current page's offset
+        cur = self._document.current_page_index
+        if cur < len(self._page_offsets):
+            self._editor.SetInsertionPoint(self._page_offsets[cur])
+
+    def _save_from_continuous(self) -> None:
+        """Split the continuous editor buffer back into individual pages.
+
+        Each section between page-separator markers is written back to the
+        corresponding :class:`~arcscan.document.DocumentPage` as plain text.
+        Silently ignores any mismatch in page counts.
+        """
+        combined = self._editor.GetValue()
+        # Split at the separator markers
+        segments = _SEP_RE.split(combined)
+        for idx, segment in enumerate(segments):
+            if idx >= len(self._document.pages):
+                break
+            page = self._document.pages[idx]
+            text = segment.strip()
+            if text != _rtf_to_plain(page.rtf_content).strip():
+                # Wrap plain text in minimal RTF for storage
+                escaped = text.replace('\\', '\\\\').replace('{', '\\{').replace('}', '\\}')
+                page.rtf_content = (
+                    r'{\rtf1\ansi\deff0{\fonttbl{\f0\froman\fcharset0 Times New Roman;}}'
+                    r'{\f0\fs24 ' + escaped.replace('\n', r'\par ') + r'}}'
+                )
+                page.is_dirty = True

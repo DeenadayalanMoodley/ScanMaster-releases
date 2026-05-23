@@ -8,7 +8,7 @@ import wx
 
 
 APP_NAME    = "ArcScan"
-VENDOR_NAME = "DeenadayalanMoodley"
+VENDOR_NAME = "Deenadayalan Moodley"
 
 
 def _app_dir() -> Path:
@@ -27,6 +27,10 @@ class ArcScanApp(wx.App):
 
         self._locale = wx.Locale()
         self._locale.Init(wx.LANGUAGE_DEFAULT)
+
+        # Show splash screen while the rest of startup loads.
+        from arcscan.splash import show_splash
+        show_splash()
 
         # Initialise SQLite database before creating any UI.
         app_dir = _app_dir()
