@@ -614,6 +614,25 @@ class MainFrame(wx.Frame):
             self.on_help_manual()
             return
 
+        # Tab/Shift+Tab in the editor = tab-stop insertion, not focus navigation.
+        # F6/Shift+F6 handles panel navigation instead.
+        if key == wx.WXK_TAB and no_ctrl and no_alt:
+            editor = self._get_active_editor()
+            if editor is not None and editor.HasFocus():
+                self._alt_pending = False
+                if event.ShiftDown():
+                    # Shift+Tab: remove the tab character immediately before the cursor
+                    pos = editor.GetInsertionPoint()
+                    if pos > 0:
+                        editor.SetSelection(pos - 1, pos)
+                        if editor.GetStringSelection() == "\t":
+                            editor.DeleteSelection()
+                        else:
+                            editor.SetSelection(pos, pos)
+                else:
+                    editor.WriteText("\t")
+                return
+
         if key == wx.WXK_F6 and no_ctrl and no_alt:
             self._alt_pending = False
             self._cycle_panel_focus(-1 if event.ShiftDown() else 1)
@@ -1824,38 +1843,35 @@ class MainFrame(wx.Frame):
 
     # --- Help ---------------------------------------------------------
 
-    def _get_help_controller(self) -> "wx.html.HtmlHelpController | None":
-        if not hasattr(self, "_help_ctrl"):
-            self._help_ctrl = None
-            try:
-                import wx.html
-                hhp = os.path.join(
-                    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "help", "arcscan.hhp",
-                )
-                if os.path.exists(hhp):
-                    ctrl = wx.html.HtmlHelpController()
-                    ctrl.AddBook(hhp)
-                    self._help_ctrl = ctrl
-            except Exception:
-                pass
-        return self._help_ctrl
+    def _help_url(self, filename: str = "index.html") -> str | None:
+        """Return a file:// URL for a help HTML page, or None if not found."""
+        import sys
+        if getattr(sys, "frozen", False):
+            base = os.path.join(sys._MEIPASS, "help")
+        else:
+            base = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "help",
+            )
+        path = os.path.join(base, filename)
+        if not os.path.exists(path):
+            return None
+        return "file:///" + path.replace("\\", "/")
 
     def on_help_manual(self, _event=None) -> None:
-        ctrl = self._get_help_controller()
-        if ctrl is not None:
-            ctrl.DisplayContents()
+        url = self._help_url("index.html")
+        if url:
+            wx.LaunchDefaultBrowser(url)
         else:
             wx.MessageBox(
-                "Help files not found.\n\nExpected: help\\arcscan.hhp\n"
-                "relative to the application directory.",
+                "Help files not found.\n\nExpected a 'help' folder next to the application.",
                 APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
             )
 
     def on_help_quick_start(self, _event=None) -> None:
-        ctrl = self._get_help_controller()
-        if ctrl is not None:
-            ctrl.DisplaySection("getting_started.html")
+        url = self._help_url("getting_started.html") or self._help_url("index.html")
+        if url:
+            wx.LaunchDefaultBrowser(url)
         else:
             self.on_help_manual()
 

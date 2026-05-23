@@ -744,7 +744,7 @@ class ArcScanEditor(wx.TextCtrl):
         with tempfile.NamedTemporaryFile(suffix=".rtf", delete=False) as f:
             fname = f.name
         try:
-            self.SaveFile(fname)
+            self.SaveFile(fname, 2)   # 2 = wxTEXT_TYPE_RTF
             with open(fname, "rb") as f:
                 return f.read().decode("latin-1", errors="replace")
         except Exception:
@@ -766,7 +766,7 @@ class ArcScanEditor(wx.TextCtrl):
             f.write(rtf.encode("latin-1", errors="replace"))
             fname = f.name
         try:
-            self.LoadFile(fname)
+            self.LoadFile(fname, 2)   # 2 = wxTEXT_TYPE_RTF
         except Exception:
             pass
         finally:
