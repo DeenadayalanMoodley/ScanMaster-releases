@@ -666,228 +666,114 @@ class ArcScanEditor(wx.TextCtrl):
             return False
 
     def _stream_rtf_at_selection(self, rtf_bytes: bytes) -> bool:
-        """Insert *rtf_bytes* into the editor at the current selection via EM_STREAMIN.
+        """Insert RTF at the current selection using the Win32 clipboard.
 
-        Uses ``SFF_SELECTION | SF_RTF`` so the RTF is inserted at the caret
-        (or replaces the selection) without touching the rest of the document.
-
-        A private ``WinDLL`` instance is used with explicit ``argtypes`` on
-        every Win32 call.  Without ``argtypes``, ctypes defaults to passing
-        arguments as ``c_int`` (32-bit), which truncates 64-bit pointer values
-        on x64 Windows — including the ``LPARAM`` (``EDITSTREAM *``) passed to
-        ``SendMessageW`` and the ``HGLOBAL`` value returned by ``GlobalAlloc``.
-        Truncating that pointer makes RICHEDIT50W dereference garbage, causing
-        the process-terminating access violation that was observed previously.
+        Python ctypes callbacks are not registered in Windows' Control Flow
+        Guard (CFG) bitmap, so EM_STREAMIN with a Python callback causes
+        riched20.dll to terminate the process.  This implementation avoids
+        callbacks entirely: it writes RTF to the clipboard and sends
+        EM_PASTESPECIAL so the control's own (CFG-safe) paste handler inserts
+        the content at the caret or replaces the selection.
         """
-        _EM_STREAMIN   = 0x0449   # WM_USER + 73
-        _SF_RTF        = 0x0002
-        _SFF_SELECTION = 0x8000
+        hwnd = self.GetHandle()
+        if not hwnd:
+            return False
 
-        # Private DLL binding; does not mutate the globally-shared windll objects.
+        _k32 = _ctypes.WinDLL("kernel32")
         _u32 = _ctypes.WinDLL("user32")
+        _k32.GlobalAlloc.argtypes  = [_ctypes.c_uint, _ctypes.c_size_t]
+        _k32.GlobalAlloc.restype   = _ctypes.c_void_p
+        _k32.GlobalLock.argtypes   = [_ctypes.c_void_p]
+        _k32.GlobalLock.restype    = _ctypes.c_void_p
+        _k32.GlobalUnlock.argtypes = [_ctypes.c_void_p]
+        _k32.GlobalFree.argtypes   = [_ctypes.c_void_p]
+        _u32.RegisterClipboardFormatW.argtypes = [_ctypes.c_wchar_p]
+        _u32.RegisterClipboardFormatW.restype  = _ctypes.c_uint
+        _u32.OpenClipboard.argtypes   = [_ctypes.c_void_p]
+        _u32.EmptyClipboard.argtypes  = []
+        _u32.SetClipboardData.argtypes = [_ctypes.c_uint, _ctypes.c_void_p]
+        _u32.SetClipboardData.restype  = _ctypes.c_void_p
+        _u32.CloseClipboard.argtypes  = []
         _u32.SendMessageW.argtypes = [
-            _ctypes.c_void_p,   # HWND
-            _ctypes.c_uint,     # UINT  uMsg
-            _ctypes.c_size_t,   # WPARAM (pointer-sized unsigned)
-            _ctypes.c_void_p,   # LPARAM — pointer to EDITSTREAM struct
+            _ctypes.c_void_p, _ctypes.c_uint,
+            _ctypes.c_size_t, _ctypes.c_ssize_t,
         ]
         _u32.SendMessageW.restype = _ctypes.c_ssize_t
 
-        # EDITSTREAMCALLBACK:
-        #   __stdcall DWORD fn(DWORD_PTR dwCookie, LPBYTE pbBuff, LONG cb, LONG *pcb)
-        _EDITSTREAMCALLBACK = _ctypes.WINFUNCTYPE(
-            _ctypes.c_ulong,                      # return: DWORD (0 = no error)
-            _ctypes.c_void_p,                     # DWORD_PTR dwCookie
-            _ctypes.c_void_p,                     # LPBYTE pbBuff  (raw address)
-            _ctypes.c_long,                       # LONG cb
-            _ctypes.POINTER(_ctypes.c_long),      # LONG *pcb
-        )
+        CF_RTF          = _u32.RegisterClipboardFormatW("Rich Text Format")
+        GMEM_MOVEABLE   = 0x0002
+        EM_PASTESPECIAL = 0x0440
 
-        state = {"offset": 0}
+        data  = rtf_bytes + b"\x00"
+        h_mem = _k32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h_mem:
+            return False
+        p_mem = _k32.GlobalLock(h_mem)
+        if not p_mem:
+            _k32.GlobalFree(h_mem)
+            return False
+        _ctypes.memmove(p_mem, data, len(data))
+        _k32.GlobalUnlock(h_mem)
 
-        def _callback(cookie, buf, cb, pcb):
-            # Wrap entire body: Python 3.12 terminates the process for any
-            # unhandled exception that escapes a WINFUNCTYPE thunk.
-            try:
-                remaining = len(rtf_bytes) - state["offset"]
-                to_copy   = max(0, min(cb, remaining))
-                if to_copy > 0 and buf:   # buf is None when RICHEDIT passes NULL
-                    chunk = rtf_bytes[state["offset"]: state["offset"] + to_copy]
-                    _ctypes.memmove(buf, chunk, to_copy)
-                    state["offset"] += to_copy
-                else:
-                    to_copy = 0
-                pcb[0] = to_copy
-                return 0
-            except Exception:
-                try:
-                    pcb[0] = 0
-                except Exception:
-                    pass
-                return 1   # non-zero → RICHEDIT sets dwError and stops streaming
+        if not _u32.OpenClipboard(hwnd):
+            _k32.GlobalFree(h_mem)
+            return False
+        _u32.EmptyClipboard()
+        ok = bool(_u32.SetClipboardData(CF_RTF, h_mem))
+        _u32.CloseClipboard()
 
-        cb_func = _EDITSTREAMCALLBACK(_callback)
+        if not ok:
+            return False
 
-        # EDITSTREAM layout on x64 Windows (LLP64 / sizeof = 24):
-        #   offset  0 : DWORD_PTR dwCookie    → c_void_p            (8 bytes)
-        #   offset  8 : DWORD     dwError     → c_ulong             (4 bytes)
-        #   offset 12 : [4 bytes natural padding for 8-byte pointer alignment]
-        #   offset 16 : pfnCallback           → _EDITSTREAMCALLBACK (8 bytes)
-        class _EDITSTREAM(_ctypes.Structure):
-            _fields_ = [
-                ("dwCookie",    _ctypes.c_void_p),
-                ("dwError",     _ctypes.c_ulong),
-                ("pfnCallback", _EDITSTREAMCALLBACK),
-            ]
-
-        es = _EDITSTREAM()
-        es.dwCookie    = 0
-        es.pfnCallback = cb_func   # ctypes keeps cb_func alive through the struct
-
-        # byref(es) passes the address of es as a c_void_p — correct for LPARAM.
-        _u32.SendMessageW(
-            self.GetHandle(),
-            _EM_STREAMIN,
-            _SF_RTF | _SFF_SELECTION,
-            _ctypes.byref(es),
-        )
-        return es.dwError == 0
+        _u32.SendMessageW(hwnd, EM_PASTESPECIAL, CF_RTF, 0)
+        return True
 
     # ------------------------------------------------------------------
     # File I/O
     # ------------------------------------------------------------------
 
     def get_rtf(self) -> str:
-        """Stream out the full document as an RTF string via EM_STREAMOUT.
+        """Return the full document content as an RTF string.
 
-        Returns an empty string on failure.
+        Uses wx.TextCtrl.SaveFile via a temp .rtf file so wxWidgets' own
+        C++ EM_STREAMOUT callback (CFG-registered) does the work.  Python
+        ctypes callbacks are not in the CFG bitmap and cause riched20.dll to
+        terminate the process when used with EM_STREAMOUT directly.
         """
-        _EM_STREAMOUT = 0x044A   # WM_USER + 74
-        _SF_RTF = 0x0002
-
-        buf = bytearray()
-
-        _EDITSTREAMCALLBACK = _ctypes.WINFUNCTYPE(
-            _ctypes.c_ulong,
-            _ctypes.c_void_p,   # dwCookie
-            _ctypes.c_void_p,   # pbBuff  — address of data from RICHEDIT
-            _ctypes.c_long,     # cb      — bytes written into pbBuff
-            _ctypes.POINTER(_ctypes.c_long),  # pcb — bytes we consumed
-        )
-
-        def _callback(cookie, pbuf, cb, pcb):
+        import tempfile, os
+        with tempfile.NamedTemporaryFile(suffix=".rtf", delete=False) as f:
+            fname = f.name
+        try:
+            self.SaveFile(fname)
+            with open(fname, "rb") as f:
+                return f.read().decode("latin-1", errors="replace")
+        except Exception:
+            return ""
+        finally:
             try:
-                if pbuf and cb > 0:
-                    raw = (_ctypes.c_char * cb).from_address(pbuf)
-                    buf.extend(bytes(raw))
-                pcb[0] = cb
-                return 0
+                os.unlink(fname)
             except Exception:
-                try:
-                    pcb[0] = 0
-                except Exception:
-                    pass
-                return 1
-
-        cb_func = _EDITSTREAMCALLBACK(_callback)
-
-        class _EDITSTREAM(_ctypes.Structure):
-            _fields_ = [
-                ("dwCookie",    _ctypes.c_void_p),
-                ("dwError",     _ctypes.c_ulong),
-                ("pfnCallback", _EDITSTREAMCALLBACK),
-            ]
-
-        es = _EDITSTREAM()
-        es.dwCookie    = 0
-        es.pfnCallback = cb_func
-
-        _u32 = _ctypes.WinDLL("user32")
-        _u32.SendMessageW.argtypes = [
-            _ctypes.c_void_p,
-            _ctypes.c_uint,
-            _ctypes.c_size_t,
-            _ctypes.c_void_p,
-        ]
-        _u32.SendMessageW.restype = _ctypes.c_ssize_t
-
-        _u32.SendMessageW(
-            self.GetHandle(),
-            _EM_STREAMOUT,
-            _SF_RTF,
-            _ctypes.byref(es),
-        )
-
-        return buf.decode("latin-1", errors="replace")
+                pass
 
     def load_rtf(self, rtf: str) -> None:
-        """Replace the entire document with *rtf* via EM_STREAMIN.
+        """Replace the entire document with *rtf*.
 
-        Unlike :meth:`_stream_rtf_at_selection`, this replaces the whole
-        document (no ``SFF_SELECTION`` flag) and clears the undo history.
+        Uses wx.TextCtrl.LoadFile via a temp .rtf file so wxWidgets' own
+        C++ EM_STREAMIN callback (CFG-registered) does the work.
         """
-        _EM_STREAMIN = 0x0449   # WM_USER + 73
-        _SF_RTF = 0x0002
-
-        rtf_bytes = rtf.encode("latin-1", errors="replace")
-
-        _EDITSTREAMCALLBACK = _ctypes.WINFUNCTYPE(
-            _ctypes.c_ulong,
-            _ctypes.c_void_p,
-            _ctypes.c_void_p,
-            _ctypes.c_long,
-            _ctypes.POINTER(_ctypes.c_long),
-        )
-
-        state = {"offset": 0}
-
-        def _callback(cookie, buf, cb, pcb):
+        import tempfile, os
+        with tempfile.NamedTemporaryFile(suffix=".rtf", mode="wb", delete=False) as f:
+            f.write(rtf.encode("latin-1", errors="replace"))
+            fname = f.name
+        try:
+            self.LoadFile(fname)
+        except Exception:
+            pass
+        finally:
             try:
-                remaining = len(rtf_bytes) - state["offset"]
-                to_copy   = max(0, min(cb, remaining))
-                if to_copy > 0 and buf:
-                    chunk = rtf_bytes[state["offset"]: state["offset"] + to_copy]
-                    _ctypes.memmove(buf, chunk, to_copy)
-                    state["offset"] += to_copy
-                else:
-                    to_copy = 0
-                pcb[0] = to_copy
-                return 0
+                os.unlink(fname)
             except Exception:
-                try:
-                    pcb[0] = 0
-                except Exception:
-                    pass
-                return 1
-
-        cb_func = _EDITSTREAMCALLBACK(_callback)
-
-        class _EDITSTREAM(_ctypes.Structure):
-            _fields_ = [
-                ("dwCookie",    _ctypes.c_void_p),
-                ("dwError",     _ctypes.c_ulong),
-                ("pfnCallback", _EDITSTREAMCALLBACK),
-            ]
-
-        es = _EDITSTREAM()
-        es.dwCookie    = 0
-        es.pfnCallback = cb_func
-
-        _u32 = _ctypes.WinDLL("user32")
-        _u32.SendMessageW.argtypes = [
-            _ctypes.c_void_p,
-            _ctypes.c_uint,
-            _ctypes.c_size_t,
-            _ctypes.c_void_p,
-        ]
-        _u32.SendMessageW.restype = _ctypes.c_ssize_t
-
-        _u32.SendMessageW(
-            self.GetHandle(),
-            _EM_STREAMIN,
-            _SF_RTF,
-            _ctypes.byref(es),
-        )
+                pass
         self.DiscardEdits()
 
     def load_file(self, path: str) -> bool:
