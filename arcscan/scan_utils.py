@@ -39,9 +39,9 @@ _PROP_DATATYPE = 4103   # WIA_IPA_DATATYPE  (0=BW, 1=gray, 2=color)
 def list_wia_devices() -> list[dict]:
     """Return a list of available WIA scanning devices.
 
-    Tries both the WIA 1.0 (``WIA.DeviceManager``) and WIA 2.0
-    (``WIA.DeviceManager2``) COM servers and deduplicates by DeviceID so that
-    network MFPs visible to either manager are included.
+    Uses the WIA 1.0 (``WIA.DeviceManager``) COM server, which is reliably
+    present on all supported Windows versions and correctly enumerates both
+    local and network-connected MFPs.
 
     Each entry is ``{"id": str, "name": str}``.
     Returns an empty list when WIA or pywin32 is unavailable.
@@ -51,33 +51,24 @@ def list_wia_devices() -> list[dict]:
     except ImportError:
         return []
 
-    seen: dict[str, dict] = {}   # DeviceID → entry
-
-    for prog_id in ("WIA.DeviceManager2", "WIA.DeviceManager"):
-        try:
-            dm = win32com.client.Dispatch(prog_id)
-            for i in range(dm.DeviceInfos.Count):
+    devices: list[dict] = []
+    try:
+        dm = win32com.client.Dispatch("WIA.DeviceManager")
+        for i in range(dm.DeviceInfos.Count):
+            try:
                 info = dm.DeviceInfos.Item(i + 1)
                 dev_id = info.DeviceID
-                if dev_id in seen:
-                    continue
                 try:
                     name = info.Properties("Name").Value
                 except Exception:
-                    name = f"Device {len(seen) + 1}"
-                # Include all device types — network MFPs may report as
-                # type 2 (camera) or 4 (video), not just 1 (scanner).
-                try:
-                    dev_type = info.Type
-                    if dev_type not in (1, 2, 3, 4):
-                        continue
-                except Exception:
-                    pass
-                seen[dev_id] = {"id": dev_id, "name": name}
-        except Exception:
-            continue
+                    name = f"Device {i + 1}"
+                devices.append({"id": dev_id, "name": name})
+            except Exception:
+                continue
+    except Exception:
+        pass
 
-    return list(seen.values())
+    return devices
 
 
 def _set_prop(item, prop_id: int, value) -> None:
@@ -88,7 +79,11 @@ def _set_prop(item, prop_id: int, value) -> None:
 
 
 def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
-    """Set scanner properties, transfer one page, return a PIL Image or None."""
+    """Set scanner properties, transfer one page, return a PIL Image or None.
+
+    Tries PNG first, then BMP, then JPEG — some network MFPs reject PNG but
+    accept BMP, and some older devices only support JPEG.
+    """
     try:
         from PIL import Image
     except ImportError:
@@ -99,23 +94,33 @@ def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
     color_map = {"color": 2, "grayscale": 1, "bw": 0, "black and white": 0}
     _set_prop(item, _PROP_DATATYPE, color_map.get(color_mode.lower(), 1))
 
-    tmp_path = None
-    try:
-        wia_img = item.Transfer(_FMT_PNG)
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            tmp_path = tmp.name
-        wia_img.SaveFile(tmp_path)
-        img = Image.open(tmp_path)
-        img.load()
-        return img
-    except Exception:
-        return None
-    finally:
-        if tmp_path:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+    # Try formats in order of preference; network MFPs may reject PNG
+    _TRANSFER_FORMATS = [
+        (_FMT_PNG,  ".png"),
+        (_FMT_BMP,  ".bmp"),
+        (_FMT_JPEG, ".jpg"),
+    ]
+
+    for fmt_guid, suffix in _TRANSFER_FORMATS:
+        tmp_path = None
+        try:
+            wia_img = item.Transfer(fmt_guid)
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                tmp_path = tmp.name
+            wia_img.SaveFile(tmp_path)
+            img = Image.open(tmp_path)
+            img.load()
+            return img
+        except Exception:
+            pass
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    return None
 
 
 def _connect_device(device_id: str, timeout: float = 10.0):
@@ -133,14 +138,13 @@ def _connect_device(device_id: str, timeout: float = 10.0):
     def _do_connect() -> None:
         try:
             import win32com.client
-            for prog_id in ("WIA.DeviceManager2", "WIA.DeviceManager"):
+            dm = win32com.client.Dispatch("WIA.DeviceManager")
+            for i in range(dm.DeviceInfos.Count):
                 try:
-                    dm = win32com.client.Dispatch(prog_id)
-                    for i in range(dm.DeviceInfos.Count):
-                        info = dm.DeviceInfos.Item(i + 1)
-                        if info.DeviceID == device_id:
-                            result[0] = info.Connect()
-                            return
+                    info = dm.DeviceInfos.Item(i + 1)
+                    if info.DeviceID == device_id:
+                        result[0] = info.Connect()
+                        return
                 except Exception:
                     continue
         except Exception as exc:
@@ -166,28 +170,29 @@ def test_wia_connection(device_id: str, timeout: float = 8.0) -> tuple[bool, str
     def _probe() -> None:
         try:
             import win32com.client
+            dm = win32com.client.Dispatch("WIA.DeviceManager")
             found = False
-            for prog_id in ("WIA.DeviceManager2", "WIA.DeviceManager"):
+            for i in range(dm.DeviceInfos.Count):
                 try:
-                    dm = win32com.client.Dispatch(prog_id)
-                    for i in range(dm.DeviceInfos.Count):
-                        info = dm.DeviceInfos.Item(i + 1)
-                        if info.DeviceID == device_id:
-                            found = True
-                            dev = info.Connect()
-                            # Quick sanity check — try reading item count
-                            _ = dev.Items.Count
-                            result[0] = True
-                            msg[0] = "Connected — scanner is ready."
-                            return
+                    info = dm.DeviceInfos.Item(i + 1)
+                    if info.DeviceID != device_id:
+                        continue
+                    found = True
+                    dev = info.Connect()
+                    # Quick sanity check — try reading item count
+                    _ = dev.Items.Count
+                    result[0] = True
+                    msg[0] = "Connected — scanner is ready."
+                    return
                 except Exception as exc:
                     if found:
                         result[0] = False
                         msg[0] = f"Found but could not connect: {exc}"
                         return
                     continue
-            result[0] = False
-            msg[0] = "Device ID not found in WIA device list."
+            if not found:
+                result[0] = False
+                msg[0] = "Device ID not found in WIA device list."
         except Exception as exc:
             result[0] = False
             msg[0] = str(exc)
@@ -199,6 +204,29 @@ def test_wia_connection(device_id: str, timeout: float = 8.0) -> tuple[bool, str
     if result[0] is None:
         return False, f"Connection timed out after {int(timeout)}s — scanner may be offline or unreachable."
     return bool(result[0]), msg[0]
+
+
+def _find_scanner_item(device):
+    """Return the best scan item from a connected WIA device, or None.
+
+    Network MFPs may expose multiple items (flatbed, ADF, etc.).  We try
+    each item in order and return the first one that can be used for transfer.
+    Falls back gracefully if Items is inaccessible.
+    """
+    try:
+        count = device.Items.Count
+    except Exception:
+        return None
+
+    for i in range(1, count + 1):
+        try:
+            item = device.Items.Item(i)
+            # A scanner item typically exposes resolution properties.
+            # Just return the first accessible item — transfer will validate it.
+            return item
+        except Exception:
+            continue
+    return None
 
 
 def scan_page_wia(
@@ -214,7 +242,9 @@ def scan_page_wia(
     if device is None:
         return None
     try:
-        item = device.Items.Item(1)
+        item = _find_scanner_item(device)
+        if item is None:
+            return None
         return _wia_transfer_to_pil(item, dpi, color_mode)
     except Exception:
         return None
@@ -236,7 +266,9 @@ def scan_pages_adf_wia(
     images: list = []
     while len(images) < max_pages:
         try:
-            item = device.Items.Item(1)
+            item = _find_scanner_item(device)
+            if item is None:
+                break
             img = _wia_transfer_to_pil(item, dpi, color_mode)
             if img is None:
                 break
