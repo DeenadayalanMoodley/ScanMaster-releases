@@ -327,7 +327,9 @@ def test_wia_connection(device_id: str, timeout: float = _TEST_TIMEOUT) -> tuple
                                 continue
                             found = True
                             dev = info.Connect()
-                            _ = dev.Items.Count   # quick sanity check
+                            # Connection succeeded — don't probe Items.Count since
+                            # some network MFPs restrict item enumeration until a
+                            # scan is actually initiated.
                             result[0] = True
                             msg[0] = "Connected — scanner is ready."
                             return

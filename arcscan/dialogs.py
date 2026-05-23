@@ -3324,7 +3324,7 @@ class ScanDialog(wx.Dialog):
 
     def _test_connection_worker(self, device_id: str) -> None:
         from arcscan.scan_utils import test_wia_connection
-        ok, msg = test_wia_connection(device_id, timeout=8.0)
+        ok, msg = test_wia_connection(device_id)   # uses _TEST_TIMEOUT (20 s)
         wx.CallAfter(self._on_test_connection_done, ok, msg)
 
     def _on_test_connection_done(self, ok: bool, msg: str) -> None:
