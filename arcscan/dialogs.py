@@ -3086,6 +3086,7 @@ class ScanDialog(wx.Dialog):
 
     def _scan_worker(self, device_id, dpi, color_mode, ocr_engine, ocr_lang) -> None:
         from arcscan.scan_utils import scan_page_wia
+        wx.CallAfter(self._set_status, "Connecting to scanner…")
         try:
             img = scan_page_wia(device_id, dpi, color_mode)
         except Exception as exc:
@@ -3095,9 +3096,13 @@ class ScanDialog(wx.Dialog):
             wx.CallAfter(self._on_scan_failed, "Scan cancelled.")
             return
         if img is None:
-            wx.CallAfter(self._on_scan_failed,
-                         "Scan failed. Check the scanner is connected and ready.")
+            wx.CallAfter(
+                self._on_scan_failed,
+                "Could not acquire image. Verify the scanner is online and not "
+                "in use by another application. Try 'Test Connection' first.",
+            )
             return
+        wx.CallAfter(self._set_status, "Scanning…")
         text = ""
         if ocr_engine:
             try:
@@ -4248,7 +4253,17 @@ class PdfImportDialog(wx.Dialog):
         self._lbl_dpi = wx.StaticText(self, label="Render &DPI:")
         self._ch_dpi  = wx.Choice(self, choices=["75", "150", "300"])
         self._ch_dpi.SetName("Render DPI")
-        self._ch_dpi.SetSelection(2)  # 300 DPI default
+        self._ch_dpi.SetSelection(1)  # 150 DPI default (balanced speed vs quality)
+
+        # Destination
+        self._lbl_dest = wx.StaticText(self, label="&Place pages in:")
+        self._rb_dest: list[wx.RadioButton] = []
+        for i, label in enumerate(["New document", "Current document (append)"]):
+            rb = wx.RadioButton(self, label=label,
+                                style=wx.RB_GROUP if i == 0 else 0)
+            rb.SetName(f"Destination {label}")
+            self._rb_dest.append(rb)
+        self._rb_dest[0].SetValue(True)
 
         self._on_method_changed(None)
 
@@ -4284,6 +4299,13 @@ class PdfImportDialog(wx.Dialog):
         grid.Add(self._ch_dpi,   0)
         sizer.Add(grid, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
 
+        dest_box = wx.StaticBoxSizer(
+            wx.StaticBox(self, label="Destination"), wx.VERTICAL)
+        for rb in self._rb_dest:
+            dest_box.Add(rb, 0, wx.LEFT | wx.TOP, 6)
+        dest_box.AddSpacer(4)
+        sizer.Add(dest_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+
         sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
                   0, wx.EXPAND | wx.ALL, 8)
         self.SetSizer(sizer)
@@ -4310,7 +4332,11 @@ class PdfImportDialog(wx.Dialog):
     def get_dpi(self) -> int:
         """Return the selected render DPI (75, 150, or 300)."""
         sel = self._ch_dpi.GetSelection()
-        return [75, 150, 300][sel] if 0 <= sel <= 2 else 300
+        return [75, 150, 300][sel] if 0 <= sel <= 2 else 150
+
+    def get_destination(self) -> str:
+        """Return ``"new"`` or ``"append"`` (append to current document)."""
+        return "append" if self._rb_dest[1].GetValue() else "new"
 
 
 # ---------------------------------------------------------------------------
@@ -4451,9 +4477,9 @@ class OcrRunnerDialog(wx.Dialog):
         self._gauge.SetName("Recognition Progress")
         self._lbl_status = wx.StaticText(self, label="Ready.")
 
-        # Buttons
-        self._btn_run    = wx.Button(self, wx.ID_OK,     label="&Recognize")
-        self._btn_cancel = wx.Button(self, wx.ID_CANCEL, label="&Cancel")
+        # Buttons — use plain IDs so wx.Dialog doesn't auto-dismiss on Cancel
+        self._btn_run    = wx.Button(self, label="&Recognize")
+        self._btn_cancel = wx.Button(self, label="&Cancel")
         self._btn_run.Bind(wx.EVT_BUTTON,    self._on_run)
         self._btn_cancel.Bind(wx.EVT_BUTTON, self._on_cancel_btn)
 
@@ -4618,7 +4644,11 @@ class OcrRunnerDialog(wx.Dialog):
                 text = ""
             wx.CallAfter(self._on_page_done, step, total, idx, text, replace)
 
-        wx.CallAfter(self._on_done, False)
+        # Check cancel once more in case it was set while the last page was running
+        if self._cancel_event.is_set():
+            wx.CallAfter(self._on_done, True)
+        else:
+            wx.CallAfter(self._on_done, False)
 
     def _on_page_done(
         self,
@@ -4631,7 +4661,9 @@ class OcrRunnerDialog(wx.Dialog):
         if not self._alive:
             return
         self._gauge.SetValue(step + 1)
-        self._lbl_status.SetLabel(f"Processed page {step + 1} of {total}…")
+        # Don't overwrite "Cancelling…" — let the user know their request was heard
+        if not self._cancel_event.is_set():
+            self._lbl_status.SetLabel(f"Processed page {step + 1} of {total}…")
         if text is not None:
             page = self._document.pages[idx]
             if replace:

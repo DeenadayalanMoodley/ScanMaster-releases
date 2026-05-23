@@ -356,19 +356,21 @@ class MainFrame(wx.Frame):
         if dlg.ShowModal() != wx.ID_OK:
             dlg.Destroy()
             return
-        method   = dlg.get_method()
-        ocr_lang = dlg.get_ocr_lang()
-        dpi      = dlg.get_dpi()
+        method      = dlg.get_method()
+        ocr_lang    = dlg.get_ocr_lang()
+        dpi         = dlg.get_dpi()
+        destination = dlg.get_destination()   # "new" or "append"
         dlg.Destroy()
         self._statusbar.set_status(f"Opening {os.path.basename(path)}…")
         threading.Thread(
             target=self._pdf_open_worker,
-            args=(path, method, ocr_lang, dpi),
+            args=(path, method, ocr_lang, dpi, destination),
             daemon=True,
         ).start()
 
     def _pdf_open_worker(
         self, path: str, method: str, ocr_lang: str, dpi: int,
+        destination: str = "new",
     ) -> None:
         def _progress(cur: int, total: int) -> None:
             wx.CallAfter(
@@ -391,30 +393,54 @@ class MainFrame(wx.Frame):
             )
             wx.CallAfter(self._statusbar.set_status, "")
             return
-        wx.CallAfter(self._finish_file_open, path, doc)
+        wx.CallAfter(self._finish_file_open, path, doc, destination)
 
     def _pandoc_open_worker(self, path: str) -> None:
         try:
             doc = ArcScanDocument.from_pandoc(path)
         except Exception:
             doc = None
-        wx.CallAfter(self._finish_file_open, path, doc)
+        wx.CallAfter(self._finish_file_open, path, doc, "new")
 
-    def _finish_file_open(self, path: str, doc) -> None:
-        """Called on the UI thread once a document has been loaded."""
-        if doc is not None:
-            view = self._new_tab(doc)
-            self._update_tab_title(view)
-            self._db.add_recent_file(path)
-            self._file_history.AddFileToHistory(path)
-            self._update_title()
-            self._statusbar.set_status(os.path.basename(path))
-        else:
+    def _finish_file_open(self, path: str, doc, destination: str = "new") -> None:
+        """Called on the UI thread once a document has been loaded.
+
+        *destination* is ``"new"`` (default) to open in a new tab, or
+        ``"append"`` to append the imported pages to the active document.
+        """
+        if doc is None:
             wx.MessageBox(
                 f"Could not open:\n{path}",
                 APP_NAME, wx.OK | wx.ICON_ERROR, self,
             )
             self._statusbar.set_status("")
+            return
+
+        if destination == "append":
+            view = self._get_active_view()
+            if view is not None:
+                active_doc = view.get_document()
+                first_new  = len(active_doc.pages)
+                for page in doc.pages:
+                    page.is_dirty = True
+                    active_doc.pages.append(page)
+                self._sidebar.refresh(active_doc)
+                view.go_to_page(first_new)
+                self._update_tab_title(view)
+                self._statusbar.set_status(
+                    f"Appended {len(doc.pages)} page(s) from {os.path.basename(path)}"
+                )
+                self._db.add_recent_file(path)
+                self._file_history.AddFileToHistory(path)
+                return
+            # No active document — fall through to open as new tab
+
+        view = self._new_tab(doc)
+        self._update_tab_title(view)
+        self._db.add_recent_file(path)
+        self._file_history.AddFileToHistory(path)
+        self._update_title()
+        self._statusbar.set_status(os.path.basename(path))
 
     # ------------------------------------------------------------------
     # Persistence

@@ -123,32 +123,40 @@ def _wia_transfer_to_pil(item, dpi: int, color_mode: str):
     return None
 
 
-def _connect_device(device_id: str, timeout: float = 10.0):
+def _connect_device(device_id: str, timeout: float = 30.0):
     """Return a connected WIA Device object, or None.
 
     The connection attempt runs on a background thread capped at *timeout*
     seconds so the calling thread (which may be a daemon worker) is never
     blocked indefinitely by an unresponsive network scanner.
+
+    Tries WIA 1.0 first; if that does not connect within the timeout the same
+    DeviceID is tried via WIA 2.0, which some network MFPs require.
     """
     import threading
 
     result: list = [None]
-    error:  list = [None]
 
     def _do_connect() -> None:
         try:
             import win32com.client
-            dm = win32com.client.Dispatch("WIA.DeviceManager")
-            for i in range(dm.DeviceInfos.Count):
+            # Try WIA 1.0 first (most reliable for enumeration); then WIA 2.0
+            # as fallback for network MFPs that need the newer COM server.
+            for prog_id in ("WIA.DeviceManager", "WIA.DeviceManager2"):
                 try:
-                    info = dm.DeviceInfos.Item(i + 1)
-                    if info.DeviceID == device_id:
-                        result[0] = info.Connect()
-                        return
+                    dm = win32com.client.Dispatch(prog_id)
+                    for i in range(dm.DeviceInfos.Count):
+                        try:
+                            info = dm.DeviceInfos.Item(i + 1)
+                            if info.DeviceID == device_id:
+                                result[0] = info.Connect()
+                                return
+                        except Exception:
+                            continue
                 except Exception:
                     continue
-        except Exception as exc:
-            error[0] = str(exc)
+        except Exception:
+            pass
 
     t = threading.Thread(target=_do_connect, daemon=True)
     t.start()
@@ -156,7 +164,7 @@ def _connect_device(device_id: str, timeout: float = 10.0):
     return result[0]
 
 
-def test_wia_connection(device_id: str, timeout: float = 8.0) -> tuple[bool, str]:
+def test_wia_connection(device_id: str, timeout: float = 20.0) -> tuple[bool, str]:
     """Attempt to connect to a WIA device within *timeout* seconds.
 
     Returns ``(True, "Connected — scanner is ready.")`` on success or
@@ -170,29 +178,35 @@ def test_wia_connection(device_id: str, timeout: float = 8.0) -> tuple[bool, str
     def _probe() -> None:
         try:
             import win32com.client
-            dm = win32com.client.Dispatch("WIA.DeviceManager")
-            found = False
-            for i in range(dm.DeviceInfos.Count):
+            # Try WIA 1.0 first, then WIA 2.0 — same fallback logic as _connect_device
+            for prog_id in ("WIA.DeviceManager", "WIA.DeviceManager2"):
                 try:
-                    info = dm.DeviceInfos.Item(i + 1)
-                    if info.DeviceID != device_id:
-                        continue
-                    found = True
-                    dev = info.Connect()
-                    # Quick sanity check — try reading item count
-                    _ = dev.Items.Count
-                    result[0] = True
-                    msg[0] = "Connected — scanner is ready."
-                    return
-                except Exception as exc:
-                    if found:
-                        result[0] = False
-                        msg[0] = f"Found but could not connect: {exc}"
+                    dm = win32com.client.Dispatch(prog_id)
+                    found = False
+                    for i in range(dm.DeviceInfos.Count):
+                        try:
+                            info = dm.DeviceInfos.Item(i + 1)
+                            if info.DeviceID != device_id:
+                                continue
+                            found = True
+                            dev = info.Connect()
+                            _ = dev.Items.Count   # sanity check
+                            result[0] = True
+                            msg[0] = "Connected — scanner is ready."
+                            return
+                        except Exception as exc:
+                            if found:
+                                # Found the device but couldn't connect — try next manager
+                                msg[0] = f"Found but could not connect: {exc}"
+                                break
+                            continue
+                    if result[0] is True:
                         return
+                except Exception:
                     continue
-            if not found:
+            if result[0] is None:
                 result[0] = False
-                msg[0] = "Device ID not found in WIA device list."
+                msg[0] = msg[0] or "Device ID not found in WIA device list."
         except Exception as exc:
             result[0] = False
             msg[0] = str(exc)
@@ -202,7 +216,11 @@ def test_wia_connection(device_id: str, timeout: float = 8.0) -> tuple[bool, str
     t.join(timeout)
 
     if result[0] is None:
-        return False, f"Connection timed out after {int(timeout)}s — scanner may be offline or unreachable."
+        return False, (
+            f"Connection timed out after {int(timeout)}s. "
+            "The scanner may be waking from sleep — try again in a moment, "
+            "or check that the device is powered on and connected to the network."
+        )
     return bool(result[0]), msg[0]
 
 
