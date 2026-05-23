@@ -372,28 +372,170 @@ class MainFrame(wx.Frame):
         self, path: str, method: str, ocr_lang: str, dpi: int,
         destination: str = "new",
     ) -> None:
-        def _progress(cur: int, total: int) -> None:
-            wx.CallAfter(
-                self._statusbar.set_status,
-                f"Importing page {cur} of {total}…",
-            )
+        """Stream PDF pages into the document one at a time.
+
+        For each page the sequence is:
+          1. Render page image (background thread)
+          2. OCR / extract text (background thread — slow for Tesseract)
+          3. Add the completed page to the document (UI thread, awaited)
+
+        This lets the user read page 1 while pages 2-N are still processing.
+        """
+        # ── dependency check ──────────────────────────────────────────────
         try:
-            doc = ArcScanDocument.from_pdf_with_options(
-                path,
-                method=method,
-                ocr_lang=ocr_lang,
-                dpi=dpi,
-                progress_callback=_progress,
-            )
-        except Exception as exc:
+            import fitz  # type: ignore[import]
+        except ImportError:
             wx.CallAfter(
                 wx.MessageBox,
-                f"Failed to open PDF:\n{exc}",
+                "PyMuPDF (fitz) is required for PDF import but is not installed.",
                 APP_NAME, wx.OK | wx.ICON_ERROR,
             )
+            return
+
+        try:
+            from arcscan.ocr_utils import ocr_image
+            from arcscan.document import _plain_text_to_rtf
+        except Exception as exc:
+            wx.CallAfter(wx.MessageBox, f"Import error: {exc}",
+                         APP_NAME, wx.OK | wx.ICON_ERROR)
+            return
+
+        # ── open PDF ──────────────────────────────────────────────────────
+        try:
+            doc_pdf = fitz.open(path)
+            total   = len(doc_pdf)
+        except Exception as exc:
+            wx.CallAfter(wx.MessageBox, f"Cannot open PDF:\n{exc}",
+                         APP_NAME, wx.OK | wx.ICON_ERROR)
             wx.CallAfter(self._statusbar.set_status, "")
             return
-        wx.CallAfter(self._finish_file_open, path, doc, destination)
+
+        basename = os.path.basename(path)
+        title    = os.path.splitext(basename)[0]
+        scale    = dpi / 72.0
+
+        # ── Phase 1: create document / tab on the UI thread ───────────────
+        doc_ready = threading.Event()
+        state: dict = {"doc": None, "view": None, "err": None}
+
+        def _create_tab() -> None:
+            try:
+                if destination == "append":
+                    view = self._get_active_view()
+                    if view is not None:
+                        state["view"] = view
+                        state["doc"]  = view.get_document()
+                        return
+                # New document — start with NO pages (clear the auto-blank page)
+                new_doc = ArcScanDocument(title=title)
+                new_doc.pages.clear()
+                new_doc.current_page_index = 0
+                view = self._new_tab(new_doc)
+                state["view"] = view
+                state["doc"]  = new_doc
+                self._db.add_recent_file(path)
+                self._file_history.AddFileToHistory(path)
+            except Exception as exc:
+                state["err"] = str(exc)
+            finally:
+                doc_ready.set()
+
+        wx.CallAfter(_create_tab)
+        if not doc_ready.wait(timeout=15.0):
+            doc_pdf.close()
+            wx.CallAfter(self._statusbar.set_status, "")
+            return
+
+        if state["err"] or state["doc"] is None:
+            doc_pdf.close()
+            wx.CallAfter(self._statusbar.set_status, "")
+            if state["err"]:
+                wx.CallAfter(wx.MessageBox,
+                             f"Could not create document:\n{state['err']}",
+                             APP_NAME, wx.OK | wx.ICON_ERROR)
+            return
+
+        target_doc  = state["doc"]
+        target_view = state["view"]
+
+        # ── Phase 2: stream pages ─────────────────────────────────────────
+        for page_num, pdf_page in enumerate(doc_pdf):
+
+            # Status update (non-blocking)
+            label = (
+                f"Page {page_num + 1}/{total}: recognising…"
+                if method in ("tesseract", "paddle", "auto")
+                else f"Page {page_num + 1}/{total}: importing…"
+            )
+            wx.CallAfter(self._statusbar.set_status, label)
+
+            # 1. Render image on background thread
+            img = None
+            try:
+                pix = pdf_page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+                from PIL import Image  # type: ignore[import]
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            except Exception:
+                pass
+
+            # 2. Extract / recognise text on background thread
+            text = ""
+            try:
+                extracted  = pdf_page.get_text("text")
+                page_has_text = len(extracted.strip()) >= 50
+                if method == "text":
+                    text = extracted
+                elif method == "tesseract":
+                    text = ocr_image(img, "tesseract", ocr_lang) if img else extracted
+                elif method == "paddle":
+                    text = ocr_image(img, "paddle", ocr_lang) if img else extracted
+                else:  # "auto"
+                    if page_has_text:
+                        text = extracted
+                    elif img:
+                        text = ocr_image(img, "tesseract", ocr_lang)
+            except Exception:
+                pass
+
+            rtf = _plain_text_to_rtf(text)
+
+            # 3. Add completed page to document on UI thread; await confirmation
+            page_done = threading.Event()
+
+            def _add_page(pn=page_num, i=img, r=rtf) -> None:
+                try:
+                    target_doc.add_page(image=i, rtf=r)
+                    # Refresh sidebar on first page and every 10th thereafter
+                    if pn == 0 or (pn + 1) % 10 == 0 or pn + 1 == total:
+                        self._sidebar.refresh(target_doc)
+                        self._update_tab_title(target_view)
+                    # Load the first page into the editor immediately
+                    if pn == 0:
+                        target_view.update_page_content()
+                except Exception:
+                    pass
+                finally:
+                    page_done.set()
+
+            wx.CallAfter(_add_page)
+            page_done.wait(timeout=10.0)
+
+        doc_pdf.close()
+
+        # ── Phase 3: final refresh and summary ────────────────────────────
+        pages_with_text = sum(
+            1 for p in target_doc.pages
+            if p.rtf_content and len(p.rtf_content.strip()) > len("{\\rtf1") + 10
+        )
+
+        def _finalize() -> None:
+            self._sidebar.refresh(target_doc)
+            self._update_tab_title(target_view)
+            self._update_title()
+            self._statusbar.set_status(basename)
+            self._show_import_summary(basename, total, pages_with_text)
+
+        wx.CallAfter(_finalize)
 
     def _pandoc_open_worker(self, path: str) -> None:
         try:
