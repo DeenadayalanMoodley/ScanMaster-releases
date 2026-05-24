@@ -1,8 +1,8 @@
-# ArcScan
+# Scan Master
 
 **Accessible Scanning & Word Processor for Windows**
 
-ArcScan is a full-featured, accessible desktop word processor and document scanner built with Python and wxPython. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides native Windows RICHEDIT50W editing, WIA scanner integration, OCR, and SAPI5/WinRT speech.
+Scan Master is a full-featured, accessible desktop word processor and document scanner built with Python and wxPython. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides native Windows RICHEDIT50W editing, WIA scanner integration, OCR, and SAPI5/WinRT speech.
 
 ---
 
@@ -18,8 +18,8 @@ ArcScan is a full-featured, accessible desktop word processor and document scann
 - Change case, sort lines, clip list, paste special, date/time insertion, equation symbols
 
 ### Document Formats
-- **Native format:** `.asdx` — ZIP container with `document.xml` (DOM-based), images, and XSLT templates
-- **Legacy format:** `.axf` — original ArcScan ZIP format (fully supported for read and write)
+- **Native format:** `.smdx` — ZIP container with `document.xml` (DOM-based), images, and XSLT templates
+- **Legacy format:** `.smf` — original Scan Master ZIP format (fully supported for read and write)
 - **Import:** EPUB, DOCX (faithful layout), ODT, RTF, HTML, Markdown, plain text, PDF (text or OCR), CHM, ZIP archives
 - **Export:** ASDX, AXF, EPUB 3, DOCX, ODT, HTML5, RTF, Markdown, plain text, PDF
 
@@ -52,7 +52,7 @@ ArcScan is a full-featured, accessible desktop word processor and document scann
 ### Portability
 - Runs from USB drive with no Python installation required
 - No registry writes; all configuration in `preferences.db` next to the executable
-- `python build.py` produces a self-contained `dist/ArcScan/` folder with bundled Tesseract
+- `python build.py` produces a self-contained `dist/Scan Master/` folder with bundled Tesseract
 
 ---
 
@@ -82,7 +82,7 @@ python main.py
 python build.py
 ```
 
-Output: `dist/ArcScan/ArcScan.exe` (27 MB EXE + bundled tools)
+Output: `dist/Scan Master/Scan Master.exe` (27 MB EXE + bundled tools)
 
 > PaddleOCR and PyTorch are excluded from the bundle (they crash PyInstaller's analysis);
 > Tesseract (bundled) and Windows OCR (WinRT, built-in) provide full OCR coverage in the exe.
@@ -103,13 +103,13 @@ Place optional binaries in `tools/` to enable features without a system-wide ins
 ## Project Structure
 
 ```
-arcscan/
-  app.py              ArcScan wx.App entry point
+scan_master/
+  app.py              Scan Master wx.App entry point
   main_frame.py       MainFrame (menus, handlers, multi-tab)
-  document.py         ArcScanDocument model (pages, images, RTF)
+  document.py         Scan MasterDocument model (pages, images, RTF)
   document_view.py    DocumentView per-tab widget
   dom.py              XML DOM (Document > Page > Block > Run)
-  editor.py           ArcScanEditor (RICHEDIT50W wrapper)
+  editor.py           Scan MasterEditor (RICHEDIT50W wrapper)
   speech_engine.py    SAPI5 + WinRT TTS engines
   importer.py         Unified import dispatcher
   exporter.py         Unified export dispatcher
@@ -132,7 +132,7 @@ tools/
   tesseract/          Bundled Tesseract binary and tessdata
 main.py               Entry point
 build.py              PyInstaller build helper
-arcscan.spec          PyInstaller spec
+scan_master.spec          PyInstaller spec
 requirements.txt      Python dependencies
 ```
 

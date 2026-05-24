@@ -1,4 +1,4 @@
-# ArcScan QA — Verification Checklist and Screen Reader Test Matrix
+# Scan Master QA — Verification Checklist and Screen Reader Test Matrix
 
 ## How to Use This Document
 
@@ -13,8 +13,8 @@ Work through each checklist item in order.  Mark each item **PASS**, **FAIL**, o
 |---|------|----------|--------|
 | 1.1 | `pip install -r requirements.txt` completes without errors | No pip errors | |
 | 1.2 | `python main.py` launches | Window opens; one blank tab | |
-| 1.3 | PyInstaller build: `pyinstaller arcscan.spec` | `dist/ArcScan/ArcScan.exe` produced | |
-| 1.4 | Run `dist/ArcScan/ArcScan.exe` from a USB drive | Opens without installing Python | |
+| 1.3 | PyInstaller build: `pyinstaller scan_master.spec` | `dist/ScanMaster/ScanMaster.exe` produced | |
+| 1.4 | Run `dist/ScanMaster/ScanMaster.exe` from a USB drive | Opens without installing Python | |
 | 1.5 | Tesseract in `tools/tesseract/` provides OCR without system install | OCR works from bundled binary | |
 
 ---
@@ -26,12 +26,12 @@ Work through each checklist item in order.  Mark each item **PASS**, **FAIL**, o
 | 2.1 | `Ctrl+N` | New tab titled "Untitled N" | |
 | 2.2 | `Ctrl+W` on a dirty tab | Prompt to save; Cancel keeps tab open | |
 | 2.3 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycles through tabs forward / backward | |
-| 2.4 | Open `.axf` file | All pages load with image and text | |
+| 2.4 | Open `.smf` file | All pages load with image and text | |
 | 2.5 | Open `.docx` via Pandoc | Text flows into one or more pages | |
 | 2.6 | Open `.pdf` via PyMuPDF | Each PDF page becomes a DocumentPage with image + text | |
 | 2.7 | Save As `.docx` | File opens correctly in Microsoft Word | |
 | 2.8 | Save As `.pdf` via Pandoc | PDF renders correctly | |
-| 2.9 | `Ctrl+S` on an `.axf` document | Saves silently; dirty indicator clears | |
+| 2.9 | `Ctrl+S` on an `.smf` document | Saves silently; dirty indicator clears | |
 
 ---
 
@@ -73,7 +73,7 @@ Work through each checklist item in order.  Mark each item **PASS**, **FAIL**, o
 | 5.5 | Speech Settings tree shows Engine → Language → Voice | All installed voices listed | |
 | 5.6 | Change voice; click Test | New voice speaks sample text | |
 | 5.7 | Save and reload a speech profile | Profile restored on next launch | |
-| 5.8 | Pronunciation: add "ArcScan" → "Ark Skan" (global) | All voices say "Ark Skan" | |
+| 5.8 | Pronunciation: add "Scan Master" → "Ark Skan" (global) | All voices say "Ark Skan" | |
 | 5.9 | Read Character / Word / Line / Sentence / Paragraph | Correct text unit spoken | |
 
 ---
@@ -164,7 +164,7 @@ Work through each checklist item in order.  Mark each item **PASS**, **FAIL**, o
 
 ## Screen Reader Test Matrix
 
-Test with each screen reader in turn.  Use the default ArcScan keyboard profile.
+Test with each screen reader in turn.  Use the default Scan Master keyboard profile.
 
 ### Narrator (Windows built-in)
 
@@ -212,14 +212,14 @@ Test with each screen reader in turn.  Use the default ArcScan keyboard profile.
 
 ---
 
-## 13. Native XML Document Format (.asdx) — Phase DOM
+## 13. Native XML Document Format (.smdx) — Phase DOM
 
 | # | Test | Expected | Status |
 |---|------|----------|--------|
-| 13.1 | File > Save As `.asdx` | File written; open in ZIP tool shows `document.xml`, `images/`, `templates/` | |
-| 13.2 | Reopen saved `.asdx` | All pages, formatting, and images identical to original | |
-| 13.3 | Legacy `.axf` opens correctly | All existing `.axf` files load without error | |
-| 13.4 | Save As `.axf` (legacy) still works | File opens in prior version | |
+| 13.1 | File > Save As `.smdx` | File written; open in ZIP tool shows `document.xml`, `images/`, `templates/` | |
+| 13.2 | Reopen saved `.smdx` | All pages, formatting, and images identical to original | |
+| 13.3 | Legacy `.smf` opens correctly | All existing `.smf` files load without error | |
+| 13.4 | Save As `.smf` (legacy) still works | File opens in prior version | |
 
 ---
 
@@ -332,8 +332,8 @@ Test with each screen reader in turn.  Use the default ArcScan keyboard profile.
 
 ```
 python build.py
-cd dist/ArcScan
-ArcScan.exe
+cd dist/Scan Master
+Scan Master.exe
 ```
 
 Verify on a machine **without Python installed**:
@@ -343,6 +343,6 @@ Verify on a machine **without Python installed**:
 - [ ] Windows OCR works (scan a page; select Windows OCR engine)
 - [ ] Help opens (F1)
 - [ ] Speech works (Ctrl+F5); Rate/Volume/Pitch submenus functional
-- [ ] Save/load `.asdx` and `.axf` both work
+- [ ] Save/load `.smdx` and `.smf` both work
 - [ ] No DLL-not-found errors in the splash phase
 - [ ] PaddleOCR gracefully reports "not available" rather than crashing

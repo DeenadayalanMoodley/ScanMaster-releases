@@ -1,4 +1,4 @@
-# ArcScan Changelog
+# Scan Master Changelog
 
 All notable changes to this project are documented here.
 Dates use ISO 8601 (YYYY-MM-DD).
@@ -9,7 +9,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Added — Phase DOM: Native XML Format, Speech Controls, SSML/SAPI Insertion, Templating & Import/Export
 
-**Document DOM (`arcscan/dom.py`)**
+**Document DOM (`scan_master/dom.py`)**
 - New `Document > Page > Block > Run` XML DOM with full type annotations
 - `PageLayout` dataclass (paper size, margins, orientation, columns, headers, footers)
 - `Style` dataclass with `based_on` inheritance chain
@@ -18,19 +18,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 - `page_to_rtf()` bridge — renders DOM back to RTF for RICHEDIT50W editing
 - Multi-lingual support: `lang` (BCP47) and `direction` (`ltr`/`rtl`/`auto`) on every Run, Block, Page, and Document node
 
-**Native `.asdx` Format**
+**Native `.smdx` Format**
 - ZIP container: `document.xml`, `images/`, `templates/`, `[Content_Types].xml`, `_rels/`
 - `save_to_asdx()` / `load_from_asdx()` in `document.py`
-- Legacy `.axf` files continue to load and save without modification
+- Legacy `.smf` files continue to load and save without modification
 
-**Unified Importer (`arcscan/importer.py`)**
-- `import_file()` dispatcher for: `.asdx`, `.axf`, `.epub`, `.docx` (faithful layout via python-docx), `.doc`, `.odt`, `.html`/`.htm`, `.rtf`, `.txt`, `.md` (via Pandoc), `.chm` (via `hh.exe /decompile`), `.pdf` (text or OCR), `.zip` (generic container)
+**Unified Importer (`scan_master/importer.py`)**
+- `import_file()` dispatcher for: `.smdx`, `.smf`, `.epub`, `.docx` (faithful layout via python-docx), `.doc`, `.odt`, `.html`/`.htm`, `.rtf`, `.txt`, `.md` (via Pandoc), `.chm` (via `hh.exe /decompile`), `.pdf` (text or OCR), `.zip` (generic container)
 - EPUB importer: parses OPF spine, XHTML pages, images, page-break spans, TOC navigation
 - DOCX faithful layout: extracts page size, margins, column count, headers, footers, page breaks, and paragraph/character formatting via python-docx
 - ZIP container importer: sniffs format by extension priority; imports each document file as a page
 
-**Unified Exporter (`arcscan/exporter.py`)**
-- `export_document()` dispatcher for: `.asdx`, `.axf`, `.epub` (native EPUB 3 — no Pandoc), `.docx` (faithful layout), `.odt`, `.html`, `.rtf`, `.txt`, `.md`, `.pdf`
+**Unified Exporter (`scan_master/exporter.py`)**
+- `export_document()` dispatcher for: `.smdx`, `.smf`, `.epub` (native EPUB 3 — no Pandoc), `.docx` (faithful layout), `.odt`, `.html`, `.rtf`, `.txt`, `.md`, `.pdf`
 - Native EPUB 3 exporter: builds full OPF + NCX + nav.xhtml + per-page XHTML + CSS; page numbers preserved via `epub:type="pagebreak"` spans
 - Native DOCX exporter: `<w:sectPr>` with page size, margins, columns; headers/footers; page-number fields
 
@@ -63,7 +63,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 - Parallel SSML chunk reader (`_ssml_chunk_*` state fields) alongside existing plain-text chunk reader
 - `speak_all()` / `speak_page()` route to DOM builder when a DOM is available
 
-**Accessibility Templates (`arcscan/templates/`)**
+**Accessibility Templates (`scan_master/templates/`)**
 - `default.xsl`, `screen_reader.xsl`, `low_vision.xsl`, `dyslexia.xsl`, `high_contrast.xsl`
 - `TemplateDialog` — lists built-in + custom `.xsl` templates, shows description, Apply/Import/Export
 - View > Template submenu (Default, Screen Reader, Low Vision, Dyslexia Friendly, High Contrast, Manage Templates…)
@@ -77,7 +77,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 - `PageReorderDialog` — proper reorder UI with Up/Down/ToTop/ToBottom buttons (replaces stub)
 - `BordersShadingDialog` — two-tab Notebook (Borders + Shading); builds RTF fragment and injects via `_stream_rtf_at_selection`
 - `editor.apply_named_style()` — now routes through `StyleRegistry` (was a no-op stub)
-- `arcscan.spec` — excludes `torch`, `paddle`, `paddlepaddle`, `onnx`, `tensorflow` from bundle to prevent PyInstaller analysis crashes; build time reduced from hours to ~90 seconds
+- `scan_master.spec` — excludes `torch`, `paddle`, `paddlepaddle`, `onnx`, `tensorflow` from bundle to prevent PyInstaller analysis crashes; build time reduced from hours to ~90 seconds
 
 ---
 
@@ -150,10 +150,10 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Added — Phase SCAN-1 + Database Migration
 
-- SQLite3 `DBManager` replaces `wx.FileConfig` / `arcscan.ini`
+- SQLite3 `DBManager` replaces `wx.FileConfig` / `scan_master.ini`
 - Keyboard Manager with full feature registry, profile management, conflict detection
 - SAPI5 speech engine with indexed speech, pronunciation dictionaries (4 scopes), pause intervals
-- `ArcScanDocument` / `DocumentPage` model; `.axf` ZIP container (native format)
+- `Scan MasterDocument` / `DocumentPage` model; `.smf` ZIP container (native format)
 - `wx.AuiNotebook` multi-tab document management
 - `PageSidebar` with thumbnails and slider
 - `DocumentView` per-tab widget with image/text/both view modes
@@ -194,7 +194,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Added
 
-- Portability foundation: `wx.FileConfig` (`arcscan.ini`), `find_tool()` sidecar pattern, PyInstaller spec
+- Portability foundation: `wx.FileConfig` (`scan_master.ini`), `find_tool()` sidecar pattern, PyInstaller spec
 - DOCX/ODT/PDF/CHM import and export
 - Image file opening
 - WIA scanning and Tesseract OCR
@@ -217,7 +217,7 @@ Dates use ISO 8601 (YYYY-MM-DD).
 ### Added
 
 - Bullets and numbered lists via `EM_SETPARAFORMAT` / `PARAFORMAT2`
-- User-creatable named styles (CRUD, persisted in `arcscan.ini`)
+- User-creatable named styles (CRUD, persisted in `scan_master.ini`)
 - Formatting toolbar font population from system fonts via `wx.FontEnumerator`
 - File-type enforcement on Save As (`.rtf` / `.txt` extension always applied)
 

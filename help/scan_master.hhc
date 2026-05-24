@@ -1,0 +1,43 @@
+<html>
+<head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"></head>
+<body>
+<ul>
+<li><object type="text/sitemap">
+  <param name="Name" value="Scan Master Help">
+  <param name="Local" value="index.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Getting Started">
+  <param name="Local" value="getting_started.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Scanning and OCR">
+  <param name="Local" value="scanning_ocr.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Page Management">
+  <param name="Local" value="page_management.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Rich Text Formatting">
+  <param name="Local" value="formatting.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Speech and Navigation">
+  <param name="Local" value="speech_navigation.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Keyboard Manager and Profiles">
+  <param name="Local" value="keyboard_manager.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Preferences Reference">
+  <param name="Local" value="preferences.html">
+</object>
+<li><object type="text/sitemap">
+  <param name="Name" value="Keyboard Shortcuts Reference">
+  <param name="Local" value="keyboard_shortcuts.html">
+</object>
+</ul>
+</body>
+</html>

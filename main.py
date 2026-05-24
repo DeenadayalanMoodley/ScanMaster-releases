@@ -1,4 +1,4 @@
-"""ArcScan entry point."""
+"""Scan Master entry point."""
 
 import sys
 import wx
@@ -8,11 +8,11 @@ if __name__ == "__main__":
     import os
     sys.path.insert(0, os.path.dirname(__file__))
 
-from arcscan.app import ArcScanApp
+from scan_master.app import ScanMasterApp
 
 
 def main() -> None:
-    app = ArcScanApp(redirect=False)
+    app = ScanMasterApp(redirect=False)
     app.MainLoop()
 
 

@@ -1,6 +1,6 @@
-"""ArcScan build helper.
+"""Scan Master build helper.
 
-Runs PyInstaller with arcscan.spec, then copies tools/ into the output
+Runs PyInstaller with scan_master.spec, then copies tools/ into the output
 directory so the executable can find Tesseract and Pandoc at runtime.
 
 Usage:
@@ -14,11 +14,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-DIST = ROOT / "dist" / "ArcScan"
+DIST = ROOT / "dist" / "ScanMaster"
 
 
 def main() -> None:
-    print("=== ArcScan build ===")
+    print("=== Scan Master build ===")
     print(f"Root:   {ROOT}")
     print(f"Output: {DIST}")
     print()
@@ -26,7 +26,7 @@ def main() -> None:
     # 1. Run PyInstaller
     print("--- Running PyInstaller ---")
     result = subprocess.run(
-        [sys.executable, "-m", "PyInstaller", "--clean", "-y", "arcscan.spec"],
+        [sys.executable, "-m", "PyInstaller", "--clean", "-y", "scan_master.spec"],
         cwd=ROOT,
     )
     if result.returncode != 0:
@@ -34,7 +34,7 @@ def main() -> None:
         sys.exit(result.returncode)
     print()
 
-    # 2. Copy tools/ into dist/ArcScan/
+    # 2. Copy tools/ into dist/ScanMaster/
     src_tools = ROOT / "tools"
     dst_tools = DIST / "tools"
     if src_tools.exists():
@@ -48,7 +48,7 @@ def main() -> None:
 
     print()
     print("=== Build complete ===")
-    print(f"Executable: {DIST / 'ArcScan.exe'}")
+    print(f"Executable: {DIST / 'ScanMaster.exe'}")
     print(f"Total size: {_du(DIST)} MB")
 
 

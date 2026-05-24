@@ -1,4 +1,4 @@
-# ArcScan — Product Requirements Document
+# Scan Master — Product Requirements Document
 
 **Version:** 1.7
 **Date:** 2026-05-24
@@ -13,16 +13,16 @@
 | 1.1 | 2026-04-03 | Editor changed to native RICHEDIT50W (see A-11); native format changed to RTF; Alt/F4 and dirty-flag bugs resolved |
 | 1.2 | 2026-04-03 | Phase 2 scope: fixed formatting APIs, bullets via EM_SETPARAFORMAT, user-creatable named styles, toolbar font population, file-type enforcement on Save As |
 | 1.3 | 2026-04-04 | Phase 2 bugs resolved: Format menu Bold/Italic/Underline now fire correctly; check state syncs on menu open; ctypes pointer overflow fixed |
-| 1.4 | 2026-04-04 | Phase P + Phase 5 scope: ArcScan XML native format (.axf), multi-format import/export (DOCX, ODT, PDF, CHM, images), scanning via WIA + OCR, portable distribution (no registry, run from USB) |
+| 1.4 | 2026-04-04 | Phase P + Phase 5 scope: Scan Master XML native format (.smf), multi-format import/export (DOCX, ODT, PDF, CHM, images), scanning via WIA + OCR, portable distribution (no registry, run from USB) |
 | 1.5 | 2026-04-04 | Phase 4 complete; Preferences > Spelling tab enhanced with in-app Hunspell dictionary downloader (LibreOffice dictionaries source, threaded download, auto-disable when already installed) |
 | 1.6 | 2026-04-04 | Phase 4 bug fixes: Download button was always disabled (language list only contained installed languages); dictionary install directory lookup crashed on pyenchant 3.x (missing API) |
-| 1.7 | 2026-05-24 | Phase DOM + Phase NEXT: native XML DOM format (.asdx ZIP container); arcscan/dom.py; unified importer/exporter; XSLT accessibility templates (screen reader, low vision, dyslexia, high contrast); Speech Rate/Volume/Pitch submenus; Insert > Speech Tags (SSML prosody, voice, emphasis, break, phoneme, say-as, lang, mark); element-based speech styling per profile; WinRT OneCore TTS backend (Windows 10+ neural voices); DOM-aware SSML builder with per-block/per-run language switching; RTF-to-plain bug fix in continuous view; 15 new editor features (bookmarks, notes, change case, sort, date/time, equation, tabs dialog, section/column breaks, comments, clip list, paste plain/special, go to line, insert object stub); Edit > Selection submenu (6 page-selection modes + page marker); Review menu (comments); Format > Borders & Shading; Format > Language; View > Template submenu; PageReorderDialog; BordersShadingDialog; TemplateDialog; WinRT voice tree in Speech Settings |
+| 1.7 | 2026-05-24 | Phase DOM + Phase NEXT: native XML DOM format (.smdx ZIP container); scan_master/dom.py; unified importer/exporter; XSLT accessibility templates (screen reader, low vision, dyslexia, high contrast); Speech Rate/Volume/Pitch submenus; Insert > Speech Tags (SSML prosody, voice, emphasis, break, phoneme, say-as, lang, mark); element-based speech styling per profile; WinRT OneCore TTS backend (Windows 10+ neural voices); DOM-aware SSML builder with per-block/per-run language switching; RTF-to-plain bug fix in continuous view; 15 new editor features (bookmarks, notes, change case, sort, date/time, equation, tabs dialog, section/column breaks, comments, clip list, paste plain/special, go to line, insert object stub); Edit > Selection submenu (6 page-selection modes + page marker); Review menu (comments); Format > Borders & Shading; Format > Language; View > Template submenu; PageReorderDialog; BordersShadingDialog; TemplateDialog; WinRT voice tree in Speech Settings |
 
 ---
 
 ## 1. Purpose
 
-ArcScan is a full-featured, accessible desktop word processor built with Python and wxPython. Its primary goal is to provide a rich-text editing experience that is fully operable by users who rely on assistive technologies (screen readers, keyboard-only navigation), while remaining a capable and familiar tool for all users.
+Scan Master is a full-featured, accessible desktop word processor built with Python and wxPython. Its primary goal is to provide a rich-text editing experience that is fully operable by users who rely on assistive technologies (screen readers, keyboard-only navigation), while remaining a capable and familiar tool for all users.
 
 ---
 
@@ -67,7 +67,7 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | ED-02 | Character formatting: bold, italic, underline, strikethrough, font family, font size, font colour | Must Have |
 | ED-03 | Paragraph formatting: alignment (left, centre, right, justify), indentation, spacing, line height | Must Have |
 | ED-04 | Heading styles: Heading 1 through Heading 6, applied via toolbar heading dropdown and Format > Styles | Must Have |
-| ED-05 | Named styles system: built-in styles (Normal, Heading 1–6, Quote, Code) plus user-creatable, editable, and deletable custom styles; persisted in `arcscan.ini` (`wx.FileConfig`) as JSON | Must Have |
+| ED-05 | Named styles system: built-in styles (Normal, Heading 1–6, Quote, Code) plus user-creatable, editable, and deletable custom styles; persisted in `scan_master.ini` (`wx.FileConfig`) as JSON | Must Have |
 | ED-06 | Bullets and numbered lists via `EM_SETPARAFORMAT` / `PARAFORMAT2` (Windows-only ctypes; platform-guarded) | Must Have |
 | ED-07 | Undo/Redo with unlimited history | Must Have |
 | ED-08 | Find and Find & Replace | Must Have |
@@ -88,14 +88,14 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | FM-02 | Open document via file dialog | Must Have |
 | FM-03 | Save document (saves to current path; opens Save As on first save) | Must Have |
 | FM-04 | Save As via file dialog | Must Have |
-| FM-05 | Native on-disk format: `.axf` (ArcScan XML Format — a ZIP container holding `document.rtf`, `metadata.xml`, `styles.xml`, and an `images/` folder); RICHEDIT50W still uses RTF internally | Must Have |
+| FM-05 | Native on-disk format: `.smf` (Scan Master XML Format — a ZIP container holding `document.rtf`, `metadata.xml`, `styles.xml`, and an `images/` folder); RICHEDIT50W still uses RTF internally | Must Have |
 | FM-06 | Export to / import from plain text `.txt` | Should Have |
 | FM-07 | ~~Export to HTML~~ (not supported by RICHEDIT50W `SaveFile`; deferred to Phase 6 via Pandoc) | Deferred |
 | FM-08 | Recent files list (10 entries, persisted across sessions) | Must Have |
 | FM-09 | Page Setup dialog | Should Have |
 | FM-10 | Print dialog | Should Have |
 | FM-11 | Print Preview | Should Have |
-| FM-12 | Open legacy `.rtf` files (RICHEDIT50W `LoadFile`; offered to save as `.axf` on next Save) | Must Have |
+| FM-12 | Open legacy `.rtf` files (RICHEDIT50W `LoadFile`; offered to save as `.smf` on next Save) | Must Have |
 | FM-13 | Import Microsoft Word `.docx` (text and basic formatting via `python-docx`; Pandoc preferred when available) | Should Have |
 | FM-14 | Export to Microsoft Word `.docx` (via Pandoc or `python-docx`) | Should Have |
 | FM-15 | Import OpenDocument Text `.odt` (via `odfpy`; Pandoc preferred when available) | Should Have |
@@ -116,8 +116,8 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 | UI-05 | Status bar (toggleable): document status, cursor position, word count, zoom level | Must Have |
 | UI-06 | View modes: Draft, Print, Web, Outline (stubs in v1; full implementation in later release) | Should Have |
 | UI-07 | Zoom In / Zoom Out / Reset Zoom | Should Have |
-| UI-08 | Toolbar and status bar visibility persisted across sessions (`wx.FileConfig`, stored in `arcscan.ini` next to executable) | Must Have |
-| UI-09 | Frame title reflects filename and dirty state: `"ArcScan — [filename] *"` | Must Have |
+| UI-08 | Toolbar and status bar visibility persisted across sessions (`wx.FileConfig`, stored in `scan_master.ini` next to executable) | Must Have |
+| UI-09 | Frame title reflects filename and dirty state: `"Scan Master — [filename] *"` | Must Have |
 
 ### 5.4 Tools
 
@@ -152,9 +152,9 @@ ArcScan is a full-featured, accessible desktop word processor built with Python 
 
 | ID | Requirement | Priority |
 |---|---|---|
-| PO-01 | Application writes no data to the Windows registry; all configuration is stored in `arcscan.ini` in the same directory as the executable | Must Have |
+| PO-01 | Application writes no data to the Windows registry; all configuration is stored in `scan_master.ini` in the same directory as the executable | Must Have |
 | PO-02 | Application writes no data to `%APPDATA%`, `%LOCALAPPDATA%`, or `~/.config`; the entire application directory is self-contained | Must Have |
-| PO-03 | Application can be packaged with PyInstaller `--onedir` into a self-contained `dist/ArcScan/` folder that runs from a USB drive on any Windows 10/11 machine | Should Have |
+| PO-03 | Application can be packaged with PyInstaller `--onedir` into a self-contained `dist/Scan Master/` folder that runs from a USB drive on any Windows 10/11 machine | Should Have |
 | PO-04 | Optional external tools (Pandoc, Tesseract) are detected in `<app_dir>/tools/` first, then on system `PATH`; placing the binaries in `tools/` is sufficient to enable the feature without a system-wide install | Should Have |
 
 ---
@@ -192,8 +192,8 @@ These requirements are non-negotiable and apply to every UI component.
 | TR-04 | Pillow (optional at runtime; image insertion gracefully disabled if not installed) |
 | TR-05 | Application must run on Windows 10/11; Linux and macOS support is a stretch goal |
 | TR-06 | No compiled extensions required beyond wxPython itself |
-| TR-07 | Configuration stored via `wx.FileConfig` in `arcscan.ini` next to the executable; no registry writes; portable across machines |
-| TR-08 | Native on-disk format is `.axf` (ZIP container: `document.rtf` + `metadata.xml` + `styles.xml` + `images/`); legacy `.rtf` files can be opened and are up-converted to `.axf` on Save |
+| TR-07 | Configuration stored via `wx.FileConfig` in `scan_master.ini` next to the executable; no registry writes; portable across machines |
+| TR-08 | Native on-disk format is `.smf` (ZIP container: `document.rtf` + `metadata.xml` + `styles.xml` + `images/`); legacy `.rtf` files can be opened and are up-converted to `.smf` on Save |
 | TR-09 | `python-docx` (optional at runtime; DOCX import/export gracefully disabled if not installed) |
 | TR-10 | `odfpy` (optional at runtime; ODT import/export gracefully disabled if not installed) |
 | TR-11 | `PyMuPDF` — AGPL licence; acceptable for open-source distribution (optional at runtime; PDF import gracefully disabled if not installed) |
@@ -242,11 +242,11 @@ These requirements are non-negotiable and apply to every UI component.
 | 2 — Full Formatting (done) | Fix all broken format handlers; bold/italic/underline/strikethrough/font/paragraph via TE_RICH2 API; bullets via EM_SETPARAFORMAT; named styles with user-creatable styles; toolbar font population; EVT_UPDATE_UI sync; file-type enforcement on Save As; Format menu check state via EVT_MENU_OPEN; ctypes byref fix |
 | 3 — Rich Content (done) | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
 | 4 — Core Editing Tools (done) | Find & Replace dialog, spell check (pyenchant), word count dialog, Preferences dialog with in-app dictionary downloader |
-| P — Portability Foundation (done) | `wx.Config` to `wx.FileConfig` (`arcscan.ini`); `utils/app_paths.py`; `find_tool()` sidecar pattern; PyInstaller spec; no registry writes |
-| 5 — XML Format + Multi-Format + Scanning (done) | ArcScanDocument model; `.axf` ZIP container (native format); format dispatch layer; DOCX/ODT/PDF/CHM import and export; image file opening; Scan menu + WIA scanning + OCR (pytesseract) |
+| P — Portability Foundation (done) | `wx.Config` to `wx.FileConfig` (`scan_master.ini`); `utils/app_paths.py`; `find_tool()` sidecar pattern; PyInstaller spec; no registry writes |
+| 5 — XML Format + Multi-Format + Scanning (done) | Scan MasterDocument model; `.smf` ZIP container (native format); format dispatch layer; DOCX/ODT/PDF/CHM import and export; image file opening; Scan menu + WIA scanning + OCR (pytesseract) |
 | SCAN-2 — Advanced Scanning (done) | Background scanning threads, timed countdown scan, OcrRunnerDialog, PdfImportDialog, PageSelectionPanel with marker, Windows OCR (WinRT), image preprocessing pipeline, regex in text dialogs |
 | SCAN-3 — Scanner Diagnostics + Continuous View (done) | WIA HRESULT friendly errors, continuous document view, cursor-at-page-start fix, splash screen, copyright update |
-| DOM — Native XML + Speech + Import/Export (done) | arcscan/dom.py DOM; .asdx ZIP container; unified importer/exporter; XSLT templates; Speech Rate/Volume/Pitch; Insert > Speech Tags (SSML); element speech styles; WinRT TTS backend; DOM SSML builder; multi-lingual document support; Format Language; View Template |
+| DOM — Native XML + Speech + Import/Export (done) | scan_master/dom.py DOM; .smdx ZIP container; unified importer/exporter; XSLT templates; Speech Rate/Volume/Pitch; Insert > Speech Tags (SSML); element speech styles; WinRT TTS backend; DOM SSML builder; multi-lingual document support; Format Language; View Template |
 | NEXT — 15 Editor Features (done) | Bookmarks, Notes, Change Case, Sort, Date & Time, Equation, Object, Tabs dialog, Section/Column breaks, Comments (Review menu), Clip List, Paste Plain/Special, Go to Line, Edit > Selection submenu, page marker |
 | 6 — Print & Export | Print, Print Preview, Page Setup; HTML export via Pandoc |
 | 7 — Document Structure | Outline view, document themes, table of contents |
@@ -257,7 +257,7 @@ These requirements are non-negotiable and apply to every UI component.
 ## 10. Acceptance Criteria (Phase 1)
 
 1. `pip install -r requirements.txt` completes without error.
-2. `python main.py` opens a window correctly titled "ArcScan".
+2. `python main.py` opens a window correctly titled "Scan Master".
 3. All 7 top-level menus are present and fully populated with correct items and accelerators.
 4. Both toolbars are visible on launch and can be independently toggled from View > Toolbars; state persists across restarts.
 5. Status bar is visible on launch and can be toggled from View menu; state persists.
@@ -306,9 +306,9 @@ These requirements are non-negotiable and apply to every UI component.
 ## 14. Acceptance Criteria (Phase P — Portability)
 
 1. `python main.py` opens without error; all Phase 1 and Phase 2 features remain working.
-2. `arcscan.ini` is created in the project root directory on first launch; no registry keys are written.
-3. Window geometry, toolbar visibility, status bar visibility, recent files list, and named styles all restore correctly from `arcscan.ini` on application relaunch.
-4. Deleting `arcscan.ini` and relaunching produces a clean default state without error.
-5. `pyinstaller arcscan.spec` completes without error and produces `dist/ArcScan/ArcScan.exe`.
-6. `ArcScan.exe` launches correctly from `dist/ArcScan/`; `arcscan.ini` is created in that same folder on first run.
-7. Copying `dist/ArcScan/` in its entirety to a USB drive and running `ArcScan.exe` from the USB works correctly on a Windows 10/11 machine without Python installed.
+2. `scan_master.ini` is created in the project root directory on first launch; no registry keys are written.
+3. Window geometry, toolbar visibility, status bar visibility, recent files list, and named styles all restore correctly from `scan_master.ini` on application relaunch.
+4. Deleting `scan_master.ini` and relaunching produces a clean default state without error.
+5. `pyinstaller scan_master.spec` completes without error and produces `dist/ScanMaster/ScanMaster.exe`.
+6. `Scan Master.exe` launches correctly from `dist/Scan Master/`; `scan_master.ini` is created in that same folder on first run.
+7. Copying `dist/Scan Master/` in its entirety to a USB drive and running `Scan Master.exe` from the USB works correctly on a Windows 10/11 machine without Python installed.
