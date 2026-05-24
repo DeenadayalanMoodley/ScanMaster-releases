@@ -3624,7 +3624,7 @@ class MainFrame(wx.Frame):
     def on_help_about(self, _event=None) -> None:
         info = wx.adv.AboutDialogInfo()
         info.SetName(APP_NAME)
-        info.SetVersion("2.3.0")
+        info.SetVersion("2.4.0")
         info.SetDescription(
             "An accessible scanning and rich-text word processor\n"
             "built with Python and wxPython."

@@ -10,7 +10,7 @@ from __future__ import annotations
 import wx
 import wx.adv
 
-_VERSION   = "2.3.0"
+_VERSION   = "2.4.0"
 _COPYRIGHT = "Copyright © Deenadayalan Moodley 2026. All rights reserved."
 
 

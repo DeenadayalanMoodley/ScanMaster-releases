@@ -5,6 +5,45 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.4.0] — 2026-05-25
+
+### Added — EPUB DOM Import, Word-Cursor Tracking, Speech Follows Focus, Empty-Tab Replacement
+
+**EPUB → DOM import pipeline (Bugs fixed)**
+- `_import_epub()` completely rewritten: XHTML blocks now map to a proper `Document > Page > Block > Run` DOM instead of hard-coded RTF font sizes
+- Heading levels `<h1>`–`<h6>` correctly mapped to named styles `"Heading 1"`–`"Heading 6"` so the speech engine honours element speech styles (voice, rate, pitch) per heading level
+- `<img>` elements now parsed in `_walk_xhtml_el()` and stored as `Block(block_type="image")` DOM nodes
+- Image path resolution fixed: paths are now resolved relative to the containing XHTML file's directory (not the OPF base directory), fixing broken image references in most EPUBs
+- All images on a page are now extracted (previously stopped after first image)
+- Images embedded directly in RTF output via `{\pict\pngblip …}` / `{\pict\jpegblip …}` blocks so they appear inline in the editor body
+- First image on each page also used as the ImagePanel thumbnail in IMAGE / BOTH view modes
+- RTF corruption fix in `_blocks_to_rtf()`: double-brace `}}` in f-strings produced stray `}` in RTF output for heading and quote blocks
+- `Document.image_data: dict[str, bytes]` field added to DOM dataclass; threaded through `page_to_rtf()` → `_block_to_rtf()` so image data is available at render time
+- `_get_rtf_for_page()` in `document_view.py` passes `doc.dom.image_data` to `page_to_rtf()` — editor always renders from DOM when a DOM is attached
+
+**Speech word-cursor tracking**
+- `_build_block_ssml()` now accepts `base_editor_offset` and `word_tracking` parameters; when `word_tracking=True` injects `<mark name="wb_{offset}_{len}"/>` before every word in SSML
+- `speak_page_from_dom()` computes running block offsets from `editor_text` and enables word marks when `on_word_boundary` is wired
+- `speak_all()` and `speak_page()` pass `editor.GetValue()` as `editor_text` on the DOM code path
+- `on_word_boundary` callback in `MainFrame` moves the editor insertion point word-by-word as speech proceeds (`wx.CallAfter(editor.SetInsertionPoint, event.offset)`)
+
+**Speech follows focus**
+- `is_reading()` added to both `SAPIEngine` (`_chunk_active or _ssml_chunk_active`) and `WindowsTTSEngine` (`_chunk_active`)
+- `_restart_speech_from_cursor()` helper: stops current reading and resumes via `speak_from_cursor()` from the new insertion point
+- Speech restarts automatically when: cursor moves via mouse click or navigation keys (Left/Right/Up/Down/PgUp/PgDn/Home/End + numpad equivalents); user navigates to a different page; user switches document tabs
+- Word-boundary cursor movement does NOT trigger restart (only genuine user navigation)
+
+**Empty-tab replacement on file open**
+- `_active_tab_is_pristine()`: detects a single untouched unsaved untitled tab
+- `_finish_file_open_inner()` and the fallback raw-load path in `_open_file_in_tab()` both capture the pristine tab index before opening, then delete it after the new document loads successfully
+- Behaviour: launch ScanMaster (one "Untitled" tab) → open any file → file replaces the empty tab. Opening a second file while the first is open creates a new tab (first tab is no longer pristine).
+
+### Changed
+
+- App version: `2.3.0` → `2.4.0`
+
+---
+
 ## [2.3.0] — 2026-05-24
 
 ### Changed — Help System: HtmlHelpController
