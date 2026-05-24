@@ -147,6 +147,54 @@ CREATE TABLE IF NOT EXISTS recent_files (
     path        TEXT UNIQUE NOT NULL,
     last_opened TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_path  TEXT    NOT NULL,
+    page_idx  INTEGER NOT NULL DEFAULT 0,
+    char_pos  INTEGER NOT NULL DEFAULT 0,
+    name      TEXT    NOT NULL,
+    UNIQUE(doc_path, name)
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_path   TEXT    NOT NULL,
+    page_idx   INTEGER NOT NULL DEFAULT 0,
+    char_pos   INTEGER NOT NULL DEFAULT 0,
+    title      TEXT    NOT NULL DEFAULT '',
+    content    TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_path   TEXT    NOT NULL,
+    page_idx   INTEGER NOT NULL DEFAULT 0,
+    sel_start  INTEGER NOT NULL DEFAULT 0,
+    sel_end    INTEGER NOT NULL DEFAULT 0,
+    author     TEXT    NOT NULL DEFAULT '',
+    content    TEXT    NOT NULL DEFAULT '',
+    created_at TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clips (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL UNIQUE,
+    content    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS element_speech_styles (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id INTEGER NOT NULL REFERENCES speech_profiles(id) ON DELETE CASCADE,
+    element    TEXT    NOT NULL,
+    voice_id   TEXT    NOT NULL DEFAULT '',
+    rate       INTEGER NOT NULL DEFAULT 0,
+    volume     INTEGER NOT NULL DEFAULT 100,
+    pitch      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(profile_id, element)
+);
 """
 
 # ---------------------------------------------------------------------------
@@ -774,6 +822,207 @@ class DBManager:
 
         except Exception:
             return False
+
+    # ------------------------------------------------------------------
+    # Bookmarks
+    # ------------------------------------------------------------------
+
+    def add_bookmark(self, doc_path: str, page_idx: int,
+                     char_pos: int, name: str) -> int:
+        cur = self._execute(
+            """INSERT INTO bookmarks (doc_path, page_idx, char_pos, name)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(doc_path, name) DO UPDATE SET
+                 page_idx = excluded.page_idx,
+                 char_pos = excluded.char_pos""",
+            (doc_path, page_idx, char_pos, name),
+        )
+        return cur.lastrowid
+
+    def get_bookmarks(self, doc_path: str) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM bookmarks WHERE doc_path=? ORDER BY page_idx, char_pos",
+            (doc_path,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_bookmark(self, bookmark_id: int) -> None:
+        self._execute("DELETE FROM bookmarks WHERE id=?", (bookmark_id,))
+
+    # ------------------------------------------------------------------
+    # Notes
+    # ------------------------------------------------------------------
+
+    def add_note(self, doc_path: str, page_idx: int, char_pos: int,
+                 title: str, content: str) -> int:
+        from datetime import datetime, timezone
+        ts = datetime.now(timezone.utc).isoformat()
+        cur = self._execute(
+            """INSERT INTO notes (doc_path, page_idx, char_pos, title, content, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (doc_path, page_idx, char_pos, title, content, ts),
+        )
+        return cur.lastrowid
+
+    def get_notes(self, doc_path: str) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM notes WHERE doc_path=? ORDER BY page_idx, char_pos",
+            (doc_path,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_note(self, note_id: int, title: str, content: str) -> None:
+        self._execute(
+            "UPDATE notes SET title=?, content=? WHERE id=?",
+            (title, content, note_id),
+        )
+
+    def delete_note(self, note_id: int) -> None:
+        self._execute("DELETE FROM notes WHERE id=?", (note_id,))
+
+    # ------------------------------------------------------------------
+    # Comments
+    # ------------------------------------------------------------------
+
+    def add_comment(self, doc_path: str, page_idx: int, sel_start: int,
+                    sel_end: int, author: str, content: str) -> int:
+        from datetime import datetime, timezone
+        ts = datetime.now(timezone.utc).isoformat()
+        cur = self._execute(
+            """INSERT INTO comments
+               (doc_path, page_idx, sel_start, sel_end, author, content, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (doc_path, page_idx, sel_start, sel_end, author, content, ts),
+        )
+        return cur.lastrowid
+
+    def get_comments(self, doc_path: str) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM comments WHERE doc_path=? ORDER BY page_idx, sel_start",
+            (doc_path,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_comment(self, comment_id: int, author: str, content: str) -> None:
+        self._execute(
+            "UPDATE comments SET author=?, content=? WHERE id=?",
+            (author, content, comment_id),
+        )
+
+    def delete_comment(self, comment_id: int) -> None:
+        self._execute("DELETE FROM comments WHERE id=?", (comment_id,))
+
+    # ------------------------------------------------------------------
+    # Clips
+    # ------------------------------------------------------------------
+
+    def add_clip(self, name: str, content: str) -> int:
+        from datetime import datetime, timezone
+        ts = datetime.now(timezone.utc).isoformat()
+        cur = self._execute(
+            """INSERT INTO clips (name, content, created_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(name) DO UPDATE SET
+                 content    = excluded.content,
+                 created_at = excluded.created_at""",
+            (name, content, ts),
+        )
+        return cur.lastrowid
+
+    def get_all_clips(self) -> list[dict]:
+        rows = self._execute(
+            "SELECT * FROM clips ORDER BY name"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_clip(self, clip_id: int, name: str, content: str) -> None:
+        self._execute(
+            "UPDATE clips SET name=?, content=? WHERE id=?",
+            (name, content, clip_id),
+        )
+
+    def delete_clip(self, clip_id: int) -> None:
+        self._execute("DELETE FROM clips WHERE id=?", (clip_id,))
+
+    # ------------------------------------------------------------------
+    # Element speech styles
+    # ------------------------------------------------------------------
+
+    def get_element_speech_styles(self, profile_id: int) -> list[dict]:
+        """Return all element-level speech style overrides for *profile_id*.
+
+        Each row: ``{id, profile_id, element, voice_id, rate, volume, pitch}``
+        """
+        rows = self._execute(
+            """SELECT * FROM element_speech_styles
+               WHERE profile_id=? ORDER BY element""",
+            (profile_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_element_speech_style(
+        self, profile_id: int, element: str
+    ) -> dict | None:
+        """Return the style override for a specific *element* in *profile_id*."""
+        row = self._execute(
+            """SELECT * FROM element_speech_styles
+               WHERE profile_id=? AND element=?""",
+            (profile_id, element),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_element_speech_style(
+        self,
+        profile_id: int,
+        element: str,
+        voice_id: str = "",
+        rate: int = 0,
+        volume: int = 100,
+        pitch: int = 0,
+    ) -> None:
+        """Insert or update an element-level speech style override."""
+        self._execute(
+            """INSERT INTO element_speech_styles
+               (profile_id, element, voice_id, rate, volume, pitch)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(profile_id, element) DO UPDATE SET
+                 voice_id = excluded.voice_id,
+                 rate     = excluded.rate,
+                 volume   = excluded.volume,
+                 pitch    = excluded.pitch""",
+            (profile_id, element, voice_id, rate, volume, pitch),
+        )
+
+    def delete_element_speech_style(self, style_id: int) -> None:
+        """Delete a specific element speech style override by row *id*."""
+        self._execute(
+            "DELETE FROM element_speech_styles WHERE id=?", (style_id,)
+        )
+
+    def delete_element_speech_style_for_element(
+        self, profile_id: int, element: str
+    ) -> None:
+        """Delete the style override for a specific *element* in *profile_id*."""
+        self._execute(
+            "DELETE FROM element_speech_styles WHERE profile_id=? AND element=?",
+            (profile_id, element),
+        )
+
+    def get_element_styles_as_dict(self, profile_id: int) -> dict[str, dict]:
+        """Return element-style overrides as ``{element_name: {voice_id, rate, volume, pitch}}``.
+
+        Convenient for passing to :func:`~arcscan.dom.build_ssml_from_page`.
+        """
+        rows = self.get_element_speech_styles(profile_id)
+        return {
+            r["element"]: {
+                "voice_id": r["voice_id"],
+                "rate":     r["rate"],
+                "volume":   r["volume"],
+                "pitch":    r["pitch"],
+            }
+            for r in rows
+        }
 
     # ------------------------------------------------------------------
     # Close

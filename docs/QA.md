@@ -210,19 +210,139 @@ Test with each screen reader in turn.  Use the default ArcScan keyboard profile.
 
 ---
 
+---
+
+## 13. Native XML Document Format (.asdx) — Phase DOM
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 13.1 | File > Save As `.asdx` | File written; open in ZIP tool shows `document.xml`, `images/`, `templates/` | |
+| 13.2 | Reopen saved `.asdx` | All pages, formatting, and images identical to original | |
+| 13.3 | Legacy `.axf` opens correctly | All existing `.axf` files load without error | |
+| 13.4 | Save As `.axf` (legacy) still works | File opens in prior version | |
+
+---
+
+## 14. Import / Export (Phase DOM)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 14.1 | Open `.epub` | Pages appear in sidebar; headings and images preserved | |
+| 14.2 | Open `.md` (Markdown) | Headings mapped to Heading 1–6 styles; body text as Normal | |
+| 14.3 | Open `.zip` containing HTML files | Each HTML becomes a page | |
+| 14.4 | Open `.docx` (faithful layout) | Page size, margins, headers/footers preserved in DOM | |
+| 14.5 | Save As `.epub` | Valid EPUB 3; passes EPUBCheck; TOC populated | |
+| 14.6 | Save As `.docx` (faithful layout) | Page size, margins, two-column layout round-trip correctly | |
+| 14.7 | Save As `.html` | Valid HTML5; styles applied as CSS | |
+| 14.8 | Save As `.rtf` | Opens correctly in WordPad / LibreOffice | |
+| 14.9 | Save As `.md` | Headings converted to `#` / `##` etc.; body as paragraphs | |
+| 14.10 | Save As `.pdf` | Readable PDF with correct page layout | |
+
+---
+
+## 15. Speech Rate / Volume / Pitch (Phase DOM)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 15.1 | Speech > Rate > Increase Rate (`Ctrl+]`) | Status bar shows new rate; speech faster | |
+| 15.2 | Speech > Rate > Decrease Rate (`Ctrl+[`) | Status bar shows new rate; speech slower | |
+| 15.3 | Speech > Rate > Reset Rate | Rate returns to 0 | |
+| 15.4 | Speech > Rate > Set Absolute Rate… | Dialog accepts −10..+10; applies immediately | |
+| 15.5 | Speech > Volume > Increase / Decrease / Reset | Audible volume change; status bar updates | |
+| 15.6 | Speech > Pitch > Increase / Decrease / Reset | Pitch change audible with SSML-capable voice | |
+
+---
+
+## 16. Insert > Speech Tags — SSML (Phase DOM)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 16.1 | Select text > Insert > Speech Tags > Prosody… | Dialog shows Rate/Pitch/Volume spinners; tag inserted | |
+| 16.2 | Select text > Insert > Speech Tags > Voice… | Voice picker shows installed voices; tag inserted | |
+| 16.3 | Insert > Speech Tags > Break / Pause… | Silence break inserted at cursor | |
+| 16.4 | Select word > Insert > Speech Tags > Phoneme… | IPA pronunciation accepted; reading uses phoneme | |
+| 16.5 | Select text > Insert > Speech Tags > Emphasis… | Level choice (strong/moderate/reduced); tag inserted | |
+| 16.6 | SSML-tagged text highlighted in editor | Light-blue background on tagged runs | |
+| 16.7 | Read page with SSML tags | Voice/prosody changes audible at tagged runs | |
+
+---
+
+## 17. Element Speech Styles (Phase DOM)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 17.1 | Speech Settings > Document Elements tab | Tab appears; element dropdown lists styles | |
+| 17.2 | Set Heading 1 voice to Zira, rate +3 | Navigate to Heading 1 paragraph; Read Paragraph → Zira at rate +3 | |
+| 17.3 | Element styles persist across restart | Settings saved in `element_speech_styles` DB table | |
+| 17.4 | Delete element style | Reverts to profile defaults | |
+
+---
+
+## 18. WinRT OneCore TTS (Phase DOM)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 18.1 | Speech Settings voice tree | "Windows TTS (OneCore)" branch shows neural voices (★) | |
+| 18.2 | Select Aria (OneCore) and click Test | Aria's voice speaks sample text | |
+| 18.3 | OneCore voice persists after restart | Profile stores WinRT voice ID | |
+
+---
+
+## 19. Accessibility Templates (Phase DOM)
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 19.1 | View > Template > Screen Reader | Document displays without decorative elements; tables linearised | |
+| 19.2 | View > Template > Low Vision | Text renders at 18pt+ with high contrast | |
+| 19.3 | View > Template > Dyslexia Friendly | Extra letter spacing; pastel background | |
+| 19.4 | View > Template > High Contrast | Black background; white text | |
+| 19.5 | View > Template > Manage Templates… | TemplateDialog opens; Import .xsl works | |
+
+---
+
+## 20. Phase NEXT — 15 Editor Features
+
+| # | Test | Expected | Status |
+|---|------|----------|--------|
+| 20.1 | Ctrl+Z unlimited undo | Multiple levels; Edit menu Undo greys when nothing to undo | |
+| 20.2 | Edit > Paste Plain Text (`Ctrl+Shift+Alt+V`) | Formatted clipboard pasted as plain text | |
+| 20.3 | Edit > Paste Special… | Dialog lists available formats; selecting Plain Text pastes unformatted | |
+| 20.4 | Edit > Go to Line… (`Ctrl+Shift+G`) | Dialog shows current/total lines; entering line N moves cursor | |
+| 20.5 | Insert > Bookmark > Insert Bookmark… | Bookmark saved; Next/Previous Bookmark (`Ctrl+F2`/`Shift+F2`) navigates | |
+| 20.6 | Insert > Note > Insert Note… | Note dialog accepts title + content; marker appears at cursor | |
+| 20.7 | Format > Change Case > UPPERCASE | "hello world" → "HELLO WORLD" | |
+| 20.8 | Format > Change Case > Title Case | "hello world" → "Hello World" | |
+| 20.9 | Format > Change Case > Toggle (`Shift+F3`) | Each character case swapped | |
+| 20.10 | Tools > Sort Lines… | Selected lines sorted ascending/descending alphabetically or numerically | |
+| 20.11 | Insert > Date and Time… (`Alt+Shift+D`) | Dialog shows 10+ formats with live preview; inserts chosen format | |
+| 20.12 | Insert > Equation… (`Alt+Shift+E`) | Symbol grid; clicking π inserts π at cursor | |
+| 20.13 | Format > Tabs… | Dialog reads/writes tab stops via PARAFORMAT2 | |
+| 20.14 | Insert > Section Break | `\sect` RTF marker inserted | |
+| 20.15 | Insert > Column Break | `\column` RTF marker inserted | |
+| 20.16 | Review > Insert Comment (`Ctrl+Alt+M`) | Selected text highlighted yellow; comment stored in DB | |
+| 20.17 | Tools > Clip List… | Add clip "Signature"; Insert Clip inserts text at cursor | |
+| 20.18 | Edit > Selection > Page Range… | From/To spinboxes; From > To auto-raises To | |
+| 20.19 | Edit > Selection > Marked Selection | Grayed when no marker; selects correct range when marker set | |
+| 20.20 | Format > Borders & Shading… | Border style/width chosen; RTF fragment injected; visible border in editor | |
+| 20.21 | Format > Language… | BCP47 language assigned to current block; SSML emits `<lang xml:lang="…">` | |
+
+---
+
 ## PyInstaller USB Bundle Verification
 
 ```
-pyinstaller arcscan.spec
+python build.py
 cd dist/ArcScan
 ArcScan.exe
 ```
 
 Verify on a machine **without Python installed**:
 
-- [ ] Application opens
+- [ ] Application opens; splash screen shows v2.1.0
 - [ ] Tesseract OCR works (scan a page or open a PDF)
+- [ ] Windows OCR works (scan a page; select Windows OCR engine)
 - [ ] Help opens (F1)
-- [ ] Speech works (Ctrl+F5)
-- [ ] Save/load `.axf` works
+- [ ] Speech works (Ctrl+F5); Rate/Volume/Pitch submenus functional
+- [ ] Save/load `.asdx` and `.axf` both work
 - [ ] No DLL-not-found errors in the splash phase
+- [ ] PaddleOCR gracefully reports "not available" rather than crashing

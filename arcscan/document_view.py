@@ -46,19 +46,37 @@ _SEP_RE = re.compile(r'\n\n[^\S\n]*[═]{10,}[^\n]*Page\s+\d+[^\n]*[═]{10,}[^\
 
 
 def _rtf_to_plain(rtf: str) -> str:
-    """Strip RTF control words and return approximate plain text.
+    """Strip RTF markup and return plain text.
 
-    This is a best-effort extraction used only for continuous-view display.
-    It is not a full RTF parser.
+    Handles the full RTF character set:
+    - Control words (``\\word`` and ``\\word N``) including uppercase letters
+    - Hex escapes (``\\'HH``) decoded to latin-1 characters
+    - ``\\par``, ``\\line``, ``\\page``, ``\\sect``, ``\\column`` → newline
+    - Nested groups ``{…}``
+
+    This is used only for continuous-view display and plain-text extraction;
+    it is not a round-trip RTF serialiser.
     """
     if not rtf or not rtf.strip().startswith('{'):
         return rtf or ""
     try:
-        # Remove RTF groups and control words, keep literal text
-        text = re.sub(r'\\[a-z]+(-?\d+)?[ ]?', ' ', rtf)
-        text = re.sub(r'[{}\\]', '', text)
-        text = re.sub(r'\s+', ' ', text).strip()
-        return text
+        # 1. Decode hex character escapes \\'XX → latin-1 character
+        text = re.sub(r"\\'([0-9a-fA-F]{2})",
+                      lambda m: chr(int(m.group(1), 16)), rtf)
+        # 2. Paragraph / line / page / section / column breaks → newline
+        text = re.sub(r"\\(?:par|line|page|sect|column)\b\s?",
+                      "\n", text, flags=re.IGNORECASE)
+        # 3. Drop all remaining control words (handles both lower and UPPER)
+        text = re.sub(r"\\[a-zA-Z]+[-\d]*\s?", "", text)
+        # 4. Drop lone control symbols (\\*, \\;, etc.)
+        text = re.sub(r"\\[^a-zA-Z\r\n]", "", text)
+        # 5. Drop all braces (RTF group delimiters)
+        text = text.replace("{", "").replace("}", "")
+        # 6. Collapse runs of spaces/tabs on a single line
+        text = re.sub(r"[ \t]+", " ", text)
+        # 7. Collapse more than two consecutive newlines to a paragraph break
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
     except Exception:
         return rtf
 
@@ -245,8 +263,35 @@ class DocumentView(wx.Panel):
             if rtf and rtf.strip() and rtf != page.rtf_content:
                 page.rtf_content = rtf
                 page.is_dirty    = True
+                # Sync the DOM page node if the document has a DOM.
+                self._sync_dom_from_rtf(page, rtf)
         except Exception:
             pass
+
+    def _sync_dom_from_rtf(self, page, rtf: str) -> None:
+        """Parse *rtf* and update the corresponding DOM ``Page`` node.
+
+        Called after RTF content changes so that :attr:`~arcscan.document.ArcScanDocument.dom`
+        stays in sync with the editor.  Silently skipped when no DOM is attached.
+        """
+        doc = self._document
+        if doc.dom is None:
+            return
+        try:
+            from arcscan import dom as dom_module
+            page_idx = doc.current_page_index
+            if page_idx < len(doc.dom.pages):
+                dom_page = dom_module.page_from_rtf(rtf, page_number=page_idx + 1)
+                # Preserve layout / image / header / footer from existing DOM page
+                existing = doc.dom.pages[page_idx]
+                dom_page.layout     = existing.layout
+                dom_page.image_path = existing.image_path
+                dom_page.header     = existing.header
+                dom_page.footer     = existing.footer
+                dom_page.lang       = existing.lang
+                doc.dom.pages[page_idx] = dom_page
+        except Exception:
+            pass   # DOM sync is best-effort; do not disrupt editor operation
 
     def _load_current_page(self) -> None:
         self._loading = True
@@ -256,13 +301,35 @@ class DocumentView(wx.Panel):
                 self._editor.load_rtf(BLANK_RTF)
                 self._image_panel.set_image(None)
                 return
-            self._editor.load_rtf(page.rtf_content or BLANK_RTF)
+            # When the document has a DOM and the page's RTF is stale or absent,
+            # regenerate it from the DOM so the editor always reflects DOM state.
+            rtf = self._get_rtf_for_page(page)
+            self._editor.load_rtf(rtf or BLANK_RTF)
             self._image_panel.set_image(page.image)
         finally:
             self._loading = False
         # Place the cursor at the beginning of the newly-loaded page so
         # that a screen reader starts reading from the top.
         wx.CallAfter(self._editor.SetInsertionPoint, 0)
+
+    def _get_rtf_for_page(self, page) -> str:
+        """Return RTF content for *page*, regenerating from DOM if needed.
+
+        For documents opened from ``.asdx`` the RTF may be generated on-demand
+        from the DOM so that any changes made via DOM APIs are reflected.
+        """
+        doc = self._document
+        if doc.dom is not None:
+            page_idx = doc.current_page_index
+            if page_idx < len(doc.dom.pages):
+                try:
+                    from arcscan import dom as dom_module
+                    return dom_module.page_to_rtf(
+                        doc.dom.pages[page_idx], doc.dom.styles
+                    )
+                except Exception:
+                    pass   # fall through to stored RTF
+        return page.rtf_content or BLANK_RTF
 
     # ------------------------------------------------------------------
     # Continuous document view helpers

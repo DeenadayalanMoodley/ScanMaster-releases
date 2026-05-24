@@ -4,7 +4,9 @@ An :class:`ArcScanDocument` is a sequence of :class:`DocumentPage` objects.
 Each page holds an optional scanned/imported image (:class:`PIL.Image.Image`
 or ``None``) plus the editable RTF content string for its text region.
 
-The native on-disk format is ``.axf`` — a ZIP archive containing::
+Two on-disk formats are supported:
+
+``.axf`` (legacy) — a ZIP archive containing::
 
     metadata.xml          document metadata (title, author, page count, …)
     pages/1.rtf           RTF content for page 1
@@ -13,6 +15,17 @@ The native on-disk format is ``.axf`` — a ZIP archive containing::
     images/1.png          scanned image for page 1 (absent if no image)
     images/2.png
     …
+
+``.asdx`` (native XML, default for Save As) — a ZIP archive containing::
+
+    [Content_Types].xml   MIME type declarations
+    _rels/.rels           package-level relationships
+    document.xml          full DOM — metadata, styles, page layout, all content
+    document.xml.rels     relationships to images and templates
+    images/page_001.png   scanned page images
+    images/page_002.png
+    …
+    templates/            XSLT accessibility stylesheets
 
 RTF and plain-text files can also be imported; each paragraph section
 becomes a separate :class:`DocumentPage`.
@@ -30,6 +43,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from PIL.Image import Image as PILImage
+    import arcscan.dom as dom_module
 
 
 # Minimal blank RTF document header (valid for RICHEDIT50W LoadFile / EM_STREAMIN).
@@ -83,6 +97,8 @@ class ArcScanDocument:
         self.footer_text: str = ""
         self._created = datetime.now(timezone.utc).isoformat()
         self._modified = self._created
+        # DOM for the new XML format (None until first save/load of .asdx)
+        self.dom: "dom_module.Document | None" = None
 
         # Start with one blank page.
         self.add_page()
@@ -264,6 +280,186 @@ class ArcScanDocument:
             return True
         except Exception:
             return False
+
+    # ------------------------------------------------------------------
+    # Serialisation — ASDX format (ZIP + XML DOM)
+    # ------------------------------------------------------------------
+
+    def save_to_asdx(self, path: str) -> bool:
+        """Save the document to an ``.asdx`` ZIP archive.
+
+        The archive contains:
+        - ``[Content_Types].xml``
+        - ``_rels/.rels``
+        - ``document.xml``  (full DOM)
+        - ``document.xml.rels``
+        - ``images/page_NNN.png``  (one per page with an image)
+        - ``templates/*.xsl``  (bundled accessibility stylesheets)
+
+        Returns ``True`` on success.
+        """
+        import arcscan.dom as dom_module
+
+        self._modified = datetime.now(timezone.utc).isoformat()
+
+        try:
+            # Build DOM from current RTF pages if we don't have one yet.
+            dom = self._build_or_update_dom(dom_module)
+
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                # [Content_Types].xml
+                zf.writestr("[Content_Types].xml", _ASDX_CONTENT_TYPES)
+                # _rels/.rels
+                zf.writestr("_rels/.rels", _ASDX_RELS)
+                # document.xml.rels
+                zf.writestr("document.xml.rels", self._build_asdx_doc_rels(dom))
+                # Images
+                for i, page in enumerate(self.pages):
+                    if page.image is not None:
+                        img_name = f"images/page_{i+1:03d}.png"
+                        buf = io.BytesIO()
+                        page.image.save(buf, format="PNG")
+                        zf.writestr(img_name, buf.getvalue())
+                        # Update image_path in DOM page
+                        if i < len(dom.pages):
+                            dom.pages[i].image_path = img_name
+                # Templates (bundle built-in XSLT stylesheets)
+                _bundle_templates(zf)
+                # document.xml — write last so image paths are already updated
+                xml_str = dom_module.document_to_string(dom)
+                zf.writestr("document.xml", xml_str.encode("utf-8"))
+
+            self.path = path
+            self.title = Path(path).stem
+            self.dom = dom
+            for page in self.pages:
+                page.is_dirty = False
+            return True
+        except Exception:
+            return False
+
+    def load_from_asdx(self, path: str) -> bool:
+        """Load a document from an ``.asdx`` ZIP archive.
+
+        Populates ``self.pages`` from the DOM; also builds backward-compatible
+        ``rtf_content`` for each page via :func:`dom.page_to_rtf` so that
+        the RICHEDIT50W editor can display the content immediately.
+
+        Returns ``True`` on success.
+        """
+        import arcscan.dom as dom_module
+
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                names = set(zf.namelist())
+
+                # Parse document.xml
+                if "document.xml" not in names:
+                    return False
+                xml_bytes = zf.read("document.xml")
+                dom = dom_module.document_from_string(xml_bytes.decode("utf-8", errors="replace"))
+
+                # Build DocumentPage list from DOM pages
+                self.pages = []
+                for i, dom_page in enumerate(dom.pages):
+                    # Generate backward-compatible RTF
+                    try:
+                        rtf = dom_module.page_to_rtf(dom_page, dom.styles)
+                    except Exception:
+                        rtf = BLANK_RTF
+
+                    # Load image from ZIP if referenced
+                    img = None
+                    img_path = dom_page.image_path
+                    if img_path and img_path in names:
+                        try:
+                            from PIL import Image
+                            img = Image.open(io.BytesIO(zf.read(img_path)))
+                        except Exception:
+                            img = None
+
+                    doc_page = DocumentPage(
+                        page_number=dom_page.number,
+                        image=img,
+                        rtf_content=rtf,
+                        is_dirty=False,
+                    )
+                    self.pages.append(doc_page)
+
+            if not self.pages:
+                return False
+
+            self.path = path
+            self.title = Path(path).stem
+            self.current_page_index = 0
+            self.dom = dom
+            return True
+        except Exception:
+            return False
+
+    def _build_or_update_dom(self, dom_module) -> "dom_module.Document":
+        """Build or refresh the DOM from the current RTF pages.
+
+        If ``self.dom`` already exists (from a previous load/save), updates
+        it in-place for any dirty pages.  Otherwise builds a fresh DOM.
+        """
+        if self.dom is None:
+            # Build fresh DOM
+            doc = dom_module.Document(
+                title=self.title,
+                created_at=self._created,
+                modified_at=self._modified,
+            )
+            for i, page in enumerate(self.pages):
+                dom_page = dom_module.page_from_rtf(page.rtf_content, page_number=i + 1)
+                doc.pages.append(dom_page)
+            self.dom = doc
+
+        # Update metadata timestamps
+        self.dom.title = self.title
+        self.dom.modified_at = self._modified
+
+        # Refresh dirty pages
+        for i, page in enumerate(self.pages):
+            if page.is_dirty and i < len(self.dom.pages):
+                try:
+                    self.dom.pages[i] = dom_module.page_from_rtf(
+                        page.rtf_content, page_number=page.page_number
+                    )
+                except Exception:
+                    pass
+
+        # Ensure DOM page list length matches document page list
+        while len(self.dom.pages) < len(self.pages):
+            idx = len(self.dom.pages)
+            try:
+                self.dom.pages.append(
+                    dom_module.page_from_rtf(
+                        self.pages[idx].rtf_content,
+                        page_number=self.pages[idx].page_number,
+                    )
+                )
+            except Exception:
+                self.dom.pages.append(dom_module.Page(number=idx + 1))
+
+        # Trim excess DOM pages
+        del self.dom.pages[len(self.pages):]
+
+        return self.dom
+
+    def _build_asdx_doc_rels(self, dom) -> str:
+        """Build ``document.xml.rels`` with image relationships."""
+        lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">']
+        for i, page in enumerate(dom.pages):
+            if page.image_path:
+                lines.append(
+                    f'  <Relationship Id="rId{i+1}" '
+                    f'Type="http://arcscan.app/ns/relationships/image" '
+                    f'Target="{page.image_path}"/>'
+                )
+        lines.append('</Relationships>')
+        return "\n".join(lines)
 
     def export_rtf(self, path: str) -> bool:
         """Concatenate all pages with ``\\page`` RTF markers and save as RTF."""
@@ -613,3 +809,39 @@ def _find_pandoc() -> str | None:
     if bundled.exists():
         return str(bundled)
     return shutil.which("pandoc")
+
+
+# ---------------------------------------------------------------------------
+# ASDX format constants
+# ---------------------------------------------------------------------------
+
+_ASDX_CONTENT_TYPES = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels"
+    ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml"  ContentType="application/xml"/>
+  <Default Extension="png"  ContentType="image/png"/>
+  <Default Extension="xsl"  ContentType="application/xslt+xml"/>
+  <Override PartName="/document.xml"
+    ContentType="application/vnd.arcscan.document+xml"/>
+</Types>
+"""
+
+_ASDX_RELS = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1"
+    Type="http://arcscan.app/ns/relationships/officeDocument"
+    Target="document.xml"/>
+</Relationships>
+"""
+
+
+def _bundle_templates(zf: zipfile.ZipFile) -> None:
+    """Write the built-in XSLT accessibility templates into *zf*."""
+    templates_dir = Path(__file__).parent / "templates"
+    if not templates_dir.exists():
+        return
+    for xsl_path in templates_dir.glob("*.xsl"):
+        zf.write(xsl_path, f"templates/{xsl_path.name}")

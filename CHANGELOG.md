@@ -1,0 +1,249 @@
+# ArcScan Changelog
+
+All notable changes to this project are documented here.
+Dates use ISO 8601 (YYYY-MM-DD).
+
+---
+
+## [2.1.0] — 2026-05-24
+
+### Added — Phase DOM: Native XML Format, Speech Controls, SSML/SAPI Insertion, Templating & Import/Export
+
+**Document DOM (`arcscan/dom.py`)**
+- New `Document > Page > Block > Run` XML DOM with full type annotations
+- `PageLayout` dataclass (paper size, margins, orientation, columns, headers, footers)
+- `Style` dataclass with `based_on` inheritance chain
+- `document_to_xml()` / `document_from_xml()` XML serialiser and deserialiser
+- `page_from_rtf()` bridge — converts RICHEDIT50W RTF strings to DOM nodes
+- `page_to_rtf()` bridge — renders DOM back to RTF for RICHEDIT50W editing
+- Multi-lingual support: `lang` (BCP47) and `direction` (`ltr`/`rtl`/`auto`) on every Run, Block, Page, and Document node
+
+**Native `.asdx` Format**
+- ZIP container: `document.xml`, `images/`, `templates/`, `[Content_Types].xml`, `_rels/`
+- `save_to_asdx()` / `load_from_asdx()` in `document.py`
+- Legacy `.axf` files continue to load and save without modification
+
+**Unified Importer (`arcscan/importer.py`)**
+- `import_file()` dispatcher for: `.asdx`, `.axf`, `.epub`, `.docx` (faithful layout via python-docx), `.doc`, `.odt`, `.html`/`.htm`, `.rtf`, `.txt`, `.md` (via Pandoc), `.chm` (via `hh.exe /decompile`), `.pdf` (text or OCR), `.zip` (generic container)
+- EPUB importer: parses OPF spine, XHTML pages, images, page-break spans, TOC navigation
+- DOCX faithful layout: extracts page size, margins, column count, headers, footers, page breaks, and paragraph/character formatting via python-docx
+- ZIP container importer: sniffs format by extension priority; imports each document file as a page
+
+**Unified Exporter (`arcscan/exporter.py`)**
+- `export_document()` dispatcher for: `.asdx`, `.axf`, `.epub` (native EPUB 3 — no Pandoc), `.docx` (faithful layout), `.odt`, `.html`, `.rtf`, `.txt`, `.md`, `.pdf`
+- Native EPUB 3 exporter: builds full OPF + NCX + nav.xhtml + per-page XHTML + CSS; page numbers preserved via `epub:type="pagebreak"` spans
+- Native DOCX exporter: `<w:sectPr>` with page size, margins, columns; headers/footers; page-number fields
+
+**Speech Rate / Volume / Pitch Submenus**
+- Speech > Rate: Increase (`Ctrl+]`), Decrease (`Ctrl+[`), Reset, Set Absolute…
+- Speech > Volume: Increase (`Ctrl+Shift+]`), Decrease (`Ctrl+Shift+[`), Reset, Set Absolute…
+- Speech > Pitch: Increase (`Ctrl+Alt+]`), Decrease (`Ctrl+Alt+[`), Reset, Set Absolute… (SSML prosody)
+- All three update status bar with current value after each change
+
+**Insert > Speech Tags (SSML)**
+- Prosody, Voice, Emphasis, Break/Pause, Phoneme, Say-As, Language, Mark
+- `SsmlTagDialog` — adapts controls to tag type (voice picker, spinboxes for prosody, IPA field for phoneme)
+- SSML-tagged runs stored in DOM `Run.ssml_tag` / `Run.ssml_attrs`
+- Tagged runs highlighted in editor (light-blue background via `wx.TextAttr`)
+
+**Element-Based Speech Styling**
+- New `element_speech_styles` SQLite table (profile_id, element, voice_id, rate, volume, pitch)
+- Speech Settings dialog gains "Document Elements" tab with element dropdown, sliders, voice picker, and list of configured elements
+- `SAPIEngine.load_element_styles()` / `load_element_styles_from_active_profile()`
+
+**WinRT OneCore TTS Backend**
+- `WindowsTTSEngine` class implementing the same `SpeechEngine` protocol as `SAPIEngine`
+- `VoiceInfo` dataclass (id, name, lang, engine, gender, is_neural)
+- Speech Settings voice tree shows "Windows TTS (OneCore)" branch with ★ on neural voices
+- `WindowsTTSEngine.pause()` implemented as stop-and-back-one-chunk with resume
+
+**DOM-Aware SSML Builder**
+- `SAPIEngine.speak_page_from_dom(page)` — iterates DOM blocks, builds one `<speak>…</speak>` per block
+- `_build_block_ssml(block, doc_lang, page_lang)` — element-style voice/prosody wrappers; per-run `<lang>` tags; run SSML tags; pronunciation substitutions
+- Parallel SSML chunk reader (`_ssml_chunk_*` state fields) alongside existing plain-text chunk reader
+- `speak_all()` / `speak_page()` route to DOM builder when a DOM is available
+
+**Accessibility Templates (`arcscan/templates/`)**
+- `default.xsl`, `screen_reader.xsl`, `low_vision.xsl`, `dyslexia.xsl`, `high_contrast.xsl`
+- `TemplateDialog` — lists built-in + custom `.xsl` templates, shows description, Apply/Import/Export
+- View > Template submenu (Default, Screen Reader, Low Vision, Dyslexia Friendly, High Contrast, Manage Templates…)
+
+**Format > Language**
+- Assigns BCP47 language tag to all blocks on the current page
+- SSML builder emits `<lang xml:lang="…">` wrappers for cross-language passages
+
+**Other Improvements**
+- `RTF-to-plain` bug fix in `document_view.py` — `_rtf_to_plain()` now handles uppercase control words, hex escapes (`\'XX`), and nested groups; continuous view no longer shows raw RTF markup
+- `PageReorderDialog` — proper reorder UI with Up/Down/ToTop/ToBottom buttons (replaces stub)
+- `BordersShadingDialog` — two-tab Notebook (Borders + Shading); builds RTF fragment and injects via `_stream_rtf_at_selection`
+- `editor.apply_named_style()` — now routes through `StyleRegistry` (was a no-op stub)
+- `arcscan.spec` — excludes `torch`, `paddle`, `paddlepaddle`, `onnx`, `tensorflow` from bundle to prevent PyInstaller analysis crashes; build time reduced from hours to ~90 seconds
+
+---
+
+### Added — Phase NEXT: 15 New Editor Features
+
+- **Unlimited Undo/Redo** — `CanUndo()`/`CanRedo()` EVT_UPDATE_UI handlers; menu items grey correctly
+- **Paste Plain Text** (`Ctrl+Shift+Alt+V`) — strips formatting from clipboard on paste
+- **Paste Special…** — dialog lists available clipboard formats; user selects which to paste
+- **Go to Line…** (`Ctrl+Shift+G`) — dialog shows current/total lines; jumps cursor to specified line
+- **Bookmarks** — Insert > Bookmark submenu; `bookmarks` SQLite table; Next/Previous (`Ctrl+F2`/`Shift+F2`); Manage Bookmarks dialog
+- **Notes/Annotations** — Insert > Note submenu; `notes` SQLite table; Next/Previous; Manage Notes dialog
+- **Change Case** — Format > Change Case submenu (UPPERCASE, lowercase, Title Case, Sentence case, tOGGLE CASE / `Shift+F3`)
+- **Sort Lines** — Tools > Sort Lines…; ascending/descending, alphabetical/numeric, selected or all lines
+- **Date and Time** (`Alt+Shift+D`) — 10+ formats with live preview; timezone selection
+- **Equation…** (`Alt+Shift+E`) — Unicode symbol grid (operators, Greek, arrows, fractions, superscripts, subscripts) + LaTeX text input
+- **Insert Object…** — Phase 1 informational placeholder (full OLE deferred)
+- **Tabs Dialog** — Format > Tabs…; reads/writes `PARAFORMAT2.rgxTabs` via ctypes; Left/Center/Right/Decimal/Bar alignment
+- **Section Break** — Insert > Section Break; injects `\sect\sectd\par` RTF
+- **Column Break** — Insert > Column Break; injects `\column\par` RTF
+- **Comments** — Review menu (new menu between Format and Tools); `comments` SQLite table; yellow highlight on commented ranges; Next/Previous navigation; Manage Comments dialog
+- **Clip List** — Tools > Clip List…; `clips` SQLite table; two-panel dialog (list + edit); quick insert (`Ctrl+Shift+Insert`)
+- **Edit > Selection submenu** — 6 page-selection modes: Select All (Ctrl+A), Current Page, Previous Page, Next Page, Page Range… (with From/To spinboxes), All Pages, Marked Selection; `PageRangeDialog`
+- **Page Marker** — Pages > Set Page Marker (`Ctrl+M`); stored as `(page_index, char_pos)` in MainFrame; used by Marked Selection and OcrRunnerDialog
+- **Format > Borders & Shading** — `BordersShadingDialog` with border style/width/colour + shading options
+
+---
+
+### Changed
+
+- App version: `2.0.0` → `2.1.0`
+- `build.py` uses `python build.py` (not direct `pyinstaller`); excludes paddle/torch; build time ~90s
+- Speech Settings dialog: second tab "Document Elements" added; WinRT voices shown in tree
+
+---
+
+## [2.0.0] — 2026-05-23
+
+### Added — Phase SCAN-3: Scanner Diagnostics, Windows OCR, Continuous View
+
+- WIA HRESULT friendly error messages (`_wia_friendly_error`); one-retry for OFFLINE errors; 30s timeout
+- `scan_page_wia` returns `(image, error_str)` tuple
+- Windows OCR engine via WinRT `Windows.Media.Ocr` (`ocr_with_windows`, `list_windows_ocr_langs`)
+- Continuous document view (`View > Continuous Document`; `Ctrl+Alt+V`) — all pages in one scrollable control with `═══ Page N ═══` separators
+- Cursor-at-page-start fix: `SetInsertionPoint(0)` after each page load
+- Splash screen drawn programmatically with `wx.MemoryDC`
+- Copyright updated to Deenadayalan Moodley; DeenadayalanMoodley references removed
+- Copyright footer added to all help HTML files
+
+---
+
+## [1.9.0] — 2026-05-22
+
+### Added — Phase SCAN-2: Advanced Scanning, Timed Scan, OCR Runner, PDF Import
+
+- Background scanning threads (non-blocking `ScanDialog`)
+- Timed countdown mode (configurable 1–120 s) with auto-restart for multi-page
+- `OcrRunnerDialog` — standalone OCR runner with image preprocessing pipeline (deskew, despeckle, contrast, rotate, watermark removal)
+- `PdfImportDialog` — method selector (Auto/Text/Tesseract/PaddleOCR) with page count info
+- `PageSelectionPanel` reusable widget with 6 modes (Current, Previous, Next, Range, All, Marked)
+- Page marker system (`Pages > Set Page Marker`, `Ctrl+M`)
+- Regex support in Find/Replace, Autocorrect, and Pronunciation Dictionary dialogs
+- Bidirectional speech navigation (previous/next sentence, paragraph, word, line)
+- Scan > Recognize Only, Scan Only, Scan and Recognize operation types
+- Scan insertion positions (Before, After, Beginning, End)
+- Preferences > OCR tab with language pack installer and remove/refresh
+
+---
+
+## [1.8.0] — 2026-04-20
+
+### Added — Phase SCAN-1 + Database Migration
+
+- SQLite3 `DBManager` replaces `wx.FileConfig` / `arcscan.ini`
+- Keyboard Manager with full feature registry, profile management, conflict detection
+- SAPI5 speech engine with indexed speech, pronunciation dictionaries (4 scopes), pause intervals
+- `ArcScanDocument` / `DocumentPage` model; `.axf` ZIP container (native format)
+- `wx.AuiNotebook` multi-tab document management
+- `PageSidebar` with thumbnails and slider
+- `DocumentView` per-tab widget with image/text/both view modes
+- WIA scanner integration — single, ADF, and manual multi-page modes
+- OpenCV camera capture with live preview
+- Tesseract OCR integration; PaddleOCR integration
+- Pandoc import/export (DOCX, ODT, PDF, HTML, RTF, Markdown)
+- PyMuPDF PDF import
+- `SpeechSettingsDialog` with SAPI voice tree (Engine → Language → Voice)
+- Speech profiles — save/load named profiles in SQLite
+- `SpellCheckDialog` with as-you-type squiggles via pyenchant
+- Grammar check via language_tool_python
+- AI assistant dialog (Anthropic Claude, OpenAI GPT, Ollama)
+- Dictionary lookup dialog
+- Autocorrect (`AutocorrectManager`, CRUD dialog, SQLite storage)
+- Full help system (`wx.html.HtmlHelpController`, 9 HTML help pages)
+
+---
+
+## [1.6.0] — 2026-04-04
+
+### Fixed
+
+- Preferences > Spelling: Download button always disabled (language list showed only installed langs)
+- Preferences > Spelling: Dictionary install directory crashed on pyenchant 3.x (`utils.get_default_base_dirs` removed in 3.x)
+
+---
+
+## [1.5.0] — 2026-04-04
+
+### Added
+
+- Preferences > Spelling tab: in-app Hunspell dictionary downloader (LibreOffice source, threaded, auto-disable when installed)
+
+---
+
+## [1.4.0] — 2026-04-04
+
+### Added
+
+- Portability foundation: `wx.FileConfig` (`arcscan.ini`), `find_tool()` sidecar pattern, PyInstaller spec
+- DOCX/ODT/PDF/CHM import and export
+- Image file opening
+- WIA scanning and Tesseract OCR
+
+---
+
+## [1.3.0] — 2026-04-04
+
+### Fixed
+
+- Format > Bold/Italic/Underline now fire correctly when RICHEDIT50W has focus (custom IDs bypass wx stock ID routing)
+- Format menu check state syncs via `EVT_MENU_OPEN` (not `EVT_UPDATE_UI` which is intercepted by RICHEDIT50W)
+- `ctypes.addressof()` overflow on 64-bit replaced with `ctypes.byref()`
+- Toggle bold/italic/underline with no selection now sets typing format for next character
+
+---
+
+## [1.2.0] — 2026-04-03
+
+### Added
+
+- Bullets and numbered lists via `EM_SETPARAFORMAT` / `PARAFORMAT2`
+- User-creatable named styles (CRUD, persisted in `arcscan.ini`)
+- Formatting toolbar font population from system fonts via `wx.FontEnumerator`
+- File-type enforcement on Save As (`.rtf` / `.txt` extension always applied)
+
+---
+
+## [1.1.0] — 2026-04-03
+
+### Changed
+
+- Editor replaced: `wx.richtext.RichTextCtrl` → `wx.TextCtrl(style=wx.TE_RICH2)` (native RICHEDIT50W; full UIA/MSAA text-provider support for screen readers)
+- Native format changed from custom XML to RTF (RICHEDIT50W native)
+
+### Fixed
+
+- Screen readers did not announce typed characters (custom-drawn RichTextCtrl has no ITextProvider)
+- Alt key did not activate menu bar (`WM_SYSKEYDOWN` consumed by RICHEDIT50W)
+- Alt+F4 activated menu bar instead of closing
+- Save prompt on fresh empty document (RICHEDIT50W fires `EVT_TEXT` during Win32 init)
+- Save prompt after typing and deleting all text (`IsModified()` stays `True`)
+
+---
+
+## [1.0.0] — 2026-04-03
+
+### Added
+
+- Initial release: Python + wxPython accessible word processor
+- RICHEDIT50W editor, 7 menus, 2 toolbars, status bar
+- File open/save (RTF), Find, spell check stub, preferences stub

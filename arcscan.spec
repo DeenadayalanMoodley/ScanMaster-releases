@@ -9,19 +9,28 @@
 
 import sys
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_all
 
 ROOT = Path(SPECPATH)
 
 block_cipher = None
 
+# Collect all winrt namespace packages (binaries + datas + hiddenimports)
+# The winrt .pyd files live directly in site-packages/winrt/ and must be
+# bundled explicitly — hiddenimports alone does not pick up .pyd extensions
+# that are not top-level modules.
+winrt_datas, winrt_binaries, winrt_hiddenimports = collect_all('winrt')
+
 a = Analysis(
     [str(ROOT / 'main.py')],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=winrt_binaries,
     datas=[
-        # Help HTML files — bundled inside the exe directory
+        # Help HTML files
         (str(ROOT / 'help'), 'help'),
-    ],
+        # Accessibility templates (XSLT stylesheets)
+        (str(ROOT / 'arcscan' / 'templates'), 'arcscan/templates'),
+    ] + winrt_datas,
     hiddenimports=[
         'wx',
         'wx.html',
@@ -40,15 +49,29 @@ a = Analysis(
         'pypandoc',
         'fitz',
         'enchant',
-        # Windows.Media.Ocr via WinRT (optional — gracefully absent if winrt not installed)
+        # Windows.Media.Ocr + SpeechSynthesis via WinRT (optional)
         'winrt.windows.foundation',
         'winrt.windows.foundation.collections',
         'winrt.windows.globalization',
         'winrt.windows.graphics.imaging',
+        'winrt.windows.media',
         'winrt.windows.media.ocr',
-        'winrt.windows.storage.streams',
+        'winrt.windows.storage',
         'winrt._winrt',
-    ],
+        'winrt._winrt_windows_foundation',
+        'winrt._winrt_windows_foundation_collections',
+        'winrt._winrt_windows_globalization',
+        'winrt._winrt_windows_graphics_imaging',
+        'winrt._winrt_windows_media_ocr',
+        'winrt._winrt_windows_storage_streams',
+        # Importer / exporter optional deps
+        'zipfile',
+        'xml.etree.ElementTree',
+        'arcscan.dom',
+        'arcscan.importer',
+        'arcscan.exporter',
+        'arcscan.splash',
+    ] + winrt_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -57,6 +80,23 @@ a = Analysis(
         'matplotlib',
         'scipy',
         'test',
+        # PaddleOCR and its heavyweight ML dependencies crash PyInstaller's
+        # isolated analysis subprocesses (torch access violation).  PaddleOCR
+        # is an optional runtime feature; users who need it can run from source.
+        # Tesseract and Windows OCR are fully supported in the bundled exe.
+        'paddle',
+        'paddleocr',
+        'paddlepaddle',
+        'torch',
+        'torchvision',
+        'torchaudio',
+        'tensorflow',
+        'transformers',
+        'modelscope',
+        'baidubce',
+        'onnx',
+        'onnxruntime',
+        'cairosvg',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

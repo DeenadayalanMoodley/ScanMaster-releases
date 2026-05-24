@@ -1,4 +1,4 @@
-"""ArcScan menu bar — File, Edit, View, Insert, Format, Pages, Speech, Scan, Tools, Help.
+"""ArcScan menu bar — File, Edit, View, Insert, Format, Pages, Speech, Scan, Tools, Review, Help.
 
 All standard actions use wx.ID_* where wx provides them so that the platform
 maps the correct accessible role/name automatically.  Custom IDs are imported
@@ -26,7 +26,8 @@ def build_menubar(frame: wx.Frame, file_history: wx.FileHistory) -> wx.MenuBar:
     mb.Append(_build_pages_menu(frame),  "&Pages")
     mb.Append(_build_speech_menu(frame), "S&peech")
     mb.Append(_build_scan_menu(frame),   "Sc&an")
-    mb.Append(_build_tools_menu(frame),  "&Tools")
+    mb.Append(_build_tools_menu(frame),   "&Tools")
+    mb.Append(_build_review_menu(frame), "&Review")
     mb.Append(_build_help_menu(frame),   "&Help")
 
     return mb
@@ -84,11 +85,41 @@ def _build_edit_menu(frame: wx.Frame) -> wx.Menu:
     m.Append(wx.ID_CUT,       "Cu&t\tCtrl+X",               "Cut to clipboard")
     m.Append(wx.ID_COPY,      "&Copy\tCtrl+C",              "Copy to clipboard")
     m.Append(wx.ID_PASTE,     "&Paste\tCtrl+V",             "Paste from clipboard")
+    m.Append(ID.ID_EDIT_PASTE_PLAIN,
+                              "Paste Plain Te&xt\tCtrl+Shift+Alt+V",
+                              "Paste clipboard text without any formatting")
     m.Append(ID.ID_EDIT_PASTE_SPECIAL,
-                              "Paste S&pecial...\tCtrl+Shift+V",
-                              "Paste with formatting options")
+                              "Paste S&pecial...",
+                              "Choose the clipboard format to paste")
     m.AppendSeparator()
-    m.Append(wx.ID_SELECTALL, "Select &All\tCtrl+A",        "Select the entire document")
+
+    # Selection submenu
+    sel = wx.Menu()
+    sel.Append(wx.ID_SELECTALL,
+               "Select &All\tCtrl+A",
+               "Select all text in the editor")
+    sel.AppendSeparator()
+    sel.Append(ID.ID_EDIT_SELECT_CURRENT_PAGE,
+               "&Current Page",
+               "Set the active page selection to the current page")
+    sel.Append(ID.ID_EDIT_SELECT_PREV_PAGE,
+               "&Previous Page",
+               "Set the active page selection to the previous page")
+    sel.Append(ID.ID_EDIT_SELECT_NEXT_PAGE,
+               "&Next Page",
+               "Set the active page selection to the next page")
+    sel.Append(ID.ID_EDIT_SELECT_PAGE_RANGE,
+               "Page &Range...",
+               "Choose a range of pages to select")
+    sel.Append(ID.ID_EDIT_SELECT_ALL_PAGES,
+               "A&ll Pages",
+               "Set the active page selection to all pages in the document")
+    sel.AppendSeparator()
+    sel.Append(ID.ID_EDIT_SELECT_MARKED,
+               "&Marked Selection",
+               "Select pages from the page marker to the current page")
+    m.AppendSubMenu(sel, "&Selection", "Select text or set the active page range")
+
     m.AppendSeparator()
     m.Append(wx.ID_FIND,      "&Find...\tCtrl+F",           "Find text in the document")
     m.Append(ID.ID_EDIT_FIND_REPLACE,
@@ -96,17 +127,28 @@ def _build_edit_menu(frame: wx.Frame) -> wx.Menu:
                               "Find and replace text")
     m.Append(ID.ID_EDIT_GO_TO_PAGE,
                               "&Go to Page...\tCtrl+G",     "Jump to a specific page number")
+    m.Append(ID.ID_EDIT_GO_TO_LINE,
+                              "Go to &Line...\tCtrl+Shift+G",
+                              "Jump to a specific line number in the editor")
 
-    frame.Bind(wx.EVT_MENU, frame.on_edit_undo,           id=wx.ID_UNDO)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_redo,           id=wx.ID_REDO)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_cut,            id=wx.ID_CUT)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_copy,           id=wx.ID_COPY)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_paste,          id=wx.ID_PASTE)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_paste_special,  id=ID.ID_EDIT_PASTE_SPECIAL)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_select_all,     id=wx.ID_SELECTALL)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_find,           id=wx.ID_FIND)
-    frame.Bind(wx.EVT_MENU, frame.on_edit_find_replace,   id=ID.ID_EDIT_FIND_REPLACE)
-    frame.Bind(wx.EVT_MENU, frame.on_pages_goto,          id=ID.ID_EDIT_GO_TO_PAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_undo,                  id=wx.ID_UNDO)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_redo,                  id=wx.ID_REDO)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_cut,                   id=wx.ID_CUT)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_copy,                  id=wx.ID_COPY)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_paste,                 id=wx.ID_PASTE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_paste_special,         id=ID.ID_EDIT_PASTE_SPECIAL)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_all,            id=wx.ID_SELECTALL)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_current_page,   id=ID.ID_EDIT_SELECT_CURRENT_PAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_prev_page,      id=ID.ID_EDIT_SELECT_PREV_PAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_next_page,      id=ID.ID_EDIT_SELECT_NEXT_PAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_page_range,     id=ID.ID_EDIT_SELECT_PAGE_RANGE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_all_pages,      id=ID.ID_EDIT_SELECT_ALL_PAGES)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_select_marked,         id=ID.ID_EDIT_SELECT_MARKED)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_paste_plain,            id=ID.ID_EDIT_PASTE_PLAIN)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_find,                  id=wx.ID_FIND)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_find_replace,          id=ID.ID_EDIT_FIND_REPLACE)
+    frame.Bind(wx.EVT_MENU, frame.on_pages_goto,                 id=ID.ID_EDIT_GO_TO_PAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_edit_go_to_line,            id=ID.ID_EDIT_GO_TO_LINE)
 
     return m
 
@@ -142,20 +184,67 @@ def _build_view_menu(frame: wx.Frame) -> wx.Menu:
     m.Append(ID.ID_ZOOM_IN,    "Zoom &In\tCtrl++",    "Increase zoom level")
     m.Append(ID.ID_ZOOM_OUT,   "Zoom &Out\tCtrl+-",   "Decrease zoom level")
     m.Append(ID.ID_ZOOM_RESET, "&Reset Zoom\tCtrl+0", "Reset zoom to 100%")
+    m.AppendSeparator()
+
+    # Document Accessibility Template submenu
+    tmpl_m = wx.Menu()
+    tmpl_m.AppendRadioItem(ID.ID_TEMPLATE_DEFAULT,
+                           "&Default",
+                           "Standard display template")
+    tmpl_m.AppendRadioItem(ID.ID_TEMPLATE_SCREENREADER,
+                           "&Screen Reader",
+                           "Optimised for screen readers — linearises tables, adds ARIA landmarks")
+    tmpl_m.AppendRadioItem(ID.ID_TEMPLATE_LOWVISION,
+                           "&Low Vision",
+                           "Large fonts, high contrast, 2× line spacing")
+    tmpl_m.AppendRadioItem(ID.ID_TEMPLATE_DYSLEXIA,
+                           "&Dyslexia Friendly",
+                           "OpenDyslexic font, extra letter spacing, cream background")
+    tmpl_m.AppendRadioItem(ID.ID_TEMPLATE_HIGHCONTRAST,
+                           "&High Contrast",
+                           "White text on black background (WCAG AAA)")
+    tmpl_m.AppendSeparator()
+    tmpl_m.Append(ID.ID_TEMPLATE_MANAGE,
+                  "&Manage Templates...",
+                  "Import, export, or delete document templates")
+    m.AppendSubMenu(tmpl_m, "Document &Template", "Choose an accessibility display template")
+    m.AppendSeparator()
+
+    # Document (tab) navigation
+    m.Append(ID.ID_VIEW_NEXT_DOCUMENT,
+             "Next &Document\tCtrl+Tab",
+             "Switch to the next open document")
+    m.Append(ID.ID_VIEW_PREV_DOCUMENT,
+             "P&revious Document\tCtrl+Shift+Tab",
+             "Switch to the previous open document")
 
     frame.Bind(wx.EVT_MENU, frame.on_view_toolbar_standard,
                id=ID.ID_VIEW_TOOLBAR_STANDARD)
     frame.Bind(wx.EVT_MENU, frame.on_view_toolbar_formatting,
                id=ID.ID_VIEW_TOOLBAR_FORMATTING)
-    frame.Bind(wx.EVT_MENU, frame.on_view_statusbar,    id=ID.ID_VIEW_STATUSBAR)
-    frame.Bind(wx.EVT_MENU, frame.on_view_sidebar,      id=ID.ID_VIEW_SIDEBAR)
-    frame.Bind(wx.EVT_MENU, frame.on_view_continuous,   id=ID.ID_VIEW_CONTINUOUS)
-    frame.Bind(wx.EVT_MENU, frame.on_view_mode_text,    id=ID.ID_VIEW_MODE_TEXT)
-    frame.Bind(wx.EVT_MENU, frame.on_view_mode_image,   id=ID.ID_VIEW_MODE_IMAGE)
-    frame.Bind(wx.EVT_MENU, frame.on_view_mode_both,    id=ID.ID_VIEW_MODE_BOTH)
-    frame.Bind(wx.EVT_MENU, frame.on_zoom_in,           id=ID.ID_ZOOM_IN)
-    frame.Bind(wx.EVT_MENU, frame.on_zoom_out,          id=ID.ID_ZOOM_OUT)
-    frame.Bind(wx.EVT_MENU, frame.on_zoom_reset,        id=ID.ID_ZOOM_RESET)
+    frame.Bind(wx.EVT_MENU, frame.on_view_statusbar,      id=ID.ID_VIEW_STATUSBAR)
+    frame.Bind(wx.EVT_MENU, frame.on_view_sidebar,        id=ID.ID_VIEW_SIDEBAR)
+    frame.Bind(wx.EVT_MENU, frame.on_view_continuous,     id=ID.ID_VIEW_CONTINUOUS)
+    frame.Bind(wx.EVT_MENU, frame.on_view_mode_text,      id=ID.ID_VIEW_MODE_TEXT)
+    frame.Bind(wx.EVT_MENU, frame.on_view_mode_image,     id=ID.ID_VIEW_MODE_IMAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_view_mode_both,      id=ID.ID_VIEW_MODE_BOTH)
+    frame.Bind(wx.EVT_MENU, frame.on_zoom_in,             id=ID.ID_ZOOM_IN)
+    frame.Bind(wx.EVT_MENU, frame.on_zoom_out,            id=ID.ID_ZOOM_OUT)
+    frame.Bind(wx.EVT_MENU, frame.on_zoom_reset,          id=ID.ID_ZOOM_RESET)
+    frame.Bind(wx.EVT_MENU, frame.on_doc_next_tab,        id=ID.ID_VIEW_NEXT_DOCUMENT)
+    frame.Bind(wx.EVT_MENU, frame.on_doc_prev_tab,        id=ID.ID_VIEW_PREV_DOCUMENT)
+    frame.Bind(wx.EVT_MENU, frame.on_view_template_default,
+               id=ID.ID_TEMPLATE_DEFAULT)
+    frame.Bind(wx.EVT_MENU, frame.on_view_template_screenreader,
+               id=ID.ID_TEMPLATE_SCREENREADER)
+    frame.Bind(wx.EVT_MENU, frame.on_view_template_lowvision,
+               id=ID.ID_TEMPLATE_LOWVISION)
+    frame.Bind(wx.EVT_MENU, frame.on_view_template_dyslexia,
+               id=ID.ID_TEMPLATE_DYSLEXIA)
+    frame.Bind(wx.EVT_MENU, frame.on_view_template_highcontrast,
+               id=ID.ID_TEMPLATE_HIGHCONTRAST)
+    frame.Bind(wx.EVT_MENU, frame.on_view_template_manage,
+               id=ID.ID_TEMPLATE_MANAGE)
 
     return m
 
@@ -165,32 +254,118 @@ def _build_insert_menu(frame: wx.Frame) -> wx.Menu:
 
     m.Append(ID.ID_INSERT_TABLE,      "&Table...",               "Insert a table")
     m.AppendSeparator()
-    m.Append(ID.ID_INSERT_TAB_STOP,   "Ta&b Stop",               "Insert a tab stop")
+    m.Append(ID.ID_INSERT_TAB_STOP,   "Ta&b Stop",               "Insert a tab stop at the cursor")
     m.Append(ID.ID_INSERT_PARA,       "&Paragraph Break",        "Insert a paragraph break")
     m.Append(ID.ID_INSERT_PAGE_BREAK, "Page &Break",             "Insert a page break marker")
+    m.Append(ID.ID_INSERT_SECTION_BREAK,
+                              "Section B&reak",                  "Insert a section break")
+    m.Append(ID.ID_INSERT_COLUMN_BREAK,
+                              "Column B&reak",                   "Insert a column break")
     m.AppendSeparator()
     m.Append(ID.ID_INSERT_IMAGE,      "&Image...",               "Insert an inline image")
     m.Append(ID.ID_INSERT_SYMBOL,     "&Symbol...",              "Insert a special character")
     m.Append(ID.ID_INSERT_HYPERLINK,  "&Hyperlink...\tCtrl+K",   "Insert or edit a hyperlink")
+    m.Append(ID.ID_INSERT_EQUATION,   "E&quation...",            "Insert a mathematical equation")
+    m.Append(ID.ID_INSERT_OBJECT,     "Insert &Object...",       "Embed an OLE object")
     m.AppendSeparator()
     m.Append(ID.ID_INSERT_FOOTNOTE,   "&Footnote",               "Insert a footnote")
     m.Append(ID.ID_INSERT_ENDNOTE,    "&Endnote",                "Insert an endnote")
     m.AppendSeparator()
     m.Append(ID.ID_INSERT_HEADER_FOOTER,
                               "H&eader and Footer...",           "Edit the document header and footer")
-    m.Append(ID.ID_INSERT_DATETIME,   "&Date/Time...",           "Insert the current date and time")
+    m.Append(ID.ID_INSERT_DATETIME,   "&Date/Time...\tAlt+Shift+D",
+                              "Insert the current date and time")
+    m.AppendSeparator()
 
-    frame.Bind(wx.EVT_MENU, frame.on_insert_table,         id=ID.ID_INSERT_TABLE)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_tab_stop,      id=ID.ID_INSERT_TAB_STOP)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_para,          id=ID.ID_INSERT_PARA)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_page_break,    id=ID.ID_INSERT_PAGE_BREAK)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_image,         id=ID.ID_INSERT_IMAGE)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_symbol,        id=ID.ID_INSERT_SYMBOL)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_hyperlink,     id=ID.ID_INSERT_HYPERLINK)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_footnote,      id=ID.ID_INSERT_FOOTNOTE)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_endnote,       id=ID.ID_INSERT_ENDNOTE)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_header_footer, id=ID.ID_INSERT_HEADER_FOOTER)
-    frame.Bind(wx.EVT_MENU, frame.on_insert_datetime,      id=ID.ID_INSERT_DATETIME)
+    # Bookmark submenu
+    bm = wx.Menu()
+    bm.Append(ID.ID_BOOKMARK_INSERT, "&Insert Bookmark...",
+              "Mark the current cursor position with a named bookmark")
+    bm.Append(ID.ID_BOOKMARK_NEXT,   "&Next Bookmark\tCtrl+F2",
+              "Jump to the next bookmark")
+    bm.Append(ID.ID_BOOKMARK_PREV,   "&Previous Bookmark\tShift+F2",
+              "Jump to the previous bookmark")
+    bm.AppendSeparator()
+    bm.Append(ID.ID_BOOKMARK_GOTO,   "&Go to Bookmark...",
+              "Jump to a named bookmark")
+    bm.Append(ID.ID_BOOKMARK_LIST,   "&Manage Bookmarks...",
+              "View and delete bookmarks for this document")
+    m.AppendSubMenu(bm, "&Bookmark", "Insert and navigate bookmarks")
+
+    # Note submenu
+    nm = wx.Menu()
+    nm.Append(ID.ID_NOTE_INSERT, "&Insert Note...",
+              "Attach a note at the current cursor position")
+    nm.Append(ID.ID_NOTE_NEXT,   "&Next Note",
+              "Jump to the next note")
+    nm.Append(ID.ID_NOTE_PREV,   "&Previous Note",
+              "Jump to the previous note")
+    nm.AppendSeparator()
+    nm.Append(ID.ID_NOTE_GOTO,   "&Go to Note...",
+              "Jump to a specific note")
+    nm.Append(ID.ID_NOTE_MODIFY, "&Modify Note...",
+              "Edit the selected note")
+    nm.Append(ID.ID_NOTE_LIST,   "&Manage Notes...",
+              "View, modify, and delete notes")
+    m.AppendSubMenu(nm, "&Note", "Insert and navigate document notes")
+
+    frame.Bind(wx.EVT_MENU, frame.on_insert_table,          id=ID.ID_INSERT_TABLE)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_tab_stop,       id=ID.ID_INSERT_TAB_STOP)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_para,           id=ID.ID_INSERT_PARA)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_page_break,     id=ID.ID_INSERT_PAGE_BREAK)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_section_break,  id=ID.ID_INSERT_SECTION_BREAK)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_column_break,   id=ID.ID_INSERT_COLUMN_BREAK)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_image,          id=ID.ID_INSERT_IMAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_symbol,         id=ID.ID_INSERT_SYMBOL)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_hyperlink,      id=ID.ID_INSERT_HYPERLINK)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_equation,       id=ID.ID_INSERT_EQUATION)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_object,         id=ID.ID_INSERT_OBJECT)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_footnote,       id=ID.ID_INSERT_FOOTNOTE)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_endnote,        id=ID.ID_INSERT_ENDNOTE)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_header_footer,  id=ID.ID_INSERT_HEADER_FOOTER)
+    frame.Bind(wx.EVT_MENU, frame.on_insert_datetime,       id=ID.ID_INSERT_DATETIME)
+    frame.Bind(wx.EVT_MENU, frame.on_bookmark_insert,       id=ID.ID_BOOKMARK_INSERT)
+    frame.Bind(wx.EVT_MENU, frame.on_bookmark_next,         id=ID.ID_BOOKMARK_NEXT)
+    frame.Bind(wx.EVT_MENU, frame.on_bookmark_prev,         id=ID.ID_BOOKMARK_PREV)
+    frame.Bind(wx.EVT_MENU, frame.on_bookmark_goto,         id=ID.ID_BOOKMARK_GOTO)
+    frame.Bind(wx.EVT_MENU, frame.on_bookmark_list,         id=ID.ID_BOOKMARK_LIST)
+    frame.Bind(wx.EVT_MENU, frame.on_note_insert,           id=ID.ID_NOTE_INSERT)
+    frame.Bind(wx.EVT_MENU, frame.on_note_next,             id=ID.ID_NOTE_NEXT)
+    frame.Bind(wx.EVT_MENU, frame.on_note_prev,             id=ID.ID_NOTE_PREV)
+    frame.Bind(wx.EVT_MENU, frame.on_note_goto,             id=ID.ID_NOTE_GOTO)
+    frame.Bind(wx.EVT_MENU, frame.on_note_modify,           id=ID.ID_NOTE_MODIFY)
+    frame.Bind(wx.EVT_MENU, frame.on_note_list,             id=ID.ID_NOTE_LIST)
+
+    # Speech Tags (SSML/SAPI) submenu — must come after Note submenu in Insert
+    m.AppendSeparator()
+    ssml_m = wx.Menu()
+    ssml_m.Append(ID.ID_SSML_PROSODY,  "&Prosody (Rate/Pitch/Volume)…",
+                  "Insert SSML prosody tag to control rate, pitch, and volume")
+    ssml_m.Append(ID.ID_SSML_VOICE,    "&Voice…",
+                  "Insert SSML voice tag to switch to a different voice")
+    ssml_m.Append(ID.ID_SSML_EMPHASIS, "&Emphasis…",
+                  "Insert SSML emphasis tag (strong, moderate, reduced, none)")
+    ssml_m.Append(ID.ID_SSML_BREAK,    "&Break / Pause…",
+                  "Insert SSML break tag for a silence of specified duration")
+    ssml_m.AppendSeparator()
+    ssml_m.Append(ID.ID_SSML_PHONEME,  "P&honeme…",
+                  "Override pronunciation for the selected word")
+    ssml_m.Append(ID.ID_SSML_SAY_AS,   "Say &As…",
+                  "Specify how the selected text should be spoken (number, date, etc.)")
+    ssml_m.Append(ID.ID_SSML_LANG,     "&Language…",
+                  "Tag the selected text with a specific language for the speech engine")
+    ssml_m.Append(ID.ID_SSML_MARK,     "&Mark / Navigation Point",
+                  "Insert an SSML mark tag for speech navigation")
+    m.AppendSubMenu(ssml_m, "Speech Ta&gs", "Insert SSML speech annotation tags")
+
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_prosody,          id=ID.ID_SSML_PROSODY)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_voice,            id=ID.ID_SSML_VOICE)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_emphasis,         id=ID.ID_SSML_EMPHASIS)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_break,            id=ID.ID_SSML_BREAK)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_phoneme,          id=ID.ID_SSML_PHONEME)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_say_as,           id=ID.ID_SSML_SAY_AS)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_lang,             id=ID.ID_SSML_LANG)
+    frame.Bind(wx.EVT_MENU, frame.on_ssml_mark,             id=ID.ID_SSML_MARK)
 
     return m
 
@@ -219,6 +394,19 @@ def _build_format_menu(frame: wx.Frame) -> wx.Menu:
                            "B&orders and Shading...",         "Borders and shading")
     m.AppendSeparator()
     m.Append(ID.ID_FORMAT_STYLES,    "&Styles...",            "Manage paragraph and character styles")
+    m.Append(ID.ID_FORMAT_TABS,      "&Tabs...",             "Set tab stops for the current paragraph")
+    m.Append(ID.ID_FORMAT_LANGUAGE,  "&Language...",         "Set the language of the selected paragraphs")
+    m.AppendSeparator()
+
+    # Change Case submenu
+    cc = wx.Menu()
+    cc.Append(ID.ID_CASE_UPPER,    "&UPPERCASE",      "Convert selection to uppercase")
+    cc.Append(ID.ID_CASE_LOWER,    "&lowercase",      "Convert selection to lowercase")
+    cc.Append(ID.ID_CASE_TITLE,    "&Title Case",     "Capitalise each word")
+    cc.Append(ID.ID_CASE_SENTENCE, "&Sentence case",  "Capitalise the first letter of each sentence")
+    cc.Append(ID.ID_CASE_TOGGLE,   "t&Oggle CaSe\tShift+F3",
+              "Swap the case of each character in the selection")
+    m.AppendSubMenu(cc, "Change &Case", "Change the case of the selected text")
 
     frame.Bind(wx.EVT_MENU, frame.on_format_bold,          id=ID.ID_FORMAT_BOLD)
     frame.Bind(wx.EVT_MENU, frame.on_format_italic,        id=ID.ID_FORMAT_ITALIC)
@@ -233,6 +421,13 @@ def _build_format_menu(frame: wx.Frame) -> wx.Menu:
     frame.Bind(wx.EVT_MENU, frame.on_format_bullets,       id=ID.ID_FORMAT_BULLETS_NUMBERING)
     frame.Bind(wx.EVT_MENU, frame.on_format_borders,       id=ID.ID_FORMAT_BORDERS_SHADING)
     frame.Bind(wx.EVT_MENU, frame.on_format_styles,        id=ID.ID_FORMAT_STYLES)
+    frame.Bind(wx.EVT_MENU, frame.on_format_tabs,          id=ID.ID_FORMAT_TABS)
+    frame.Bind(wx.EVT_MENU, frame.on_format_language,      id=ID.ID_FORMAT_LANGUAGE)
+    frame.Bind(wx.EVT_MENU, frame.on_format_case_upper,    id=ID.ID_CASE_UPPER)
+    frame.Bind(wx.EVT_MENU, frame.on_format_case_lower,    id=ID.ID_CASE_LOWER)
+    frame.Bind(wx.EVT_MENU, frame.on_format_case_title,    id=ID.ID_CASE_TITLE)
+    frame.Bind(wx.EVT_MENU, frame.on_format_case_sentence, id=ID.ID_CASE_SENTENCE)
+    frame.Bind(wx.EVT_MENU, frame.on_format_case_toggle,   id=ID.ID_CASE_TOGGLE)
 
     frame.Bind(wx.EVT_UPDATE_UI, frame.on_update_ui_superscript, id=ID.ID_FORMAT_SUPERSCRIPT)
     frame.Bind(wx.EVT_UPDATE_UI, frame.on_update_ui_subscript,   id=ID.ID_FORMAT_SUBSCRIPT)
@@ -311,6 +506,46 @@ def _build_speech_menu(frame: wx.Frame) -> wx.Menu:
              "Move to and read the next paragraph")
     m.AppendSeparator()
 
+    # Rate submenu
+    rate_m = wx.Menu()
+    rate_m.Append(ID.ID_SPEECH_RATE_INCREASE, "&Increase Rate\tCtrl+]",
+                  "Increase speech rate by one step")
+    rate_m.Append(ID.ID_SPEECH_RATE_DECREASE, "&Decrease Rate\tCtrl+[",
+                  "Decrease speech rate by one step")
+    rate_m.Append(ID.ID_SPEECH_RATE_RESET,    "&Reset Rate",
+                  "Reset speech rate to default (0)")
+    rate_m.AppendSeparator()
+    rate_m.Append(ID.ID_SPEECH_RATE_SET,      "Set &Absolute Rate…",
+                  "Set speech rate to a specific value (−10 to +10)")
+    m.AppendSubMenu(rate_m, "&Rate", "Adjust speech rate")
+
+    # Volume submenu
+    vol_m = wx.Menu()
+    vol_m.Append(ID.ID_SPEECH_VOL_INCREASE, "Increase &Volume\tCtrl+Shift+]",
+                 "Increase volume by 10%")
+    vol_m.Append(ID.ID_SPEECH_VOL_DECREASE, "Decrease Vo&lume\tCtrl+Shift+[",
+                 "Decrease volume by 10%")
+    vol_m.Append(ID.ID_SPEECH_VOL_RESET,    "Reset V&olume",
+                 "Reset volume to 100%")
+    vol_m.AppendSeparator()
+    vol_m.Append(ID.ID_SPEECH_VOL_SET,      "Set Absolute V&olume…",
+                 "Set volume to a specific percentage (0–100)")
+    m.AppendSubMenu(vol_m, "V&olume", "Adjust speech volume")
+
+    # Pitch submenu (via SSML <prosody pitch>)
+    pitch_m = wx.Menu()
+    pitch_m.Append(ID.ID_SPEECH_PITCH_INCREASE, "Increase &Pitch\tCtrl+Alt+]",
+                   "Raise pitch by 2 semitones (SSML prosody)")
+    pitch_m.Append(ID.ID_SPEECH_PITCH_DECREASE, "Decrease Pi&tch\tCtrl+Alt+[",
+                   "Lower pitch by 2 semitones (SSML prosody)")
+    pitch_m.Append(ID.ID_SPEECH_PITCH_RESET,    "Reset P&itch",
+                   "Reset pitch to default (0 semitones)")
+    pitch_m.AppendSeparator()
+    pitch_m.Append(ID.ID_SPEECH_PITCH_SET,      "Set Absolute Pit&ch…",
+                   "Set pitch offset in semitones (−10 to +10)")
+    m.AppendSubMenu(pitch_m, "&Pitch", "Adjust speech pitch via SSML prosody")
+
+    m.AppendSeparator()
     m.Append(ID.ID_SPEECH_SETTINGS, "Speech &Settings...", "Configure voices, rate, pitch, and more")
 
     frame.Bind(wx.EVT_MENU, frame.on_speech_read_all,        id=ID.ID_SPEECH_READ_ALL)
@@ -331,6 +566,21 @@ def _build_speech_menu(frame: wx.Frame) -> wx.Menu:
     frame.Bind(wx.EVT_MENU, frame.on_speech_next_sentence,   id=ID.ID_SPEECH_NEXT_SENTENCE)
     frame.Bind(wx.EVT_MENU, frame.on_speech_prev_paragraph,  id=ID.ID_SPEECH_PREV_PARAGRAPH)
     frame.Bind(wx.EVT_MENU, frame.on_speech_next_paragraph,  id=ID.ID_SPEECH_NEXT_PARAGRAPH)
+    # Rate
+    frame.Bind(wx.EVT_MENU, frame.on_speech_rate_increase,   id=ID.ID_SPEECH_RATE_INCREASE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_rate_decrease,   id=ID.ID_SPEECH_RATE_DECREASE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_rate_reset,      id=ID.ID_SPEECH_RATE_RESET)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_rate_set,        id=ID.ID_SPEECH_RATE_SET)
+    # Volume
+    frame.Bind(wx.EVT_MENU, frame.on_speech_vol_increase,    id=ID.ID_SPEECH_VOL_INCREASE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_vol_decrease,    id=ID.ID_SPEECH_VOL_DECREASE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_vol_reset,       id=ID.ID_SPEECH_VOL_RESET)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_vol_set,         id=ID.ID_SPEECH_VOL_SET)
+    # Pitch
+    frame.Bind(wx.EVT_MENU, frame.on_speech_pitch_increase,  id=ID.ID_SPEECH_PITCH_INCREASE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_pitch_decrease,  id=ID.ID_SPEECH_PITCH_DECREASE)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_pitch_reset,     id=ID.ID_SPEECH_PITCH_RESET)
+    frame.Bind(wx.EVT_MENU, frame.on_speech_pitch_set,       id=ID.ID_SPEECH_PITCH_SET)
     frame.Bind(wx.EVT_MENU, frame.on_speech_settings,        id=ID.ID_SPEECH_SETTINGS)
 
     return m
@@ -413,6 +663,14 @@ def _build_tools_menu(frame: wx.Frame) -> wx.Menu:
     m.Append(ID.ID_TOOLS_AI_ASSISTANT,
                               "&AI Assistant...",               "Ask an AI to rephrase, explain, or summarise")
     m.AppendSeparator()
+    m.Append(ID.ID_SORT_DIALOG,
+                              "&Sort Lines...",                 "Sort the selected lines")
+    m.Append(ID.ID_CLIPS_QUICK_INSERT,
+                              "Insert &Clip...\tCtrl+Shift+Insert",
+                              "Insert a stored text clip at the cursor")
+    m.Append(ID.ID_CLIPS_MANAGE,
+                              "Clip &List...",                  "Add, edit, and delete text clips")
+    m.AppendSeparator()
     m.Append(ID.ID_TOOLS_KEYBOARD_MANAGER,
                               "&Keyboard Manager...\tCtrl+Alt+K",
                               "Customise keyboard shortcuts")
@@ -425,8 +683,36 @@ def _build_tools_menu(frame: wx.Frame) -> wx.Menu:
     frame.Bind(wx.EVT_MENU, frame.on_tools_word_count,       id=ID.ID_TOOLS_WORD_COUNT)
     frame.Bind(wx.EVT_MENU, frame.on_tools_autocorrect,      id=ID.ID_TOOLS_AUTOCORRECT)
     frame.Bind(wx.EVT_MENU, frame.on_tools_ai_assistant,     id=ID.ID_TOOLS_AI_ASSISTANT)
+    frame.Bind(wx.EVT_MENU, frame.on_tools_sort,             id=ID.ID_SORT_DIALOG)
+    frame.Bind(wx.EVT_MENU, frame.on_clips_quick_insert,     id=ID.ID_CLIPS_QUICK_INSERT)
+    frame.Bind(wx.EVT_MENU, frame.on_clips_manage,           id=ID.ID_CLIPS_MANAGE)
     frame.Bind(wx.EVT_MENU, frame.on_tools_keyboard_manager, id=ID.ID_TOOLS_KEYBOARD_MANAGER)
     frame.Bind(wx.EVT_MENU, frame.on_tools_preferences,      id=ID.ID_TOOLS_PREFERENCES)
+
+    return m
+
+
+def _build_review_menu(frame: wx.Frame) -> wx.Menu:
+    m = wx.Menu()
+
+    m.Append(ID.ID_COMMENT_INSERT,
+             "Insert &Comment...\tCtrl+Alt+M",
+             "Attach a comment to the selected text")
+    m.Append(ID.ID_COMMENT_NEXT,
+             "&Next Comment",
+             "Go to the next comment")
+    m.Append(ID.ID_COMMENT_PREV,
+             "&Previous Comment",
+             "Go to the previous comment")
+    m.AppendSeparator()
+    m.Append(ID.ID_COMMENT_LIST,
+             "&Manage Comments...",
+             "View and delete comments for this document")
+
+    frame.Bind(wx.EVT_MENU, frame.on_comment_insert, id=ID.ID_COMMENT_INSERT)
+    frame.Bind(wx.EVT_MENU, frame.on_comment_next,   id=ID.ID_COMMENT_NEXT)
+    frame.Bind(wx.EVT_MENU, frame.on_comment_prev,   id=ID.ID_COMMENT_PREV)
+    frame.Bind(wx.EVT_MENU, frame.on_comment_list,   id=ID.ID_COMMENT_LIST)
 
     return m
 

@@ -903,6 +903,13 @@ class SpellCheckDialog(wx.Dialog):
     - **Change** the current occurrence to the text in the Change-to field.
     - **Change All** every occurrence of the word in the document.
 
+    Multi-lingual support:
+    When *document* is supplied and has a DOM attached, the dialog walks the
+    DOM runs on the current page and checks each run's words against the
+    Hunspell dictionary for that run's effective language (``run.lang or
+    page.lang or doc.dom.lang or "en_US"``).  This lets French text in an
+    English document be checked against the French dictionary automatically.
+
     Accessibility notes:
     - Every control has a preceding label or ``SetName()``.
     - The misspelled word is reflected in the main editor selection so screen
@@ -913,12 +920,19 @@ class SpellCheckDialog(wx.Dialog):
       Ignore → Ignore All → Add → Change → Change All → Close.
     """
 
-    def __init__(self, parent: wx.Window, editor: wx.TextCtrl) -> None:
+    def __init__(
+        self,
+        parent: wx.Window,
+        editor: wx.TextCtrl,
+        document=None,       # optional ArcScanDocument for multi-lingual checking
+    ) -> None:
         super().__init__(parent, title="Spell Check",
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self._editor    = editor
+        self._document  = document   # may be None (falls back to single-dict mode)
         self._ignore_all: set[str] = set()
-        self._dict      = None
+        self._dict      = None       # primary / current dictionary
+        self._dict_cache: dict[str, object] = {}  # BCP47 → enchant.Dict cache
         self._errors: list[tuple[str, int, int]] = []   # (word, start, end)
         self._err_idx: int = 0
 
@@ -940,7 +954,11 @@ class SpellCheckDialog(wx.Dialog):
     # ------------------------------------------------------------------
 
     def _load_dict(self) -> bool:
-        """Try to create an enchant.Dict; return True on success."""
+        """Try to create an enchant.Dict for the document's primary language.
+
+        Returns True on success.  On failure, shows a user-visible message and
+        returns False.
+        """
         try:
             import enchant  # noqa: F401 — checked below
         except ImportError:
@@ -956,14 +974,38 @@ class SpellCheckDialog(wx.Dialog):
 
         import enchant  # type: ignore[import]
 
-        # Try to find a usable dictionary.  Fall back through common locales.
-        for lang in ("en_US", "en_GB", "en"):
+        # Determine the primary language from the document (if supplied).
+        # BCP47 lang tags (e.g. "en-US") are converted to Hunspell locale codes
+        # ("en_US") for enchant lookup.
+        primary_candidates: list[str] = []
+        if self._document is not None:
+            doc = self._document
+            doc_lang = ""
+            if doc.dom is not None:
+                doc_lang = getattr(doc.dom, "lang", "") or ""
+            if not doc_lang:
+                doc_lang = getattr(doc, "lang", "") or ""
+            if doc_lang:
+                # BCP47 "en-US" → "en_US"; also try just the base "en"
+                hunspell = doc_lang.replace("-", "_")
+                base     = hunspell.split("_")[0]
+                primary_candidates = [hunspell, base]
+
+        # Append generic English fallbacks so we always have *something*.
+        for fb in ("en_US", "en_GB", "en"):
+            if fb not in primary_candidates:
+                primary_candidates.append(fb)
+
+        for lang in primary_candidates:
             try:
-                self._dict = enchant.Dict(lang)
+                d = enchant.Dict(lang)
+                self._dict = d
+                self._dict_cache[lang] = d
                 return True
-            except enchant.errors.DictNotFoundError:
+            except (enchant.errors.DictNotFoundError, Exception):
                 continue
-        # Last resort: ask enchant for the default
+
+        # Absolute last resort: ask enchant for the system default.
         try:
             self._dict = enchant.Dict()
             return True
@@ -973,28 +1015,146 @@ class SpellCheckDialog(wx.Dialog):
         wx.MessageBox(
             "No spelling dictionary is available.\n"
             "Install an Aspell or Hunspell dictionary for your language\n"
-            "(e.g.  aspell-en  on Linux, or Aspell-en on Windows).",
+            "(e.g.  aspell-en  on Windows, or aspell-<lang> on Linux).",
             "Spell Check",
             wx.OK | wx.ICON_WARNING,
             self,
         )
         return False
 
+    def _get_dict_for_lang(self, lang_bcp47: str):
+        """Return (and cache) an enchant.Dict for *lang_bcp47*.
+
+        Converts BCP47 ("fr-FR") to Hunspell ("fr_FR") form.  Falls back to
+        the base language ("fr"), then to the primary ``self._dict`` if no
+        matching dictionary is installed.
+        """
+        if not lang_bcp47:
+            return self._dict
+        hunspell = lang_bcp47.replace("-", "_")
+        if hunspell in self._dict_cache:
+            return self._dict_cache[hunspell]
+        try:
+            import enchant  # type: ignore[import]
+            for code in (hunspell, hunspell.split("_")[0]):
+                try:
+                    d = enchant.Dict(code)
+                    self._dict_cache[hunspell] = d
+                    return d
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        # Fall back to primary dict (silently — user may not have that lang pack)
+        self._dict_cache[hunspell] = self._dict
+        return self._dict
+
     def _find_errors(self) -> None:
-        """Scan the document and rebuild ``self._errors``."""
+        """Scan the document and rebuild ``self._errors``.
+
+        When a document with a DOM is available, errors are detected per-run so
+        each run's words are checked against the appropriate language dictionary.
+        Without a DOM, falls back to scanning the plain editor text with the
+        primary dictionary.
+        """
         import re
-        text = self._editor.GetValue()
         self._errors  = []
         self._err_idx = 0
+
+        if self._document is not None and getattr(self._document, "dom", None) is not None:
+            self._find_errors_from_dom()
+        else:
+            self._find_errors_from_text()
+
+    def _find_errors_from_text(self) -> None:
+        """Fallback: scan the editor's plain text with the primary dictionary."""
+        import re
+        text = self._editor.GetValue()
         for m in re.finditer(r"[A-Za-z']+", text):
             word = m.group().strip("'")
             if (
                 word
                 and len(word) > 1
                 and word not in self._ignore_all
+                and self._dict is not None
                 and not self._dict.check(word)
             ):
                 self._errors.append((word, m.start(), m.end()))
+
+    def _find_errors_from_dom(self) -> None:
+        """Walk DOM runs on the current page and check each run's words using
+        the per-run effective language dictionary.
+
+        Character offsets are accumulated against the plain text that
+        ``self._editor.GetValue()`` returns, so error positions are compatible
+        with the existing Change/Ignore machinery.
+        """
+        import re
+        doc      = self._document
+        dom      = doc.dom
+        page_idx = getattr(doc, "current_page_index", 0)
+
+        if page_idx >= len(dom.pages):
+            self._find_errors_from_text()
+            return
+
+        dom_page  = dom.pages[page_idx]
+        page_lang = getattr(dom_page, "lang", "") or getattr(dom, "lang", "") or ""
+
+        # Build a plain-text representation of the page from DOM runs so we
+        # can map run-level character positions to editor positions.
+        # We accumulate text and a parallel list of (text_start, lang) ranges.
+        lang_ranges: list[tuple[int, int, str]] = []   # (start, end, lang)
+        buf = []
+        pos = 0
+
+        for block in getattr(dom_page, "blocks", []):
+            block_lang = getattr(block, "lang", "") or page_lang
+            for run in getattr(block, "runs", []):
+                run_text = getattr(run, "text", "")
+                if not run_text:
+                    continue
+                run_lang = getattr(run, "lang", "") or block_lang
+                start = pos
+                end   = pos + len(run_text)
+                lang_ranges.append((start, end, run_lang))
+                buf.append(run_text)
+                pos = end
+            # Paragraph break between blocks
+            buf.append("\n")
+            pos += 1
+
+        dom_text = "".join(buf)
+
+        # Compare with the actual editor text to decide whether DOM positions
+        # are usable.  If they diverge significantly, fall back.
+        editor_text = self._editor.GetValue()
+        # Strip RTF noise from editor value if needed (editor plain text may
+        # differ from DOM plain text by whitespace/formatting).  Use a simple
+        # length heuristic.
+        if abs(len(dom_text) - len(editor_text)) > max(50, len(dom_text) * 0.20):
+            # DOM and editor text are too different; fall back to simple scan.
+            self._find_errors_from_text()
+            return
+
+        # Walk words in dom_text and check each against the appropriate dict.
+        for m in re.finditer(r"[A-Za-z']+", dom_text):
+            word  = m.group().strip("'")
+            start = m.start()
+            end   = m.end()
+            if not word or len(word) <= 1 or word in self._ignore_all:
+                continue
+            # Determine which language applies at this position
+            word_lang = page_lang
+            for r_start, r_end, r_lang in lang_ranges:
+                if r_start <= start < r_end:
+                    word_lang = r_lang
+                    break
+
+            d = self._get_dict_for_lang(word_lang)
+            if d is None or d.check(word):
+                continue
+            self._errors.append((word, start, end))
 
     def _init_controls(self) -> None:
         self._lbl_word    = wx.StaticText(self, label="Not in dictionary:")
@@ -2241,23 +2401,41 @@ class SpeechSettingsDialog(wx.Dialog):
     - Sliders are followed by a static value label that updates live.
     """
 
+    # Document element names available for per-element speech styling.
+    _ELEMENT_NAMES = [
+        "Normal", "Heading 1", "Heading 2", "Heading 3",
+        "Heading 4", "Heading 5", "Heading 6",
+        "Quote", "Code", "Header", "Footer", "Caption",
+    ]
+
     def __init__(self, parent: wx.Window, engine, db=None) -> None:
         super().__init__(
             parent,
             title="Speech Settings",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
-        self._engine        = engine
-        self._db            = db
-        self._selected_idx  = engine.get_current_voice_index()
-        self._voices        = engine.enumerate_voices()
+        self._engine             = engine
+        self._db                 = db
+        self._selected_idx       = engine.get_current_voice_index()
+        self._voices             = engine.enumerate_voices()
+        self._current_profile_id: int | None = None  # active DB profile row id
+
+        # Gather WinRT (OneCore) voices — empty list if winrt not installed
+        self._winrt_voices: list = []
+        try:
+            from arcscan.speech_engine import WindowsTTSEngine
+            winrt_eng = WindowsTTSEngine()
+            if winrt_eng.initialize():
+                self._winrt_voices = winrt_eng.list_voices()
+        except Exception:
+            pass
 
         self._init_controls()
         self._layout()
         self._populate_tree()
         self._load_profiles()
         self.Fit()
-        self.SetMinSize(wx.Size(660, 480))
+        self.SetMinSize(wx.Size(660, 520))
         self.CenterOnParent()
 
     # ------------------------------------------------------------------
@@ -2352,6 +2530,75 @@ class SpeechSettingsDialog(wx.Dialog):
         self._notebook.AddPage(self._voice_page, "&Voice")
         self._notebook.AddPage(self._pron_page,  "&Pronunciation")
 
+        # ---- Document Elements tab -----------------------------------
+        self._elem_page = wx.Panel(self._notebook)
+
+        self._lbl_elem_pick = wx.StaticText(self._elem_page, label="&Element:")
+        self._cb_elem       = wx.Choice(self._elem_page, choices=self._ELEMENT_NAMES)
+        self._cb_elem.SetName("Document Element")
+        self._cb_elem.SetSelection(0)
+        self._cb_elem.Bind(wx.EVT_CHOICE, self._on_elem_pick_changed)
+
+        self._lbl_elem_voice = wx.StaticText(self._elem_page, label="&Voice:")
+        voice_names = ["(use profile default)"] + [v["name"] for v in self._voices]
+        self._cb_elem_voice  = wx.Choice(self._elem_page, choices=voice_names)
+        self._cb_elem_voice.SetName("Element Voice")
+        self._cb_elem_voice.SetSelection(0)
+
+        self._lbl_elem_rate    = wx.StaticText(self._elem_page, label="&Rate:")
+        self._sl_elem_rate     = wx.Slider(
+            self._elem_page, minValue=-10, maxValue=10, value=0,
+            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+        )
+        self._sl_elem_rate.SetName("Element Rate")
+        self._sl_elem_rate.Bind(wx.EVT_SLIDER, self._on_elem_rate_changed)
+        self._lbl_elem_rate_val = wx.StaticText(self._elem_page, label="0",
+                                                style=wx.ST_NO_AUTORESIZE)
+        self._lbl_elem_rate_val.SetMinSize(wx.Size(30, -1))
+
+        self._lbl_elem_vol    = wx.StaticText(self._elem_page, label="V&olume:")
+        self._sl_elem_vol     = wx.Slider(
+            self._elem_page, minValue=0, maxValue=100, value=100,
+            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+        )
+        self._sl_elem_vol.SetName("Element Volume")
+        self._sl_elem_vol.Bind(wx.EVT_SLIDER, self._on_elem_vol_changed)
+        self._lbl_elem_vol_val = wx.StaticText(self._elem_page, label="100",
+                                               style=wx.ST_NO_AUTORESIZE)
+        self._lbl_elem_vol_val.SetMinSize(wx.Size(30, -1))
+
+        self._lbl_elem_pitch    = wx.StaticText(self._elem_page, label="&Pitch (st):")
+        self._sl_elem_pitch     = wx.Slider(
+            self._elem_page, minValue=-10, maxValue=10, value=0,
+            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+        )
+        self._sl_elem_pitch.SetName("Element Pitch")
+        self._sl_elem_pitch.Bind(wx.EVT_SLIDER, self._on_elem_pitch_changed)
+        self._lbl_elem_pitch_val = wx.StaticText(self._elem_page, label="0",
+                                                 style=wx.ST_NO_AUTORESIZE)
+        self._lbl_elem_pitch_val.SetMinSize(wx.Size(30, -1))
+
+        self._btn_elem_save    = wx.Button(self._elem_page, label="&Save Element Style")
+        self._btn_elem_reset   = wx.Button(self._elem_page, label="&Reset to Profile Default")
+        self._btn_elem_delete  = wx.Button(self._elem_page, label="&Delete Style")
+        self._btn_elem_save.Bind(wx.EVT_BUTTON,   self._on_elem_save)
+        self._btn_elem_reset.Bind(wx.EVT_BUTTON,  self._on_elem_reset)
+        self._btn_elem_delete.Bind(wx.EVT_BUTTON, self._on_elem_delete)
+
+        self._lst_elem = wx.ListCtrl(
+            self._elem_page,
+            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SIMPLE,
+        )
+        self._lst_elem.SetName("Configured Element Styles")
+        self._lst_elem.InsertColumn(0, "Element", width=130)
+        self._lst_elem.InsertColumn(1, "Voice",   width=200)
+        self._lst_elem.InsertColumn(2, "Rate",    width=55)
+        self._lst_elem.InsertColumn(3, "Volume",  width=60)
+        self._lst_elem.InsertColumn(4, "Pitch",   width=55)
+        self._lst_elem.Bind(wx.EVT_LIST_ITEM_SELECTED, self._on_elem_list_selected)
+
+        self._notebook.AddPage(self._elem_page, "Document &Elements")
+
         # ---- Profile row (below notebook) ----------------------------
         self._lbl_profile  = wx.StaticText(self, label="&Profile:")
         self._cb_profile   = wx.Choice(self, choices=[])
@@ -2406,6 +2653,52 @@ class SpeechSettingsDialog(wx.Dialog):
         pron_sizer.Add(scope_row, 0, wx.EXPAND | wx.ALL, 8)
         pron_sizer.Add(pron_main, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         self._pron_page.SetSizer(pron_sizer)
+
+        # Document Elements page
+        elem_grid = wx.FlexGridSizer(rows=0, cols=2, vgap=6, hgap=8)
+        elem_grid.AddGrowableCol(1)
+
+        elem_grid.Add(self._lbl_elem_pick, 0, wx.ALIGN_CENTER_VERTICAL)
+        elem_grid.Add(self._cb_elem,       1, wx.EXPAND)
+
+        elem_grid.Add(self._lbl_elem_voice, 0, wx.ALIGN_CENTER_VERTICAL)
+        elem_grid.Add(self._cb_elem_voice,  1, wx.EXPAND)
+
+        def _make_slider_row(sl, val_lbl):
+            row = wx.BoxSizer(wx.HORIZONTAL)
+            row.Add(sl,      1, wx.EXPAND)
+            row.Add(val_lbl, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 6)
+            return row
+
+        elem_grid.Add(self._lbl_elem_rate, 0, wx.ALIGN_CENTER_VERTICAL)
+        elem_grid.Add(_make_slider_row(self._sl_elem_rate,
+                                       self._lbl_elem_rate_val), 1, wx.EXPAND)
+
+        elem_grid.Add(self._lbl_elem_vol, 0, wx.ALIGN_CENTER_VERTICAL)
+        elem_grid.Add(_make_slider_row(self._sl_elem_vol,
+                                       self._lbl_elem_vol_val), 1, wx.EXPAND)
+
+        elem_grid.Add(self._lbl_elem_pitch, 0, wx.ALIGN_CENTER_VERTICAL)
+        elem_grid.Add(_make_slider_row(self._sl_elem_pitch,
+                                       self._lbl_elem_pitch_val), 1, wx.EXPAND)
+
+        elem_btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        elem_btn_row.Add(self._btn_elem_save,   0, wx.RIGHT, 6)
+        elem_btn_row.Add(self._btn_elem_reset,  0, wx.RIGHT, 6)
+        elem_btn_row.Add(self._btn_elem_delete, 0)
+
+        elem_sizer = wx.BoxSizer(wx.VERTICAL)
+        elem_sizer.Add(elem_grid,     0, wx.EXPAND | wx.ALL, 8)
+        elem_sizer.Add(elem_btn_row,  0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        elem_sizer.Add(wx.StaticLine(self._elem_page), 0,
+                       wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        elem_sizer.Add(
+            wx.StaticText(self._elem_page, label="Configured elements:"),
+            0, wx.LEFT | wx.TOP, 8,
+        )
+        elem_sizer.Add(self._lst_elem, 1,
+                       wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        self._elem_page.SetSizer(elem_sizer)
 
         # Profile row
         prof_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -2543,6 +2836,151 @@ class SpeechSettingsDialog(wx.Dialog):
             self._refresh_pron_list()
 
     # ------------------------------------------------------------------
+    # Document Elements tab events
+    # ------------------------------------------------------------------
+
+    def _refresh_elem_list(self) -> None:
+        """Reload the configured-elements ListCtrl from the database."""
+        self._lst_elem.DeleteAllItems()
+        if self._db is None or self._current_profile_id is None:
+            return
+        try:
+            styles = self._db.get_element_speech_styles(self._current_profile_id)
+        except Exception:
+            return
+        for s in styles:
+            voice_disp = s.get("voice_id") or "(profile default)"
+            row = self._lst_elem.InsertItem(
+                self._lst_elem.GetItemCount(), s["element"]
+            )
+            self._lst_elem.SetItem(row, 1, voice_disp)
+            self._lst_elem.SetItem(row, 2, f"{s['rate']:+d}")
+            self._lst_elem.SetItem(row, 3, str(s["volume"]))
+            self._lst_elem.SetItem(row, 4, f"{s['pitch']:+d}")
+            self._lst_elem.SetItemData(row, s["id"])
+
+    def _load_elem_controls_for_element(self, element: str) -> None:
+        """Populate Element tab controls from DB (or defaults) for *element*."""
+        if self._db is None or self._current_profile_id is None:
+            return
+        try:
+            style = self._db.get_element_speech_style(
+                self._current_profile_id, element
+            )
+        except Exception:
+            style = None
+
+        if style:
+            # Voice choice: find by name in the list
+            voice_names = ["(use profile default)"] + [v["name"] for v in self._voices]
+            try:
+                vi = voice_names.index(style.get("voice_id", ""))
+            except ValueError:
+                vi = 0
+            self._cb_elem_voice.SetSelection(vi)
+            self._sl_elem_rate.SetValue(style.get("rate", 0))
+            self._lbl_elem_rate_val.SetLabel(f"{style.get('rate', 0):+d}")
+            self._sl_elem_vol.SetValue(style.get("volume", 100))
+            self._lbl_elem_vol_val.SetLabel(str(style.get("volume", 100)))
+            self._sl_elem_pitch.SetValue(style.get("pitch", 0))
+            self._lbl_elem_pitch_val.SetLabel(f"{style.get('pitch', 0):+d}")
+        else:
+            self._cb_elem_voice.SetSelection(0)
+            self._sl_elem_rate.SetValue(0)
+            self._lbl_elem_rate_val.SetLabel("0")
+            self._sl_elem_vol.SetValue(100)
+            self._lbl_elem_vol_val.SetLabel("100")
+            self._sl_elem_pitch.SetValue(0)
+            self._lbl_elem_pitch_val.SetLabel("0")
+
+    def _on_elem_pick_changed(self, _event: wx.CommandEvent) -> None:
+        element = self._cb_elem.GetStringSelection()
+        if element:
+            self._load_elem_controls_for_element(element)
+
+    def _on_elem_rate_changed(self, _event: wx.CommandEvent) -> None:
+        self._lbl_elem_rate_val.SetLabel(f"{self._sl_elem_rate.GetValue():+d}")
+
+    def _on_elem_vol_changed(self, _event: wx.CommandEvent) -> None:
+        self._lbl_elem_vol_val.SetLabel(str(self._sl_elem_vol.GetValue()))
+
+    def _on_elem_pitch_changed(self, _event: wx.CommandEvent) -> None:
+        self._lbl_elem_pitch_val.SetLabel(f"{self._sl_elem_pitch.GetValue():+d}")
+
+    def _on_elem_list_selected(self, event: wx.ListEvent) -> None:
+        """When the user clicks a row in the configured-elements list, load it
+        into the editing controls above."""
+        element = self._lst_elem.GetItemText(event.GetIndex(), 0)
+        idx = self._cb_elem.FindString(element)
+        if idx != wx.NOT_FOUND:
+            self._cb_elem.SetSelection(idx)
+        self._load_elem_controls_for_element(element)
+
+    def _on_elem_save(self, _event: wx.CommandEvent) -> None:
+        if self._db is None:
+            wx.MessageBox("Save a speech profile first.", "Save Element Style",
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        if self._current_profile_id is None:
+            # Auto-save current profile settings first
+            self._on_save_profile(None)
+            if self._current_profile_id is None:
+                return
+        element = self._cb_elem.GetStringSelection()
+        if not element:
+            return
+        # Voice: index 0 = "(use profile default)" → empty string
+        vi = self._cb_elem_voice.GetSelection()
+        voice_id = (
+            "" if vi <= 0 or vi >= self._cb_elem_voice.GetCount()
+            else self._cb_elem_voice.GetString(vi)
+        )
+        rate   = self._sl_elem_rate.GetValue()
+        volume = self._sl_elem_vol.GetValue()
+        pitch  = self._sl_elem_pitch.GetValue()
+        try:
+            self._db.upsert_element_speech_style(
+                self._current_profile_id, element, voice_id, rate, volume, pitch
+            )
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Save Element Style",
+                          wx.OK | wx.ICON_ERROR, self)
+            return
+        self._refresh_elem_list()
+
+    def _on_elem_reset(self, _event: wx.CommandEvent) -> None:
+        """Reset controls to profile defaults (no DB write)."""
+        self._cb_elem_voice.SetSelection(0)
+        self._sl_elem_rate.SetValue(0)
+        self._lbl_elem_rate_val.SetLabel("0")
+        self._sl_elem_vol.SetValue(100)
+        self._lbl_elem_vol_val.SetLabel("100")
+        self._sl_elem_pitch.SetValue(0)
+        self._lbl_elem_pitch_val.SetLabel("0")
+
+    def _on_elem_delete(self, _event: wx.CommandEvent) -> None:
+        if self._db is None or self._current_profile_id is None:
+            return
+        element = self._cb_elem.GetStringSelection()
+        if not element:
+            return
+        if wx.MessageBox(
+            f'Delete element style for "{element}"?',
+            "Delete Element Style", wx.YES_NO | wx.ICON_QUESTION, self,
+        ) != wx.YES:
+            return
+        try:
+            self._db.delete_element_speech_style_for_element(
+                self._current_profile_id, element
+            )
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Delete Element Style",
+                          wx.OK | wx.ICON_ERROR, self)
+            return
+        self._on_elem_reset(None)
+        self._refresh_elem_list()
+
+    # ------------------------------------------------------------------
     # Profile management
     # ------------------------------------------------------------------
 
@@ -2557,6 +2995,12 @@ class SpeechSettingsDialog(wx.Dialog):
             if active:
                 self._cb_profile.SetStringSelection(active["name"])
                 self._txt_prof_name.SetValue(active["name"])
+                self._current_profile_id = active.get("id")
+                self._refresh_elem_list()
+                # Load element controls for the currently-selected element
+                element = self._cb_elem.GetStringSelection()
+                if element:
+                    self._load_elem_controls_for_element(element)
         except Exception:
             pass
 
@@ -2584,17 +3028,24 @@ class SpeechSettingsDialog(wx.Dialog):
                                         self._tree_item_map[v["id"]]
                                     )
                                 break
+                    # Track profile ID for element styles
+                    self._current_profile_id = p.get("id")
+                    self._refresh_elem_list()
+                    element = self._cb_elem.GetStringSelection()
+                    if element:
+                        self._load_elem_controls_for_element(element)
                     break
         except Exception:
             pass
 
-    def _on_save_profile(self, _event: wx.CommandEvent) -> None:
+    def _on_save_profile(self, _event) -> None:
         if self._db is None:
             return
         name = self._txt_prof_name.GetValue().strip()
         if not name:
-            wx.MessageBox("Enter a profile name.", "Save Profile",
-                          wx.OK | wx.ICON_WARNING, self)
+            if _event is not None:
+                wx.MessageBox("Enter a profile name.", "Save Profile",
+                              wx.OK | wx.ICON_WARNING, self)
             return
         voice_name = ""
         if 0 <= self._selected_idx < len(self._voices):
@@ -2608,6 +3059,11 @@ class SpeechSettingsDialog(wx.Dialog):
         }
         try:
             self._db.upsert_speech_profile(profile)
+            # Retrieve the ID of the upserted profile
+            for p in self._db.get_speech_profiles():
+                if p["name"] == name:
+                    self._current_profile_id = p.get("id")
+                    break
             self._load_profiles()
             self._cb_profile.SetStringSelection(name)
         except Exception as exc:
@@ -2655,8 +3111,9 @@ class SpeechSettingsDialog(wx.Dialog):
     def _populate_tree(self) -> None:
         self._tree.DeleteAllItems()
         root = self._tree.AddRoot("Speech")
-        self._tree_item_map: dict[int, wx.TreeItemId] = {}
+        self._tree_item_map: dict = {}   # voice_id → TreeItemId (str keys for names)
 
+        # ---- SAPI5 branch -----------------------------------------------
         by_lang: dict[str, list[dict]] = {}
         for v in self._voices:
             by_lang.setdefault(v["language_bcp47"], []).append(v)
@@ -2676,7 +3133,31 @@ class SpeechSettingsDialog(wx.Dialog):
         self._tree.Expand(engine_item)
 
         if not self._voices:
-            self._tree.AppendItem(engine_item, "(no voices installed)")
+            self._tree.AppendItem(engine_item, "(no SAPI5 voices installed)")
+
+        # ---- Windows TTS (WinRT / OneCore) branch -----------------------
+        if self._winrt_voices:
+            winrt_item = self._tree.AppendItem(root, "Windows TTS (OneCore)")
+
+            # Group by language
+            winrt_by_lang: dict[str, list] = {}
+            for vi in self._winrt_voices:
+                winrt_by_lang.setdefault(vi.lang, []).append(vi)
+
+            for lang_bcp47 in sorted(winrt_by_lang.keys()):
+                lang_item = self._tree.AppendItem(
+                    winrt_item, _bcp47_display(lang_bcp47)
+                )
+                for vi in winrt_by_lang[lang_bcp47]:
+                    label = vi.name
+                    if vi.is_neural:
+                        label += " ★"   # star indicates neural/online voice
+                    voice_item = self._tree.AppendItem(lang_item, label)
+                    # Store voice name as item data (string key in tree_item_map)
+                    self._tree.SetItemData(voice_item, vi.name)
+                    self._tree_item_map[vi.name] = voice_item
+                self._tree.Expand(lang_item)
+            self._tree.Expand(winrt_item)
 
         self._refresh_pron_list()
 
@@ -4340,6 +4821,62 @@ class PdfImportDialog(wx.Dialog):
 
 
 # ---------------------------------------------------------------------------
+# PageRangeDialog — minimal From / To dialog used by Edit > Selection > Page Range
+# ---------------------------------------------------------------------------
+
+class PageRangeDialog(wx.Dialog):
+    """Minimal dialog for specifying a contiguous page range (From / To)."""
+
+    def __init__(self, parent: wx.Window, page_count: int,
+                 current_page: int = 1) -> None:
+        super().__init__(parent, title="Select Page Range",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        self._page_count = page_count
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        grid  = wx.FlexGridSizer(rows=2, cols=2, vgap=6, hgap=8)
+
+        grid.Add(wx.StaticText(self, label="From page:"),
+                 flag=wx.ALIGN_CENTER_VERTICAL)
+        self._sp_from = wx.SpinCtrl(self, min=1, max=page_count,
+                                    initial=current_page)
+        self._sp_from.SetName("From page")
+        grid.Add(self._sp_from)
+
+        grid.Add(wx.StaticText(self, label="To page:"),
+                 flag=wx.ALIGN_CENTER_VERTICAL)
+        self._sp_to = wx.SpinCtrl(self, min=1, max=page_count,
+                                  initial=page_count)
+        self._sp_to.SetName("To page")
+        grid.Add(self._sp_to)
+
+        sizer.Add(grid, flag=wx.ALL, border=12)
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  flag=wx.ALL | wx.EXPAND, border=8)
+        self.SetSizerAndFit(sizer)
+        self.Centre()
+
+        self._sp_from.Bind(wx.EVT_SPINCTRL, self._clamp)
+        self._sp_to.Bind(wx.EVT_SPINCTRL,   self._clamp)
+        self._sp_from.Bind(wx.EVT_TEXT,      self._clamp)
+        self._sp_to.Bind(wx.EVT_TEXT,        self._clamp)
+
+    # ------------------------------------------------------------------
+
+    def _clamp(self, _event=None) -> None:
+        """Ensure From ≤ To whenever either spinner changes."""
+        lo = self._sp_from.GetValue()
+        hi = self._sp_to.GetValue()
+        if lo > hi:
+            # Raise To to match From (From takes priority)
+            self._sp_to.SetValue(lo)
+
+    def get_range(self) -> tuple[int, int]:
+        """Return ``(from_0based, to_0based_inclusive)``."""
+        return self._sp_from.GetValue() - 1, self._sp_to.GetValue() - 1
+
+
+# ---------------------------------------------------------------------------
 # PageSelectionPanel — reusable page-range selector
 # ---------------------------------------------------------------------------
 
@@ -4881,3 +5418,1917 @@ class OcrRunnerDialog(wx.Dialog):
         self._cancel_event.set()
         self._alive = False
         event.Skip()
+
+
+# =============================================================================
+# GoToLineDialog
+# =============================================================================
+
+class GoToLineDialog(wx.Dialog):
+    """Enter a line number to jump to in the editor."""
+
+    def __init__(self, parent: wx.Window,
+                 current_line: int, total_lines: int) -> None:
+        super().__init__(parent, title="Go to Line",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        lbl = wx.StaticText(
+            self,
+            label=f"Line number (1–{total_lines}):",
+        )
+        sizer.Add(lbl, 0, wx.ALL, 8)
+
+        self._spin = wx.SpinCtrl(
+            self, min=1, max=max(1, total_lines),
+            initial=max(1, min(current_line, total_lines)),
+        )
+        sizer.Add(self._spin, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        info = wx.StaticText(
+            self,
+            label=f"Current line: {current_line} of {total_lines}",
+        )
+        info.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        sizer.Add(info, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizerAndFit(sizer)
+        self._spin.SetFocus()
+        self._spin.SetSelection(-1, -1)
+
+    def get_line(self) -> int:
+        return self._spin.GetValue()
+
+
+# =============================================================================
+# SortDialog
+# =============================================================================
+
+class SortDialog(wx.Dialog):
+    """Configure sort direction and type for the selected lines."""
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(parent, title="Sort Lines",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        dir_box = wx.StaticBox(self, label="Direction")
+        dir_sizer = wx.StaticBoxSizer(dir_box, wx.VERTICAL)
+        self._rb_asc  = wx.RadioButton(self, label="&Ascending",  style=wx.RB_GROUP)
+        self._rb_desc = wx.RadioButton(self, label="&Descending")
+        self._rb_asc.SetValue(True)
+        dir_sizer.Add(self._rb_asc,  0, wx.ALL, 4)
+        dir_sizer.Add(self._rb_desc, 0, wx.ALL, 4)
+        sizer.Add(dir_sizer, 0, wx.EXPAND | wx.ALL, 8)
+
+        type_box = wx.StaticBox(self, label="Sort type")
+        type_sizer = wx.StaticBoxSizer(type_box, wx.VERTICAL)
+        self._rb_alpha = wx.RadioButton(self, label="A&lphabetical", style=wx.RB_GROUP)
+        self._rb_num   = wx.RadioButton(self, label="&Numeric")
+        self._rb_alpha.SetValue(True)
+        type_sizer.Add(self._rb_alpha, 0, wx.ALL, 4)
+        type_sizer.Add(self._rb_num,   0, wx.ALL, 4)
+        sizer.Add(type_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizerAndFit(sizer)
+
+    def get_direction(self) -> str:
+        return "asc" if self._rb_asc.GetValue() else "desc"
+
+    def get_type(self) -> str:
+        return "alpha" if self._rb_alpha.GetValue() else "numeric"
+
+
+# =============================================================================
+# PasteSpecialDialog
+# =============================================================================
+
+class PasteSpecialDialog(wx.Dialog):
+    """Choose which clipboard format to paste."""
+
+    _FORMATS = [
+        ("Plain Text",          "text"),
+        ("Rich Text (RTF)",     "rtf"),
+        ("Bitmap / Image",      "bitmap"),
+    ]
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(parent, title="Paste Special",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        lbl = wx.StaticText(self, label="Select the format to paste:")
+        sizer.Add(lbl, 0, wx.ALL, 8)
+
+        self._list = wx.ListBox(
+            self,
+            choices=[f[0] for f in self._FORMATS],
+            style=wx.LB_SINGLE,
+        )
+        # Filter to formats currently available on the clipboard
+        if wx.TheClipboard.Open():
+            available = []
+            for name, key in self._FORMATS:
+                if key == "text" and wx.TheClipboard.IsSupported(
+                        wx.DataFormat(wx.DF_UNICODETEXT)):
+                    available.append(name)
+                elif key == "rtf" and wx.TheClipboard.IsSupported(
+                        wx.DataFormat("Rich Text Format")):
+                    available.append(name)
+                elif key == "bitmap" and wx.TheClipboard.IsSupported(
+                        wx.DataFormat(wx.DF_BITMAP)):
+                    available.append(name)
+            wx.TheClipboard.Close()
+            if available:
+                self._list.Set(available)
+                self._list.SetSelection(0)
+        else:
+            self._list.SetSelection(0)
+
+        sizer.Add(self._list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.SetSize(320, 240)
+        self.Layout()
+
+    def get_selected_format(self) -> str | None:
+        """Return the format key: ``"text"``, ``"rtf"``, or ``"bitmap"``."""
+        idx = self._list.GetSelection()
+        if idx == wx.NOT_FOUND:
+            return None
+        label = self._list.GetString(idx)
+        for name, key in self._FORMATS:
+            if name == label:
+                return key
+        return None
+
+
+# =============================================================================
+# BookmarkListDialog
+# =============================================================================
+
+class BookmarkListDialog(wx.Dialog):
+    """List, navigate to, and delete bookmarks for the current document."""
+
+    def __init__(self, parent: wx.Window,
+                 bookmarks: list[dict]) -> None:
+        super().__init__(parent, title="Bookmarks",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._bookmarks = bookmarks
+        self._selected_id: int | None = None
+        self._navigate_to: tuple[int, int] | None = None  # (page_idx, char_pos)
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        self._list = wx.ListCtrl(
+            self,
+            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.LC_HRULES,
+        )
+        self._list.InsertColumn(0, "Name",  width=200)
+        self._list.InsertColumn(1, "Page",  width=60)
+        for bm in bookmarks:
+            idx = self._list.InsertItem(self._list.GetItemCount(), bm["name"])
+            self._list.SetItem(idx, 1, str(bm["page_idx"] + 1))
+            self._list.SetItemData(idx, bm["id"])
+        sizer.Add(self._list, 1, wx.EXPAND | wx.ALL, 8)
+
+        btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._btn_goto   = wx.Button(self, label="&Go To")
+        self._btn_delete = wx.Button(self, label="&Delete")
+        btn_close        = wx.Button(self, wx.ID_CLOSE, label="&Close")
+        btn_sizer.Add(self._btn_goto,   0, wx.RIGHT, 4)
+        btn_sizer.Add(self._btn_delete, 0, wx.RIGHT, 4)
+        btn_sizer.AddStretchSpacer()
+        btn_sizer.Add(btn_close, 0)
+        sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        self.SetSizer(sizer)
+        self.SetSize(360, 300)
+        self.Layout()
+
+        self._btn_goto.Bind(wx.EVT_BUTTON, self._on_goto)
+        self._btn_delete.Bind(wx.EVT_BUTTON, self._on_delete)
+        btn_close.Bind(wx.EVT_BUTTON, lambda _e: self.Close())
+        self._list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_goto)
+
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        has = self._list.GetSelectedItemCount() > 0
+        self._btn_goto.Enable(has)
+        self._btn_delete.Enable(has)
+
+    def _on_goto(self, _event) -> None:
+        idx = self._list.GetFirstSelected()
+        if idx == wx.NOT_FOUND:
+            return
+        bm_id = self._list.GetItemData(idx)
+        for bm in self._bookmarks:
+            if bm["id"] == bm_id:
+                self._navigate_to = (bm["page_idx"], bm["char_pos"])
+                self._selected_id = bm_id
+                break
+        self.EndModal(wx.ID_OK)
+
+    def _on_delete(self, _event) -> None:
+        idx = self._list.GetFirstSelected()
+        if idx == wx.NOT_FOUND:
+            return
+        bm_id = self._list.GetItemData(idx)
+        self._selected_id = bm_id
+        self.EndModal(wx.ID_DELETE)
+
+    def get_navigate_to(self) -> tuple[int, int] | None:
+        """Return (page_idx, char_pos) of the bookmark to go to, or None."""
+        return self._navigate_to
+
+    def get_delete_id(self) -> int | None:
+        """Return the ID of the bookmark to delete, or None."""
+        return self._selected_id if self.GetReturnCode() == wx.ID_DELETE else None
+
+
+# =============================================================================
+# AnnotationDialog  (insert / edit a document note / annotation)
+# =============================================================================
+
+class AnnotationDialog(wx.Dialog):
+    """Enter or edit a document annotation (title + content)."""
+
+    def __init__(self, parent: wx.Window,
+                 title: str = "", content: str = "",
+                 dialog_title: str = "Insert Note") -> None:
+        super().__init__(parent, title=dialog_title,
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        sizer.Add(wx.StaticText(self, label="&Title:"), 0, wx.ALL, 8)
+        self._title_ctrl = wx.TextCtrl(self, value=title)
+        sizer.Add(self._title_ctrl, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        sizer.Add(wx.StaticText(self, label="&Content:"), 0,
+                  wx.LEFT | wx.TOP, 8)
+        self._content_ctrl = wx.TextCtrl(
+            self, value=content,
+            style=wx.TE_MULTILINE | wx.TE_RICH2,
+        )
+        sizer.Add(self._content_ctrl, 1, wx.EXPAND | wx.ALL, 8)
+
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.SetSize(400, 280)
+        self.Layout()
+        self._title_ctrl.SetFocus()
+
+    def get_title(self) -> str:
+        return self._title_ctrl.GetValue().strip()
+
+    def get_content(self) -> str:
+        return self._content_ctrl.GetValue().strip()
+
+
+# =============================================================================
+# AnnotationsListDialog  (manage document notes)
+# =============================================================================
+
+class AnnotationsListDialog(wx.Dialog):
+    """View, navigate, modify, and delete document annotations (notes)."""
+
+    def __init__(self, parent: wx.Window, notes: list[dict]) -> None:
+        super().__init__(parent, title="Document Notes",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._notes = notes
+        self._navigate_to: tuple[int, int] | None = None
+        self._delete_id: int | None = None
+        self._modify_note: dict | None = None
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        self._list = wx.ListCtrl(
+            self,
+            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.LC_HRULES,
+        )
+        self._list.InsertColumn(0, "Title",   width=180)
+        self._list.InsertColumn(1, "Page",    width=55)
+        self._list.InsertColumn(2, "Preview", width=200)
+        for note in notes:
+            preview = note["content"][:60].replace("\n", " ")
+            i = self._list.InsertItem(
+                self._list.GetItemCount(), note["title"] or "(untitled)")
+            self._list.SetItem(i, 1, str(note["page_idx"] + 1))
+            self._list.SetItem(i, 2, preview)
+            self._list.SetItemData(i, note["id"])
+        sizer.Add(self._list, 1, wx.EXPAND | wx.ALL, 8)
+
+        btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._btn_goto   = wx.Button(self, label="&Go To")
+        self._btn_modify = wx.Button(self, label="&Modify")
+        self._btn_delete = wx.Button(self, label="&Delete")
+        btn_close        = wx.Button(self, wx.ID_CLOSE, label="&Close")
+        for b in (self._btn_goto, self._btn_modify, self._btn_delete):
+            btn_sizer.Add(b, 0, wx.RIGHT, 4)
+        btn_sizer.AddStretchSpacer()
+        btn_sizer.Add(btn_close, 0)
+        sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        self.SetSizer(sizer)
+        self.SetSize(480, 340)
+        self.Layout()
+
+        self._btn_goto.Bind(wx.EVT_BUTTON, self._on_goto)
+        self._btn_modify.Bind(wx.EVT_BUTTON, self._on_modify)
+        self._btn_delete.Bind(wx.EVT_BUTTON, self._on_delete)
+        btn_close.Bind(wx.EVT_BUTTON, lambda _e: self.Close())
+        self._list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_goto)
+        self._list.Bind(wx.EVT_LIST_ITEM_SELECTED,
+                        lambda _e: self._update_buttons())
+
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        has = self._list.GetSelectedItemCount() > 0
+        for b in (self._btn_goto, self._btn_modify, self._btn_delete):
+            b.Enable(has)
+
+    def _get_selected_note(self) -> dict | None:
+        idx = self._list.GetFirstSelected()
+        if idx == wx.NOT_FOUND:
+            return None
+        note_id = self._list.GetItemData(idx)
+        for n in self._notes:
+            if n["id"] == note_id:
+                return n
+        return None
+
+    def _on_goto(self, _event) -> None:
+        note = self._get_selected_note()
+        if note:
+            self._navigate_to = (note["page_idx"], note["char_pos"])
+            self.EndModal(wx.ID_OK)
+
+    def _on_modify(self, _event) -> None:
+        note = self._get_selected_note()
+        if not note:
+            return
+        self._modify_note = note
+        self.EndModal(wx.ID_EDIT)
+
+    def _on_delete(self, _event) -> None:
+        note = self._get_selected_note()
+        if not note:
+            return
+        self._delete_id = note["id"]
+        self.EndModal(wx.ID_DELETE)
+
+    def get_navigate_to(self) -> tuple[int, int] | None:
+        return self._navigate_to
+
+    def get_modify_note(self) -> dict | None:
+        return self._modify_note if self.GetReturnCode() == wx.ID_EDIT else None
+
+    def get_delete_id(self) -> int | None:
+        return self._delete_id if self.GetReturnCode() == wx.ID_DELETE else None
+
+
+# =============================================================================
+# DateTimeDialog
+# =============================================================================
+
+class DateTimeDialog(wx.Dialog):
+    """Insert a formatted date, time, or date+time string."""
+
+    _FORMATS = [
+        # Date only
+        ("Short date (2026-05-23)",              "%Y-%m-%d"),
+        ("Day / month / year (23/05/2026)",      "%d/%m/%Y"),
+        ("US date (05/23/2026)",                 "%m/%d/%Y"),
+        ("Long date (23 May 2026)",              "%d %B %Y"),
+        ("Full date (Saturday, 23 May 2026)",    "%A, %d %B %Y"),
+        # Time only
+        ("12-hour time (08:30 PM)",              "%I:%M %p"),
+        ("24-hour time (20:30)",                 "%H:%M"),
+        ("Time with seconds (20:30:45)",         "%H:%M:%S"),
+        # Date + Time
+        ("ISO 8601 (2026-05-23T20:30:45)",       "%Y-%m-%dT%H:%M:%S"),
+        ("Full date and time",                   "%A, %d %B %Y %H:%M"),
+        ("RFC 2822",                             "%a, %d %b %Y %H:%M:%S %z"),
+    ]
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(parent, title="Insert Date and Time",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        # Format list
+        sizer.Add(wx.StaticText(self, label="Date / time &format:"),
+                  0, wx.ALL, 8)
+        self._list = wx.ListBox(
+            self,
+            choices=[f[0] for f in self._FORMATS],
+            style=wx.LB_SINGLE,
+        )
+        self._list.SetSelection(0)
+        sizer.Add(self._list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        # Preview
+        sizer.Add(wx.StaticText(self, label="&Preview:"), 0,
+                  wx.LEFT | wx.TOP, 8)
+        self._preview = wx.StaticText(self, label="")
+        self._preview.SetFont(
+            self._preview.GetFont().MakeBold()
+        )
+        sizer.Add(self._preview, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        # Timezone
+        tz_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        tz_sizer.Add(wx.StaticText(self, label="&Time zone:"),
+                     0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        from zoneinfo import available_timezones
+        zones = sorted(available_timezones())
+        self._tz_choice = wx.Choice(self, choices=zones)
+        # Pre-select local time zone
+        try:
+            import tzlocal
+            local_tz = str(tzlocal.get_localzone())
+        except Exception:
+            local_tz = "UTC"
+        idx = self._tz_choice.FindString(local_tz)
+        self._tz_choice.SetSelection(idx if idx != wx.NOT_FOUND else
+                                     self._tz_choice.FindString("UTC"))
+        tz_sizer.Add(self._tz_choice, 1)
+        sizer.Add(tz_sizer, 0, wx.EXPAND | wx.ALL, 8)
+
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.SetSize(480, 380)
+        self.Layout()
+
+        self._list.Bind(wx.EVT_LISTBOX, lambda _e: self._update_preview())
+        self._tz_choice.Bind(wx.EVT_CHOICE, lambda _e: self._update_preview())
+        self._update_preview()
+
+    def _get_tz(self):
+        from zoneinfo import ZoneInfo
+        name = self._tz_choice.GetStringSelection()
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            return ZoneInfo("UTC")
+
+    def _update_preview(self) -> None:
+        from datetime import datetime
+        idx = self._list.GetSelection()
+        if idx == wx.NOT_FOUND:
+            self._preview.SetLabel("")
+            return
+        fmt = self._FORMATS[idx][1]
+        try:
+            now = datetime.now(self._get_tz())
+            self._preview.SetLabel(now.strftime(fmt))
+        except Exception as exc:
+            self._preview.SetLabel(f"(error: {exc})")
+
+    def get_formatted_string(self) -> str:
+        """Return the formatted date/time string ready for insertion."""
+        from datetime import datetime
+        idx = self._list.GetSelection()
+        if idx == wx.NOT_FOUND:
+            return ""
+        fmt = self._FORMATS[idx][1]
+        try:
+            return datetime.now(self._get_tz()).strftime(fmt)
+        except Exception:
+            from datetime import datetime as dt
+            return dt.now().strftime(fmt)
+
+
+# =============================================================================
+# EquationDialog  (lightweight Unicode math / equation picker)
+# =============================================================================
+
+class EquationDialog(wx.Dialog):
+    """Insert mathematical symbols or a LaTeX-style equation as text."""
+
+    _SYMBOL_GROUPS: dict[str, list[str]] = {
+        "Operators":    ["±", "×", "÷", "∓", "≠", "≤", "≥", "≈", "∝",
+                         "∞", "√", "∛", "∑", "∏", "∫", "∮", "∂", "∇"],
+        "Greek":        ["α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι",
+                         "κ", "λ", "μ", "ν", "ξ", "π", "ρ", "σ", "τ",
+                         "υ", "φ", "χ", "ψ", "ω",
+                         "Δ", "Γ", "Λ", "Σ", "Π", "Ω", "Φ", "Ψ"],
+        "Arrows":       ["→", "←", "↑", "↓", "↔", "↕", "⇒", "⇐", "⇔",
+                         "⇑", "⇓", "↗", "↘", "↙", "↖"],
+        "Fractions":    ["½", "⅓", "¼", "¾", "⅔", "⅛", "⅜", "⅝", "⅞"],
+        "Superscripts": ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸",
+                         "⁹", "ⁿ", "ⁱ"],
+        "Subscripts":   ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈",
+                         "₉", "₊", "₋", "₌"],
+        "Logic":        ["∀", "∃", "∄", "∈", "∉", "⊂", "⊃", "⊆", "⊇",
+                         "∪", "∩", "∅", "¬", "∧", "∨", "⊕", "⊻"],
+    }
+
+    def __init__(self, parent: wx.Window) -> None:
+        super().__init__(parent, title="Insert Equation",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._chars_to_insert: list[str] = []
+
+        nb = wx.Notebook(self)
+
+        # --- Symbol picker tab ---
+        sym_panel = wx.Panel(nb)
+        sym_sizer = wx.BoxSizer(wx.VERTICAL)
+
+        sym_sizer.Add(wx.StaticText(sym_panel, label="&Category:"),
+                      0, wx.ALL, 6)
+        self._cat_choice = wx.Choice(
+            sym_panel,
+            choices=list(self._SYMBOL_GROUPS.keys()),
+        )
+        self._cat_choice.SetSelection(0)
+        sym_sizer.Add(self._cat_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+
+        self._sym_grid = wx.GridSizer(cols=9, hgap=2, vgap=2)
+        self._sym_scroll = wx.ScrolledWindow(sym_panel)
+        self._sym_scroll.SetScrollRate(0, 12)
+        self._sym_scroll.SetSizer(self._sym_grid)
+        sym_sizer.Add(self._sym_scroll, 1, wx.EXPAND | wx.ALL, 6)
+
+        sym_panel.SetSizer(sym_sizer)
+        nb.AddPage(sym_panel, "Symbols")
+
+        self._cat_choice.Bind(wx.EVT_CHOICE, lambda _e: self._rebuild_grid())
+        self._rebuild_grid()
+
+        # --- LaTeX text tab ---
+        latex_panel = wx.Panel(nb)
+        latex_sizer = wx.BoxSizer(wx.VERTICAL)
+        latex_sizer.Add(
+            wx.StaticText(latex_panel,
+                          label="Enter a LaTeX-style expression to insert as text:"),
+            0, wx.ALL, 6,
+        )
+        self._latex_ctrl = wx.TextCtrl(latex_panel, value="")
+        latex_sizer.Add(self._latex_ctrl, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+        latex_sizer.Add(
+            wx.StaticText(
+                latex_panel,
+                label="The expression will be inserted verbatim at the cursor.",
+            ),
+            0, wx.ALL, 6,
+        )
+        latex_panel.SetSizer(latex_sizer)
+        nb.AddPage(latex_panel, "LaTeX text")
+
+        main_sizer = wx.BoxSizer(wx.VERTICAL)
+        main_sizer.Add(nb, 1, wx.EXPAND | wx.ALL, 4)
+        main_sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                       0, wx.ALL, 8)
+        self.SetSizer(main_sizer)
+        self.SetSize(500, 380)
+        self.Layout()
+        self._nb = nb
+
+    def _rebuild_grid(self) -> None:
+        self._sym_grid.Clear(delete_windows=True)
+        cat = self._cat_choice.GetStringSelection()
+        symbols = self._SYMBOL_GROUPS.get(cat, [])
+        font = wx.Font(14, wx.FONTFAMILY_DEFAULT,
+                       wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
+        for sym in symbols:
+            btn = wx.Button(self._sym_scroll, label=sym, size=(36, 36))
+            btn.SetFont(font)
+            btn.Bind(wx.EVT_BUTTON, self._on_sym_click)
+            self._sym_grid.Add(btn, 0, wx.EXPAND)
+        self._sym_scroll.FitInside()
+        self._sym_scroll.Layout()
+
+    def _on_sym_click(self, event: wx.CommandEvent) -> None:
+        btn = event.GetEventObject()
+        self._chars_to_insert.append(btn.GetLabel())
+        self.EndModal(wx.ID_OK)
+
+    def get_text_to_insert(self) -> str:
+        """Return the text to insert (symbol chars or LaTeX text)."""
+        page = self._nb.GetSelection()
+        if page == 0:
+            return "".join(self._chars_to_insert)
+        else:
+            return self._latex_ctrl.GetValue()
+
+
+# =============================================================================
+# TabsDialog
+# =============================================================================
+
+class TabsDialog(wx.Dialog):
+    """Manage tab stops for the current paragraph.
+
+    Tab-stop positions are shown in inches.  Internally they are stored
+    in twips (1 inch = 1440 twips).
+    """
+
+    _ALIGN_LABELS = ["Left", "Center", "Right", "Decimal", "Bar"]
+    _INCHES_PER_TWIP = 1.0 / 1440.0
+
+    def __init__(self, parent: wx.Window, editor) -> None:
+        super().__init__(parent, title="Tabs",
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        self._editor = editor
+        # Read current stops: list of (twips, align_int)
+        self._stops: list[tuple[int, int]] = list(editor.get_tab_stops())
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        # Current tab stop list
+        sizer.Add(wx.StaticText(self, label="&Tab stops (inches):"),
+                  0, wx.ALL, 8)
+        self._stop_list = wx.ListBox(self, style=wx.LB_SINGLE)
+        self._refresh_list()
+        sizer.Add(self._stop_list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        # Add-stop controls
+        add_box = wx.StaticBox(self, label="Add / modify tab stop")
+        add_sizer = wx.StaticBoxSizer(add_box, wx.VERTICAL)
+
+        pos_row = wx.BoxSizer(wx.HORIZONTAL)
+        pos_row.Add(
+            wx.StaticText(self, label="Position (in):"),
+            0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4,
+        )
+        self._pos_spin = wx.SpinCtrlDouble(
+            self, min=0.01, max=6.0, inc=0.25, initial=1.0,
+        )
+        self._pos_spin.SetDigits(2)
+        pos_row.Add(self._pos_spin, 1)
+        add_sizer.Add(pos_row, 0, wx.EXPAND | wx.ALL, 4)
+
+        align_row = wx.BoxSizer(wx.HORIZONTAL)
+        align_row.Add(
+            wx.StaticText(self, label="Alignment:"),
+            0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4,
+        )
+        self._align_choice = wx.Choice(self, choices=self._ALIGN_LABELS)
+        self._align_choice.SetSelection(0)
+        align_row.Add(self._align_choice, 1)
+        add_sizer.Add(align_row, 0, wx.EXPAND | wx.ALL, 4)
+
+        set_btn = wx.Button(self, label="&Set")
+        add_sizer.Add(set_btn, 0, wx.ALL, 4)
+        sizer.Add(add_sizer, 0, wx.EXPAND | wx.ALL, 8)
+
+        # Remove buttons
+        clr_row = wx.BoxSizer(wx.HORIZONTAL)
+        self._btn_clear_sel = wx.Button(self, label="C&lear Selected")
+        btn_clear_all       = wx.Button(self, label="Clear &All")
+        clr_row.Add(self._btn_clear_sel, 0, wx.RIGHT, 4)
+        clr_row.Add(btn_clear_all)
+        sizer.Add(clr_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizerAndFit(sizer)
+        self.SetMinSize(wx.Size(340, 400))
+
+        set_btn.Bind(wx.EVT_BUTTON, self._on_set)
+        self._btn_clear_sel.Bind(wx.EVT_BUTTON, self._on_clear_sel)
+        btn_clear_all.Bind(wx.EVT_BUTTON, self._on_clear_all)
+        self._stop_list.Bind(wx.EVT_LISTBOX, self._on_list_select)
+        self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
+
+    def _refresh_list(self) -> None:
+        self._stop_list.Clear()
+        for twips, align in self._stops:
+            inches = twips * self._INCHES_PER_TWIP
+            label = self._ALIGN_LABELS[align] if align < len(self._ALIGN_LABELS) else "Left"
+            self._stop_list.Append(f'{inches:.2f}" — {label}')
+
+    def _on_list_select(self, _event) -> None:
+        idx = self._stop_list.GetSelection()
+        if idx != wx.NOT_FOUND and idx < len(self._stops):
+            twips, align = self._stops[idx]
+            self._pos_spin.SetValue(twips * self._INCHES_PER_TWIP)
+            self._align_choice.SetSelection(
+                align if align < len(self._ALIGN_LABELS) else 0)
+        self._btn_clear_sel.Enable(idx != wx.NOT_FOUND)
+
+    def _on_set(self, _event) -> None:
+        inches = self._pos_spin.GetValue()
+        twips  = int(round(inches * 1440))
+        align  = self._align_choice.GetSelection()
+        # Remove existing stop at same position (if any)
+        self._stops = [(t, a) for (t, a) in self._stops if t != twips]
+        self._stops.append((twips, align))
+        self._stops.sort(key=lambda x: x[0])
+        self._refresh_list()
+
+    def _on_clear_sel(self, _event) -> None:
+        idx = self._stop_list.GetSelection()
+        if idx != wx.NOT_FOUND and idx < len(self._stops):
+            self._stops.pop(idx)
+            self._refresh_list()
+
+    def _on_clear_all(self, _event) -> None:
+        self._stops.clear()
+        self._refresh_list()
+
+    def _on_ok(self, _event) -> None:
+        self._editor.set_tab_stops(self._stops)
+        self.EndModal(wx.ID_OK)
+
+
+# =============================================================================
+# CommentDialog  (insert or edit a comment / annotation on selected text)
+# =============================================================================
+
+class CommentDialog(wx.Dialog):
+    """Enter author and content for a document comment."""
+
+    def __init__(self, parent: wx.Window,
+                 author: str = "",
+                 content: str = "",
+                 dialog_title: str = "Insert Comment") -> None:
+        super().__init__(parent, title=dialog_title,
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        sizer.Add(wx.StaticText(self, label="&Author:"), 0, wx.ALL, 8)
+        self._author_ctrl = wx.TextCtrl(self, value=author)
+        sizer.Add(self._author_ctrl, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        sizer.Add(wx.StaticText(self, label="&Comment:"),
+                  0, wx.LEFT | wx.TOP, 8)
+        self._content_ctrl = wx.TextCtrl(
+            self, value=content,
+            style=wx.TE_MULTILINE | wx.TE_RICH2,
+        )
+        sizer.Add(self._content_ctrl, 1, wx.EXPAND | wx.ALL, 8)
+
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
+                  0, wx.ALL, 8)
+        self.SetSizer(sizer)
+        self.SetSize(400, 260)
+        self.Layout()
+        self._content_ctrl.SetFocus()
+
+    def get_author(self) -> str:
+        return self._author_ctrl.GetValue().strip()
+
+    def get_content(self) -> str:
+        return self._content_ctrl.GetValue().strip()
+
+
+# =============================================================================
+# CommentsListDialog  (manage document comments)
+# =============================================================================
+
+class CommentsListDialog(wx.Dialog):
+    """View, navigate, and delete document comments."""
+
+    def __init__(self, parent: wx.Window, comments: list[dict]) -> None:
+        super().__init__(parent, title="Comments",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._comments = comments
+        self._navigate_to: tuple[int, int] | None = None
+        self._delete_id: int | None = None
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        self._list = wx.ListCtrl(
+            self,
+            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.LC_HRULES,
+        )
+        self._list.InsertColumn(0, "Page",    width=50)
+        self._list.InsertColumn(1, "Author",  width=100)
+        self._list.InsertColumn(2, "Comment", width=260)
+        for c in comments:
+            preview = c["content"][:80].replace("\n", " ")
+            i = self._list.InsertItem(
+                self._list.GetItemCount(), str(c["page_idx"] + 1))
+            self._list.SetItem(i, 1, c["author"] or "")
+            self._list.SetItem(i, 2, preview)
+            self._list.SetItemData(i, c["id"])
+        sizer.Add(self._list, 1, wx.EXPAND | wx.ALL, 8)
+
+        btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._btn_goto   = wx.Button(self, label="&Go To")
+        self._btn_delete = wx.Button(self, label="&Delete")
+        btn_close        = wx.Button(self, wx.ID_CLOSE, label="&Close")
+        btn_sizer.Add(self._btn_goto,   0, wx.RIGHT, 4)
+        btn_sizer.Add(self._btn_delete, 0, wx.RIGHT, 4)
+        btn_sizer.AddStretchSpacer()
+        btn_sizer.Add(btn_close, 0)
+        sizer.Add(btn_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        self.SetSizer(sizer)
+        self.SetSize(480, 340)
+        self.Layout()
+
+        self._btn_goto.Bind(wx.EVT_BUTTON, self._on_goto)
+        self._btn_delete.Bind(wx.EVT_BUTTON, self._on_delete)
+        btn_close.Bind(wx.EVT_BUTTON, lambda _e: self.Close())
+        self._list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_goto)
+        self._list.Bind(wx.EVT_LIST_ITEM_SELECTED,
+                        lambda _e: self._update_buttons())
+
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        has = self._list.GetSelectedItemCount() > 0
+        self._btn_goto.Enable(has)
+        self._btn_delete.Enable(has)
+
+    def _get_selected_comment(self) -> dict | None:
+        idx = self._list.GetFirstSelected()
+        if idx == wx.NOT_FOUND:
+            return None
+        cid = self._list.GetItemData(idx)
+        for c in self._comments:
+            if c["id"] == cid:
+                return c
+        return None
+
+    def _on_goto(self, _event) -> None:
+        c = self._get_selected_comment()
+        if c:
+            self._navigate_to = (c["page_idx"], c["sel_start"])
+            self.EndModal(wx.ID_OK)
+
+    def _on_delete(self, _event) -> None:
+        c = self._get_selected_comment()
+        if c:
+            self._delete_id = c["id"]
+            self.EndModal(wx.ID_DELETE)
+
+    def get_navigate_to(self) -> tuple[int, int] | None:
+        return self._navigate_to
+
+    def get_delete_id(self) -> int | None:
+        return self._delete_id if self.GetReturnCode() == wx.ID_DELETE else None
+
+
+# =============================================================================
+# ClipListDialog  (manage stored text clips)
+# =============================================================================
+
+class ClipListDialog(wx.Dialog):
+    """Manage a library of reusable text clips (snippets).
+
+    Clips are stored in the SQLite ``clips`` table via :class:`~arcscan.db.DBManager`.
+    Closing the dialog with OK when a clip is selected inserts its content.
+    """
+
+    def __init__(self, parent: wx.Window, db) -> None:
+        super().__init__(parent, title="Clip List",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._db = db
+        self._clips: list[dict] = db.get_all_clips()
+        self._insert_content: str | None = None
+
+        outer = wx.BoxSizer(wx.HORIZONTAL)
+
+        # Left: clip list
+        left = wx.BoxSizer(wx.VERTICAL)
+        left.Add(wx.StaticText(self, label="&Clips:"), 0, wx.ALL, 4)
+        self._list = wx.ListBox(self, style=wx.LB_SINGLE)
+        self._list.Set([c["name"] for c in self._clips])
+        left.Add(self._list, 1, wx.EXPAND)
+        outer.Add(left, 1, wx.EXPAND | wx.ALL, 8)
+
+        # Right: name + content editors + CRUD
+        right = wx.BoxSizer(wx.VERTICAL)
+        right.Add(wx.StaticText(self, label="&Name:"), 0, wx.BOTTOM, 2)
+        self._name_ctrl = wx.TextCtrl(self)
+        right.Add(self._name_ctrl, 0, wx.EXPAND | wx.BOTTOM, 4)
+        right.Add(wx.StaticText(self, label="Con&tent:"), 0, wx.BOTTOM, 2)
+        self._content_ctrl = wx.TextCtrl(
+            self, style=wx.TE_MULTILINE | wx.TE_RICH2,
+        )
+        right.Add(self._content_ctrl, 1, wx.EXPAND | wx.BOTTOM, 6)
+
+        crud_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._btn_new    = wx.Button(self, label="&New")
+        self._btn_save   = wx.Button(self, label="&Save")
+        self._btn_delete = wx.Button(self, label="&Delete")
+        for b in (self._btn_new, self._btn_save, self._btn_delete):
+            crud_sizer.Add(b, 0, wx.RIGHT, 4)
+        right.Add(crud_sizer, 0, wx.BOTTOM, 8)
+
+        btn_insert = wx.Button(self, label="&Insert into Document")
+        btn_close  = wx.Button(self, wx.ID_CLOSE, label="C&lose")
+        act_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        act_sizer.Add(btn_insert, 0, wx.RIGHT, 4)
+        act_sizer.Add(btn_close, 0)
+        right.Add(act_sizer, 0)
+
+        outer.Add(right, 2, wx.EXPAND | wx.TOP | wx.RIGHT | wx.BOTTOM, 8)
+        self.SetSizer(outer)
+        self.SetSize(600, 360)
+        self.Layout()
+
+        self._list.Bind(wx.EVT_LISTBOX, self._on_list_select)
+        self._btn_new.Bind(wx.EVT_BUTTON, self._on_new)
+        self._btn_save.Bind(wx.EVT_BUTTON, self._on_save)
+        self._btn_delete.Bind(wx.EVT_BUTTON, self._on_delete)
+        btn_insert.Bind(wx.EVT_BUTTON, self._on_insert)
+        btn_close.Bind(wx.EVT_BUTTON, lambda _e: self.Close())
+
+        self._update_buttons()
+
+    # ------------------------------------------------------------------
+
+    def _update_buttons(self) -> None:
+        has = self._list.GetSelection() != wx.NOT_FOUND
+        self._btn_save.Enable(has)
+        self._btn_delete.Enable(has)
+
+    def _on_list_select(self, _event) -> None:
+        idx = self._list.GetSelection()
+        if idx != wx.NOT_FOUND:
+            clip = self._clips[idx]
+            self._name_ctrl.SetValue(clip["name"])
+            self._content_ctrl.SetValue(clip["content"])
+        self._update_buttons()
+
+    def _on_new(self, _event) -> None:
+        dlg = wx.TextEntryDialog(
+            self, "Enter a name for the new clip:", "New Clip", "")
+        if dlg.ShowModal() == wx.ID_OK:
+            name = dlg.GetValue().strip()
+            if name:
+                self._db.add_clip(name, "")
+                self._clips = self._db.get_all_clips()
+                self._list.Set([c["name"] for c in self._clips])
+                # Select the newly created clip
+                for i, c in enumerate(self._clips):
+                    if c["name"] == name:
+                        self._list.SetSelection(i)
+                        self._on_list_select(None)
+                        break
+        dlg.Destroy()
+
+    def _on_save(self, _event) -> None:
+        idx = self._list.GetSelection()
+        if idx == wx.NOT_FOUND:
+            return
+        clip = self._clips[idx]
+        new_name    = self._name_ctrl.GetValue().strip()
+        new_content = self._content_ctrl.GetValue()
+        if not new_name:
+            wx.MessageBox("Clip name cannot be empty.", "Save Clip",
+                          wx.OK | wx.ICON_WARNING, self)
+            return
+        self._db.update_clip(clip["id"], new_name, new_content)
+        self._clips = self._db.get_all_clips()
+        self._list.Set([c["name"] for c in self._clips])
+        # Re-select by name
+        for i, c in enumerate(self._clips):
+            if c["name"] == new_name:
+                self._list.SetSelection(i)
+                break
+
+    def _on_delete(self, _event) -> None:
+        idx = self._list.GetSelection()
+        if idx == wx.NOT_FOUND:
+            return
+        clip = self._clips[idx]
+        if wx.MessageBox(
+            f'Delete clip "{clip["name"]}"?',
+            "Delete Clip",
+            wx.YES_NO | wx.ICON_WARNING,
+            self,
+        ) == wx.YES:
+            self._db.delete_clip(clip["id"])
+            self._clips = self._db.get_all_clips()
+            self._list.Set([c["name"] for c in self._clips])
+            self._name_ctrl.SetValue("")
+            self._content_ctrl.SetValue("")
+            self._update_buttons()
+
+    def _on_insert(self, _event) -> None:
+        idx = self._list.GetSelection()
+        if idx == wx.NOT_FOUND:
+            wx.MessageBox("Select a clip first.", "Insert Clip",
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self._insert_content = self._clips[idx]["content"]
+        self.EndModal(wx.ID_OK)
+
+    def get_insert_content(self) -> str | None:
+        """Return the content to insert, or None if dialog was cancelled."""
+        return self._insert_content
+
+
+# ---------------------------------------------------------------------------
+# SsmlTagDialog — SSML / SAPI tag insertion
+# ---------------------------------------------------------------------------
+
+class SsmlTagDialog(wx.Dialog):
+    """Configure and insert an SSML tag at the cursor or around selected text.
+
+    Parameters
+    ----------
+    tag_type:
+        One of ``"prosody"``, ``"voice"``, ``"emphasis"``, ``"break"``,
+        ``"phoneme"``, ``"say-as"``, ``"lang"``, ``"mark"``.
+    selected_text:
+        The currently-selected editor text (shown for context and used as
+        default for phoneme/say-as targets).
+    """
+
+    _EMPHASIS_LEVELS = ["strong", "moderate", "reduced", "none"]
+    _SAY_AS_TYPES    = [
+        "cardinal", "ordinal", "characters", "fraction",
+        "unit", "date", "time", "telephone", "currency",
+    ]
+    _DATE_FORMATS    = ["mdy", "dmy", "ymd", "ym", "my", "md", "dm", "y", "m", "d"]
+
+    def __init__(self, parent: wx.Window, tag_type: str,
+                 selected_text: str = "") -> None:
+        titles = {
+            "prosody":  "Prosody — Rate / Pitch / Volume",
+            "voice":    "Change Voice",
+            "emphasis": "Emphasis",
+            "break":    "Break / Pause",
+            "phoneme":  "Phoneme Override",
+            "say-as":   "Say As",
+            "lang":     "Language",
+            "mark":     "Navigation Mark",
+        }
+        super().__init__(parent,
+                         title=titles.get(tag_type, "SSML Tag"),
+                         style=wx.DEFAULT_DIALOG_STYLE)
+        self._tag_type     = tag_type
+        self._selected     = selected_text
+        self._open_tag     = ""
+        self._close_tag    = ""
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        if selected_text:
+            sizer.Add(
+                wx.StaticText(self, label=f'Applying to: "{selected_text[:60]}"'),
+                0, wx.ALL, 8,
+            )
+
+        inner = self._build_controls(tag_type)
+        sizer.Add(inner, 0, wx.EXPAND | wx.ALL, 8)
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0,
+                  wx.EXPAND | wx.ALL, 8)
+        self.SetSizerAndFit(sizer)
+        self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
+
+    # ------------------------------------------------------------------
+    # Control builders per tag type
+    # ------------------------------------------------------------------
+
+    def _build_controls(self, tag_type: str) -> wx.Sizer:
+        grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
+        grid.AddGrowableCol(1)
+
+        if tag_type == "prosody":
+            grid.Add(wx.StaticText(self, label="Rate (−10 … +10):"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._sp_rate = wx.SpinCtrl(self, min=-10, max=10, initial=0)
+            grid.Add(self._sp_rate, flag=wx.EXPAND)
+
+            grid.Add(wx.StaticText(self, label="Pitch (semitones, −10 … +10):"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._sp_pitch = wx.SpinCtrl(self, min=-10, max=10, initial=0)
+            grid.Add(self._sp_pitch, flag=wx.EXPAND)
+
+            grid.Add(wx.StaticText(self, label="Volume (0–100, 0=default):"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._sp_vol = wx.SpinCtrl(self, min=0, max=100, initial=0)
+            grid.Add(self._sp_vol, flag=wx.EXPAND)
+
+        elif tag_type == "voice":
+            grid.Add(wx.StaticText(self, label="Voice name:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            # Populate from SAPI if available
+            voice_names = []
+            try:
+                import win32com.client
+                v = win32com.client.Dispatch("SAPI.SpVoice")
+                voices = v.GetVoices()
+                voice_names = [voices.Item(i).GetDescription()
+                               for i in range(voices.Count)]
+            except Exception:
+                pass
+            self._voice_choice = wx.Choice(self, choices=voice_names) if voice_names \
+                else wx.TextCtrl(self, value="")
+            grid.Add(self._voice_choice, flag=wx.EXPAND)
+
+        elif tag_type == "emphasis":
+            grid.Add(wx.StaticText(self, label="Emphasis level:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._emph_choice = wx.Choice(self, choices=self._EMPHASIS_LEVELS)
+            self._emph_choice.SetSelection(0)
+            grid.Add(self._emph_choice, flag=wx.EXPAND)
+
+        elif tag_type == "break":
+            grid.Add(wx.StaticText(self, label="Duration (ms):"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._sp_break_ms = wx.SpinCtrl(self, min=0, max=60000, initial=500)
+            grid.Add(self._sp_break_ms, flag=wx.EXPAND)
+
+            grid.Add(wx.StaticText(self, label="Or strength:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._break_strength = wx.Choice(
+                self, choices=["(use duration)", "none", "x-weak", "weak",
+                               "medium", "strong", "x-strong"])
+            self._break_strength.SetSelection(0)
+            grid.Add(self._break_strength, flag=wx.EXPAND)
+
+        elif tag_type == "phoneme":
+            grid.Add(wx.StaticText(self, label="Alphabet:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._alpha_choice = wx.Choice(self, choices=["ipa", "x-sampa"])
+            self._alpha_choice.SetSelection(0)
+            grid.Add(self._alpha_choice, flag=wx.EXPAND)
+
+            grid.Add(wx.StaticText(self, label="Phoneme string:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._ph_ctrl = wx.TextCtrl(self)
+            grid.Add(self._ph_ctrl, flag=wx.EXPAND)
+
+        elif tag_type == "say-as":
+            grid.Add(wx.StaticText(self, label="Interpret as:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._say_as_choice = wx.Choice(self, choices=self._SAY_AS_TYPES)
+            self._say_as_choice.SetSelection(0)
+            grid.Add(self._say_as_choice, flag=wx.EXPAND)
+
+            grid.Add(wx.StaticText(self, label="Format (optional):"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._say_as_fmt = wx.TextCtrl(self)
+            grid.Add(self._say_as_fmt, flag=wx.EXPAND)
+
+        elif tag_type == "lang":
+            grid.Add(wx.StaticText(self, label="Language (BCP47 tag):"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            common = ["en-US", "en-GB", "en-ZA", "af-ZA", "fr-FR", "de-DE",
+                      "es-ES", "it-IT", "pt-PT", "pt-BR", "nl-NL", "ru-RU",
+                      "zh-CN", "ja-JP", "ar-SA", "he-IL"]
+            self._lang_combo = wx.ComboBox(self, choices=common,
+                                           style=wx.CB_DROPDOWN)
+            grid.Add(self._lang_combo, flag=wx.EXPAND)
+
+        elif tag_type == "mark":
+            grid.Add(wx.StaticText(self, label="Mark name:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL)
+            self._mark_ctrl = wx.TextCtrl(self, value="mark1")
+            grid.Add(self._mark_ctrl, flag=wx.EXPAND)
+
+        return grid
+
+    # ------------------------------------------------------------------
+
+    def _on_ok(self, event: wx.CommandEvent) -> None:
+        tag  = self._tag_type
+        attr = ""
+
+        if tag == "prosody":
+            rate  = self._sp_rate.GetValue()
+            pitch = self._sp_pitch.GetValue()
+            vol   = self._sp_vol.GetValue()
+            parts = []
+            if rate  != 0: parts.append(f'rate="{rate:+d}st"')
+            if pitch != 0: parts.append(f'pitch="{pitch:+d}st"')
+            if vol   != 0: parts.append(f'volume="{vol}%"')
+            attr = " ".join(parts)
+            self._open_tag  = f'<prosody {attr}>' if attr else "<prosody>"
+            self._close_tag = "</prosody>"
+
+        elif tag == "voice":
+            name = (self._voice_choice.GetStringSelection()
+                    if isinstance(self._voice_choice, wx.Choice)
+                    else self._voice_choice.GetValue())
+            self._open_tag  = f'<voice name="{name}">'
+            self._close_tag = "</voice>"
+
+        elif tag == "emphasis":
+            level = self._EMPHASIS_LEVELS[self._emph_choice.GetSelection()]
+            self._open_tag  = f'<emphasis level="{level}">'
+            self._close_tag = "</emphasis>"
+
+        elif tag == "break":
+            strength_idx = self._break_strength.GetSelection()
+            if strength_idx > 0:
+                s = self._break_strength.GetString(strength_idx)
+                self._open_tag = f'<break strength="{s}"/>'
+            else:
+                ms = self._sp_break_ms.GetValue()
+                self._open_tag = f'<break time="{ms}ms"/>'
+            self._close_tag = ""
+
+        elif tag == "phoneme":
+            alpha = self._alpha_choice.GetStringSelection()
+            ph    = self._ph_ctrl.GetValue().strip()
+            self._open_tag  = f'<phoneme alphabet="{alpha}" ph="{ph}">'
+            self._close_tag = "</phoneme>"
+
+        elif tag == "say-as":
+            interp = self._SAY_AS_TYPES[self._say_as_choice.GetSelection()]
+            fmt    = self._say_as_fmt.GetValue().strip()
+            attr   = f' format="{fmt}"' if fmt else ""
+            self._open_tag  = f'<say-as interpret-as="{interp}"{attr}>'
+            self._close_tag = "</say-as>"
+
+        elif tag == "lang":
+            lang = self._lang_combo.GetValue().strip()
+            self._open_tag  = f'<lang xml:lang="{lang}">'
+            self._close_tag = "</lang>"
+
+        elif tag == "mark":
+            name = self._mark_ctrl.GetValue().strip()
+            self._open_tag  = f'<mark name="{name}"/>'
+            self._close_tag = ""
+
+        event.Skip()   # allow dialog to close
+
+    def get_tag_pair(self) -> tuple[str, str]:
+        """Return ``(open_tag, close_tag)`` as configured by the user."""
+        return self._open_tag, self._close_tag
+
+
+# ---------------------------------------------------------------------------
+# TemplateDialog  (Phase DOM — accessibility templates)
+# ---------------------------------------------------------------------------
+
+class TemplateDialog(wx.Dialog):
+    """Dialog for viewing, applying, and managing accessibility templates.
+
+    Built-in templates (stored as XSLT stylesheets in ``arcscan/templates/``):
+    - Default
+    - Screen Reader
+    - Low Vision
+    - Dyslexia Friendly
+    - High Contrast
+
+    The user can also import custom ``.xsl`` files and export the currently
+    active template.  Templates are applied immediately when "Apply" is clicked
+    and the current template name is stored in the document DOM.
+    """
+
+    # Map template slugs → display names and descriptions
+    _BUILTIN_TEMPLATES: list[tuple[str, str, str]] = [
+        ("default",       "Default",           "Standard display with Times New Roman and normal contrast."),
+        ("screen_reader", "Screen Reader",      "Linearised layout optimised for screen readers. Tables are expanded, "
+                                                "images get alt-text captions, and decorative elements are hidden."),
+        ("low_vision",    "Low Vision",         "Large font (18pt+), high-contrast colours, and 2× line spacing for "
+                                                "magnification use."),
+        ("dyslexia",      "Dyslexia Friendly",  "OpenDyslexic or Arial font with extra letter spacing and a calming "
+                                                "pastel background to reduce reading fatigue."),
+        ("high_contrast", "High Contrast",      "Black background with white text. No colour runs. Best with a high-"
+                                                "contrast system theme."),
+    ]
+
+    def __init__(self, parent: wx.Window, document=None,
+                 templates_dir: str = "") -> None:
+        super().__init__(
+            parent,
+            title="Document Templates",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._document      = document
+        self._selected_slug = ""
+        self._custom_templates: list[tuple[str, str, str]] = []   # (slug, name, desc)
+
+        # Resolve templates directory
+        import os
+        if not templates_dir:
+            templates_dir = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "templates"
+            )
+        self._templates_dir = templates_dir
+
+        # Detect custom templates (any .xsl files not in the builtins list)
+        builtin_slugs = {slug for slug, _, _ in self._BUILTIN_TEMPLATES}
+        try:
+            for fn in sorted(os.listdir(templates_dir)):
+                if fn.endswith(".xsl"):
+                    slug = fn[:-4]
+                    if slug not in builtin_slugs:
+                        self._custom_templates.append(
+                            (slug, slug.replace("_", " ").title(),
+                             f"Custom template: {fn}")
+                        )
+        except OSError:
+            pass
+
+        self._all_templates = list(self._BUILTIN_TEMPLATES) + self._custom_templates
+
+        # Detect currently active template from document DOM
+        active_slug = "default"
+        try:
+            dom = getattr(document, "dom", None)
+            if dom:
+                active_slug = dom.template or "default"
+        except Exception:
+            pass
+        self._active_slug = active_slug
+
+        self._build_ui()
+        self._populate_list()
+        self.Fit()
+        self.SetMinSize(wx.Size(580, 440))
+        self.CenterOnParent()
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        panel = wx.Panel(self)
+        main  = wx.BoxSizer(wx.VERTICAL)
+
+        # Top: list + description
+        top_sizer = wx.BoxSizer(wx.HORIZONTAL)
+
+        # Template list
+        list_box = wx.BoxSizer(wx.VERTICAL)
+        list_box.Add(wx.StaticText(panel, label="&Available Templates:"),
+                     flag=wx.BOTTOM, border=4)
+        self._lst = wx.ListBox(
+            panel,
+            style=wx.LB_SINGLE | wx.LB_NEEDED_SB,
+        )
+        self._lst.SetName("Available Templates")
+        self._lst.SetMinSize(wx.Size(200, 220))
+        self._lst.Bind(wx.EVT_LISTBOX, self._on_list_sel)
+        list_box.Add(self._lst, proportion=1, flag=wx.EXPAND)
+        top_sizer.Add(list_box, proportion=0, flag=wx.RIGHT | wx.EXPAND, border=12)
+
+        # Right: description + preview
+        right = wx.BoxSizer(wx.VERTICAL)
+        right.Add(wx.StaticText(panel, label="&Description:"),
+                  flag=wx.BOTTOM, border=4)
+        self._lbl_desc = wx.TextCtrl(
+            panel,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_WORDWRAP,
+        )
+        self._lbl_desc.SetMinSize(wx.Size(320, 100))
+        right.Add(self._lbl_desc, proportion=1, flag=wx.EXPAND | wx.BOTTOM, border=8)
+
+        right.Add(wx.StaticText(panel, label="&Preview (stylesheet fragment):"),
+                  flag=wx.BOTTOM, border=4)
+        self._txt_preview = wx.TextCtrl(
+            panel,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL,
+        )
+        self._txt_preview.SetFont(wx.Font(
+            9, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL
+        ))
+        self._txt_preview.SetMinSize(wx.Size(320, 120))
+        right.Add(self._txt_preview, proportion=2, flag=wx.EXPAND)
+
+        top_sizer.Add(right, proportion=1, flag=wx.EXPAND)
+        main.Add(top_sizer, proportion=1, flag=wx.EXPAND | wx.ALL, border=10)
+
+        # Active template indicator
+        self._lbl_active = wx.StaticText(
+            panel, label=f"Active template: {self._active_slug}"
+        )
+        font = self._lbl_active.GetFont()
+        font.SetWeight(wx.FONTWEIGHT_BOLD)
+        self._lbl_active.SetFont(font)
+        main.Add(self._lbl_active, flag=wx.LEFT | wx.BOTTOM, border=10)
+
+        # Buttons row
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        self._btn_apply  = wx.Button(panel, label="&Apply to Document")
+        self._btn_import = wx.Button(panel, label="&Import Template…")
+        self._btn_export = wx.Button(panel, label="&Export Template…")
+        self._btn_close  = wx.Button(panel, wx.ID_CLOSE, label="&Close")
+
+        self._btn_apply.Bind(wx.EVT_BUTTON, self._on_apply)
+        self._btn_import.Bind(wx.EVT_BUTTON, self._on_import)
+        self._btn_export.Bind(wx.EVT_BUTTON, self._on_export)
+        self._btn_close.Bind(wx.EVT_BUTTON, lambda e: self.Close())
+
+        btn_row.Add(self._btn_apply,  flag=wx.RIGHT, border=6)
+        btn_row.Add(self._btn_import, flag=wx.RIGHT, border=6)
+        btn_row.Add(self._btn_export, flag=wx.RIGHT, border=6)
+        btn_row.AddStretchSpacer()
+        btn_row.Add(self._btn_close)
+        main.Add(btn_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        panel.SetSizer(main)
+        outer = wx.BoxSizer()
+        outer.Add(panel, proportion=1, flag=wx.EXPAND)
+        self.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+    # List management
+    # ------------------------------------------------------------------
+
+    def _populate_list(self) -> None:
+        self._lst.Clear()
+        for slug, name, _desc in self._all_templates:
+            label = name
+            if slug == self._active_slug:
+                label += " ✓"
+            self._lst.Append(label)
+
+        # Pre-select the active template
+        for i, (slug, _, _) in enumerate(self._all_templates):
+            if slug == self._active_slug:
+                self._lst.SetSelection(i)
+                self._update_details(i)
+                break
+
+    def _update_details(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self._all_templates):
+            return
+        slug, name, desc = self._all_templates[idx]
+        self._selected_slug = slug
+        self._lbl_desc.SetValue(desc)
+        # Load stylesheet preview (first 40 lines)
+        import os
+        xsl_path = os.path.join(self._templates_dir, f"{slug}.xsl")
+        try:
+            with open(xsl_path, encoding="utf-8") as fh:
+                lines = fh.readlines()[:40]
+            self._txt_preview.SetValue("".join(lines))
+        except OSError:
+            self._txt_preview.SetValue(f"(stylesheet not found: {slug}.xsl)")
+
+    def _on_list_sel(self, _event) -> None:
+        self._update_details(self._lst.GetSelection())
+
+    # ------------------------------------------------------------------
+    # Apply / Import / Export
+    # ------------------------------------------------------------------
+
+    def _on_apply(self, _event) -> None:
+        if not self._selected_slug:
+            return
+        try:
+            dom = getattr(self._document, "dom", None)
+            if dom is not None:
+                dom.template = self._selected_slug
+            self._active_slug = self._selected_slug
+            self._lbl_active.SetLabel(
+                f"Active template: {self._selected_slug}"
+            )
+            # Rebuild list labels to update the ✓ marker
+            self._populate_list()
+            wx.MessageBox(
+                f'Template "{self._selected_slug}" applied to the document.\n\n'
+                "The new stylesheet will be used when the document is exported "
+                "to HTML or viewed in an HTML-based preview.",
+                "Template Applied",
+                wx.OK | wx.ICON_INFORMATION,
+                self,
+            )
+        except Exception as exc:
+            wx.MessageBox(
+                f"Could not apply template:\n{exc}",
+                "Error", wx.OK | wx.ICON_ERROR, self,
+            )
+
+    def _on_import(self, _event) -> None:
+        import os, shutil
+        dlg = wx.FileDialog(
+            self,
+            message="Import XSLT Template",
+            wildcard="XSLT Stylesheets (*.xsl)|*.xsl|All Files (*.*)|*.*",
+            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            src = dlg.GetPath()
+            fname = os.path.basename(src)
+            dest  = os.path.join(self._templates_dir, fname)
+            try:
+                os.makedirs(self._templates_dir, exist_ok=True)
+                shutil.copy2(src, dest)
+                slug = fname[:-4]
+                # Add to custom list if not already present
+                existing = {s for s, _, _ in self._all_templates}
+                if slug not in existing:
+                    self._custom_templates.append(
+                        (slug, slug.replace("_", " ").title(),
+                         f"Custom template: {fname}")
+                    )
+                    self._all_templates = (
+                        list(self._BUILTIN_TEMPLATES) + self._custom_templates
+                    )
+                self._populate_list()
+                wx.MessageBox(
+                    f'Template "{slug}" imported successfully.',
+                    "Import Complete", wx.OK | wx.ICON_INFORMATION, self,
+                )
+            except Exception as exc:
+                wx.MessageBox(
+                    f"Import failed:\n{exc}",
+                    "Error", wx.OK | wx.ICON_ERROR, self,
+                )
+        dlg.Destroy()
+
+    def _on_export(self, _event) -> None:
+        import os, shutil
+        if not self._selected_slug:
+            return
+        src = os.path.join(self._templates_dir, f"{self._selected_slug}.xsl")
+        if not os.path.exists(src):
+            wx.MessageBox(
+                f"Stylesheet file not found:\n{src}",
+                "Export Error", wx.OK | wx.ICON_ERROR, self,
+            )
+            return
+        dlg = wx.FileDialog(
+            self,
+            message="Export Template",
+            defaultFile=f"{self._selected_slug}.xsl",
+            wildcard="XSLT Stylesheets (*.xsl)|*.xsl|All Files (*.*)|*.*",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            dest = dlg.GetPath()
+            try:
+                shutil.copy2(src, dest)
+                wx.MessageBox(
+                    f'Template exported to:\n{dest}',
+                    "Export Complete", wx.OK | wx.ICON_INFORMATION, self,
+                )
+            except Exception as exc:
+                wx.MessageBox(
+                    f"Export failed:\n{exc}",
+                    "Error", wx.OK | wx.ICON_ERROR, self,
+                )
+        dlg.Destroy()
+
+    def get_selected_template(self) -> str:
+        """Return the slug of the currently selected template."""
+        return self._selected_slug
+
+
+# ---------------------------------------------------------------------------
+# PageReorderDialog  — drag-reorder pages with Up/Down buttons
+# ---------------------------------------------------------------------------
+
+class PageReorderDialog(wx.Dialog):
+    """Allow the user to reorder document pages using Up / Down buttons.
+
+    The dialog shows all page thumbnails (as numbered items) in a ListBox.
+    The user selects one and uses Move Up / Move Down to reposition it.
+    On OK the caller retrieves the new page order via :meth:`get_new_order`.
+    """
+
+    def __init__(self, parent: wx.Window, document) -> None:
+        super().__init__(
+            parent,
+            title="Reorder Pages",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._document = document
+        self._order: list[int] = list(range(len(document.pages)))   # 0-based
+        self._build_ui()
+        self._refresh_list()
+        self.Fit()
+        self.SetMinSize(wx.Size(380, 420))
+        self.CenterOnParent()
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        panel = wx.Panel(self)
+        main  = wx.BoxSizer(wx.VERTICAL)
+
+        main.Add(
+            wx.StaticText(panel, label="Select a page then use Move Up / Move Down:"),
+            flag=wx.ALL, border=8,
+        )
+
+        list_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._lst = wx.ListBox(panel, style=wx.LB_SINGLE | wx.LB_NEEDED_SB)
+        self._lst.SetName("Pages")
+        self._lst.SetMinSize(wx.Size(260, 300))
+        self._lst.Bind(wx.EVT_LISTBOX, self._on_sel)
+
+        btn_sizer = wx.BoxSizer(wx.VERTICAL)
+        self._btn_up      = wx.Button(panel, label="Move &Up")
+        self._btn_down    = wx.Button(panel, label="Move &Down")
+        self._btn_to_top  = wx.Button(panel, label="To &Top")
+        self._btn_to_bot  = wx.Button(panel, label="To &Bottom")
+        self._btn_up.Bind(wx.EVT_BUTTON,     self._on_move_up)
+        self._btn_down.Bind(wx.EVT_BUTTON,   self._on_move_down)
+        self._btn_to_top.Bind(wx.EVT_BUTTON, self._on_to_top)
+        self._btn_to_bot.Bind(wx.EVT_BUTTON, self._on_to_bottom)
+        for btn in (self._btn_up, self._btn_down,
+                    self._btn_to_top, self._btn_to_bot):
+            btn_sizer.Add(btn, flag=wx.BOTTOM, border=6)
+
+        list_sizer.Add(self._lst,    proportion=1, flag=wx.EXPAND | wx.RIGHT, border=6)
+        list_sizer.Add(btn_sizer,    flag=wx.TOP, border=2)
+        main.Add(list_sizer, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
+
+        # Page count info
+        n = len(self._document.pages)
+        main.Add(
+            wx.StaticText(panel, label=f"Total pages: {n}"),
+            flag=wx.LEFT | wx.BOTTOM, border=8,
+        )
+
+        main.Add(
+            self.CreateButtonSizer(wx.OK | wx.CANCEL),
+            flag=wx.EXPAND | wx.ALL, border=8,
+        )
+        panel.SetSizer(main)
+        outer = wx.BoxSizer()
+        outer.Add(panel, proportion=1, flag=wx.EXPAND)
+        self.SetSizer(outer)
+
+    def _refresh_list(self) -> None:
+        sel = self._lst.GetSelection()
+        self._lst.Clear()
+        doc = self._document
+        for rank, orig_idx in enumerate(self._order):
+            page = doc.pages[orig_idx]
+            # Attempt to show a meaningful label (page number from DOM if present)
+            label = f"Page {rank + 1}"
+            try:
+                dom_page = (doc.dom.pages[orig_idx]
+                            if doc.dom and orig_idx < len(doc.dom.pages) else None)
+                if dom_page and dom_page.blocks:
+                    first_text = ""
+                    for blk in dom_page.blocks:
+                        for run in blk.runs:
+                            first_text = run.text[:40].strip()
+                            if first_text:
+                                break
+                        if first_text:
+                            break
+                    if first_text:
+                        label += f"  — {first_text}…"
+            except Exception:
+                pass
+            self._lst.Append(label)
+
+        if sel != wx.NOT_FOUND and sel < self._lst.Count:
+            self._lst.SetSelection(sel)
+        elif self._lst.Count > 0:
+            self._lst.SetSelection(0)
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        idx = self._lst.GetSelection()
+        n   = self._lst.Count
+        ok  = idx != wx.NOT_FOUND
+        self._btn_up.Enable(ok and idx > 0)
+        self._btn_down.Enable(ok and idx < n - 1)
+        self._btn_to_top.Enable(ok and idx > 0)
+        self._btn_to_bot.Enable(ok and idx < n - 1)
+
+    def _on_sel(self, _event) -> None:
+        self._update_buttons()
+
+    def _swap(self, i: int, j: int) -> None:
+        self._order[i], self._order[j] = self._order[j], self._order[i]
+
+    def _on_move_up(self, _event=None) -> None:
+        idx = self._lst.GetSelection()
+        if idx <= 0 or idx == wx.NOT_FOUND:
+            return
+        self._swap(idx, idx - 1)
+        self._lst.SetSelection(idx - 1)
+        self._refresh_list()
+        self._lst.SetSelection(idx - 1)
+
+    def _on_move_down(self, _event=None) -> None:
+        idx = self._lst.GetSelection()
+        if idx == wx.NOT_FOUND or idx >= self._lst.Count - 1:
+            return
+        self._swap(idx, idx + 1)
+        self._refresh_list()
+        self._lst.SetSelection(idx + 1)
+
+    def _on_to_top(self, _event=None) -> None:
+        idx = self._lst.GetSelection()
+        if idx <= 0 or idx == wx.NOT_FOUND:
+            return
+        item = self._order.pop(idx)
+        self._order.insert(0, item)
+        self._refresh_list()
+        self._lst.SetSelection(0)
+
+    def _on_to_bottom(self, _event=None) -> None:
+        idx = self._lst.GetSelection()
+        n   = len(self._order)
+        if idx == wx.NOT_FOUND or idx >= n - 1:
+            return
+        item = self._order.pop(idx)
+        self._order.append(item)
+        self._refresh_list()
+        self._lst.SetSelection(n - 1)
+
+    def get_new_order(self) -> list[int]:
+        """Return the new page order as a list of original 0-based page indices.
+
+        Example: ``[2, 0, 1]`` means "what was page 3 is now page 1",
+        "what was page 1 is now page 2", etc.
+        """
+        return list(self._order)
+
+
+# ---------------------------------------------------------------------------
+# BordersShadingDialog  — paragraph border and background shading
+# ---------------------------------------------------------------------------
+
+class BordersShadingDialog(wx.Dialog):
+    """Set paragraph borders and background shading for the current selection.
+
+    Applied as RTF ``\\box``, ``\\brdrs``, etc. via
+    ``editor._stream_rtf_at_selection()``.
+
+    Tabs:
+    - **Borders** — line style, width, colour, and which edges to enable
+    - **Shading** — fill colour and pattern intensity
+    """
+
+    _BORDER_STYLES = ["None", "Single", "Double", "Dashed", "Dotted",
+                      "Thick", "Shadow"]
+    _EDGE_LABELS   = ["Top", "Bottom", "Left", "Right", "Box (all sides)"]
+
+    def __init__(self, parent: wx.Window, editor=None) -> None:
+        super().__init__(
+            parent,
+            title="Borders and Shading",
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        self._editor = editor
+        self._build_ui()
+        self.Fit()
+        self.SetMinSize(wx.Size(440, 380))
+        self.CenterOnParent()
+
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        panel   = wx.Panel(self)
+        outer   = wx.BoxSizer(wx.VERTICAL)
+        nb      = wx.Notebook(panel)
+
+        # ---- Borders tab ---------------------------------------------
+        bp = wx.Panel(nb)
+        bs = wx.BoxSizer(wx.VERTICAL)
+
+        style_row = wx.BoxSizer(wx.HORIZONTAL)
+        style_row.Add(wx.StaticText(bp, label="Border &Style:"),
+                      flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+        self._cb_style = wx.Choice(bp, choices=self._BORDER_STYLES)
+        self._cb_style.SetSelection(0)
+        style_row.Add(self._cb_style)
+        bs.Add(style_row, flag=wx.ALL, border=8)
+
+        width_row = wx.BoxSizer(wx.HORIZONTAL)
+        width_row.Add(wx.StaticText(bp, label="&Width (pt):"),
+                      flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+        self._sp_width = wx.SpinCtrl(bp, min=1, max=12, initial=1)
+        width_row.Add(self._sp_width)
+        bs.Add(width_row, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
+
+        colour_row = wx.BoxSizer(wx.HORIZONTAL)
+        colour_row.Add(wx.StaticText(bp, label="Border &Colour:"),
+                       flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+        self._btn_border_colour = wx.ColourPickerCtrl(bp, colour=wx.BLACK)
+        colour_row.Add(self._btn_border_colour)
+        bs.Add(colour_row, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
+
+        # Edges checkboxes
+        bs.Add(wx.StaticText(bp, label="Apply to:"),
+               flag=wx.LEFT | wx.BOTTOM, border=8)
+        edge_grid = wx.GridSizer(rows=2, cols=3, hgap=6, vgap=4)
+        self._chk_edges: list[wx.CheckBox] = []
+        for lbl in self._EDGE_LABELS:
+            chk = wx.CheckBox(bp, label=lbl)
+            self._chk_edges.append(chk)
+            edge_grid.Add(chk)
+        bs.Add(edge_grid, flag=wx.LEFT | wx.BOTTOM, border=8)
+
+        bp.SetSizer(bs)
+        nb.AddPage(bp, "Borders")
+
+        # ---- Shading tab ---------------------------------------------
+        sp = wx.Panel(nb)
+        ss = wx.BoxSizer(wx.VERTICAL)
+
+        fill_row = wx.BoxSizer(wx.HORIZONTAL)
+        fill_row.Add(wx.StaticText(sp, label="&Fill Colour:"),
+                     flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+        self._btn_fill = wx.ColourPickerCtrl(sp, colour=wx.WHITE)
+        fill_row.Add(self._btn_fill)
+        ss.Add(fill_row, flag=wx.ALL, border=8)
+
+        intensity_row = wx.BoxSizer(wx.HORIZONTAL)
+        intensity_row.Add(wx.StaticText(sp, label="&Intensity (%):"),
+                          flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=6)
+        self._sl_intensity = wx.Slider(
+            sp, value=0, minValue=0, maxValue=100,
+            style=wx.SL_HORIZONTAL | wx.SL_LABELS,
+        )
+        intensity_row.Add(self._sl_intensity, proportion=1)
+        ss.Add(intensity_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM,
+               border=8)
+        ss.Add(
+            wx.StaticText(sp, label="0% = no fill  ·  100% = solid fill colour"),
+            flag=wx.LEFT | wx.BOTTOM, border=8,
+        )
+
+        sp.SetSizer(ss)
+        nb.AddPage(sp, "Shading")
+
+        outer.Add(nb, proportion=1, flag=wx.EXPAND | wx.ALL, border=8)
+
+        # Preview label
+        self._lbl_preview = wx.StaticText(
+            panel, label="Preview: select OK to apply to the current paragraph."
+        )
+        outer.Add(self._lbl_preview, flag=wx.LEFT | wx.BOTTOM, border=8)
+
+        outer.Add(
+            self.CreateButtonSizer(wx.OK | wx.CANCEL),
+            flag=wx.EXPAND | wx.ALL, border=8,
+        )
+        self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
+        panel.SetSizer(outer)
+        top = wx.BoxSizer()
+        top.Add(panel, proportion=1, flag=wx.EXPAND)
+        self.SetSizer(top)
+
+    # ------------------------------------------------------------------
+
+    def _on_ok(self, event: wx.CommandEvent) -> None:
+        """Build RTF fragment and apply to editor selection."""
+        if self._editor is not None:
+            rtf = self._build_rtf()
+            if rtf:
+                try:
+                    self._editor._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
+                except Exception:
+                    pass
+        event.Skip()   # allow dialog to close
+
+    def _build_rtf(self) -> str:
+        """Construct an RTF paragraph fragment encoding border and shading."""
+        style_idx = self._cb_style.GetSelection()
+        parts: list[str] = [r"{\rtf1\ansi\pard"]
+
+        # Borders
+        if style_idx > 0:
+            _style_map = {
+                1: r"\brdrs",    # Single
+                2: r"\brdrdb",   # Double
+                3: r"\brdrdash", # Dashed
+                4: r"\brdrdot",  # Dotted
+                5: r"\brdrth",   # Thick
+                6: r"\brdrsh",   # Shadow
+            }
+            rtf_style = _style_map.get(style_idx, r"\brdrs")
+            width_twips = self._sp_width.GetValue() * 20   # 1pt = 20 twips
+            c = self._btn_border_colour.GetColour()
+            colour_rtf = (
+                f"\\red{c.Red()}\\green{c.Green()}\\blue{c.Blue()}"
+            )
+            # colour table
+            parts[0] = (
+                r"{\rtf1\ansi"
+                r"{\colortbl ;"
+                + colour_rtf + r";}"
+                r"\pard"
+            )
+            bdr = f"{rtf_style}\\brdrw{width_twips}\\brdrcf1"
+            edges_checked = [chk.IsChecked() for chk in self._chk_edges]
+            box_all = edges_checked[4] if len(edges_checked) > 4 else False
+            if box_all or edges_checked[0]:
+                parts.append(f"\\brdrt{bdr}")
+            if box_all or edges_checked[1]:
+                parts.append(f"\\brdrb{bdr}")
+            if box_all or edges_checked[2]:
+                parts.append(f"\\brdrl{bdr}")
+            if box_all or edges_checked[3]:
+                parts.append(f"\\brdrr{bdr}")
+
+        # Shading
+        intensity = self._sl_intensity.GetValue()
+        if intensity > 0:
+            f = self._btn_fill.GetColour()
+            # Shade value in tenths of a percent (0–10000)
+            shade_val = intensity * 100
+            parts.append(f"\\shading{shade_val}")
+            # Append fill colour to colour table would require refactoring;
+            # use a simple background highlight approximation instead
+            parts.append(
+                f"\\highlight1"  # colour 1 = border colour (reused as approx)
+            )
+
+        parts.append(r" }")
+        return "".join(parts)

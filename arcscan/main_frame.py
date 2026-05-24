@@ -66,22 +66,29 @@ from arcscan.speech_engine    import SAPIEngine
 from arcscan.autocorrect      import AutocorrectManager
 
 IMPORT_WILDCARD = (
-    "All Supported (*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf)|"
-    "*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf|"
-    "ArcScan Document (*.axf)|*.axf|"
+    "All Supported (*.asdx;*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf;*.epub;*.md;*.zip)|"
+    "*.asdx;*.axf;*.rtf;*.txt;*.docx;*.odt;*.html;*.htm;*.pdf;*.epub;*.md;*.zip|"
+    "ArcScan XML Document (*.asdx)|*.asdx|"
+    "Legacy ArcScan Document (*.axf)|*.axf|"
     "Rich Text Format (*.rtf)|*.rtf|"
     "Plain Text (*.txt)|*.txt|"
-    "Word Document (*.docx)|*.docx|"
+    "Word Document (*.docx;*.doc)|*.docx;*.doc|"
     "OpenDocument Text (*.odt)|*.odt|"
     "HTML (*.html;*.htm)|*.html;*.htm|"
     "PDF (*.pdf)|*.pdf|"
+    "EPUB eBook (*.epub)|*.epub|"
+    "Markdown (*.md)|*.md|"
+    "ZIP Archive (*.zip)|*.zip|"
     "All files (*.*)|*.*"
 )
 
 EXPORT_WILDCARD = (
-    "ArcScan Document (*.axf)|*.axf|"
+    "ArcScan XML Document (*.asdx)|*.asdx|"
+    "Legacy ArcScan Document (*.axf)|*.axf|"
+    "EPUB eBook (*.epub)|*.epub|"
     "Rich Text Format (*.rtf)|*.rtf|"
     "Plain Text (*.txt)|*.txt|"
+    "Markdown (*.md)|*.md|"
     "Word Document (*.docx)|*.docx|"
     "OpenDocument Text (*.odt)|*.odt|"
     "HTML (*.html)|*.html|"
@@ -107,7 +114,8 @@ class MainFrame(wx.Frame):
         self._find_dlg:  wx.FindReplaceDialog | None = None
         self._alt_pending: bool = False
         self._untitled_counter: int = 0
-        self._page_marker: tuple | None = None   # (page_index, char_pos)
+        self._page_marker:    tuple | None = None   # (page_index, char_pos)
+        self._selected_pages: list[int]  = []      # 0-based page indices; empty = none
 
         # Page setup data persists across print/preview calls within a session.
         self._page_setup_data = wx.PageSetupDialogData()
@@ -191,14 +199,17 @@ class MainFrame(wx.Frame):
                             self._on_tab_closing)
 
         # Toolbar / menu update-UI
-        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,        id=wx.ID_BOLD)
-        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,      id=wx.ID_ITALIC)
-        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline,   id=wx.ID_UNDERLINE)
-        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,        id=ID.ID_FORMAT_BOLD)
-        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,      id=ID.ID_FORMAT_ITALIC)
-        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline,   id=ID.ID_FORMAT_UNDERLINE)
-        self.Bind(wx.EVT_UPDATE_UI, self.on_update_ui_superscript,  id=ID.ID_FORMAT_SUPERSCRIPT)
-        self.Bind(wx.EVT_UPDATE_UI, self.on_update_ui_subscript,    id=ID.ID_FORMAT_SUBSCRIPT)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,               id=wx.ID_BOLD)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,             id=wx.ID_ITALIC)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline,          id=wx.ID_UNDERLINE)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_bold,               id=ID.ID_FORMAT_BOLD)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_italic,             id=ID.ID_FORMAT_ITALIC)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_underline,          id=ID.ID_FORMAT_UNDERLINE)
+        self.Bind(wx.EVT_UPDATE_UI, self.on_update_ui_superscript,         id=ID.ID_FORMAT_SUPERSCRIPT)
+        self.Bind(wx.EVT_UPDATE_UI, self.on_update_ui_subscript,           id=ID.ID_FORMAT_SUBSCRIPT)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_select_marked,      id=ID.ID_EDIT_SELECT_MARKED)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_select_prev_page,   id=ID.ID_EDIT_SELECT_PREV_PAGE)
+        self.Bind(wx.EVT_UPDATE_UI, self._on_update_ui_select_next_page,   id=ID.ID_EDIT_SELECT_NEXT_PAGE)
         self.Bind(wx.EVT_MENU_OPEN, self._on_menu_open)
 
         # Find & Replace (modeless dialog fires events on the parent frame)
@@ -307,8 +318,22 @@ class MainFrame(wx.Frame):
             ).start()
             return
 
+        # Formats handled by the unified importer (background thread)
+        if ext in (".epub", ".md", ".chm", ".zip", ".doc"):
+            self._statusbar.set_status(f"Importing {os.path.basename(path)}…")
+            threading.Thread(
+                target=self._importer_open_worker,
+                args=(path,),
+                daemon=True,
+            ).start()
+            return
+
         doc = None
-        if ext == ".axf":
+        if ext == ".asdx":
+            d = ArcScanDocument()
+            if d.load_from_asdx(path):
+                doc = d
+        elif ext == ".axf":
             d = ArcScanDocument()
             if d.load_from_axf(path):
                 doc = d
@@ -505,13 +530,18 @@ class MainFrame(wx.Frame):
 
             def _add_page(pn=page_num, i=img, r=rtf) -> None:
                 try:
+                    # Capture index before adding so we know where the new page lands
+                    first_new_idx = len(target_doc.pages)
                     target_doc.add_page(image=i, rtf=r)
                     # Refresh sidebar on first page and every 10th thereafter
                     if pn == 0 or (pn + 1) % 10 == 0 or pn + 1 == total:
                         self._sidebar.refresh(target_doc)
                         self._update_tab_title(target_view)
-                    # Load the first page into the editor immediately
+                    # Load the first new page into the editor immediately.
+                    # For "append" mode first_new_idx is the first imported page,
+                    # not necessarily page 0 of the document.
                     if pn == 0:
+                        target_doc.current_page_index = first_new_idx
                         target_view.update_page_content()
                 except Exception:
                     pass
@@ -543,6 +573,35 @@ class MainFrame(wx.Frame):
             doc = ArcScanDocument.from_pandoc(path)
         except Exception:
             doc = None
+        wx.CallAfter(self._finish_file_open, path, doc, "new")
+
+    def _importer_open_worker(self, path: str) -> None:
+        """Background thread: import a document via the unified importer.
+
+        Handles: .epub, .md, .chm, .zip, .doc
+        Reports page-by-page progress to the status bar via wx.CallAfter.
+        On completion, delivers the finished ArcScanDocument to the UI thread
+        via _finish_file_open.
+        """
+        try:
+            from arcscan.importer import import_file
+
+            def _progress(cur: int, total: int) -> None:
+                wx.CallAfter(
+                    self._statusbar.set_status,
+                    f"Importing page {cur} of {total}…",
+                )
+
+            doc = import_file(path, progress_callback=_progress)
+        except Exception as exc:
+            wx.CallAfter(
+                wx.MessageBox,
+                f"Import failed:\n{exc}",
+                APP_NAME, wx.OK | wx.ICON_ERROR,
+            )
+            wx.CallAfter(self._statusbar.set_status, "")
+            return
+
         wx.CallAfter(self._finish_file_open, path, doc, "new")
 
     def _finish_file_open(self, path: str, doc, destination: str = "new") -> None:
@@ -795,7 +854,7 @@ class MainFrame(wx.Frame):
             return True
         view.save_current_page()
         doc     = view.get_document()
-        default = (doc.title or "Untitled") + ".axf"
+        default = (doc.title or "Untitled") + ".asdx"
         dlg = wx.FileDialog(
             self,
             message="Save As",
@@ -809,9 +868,12 @@ class MainFrame(wx.Frame):
         path = dlg.GetPath()
         idx  = dlg.GetFilterIndex()
         dlg.Destroy()
-        # Filter index → canonical extension
-        _ext_map = {0: ".axf", 1: ".rtf", 2: ".txt", 3: ".docx",
-                    4: ".odt", 5: ".html", 6: ".pdf"}
+        # Filter index → canonical extension (mirrors EXPORT_WILDCARD order)
+        _ext_map = {
+            0: ".asdx", 1: ".axf",  2: ".epub", 3: ".rtf",
+            4: ".txt",  5: ".md",   6: ".docx", 7: ".odt",
+            8: ".html", 9: ".pdf",
+        }
         if idx in _ext_map:
             base, cur_ext = os.path.splitext(path)
             if cur_ext.lower() != _ext_map[idx]:
@@ -819,7 +881,7 @@ class MainFrame(wx.Frame):
         ext = os.path.splitext(path)[1].lower()
         ok  = self._export_document(doc, view, path, ext)
         if ok:
-            if ext == ".axf":
+            if ext in (".asdx", ".axf"):
                 doc.path  = path
                 doc.title = os.path.splitext(os.path.basename(path))[0]
             for page in doc.pages:
@@ -833,16 +895,35 @@ class MainFrame(wx.Frame):
         return ok
 
     def _export_document(self, doc, view, path: str, ext: str) -> bool:
-        """Export *doc* to *path* in the format implied by *ext*."""
+        """Export *doc* to *path* in the format implied by *ext*.
+
+        Tries the unified exporter first for formats it handles natively
+        (.epub, .md, .html, .rtf, .txt).  Falls back to the Pandoc bridge for
+        .docx, .odt, and .pdf; falls back to the RICHEDIT save-file API for
+        any other extension.
+        """
+        # ── Native ArcScan formats ─────────────────────────────────────────
+        if ext == ".asdx":
+            return doc.save_to_asdx(path)
         if ext == ".axf":
             return doc.save_to_axf(path)
-        if ext == ".rtf":
-            return doc.export_rtf(path)
-        if ext == ".txt":
-            return view.get_editor().save_file(path)
-        # Pandoc-based export.
-        _pandoc_fmts = {".docx": "docx", ".odt": "odt",
-                        ".html": "html", ".pdf": "pdf"}
+
+        # ── Unified exporter (covers .epub, .md, .html, .rtf, .txt) ───────
+        _exporter_fmts = {".epub", ".md", ".html", ".htm", ".rtf", ".txt"}
+        if ext in _exporter_fmts:
+            try:
+                from arcscan.exporter import export_document
+                export_document(doc, path, fmt=ext.lstrip("."))
+                return True
+            except Exception as exc:
+                wx.MessageBox(
+                    f"Export to {ext.upper()} failed:\n{exc}",
+                    APP_NAME, wx.OK | wx.ICON_ERROR, self,
+                )
+                return False
+
+        # ── Pandoc-based export (.docx, .odt, .pdf) ───────────────────────
+        _pandoc_fmts = {".docx": "docx", ".odt": "odt", ".pdf": "pdf"}
         fmt = _pandoc_fmts.get(ext)
         if fmt:
             ok = doc.export_via_pandoc(path, fmt)
@@ -853,7 +934,8 @@ class MainFrame(wx.Frame):
                     APP_NAME, wx.OK | wx.ICON_ERROR, self,
                 )
             return ok
-        # Fallback: ask RICHEDIT to save.
+
+        # ── Fallback: RICHEDIT save ────────────────────────────────────────
         return view.get_editor().save_file(path)
 
     def _prompt_save_if_dirty(self) -> bool:
@@ -1239,14 +1321,145 @@ class MainFrame(wx.Frame):
         if e:
             e.Paste()
 
+    def on_edit_paste_plain(self, _event=None) -> None:
+        """Paste clipboard text without any formatting."""
+        editor = self._get_active_editor()
+        if editor:
+            editor.paste_plain_text()
+
     def on_edit_paste_special(self, _event=None) -> None:
-        wx.MessageBox("Paste Special — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open Paste Special dialog and paste in the chosen format."""
+        editor = self._get_active_editor()
+        if not editor:
+            return
+        from arcscan.dialogs import PasteSpecialDialog
+        dlg = PasteSpecialDialog(self)
+        if dlg.ShowModal() == wx.ID_OK:
+            fmt_key = dlg.get_selected_format()
+            if fmt_key == "text":
+                editor.paste_format(wx.DataFormat(wx.DF_UNICODETEXT))
+            elif fmt_key == "rtf":
+                editor.paste_format(wx.DataFormat("Rich Text Format"))
+            elif fmt_key == "bitmap":
+                editor.paste_format(wx.DataFormat(wx.DF_BITMAP))
+        dlg.Destroy()
 
     def on_edit_select_all(self, _event=None) -> None:
         e = self._get_active_editor()
         if e:
             e.SelectAll()
+
+    # ------------------------------------------------------------------
+    # Edit > Selection — page-scope handlers
+    # ------------------------------------------------------------------
+
+    def on_edit_select_current_page(self, _event=None) -> None:
+        """Set active page selection to the current page."""
+        view = self._get_active_view()
+        if not view:
+            return
+        idx = view.get_document().current_page_index
+        self._selected_pages = [idx]
+        self._statusbar.set_status(f"Page selection: page {idx + 1}.")
+
+    def on_edit_select_prev_page(self, _event=None) -> None:
+        """Set active page selection to the previous page."""
+        view = self._get_active_view()
+        if not view:
+            return
+        idx = view.get_document().current_page_index - 1
+        if idx < 0:
+            self._statusbar.set_status("Already on the first page — no previous page.")
+            return
+        self._selected_pages = [idx]
+        self._statusbar.set_status(f"Page selection: page {idx + 1}.")
+
+    def on_edit_select_next_page(self, _event=None) -> None:
+        """Set active page selection to the next page."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc = view.get_document()
+        idx = doc.current_page_index + 1
+        if idx >= len(doc.pages):
+            self._statusbar.set_status("Already on the last page — no next page.")
+            return
+        self._selected_pages = [idx]
+        self._statusbar.set_status(f"Page selection: page {idx + 1}.")
+
+    def on_edit_select_page_range(self, _event=None) -> None:
+        """Open PageRangeDialog and set active page selection from the result."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc = view.get_document()
+        n   = len(doc.pages)
+        if n == 0:
+            return
+        from arcscan.dialogs import PageRangeDialog
+        dlg = PageRangeDialog(self, page_count=n,
+                              current_page=doc.current_page_index + 1)
+        if dlg.ShowModal() == wx.ID_OK:
+            lo, hi = dlg.get_range()
+            self._selected_pages = list(range(lo, hi + 1))
+            count = len(self._selected_pages)
+            self._statusbar.set_status(
+                f"Page selection: pages {lo + 1}–{hi + 1} ({count} page(s)).")
+        dlg.Destroy()
+
+    def on_edit_select_all_pages(self, _event=None) -> None:
+        """Set active page selection to every page in the document."""
+        view = self._get_active_view()
+        if not view:
+            return
+        n = len(view.get_document().pages)
+        self._selected_pages = list(range(n))
+        self._statusbar.set_status(f"Page selection: all {n} page(s).")
+
+    def on_edit_select_marked(self, _event=None) -> None:
+        """Set active page selection from the page marker to the current page."""
+        view = self._get_active_view()
+        if not view:
+            return
+        if self._page_marker is None:
+            self._statusbar.set_status(
+                "No page marker set. Use Pages > Set Page Marker (Ctrl+M) first.")
+            return
+        doc         = view.get_document()
+        n           = len(doc.pages)
+        marker_page = self._page_marker[0]
+        current     = doc.current_page_index
+        lo = max(0, min(marker_page, current))
+        hi = min(n - 1, max(marker_page, current))
+        self._selected_pages = list(range(lo, hi + 1))
+        count = len(self._selected_pages)
+        self._statusbar.set_status(
+            f"Page selection: pages {lo + 1}–{hi + 1} ({count} page(s)).")
+
+    # ------------------------------------------------------------------
+    # EVT_UPDATE_UI for Selection submenu items
+    # ------------------------------------------------------------------
+
+    def _on_update_ui_select_marked(self, event: wx.UpdateUIEvent) -> None:
+        """Gray out Marked Selection when no page marker has been set."""
+        event.Enable(self._page_marker is not None)
+
+    def _on_update_ui_select_prev_page(self, event: wx.UpdateUIEvent) -> None:
+        """Gray out Previous Page when already on the first page."""
+        view = self._get_active_view()
+        if view is None:
+            event.Enable(False)
+            return
+        event.Enable(view.get_document().current_page_index > 0)
+
+    def _on_update_ui_select_next_page(self, event: wx.UpdateUIEvent) -> None:
+        """Gray out Next Page when already on the last page."""
+        view = self._get_active_view()
+        if view is None:
+            event.Enable(False)
+            return
+        doc = view.get_document()
+        event.Enable(doc.current_page_index < len(doc.pages) - 1)
 
     def on_edit_find(self, _event=None) -> None:
         self._show_find_replace(replace_mode=False)
@@ -1320,6 +1533,58 @@ class MainFrame(wx.Frame):
         else:
             view.set_view_mode(VIEW_CONTINUOUS)
         self._sync_view_menu_checkitems()
+
+    # ------------------------------------------------------------------
+    # View — Document Templates
+    # ------------------------------------------------------------------
+
+    def _apply_template(self, template_name: str) -> None:
+        """Apply an accessibility template to the active document view.
+
+        Templates are XSLT stylesheets stored in the arcscan/templates/
+        directory.  For now, this records the template preference in the
+        document DOM and announces it via the status bar.  A future phase
+        will use the XSLT to render the HTML preview pane.
+        """
+        view = self._get_active_view()
+        if view is not None:
+            doc = view.get_document()
+            if doc is not None and doc.dom is not None:
+                doc.dom.template = template_name
+                doc.is_dirty = True   # type: ignore[attr-defined]
+        labels = {
+            "default":      "Default",
+            "screen_reader": "Screen Reader",
+            "low_vision":    "Low Vision",
+            "dyslexia":      "Dyslexia Friendly",
+            "high_contrast": "High Contrast",
+        }
+        self._statusbar.set_status(
+            f"Template applied: {labels.get(template_name, template_name)}")
+
+    def on_view_template_default(self, _event=None) -> None:
+        self._apply_template("default")
+
+    def on_view_template_screenreader(self, _event=None) -> None:
+        self._apply_template("screen_reader")
+
+    def on_view_template_lowvision(self, _event=None) -> None:
+        self._apply_template("low_vision")
+
+    def on_view_template_dyslexia(self, _event=None) -> None:
+        self._apply_template("dyslexia")
+
+    def on_view_template_highcontrast(self, _event=None) -> None:
+        self._apply_template("high_contrast")
+
+    def on_view_template_manage(self, _event=None) -> None:
+        """Open the Manage Templates dialog."""
+        view = self._get_active_view()
+        doc  = view.get_document() if view is not None else None
+        from arcscan.dialogs import TemplateDialog
+        dlg = TemplateDialog(self, document=doc)
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def on_zoom_in(self, _event=None) -> None:
         e = self._get_active_editor()
@@ -1483,8 +1748,32 @@ class MainFrame(wx.Frame):
             self._after_page_change(view)
 
     def on_pages_reorder(self, _event=None) -> None:
-        wx.MessageBox("Page Reorder dialog — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open the Page Reorder dialog and apply the new page order."""
+        view = self._get_active_view()
+        if view is None:
+            return
+        doc = view.get_document()
+        if not doc or not doc.pages:
+            return
+        from arcscan.dialogs import PageReorderDialog
+        dlg = PageReorderDialog(self, doc)
+        if dlg.ShowModal() == wx.ID_OK:
+            new_order = dlg.get_new_order()
+            # Apply reorder to document pages
+            orig_pages = list(doc.pages)
+            doc.pages  = [orig_pages[i] for i in new_order]
+            # Apply reorder to DOM pages if present
+            if doc.dom is not None:
+                orig_dom = list(doc.dom.pages)
+                doc.dom.pages = [orig_dom[i] for i in new_order]
+            # Reset to first page and refresh
+            doc.current_page_index = 0
+            view.go_to_page(0)
+            self._refresh_page_sidebar()
+            self._statusbar.set_status(
+                f"Pages reordered — document now has {len(doc.pages)} page(s)."
+            )
+        dlg.Destroy()
 
     # --- Speech -------------------------------------------------------
 
@@ -1506,7 +1795,11 @@ class MainFrame(wx.Frame):
             return
         if self._speech_not_available():
             return
-        self._speech.speak_all(e)
+        view = self._get_active_view()
+        doc  = view.get_document() if view is not None else None
+        if doc is not None:
+            self._speech.set_document_context(doc, self._db)
+        self._speech.speak_all(e, document=doc)
 
     def on_speech_read_cursor(self, _event=None) -> None:
         e = self._get_active_editor()
@@ -1550,7 +1843,11 @@ class MainFrame(wx.Frame):
     def on_speech_read_page(self, _event=None) -> None:
         e = self._get_active_editor()
         if e and self._speech.is_available():
-            self._speech.speak_page(e)
+            view = self._get_active_view()
+            doc  = view.get_document() if view is not None else None
+            if doc is not None:
+                self._speech.set_document_context(doc, self._db)
+            self._speech.speak_page(e, document=doc)
 
     def on_speech_settings(self, _event=None) -> None:
         if not self._speech.is_available():
@@ -1561,6 +1858,8 @@ class MainFrame(wx.Frame):
         if dlg.ShowModal() == wx.ID_OK:
             dlg.apply_to_engine()
             self._speech.reload_pronunciation(self._db)
+            # Reload element styles so DOM SSML uses the new profile settings
+            self._speech.load_element_styles_from_active_profile(self._db)
         dlg.Destroy()
 
     # --- Speech bidirectional navigation --------------------------------
@@ -1604,6 +1903,154 @@ class MainFrame(wx.Frame):
         e = self._get_active_editor()
         if e and self._speech.is_available():
             self._speech.speak_next_paragraph(e)
+
+    # --- Speech Rate / Volume / Pitch --------------------------------
+
+    def _speech_engine_guard(self) -> bool:
+        """Return True if speech engine is available, offer to init if not."""
+        if self._speech.is_available():
+            return True
+        return self._speech.initialize(self._db)
+
+    def on_speech_rate_increase(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        new = self._speech.increase_rate()
+        self._statusbar.set_status(f"Speech rate: {new:+d}")
+
+    def on_speech_rate_decrease(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        new = self._speech.decrease_rate()
+        self._statusbar.set_status(f"Speech rate: {new:+d}")
+
+    def on_speech_rate_reset(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        self._speech.reset_rate()
+        self._statusbar.set_status("Speech rate reset to default (0)")
+
+    def on_speech_rate_set(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        dlg = wx.NumberEntryDialog(
+            self, "Enter a value from −10 (slowest) to +10 (fastest):",
+            "Rate:", "Set Absolute Speech Rate",
+            self._speech.get_rate(), -10, 10,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            self._speech.set_rate(dlg.GetValue())
+            self._statusbar.set_status(f"Speech rate: {dlg.GetValue():+d}")
+        dlg.Destroy()
+
+    def on_speech_vol_increase(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        new = self._speech.increase_volume()
+        self._statusbar.set_status(f"Speech volume: {new}%")
+
+    def on_speech_vol_decrease(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        new = self._speech.decrease_volume()
+        self._statusbar.set_status(f"Speech volume: {new}%")
+
+    def on_speech_vol_reset(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        self._speech.reset_volume()
+        self._statusbar.set_status("Speech volume reset to 100%")
+
+    def on_speech_vol_set(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        dlg = wx.NumberEntryDialog(
+            self, "Enter a value from 0 (silent) to 100 (full volume):",
+            "Volume %:", "Set Absolute Speech Volume",
+            self._speech.get_volume(), 0, 100,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            self._speech.set_volume(dlg.GetValue())
+            self._statusbar.set_status(f"Speech volume: {dlg.GetValue()}%")
+        dlg.Destroy()
+
+    def on_speech_pitch_increase(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        new = self._speech.increase_pitch()
+        self._statusbar.set_status(f"Speech pitch: {new:+d} semitones")
+
+    def on_speech_pitch_decrease(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        new = self._speech.decrease_pitch()
+        self._statusbar.set_status(f"Speech pitch: {new:+d} semitones")
+
+    def on_speech_pitch_reset(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        self._speech.reset_pitch()
+        self._statusbar.set_status("Speech pitch reset to default (0 semitones)")
+
+    def on_speech_pitch_set(self, _event=None) -> None:
+        if not self._speech_engine_guard():
+            return
+        dlg = wx.NumberEntryDialog(
+            self, "Enter a semitone offset (−10 to +10).\n"
+                  "Requires an SSML-capable voice engine.",
+            "Semitones:", "Set Absolute Speech Pitch",
+            self._speech.get_pitch(), -10, 10,
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            self._speech.set_pitch(dlg.GetValue())
+            self._statusbar.set_status(f"Speech pitch: {dlg.GetValue():+d} semitones")
+        dlg.Destroy()
+
+    # --- SSML Tag Insertion -------------------------------------------
+
+    def _ssml_tag_helper(self, tag_type: str) -> None:
+        """Open SsmlTagDialog for *tag_type* and wrap selection or insert."""
+        editor = self._get_active_editor()
+        if not editor:
+            return
+        selected = editor.GetStringSelection()
+        from arcscan.dialogs import SsmlTagDialog
+        dlg = SsmlTagDialog(self, tag_type, selected)
+        if dlg.ShowModal() == wx.ID_OK:
+            open_tag, close_tag = dlg.get_tag_pair()
+            start, end = editor.GetSelection()
+            if start != end:
+                # Wrap selected text
+                new_text = open_tag + selected + close_tag
+                editor.Replace(start, end, new_text)
+            else:
+                # Insert at cursor (self-closing or open/close pair)
+                editor.WriteText(open_tag + close_tag if close_tag else open_tag)
+        dlg.Destroy()
+
+    def on_ssml_prosody(self, _event=None) -> None:
+        self._ssml_tag_helper("prosody")
+
+    def on_ssml_voice(self, _event=None) -> None:
+        self._ssml_tag_helper("voice")
+
+    def on_ssml_emphasis(self, _event=None) -> None:
+        self._ssml_tag_helper("emphasis")
+
+    def on_ssml_break(self, _event=None) -> None:
+        self._ssml_tag_helper("break")
+
+    def on_ssml_phoneme(self, _event=None) -> None:
+        self._ssml_tag_helper("phoneme")
+
+    def on_ssml_say_as(self, _event=None) -> None:
+        self._ssml_tag_helper("say-as")
+
+    def on_ssml_lang(self, _event=None) -> None:
+        self._ssml_tag_helper("lang")
+
+    def on_ssml_mark(self, _event=None) -> None:
+        self._ssml_tag_helper("mark")
 
     # --- Scan handlers ------------------------------------------------
 
@@ -1928,12 +2375,17 @@ class MainFrame(wx.Frame):
         dlg.Destroy()
 
     def on_insert_datetime(self, _event=None) -> None:
-        e = self._get_active_editor()
-        if e is None:
+        """Open Date and Time dialog and insert the chosen format."""
+        editor = self._get_active_editor()
+        if editor is None:
             return
-        import datetime
-        now = datetime.datetime.now().strftime("%d %B %Y  %H:%M")
-        e.WriteText(now)
+        from arcscan.dialogs import DateTimeDialog
+        dlg = DateTimeDialog(self)
+        if dlg.ShowModal() == wx.ID_OK:
+            text = dlg.get_formatted_string()
+            if text:
+                editor.WriteText(text)
+        dlg.Destroy()
 
     # --- Format -------------------------------------------------------
 
@@ -2052,8 +2504,12 @@ class MainFrame(wx.Frame):
         dlg.Destroy()
 
     def on_format_borders(self, _event=None) -> None:
-        wx.MessageBox("Borders and Shading — coming in a future release.",
-                      APP_NAME, wx.OK | wx.ICON_INFORMATION, self)
+        """Open the Borders and Shading dialog."""
+        editor = self._get_active_editor()
+        from arcscan.dialogs import BordersShadingDialog
+        dlg = BordersShadingDialog(self, editor=editor)
+        dlg.ShowModal()
+        dlg.Destroy()
 
     def on_format_styles(self, _event=None) -> None:
         e = self._get_active_editor()
@@ -2219,7 +2675,9 @@ class MainFrame(wx.Frame):
                 APP_NAME, wx.OK | wx.ICON_INFORMATION, self,
             )
             return
-        dlg = SpellCheckDialog(self, e)
+        view = self._get_active_view()
+        doc  = view.get_document() if view else None
+        dlg  = SpellCheckDialog(self, e, document=doc)
         dlg.ShowModal()
         dlg.Destroy()
 
@@ -2395,6 +2853,655 @@ class MainFrame(wx.Frame):
         )
         wx.MessageBox(shortcuts, "Keystroke Reference", wx.OK, self)
 
+    # ------------------------------------------------------------------
+    # Edit > Go to Line
+    # ------------------------------------------------------------------
+
+    def on_edit_go_to_line(self, _event=None) -> None:
+        """Open Go to Line dialog and navigate to the chosen line."""
+        editor = self._get_active_editor()
+        if not editor:
+            return
+        text  = editor.GetValue()
+        total = text.count('\n') + 1
+        caret = editor.GetInsertionPoint()
+        current = text[:caret].count('\n') + 1
+        from arcscan.dialogs import GoToLineDialog
+        dlg = GoToLineDialog(self, current, total)
+        if dlg.ShowModal() == wx.ID_OK:
+            editor.go_to_line(dlg.get_line())
+        dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Insert > Section / Column Break
+    # ------------------------------------------------------------------
+
+    def on_insert_section_break(self, _event=None) -> None:
+        editor = self._get_active_editor()
+        if editor:
+            editor.insert_section_break()
+
+    def on_insert_column_break(self, _event=None) -> None:
+        editor = self._get_active_editor()
+        if editor:
+            editor.insert_column_break()
+
+    # ------------------------------------------------------------------
+    # Insert > Equation
+    # ------------------------------------------------------------------
+
+    def on_insert_equation(self, _event=None) -> None:
+        """Open the Equation dialog and insert symbols or LaTeX text."""
+        editor = self._get_active_editor()
+        if not editor:
+            return
+        from arcscan.dialogs import EquationDialog
+        dlg = EquationDialog(self)
+        if dlg.ShowModal() == wx.ID_OK:
+            text = dlg.get_text_to_insert()
+            if text:
+                editor.WriteText(text)
+        dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Insert > Object (OLE)
+    # ------------------------------------------------------------------
+
+    def on_insert_object(self, _event=None) -> None:
+        """Insert an OLE object (Phase 1: placeholder)."""
+        wx.MessageBox(
+            "OLE object insertion will be available in a future update.\n"
+            "Use Insert > Equation for mathematical content, or\n"
+            "Insert > Image for pictures.",
+            "Insert Object",
+            wx.OK | wx.ICON_INFORMATION,
+            self,
+        )
+
+    # ------------------------------------------------------------------
+    # Format > Tabs
+    # ------------------------------------------------------------------
+
+    def on_format_tabs(self, _event=None) -> None:
+        """Open the Tabs dialog to manage tab stops."""
+        editor = self._get_active_editor()
+        if not editor:
+            return
+        from arcscan.dialogs import TabsDialog
+        dlg = TabsDialog(self, editor)
+        dlg.ShowModal()
+        dlg.Destroy()
+
+    def on_format_language(self, _event=None) -> None:
+        """Set the language of the selected paragraphs in the DOM."""
+        view = self._get_active_view()
+        if view is None:
+            return
+        doc = view.get_document()
+        if doc is None:
+            return
+
+        # Build language list from BCP47 common languages + any installed ones
+        langs: list[tuple[str, str]] = [
+            ("en-US", "English (United States)"),
+            ("en-GB", "English (United Kingdom)"),
+            ("en-AU", "English (Australia)"),
+            ("en-ZA", "English (South Africa)"),
+            ("af-ZA", "Afrikaans"),
+            ("ar-SA", "Arabic"),
+            ("bg-BG", "Bulgarian"),
+            ("cs-CZ", "Czech"),
+            ("da-DK", "Danish"),
+            ("de-DE", "German (Germany)"),
+            ("el-GR", "Greek"),
+            ("es-ES", "Spanish (Spain)"),
+            ("es-MX", "Spanish (Mexico)"),
+            ("fi-FI", "Finnish"),
+            ("fr-FR", "French (France)"),
+            ("fr-CA", "French (Canada)"),
+            ("he-IL", "Hebrew"),
+            ("hi-IN", "Hindi"),
+            ("hr-HR", "Croatian"),
+            ("hu-HU", "Hungarian"),
+            ("id-ID", "Indonesian"),
+            ("it-IT", "Italian"),
+            ("ja-JP", "Japanese"),
+            ("ko-KR", "Korean"),
+            ("nb-NO", "Norwegian"),
+            ("nl-NL", "Dutch"),
+            ("pl-PL", "Polish"),
+            ("pt-BR", "Portuguese (Brazil)"),
+            ("pt-PT", "Portuguese (Portugal)"),
+            ("ro-RO", "Romanian"),
+            ("ru-RU", "Russian"),
+            ("sk-SK", "Slovak"),
+            ("sl-SI", "Slovenian"),
+            ("sv-SE", "Swedish"),
+            ("th-TH", "Thai"),
+            ("tr-TR", "Turkish"),
+            ("uk-UA", "Ukrainian"),
+            ("vi-VN", "Vietnamese"),
+            ("zh-CN", "Chinese (Simplified)"),
+            ("zh-TW", "Chinese (Traditional)"),
+        ]
+        # Try to enrich from DB installed languages
+        try:
+            db_langs = self._db.get_installed_languages()
+            existing_tags = {bcp47 for bcp47, _ in langs}
+            for row in db_langs:
+                tag  = row.get("bcp47_tag", "")
+                name = row.get("display_name", tag)
+                if tag and tag not in existing_tags:
+                    langs.append((tag, name))
+                    existing_tags.add(tag)
+        except Exception:
+            pass
+
+        choices = [f"{name} ({tag})" for tag, name in langs]
+        # Pre-select based on current document/page language
+        current_lang = ""
+        try:
+            dom = getattr(doc, "dom", None)
+            if dom:
+                idx  = getattr(doc, "current_page_index", 0)
+                pages = getattr(dom, "pages", [])
+                if 0 <= idx < len(pages):
+                    current_lang = pages[idx].lang or dom.lang or "en-US"
+                else:
+                    current_lang = dom.lang or "en-US"
+        except Exception:
+            current_lang = "en-US"
+
+        default_sel = 0
+        for i, (tag, _) in enumerate(langs):
+            if tag == current_lang:
+                default_sel = i
+                break
+
+        dlg = wx.SingleChoiceDialog(
+            self,
+            "Select the language for the selected paragraphs\n"
+            "(affects spell checking and speech synthesis):",
+            "Format > Language",
+            choices,
+        )
+        dlg.SetSelection(default_sel)
+        if dlg.ShowModal() == wx.ID_OK:
+            sel_idx = dlg.GetSelection()
+            chosen_tag = langs[sel_idx][0]
+            # Apply to DOM blocks on the current page
+            try:
+                dom = getattr(doc, "dom", None)
+                if dom:
+                    idx   = getattr(doc, "current_page_index", 0)
+                    pages = getattr(dom, "pages", [])
+                    if 0 <= idx < len(pages):
+                        editor = view.get_editor()
+                        sel_start, sel_end = (editor.GetSelection()
+                                              if editor else (0, 0))
+                        # Tag all blocks if no selection, else tag blocks
+                        # that overlap the selection range
+                        page = pages[idx]
+                        tagged = 0
+                        for block in page.blocks:
+                            block.lang = chosen_tag
+                            tagged += 1
+                        if tagged:
+                            self._statusbar.set_status(
+                                f"Language set to {langs[sel_idx][1]} "
+                                f"({chosen_tag}) on {tagged} block(s)."
+                            )
+            except Exception as exc:
+                wx.MessageBox(
+                    f"Could not apply language to document blocks:\n{exc}",
+                    APP_NAME, wx.OK | wx.ICON_ERROR, self,
+                )
+        dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Format > Change Case
+    # ------------------------------------------------------------------
+
+    def on_format_case_upper(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e:
+            e.change_case("upper")
+
+    def on_format_case_lower(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e:
+            e.change_case("lower")
+
+    def on_format_case_title(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e:
+            e.change_case("title")
+
+    def on_format_case_sentence(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e:
+            e.change_case("sentence")
+
+    def on_format_case_toggle(self, _event=None) -> None:
+        e = self._get_active_editor()
+        if e:
+            e.change_case("toggle")
+
+    # ------------------------------------------------------------------
+    # Tools > Sort
+    # ------------------------------------------------------------------
+
+    def on_tools_sort(self, _event=None) -> None:
+        """Open Sort dialog and sort the selected (or all) lines."""
+        editor = self._get_active_editor()
+        if not editor:
+            return
+        from arcscan.dialogs import SortDialog
+        dlg = SortDialog(self)
+        if dlg.ShowModal() == wx.ID_OK:
+            editor.sort_lines(dlg.get_direction(), dlg.get_type())
+        dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Tools > Clip List
+    # ------------------------------------------------------------------
+
+    def on_clips_manage(self, _event=None) -> None:
+        """Open the Clip List management dialog."""
+        from arcscan.dialogs import ClipListDialog
+        dlg = ClipListDialog(self, self._db)
+        if dlg.ShowModal() == wx.ID_OK:
+            content = dlg.get_insert_content()
+            if content:
+                editor = self._get_active_editor()
+                if editor:
+                    editor.WriteText(content)
+        dlg.Destroy()
+
+    def on_clips_quick_insert(self, _event=None) -> None:
+        """Show a quick-pick list of clips and insert the chosen one."""
+        clips = self._db.get_all_clips()
+        if not clips:
+            self._statusbar.set_status(
+                "No clips stored. Use Tools > Clip List… to add clips.")
+            return
+        names = [c["name"] for c in clips]
+        dlg = wx.SingleChoiceDialog(
+            self, "Select a clip to insert:", "Insert Clip", names)
+        if dlg.ShowModal() == wx.ID_OK:
+            content = clips[dlg.GetSelection()]["content"]
+            editor  = self._get_active_editor()
+            if editor:
+                editor.WriteText(content)
+        dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Insert > Bookmarks
+    # ------------------------------------------------------------------
+
+    def _doc_path_for_bookmarks(self) -> str:
+        """Return a stable key for the current document (path or tab title)."""
+        view = self._get_active_view()
+        if not view:
+            return ""
+        doc = view.get_document()
+        return doc.path or f"__unsaved__{id(doc)}"
+
+    def on_bookmark_insert(self, _event=None) -> None:
+        """Prompt for a bookmark name and store it at the current position."""
+        view = self._get_active_view()
+        if not view:
+            return
+        editor  = view.get_editor()
+        doc     = view.get_document()
+        doc_key = self._doc_path_for_bookmarks()
+        dlg = wx.TextEntryDialog(
+            self, "Bookmark name:", "Insert Bookmark", "")
+        if dlg.ShowModal() == wx.ID_OK:
+            name = dlg.GetValue().strip()
+            if name:
+                self._db.add_bookmark(
+                    doc_key,
+                    doc.current_page_index,
+                    editor.GetInsertionPoint(),
+                    name,
+                )
+                self._statusbar.set_status(f"Bookmark '{name}' set.")
+        dlg.Destroy()
+
+    def on_bookmark_next(self, _event=None) -> None:
+        """Jump to the next bookmark after the current position."""
+        self._navigate_bookmark(forward=True)
+
+    def on_bookmark_prev(self, _event=None) -> None:
+        """Jump to the bookmark before the current position."""
+        self._navigate_bookmark(forward=False)
+
+    def _navigate_bookmark(self, forward: bool) -> None:
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        bms     = self._db.get_bookmarks(doc_key)
+        if not bms:
+            self._statusbar.set_status("No bookmarks in this document.")
+            return
+        doc    = view.get_document()
+        editor = view.get_editor()
+        cur_page = doc.current_page_index
+        cur_pos  = editor.GetInsertionPoint()
+
+        def _key(bm):
+            return (bm["page_idx"], bm["char_pos"])
+
+        cur_key = (cur_page, cur_pos)
+        if forward:
+            candidates = [bm for bm in bms if _key(bm) > cur_key]
+            if not candidates:
+                candidates = bms   # wrap around
+            target = min(candidates, key=_key)
+        else:
+            candidates = [bm for bm in bms if _key(bm) < cur_key]
+            if not candidates:
+                candidates = bms
+            target = max(candidates, key=_key)
+
+        view.go_to_page(target["page_idx"])
+        view.get_editor().SetInsertionPoint(target["char_pos"])
+        self._statusbar.set_status(f"Bookmark: {target['name']}")
+
+    def on_bookmark_goto(self, _event=None) -> None:
+        """Show a list of bookmarks and jump to the chosen one."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        bms     = self._db.get_bookmarks(doc_key)
+        if not bms:
+            self._statusbar.set_status("No bookmarks in this document.")
+            return
+        names = [bm["name"] for bm in bms]
+        dlg   = wx.SingleChoiceDialog(
+            self, "Select a bookmark to go to:", "Go to Bookmark", names)
+        if dlg.ShowModal() == wx.ID_OK:
+            bm = bms[dlg.GetSelection()]
+            view.go_to_page(bm["page_idx"])
+            view.get_editor().SetInsertionPoint(bm["char_pos"])
+            self._statusbar.set_status(f"Bookmark: {bm['name']}")
+        dlg.Destroy()
+
+    def on_bookmark_list(self, _event=None) -> None:
+        """Open the bookmark manager dialog."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        bms     = self._db.get_bookmarks(doc_key)
+        from arcscan.dialogs import BookmarkListDialog
+        dlg = BookmarkListDialog(self, bms)
+        rc  = dlg.ShowModal()
+        if rc == wx.ID_OK:
+            nav = dlg.get_navigate_to()
+            if nav:
+                view.go_to_page(nav[0])
+                view.get_editor().SetInsertionPoint(nav[1])
+        elif rc == wx.ID_DELETE:
+            bid = dlg.get_delete_id()
+            if bid is not None:
+                self._db.delete_bookmark(bid)
+                self._statusbar.set_status("Bookmark deleted.")
+        dlg.Destroy()
+
+    def on_bookmark_delete(self, _event=None) -> None:
+        """Delete the bookmark at or nearest to the current position."""
+        self.on_bookmark_list()
+
+    # ------------------------------------------------------------------
+    # Insert > Notes
+    # ------------------------------------------------------------------
+
+    def on_note_insert(self, _event=None) -> None:
+        """Attach a note at the current cursor position."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc    = view.get_document()
+        editor = view.get_editor()
+        from arcscan.dialogs import AnnotationDialog
+        dlg = AnnotationDialog(self, dialog_title="Insert Note")
+        if dlg.ShowModal() == wx.ID_OK:
+            title   = dlg.get_title()
+            content = dlg.get_content()
+            if content:
+                doc_key  = self._doc_path_for_bookmarks()
+                page_idx = doc.current_page_index
+                char_pos = editor.GetInsertionPoint()
+                self._db.add_note(doc_key, page_idx, char_pos, title, content)
+                # Insert a small marker at the cursor
+                editor.WriteText("⚓")
+                self._statusbar.set_status("Note inserted.")
+        dlg.Destroy()
+
+    def on_note_next(self, _event=None) -> None:
+        self._navigate_note(forward=True)
+
+    def on_note_prev(self, _event=None) -> None:
+        self._navigate_note(forward=False)
+
+    def _navigate_note(self, forward: bool) -> None:
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        notes   = self._db.get_notes(doc_key)
+        if not notes:
+            self._statusbar.set_status("No notes in this document.")
+            return
+        doc    = view.get_document()
+        editor = view.get_editor()
+        cur_key = (doc.current_page_index, editor.GetInsertionPoint())
+
+        def _key(n):
+            return (n["page_idx"], n["char_pos"])
+
+        if forward:
+            candidates = [n for n in notes if _key(n) > cur_key] or notes
+            target = min(candidates, key=_key)
+        else:
+            candidates = [n for n in notes if _key(n) < cur_key] or notes
+            target = max(candidates, key=_key)
+
+        view.go_to_page(target["page_idx"])
+        view.get_editor().SetInsertionPoint(target["char_pos"])
+        self._statusbar.set_status(
+            f"Note: {target['title'] or '(untitled)'}")
+
+    def on_note_goto(self, _event=None) -> None:
+        """Show note titles and jump to the chosen one."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        notes   = self._db.get_notes(doc_key)
+        if not notes:
+            self._statusbar.set_status("No notes in this document.")
+            return
+        names = [n["title"] or f"(page {n['page_idx']+1})" for n in notes]
+        dlg   = wx.SingleChoiceDialog(
+            self, "Select a note to go to:", "Go to Note", names)
+        if dlg.ShowModal() == wx.ID_OK:
+            note = notes[dlg.GetSelection()]
+            view.go_to_page(note["page_idx"])
+            view.get_editor().SetInsertionPoint(note["char_pos"])
+        dlg.Destroy()
+
+    def on_note_modify(self, _event=None) -> None:
+        """Open the note nearest the cursor for editing."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        notes   = self._db.get_notes(doc_key)
+        if not notes:
+            self._statusbar.set_status("No notes in this document.")
+            return
+        # Pick the closest note to the current position
+        doc    = view.get_document()
+        editor = view.get_editor()
+        cur_key = (doc.current_page_index, editor.GetInsertionPoint())
+        note = min(notes,
+                   key=lambda n: abs(n["page_idx"] - cur_key[0]) * 100000
+                               + abs(n["char_pos"] - cur_key[1]))
+        from arcscan.dialogs import AnnotationDialog
+        dlg = AnnotationDialog(
+            self,
+            title=note["title"],
+            content=note["content"],
+            dialog_title="Modify Note",
+        )
+        if dlg.ShowModal() == wx.ID_OK:
+            self._db.update_note(note["id"], dlg.get_title(), dlg.get_content())
+            self._statusbar.set_status("Note updated.")
+        dlg.Destroy()
+
+    def on_note_list(self, _event=None) -> None:
+        """Open the Notes manager dialog."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key = self._doc_path_for_bookmarks()
+        notes   = self._db.get_notes(doc_key)
+        from arcscan.dialogs import AnnotationsListDialog
+        dlg = AnnotationsListDialog(self, notes)
+        rc  = dlg.ShowModal()
+        if rc == wx.ID_OK:
+            nav = dlg.get_navigate_to()
+            if nav:
+                view.go_to_page(nav[0])
+                view.get_editor().SetInsertionPoint(nav[1])
+        elif rc == wx.ID_EDIT:
+            note = dlg.get_modify_note()
+            if note:
+                from arcscan.dialogs import AnnotationDialog
+                edlg = AnnotationDialog(
+                    self,
+                    title=note["title"],
+                    content=note["content"],
+                    dialog_title="Modify Note",
+                )
+                if edlg.ShowModal() == wx.ID_OK:
+                    self._db.update_note(
+                        note["id"], edlg.get_title(), edlg.get_content())
+                edlg.Destroy()
+        elif rc == wx.ID_DELETE:
+            nid = dlg.get_delete_id()
+            if nid is not None:
+                self._db.delete_note(nid)
+                self._statusbar.set_status("Note deleted.")
+        dlg.Destroy()
+
+    def on_note_delete(self, _event=None) -> None:
+        """Delete the note nearest the current cursor."""
+        self.on_note_list()
+
+    # ------------------------------------------------------------------
+    # Review > Comments
+    # ------------------------------------------------------------------
+
+    def on_comment_insert(self, _event=None) -> None:
+        """Attach a comment to the current selection."""
+        view = self._get_active_view()
+        if not view:
+            return
+        editor  = view.get_editor()
+        doc     = view.get_document()
+        doc_key = self._doc_path_for_bookmarks()
+        sel_start, sel_end = editor.GetSelection()
+        author = self._db.get_setting("review.author_name", "")
+        from arcscan.dialogs import CommentDialog
+        dlg = CommentDialog(self, author=author, dialog_title="Insert Comment")
+        if dlg.ShowModal() == wx.ID_OK:
+            content = dlg.get_content()
+            author  = dlg.get_author()
+            if content:
+                self._db.set_setting("review.author_name", author)
+                self._db.add_comment(
+                    doc_key,
+                    doc.current_page_index,
+                    sel_start,
+                    sel_end,
+                    author,
+                    content,
+                )
+                # Highlight the commented range in yellow
+                if sel_start != sel_end:
+                    attr = wx.TextAttr()
+                    attr.SetBackgroundColour(wx.Colour(255, 255, 150))
+                    editor.SetStyle(sel_start, sel_end, attr)
+                self._statusbar.set_status("Comment added.")
+        dlg.Destroy()
+
+    def on_comment_next(self, _event=None) -> None:
+        self._navigate_comment(forward=True)
+
+    def on_comment_prev(self, _event=None) -> None:
+        self._navigate_comment(forward=False)
+
+    def _navigate_comment(self, forward: bool) -> None:
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key  = self._doc_path_for_bookmarks()
+        comments = self._db.get_comments(doc_key)
+        if not comments:
+            self._statusbar.set_status("No comments in this document.")
+            return
+        doc    = view.get_document()
+        editor = view.get_editor()
+        cur_key = (doc.current_page_index, editor.GetInsertionPoint())
+
+        def _key(c):
+            return (c["page_idx"], c["sel_start"])
+
+        if forward:
+            candidates = [c for c in comments if _key(c) > cur_key] or comments
+            target = min(candidates, key=_key)
+        else:
+            candidates = [c for c in comments if _key(c) < cur_key] or comments
+            target = max(candidates, key=_key)
+
+        view.go_to_page(target["page_idx"])
+        view.get_editor().SetInsertionPoint(target["sel_start"])
+        self._statusbar.set_status(
+            f"Comment by {target['author'] or 'unknown'}: "
+            f"{target['content'][:60]}")
+
+    def on_comment_list(self, _event=None) -> None:
+        """Open the Comments manager dialog."""
+        view = self._get_active_view()
+        if not view:
+            return
+        doc_key  = self._doc_path_for_bookmarks()
+        comments = self._db.get_comments(doc_key)
+        from arcscan.dialogs import CommentsListDialog
+        dlg = CommentsListDialog(self, comments)
+        rc  = dlg.ShowModal()
+        if rc == wx.ID_OK:
+            nav = dlg.get_navigate_to()
+            if nav:
+                view.go_to_page(nav[0])
+                view.get_editor().SetInsertionPoint(nav[1])
+        elif rc == wx.ID_DELETE:
+            cid = dlg.get_delete_id()
+            if cid is not None:
+                self._db.delete_comment(cid)
+                self._statusbar.set_status("Comment deleted.")
+        dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Help > About
+    # ------------------------------------------------------------------
+
     def on_help_about(self, _event=None) -> None:
         info = wx.adv.AboutDialogInfo()
         info.SetName(APP_NAME)
@@ -2408,3 +3515,39 @@ class MainFrame(wx.Frame):
             "Released under the licence included with this distribution."
         )
         wx.adv.AboutBox(info, self)
+
+    # ------------------------------------------------------------------
+    # Keyboard-manager dispatch aliases
+    # The keyboard manager calls getattr(frame, "on_" + feature.replace(".", "_")).
+    # Where the feature category prefix differs from the handler prefix,
+    # add thin aliases so both the menu bindings and the keyboard manager work.
+    # ------------------------------------------------------------------
+
+    # tools.clips_manage → on_tools_clips_manage
+    def on_tools_clips_manage(self, _event=None) -> None:
+        self.on_clips_manage(_event)
+
+    # tools.clips_quick_insert → on_tools_clips_quick_insert
+    def on_tools_clips_quick_insert(self, _event=None) -> None:
+        self.on_clips_quick_insert(_event)
+
+    # review.comment_insert → on_review_comment_insert
+    def on_review_comment_insert(self, _event=None) -> None:
+        self.on_comment_insert(_event)
+
+    # review.comment_next → on_review_comment_next
+    def on_review_comment_next(self, _event=None) -> None:
+        self.on_comment_next(_event)
+
+    # review.comment_prev → on_review_comment_prev
+    def on_review_comment_prev(self, _event=None) -> None:
+        self.on_comment_prev(_event)
+
+    # review.comment_list → on_review_comment_list
+    def on_review_comment_list(self, _event=None) -> None:
+        self.on_comment_list(_event)
+
+    # review.comment_delete → on_review_comment_delete
+    def on_review_comment_delete(self, _event=None) -> None:
+        # Reuse the list dialog which offers delete
+        self.on_comment_list(_event)

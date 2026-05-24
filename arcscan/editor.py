@@ -32,6 +32,14 @@ _PFN_ARABIC       = 0x0002
 _PFN_LCLETTER     = 0x0003
 _PFN_UCLETTER     = 0x0004
 _PFN_LCROMAN      = 0x0005
+_PFM_TABSTOPS     = 0x00000010   # rgxTabs field of PARAFORMAT2
+
+# Tab alignment codes (stored in high byte of each rgxTabs entry)
+_PFT_LEFT         = 0   # Left-aligned tab (default)
+_PFT_RIGHT        = 2   # Right-aligned tab
+_PFT_CENTER       = 1   # Centered tab
+_PFT_DECIMAL      = 3   # Decimal-aligned tab
+_PFT_BAR          = 4   # Bar tab (vertical line marker)
 
 # Character formatting constants (EM_GETCHARFORMAT / EM_SETCHARFORMAT)
 _EM_GETCHARFORMAT = 0x043A   # WM_USER + 58
@@ -449,7 +457,18 @@ class ArcScanEditor(wx.TextCtrl):
         self.SetStyle(start, end, attr)
 
     def apply_named_style(self, name: str) -> None:
-        """No-op: named paragraph styles are not supported by wx.TextCtrl."""
+        """Apply the named paragraph style from the global StyleRegistry.
+
+        Looks up the style by *name*, builds a :class:`wx.TextAttr` from its
+        font/alignment properties, and applies it to the current selection
+        (or the whole paragraph when nothing is selected).
+        """
+        try:
+            from arcscan.styles import StyleRegistry
+            registry = StyleRegistry()
+            registry.apply_style(self, name)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Find and Replace (Phase 4)
@@ -965,6 +984,201 @@ class ArcScanEditor(wx.TextCtrl):
                 self.GetHandle(), _EM_SETCHARFORMAT, _SCF_SELECTION,
                 _ctypes.byref(cf)
             )
+
+    # ------------------------------------------------------------------
+    # Navigation helpers
+    # ------------------------------------------------------------------
+
+    def go_to_line(self, line_number: int) -> None:
+        """Move the caret to the beginning of *line_number* (1-based)."""
+        text = self.GetValue()
+        lines = text.split('\n')
+        n = len(lines)
+        idx = max(0, min(line_number - 1, n - 1))
+        pos = sum(len(lines[i]) + 1 for i in range(idx))
+        pos = min(pos, len(text))
+        self.SetInsertionPoint(pos)
+        self.ShowPosition(pos)
+
+    # ------------------------------------------------------------------
+    # Change Case
+    # ------------------------------------------------------------------
+
+    def change_case(self, mode: str) -> None:
+        """Transform the case of the selected text.
+
+        *mode* is one of ``"upper"``, ``"lower"``, ``"title"``,
+        ``"sentence"``, or ``"toggle"``.  If no text is selected the
+        method silently returns.
+
+        Note: this replaces the selection with plain text (formatting is
+        not preserved within the replaced range).
+        """
+        import re as _re
+        start, end = self.GetSelection()
+        if start == end:
+            return
+        text = self.GetStringSelection()
+        if not text:
+            return
+
+        if mode == "upper":
+            new_text = text.upper()
+        elif mode == "lower":
+            new_text = text.lower()
+        elif mode == "title":
+            new_text = text.title()
+        elif mode == "sentence":
+            # Lowercase everything, then capitalise after sentence-ending
+            # punctuation and at the very start.
+            lowered = text.lower()
+            new_text = _re.sub(
+                r'((?:^|(?<=[.!?])\s+)\S)',
+                lambda m: m.group().upper(),
+                lowered,
+            )
+        elif mode == "toggle":
+            new_text = text.swapcase()
+        else:
+            return
+
+        self.Replace(start, end, new_text)
+
+    # ------------------------------------------------------------------
+    # Sort lines
+    # ------------------------------------------------------------------
+
+    def sort_lines(self, direction: str = "asc",
+                   sort_type: str = "alpha") -> None:
+        """Sort the selected lines (or all lines if nothing is selected).
+
+        *direction* is ``"asc"`` or ``"desc"``.
+        *sort_type* is ``"alpha"`` (case-insensitive) or ``"numeric"``.
+        """
+        start, end = self.GetSelection()
+        if start == end:
+            start, end = 0, self.GetLastPosition()
+
+        text = self.GetRange(start, end)
+        # Preserve trailing newline if present
+        trailing = "\n" if text.endswith("\n") else ""
+        if trailing:
+            text = text[:-1]
+
+        lines = text.split("\n")
+
+        def _num_key(line: str) -> float:
+            stripped = line.strip()
+            try:
+                return float(stripped)
+            except ValueError:
+                return float('inf')
+
+        key_fn = _num_key if sort_type == "numeric" else str.casefold
+        lines.sort(key=key_fn, reverse=(direction == "desc"))
+        self.Replace(start, end, "\n".join(lines) + trailing)
+
+    # ------------------------------------------------------------------
+    # Section / column breaks
+    # ------------------------------------------------------------------
+
+    def insert_section_break(self) -> bool:
+        """Insert an RTF section break (\\sect) at the cursor."""
+        return self._stream_rtf_at_selection(b"{\\rtf1\\ansi \\sect\\sectd\\par }")
+
+    def insert_column_break(self) -> bool:
+        """Insert an RTF column break (\\column) at the cursor."""
+        return self._stream_rtf_at_selection(b"{\\rtf1\\ansi \\column\\par }")
+
+    # ------------------------------------------------------------------
+    # Tab stops (PARAFORMAT2)
+    # ------------------------------------------------------------------
+
+    def get_tab_stops(self) -> list[tuple[int, int]]:
+        """Return the paragraph's current tab stops as a list of (twips, align) tuples.
+
+        *twips* is the tab-stop position (1 inch = 1440 twips).
+        *align* is one of the ``_PFT_*`` constants (0=left, 1=center,
+        2=right, 3=decimal, 4=bar).
+        """
+        pf = _PARAFORMAT2()
+        pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
+        pf.dwMask = _PFM_TABSTOPS
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_GETPARAFORMAT, 0, _ctypes.byref(pf)
+        )
+        count = max(0, min(pf.cTabCount, 32))
+        return [
+            (pf.rgxTabs[i] & 0x00FFFFFF, (pf.rgxTabs[i] >> 24) & 0x0F)
+            for i in range(count)
+        ]
+
+    def set_tab_stops(self, stops: list[tuple[int, int]]) -> None:
+        """Apply *stops* — a list of (twips, align) tuples — to the current paragraph.
+
+        Stops must be in ascending order of position.  The maximum number
+        of tab stops supported by RICHEDIT50W is 32.
+        """
+        pf = _PARAFORMAT2()
+        pf.cbSize   = _ctypes.sizeof(_PARAFORMAT2)
+        pf.dwMask   = _PFM_TABSTOPS
+        pf.cTabCount = min(len(stops), 32)
+        for i, (pos, align) in enumerate(stops[:32]):
+            pf.rgxTabs[i] = (int(pos) & 0x00FFFFFF) | ((int(align) & 0x0F) << 24)
+        _ctypes.windll.user32.SendMessageW(
+            self.GetHandle(), _EM_SETPARAFORMAT, 0, _ctypes.byref(pf)
+        )
+
+    # ------------------------------------------------------------------
+    # Paste helpers
+    # ------------------------------------------------------------------
+
+    def paste_plain_text(self) -> None:
+        """Paste clipboard text without any formatting."""
+        if wx.TheClipboard.Open():
+            obj = wx.TextDataObject()
+            if wx.TheClipboard.GetData(obj):
+                start, end = self.GetSelection()
+                if start != end:
+                    self.Replace(start, end, obj.GetText())
+                else:
+                    self.WriteText(obj.GetText())
+            wx.TheClipboard.Close()
+
+    def paste_format(self, fmt: wx.DataFormat) -> None:
+        """Paste clipboard data in a specific *fmt* format."""
+        if fmt == wx.DataFormat(wx.DF_TEXT) or fmt == wx.DataFormat(wx.DF_UNICODETEXT):
+            self.paste_plain_text()
+            return
+        # For RTF: use the existing _stream_rtf_at_selection via clipboard
+        if fmt == wx.DataFormat("Rich Text Format"):
+            # Already have RTF on clipboard — just send EM_PASTESPECIAL
+            hwnd = self.GetHandle()
+            if not hwnd:
+                return
+            import ctypes as _ct
+            _u32 = _ct.WinDLL("user32")
+            _u32.RegisterClipboardFormatW.argtypes = [_ct.c_wchar_p]
+            _u32.RegisterClipboardFormatW.restype  = _ct.c_uint
+            _u32.SendMessageW.argtypes = [
+                _ct.c_void_p, _ct.c_uint, _ct.c_size_t, _ct.c_ssize_t,
+            ]
+            _u32.SendMessageW.restype = _ct.c_ssize_t
+            CF_RTF = _u32.RegisterClipboardFormatW("Rich Text Format")
+            _u32.SendMessageW(hwnd, 0x0440, CF_RTF, 0)  # EM_PASTESPECIAL
+            return
+        # For bitmap: WM_PASTE (control reads CF_BITMAP / CF_DIB automatically)
+        if fmt == wx.DataFormat(wx.DF_BITMAP):
+            import ctypes as _ct
+            _u32 = _ct.WinDLL("user32")
+            _u32.SendMessageW.argtypes = [
+                _ct.c_void_p, _ct.c_uint, _ct.c_size_t, _ct.c_ssize_t,
+            ]
+            _u32.SendMessageW.restype = _ct.c_ssize_t
+            _u32.SendMessageW(self.GetHandle(), 0x0302, 0, 0)  # WM_PASTE
+            return
+        # Fallback: let wx handle it
+        self.Paste()
 
     # ------------------------------------------------------------------
     # Internal event handlers

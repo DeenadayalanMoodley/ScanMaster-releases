@@ -44,6 +44,7 @@ class PageSidebar(wx.Panel):
         self._list = wx.ListBox(self, style=wx.LB_SINGLE | wx.LB_NEEDED_SB)
         self._list.SetName("Page List")
         self._list.Bind(wx.EVT_LISTBOX, self._on_page_selected)
+        self._list.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
         sizer.Add(self._list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
 
         self._slider = wx.Slider(
@@ -53,6 +54,7 @@ class PageSidebar(wx.Panel):
         )
         self._slider.SetName("Page Navigation Slider")
         self._slider.Bind(wx.EVT_SLIDER, self._on_slider)
+        self._slider.Bind(wx.EVT_CHAR_HOOK, self._on_char_hook)
         sizer.Add(self._slider, 0, wx.EXPAND | wx.ALL, 4)
 
         self.SetSizer(sizer)
@@ -125,3 +127,33 @@ class PageSidebar(wx.Panel):
         editor = self._doc_view.get_editor()
         editor.SetInsertionPoint(0)
         editor.SetFocus()
+
+    def _on_char_hook(self, event: wx.KeyEvent) -> None:
+        """Intercept Tab / Shift+Tab to cycle focus within the sidebar.
+
+        Without this handler, wxPython's default Tab traversal would move
+        focus outside the sidebar to the next panel in the Z-order (the editor).
+        Tab cycles: Page List → Navigation Slider → Page List.
+        Shift+Tab reverses the cycle.
+        """
+        key = event.GetKeyCode()
+        if key != wx.WXK_TAB:
+            event.Skip()
+            return
+
+        focused = wx.Window.FindFocus()
+        controls = [self._list, self._slider]
+
+        if event.ShiftDown():
+            # Shift+Tab — move backward
+            if focused == self._list:
+                self._slider.SetFocus()
+            else:
+                self._list.SetFocus()
+        else:
+            # Tab — move forward
+            if focused == self._slider:
+                self._list.SetFocus()
+            else:
+                self._slider.SetFocus()
+        # Do NOT call event.Skip() — prevents focus escaping the sidebar

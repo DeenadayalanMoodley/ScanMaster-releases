@@ -23,11 +23,16 @@ pytesseract>=0.3.10
 # paddleocr>=2.7.0
 
 # OCR — Windows.Media.Ocr via WinRT (optional; Windows 10+ built-in, no install required)
+# TTS — Windows.Media.SpeechSynthesis via WinRT (optional; OneCore/neural voices)
 winrt-Windows.Foundation>=3.2.0
 winrt-Windows.Foundation.Collections>=3.2.0
 winrt-Windows.Globalization>=3.2.0
 winrt-Windows.Graphics.Imaging>=3.2.0
+winrt-Windows.Media>=3.2.0
+winrt-Windows.Media.Core>=3.2.0
 winrt-Windows.Media.Ocr>=3.2.0
+winrt-Windows.Media.SpeechSynthesis>=3.2.0
+winrt-Windows.Storage>=3.2.0
 winrt-Windows.Storage.Streams>=3.2.0
 
 # Camera capture

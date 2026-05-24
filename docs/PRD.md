@@ -1,7 +1,7 @@
 # ArcScan — Product Requirements Document
 
-**Version:** 1.6
-**Date:** 2026-04-04
+**Version:** 1.7
+**Date:** 2026-05-24
 **Status:** Active
 **Owner:** Deenadayalan Moodley
 
@@ -16,6 +16,7 @@
 | 1.4 | 2026-04-04 | Phase P + Phase 5 scope: ArcScan XML native format (.axf), multi-format import/export (DOCX, ODT, PDF, CHM, images), scanning via WIA + OCR, portable distribution (no registry, run from USB) |
 | 1.5 | 2026-04-04 | Phase 4 complete; Preferences > Spelling tab enhanced with in-app Hunspell dictionary downloader (LibreOffice dictionaries source, threaded download, auto-disable when already installed) |
 | 1.6 | 2026-04-04 | Phase 4 bug fixes: Download button was always disabled (language list only contained installed languages); dictionary install directory lookup crashed on pyenchant 3.x (missing API) |
+| 1.7 | 2026-05-24 | Phase DOM + Phase NEXT: native XML DOM format (.asdx ZIP container); arcscan/dom.py; unified importer/exporter; XSLT accessibility templates (screen reader, low vision, dyslexia, high contrast); Speech Rate/Volume/Pitch submenus; Insert > Speech Tags (SSML prosody, voice, emphasis, break, phoneme, say-as, lang, mark); element-based speech styling per profile; WinRT OneCore TTS backend (Windows 10+ neural voices); DOM-aware SSML builder with per-block/per-run language switching; RTF-to-plain bug fix in continuous view; 15 new editor features (bookmarks, notes, change case, sort, date/time, equation, tabs dialog, section/column breaks, comments, clip list, paste plain/special, go to line, insert object stub); Edit > Selection submenu (6 page-selection modes + page marker); Review menu (comments); Format > Borders & Shading; Format > Language; View > Template submenu; PageReorderDialog; BordersShadingDialog; TemplateDialog; WinRT voice tree in Speech Settings |
 
 ---
 
@@ -239,10 +240,14 @@ These requirements are non-negotiable and apply to every UI component.
 |---|---|
 | 1 — Accessible Shell (done) | Project structure, all menus, two toolbars, status bar, native RICHEDIT50W editor, file open/save, RTF format, PRD, plan prompt |
 | 2 — Full Formatting (done) | Fix all broken format handlers; bold/italic/underline/strikethrough/font/paragraph via TE_RICH2 API; bullets via EM_SETPARAFORMAT; named styles with user-creatable styles; toolbar font population; EVT_UPDATE_UI sync; file-type enforcement on Save As; Format menu check state via EVT_MENU_OPEN; ctypes byref fix |
-| 3 — Rich Content (next) | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
+| 3 — Rich Content (done) | Table insertion (custom RTF), image insertion, footnotes/endnotes, hyperlinks, symbols |
 | 4 — Core Editing Tools (done) | Find & Replace dialog, spell check (pyenchant), word count dialog, Preferences dialog with in-app dictionary downloader |
-| P — Portability Foundation | `wx.Config` to `wx.FileConfig` (`arcscan.ini`); `utils/app_paths.py`; `find_tool()` sidecar pattern; PyInstaller spec; no registry writes |
-| 5 — XML Format + Multi-Format + Scanning | ArcScanDocument model; `.axf` ZIP container (native format); format dispatch layer; DOCX/ODT/PDF/CHM import and export; image file opening; Scan menu + WIA scanning + OCR (pytesseract) |
+| P — Portability Foundation (done) | `wx.Config` to `wx.FileConfig` (`arcscan.ini`); `utils/app_paths.py`; `find_tool()` sidecar pattern; PyInstaller spec; no registry writes |
+| 5 — XML Format + Multi-Format + Scanning (done) | ArcScanDocument model; `.axf` ZIP container (native format); format dispatch layer; DOCX/ODT/PDF/CHM import and export; image file opening; Scan menu + WIA scanning + OCR (pytesseract) |
+| SCAN-2 — Advanced Scanning (done) | Background scanning threads, timed countdown scan, OcrRunnerDialog, PdfImportDialog, PageSelectionPanel with marker, Windows OCR (WinRT), image preprocessing pipeline, regex in text dialogs |
+| SCAN-3 — Scanner Diagnostics + Continuous View (done) | WIA HRESULT friendly errors, continuous document view, cursor-at-page-start fix, splash screen, copyright update |
+| DOM — Native XML + Speech + Import/Export (done) | arcscan/dom.py DOM; .asdx ZIP container; unified importer/exporter; XSLT templates; Speech Rate/Volume/Pitch; Insert > Speech Tags (SSML); element speech styles; WinRT TTS backend; DOM SSML builder; multi-lingual document support; Format Language; View Template |
+| NEXT — 15 Editor Features (done) | Bookmarks, Notes, Change Case, Sort, Date & Time, Equation, Object, Tabs dialog, Section/Column breaks, Comments (Review menu), Clip List, Paste Plain/Special, Go to Line, Edit > Selection submenu, page marker |
 | 6 — Print & Export | Print, Print Preview, Page Setup; HTML export via Pandoc |
 | 7 — Document Structure | Outline view, document themes, table of contents |
 | 8 — QA & Accessibility Audit | Screen reader testing matrix (Narrator, NVDA, JAWS), WCAG 2.1 AA audit, bug fixes |

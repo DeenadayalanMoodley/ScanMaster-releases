@@ -176,6 +176,22 @@ ID_FILE_CLOSE_TAB = wx.NewIdRef()
 ID_EDIT_GO_TO_PAGE = wx.NewIdRef()
 
 # ---------------------------------------------------------------------------
+# View menu — document (tab) navigation
+# ---------------------------------------------------------------------------
+ID_VIEW_NEXT_DOCUMENT = wx.NewIdRef()   # Switch to next open document tab
+ID_VIEW_PREV_DOCUMENT = wx.NewIdRef()   # Switch to previous open document tab
+
+# ---------------------------------------------------------------------------
+# Edit menu — Selection submenu
+# ---------------------------------------------------------------------------
+ID_EDIT_SELECT_CURRENT_PAGE  = wx.NewIdRef()   # Set page selection to current page
+ID_EDIT_SELECT_PREV_PAGE     = wx.NewIdRef()   # Set page selection to previous page
+ID_EDIT_SELECT_NEXT_PAGE     = wx.NewIdRef()   # Set page selection to next page
+ID_EDIT_SELECT_PAGE_RANGE    = wx.NewIdRef()   # Open PageRangeDialog
+ID_EDIT_SELECT_ALL_PAGES     = wx.NewIdRef()   # Set page selection to all pages
+ID_EDIT_SELECT_MARKED        = wx.NewIdRef()   # Set page selection from marker to current
+
+# ---------------------------------------------------------------------------
 # Help menu
 # ---------------------------------------------------------------------------
 ID_HELP_MANUAL          = wx.NewIdRef()
@@ -189,3 +205,122 @@ ID_TB_HEADING_CHOICE = wx.NewIdRef()
 ID_TB_STYLE_CHOICE   = wx.NewIdRef()
 ID_TB_FONT_NAME      = wx.NewIdRef()
 ID_TB_FONT_SIZE      = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Edit menu — Paste Plain / Paste Special + Go to Line
+# ---------------------------------------------------------------------------
+ID_EDIT_PASTE_PLAIN = wx.NewIdRef()
+ID_EDIT_GO_TO_LINE  = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Insert menu — Bookmarks
+# ---------------------------------------------------------------------------
+ID_BOOKMARK_INSERT = wx.NewIdRef()
+ID_BOOKMARK_NEXT   = wx.NewIdRef()
+ID_BOOKMARK_PREV   = wx.NewIdRef()
+ID_BOOKMARK_GOTO   = wx.NewIdRef()
+ID_BOOKMARK_DELETE = wx.NewIdRef()
+ID_BOOKMARK_LIST   = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Insert menu — Notes
+# ---------------------------------------------------------------------------
+ID_NOTE_INSERT = wx.NewIdRef()
+ID_NOTE_NEXT   = wx.NewIdRef()
+ID_NOTE_PREV   = wx.NewIdRef()
+ID_NOTE_GOTO   = wx.NewIdRef()
+ID_NOTE_LIST   = wx.NewIdRef()
+ID_NOTE_DELETE = wx.NewIdRef()
+ID_NOTE_MODIFY = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Format menu — Change Case
+# ---------------------------------------------------------------------------
+ID_CASE_UPPER    = wx.NewIdRef()
+ID_CASE_LOWER    = wx.NewIdRef()
+ID_CASE_TITLE    = wx.NewIdRef()
+ID_CASE_SENTENCE = wx.NewIdRef()
+ID_CASE_TOGGLE   = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Tools menu — Sort
+# ---------------------------------------------------------------------------
+ID_SORT_DIALOG = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Insert menu — Equation, Object, Section Break, Column Break
+# ---------------------------------------------------------------------------
+ID_INSERT_EQUATION      = wx.NewIdRef()
+ID_INSERT_OBJECT        = wx.NewIdRef()
+ID_INSERT_SECTION_BREAK = wx.NewIdRef()
+ID_INSERT_COLUMN_BREAK  = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Format menu — Tabs dialog
+# ---------------------------------------------------------------------------
+ID_FORMAT_TABS = wx.NewIdRef()
+
+# Format menu — Language (sets block language in DOM)
+# ---------------------------------------------------------------------------
+ID_FORMAT_LANGUAGE = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Review menu — Comments
+# ---------------------------------------------------------------------------
+ID_COMMENT_INSERT = wx.NewIdRef()
+ID_COMMENT_NEXT   = wx.NewIdRef()
+ID_COMMENT_PREV   = wx.NewIdRef()
+ID_COMMENT_LIST   = wx.NewIdRef()
+ID_COMMENT_DELETE = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Tools menu — Clip List
+# ---------------------------------------------------------------------------
+ID_CLIPS_MANAGE       = wx.NewIdRef()
+ID_CLIPS_QUICK_INSERT = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Speech menu — Rate submenu
+# ---------------------------------------------------------------------------
+ID_SPEECH_RATE_INCREASE = wx.NewIdRef()
+ID_SPEECH_RATE_DECREASE = wx.NewIdRef()
+ID_SPEECH_RATE_RESET    = wx.NewIdRef()
+ID_SPEECH_RATE_SET      = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Speech menu — Volume submenu
+# ---------------------------------------------------------------------------
+ID_SPEECH_VOL_INCREASE = wx.NewIdRef()
+ID_SPEECH_VOL_DECREASE = wx.NewIdRef()
+ID_SPEECH_VOL_RESET    = wx.NewIdRef()
+ID_SPEECH_VOL_SET      = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Speech menu — Pitch submenu (via SSML prosody)
+# ---------------------------------------------------------------------------
+ID_SPEECH_PITCH_INCREASE = wx.NewIdRef()
+ID_SPEECH_PITCH_DECREASE = wx.NewIdRef()
+ID_SPEECH_PITCH_RESET    = wx.NewIdRef()
+ID_SPEECH_PITCH_SET      = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# Insert menu — SSML / Speech Tags submenu
+# ---------------------------------------------------------------------------
+ID_SSML_PROSODY  = wx.NewIdRef()
+ID_SSML_VOICE    = wx.NewIdRef()
+ID_SSML_EMPHASIS = wx.NewIdRef()
+ID_SSML_BREAK    = wx.NewIdRef()
+ID_SSML_PHONEME  = wx.NewIdRef()
+ID_SSML_MARK     = wx.NewIdRef()
+ID_SSML_LANG     = wx.NewIdRef()
+ID_SSML_SAY_AS   = wx.NewIdRef()
+
+# ---------------------------------------------------------------------------
+# View menu — Document Templates
+# ---------------------------------------------------------------------------
+ID_TEMPLATE_DEFAULT      = wx.NewIdRef()
+ID_TEMPLATE_SCREENREADER = wx.NewIdRef()
+ID_TEMPLATE_LOWVISION    = wx.NewIdRef()
+ID_TEMPLATE_DYSLEXIA     = wx.NewIdRef()
+ID_TEMPLATE_HIGHCONTRAST = wx.NewIdRef()
+ID_TEMPLATE_MANAGE       = wx.NewIdRef()
