@@ -70,7 +70,7 @@ class DocumentPage:
     layout_blocks : dict
         Structured layout detection results from the last OCR or PDF import.
         Shape: ``{"mediabox": (w, h), "text_blocks": [...], "image_blocks": [...], "drawings": [...]}``.
-        Not persisted to AXF (derived on import/OCR).
+        Not persisted to SMF (derived on import/OCR).
     """
 
     page_number: int
@@ -215,7 +215,7 @@ class ScanMasterDocument:
         return any(p.is_dirty for p in self.pages)
 
     # ------------------------------------------------------------------
-    # Serialisation — AXF format (ZIP)
+    # Serialisation — SMF format (ZIP)
     # ------------------------------------------------------------------
 
     def save_to_smf(self, path: str) -> bool:
@@ -282,7 +282,7 @@ class ScanMasterDocument:
             return False
 
     # ------------------------------------------------------------------
-    # Serialisation — ASDX format (ZIP + XML DOM)
+    # Serialisation — SMDX format (ZIP + XML DOM)
     # ------------------------------------------------------------------
 
     def save_to_smdx(self, path: str) -> bool:
@@ -308,9 +308,9 @@ class ScanMasterDocument:
 
             with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 # [Content_Types].xml
-                zf.writestr("[Content_Types].xml", _ASDX_CONTENT_TYPES)
+                zf.writestr("[Content_Types].xml", _SMDX_CONTENT_TYPES)
                 # _rels/.rels
-                zf.writestr("_rels/.rels", _ASDX_RELS)
+                zf.writestr("_rels/.rels", _SMDX_RELS)
                 # document.xml.rels
                 zf.writestr("document.xml.rels", self._build_smdx_doc_rels(dom))
                 # Images
@@ -491,7 +491,7 @@ class ScanMasterDocument:
             doc = cls(title=Path(path).stem)
             doc.pages = []
             doc.add_page(rtf=content)
-            doc.path = None  # Not an AXF file; must be saved as AXF.
+            doc.path = None  # Not an SMF file; must be saved as SMF.
             return doc
         except Exception:
             return None
@@ -812,10 +812,10 @@ def _find_pandoc() -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# ASDX format constants
+# SMDX format constants
 # ---------------------------------------------------------------------------
 
-_ASDX_CONTENT_TYPES = """\
+_SMDX_CONTENT_TYPES = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels"
@@ -828,7 +828,7 @@ _ASDX_CONTENT_TYPES = """\
 </Types>
 """
 
-_ASDX_RELS = """\
+_SMDX_RELS = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1"

@@ -21,7 +21,7 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - **Native format:** `.smdx` — ZIP container with `document.xml` (DOM-based), images, and XSLT templates
 - **Legacy format:** `.smf` — original Scan Master ZIP format (fully supported for read and write)
 - **Import:** EPUB, DOCX (faithful layout), ODT, RTF, HTML, Markdown, plain text, PDF (text or OCR), CHM, ZIP archives
-- **Export:** ASDX, AXF, EPUB 3, DOCX, ODT, HTML5, RTF, Markdown, plain text, PDF
+- **Export:** SMDX, SMF, EPUB 3, DOCX, ODT, HTML5, RTF, Markdown, plain text, PDF
 
 ### Scanning and OCR
 - WIA scanner integration — single page, ADF multi-page, manual multi-page, timed countdown
