@@ -239,8 +239,14 @@ class MainFrame(wx.Frame):
         view = DocumentView(self._notebook, document)
         title = document.title or "Untitled"
         self._notebook.AddPage(view, title, select=True)
-        # Bind per-editor events so the frame status bar stays in sync.
+        # Apply user's preferred default zoom (Preferences > General).
         editor = view.get_editor()
+        try:
+            zoom_pct = self._db.get_setting_int("prefs.default_zoom", 100)
+            editor.set_zoom(zoom_pct / 100.0)
+        except Exception:
+            pass
+        # Bind per-editor events so the frame status bar stays in sync.
         editor.Bind(wx.EVT_TEXT,    self._on_text_changed)
         editor.Bind(wx.EVT_LEFT_UP, self._on_caret_moved)
         editor.Bind(wx.EVT_KEY_UP,  self._on_caret_moved)
@@ -3523,7 +3529,7 @@ class MainFrame(wx.Frame):
     def on_help_about(self, _event=None) -> None:
         info = wx.adv.AboutDialogInfo()
         info.SetName(APP_NAME)
-        info.SetVersion("2.0.0")
+        info.SetVersion("2.3.0")
         info.SetDescription(
             "An accessible scanning and rich-text word processor\n"
             "built with Python and wxPython."
