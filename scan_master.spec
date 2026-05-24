@@ -80,10 +80,12 @@ a = Analysis(
         'matplotlib',
         'scipy',
         'test',
-        # PaddleOCR and its heavyweight ML dependencies crash PyInstaller's
-        # isolated analysis subprocesses (torch access violation).  PaddleOCR
-        # is an optional runtime feature; users who need it can run from source.
-        # Tesseract and Windows OCR are fully supported in the bundled exe.
+
+        # ----------------------------------------------------------------
+        # PaddleOCR + PyTorch stack — crash PyInstaller analysis.
+        # PaddleOCR is an optional runtime feature; users who need it run
+        # from source.  Tesseract + Windows OCR cover the bundled exe.
+        # ----------------------------------------------------------------
         'paddle',
         'paddleocr',
         'paddlepaddle',
@@ -97,6 +99,62 @@ a = Analysis(
         'onnx',
         'onnxruntime',
         'cairosvg',
+
+        # ----------------------------------------------------------------
+        # Numba / LLVM / pandas — NOT used by Scan Master.
+        # pandas is sometimes installed globally as a transitive dep of
+        # other tools; it pulls in numba → llvmlite → tbb12.dll (missing).
+        # Excluding all three eliminates the "Library not found: tbb12.dll"
+        # warning and removes ~200 MB of unneeded binaries.
+        # ----------------------------------------------------------------
+        'numba',
+        'llvmlite',
+        'pandas',
+        'numexpr',
+
+        # ----------------------------------------------------------------
+        # chardet — conflicts with requests when chardet >=7 is installed.
+        # Scan Master uses charset-normalizer (via requests) instead.
+        # ----------------------------------------------------------------
+        'chardet',
+
+        # ----------------------------------------------------------------
+        # charset-normalizer optional mypyc C-accelerators.
+        # These compiled modules are only present on certain platforms/
+        # wheels; the PyInstaller hook looks for them and emits a WARNING
+        # for each one not found.  Excluding them suppresses the noise.
+        # ----------------------------------------------------------------
+        'ascii__mypyc',
+        'confusion__mypyc',
+        'escape__mypyc',
+        'magic__mypyc',
+        'orchestrator__mypyc',
+        'statistical__mypyc',
+        'structural__mypyc',
+        'utf1632__mypyc',
+        'utf8__mypyc',
+        'validity__mypyc',
+
+        # ----------------------------------------------------------------
+        # Other optional transitive deps not needed in the bundled exe.
+        # ----------------------------------------------------------------
+        'IPython',
+        'pyarrow',
+        'openpyxl',
+        'xlrd',
+        'xlsxwriter',
+        'sqlalchemy',
+        'pytest',
+        'hypothesis',
+        'mypy',
+        'uvloop',
+        'trio',
+        'distributed',
+        'dask',
+        'fsspec',
+        'boto3',
+        'botocore',
+        'google',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

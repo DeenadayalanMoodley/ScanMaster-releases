@@ -62,3 +62,11 @@ PyMuPDF>=1.23.0
 
 # Numeric processing (Otsu binarization; usually available as a transitive dep)
 numpy>=1.24.0
+
+# HTTP character-set detection — used by requests.
+# IMPORTANT: do NOT install chardet alongside this package.
+# chardet >=7 is incompatible with requests 2.x and triggers a
+# RequestsDependencyWarning at both runtime and PyInstaller build time.
+# If chardet is already installed, remove it:
+#   pip uninstall chardet
+charset-normalizer>=3.0.0,<4

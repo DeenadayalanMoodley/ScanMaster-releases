@@ -7,6 +7,7 @@ Usage:
     python build.py
 """
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -17,11 +18,48 @@ ROOT = Path(__file__).parent
 DIST = ROOT / "dist" / "ScanMaster"
 
 
+def _check_env() -> None:
+    """Warn about environment problems that produce noisy build warnings.
+
+    These issues do not prevent a working exe from being produced, but they
+    generate confusing WARNING lines during PyInstaller analysis.
+    """
+    issues: list[str] = []
+
+    # chardet >=6 conflicts with requests 2.x.
+    # When chardet is installed at a newer major version alongside
+    # charset-normalizer, requests fires a RequestsDependencyWarning during
+    # the PyInstaller analysis subprocess (which imports requests internally).
+    spec = importlib.util.find_spec("chardet")
+    if spec is not None:
+        try:
+            import chardet  # type: ignore[import]
+            major = int(chardet.__version__.split(".")[0])
+            if major >= 6:
+                issues.append(
+                    f"  chardet {chardet.__version__} conflicts with requests.\n"
+                    "  Fix: pip uninstall chardet"
+                )
+        except Exception:
+            issues.append(
+                "  chardet is installed alongside charset-normalizer.\n"
+                "  Fix: pip uninstall chardet"
+            )
+
+    if issues:
+        print("--- Environment warnings (fix to suppress build noise) ---")
+        for msg in issues:
+            print(msg)
+        print()
+
+
 def main() -> None:
     print("=== Scan Master build ===")
     print(f"Root:   {ROOT}")
     print(f"Output: {DIST}")
     print()
+
+    _check_env()
 
     # 1. Run PyInstaller
     print("--- Running PyInstaller ---")
