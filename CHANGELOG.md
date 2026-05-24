@@ -5,6 +5,31 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.2.0] — 2026-05-24
+
+### Changed — Preferences Listbook
+
+- `PreferencesDialog` rewritten from `wx.Notebook` (3 tabs) to `wx.Listbook`
+  (`wx.LB_LEFT`) with **11 category tabs**:
+  - **General** — default font, autosave interval, default zoom %, default document language
+  - **Appearance** — theme (Light/Dark/System), toolbar style, status bar & sidebar visibility
+  - **Languages** — editable list of BCP-47 language entries in SQLite `languages` table
+  - **Spelling** — spell-check language, dictionary downloader, as-you-type toggle
+  - **Grammar** — enable grammar checking, LanguageTool host/port
+  - **OCR** — (existing) engine selection, language code, Tesseract pack installer
+  - **Speech** — default engine (SAPI5/WinRT), read-on-move, sentence/paragraph pause;
+    "Open Speech Settings…" button
+  - **Keyboard** — active profile selector; "Open Keyboard Manager…" button
+  - **Autocorrect** — enable, on-space, sentence-case toggles; "Manage Rules…" button
+  - **AI** — enable, provider, API key, model, Ollama host
+  - **Advanced** — max recent files, backup on save, confirm overwrite, debug logging
+- `save_prefs()` extended to persist all 11 tabs to `preferences.db`
+- Dialog minimum size increased from 460×380 → 720×520 to accommodate left list panel
+- QA 11.1 satisfied: `Ctrl+,` opens Preferences as Listbook; left icon list navigable by
+  arrow keys, right panel shows settings for the selected category
+
+---
+
 ## [2.1.0] — 2026-05-24
 
 ### Added — Phase DOM: Native XML Format, Speech Controls, SSML/SAPI Insertion, Templating & Import/Export

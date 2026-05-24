@@ -1344,42 +1344,23 @@ class SpellCheckDialog(wx.Dialog):
 # ---------------------------------------------------------------------------
 
 class PreferencesDialog(wx.Dialog):
-    """Application preferences dialog.
+    """Application preferences — wx.Listbook with 11 category tabs on the left.
 
-    Organised as a two-page Notebook:
+    Tabs: General | Appearance | Languages | Spelling | Grammar | OCR |
+          Speech | Keyboard | Autocorrect | AI | Advanced
 
-    - **General** tab: default document font (``wx.FontPickerCtrl``),
-      autosave interval in minutes (0 = disabled).
-    - **Spelling** tab: spell-check language selection.
-
-    Settings are written to the supplied ``wx.Config`` instance when
-    ``save_prefs()`` is called (typically on ``wx.ID_OK``).
-
-    Config keys (relative to the path already set on the config object):
-        ``Prefs/DefaultFont``        face name string
-        ``Prefs/DefaultFontSize``    integer point size
-        ``Prefs/SpellLang``          BCP-47 language tag string (e.g. ``en_US``)
-        ``Prefs/AutosaveInterval``   integer minutes (0 = off)
+    All settings are persisted in SQLite via DBManager.
 
     Accessibility notes:
-    - Every control has a preceding label or ``SetName()``.
-    - ``wx.Notebook`` tabs announce their names; the active tab page is
-      exposed to UIA/MSAA so screen readers can navigate controls within it.
-    - Full keyboard navigation: Tab moves between controls; Enter activates OK.
+    - wx.Listbook (LB_LEFT) exposes each entry in the left-hand list as a
+      listbox item announced by screen readers; the active panel is described
+      by its contained controls.
+    - Every control has a preceding label or SetName().
+    - Full keyboard navigation: Tab within a panel, arrow keys in the list.
     """
 
-    _KEY_FONT      = "Prefs/DefaultFont"
-    _KEY_FONT_SIZE = "Prefs/DefaultFontSize"
-    _KEY_SPELL     = "Prefs/SpellLang"
-    _KEY_AUTOSAVE  = "Prefs/AutosaveInterval"
-
-    _BASE_URL = (
-        "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/"
-    )
-    # Maps language tag -> path prefix under _BASE_URL (without .aff / .dic).
-    _TESSDATA_URL = (
-        "https://github.com/tesseract-ocr/tessdata/raw/main/{lang}.traineddata"
-    )
+    _BASE_URL = "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/"
+    _TESSDATA_URL = "https://github.com/tesseract-ocr/tessdata/raw/main/{lang}.traineddata"
 
     _DICT_PATHS: dict[str, str] = {
         "af_ZA": "af_ZA/af_ZA", "bg_BG": "bg_BG/bg_BG",
@@ -1408,14 +1389,12 @@ class PreferencesDialog(wx.Dialog):
             title="Preferences",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
-        # Accept either a DBManager or (legacy) wx.Config instance.
         if db is None:
             from scan_master.db import get_db
             self._db = get_db()
         elif hasattr(db, "get_setting"):
             self._db = db
         else:
-            # Legacy wx.Config path — wrap minimally.
             from scan_master.db import get_db
             self._db = get_db()
         self._init_controls()
@@ -1430,10 +1409,39 @@ class PreferencesDialog(wx.Dialog):
     # ------------------------------------------------------------------
 
     def _init_controls(self) -> None:
-        self._notebook = wx.Notebook(self)
+        self._notebook = wx.Listbook(self, style=wx.LB_LEFT)
 
-        # -- General page ------------------------------------------
-        self._page_general = wx.Panel(self._notebook)
+        self._build_general_page()
+        self._build_appearance_page()
+        self._build_languages_page()
+        self._build_spelling_page()
+        self._build_grammar_page()
+        self._build_ocr_page()
+        self._build_speech_page()
+        self._build_keyboard_page()
+        self._build_autocorrect_page()
+        self._build_ai_page()
+        self._build_advanced_page()
+
+        self._notebook.AddPage(self._page_general,     "General")
+        self._notebook.AddPage(self._page_appearance,  "Appearance")
+        self._notebook.AddPage(self._page_languages,   "Languages")
+        self._notebook.AddPage(self._page_spell,       "Spelling")
+        self._notebook.AddPage(self._page_grammar,     "Grammar")
+        self._notebook.AddPage(self._page_ocr,         "OCR")
+        self._notebook.AddPage(self._page_speech,      "Speech")
+        self._notebook.AddPage(self._page_keyboard,    "Keyboard")
+        self._notebook.AddPage(self._page_autocorrect, "Autocorrect")
+        self._notebook.AddPage(self._page_ai,          "AI")
+        self._notebook.AddPage(self._page_advanced,    "Advanced")
+
+    # ------------------------------------------------------------------
+    # Page builders
+    # ------------------------------------------------------------------
+
+    def _build_general_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_general = p
 
         face = self._db.get_setting("prefs.default_font", "Times New Roman")
         size = self._db.get_setting_int("prefs.default_font_size", 12)
@@ -1441,100 +1449,587 @@ class PreferencesDialog(wx.Dialog):
             size, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL,
             wx.FONTWEIGHT_NORMAL, False, face,
         )
-        self._lbl_font = wx.StaticText(self._page_general,
-                                       label="Default &font:")
+        self._lbl_font = wx.StaticText(p, label="Default &font:")
         self._fp_font  = wx.FontPickerCtrl(
-            self._page_general,
-            font=init_font if init_font.IsOk() else wx.NullFont,
+            p, font=init_font if init_font.IsOk() else wx.NullFont,
         )
         self._fp_font.SetName("Default Font")
 
         self._lbl_save = wx.StaticText(
-            self._page_general,
-            label="&Autosave interval (minutes, 0 = off):",
+            p, label="&Autosave interval (minutes, 0 = off):",
         )
-        self._sp_save  = wx.SpinCtrl(
-            self._page_general,
-            min=0, max=60,
+        self._sp_save = wx.SpinCtrl(
+            p, min=0, max=60,
             initial=self._db.get_setting_int("prefs.autosave_interval", 0),
         )
         self._sp_save.SetName("Autosave Interval")
 
-        # -- Spelling page -----------------------------------------
-        self._page_spell = wx.Panel(self._notebook)
+        self._lbl_zoom = wx.StaticText(p, label="Default &zoom (%):")
+        self._sp_zoom = wx.SpinCtrl(
+            p, min=50, max=500,
+            initial=self._db.get_setting_int("prefs.default_zoom", 100),
+        )
+        self._sp_zoom.SetName("Default Zoom")
 
-        self._lbl_lang = wx.StaticText(self._page_spell,
-                                        label="&Spell check language:")
+        self._lbl_doc_lang = wx.StaticText(p, label="Default document &language:")
+        self._cb_doc_lang = wx.ComboBox(
+            p,
+            value=self._db.get_setting("prefs.default_doc_lang", "en-US"),
+            choices=self._get_bcp47_choices(),
+            style=wx.CB_DROPDOWN,
+        )
+        self._cb_doc_lang.SetName("Default Document Language")
+
+        g = wx.FlexGridSizer(rows=4, cols=2, vgap=8, hgap=8)
+        g.AddGrowableCol(1, 1)
+        g.Add(self._lbl_font,     0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._fp_font,      1, wx.EXPAND)
+        g.Add(self._lbl_save,     0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._sp_save,      0)
+        g.Add(self._lbl_zoom,     0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._sp_zoom,      0)
+        g.Add(self._lbl_doc_lang, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._cb_doc_lang,  1, wx.EXPAND)
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(g, 0, wx.EXPAND | wx.ALL, 12)
+        p.SetSizer(outer)
+
+    def _build_appearance_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_appearance = p
+
+        self._lbl_theme = wx.StaticText(p, label="&Theme:")
+        themes = ["Light", "Dark", "System"]
+        cur_theme = self._db.get_setting("prefs.theme", "System")
+        self._rb_theme: list[wx.RadioButton] = []
+        for i, t in enumerate(themes):
+            rb = wx.RadioButton(p, label=t, style=wx.RB_GROUP if i == 0 else 0)
+            rb.SetName(f"Theme {t}")
+            rb.SetValue(cur_theme == t)
+            self._rb_theme.append(rb)
+
+        self._lbl_toolbar_style = wx.StaticText(p, label="T&oolbar style:")
+        tb_styles = ["Icons only", "Text only", "Icons and text"]
+        cur_tb = self._db.get_setting("prefs.toolbar_style", "Icons only")
+        self._rb_toolbar: list[wx.RadioButton] = []
+        for i, s in enumerate(tb_styles):
+            rb = wx.RadioButton(p, label=s, style=wx.RB_GROUP if i == 0 else 0)
+            rb.SetName(f"Toolbar {s}")
+            rb.SetValue(cur_tb == s)
+            self._rb_toolbar.append(rb)
+
+        self._chk_statusbar = wx.CheckBox(p, label="Show &status bar")
+        self._chk_statusbar.SetName("Show Status Bar")
+        self._chk_statusbar.SetValue(
+            self._db.get_setting("prefs.show_statusbar", "1") == "1"
+        )
+
+        self._chk_sidebar = wx.CheckBox(p, label="Show &page sidebar")
+        self._chk_sidebar.SetName("Show Page Sidebar")
+        self._chk_sidebar.SetValue(
+            self._db.get_setting("prefs.show_sidebar", "1") == "1"
+        )
+
+        theme_row = wx.BoxSizer(wx.HORIZONTAL)
+        theme_row.Add(self._lbl_theme, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        for rb in self._rb_theme:
+            theme_row.Add(rb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+
+        tb_row = wx.BoxSizer(wx.HORIZONTAL)
+        tb_row.Add(self._lbl_toolbar_style, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        for rb in self._rb_toolbar:
+            tb_row.Add(rb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(theme_row,           0, wx.EXPAND | wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(tb_row,              0, wx.EXPAND | wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(self._chk_statusbar, 0, wx.LEFT | wx.TOP, 12)
+        outer.Add(self._chk_sidebar,   0, wx.LEFT | wx.TOP, 12)
+        p.SetSizer(outer)
+
+    def _build_languages_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_languages = p
+
+        self._lbl_langs_installed = wx.StaticText(
+            p, label="&Installed languages (BCP-47 tag, display name):"
+        )
+        self._lc_languages = wx.ListCtrl(
+            p, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN,
+        )
+        self._lc_languages.SetName("Installed Languages")
+        self._lc_languages.AppendColumn("Tag",          width=100)
+        self._lc_languages.AppendColumn("Display name", width=200)
+        self._lc_languages.AppendColumn("Installed",    width=80)
+        self._refresh_languages_list()
+
+        self._btn_lang_add = wx.Button(p, label="&Add language…")
+        self._btn_lang_add.SetName("Add Language")
+        self._btn_lang_add.Bind(wx.EVT_BUTTON, self._on_lang_add)
+
+        self._btn_lang_remove = wx.Button(p, label="&Remove selected")
+        self._btn_lang_remove.SetName("Remove Language")
+        self._btn_lang_remove.Bind(wx.EVT_BUTTON, self._on_lang_remove)
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.Add(self._btn_lang_add,    0, wx.RIGHT, 6)
+        btn_row.Add(self._btn_lang_remove, 0)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._lbl_langs_installed, 0, wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(self._lc_languages,        1, wx.EXPAND | wx.ALL, 8)
+        outer.Add(btn_row,                   0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    def _build_spelling_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_spell = p
+
+        self._lbl_lang = wx.StaticText(p, label="&Spell check language:")
         lang_choices = self._get_lang_choices()
         current_lang = self._db.get_setting("prefs.spell_lang", "en_US")
         self._cb_lang = wx.ComboBox(
-            self._page_spell,
-            value=current_lang,
-            choices=lang_choices,
-            style=wx.CB_DROPDOWN,
+            p, value=current_lang, choices=lang_choices, style=wx.CB_DROPDOWN,
         )
         self._cb_lang.SetName("Spell Check Language")
         self._cb_lang.Bind(wx.EVT_COMBOBOX, self._on_lang_changed)
         self._cb_lang.Bind(wx.EVT_TEXT,     self._on_lang_changed)
 
-        self._btn_download = wx.Button(
-            self._page_spell, label="&Download Dictionary",
-        )
+        self._btn_download = wx.Button(p, label="&Download Dictionary")
         self._btn_download.SetName("Download Dictionary")
         self._btn_download.Bind(wx.EVT_BUTTON, self._on_download_dict)
         self._update_download_btn()
 
-        # -- OCR page ------------------------------------------------
-        self._page_ocr = wx.Panel(self._notebook)
+        self._chk_spell_asyoutype = wx.CheckBox(p, label="Check spelling &as you type")
+        self._chk_spell_asyoutype.SetName("Spell As You Type")
+        self._chk_spell_asyoutype.SetValue(
+            self._db.get_setting("prefs.spell_as_you_type", "1") == "1"
+        )
+
+        lang_row = wx.BoxSizer(wx.HORIZONTAL)
+        lang_row.Add(self._lbl_lang, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        lang_row.Add(self._cb_lang,  1, wx.EXPAND)
+
+        btn_row = wx.BoxSizer(wx.HORIZONTAL)
+        btn_row.AddStretchSpacer()
+        btn_row.Add(self._btn_download, 0)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(lang_row,                  0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(btn_row,                   0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        outer.Add(self._chk_spell_asyoutype, 0, wx.LEFT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    def _build_grammar_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_grammar = p
+
+        self._chk_grammar = wx.CheckBox(p, label="&Enable grammar checking")
+        self._chk_grammar.SetName("Enable Grammar Checking")
+        self._chk_grammar.SetValue(
+            self._db.get_setting("prefs.grammar_enabled", "0") == "1"
+        )
+
+        self._lbl_lt_host = wx.StaticText(p, label="LanguageTool server &host:")
+        self._tc_lt_host = wx.TextCtrl(
+            p, value=self._db.get_setting("prefs.lt_host", "localhost"),
+        )
+        self._tc_lt_host.SetName("LanguageTool Host")
+
+        self._lbl_lt_port = wx.StaticText(p, label="LanguageTool server &port:")
+        self._sp_lt_port = wx.SpinCtrl(
+            p, min=1, max=65535,
+            initial=self._db.get_setting_int("prefs.lt_port", 8081),
+        )
+        self._sp_lt_port.SetName("LanguageTool Port")
+
+        note = wx.StaticText(
+            p,
+            label="Grammar checking requires LanguageTool (Java) running as a\n"
+                  "local HTTP server. See languagetool.org for setup instructions.",
+        )
+        note.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+
+        g = wx.FlexGridSizer(rows=2, cols=2, vgap=8, hgap=8)
+        g.AddGrowableCol(1, 1)
+        g.Add(self._lbl_lt_host, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._tc_lt_host,  1, wx.EXPAND)
+        g.Add(self._lbl_lt_port, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._sp_lt_port,  0)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._chk_grammar, 0, wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(g,    0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    def _build_ocr_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_ocr = p
 
         self._lbl_ocr_installed = wx.StaticText(
-            self._page_ocr, label="Installed &Tesseract language packs:")
+            p, label="Installed &Tesseract language packs:"
+        )
         self._lc_ocr_langs = wx.ListCtrl(
-            self._page_ocr,
-            style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN,
+            p, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN,
         )
         self._lc_ocr_langs.SetName("Installed Tesseract Language Packs")
         self._lc_ocr_langs.AppendColumn("Language code", width=200)
 
-        self._btn_ocr_download = wx.Button(self._page_ocr, label="&Download pack…")
+        self._btn_ocr_download = wx.Button(p, label="&Download pack…")
         self._btn_ocr_download.SetName("Download OCR Language Pack")
         self._btn_ocr_download.Bind(wx.EVT_BUTTON, self._on_ocr_download)
 
-        self._btn_ocr_remove = wx.Button(self._page_ocr, label="&Remove selected")
+        self._btn_ocr_remove = wx.Button(p, label="&Remove selected")
         self._btn_ocr_remove.SetName("Remove OCR Language Pack")
         self._btn_ocr_remove.Bind(wx.EVT_BUTTON, self._on_ocr_remove)
 
-        self._btn_ocr_refresh = wx.Button(self._page_ocr, label="Re&fresh list")
+        self._btn_ocr_refresh = wx.Button(p, label="Re&fresh list")
         self._btn_ocr_refresh.SetName("Refresh OCR Language List")
         self._btn_ocr_refresh.Bind(wx.EVT_BUTTON, lambda _: self._refresh_ocr_langs())
 
-        self._lbl_ocr_engine = wx.StaticText(
-            self._page_ocr, label="Default OCR &engine:")
+        self._lbl_ocr_engine = wx.StaticText(p, label="Default OCR &engine:")
         _engines = ["Tesseract", "PaddleOCR"]
         cur_engine = self._db.get_setting("prefs.ocr_engine", "tesseract")
         self._rb_ocr_engine: list[wx.RadioButton] = []
         for i, eng in enumerate(_engines):
             rb = wx.RadioButton(
-                self._page_ocr, label=eng,
-                style=wx.RB_GROUP if i == 0 else 0,
+                p, label=eng, style=wx.RB_GROUP if i == 0 else 0,
             )
             rb.SetName(f"OCR Engine {eng}")
             rb.SetValue(cur_engine.lower().startswith(eng[:4].lower()))
             self._rb_ocr_engine.append(rb)
 
-        self._lbl_ocr_lang = wx.StaticText(
-            self._page_ocr, label="Default OCR &language code:")
+        self._lbl_ocr_lang = wx.StaticText(p, label="Default OCR &language code:")
         self._tc_ocr_lang = wx.TextCtrl(
-            self._page_ocr,
-            value=self._db.get_setting("prefs.ocr_lang", "eng"),
+            p, value=self._db.get_setting("prefs.ocr_lang", "eng"),
         )
         self._tc_ocr_lang.SetName("Default OCR Language Code")
 
         self._refresh_ocr_langs()
 
-        self._notebook.AddPage(self._page_general, "&General")
-        self._notebook.AddPage(self._page_spell,   "&Spelling")
-        self._notebook.AddPage(self._page_ocr,     "&OCR")
+        ocr_btns = wx.BoxSizer(wx.HORIZONTAL)
+        ocr_btns.Add(self._btn_ocr_download, 0, wx.RIGHT, 6)
+        ocr_btns.Add(self._btn_ocr_remove,   0, wx.RIGHT, 6)
+        ocr_btns.Add(self._btn_ocr_refresh,  0)
+
+        eng_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        eng_sizer.Add(self._lbl_ocr_engine, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        for rb in self._rb_ocr_engine:
+            eng_sizer.Add(rb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+
+        lang_row2 = wx.BoxSizer(wx.HORIZONTAL)
+        lang_row2.Add(self._lbl_ocr_lang, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        lang_row2.Add(self._tc_ocr_lang,  1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._lbl_ocr_installed, 0, wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(self._lc_ocr_langs,      1, wx.EXPAND | wx.ALL, 8)
+        outer.Add(ocr_btns,                0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        outer.Add(eng_sizer,               0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        outer.Add(lang_row2,               0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    def _build_speech_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_speech = p
+
+        self._lbl_speech_engine = wx.StaticText(p, label="Default speech &engine:")
+        sp_engines = ["SAPI5", "WinRT (OneCore)"]
+        cur_sp = self._db.get_setting("prefs.speech_engine", "SAPI5")
+        self._rb_speech_engine: list[wx.RadioButton] = []
+        for i, e in enumerate(sp_engines):
+            rb = wx.RadioButton(p, label=e, style=wx.RB_GROUP if i == 0 else 0)
+            rb.SetName(f"Speech Engine {e}")
+            rb.SetValue(cur_sp == e)
+            self._rb_speech_engine.append(rb)
+
+        self._chk_read_on_move = wx.CheckBox(p, label="Read word at cursor on cursor &move")
+        self._chk_read_on_move.SetName("Read On Cursor Move")
+        self._chk_read_on_move.SetValue(
+            self._db.get_setting("prefs.speech_read_on_move", "0") == "1"
+        )
+
+        self._lbl_pause_sent = wx.StaticText(p, label="Pause after &sentence (ms):")
+        self._sp_pause_sent = wx.SpinCtrl(
+            p, min=0, max=5000,
+            initial=self._db.get_setting_int("prefs.speech_pause_sentence", 300),
+        )
+        self._sp_pause_sent.SetName("Pause After Sentence")
+
+        self._lbl_pause_para = wx.StaticText(p, label="Pause after &paragraph (ms):")
+        self._sp_pause_para = wx.SpinCtrl(
+            p, min=0, max=10000,
+            initial=self._db.get_setting_int("prefs.speech_pause_paragraph", 600),
+        )
+        self._sp_pause_para.SetName("Pause After Paragraph")
+
+        self._btn_speech_settings = wx.Button(p, label="Open &Speech Settings…")
+        self._btn_speech_settings.SetName("Open Speech Settings")
+        self._btn_speech_settings.Bind(wx.EVT_BUTTON, self._on_open_speech_settings)
+
+        eng_row = wx.BoxSizer(wx.HORIZONTAL)
+        eng_row.Add(self._lbl_speech_engine, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        for rb in self._rb_speech_engine:
+            eng_row.Add(rb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+
+        g = wx.FlexGridSizer(rows=2, cols=2, vgap=8, hgap=8)
+        g.Add(self._lbl_pause_sent, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._sp_pause_sent,  0)
+        g.Add(self._lbl_pause_para, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._sp_pause_para,  0)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(eng_row,                    0, wx.EXPAND | wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(self._chk_read_on_move,     0, wx.LEFT | wx.TOP, 12)
+        outer.Add(g,                          0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(self._btn_speech_settings,  0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    def _build_keyboard_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_keyboard = p
+
+        self._lbl_kb_profile = wx.StaticText(p, label="Active keyboard &profile:")
+        profiles = self._db.get_keyboard_profiles()
+        active   = self._db.get_active_keyboard_profile()
+        choices  = [pr["name"] for pr in profiles] if profiles else ["Default"]
+        cur_name = active["name"] if active else (choices[0] if choices else "Default")
+        self._cb_kb_profile = wx.ComboBox(
+            p, value=cur_name, choices=choices, style=wx.CB_READONLY,
+        )
+        self._cb_kb_profile.SetName("Active Keyboard Profile")
+        self._cb_kb_profile.Bind(wx.EVT_COMBOBOX, self._on_kb_profile_changed)
+
+        self._btn_kb_manager = wx.Button(p, label="Open &Keyboard Manager…")
+        self._btn_kb_manager.SetName("Open Keyboard Manager")
+        self._btn_kb_manager.Bind(wx.EVT_BUTTON, self._on_open_keyboard_manager)
+
+        note = wx.StaticText(
+            p,
+            label="Use the Keyboard Manager to view and reassign key bindings,\n"
+                  "create profiles, and resolve conflicts.",
+        )
+
+        profile_row = wx.BoxSizer(wx.HORIZONTAL)
+        profile_row.Add(self._lbl_kb_profile, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        profile_row.Add(self._cb_kb_profile,  1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(profile_row,          0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(self._btn_kb_manager, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        outer.Add(note,                 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    def _build_autocorrect_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_autocorrect = p
+
+        self._chk_autocorrect = wx.CheckBox(p, label="&Enable autocorrect")
+        self._chk_autocorrect.SetName("Enable Autocorrect")
+        self._chk_autocorrect.SetValue(
+            self._db.get_setting("prefs.autocorrect_enabled", "1") == "1"
+        )
+
+        self._chk_autocorrect_space = wx.CheckBox(
+            p, label="Correct on &Space (apply rule when Space is pressed)"
+        )
+        self._chk_autocorrect_space.SetName("Autocorrect On Space")
+        self._chk_autocorrect_space.SetValue(
+            self._db.get_setting("prefs.autocorrect_on_space", "1") == "1"
+        )
+
+        self._chk_autocorrect_caps = wx.CheckBox(
+            p, label="Correct &first letter to upper case after sentence end"
+        )
+        self._chk_autocorrect_caps.SetName("Autocorrect Sentence Case")
+        self._chk_autocorrect_caps.SetValue(
+            self._db.get_setting("prefs.autocorrect_sentence_case", "0") == "1"
+        )
+
+        self._btn_autocorrect_rules = wx.Button(p, label="Manage &Rules…")
+        self._btn_autocorrect_rules.SetName("Manage Autocorrect Rules")
+        self._btn_autocorrect_rules.Bind(wx.EVT_BUTTON, self._on_open_autocorrect)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._chk_autocorrect,       0, wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(self._chk_autocorrect_space, 0, wx.LEFT | wx.TOP, 12)
+        outer.Add(self._chk_autocorrect_caps,  0, wx.LEFT | wx.TOP, 12)
+        outer.Add(self._btn_autocorrect_rules, 0, wx.ALL, 12)
+        p.SetSizer(outer)
+
+    def _build_ai_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_ai = p
+
+        self._chk_ai_enabled = wx.CheckBox(p, label="Enable AI &assistant")
+        self._chk_ai_enabled.SetName("Enable AI Assistant")
+        self._chk_ai_enabled.SetValue(
+            self._db.get_setting("prefs.ai_enabled", "0") == "1"
+        )
+
+        self._lbl_ai_provider = wx.StaticText(p, label="AI &provider:")
+        providers = ["Anthropic (Claude)", "OpenAI (GPT)", "Ollama (local)"]
+        cur_prov = self._db.get_setting("prefs.ai_provider", "Anthropic (Claude)")
+        self._cb_ai_provider = wx.ComboBox(
+            p, value=cur_prov, choices=providers, style=wx.CB_READONLY,
+        )
+        self._cb_ai_provider.SetName("AI Provider")
+
+        self._lbl_ai_key = wx.StaticText(p, label="API &key:")
+        self._tc_ai_key = wx.TextCtrl(
+            p,
+            value=self._db.get_setting("prefs.ai_api_key", ""),
+            style=wx.TE_PASSWORD,
+        )
+        self._tc_ai_key.SetName("AI API Key")
+
+        self._lbl_ai_model = wx.StaticText(p, label="&Model name:")
+        self._tc_ai_model = wx.TextCtrl(
+            p, value=self._db.get_setting("prefs.ai_model", ""),
+        )
+        self._tc_ai_model.SetName("AI Model Name")
+
+        self._lbl_ai_host = wx.StaticText(p, label="Ollama &host URL:")
+        self._tc_ai_host = wx.TextCtrl(
+            p, value=self._db.get_setting("prefs.ai_ollama_host", "http://localhost:11434"),
+        )
+        self._tc_ai_host.SetName("Ollama Host URL")
+
+        g = wx.FlexGridSizer(rows=4, cols=2, vgap=8, hgap=8)
+        g.AddGrowableCol(1, 1)
+        g.Add(self._lbl_ai_provider, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._cb_ai_provider,  1, wx.EXPAND)
+        g.Add(self._lbl_ai_key,      0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._tc_ai_key,       1, wx.EXPAND)
+        g.Add(self._lbl_ai_model,    0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._tc_ai_model,     1, wx.EXPAND)
+        g.Add(self._lbl_ai_host,     0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._tc_ai_host,      1, wx.EXPAND)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(self._chk_ai_enabled, 0, wx.LEFT | wx.TOP | wx.RIGHT, 12)
+        outer.Add(g, 0, wx.EXPAND | wx.ALL, 12)
+        p.SetSizer(outer)
+
+    def _build_advanced_page(self) -> None:
+        p = wx.Panel(self._notebook)
+        self._page_advanced = p
+
+        self._lbl_recent = wx.StaticText(p, label="Max &recent files:")
+        self._sp_recent = wx.SpinCtrl(
+            p, min=1, max=50,
+            initial=self._db.get_setting_int("prefs.max_recent_files", 10),
+        )
+        self._sp_recent.SetName("Max Recent Files")
+
+        self._chk_backup = wx.CheckBox(p, label="Create &backup copy on save (.bak)")
+        self._chk_backup.SetName("Backup On Save")
+        self._chk_backup.SetValue(
+            self._db.get_setting("prefs.backup_on_save", "0") == "1"
+        )
+
+        self._chk_confirm_overwrite = wx.CheckBox(
+            p, label="&Confirm before overwriting an existing file"
+        )
+        self._chk_confirm_overwrite.SetName("Confirm Overwrite")
+        self._chk_confirm_overwrite.SetValue(
+            self._db.get_setting("prefs.confirm_overwrite", "1") == "1"
+        )
+
+        self._chk_debug_log = wx.CheckBox(p, label="Enable &debug logging to scan_master.log")
+        self._chk_debug_log.SetName("Debug Logging")
+        self._chk_debug_log.SetValue(
+            self._db.get_setting("prefs.debug_logging", "0") == "1"
+        )
+
+        g = wx.FlexGridSizer(rows=1, cols=2, vgap=8, hgap=8)
+        g.Add(self._lbl_recent, 0, wx.ALIGN_CENTER_VERTICAL)
+        g.Add(self._sp_recent,  0)
+
+        outer = wx.BoxSizer(wx.VERTICAL)
+        outer.Add(g,                          0, wx.EXPAND | wx.ALL, 12)
+        outer.Add(self._chk_backup,           0, wx.LEFT | wx.BOTTOM, 12)
+        outer.Add(self._chk_confirm_overwrite,0, wx.LEFT | wx.BOTTOM, 12)
+        outer.Add(self._chk_debug_log,        0, wx.LEFT | wx.BOTTOM, 12)
+        p.SetSizer(outer)
+
+    # ------------------------------------------------------------------
+    # Language helpers (General page)
+    # ------------------------------------------------------------------
+
+    def _get_bcp47_choices(self) -> list[str]:
+        """Return BCP-47 tags from the languages table plus a sensible default."""
+        try:
+            rows = self._db._execute("SELECT bcp47_tag FROM languages ORDER BY bcp47_tag").fetchall()
+            tags = [r[0] for r in rows]
+            return tags if tags else ["en-US"]
+        except Exception:
+            return ["en-US"]
+
+    # ------------------------------------------------------------------
+    # Languages page helpers
+    # ------------------------------------------------------------------
+
+    def _refresh_languages_list(self) -> None:
+        self._lc_languages.DeleteAllItems()
+        try:
+            rows = self._db._execute(
+                "SELECT bcp47_tag, display_name, is_installed FROM languages ORDER BY bcp47_tag"
+            ).fetchall()
+            for r in rows:
+                idx = self._lc_languages.Append([r[0], r[1], "Yes" if r[2] else "No"])
+                _ = idx
+        except Exception:
+            pass
+
+    def _on_lang_add(self, _event) -> None:
+        dlg = wx.TextEntryDialog(
+            self,
+            "Enter a BCP-47 language tag and display name separated by a comma\n"
+            "(e.g. \"ja-JP, Japanese\"):",
+            "Add Language",
+        )
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        text = dlg.GetValue().strip()
+        dlg.Destroy()
+        if not text:
+            return
+        parts = [p.strip() for p in text.split(",", 1)]
+        tag  = parts[0]
+        name = parts[1] if len(parts) > 1 else tag
+        try:
+            self._db._execute(
+                "INSERT OR IGNORE INTO languages (bcp47_tag, display_name) VALUES (?, ?)",
+                (tag, name),
+            )
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Add Failed", wx.OK | wx.ICON_ERROR, self)
+        self._refresh_languages_list()
+
+    def _on_lang_remove(self, _event) -> None:
+        idx = self._lc_languages.GetFirstSelected()
+        if idx < 0:
+            return
+        tag = self._lc_languages.GetItemText(idx, 0)
+        if wx.MessageBox(
+            f"Remove language '{tag}' from the list?\n\n"
+            "This does not uninstall Hunspell dictionaries or Tesseract packs.",
+            "Remove Language",
+            wx.YES_NO | wx.ICON_WARNING, self,
+        ) != wx.YES:
+            return
+        try:
+            self._db._execute("DELETE FROM languages WHERE bcp47_tag=?", (tag,))
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Remove Failed", wx.OK | wx.ICON_ERROR, self)
+        self._refresh_languages_list()
+
+    # ------------------------------------------------------------------
+    # Spelling page helpers (download / lang changed)
+    # ------------------------------------------------------------------
 
     @classmethod
     def _get_lang_choices(cls) -> list[str]:
@@ -1699,60 +2194,61 @@ class PreferencesDialog(wx.Dialog):
         )
 
     def _layout(self) -> None:
-        # General page
-        gen = wx.FlexGridSizer(rows=2, cols=2, vgap=8, hgap=8)
-        gen.AddGrowableCol(1, 1)
-        gen.Add(self._lbl_font, 0, wx.ALIGN_CENTER_VERTICAL)
-        gen.Add(self._fp_font,  1, wx.EXPAND)
-        gen.Add(self._lbl_save, 0, wx.ALIGN_CENTER_VERTICAL)
-        gen.Add(self._sp_save,  1, wx.EXPAND)
-        gen_outer = wx.BoxSizer(wx.VERTICAL)
-        gen_outer.Add(gen, 0, wx.EXPAND | wx.ALL, 12)
-        self._page_general.SetSizer(gen_outer)
-
-        # Spelling page
-        lang_row = wx.BoxSizer(wx.HORIZONTAL)
-        lang_row.Add(self._lbl_lang, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        lang_row.Add(self._cb_lang, 1, wx.EXPAND)
-
-        btn_row = wx.BoxSizer(wx.HORIZONTAL)
-        btn_row.AddStretchSpacer()
-        btn_row.Add(self._btn_download, 0)
-
-        spl_outer = wx.BoxSizer(wx.VERTICAL)
-        spl_outer.Add(lang_row, 0, wx.EXPAND | wx.ALL, 12)
-        spl_outer.Add(btn_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        self._page_spell.SetSizer(spl_outer)
-
-        # OCR page
-        ocr_btns = wx.BoxSizer(wx.HORIZONTAL)
-        ocr_btns.Add(self._btn_ocr_download, 0, wx.RIGHT, 6)
-        ocr_btns.Add(self._btn_ocr_remove,   0, wx.RIGHT, 6)
-        ocr_btns.Add(self._btn_ocr_refresh,  0)
-
-        eng_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        eng_sizer.Add(self._lbl_ocr_engine, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        for rb in self._rb_ocr_engine:
-            eng_sizer.Add(rb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-
-        lang_row2 = wx.BoxSizer(wx.HORIZONTAL)
-        lang_row2.Add(self._lbl_ocr_lang, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        lang_row2.Add(self._tc_ocr_lang, 1, wx.EXPAND)
-
-        ocr_outer = wx.BoxSizer(wx.VERTICAL)
-        ocr_outer.Add(self._lbl_ocr_installed, 0, wx.LEFT | wx.TOP | wx.RIGHT, 12)
-        ocr_outer.Add(self._lc_ocr_langs, 1, wx.EXPAND | wx.ALL, 8)
-        ocr_outer.Add(ocr_btns,   0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        ocr_outer.Add(eng_sizer,  0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        ocr_outer.Add(lang_row2,  0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
-        self._page_ocr.SetSizer(ocr_outer)
-
         outer = wx.BoxSizer(wx.VERTICAL)
         outer.Add(self._notebook, 1, wx.EXPAND | wx.ALL, 8)
-        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL),
-                  0, wx.EXPAND | wx.ALL, 8)
+        outer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
         self.SetSizer(outer)
-        outer.SetMinSize(wx.Size(460, 380))
+        outer.SetMinSize(wx.Size(720, 520))
+
+    # ------------------------------------------------------------------
+    # Event handlers — new pages
+    # ------------------------------------------------------------------
+
+    def _on_open_speech_settings(self, _event) -> None:
+        from scan_master.dialogs import SpeechSettingsDialog
+        try:
+            from scan_master.speech_engine import SAPIEngine
+            engine = SAPIEngine(self._db)
+        except Exception:
+            engine = None
+        dlg = SpeechSettingsDialog(self, engine, self._db)
+        dlg.ShowModal()
+        dlg.Destroy()
+
+    def _on_kb_profile_changed(self, event: wx.CommandEvent) -> None:
+        name = self._cb_kb_profile.GetValue()
+        try:
+            profiles = self._db.get_keyboard_profiles()
+            for p in profiles:
+                if p["name"] == name:
+                    self._db.set_active_keyboard_profile(p["id"])
+                    break
+        except Exception:
+            pass
+        event.Skip()
+
+    def _on_open_keyboard_manager(self, _event) -> None:
+        try:
+            from scan_master.keyboard_manager import KeyboardManager
+            from scan_master.dialogs import KeyboardManagerDialog
+            km = KeyboardManager(self._db)
+            dlg = KeyboardManagerDialog(self, km)
+            dlg.ShowModal()
+            dlg.Destroy()
+            profiles = self._db.get_keyboard_profiles()
+            choices  = [p["name"] for p in profiles] if profiles else ["Default"]
+            active   = self._db.get_active_keyboard_profile()
+            cur_name = active["name"] if active else (choices[0] if choices else "Default")
+            self._cb_kb_profile.Set(choices)
+            self._cb_kb_profile.SetValue(cur_name)
+        except Exception:
+            pass
+
+    def _on_open_autocorrect(self, _event) -> None:
+        from scan_master.dialogs import AutocorrectDialog
+        dlg = AutocorrectDialog(self, self._db)
+        dlg.ShowModal()
+        dlg.Destroy()
 
     # ------------------------------------------------------------------
     # OCR tab helpers
@@ -1897,18 +2393,70 @@ class PreferencesDialog(wx.Dialog):
                 return
 
     def save_prefs(self) -> None:
-        """Write preference values to the SQLite database."""
+        """Write all preference values to the SQLite database."""
+        # -- General --
         font = self._fp_font.GetSelectedFont()
         if font.IsOk():
             self._db.set_setting("prefs.default_font",      font.GetFaceName())
             self._db.set_setting("prefs.default_font_size", font.GetPointSize())
         self._db.set_setting("prefs.autosave_interval", self._sp_save.GetValue())
-        self._db.set_setting("prefs.spell_lang",        self._cb_lang.GetValue().strip())
+        self._db.set_setting("prefs.default_zoom",      self._sp_zoom.GetValue())
+        self._db.set_setting("prefs.default_doc_lang",  self._cb_doc_lang.GetValue().strip())
+
+        # -- Appearance --
+        for rb in self._rb_theme:
+            if rb.GetValue():
+                self._db.set_setting("prefs.theme", rb.GetLabel())
+                break
+        for rb in self._rb_toolbar:
+            if rb.GetValue():
+                self._db.set_setting("prefs.toolbar_style", rb.GetLabel())
+                break
+        self._db.set_setting("prefs.show_statusbar", "1" if self._chk_statusbar.GetValue() else "0")
+        self._db.set_setting("prefs.show_sidebar",   "1" if self._chk_sidebar.GetValue()   else "0")
+
+        # -- Spelling --
+        self._db.set_setting("prefs.spell_lang",         self._cb_lang.GetValue().strip())
+        self._db.set_setting("prefs.spell_as_you_type",  "1" if self._chk_spell_asyoutype.GetValue() else "0")
+
+        # -- Grammar --
+        self._db.set_setting("prefs.grammar_enabled", "1" if self._chk_grammar.GetValue() else "0")
+        self._db.set_setting("prefs.lt_host",         self._tc_lt_host.GetValue().strip())
+        self._db.set_setting("prefs.lt_port",         self._sp_lt_port.GetValue())
+
+        # -- OCR --
         for rb, eng in zip(self._rb_ocr_engine, ["tesseract", "paddleocr"]):
             if rb.GetValue():
                 self._db.set_setting("prefs.ocr_engine", eng)
                 break
         self._db.set_setting("prefs.ocr_lang", self._tc_ocr_lang.GetValue().strip())
+
+        # -- Speech --
+        for rb in self._rb_speech_engine:
+            if rb.GetValue():
+                self._db.set_setting("prefs.speech_engine", rb.GetLabel())
+                break
+        self._db.set_setting("prefs.speech_read_on_move",    "1" if self._chk_read_on_move.GetValue() else "0")
+        self._db.set_setting("prefs.speech_pause_sentence",  self._sp_pause_sent.GetValue())
+        self._db.set_setting("prefs.speech_pause_paragraph", self._sp_pause_para.GetValue())
+
+        # -- Autocorrect --
+        self._db.set_setting("prefs.autocorrect_enabled",       "1" if self._chk_autocorrect.GetValue()       else "0")
+        self._db.set_setting("prefs.autocorrect_on_space",      "1" if self._chk_autocorrect_space.GetValue() else "0")
+        self._db.set_setting("prefs.autocorrect_sentence_case", "1" if self._chk_autocorrect_caps.GetValue()  else "0")
+
+        # -- AI --
+        self._db.set_setting("prefs.ai_enabled",      "1" if self._chk_ai_enabled.GetValue() else "0")
+        self._db.set_setting("prefs.ai_provider",     self._cb_ai_provider.GetValue())
+        self._db.set_setting("prefs.ai_api_key",      self._tc_ai_key.GetValue())
+        self._db.set_setting("prefs.ai_model",        self._tc_ai_model.GetValue().strip())
+        self._db.set_setting("prefs.ai_ollama_host",  self._tc_ai_host.GetValue().strip())
+
+        # -- Advanced --
+        self._db.set_setting("prefs.max_recent_files",  self._sp_recent.GetValue())
+        self._db.set_setting("prefs.backup_on_save",    "1" if self._chk_backup.GetValue()             else "0")
+        self._db.set_setting("prefs.confirm_overwrite", "1" if self._chk_confirm_overwrite.GetValue()  else "0")
+        self._db.set_setting("prefs.debug_logging",     "1" if self._chk_debug_log.GetValue()          else "0")
 
 
 # ---------------------------------------------------------------------------
