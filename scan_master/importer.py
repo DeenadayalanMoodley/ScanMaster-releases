@@ -44,7 +44,7 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from xml.etree import ElementTree as ET
 
 from scan_master.document import ScanMasterDocument, DocumentPage, BLANK_RTF
@@ -156,7 +156,14 @@ def _import_epub(
     path: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> ScanMasterDocument:
-    """Import an EPUB 2 or 3 file into an :class:`ScanMasterDocument`."""
+    """Import an EPUB 2 or 3 file into an :class:`ScanMasterDocument`.
+
+    Builds a full DOM (with correct named styles for headings, code, quotes,
+    and image blocks) so that the speech engine can use element speech styles
+    and the editor renders faithfully via ``_get_rtf_for_page()``.
+    """
+    import scan_master.dom as dom_module
+
     doc = ScanMasterDocument()
     doc.path = path
 
@@ -196,10 +203,14 @@ def _import_epub(
         if not idref_list:
             raise ValueError("EPUB spine is empty — no readable content found.")
 
+        dom_pages: list[dom_module.Page] = []
+        all_image_data: dict[str, bytes] = {}   # src → raw bytes, across all pages
+
         total = len(idref_list)
         for idx, href in enumerate(idref_list):
             if progress_callback:
                 progress_callback(idx + 1, total)
+
             # Resolve href relative to OPF base directory
             full_href = _resolve_epub_path(opf_base, href)
             try:
@@ -211,17 +222,43 @@ def _import_epub(
                     continue
 
             xhtml_text = xhtml_bytes.decode("utf-8", errors="replace")
-            page_blocks = _parse_xhtml_to_blocks(xhtml_text)
 
-            # Extract images referenced in this XHTML
-            images = _extract_epub_images(zf, opf_base, xhtml_text)
+            # Image paths in XHTML are relative to the XHTML file's directory,
+            # NOT the OPF base directory — fix the resolution base accordingly.
+            xhtml_base   = _epub_xhtml_base(opf_base, href)
+            page_blocks  = _parse_xhtml_to_blocks(xhtml_text)
+            images_bytes = _extract_epub_images(zf, xhtml_base, xhtml_text)
+            all_image_data.update(images_bytes)
 
-            # Build page
+            # Build a proper DOM page with named styles ("Heading 1", "Normal", …)
+            dom_page = _build_epub_dom_page(page_blocks, page_number=idx + 1)
+
+            # Generate RTF from the DOM (includes embedded image data)
+            rtf = dom_module.page_to_rtf(dom_page, image_data=images_bytes)
+
+            # First image on the page → ImagePanel thumbnail
+            first_pil = None
+            for raw in images_bytes.values():
+                try:
+                    from PIL import Image as _PILImage
+                    first_pil = _PILImage.open(io.BytesIO(raw))
+                    break
+                except Exception:
+                    pass
+
             page = DocumentPage(page_number=idx + 1)
-            page.rtf_content = _blocks_to_rtf(page_blocks, doc)
-            page.image       = images.get("__cover__")   # first image as page image
+            page.rtf_content = rtf
+            page.image       = first_pil
             page.is_dirty    = False
             doc.pages.append(page)
+            dom_pages.append(dom_page)
+
+    # Build Document DOM so speech engine and _get_rtf_for_page() can use it.
+    # The DOM is the source of truth; RTF in DocumentPage is only a cache.
+    dom_doc = dom_module.Document(title=doc.title, author=doc.author)
+    dom_doc.pages.extend(dom_pages)
+    dom_doc.image_data = all_image_data
+    doc.dom = dom_doc
 
     if not doc.pages:
         doc.add_page(text="(Empty EPUB document)")
@@ -326,6 +363,17 @@ def _walk_xhtml_el(el: ET.Element, blocks: list[dict], heading_level: int) -> No
     if tag in ("head", "style", "script", "meta", "link"):
         return
 
+    if tag == "img":
+        # Emit an image block so the DOM can embed it
+        src = (
+            el.get("src", "")
+            or el.get("{http://www.w3.org/1999/xhtml}src", "")
+        )
+        alt = el.get("alt", "")
+        if src and not src.startswith("data:"):
+            blocks.append({"type": "image", "src": src, "alt": alt})
+        return
+
     # Recurse into children for structural tags
     for child in el:
         _walk_xhtml_el(child, blocks, heading_level)
@@ -347,26 +395,96 @@ def _collect_text(el: ET.Element) -> str:
     return html.unescape(" ".join(p for p in parts if p).strip())
 
 
+def _epub_xhtml_base(opf_base: str, xhtml_href: str) -> str:
+    """Return the directory that contains the XHTML file.
+
+    ``<img src="…">`` paths inside XHTML are relative to *that file's*
+    directory, not to the OPF package directory.
+    """
+    import posixpath
+    full = f"{opf_base}/{xhtml_href}" if opf_base and opf_base != "." else xhtml_href
+    return posixpath.dirname(full)
+
+
 def _extract_epub_images(
-    zf: zipfile.ZipFile, opf_base: str, xhtml_text: str
-) -> dict[str, object]:
-    """Extract the first image found in the XHTML and return it as a PIL Image."""
-    images: dict[str, object] = {}
+    zf: zipfile.ZipFile,
+    xhtml_base: str,
+    xhtml_text: str,
+) -> dict[str, bytes]:
+    """Return ``{src_attr: raw_bytes}`` for every ``<img>`` in the XHTML page.
+
+    Paths are resolved relative to *xhtml_base* (the directory of the XHTML
+    file), which is the correct base for ``src=`` attributes.  All images are
+    returned — not just the first one.
+    """
+    images: dict[str, bytes] = {}
     for m in re.finditer(r'<img[^>]+src=["\']([^"\']+)["\']', xhtml_text, re.I):
         src = m.group(1)
         if src.startswith("data:"):
             continue
-        full = _resolve_epub_path(opf_base, src)
+        full = _resolve_epub_path(xhtml_base, src)
         data = _try_read_epub_entry(zf, full)
         if data:
-            try:
-                from PIL import Image
-                img = Image.open(io.BytesIO(data))
-                images["__cover__"] = img
-                break   # only first image used as page thumbnail
-            except Exception:
-                pass
+            images[src] = data
     return images
+
+
+def _build_epub_dom_page(blocks: list[dict], page_number: int) -> "Any":
+    """Convert a list of block dicts into a proper :class:`dom.Page`.
+
+    Named styles ("Heading 1"–"Heading 6", "Normal", "Code", "Quote") are
+    assigned to each block so the speech engine and RTF renderer can use them.
+    """
+    import scan_master.dom as dom_module
+
+    _STYLE_MAP: dict[str, str] = {
+        "paragraph": "Normal",
+        "code":      "Code",
+        "quote":     "Quote",
+    }
+
+    dom_page = dom_module.Page(number=page_number)
+
+    for blk in blocks:
+        btype  = blk.get("type", "paragraph")
+        level  = blk.get("level", 0)
+        text   = blk.get("text", "")
+        runs_d = blk.get("runs")   # DOCX native path — list of run dicts
+
+        if btype == "image":
+            dom_page.blocks.append(dom_module.Block(
+                block_type="image",
+                image_path=blk.get("src", ""),
+                image_alt=blk.get("alt", ""),
+            ))
+            continue
+
+        if btype == "heading":
+            style_name = f"Heading {level}"
+            block_type = "heading"
+        else:
+            style_name = _STYLE_MAP.get(btype, "Normal")
+            block_type = "paragraph"
+
+        dom_blk = dom_module.Block(
+            style=style_name, block_type=block_type, level=level
+        )
+
+        if runs_d:
+            for r in runs_d:
+                dom_blk.runs.append(dom_module.Run(
+                    text=r.get("text", ""),
+                    bold=bool(r.get("bold")),
+                    italic=bool(r.get("italic")),
+                    underline=bool(r.get("underline")),
+                    strikethrough=bool(r.get("strike")),
+                ))
+        elif text:
+            dom_blk.runs.append(dom_module.Run(text=text))
+
+        dom_page.blocks.append(dom_blk)
+
+    return dom_page
 
 
 def _blocks_to_rtf(blocks: list[dict], doc: ScanMasterDocument) -> str:
@@ -448,7 +566,7 @@ def _blocks_to_rtf(blocks: list[dict], doc: ScanMasterDocument) -> str:
             else:
                 text = _rtf_escape(block.get("text", ""))
                 block_rtf_parts.append(
-                    "{" + base + rf"\b {text}\b0\par}}"
+                    "{" + base + rf"\b {text}" + r"\b0\par}"
                 )
         elif btype == "code":
             base = r"\f2\fs20"
@@ -468,7 +586,7 @@ def _blocks_to_rtf(blocks: list[dict], doc: ScanMasterDocument) -> str:
             else:
                 text = _rtf_escape(block.get("text", ""))
                 block_rtf_parts.append(
-                    "{" + base + rf"\i {text}\i0\par}}"
+                    "{" + base + rf"\i {text}" + r"\i0\par}"
                 )
         else:
             base = r"\f0\fs24"

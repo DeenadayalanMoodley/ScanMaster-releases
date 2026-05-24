@@ -100,6 +100,16 @@ EXPORT_WILDCARD = (
 # Keep old name as alias so any remaining references still resolve.
 FILE_WILDCARD = IMPORT_WILDCARD
 
+# Navigation key codes that trigger "speech follows focus" when reading is active.
+_NAV_KEYS: frozenset = frozenset({
+    wx.WXK_LEFT, wx.WXK_RIGHT, wx.WXK_UP, wx.WXK_DOWN,
+    wx.WXK_PRIOR, wx.WXK_NEXT, wx.WXK_HOME, wx.WXK_END,
+    wx.WXK_NUMPAD_LEFT, wx.WXK_NUMPAD_RIGHT,
+    wx.WXK_NUMPAD_UP,   wx.WXK_NUMPAD_DOWN,
+    wx.WXK_NUMPAD_PRIOR, wx.WXK_NUMPAD_NEXT,
+    wx.WXK_NUMPAD_HOME,  wx.WXK_NUMPAD_END,
+})
+
 INITIAL_WIDTH  = 1024
 INITIAL_HEIGHT = 720
 
@@ -128,6 +138,8 @@ class MainFrame(wx.Frame):
         # Speech engine — initialised eagerly; graceful no-op if SAPI absent.
         self._speech = SAPIEngine.get_instance()
         self._speech.initialize(self._db)
+        # Wire word-boundary callback so the cursor follows speech.
+        self._speech.on_word_boundary = self._on_speech_word_boundary
 
         # Autocorrect engine.
         self._autocorrect = AutocorrectManager(self._db)
@@ -349,6 +361,13 @@ class MainFrame(wx.Frame):
             self._finish_file_open(path, doc)
         else:
             # Fallback: raw load via RICHEDIT
+            # Check for pristine tab before creating a new one.
+            pristine_idx: int | None = None
+            if self._active_tab_is_pristine():
+                av = self._get_active_view()
+                if av is not None:
+                    pristine_idx = self._notebook.GetPageIndex(av)
+
             d = ScanMasterDocument(title=os.path.splitext(os.path.basename(path))[0])
             view = self._new_tab(d)
             editor = view.get_editor()
@@ -360,6 +379,12 @@ class MainFrame(wx.Frame):
                 self._file_history.AddFileToHistory(path)
                 self._update_title()
                 self._statusbar.set_status(os.path.basename(path))
+                # Close the empty placeholder tab that was replaced.
+                if pristine_idx is not None and pristine_idx >= 0:
+                    try:
+                        self._notebook.DeletePage(pristine_idx)
+                    except Exception:
+                        pass
             else:
                 self._notebook.DeletePage(self._notebook.GetPageIndex(view))
                 if self._notebook.GetPageCount() == 0:
@@ -659,6 +684,14 @@ class MainFrame(wx.Frame):
                 return
             # No active document — fall through to open as new tab
 
+        # If the active tab is a pristine untitled document, remember its index
+        # so we can close it after loading the new document (replacing it).
+        pristine_idx: int | None = None
+        if destination == "new" and self._active_tab_is_pristine():
+            active_view = self._get_active_view()
+            if active_view is not None:
+                pristine_idx = self._notebook.GetPageIndex(active_view)
+
         view = self._new_tab(doc)
         self._update_tab_title(view)
         self._db.add_recent_file(path)
@@ -666,6 +699,13 @@ class MainFrame(wx.Frame):
         self._update_title()
         self._statusbar.set_status(basename)
         self._show_import_summary(basename, n_pages, pages_w_text)
+
+        # Close the empty placeholder tab that the opened file replaced.
+        if pristine_idx is not None and pristine_idx >= 0:
+            try:
+                self._notebook.DeletePage(pristine_idx)
+            except Exception:
+                pass
 
     def _show_import_summary(
         self, filename: str, n_pages: int, pages_with_text: int,
@@ -822,6 +862,9 @@ class MainFrame(wx.Frame):
         self._statusbar.set_page(doc.current_page_index + 1, doc.page_count)
         self._update_status_position()
         view.get_editor().SetFocus()
+        # Speech follows focus: restart reading on the new page.
+        if self._speech.is_reading():
+            wx.CallAfter(self._restart_speech_from_cursor)
 
     # ------------------------------------------------------------------
     # Save helpers
@@ -1135,6 +1178,9 @@ class MainFrame(wx.Frame):
         self._update_word_count()
         self._update_zoom_status()
         event.Skip()
+        # Speech follows focus: restart reading in the newly active document.
+        if self._speech.is_reading():
+            wx.CallAfter(self._restart_speech_from_cursor)
 
     def _on_tab_closing(self, event: wx.aui.AuiNotebookEvent) -> None:
         idx  = event.GetSelection()
@@ -1166,6 +1212,22 @@ class MainFrame(wx.Frame):
         if self._notebook.GetPageCount() == 0:
             self._new_tab()
 
+    def _active_tab_is_pristine(self) -> bool:
+        """Return True if the active tab is an untouched, unsaved, untitled document.
+
+        Used to decide whether opening a file should replace the current tab
+        rather than opening a new one alongside it.
+        """
+        view = self._get_active_view()
+        if view is None:
+            return False
+        doc = view.get_document()
+        return (
+            not doc.is_dirty()
+            and (doc.path is None or doc.path == "")
+            and doc.page_count == 1
+        )
+
     def _on_text_changed(self, event: wx.Event) -> None:
         editor = self._get_active_editor()
         if editor is None or not editor.IsModified():
@@ -1184,6 +1246,18 @@ class MainFrame(wx.Frame):
     def _on_caret_moved(self, event: wx.Event) -> None:
         if event.GetEventObject() is self._get_active_editor():
             self._update_status_position()
+
+        # Speech follows focus: restart reading from the new cursor position
+        # when the user navigates with the mouse or navigation keys.
+        if self._speech.is_reading():
+            is_mouse = isinstance(event, wx.MouseEvent)
+            is_nav   = (
+                isinstance(event, wx.KeyEvent)
+                and event.GetKeyCode() in _NAV_KEYS
+            )
+            if is_mouse or is_nav:
+                wx.CallAfter(self._restart_speech_from_cursor)
+
         event.Skip()
 
     def _on_update_ui_bold(self, event: wx.UpdateUIEvent) -> None:
@@ -1851,6 +1925,27 @@ class MainFrame(wx.Frame):
             if doc is not None:
                 self._speech.set_document_context(doc, self._db)
             self._speech.speak_page(e, document=doc)
+
+    # --- Speech follow-focus helpers ------------------------------------
+
+    def _on_speech_word_boundary(self, event) -> None:
+        """Move the insertion point to track the spoken word in real time."""
+        view = self._get_active_view()
+        if view is None:
+            return
+        editor = view.get_editor()
+        if editor:
+            wx.CallAfter(editor.SetInsertionPoint, event.offset)
+
+    def _restart_speech_from_cursor(self) -> None:
+        """Stop any active reading and resume from the current insertion point."""
+        editor = self._get_active_editor()
+        if editor is None:
+            return
+        self._speech.stop()
+        wx.CallAfter(self._speech.speak_from_cursor, editor)
+
+    # --- Speech settings ------------------------------------------------
 
     def on_speech_settings(self, _event=None) -> None:
         if not self._speech.is_available():

@@ -171,6 +171,9 @@ class Document:
     pages: list[Page] = field(default_factory=list)
     created_at: str = ""
     modified_at: str = ""
+    # Optional image data cache (populated by importers); keyed by the same
+    # value as Block.image_path so that page_to_rtf() can embed images.
+    image_data: dict[str, bytes] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # Ensure built-in styles are always present.
@@ -668,7 +671,11 @@ def _rtf_escape(text: str) -> bytes:
     return bytes(out)
 
 
-def page_to_rtf(page: Page, styles: dict[str, Style] | None = None) -> str:
+def page_to_rtf(
+    page: Page,
+    styles: dict[str, Style] | None = None,
+    image_data: dict[str, bytes] | None = None,
+) -> str:
     """Serialise a :class:`Page` DOM node to an RTF string for RICHEDIT50W.
 
     Parameters
@@ -677,6 +684,9 @@ def page_to_rtf(page: Page, styles: dict[str, Style] | None = None) -> str:
         The page to serialise.
     styles:
         Optional style table; if provided, named styles are applied to blocks.
+    image_data:
+        Optional mapping of ``block.image_path`` → raw image bytes.  When
+        provided, image blocks are embedded as ``{\\pict…}`` RTF sequences.
     """
     if styles is None:
         styles = {}
@@ -701,7 +711,7 @@ def page_to_rtf(page: Page, styles: dict[str, Style] | None = None) -> str:
 
     for i, block in enumerate(page.blocks):
         style = styles.get(block.style, styles.get("Normal", Style()))
-        parts.append(_block_to_rtf(block, style))
+        parts.append(_block_to_rtf(block, style, image_data=image_data or {}))
         if i < len(page.blocks) - 1:
             parts.append(b"\\par\r\n")
 
@@ -709,8 +719,35 @@ def page_to_rtf(page: Page, styles: dict[str, Style] | None = None) -> str:
     return b"".join(parts).decode("latin-1", errors="replace")
 
 
-def _block_to_rtf(block: Block, style: Style) -> bytes:
+def _block_to_rtf(
+    block: Block,
+    style: Style,
+    image_data: dict[str, bytes] | None = None,
+) -> bytes:
     """Render a single Block to RTF bytes."""
+
+    # --- Image block ---
+    if block.block_type == "image":
+        raw = (image_data or {}).get(block.image_path, b"")
+        if raw:
+            try:
+                from PIL import Image as _PILImage
+                import io as _io
+                img = _PILImage.open(_io.BytesIO(raw))
+                w_tw = img.width  * 1440 // 96
+                h_tw = img.height * 1440 // 96
+                ptype = r"\pngblip" if raw[:8] == b'\x89PNG\r\n\x1a\n' else r"\jpegblip"
+                hex_data = raw.hex()
+                rtf_str = (
+                    f"\\pard\\qc{{\\pict{ptype}"
+                    f"\\picw{w_tw}\\pich{h_tw}"
+                    f"\\picscalex100\\picscaley100 {hex_data}}}"
+                )
+                return rtf_str.encode("latin-1", errors="replace")
+            except Exception:
+                pass
+        return b"\\pard"   # image unavailable — empty paragraph
+
     parts: list[bytes] = []
 
     # Paragraph formatting

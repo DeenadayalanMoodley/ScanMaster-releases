@@ -221,6 +221,10 @@ class SpeechEngine(Protocol):
         """Return True if the engine is currently synthesising audio."""
         ...
 
+    def is_reading(self) -> bool:
+        """Return True when the engine is actively reading chunks (not a one-shot speak)."""
+        ...
+
 
 # ---------------------------------------------------------------------------
 # SAPI event sink factory
@@ -947,6 +951,10 @@ class SAPIEngine:
     def is_paused_state(self) -> bool:
         return self._is_paused
 
+    def is_reading(self) -> bool:
+        """True when the engine is actively reading chunks (not a one-shot speak)."""
+        return self._chunk_active or self._ssml_chunk_active
+
     # ------------------------------------------------------------------
     # Granularity helpers (editor-based, single-shot speak)
     # ------------------------------------------------------------------
@@ -966,7 +974,8 @@ class SAPIEngine:
                     pages = getattr(dom, "pages", [])
                     idx   = getattr(document, "current_page_index", 0)
                     if 0 <= idx < len(pages) and pages[idx].blocks:
-                        self.speak_page_from_dom(pages[idx])
+                        editor_text = editor.GetValue() if editor else ""
+                        self.speak_page_from_dom(pages[idx], editor_text=editor_text)
                         return
             except Exception:
                 pass
@@ -1037,7 +1046,8 @@ class SAPIEngine:
                     pages = getattr(dom, "pages", [])
                     idx   = getattr(document, "current_page_index", 0)
                     if 0 <= idx < len(pages) and pages[idx].blocks:
-                        self.speak_page_from_dom(pages[idx])
+                        editor_text = editor.GetValue() if editor else ""
+                        self.speak_page_from_dom(pages[idx], editor_text=editor_text)
                         return
             except Exception:
                 pass
@@ -1226,7 +1236,14 @@ class SAPIEngine:
     # DOM-aware SSML builder (block-by-block)
     # ------------------------------------------------------------------
 
-    def _build_block_ssml(self, block, doc_lang: str, page_lang: str) -> str:
+    def _build_block_ssml(
+        self,
+        block,
+        doc_lang: str,
+        page_lang: str,
+        base_editor_offset: int = 0,
+        word_tracking: bool = False,
+    ) -> str:
         """Build a complete ``<speak>…</speak>`` SSML string for one DOM block.
 
         Applies (in order):
@@ -1237,6 +1254,10 @@ class SAPIEngine:
            the document language.
         4. Run-level SSML tags from :attr:`run.ssml_tag` / :attr:`run.ssml_attrs`.
         5. Pronunciation substitutions via :meth:`_apply_pronunciations`.
+
+        When *word_tracking* is ``True`` and :attr:`on_word_boundary` is set,
+        ``<mark name="wb_{editor_offset}_{word_length}"/>`` tags are inserted
+        before each word so the cursor can follow speech.
         """
         # Resolve effective language for the block
         block_lang = getattr(block, "lang", "") or page_lang or doc_lang or "en-US"
@@ -1253,6 +1274,9 @@ class SAPIEngine:
         # Skip image/table/break blocks with no text runs
         if not runs:
             return ""
+
+        # Running character offset within the block (for word mark positions)
+        run_char_offset = base_editor_offset
 
         # Build run fragments
         run_parts: list[str] = []
@@ -1284,8 +1308,29 @@ class SAPIEngine:
                 open_tags.append(f"<{ssml_tag} {attr_str}>" if attr_str else f"<{ssml_tag}>")
                 close_tags.insert(0, f"</{ssml_tag}>")
 
-            inner = self._apply_pronunciations(run_text)
+            if word_tracking and self.on_word_boundary is not None:
+                import re as _re
+                parts_inner: list[str] = []
+                pos = 0
+                for wm in _re.finditer(r'\S+', run_text):
+                    if wm.start() > pos:
+                        parts_inner.append(_xml_escape(run_text[pos:wm.start()]))
+                    word_off = run_char_offset + wm.start()
+                    parts_inner.append(
+                        f'<mark name="wb_{word_off}_{len(wm.group())}"/>'
+                    )
+                    parts_inner.append(
+                        _xml_escape(self._apply_pronunciations(wm.group()))
+                    )
+                    pos = wm.end()
+                if pos < len(run_text):
+                    parts_inner.append(_xml_escape(run_text[pos:]))
+                inner = "".join(parts_inner)
+            else:
+                inner = self._apply_pronunciations(run_text)
+
             run_parts.append("".join(open_tags) + inner + "".join(close_tags))
+            run_char_offset += len(run_text) + 1   # advance past run text + separator
 
         if not run_parts:
             return ""
@@ -1321,7 +1366,9 @@ class SAPIEngine:
     # DOM-aware SSML chunk reader
     # ------------------------------------------------------------------
 
-    def speak_page_from_dom(self, page, on_complete=None) -> None:
+    def speak_page_from_dom(
+        self, page, on_complete=None, editor_text: str = ""
+    ) -> None:
         """Speak a DOM page block-by-block using element styles and per-run language.
 
         Parameters
@@ -1330,15 +1377,43 @@ class SAPIEngine:
             An :class:`~scan_master.dom.Page` DOM node.
         on_complete:
             Optional callable fired when all blocks have been spoken.
+        editor_text:
+            Plain text currently shown in the editor (from ``editor.GetValue()``).
+            When provided, ``<mark>`` tags are injected at each word position so
+            that the :attr:`on_word_boundary` callback can track the cursor.
         """
         doc_lang  = self._doc_lang or "en-US"
         page_lang = getattr(page, "lang", "") or doc_lang
+        do_marks  = bool(editor_text and self.on_word_boundary is not None)
 
         chunks: list[str] = []
+        cursor = 0   # running character offset into editor_text
+
         for block in getattr(page, "blocks", []):
-            ssml = self._build_block_ssml(block, doc_lang, page_lang)
+            # Build the block's plain text (for offset searching)
+            block_plain = " ".join(
+                getattr(r, "text", "")
+                for r in getattr(block, "runs", [])
+                if getattr(r, "text", "")
+            )
+
+            # Find the block's starting offset in the editor text
+            if do_marks and block_plain:
+                found = editor_text.find(block_plain, cursor)
+                block_offset = found if found >= 0 else cursor
+            else:
+                block_offset = cursor
+
+            ssml = self._build_block_ssml(
+                block, doc_lang, page_lang,
+                base_editor_offset=block_offset,
+                word_tracking=do_marks,
+            )
             if ssml:
                 chunks.append(ssml)
+
+            # Advance cursor past this block's text + paragraph separator
+            cursor = block_offset + len(block_plain) + 1
 
         if not chunks:
             if on_complete:
@@ -1548,6 +1623,10 @@ class WindowsTTSEngine:
     @property
     def is_speaking(self) -> bool:
         return self._is_speaking
+
+    def is_reading(self) -> bool:
+        """True when the engine is actively reading chunks (not a one-shot speak)."""
+        return self._chunk_active
 
     def speak(self, text: str, interrupt: bool = True) -> None:
         """Speak *text* using WinRT synthesis in a background thread."""

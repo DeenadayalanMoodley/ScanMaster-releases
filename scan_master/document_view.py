@@ -367,8 +367,10 @@ class DocumentView(wx.Panel):
             if page_idx < len(doc.dom.pages):
                 try:
                     from scan_master import dom as dom_module
+                    image_data = getattr(doc.dom, "image_data", {})
                     return dom_module.page_to_rtf(
-                        doc.dom.pages[page_idx], doc.dom.styles
+                        doc.dom.pages[page_idx], doc.dom.styles,
+                        image_data=image_data,
                     )
                 except Exception:
                     pass   # fall through to stored RTF
