@@ -5,6 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.3.0] — 2026-05-24
+
+### Changed — Help System: HtmlHelpController
+
+- Replaced `wx.LaunchDefaultBrowser` with `wx.html.HtmlHelpController` for in-app help
+- `_get_help_controller()` lazily initialises the controller from `help/scan_master.hhp`
+  and keeps it alive so the help window remembers its position
+- `F1` / Help > User Manual → `ctrl.DisplayContents()` — shows TOC panel
+- Help > Quick Start → `ctrl.Display("getting_started.html")` — jumps to that section
+- Added `import wx.html` to `main_frame.py`
+- QA 12.1–12.3 satisfied: F1 opens HtmlHelpController; Quick Start targets correct page
+
+---
+
 ## [2.2.0] — 2026-05-24
 
 ### Changed — Preferences Listbook

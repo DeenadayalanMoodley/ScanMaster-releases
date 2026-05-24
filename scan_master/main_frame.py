@@ -27,6 +27,7 @@ import threading
 import wx
 import wx.adv
 import wx.aui
+import wx.html
 
 from scan_master.app              import APP_NAME
 from scan_master                  import ids as ID
@@ -2772,8 +2773,8 @@ class MainFrame(wx.Frame):
 
     # --- Help ---------------------------------------------------------
 
-    def _help_url(self, filename: str = "index.html") -> str | None:
-        """Return a file:// URL for a help HTML page, or None if not found."""
+    def _help_dir(self) -> str | None:
+        """Return the absolute path to the ``help/`` directory, or None."""
         import sys
         if getattr(sys, "frozen", False):
             base = os.path.join(sys._MEIPASS, "help")
@@ -2782,15 +2783,36 @@ class MainFrame(wx.Frame):
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                 "help",
             )
-        path = os.path.join(base, filename)
-        if not os.path.exists(path):
-            return None
-        return "file:///" + path.replace("\\", "/")
+        return base if os.path.isdir(base) else None
+
+    def _get_help_controller(self) -> "wx.html.HtmlHelpController | None":
+        """Return the lazily-created HtmlHelpController, or None on failure.
+
+        The controller is created once and reused so the help window stays open
+        between invocations and remembers its position.
+        """
+        if not hasattr(self, "_help_ctrl") or self._help_ctrl is None:
+            help_dir = self._help_dir()
+            if help_dir is None:
+                return None
+            hhp = os.path.join(help_dir, "scan_master.hhp")
+            if not os.path.exists(hhp):
+                return None
+            try:
+                ctrl = wx.html.HtmlHelpController(
+                    style=wx.html.HF_DEFAULT_STYLE,
+                    parentWindow=self,
+                )
+                ctrl.AddBook(hhp, show_wait_msg=False)
+                self._help_ctrl = ctrl
+            except Exception:
+                self._help_ctrl = None
+        return self._help_ctrl  # type: ignore[return-value]
 
     def on_help_manual(self, _event=None) -> None:
-        url = self._help_url("index.html")
-        if url:
-            wx.LaunchDefaultBrowser(url)
+        ctrl = self._get_help_controller()
+        if ctrl is not None:
+            ctrl.DisplayContents()
         else:
             wx.MessageBox(
                 "Help files not found.\n\nExpected a 'help' folder next to the application.",
@@ -2798,9 +2820,9 @@ class MainFrame(wx.Frame):
             )
 
     def on_help_quick_start(self, _event=None) -> None:
-        url = self._help_url("getting_started.html") or self._help_url("index.html")
-        if url:
-            wx.LaunchDefaultBrowser(url)
+        ctrl = self._get_help_controller()
+        if ctrl is not None:
+            ctrl.Display("getting_started.html")
         else:
             self.on_help_manual()
 
