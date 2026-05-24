@@ -49,6 +49,9 @@ def _rtf_to_plain(rtf: str) -> str:
     """Strip RTF markup and return plain text.
 
     Handles the full RTF character set:
+    - Header groups ``{\\fonttbl…}``, ``{\\colortbl…}``, ``{\\stylesheet…}``,
+      ``{\\info…}`` are removed entirely before content extraction so that
+      font names and other metadata do not appear in the output.
     - Control words (``\\word`` and ``\\word N``) including uppercase letters
     - Hex escapes (``\\'HH``) decoded to latin-1 characters
     - ``\\par``, ``\\line``, ``\\page``, ``\\sect``, ``\\column`` → newline
@@ -60,14 +63,54 @@ def _rtf_to_plain(rtf: str) -> str:
     if not rtf or not rtf.strip().startswith('{'):
         return rtf or ""
     try:
+        # 0. Remove non-content header groups that would otherwise leak
+        #    text into the output (fonttbl, colortbl, stylesheet, info).
+        #    These groups occur at the top of the RTF and contain metadata
+        #    rather than readable content.  We strip them by finding balanced
+        #    {…} groups whose first token matches a known header keyword.
+        text = rtf
+        _HEADER_KEYWORDS = re.compile(
+            r"^\{\\(?:fonttbl|colortbl|stylesheet|info|pict|object|"
+            r"datastore|header|footer|headerl|headerr|headerf|"
+            r"footerl|footerr|footerf|\*\\[a-zA-Z]+)\b",
+            re.S,
+        )
+        # Iteratively strip top-level {header...} groups
+        out_chars: list[str] = []
+        i, n = 0, len(text)
+        while i < n:
+            if text[i] == '{':
+                # Peek ahead: is this a header group to skip?
+                if _HEADER_KEYWORDS.match(text[i:]):
+                    depth = 0
+                    j = i
+                    while j < n:
+                        if text[j] == '{':
+                            depth += 1
+                        elif text[j] == '}':
+                            depth -= 1
+                            if depth == 0:
+                                i = j + 1
+                                break
+                        j += 1
+                    else:
+                        i = j
+                    continue
+            out_chars.append(text[i])
+            i += 1
+        text = "".join(out_chars)
+
         # 1. Decode hex character escapes \\'XX → latin-1 character
         text = re.sub(r"\\'([0-9a-fA-F]{2})",
-                      lambda m: chr(int(m.group(1), 16)), rtf)
+                      lambda m: chr(int(m.group(1), 16)), text)
         # 2. Paragraph / line / page / section / column breaks → newline
         text = re.sub(r"\\(?:par|line|page|sect|column)\b\s?",
                       "\n", text, flags=re.IGNORECASE)
-        # 3. Drop all remaining control words (handles both lower and UPPER)
-        text = re.sub(r"\\[a-zA-Z]+[-\d]*\s?", "", text)
+        # 3. Drop all remaining control words (handles both lower and UPPER).
+        #    Use [ \t]? instead of \s? so that newlines inserted in step 2
+        #    are not accidentally consumed when they immediately follow a
+        #    control word (e.g. \b0\n would otherwise lose the \n).
+        text = re.sub(r"\\[a-zA-Z]+[-\d]*[ \t]?", "", text)
         # 4. Drop lone control symbols (\\*, \\;, etc.)
         text = re.sub(r"\\[^a-zA-Z\r\n]", "", text)
         # 5. Drop all braces (RTF group delimiters)

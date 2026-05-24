@@ -104,7 +104,7 @@ def import_file(
     if ext in (".doc",):
         return _import_doc_via_pandoc(path)
     if ext in (".odt",):
-        return _import_via_pandoc(path)
+        return _import_odt(path, progress_callback)
     if ext in (".html", ".htm"):
         return _import_html(path)
     if ext == ".rtf":
@@ -370,34 +370,138 @@ def _extract_epub_images(
 
 
 def _blocks_to_rtf(blocks: list[dict], doc: ArcScanDocument) -> str:
-    """Convert a list of block dicts (from EPUB/HTML parse) to RTF."""
+    """Convert a list of block dicts (from EPUB/HTML/DOCX parse) to RTF.
+
+    Each block may contain either:
+    * ``"text"`` — a plain string (EPUB/HTML/Markdown path)
+    * ``"runs"`` — a list of run dicts with per-run formatting (DOCX native path)
+
+    Run dict keys: ``text``, ``bold``, ``italic``, ``underline``, ``strike``,
+    ``font_size`` (float pt or None), ``colour`` (6-char hex or None).
+    """
     rtf_parts: list[str] = [
         r"{\rtf1\ansi\deff0{\fonttbl"
         r"{\f0\froman\fcharset0 Times New Roman;}"
         r"{\f1\fswiss\fcharset0 Arial;}"
         r"{\f2\fmodern\fcharset0 Courier New;}}"
+        r"{\colortbl ;}"        # colour table placeholder — entries added below
     ]
+
+    # Collect unique colours referenced by runs so we can build the colortbl
+    colour_map: dict[str, int] = {}   # hex-rgb → 1-based index
+
+    def _colour_index(hex_rgb: Optional[str]) -> int:
+        """Return 1-based colour table index, inserting if new."""
+        if not hex_rgb or len(hex_rgb) != 6:
+            return 0
+        if hex_rgb not in colour_map:
+            colour_map[hex_rgb] = len(colour_map) + 1
+        return colour_map[hex_rgb]
+
+    def _run_to_rtf(run: dict, base_font: str = r"\f0\fs24") -> str:
+        """Render a single run dict to an RTF inline fragment."""
+        text = _rtf_escape(run.get("text", ""))
+        if not text:
+            return ""
+        tags: list[str] = []
+        closes: list[str] = []
+        if run.get("bold"):
+            tags.append(r"\b"); closes.append(r"\b0")
+        if run.get("italic"):
+            tags.append(r"\i"); closes.append(r"\i0")
+        if run.get("underline"):
+            tags.append(r"\ul"); closes.append(r"\ulnone")
+        if run.get("strike"):
+            tags.append(r"\strike"); closes.append(r"\strike0")
+        fs_pt = run.get("font_size")
+        font_ctrl = base_font
+        if fs_pt:
+            half_pts = max(8, min(int(fs_pt * 2), 288))
+            # Replace the \fsNN part of base_font with the run's size
+            font_ctrl = re.sub(r"\\fs\d+", rf"\\fs{half_pts}", base_font)
+        clr = run.get("colour")
+        if clr:
+            ci = _colour_index(clr)
+            if ci:
+                tags.append(rf"\cf{ci}")
+                closes.append(r"\cf0")
+        inner = " ".join(tags) + (" " if tags else "") + text + "".join(closes)
+        return "{" + font_ctrl + " " + inner + "}"
+
+    # --- First pass: collect blocks, build per-block RTF fragments ---
+    block_rtf_parts: list[str] = []
+
     for block in blocks:
         btype = block.get("type", "paragraph")
         level = block.get("level", 0)
-        text  = _rtf_escape(block.get("text", ""))
+        runs  = block.get("runs")  # present for DOCX native import
 
         if btype == "heading":
             font_sizes = {1: 48, 2: 40, 3: 32, 4: 28, 5: 24, 6: 20}
             fs = font_sizes.get(level, 24)
-            rtf_parts.append(
-                rf"{{\f1\fs{fs}\b {text}\b0\par}}"
-            )
-        elif btype == "code":
-            rtf_parts.append(rf"{{\f2\fs20 {text}\par}}")
-        elif btype == "quote":
-            rtf_parts.append(rf"{{\f0\fs24\i {text}\i0\par}}")
-        else:
-            if text:
-                rtf_parts.append(rf"{{\f0\fs24 {text}\par}}")
+            base = rf"\f1\fs{fs}"
+            if runs:
+                inner = "".join(_run_to_rtf(r, base) for r in runs)
+                block_rtf_parts.append(
+                    "{" + base + r"\b " + inner + r"\b0\par}"
+                )
             else:
-                rtf_parts.append(r"\par")
+                text = _rtf_escape(block.get("text", ""))
+                block_rtf_parts.append(
+                    "{" + base + rf"\b {text}\b0\par}}"
+                )
+        elif btype == "code":
+            base = r"\f2\fs20"
+            if runs:
+                inner = "".join(_run_to_rtf(r, base) for r in runs)
+                block_rtf_parts.append("{" + base + " " + inner + r"\par}")
+            else:
+                text = _rtf_escape(block.get("text", ""))
+                block_rtf_parts.append("{" + base + f" {text}" + r"\par}")
+        elif btype == "quote":
+            base = r"\f0\fs24\li360"
+            if runs:
+                inner = "".join(_run_to_rtf(r, r"\f0\fs24") for r in runs)
+                block_rtf_parts.append(
+                    "{" + base + r"\i " + inner + r"\i0\par}"
+                )
+            else:
+                text = _rtf_escape(block.get("text", ""))
+                block_rtf_parts.append(
+                    "{" + base + rf"\i {text}\i0\par}}"
+                )
+        else:
+            base = r"\f0\fs24"
+            if runs:
+                inner = "".join(_run_to_rtf(r, base) for r in runs)
+                if inner:
+                    block_rtf_parts.append("{" + base + " " + inner + r"\par}")
+                else:
+                    block_rtf_parts.append(r"\par")
+            else:
+                text = _rtf_escape(block.get("text", ""))
+                if text:
+                    block_rtf_parts.append("{" + base + f" {text}" + r"\par}")
+                else:
+                    block_rtf_parts.append(r"\par")
 
+    # --- Build colour table now that all colours are known ---
+    if colour_map:
+        sorted_colours = sorted(colour_map.items(), key=lambda x: x[1])
+        colortbl = r"{\colortbl ;"
+        for hex_rgb, _ in sorted_colours:
+            r_val = int(hex_rgb[0:2], 16)
+            g_val = int(hex_rgb[2:4], 16)
+            b_val = int(hex_rgb[4:6], 16)
+            colortbl += rf"\red{r_val}\green{g_val}\blue{b_val};"
+        colortbl += "}"
+        # Replace the placeholder colortbl in rtf_parts[0]
+        rtf_parts[0] = rtf_parts[0].replace(r"{\colortbl ;}", colortbl)
+    else:
+        # No colours used — remove placeholder
+        rtf_parts[0] = rtf_parts[0].replace(r"{\colortbl ;}", "")
+
+    rtf_parts.extend(block_rtf_parts)
     rtf_parts.append("}")
     return "".join(rtf_parts)
 
@@ -443,10 +547,11 @@ def _import_docx_native(
     path: str,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> ArcScanDocument:
-    """``python-docx`` based DOCX importer."""
+    """``python-docx`` based DOCX importer with per-run inline formatting."""
     import docx  # type: ignore[import]
 
     doc      = ArcScanDocument()
+    doc.pages.clear()   # ArcScanDocument.__init__ creates one blank page — remove it
     doc.path = path
     wdoc     = docx.Document(path)
 
@@ -468,57 +573,193 @@ def _import_docx_native(
             doc.pages.append(page)
         current_blocks.clear()
 
-    total_paras = len(wdoc.paragraphs)
-    for idx, para in enumerate(wdoc.paragraphs):
-        if progress_callback and idx % 20 == 0:
-            progress_callback(idx, total_paras)
-
-        # Detect explicit page break
-        for run in para.runs:
-            xml = run._r.xml if hasattr(run._r, "xml") else ""
-            if "w:lastRenderedPageBreak" in xml or "w:pageBreakBefore" in xml:
-                _flush_page()
-                break
-        # Also check paragraph XML for page break
+    def _para_has_page_break(para) -> bool:
+        """Return True if this paragraph contains or triggers a page break."""
         try:
             para_xml = para._p.xml if hasattr(para._p, "xml") else ""
         except Exception:
             para_xml = ""
         if "<w:pageBreak/>" in para_xml or 'w:type="page"' in para_xml:
+            return True
+        for run in para.runs:
+            try:
+                run_xml = run._r.xml if hasattr(run._r, "xml") else ""
+            except Exception:
+                run_xml = ""
+            if "w:lastRenderedPageBreak" in run_xml or "w:pageBreakBefore" in run_xml:
+                return True
+        return False
+
+    def _classify_style(style_name: str) -> tuple[str, int]:
+        """Return (block_type, level) for a paragraph style name."""
+        sn = style_name or ""
+        for lvl in range(1, 7):
+            if f"Heading {lvl}" in sn:
+                return "heading", lvl
+        if "Quote" in sn or "Block Text" in sn:
+            return "quote", 0
+        if "Code" in sn or "Verbatim" in sn or "Preformatted" in sn:
+            return "code", 0
+        return "paragraph", 0
+
+    def _build_runs(para) -> list[dict]:
+        """Extract per-run inline formatting from a python-docx paragraph."""
+        runs_out: list[dict] = []
+        for run in para.runs:
+            text = run.text
+            if not text:
+                continue
+            # Font size in half-points (python-docx gives Pt objects or None)
+            font_size_pt: Optional[float] = None
+            try:
+                if run.font.size is not None:
+                    font_size_pt = run.font.size.pt  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            # Colour as hex string or None
+            colour: Optional[str] = None
+            try:
+                rgb = run.font.color.rgb  # type: ignore[attr-defined]
+                if rgb:
+                    colour = str(rgb)     # e.g. "FF0000"
+            except Exception:
+                pass
+            runs_out.append({
+                "text":      text,
+                "bold":      bool(run.bold),
+                "italic":    bool(run.italic),
+                "underline": bool(run.underline),
+                "strike":    bool(run.font.strike) if run.font else False,
+                "font_size": font_size_pt,
+                "colour":    colour,
+            })
+        return runs_out
+
+    total_paras = len(wdoc.paragraphs)
+    for idx, para in enumerate(wdoc.paragraphs):
+        if progress_callback and idx % 20 == 0:
+            progress_callback(idx, total_paras)
+
+        # Detect explicit page break before processing content
+        if _para_has_page_break(para):
             _flush_page()
-            continue
+            # A page-break-only paragraph has no text — skip content
+            if not para.text.strip():
+                continue
 
-        text = para.text.strip()
-        if not text:
-            continue
-
+        text = para.text  # unsimplified; allow runs to carry real content
         style_name = para.style.name if para.style else "Normal"
-        btype   = "paragraph"
-        level   = 0
+        btype, level = _classify_style(style_name)
 
-        if "Heading 1" in style_name:
-            btype, level = "heading", 1
-        elif "Heading 2" in style_name:
-            btype, level = "heading", 2
-        elif "Heading 3" in style_name:
-            btype, level = "heading", 3
-        elif "Heading 4" in style_name:
-            btype, level = "heading", 4
-        elif "Heading 5" in style_name:
-            btype, level = "heading", 5
-        elif "Heading 6" in style_name:
-            btype, level = "heading", 6
-        elif "Quote" in style_name:
-            btype = "quote"
-        elif "Code" in style_name or "Verbatim" in style_name:
-            btype = "code"
+        # Build per-run list for inline formatting
+        runs = _build_runs(para)
+        # Fallback: if no runs produced (e.g. paragraph has only fields) use plain text
+        if not runs and text.strip():
+            runs = [{"text": text, "bold": False, "italic": False,
+                     "underline": False, "strike": False,
+                     "font_size": None, "colour": None}]
 
-        current_blocks.append({"type": btype, "level": level, "text": text})
+        if runs:
+            current_blocks.append({
+                "type":  btype,
+                "level": level,
+                "runs":  runs,
+                "text":  text,  # kept for compatibility with _blocks_to_rtf fallback
+            })
 
     _flush_page()   # flush the final page
 
     if not doc.pages:
         doc.add_page(text="(Empty document)")
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# ODT importer (odfpy, with Pandoc fallback)
+# ---------------------------------------------------------------------------
+
+def _import_odt(
+    path: str,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
+) -> ArcScanDocument:
+    """Import an ``.odt`` file using ``odfpy``; falls back to Pandoc if absent."""
+    try:
+        return _import_odt_native(path, progress_callback)
+    except ImportError:
+        return _import_via_pandoc(path)
+
+
+def _import_odt_native(
+    path: str,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
+) -> ArcScanDocument:
+    """``odfpy`` based ODT importer."""
+    from odf.opendocument import load as _odf_load  # type: ignore[import]
+    from odf.text import H, P  # type: ignore[import]
+    import odf.teletype as _teletype  # type: ignore[import]
+
+    odf_doc = _odf_load(path)
+    doc      = ArcScanDocument()
+    doc.pages.clear()   # remove auto-created blank page
+    doc.path = path
+
+    # Title from document metadata
+    try:
+        meta = odf_doc.meta
+        if meta:
+            from odf.meta import InitialCreator, Title  # type: ignore[import]
+            for node in meta.childNodes:
+                tag = getattr(node, "qname", ("", ""))[1]
+                if tag == "title":
+                    doc.title = _teletype.extractText(node).strip() or Path(path).stem
+                    break
+    except Exception:
+        pass
+    if not doc.title:
+        doc.title = Path(path).stem
+
+    body_nodes = list(odf_doc.text.childNodes)
+    total      = len(body_nodes)
+    blocks: list[dict] = []
+
+    for i, elem in enumerate(body_nodes):
+        if progress_callback and i % 30 == 0:
+            progress_callback(i + 1, total)
+
+        tag = getattr(elem, "qname", ("", ""))[1]
+        text = _teletype.extractText(elem).strip()
+
+        if tag == "h":
+            try:
+                level = int(elem.getAttribute("text:outline-level") or 1)
+            except Exception:
+                level = 1
+            level = max(1, min(level, 6))
+            if text:
+                blocks.append({"type": "heading", "level": level, "text": text})
+        elif tag == "p":
+            style_name = elem.getAttribute("text:style-name") or ""
+            if "Code" in style_name or "Preformatted" in style_name:
+                btype = "code"
+            elif "Quotations" in style_name or "Quotation" in style_name:
+                btype = "quote"
+            else:
+                btype = "paragraph"
+            if text:
+                blocks.append({"type": btype, "text": text})
+            else:
+                blocks.append({"type": "paragraph", "text": ""})
+        # page breaks: ODF uses text:soft-page-break or fo:break-before/after
+        # For simplicity, collect all content into one page (split at heading 1 boundary)
+        # if a very large document needs multi-page split, add that logic here.
+
+    if not blocks:
+        blocks = [{"type": "paragraph", "text": "(Empty document)"}]
+
+    page = DocumentPage(page_number=1)
+    page.rtf_content = _blocks_to_rtf(blocks, doc)
+    page.is_dirty    = False
+    doc.pages.append(page)
     return doc
 
 
@@ -545,6 +786,7 @@ def _import_doc_via_pandoc(path: str) -> ArcScanDocument:
 def _split_rtf_into_pages(rtf: str, path: str) -> ArcScanDocument:
     """Split an RTF document at ``\\page`` breaks into multiple pages."""
     doc       = ArcScanDocument()
+    doc.pages.clear()   # remove auto-created blank page
     doc.path  = path
     doc.title = Path(path).stem
 
@@ -576,6 +818,7 @@ def _split_rtf_into_pages(rtf: str, path: str) -> ArcScanDocument:
 def _import_html(path: str) -> ArcScanDocument:
     """Import an HTML file into a single-page document."""
     doc       = ArcScanDocument()
+    doc.pages.clear()   # remove auto-created blank page
     doc.path  = path
     doc.title = Path(path).stem
 
@@ -615,6 +858,7 @@ def _import_rtf(path: str) -> ArcScanDocument:
 def _import_txt(path: str, lines_per_page: int = 50) -> ArcScanDocument:
     """Import a plain-text file, splitting every *lines_per_page* lines."""
     doc       = ArcScanDocument()
+    doc.pages.clear()   # remove auto-created blank page
     doc.path  = path
     doc.title = Path(path).stem
 

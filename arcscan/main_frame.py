@@ -308,19 +308,15 @@ class MainFrame(wx.Frame):
             self._open_pdf_with_dialog(path)
             return
 
-        if ext in (".docx", ".odt", ".html", ".htm"):
-            # Pandoc conversion on a background thread to avoid UI freeze.
+        # Formats handled by the unified importer (background thread).
+        # .docx / .odt / .html / .htm use proper libraries (python-docx,
+        # odfpy, html.parser) rather than Pandoc for correct rendering.
+        # Pandoc is only used as a last-resort fallback inside importer.py.
+        if ext in (
+            ".docx", ".odt", ".html", ".htm",
+            ".epub", ".md", ".chm", ".zip", ".doc",
+        ):
             self._statusbar.set_status(f"Opening {os.path.basename(path)}…")
-            threading.Thread(
-                target=self._pandoc_open_worker,
-                args=(path,),
-                daemon=True,
-            ).start()
-            return
-
-        # Formats handled by the unified importer (background thread)
-        if ext in (".epub", ".md", ".chm", ".zip", ".doc"):
-            self._statusbar.set_status(f"Importing {os.path.basename(path)}…")
             threading.Thread(
                 target=self._importer_open_worker,
                 args=(path,),

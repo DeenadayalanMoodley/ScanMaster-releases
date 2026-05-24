@@ -34,6 +34,7 @@ from __future__ import annotations
 import html
 import io
 import os
+import re
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -89,7 +90,7 @@ def export_document(
     elif ext == ".docx":
         _export_docx(doc, path, opts)
     elif ext in (".odt",):
-        _export_via_pandoc(doc, path, "odt")
+        _export_odt(doc, path, opts)
     elif ext in (".html", ".htm"):
         _export_html(doc, path, opts)
     elif ext == ".rtf":
@@ -375,9 +376,71 @@ def _export_docx(doc: ArcScanDocument, path: str, opts: dict) -> None:
 
 
 def _export_docx_native(doc: ArcScanDocument, path: str, opts: dict) -> None:
-    """``python-docx``-based DOCX exporter."""
+    """``python-docx``-based DOCX exporter.
+
+    Reads each page's ``rtf_content`` and reconstructs paragraph structure.
+    Heading levels are detected from the RTF font-size markers emitted by
+    :func:`arcscan.importer._blocks_to_rtf` (``\\fs48`` = Heading 1, etc.)
+    so that a DOCX→ArcScan→DOCX round-trip preserves heading styles.
+    """
     import docx  # type: ignore[import]
-    from docx.shared import Pt
+    from docx.shared import Pt, RGBColor
+
+    # RTF font-size → heading level mapping (matches _blocks_to_rtf)
+    _FS_TO_LEVEL = {48: 1, 40: 2, 32: 3, 28: 4, 24: 5, 20: 6}
+
+    def _parse_rtf_blocks(rtf: str) -> list[dict]:
+        r"""Extract paragraph records from RTF produced by _blocks_to_rtf.
+
+        Each record is: ``{"style": str, "level": int, "text": str,
+        "bold": bool, "italic": bool, "underline": bool}``.
+        """
+        records: list[dict] = []
+        # Split at \par boundaries (each block ends with \par})
+        para_re = re.compile(
+            r"\{"
+            r"(?P<ctrl>(?:\\[a-zA-Z]+[-\d]*\s*)+)"   # control words
+            r"(?P<content>.*?)"                         # text content
+            r"\\par\}",
+            re.S,
+        )
+        for m in para_re.finditer(rtf):
+            ctrl    = m.group("ctrl")
+            content = m.group("content")
+
+            # Determine heading level from \fsNN
+            fs_m = re.search(r"\\fs(\d+)", ctrl)
+            fs   = int(fs_m.group(1)) if fs_m else 24
+            level = _FS_TO_LEVEL.get(fs, 0)
+
+            # Detect paragraph type
+            if r"\f1" in ctrl and level:        # Arial + big font → heading
+                style = f"Heading {level}"
+            elif r"\f2" in ctrl:                # Courier → code
+                style = "No Spacing"            # closest built-in monospace style
+            elif r"\li" in ctrl:                # indent → quote
+                style = "Quote"
+            else:
+                style = "Normal"
+
+            bold      = r"\b" in ctrl and r"\b0" not in ctrl
+            italic    = r"\i" in ctrl and r"\i0" not in ctrl
+            underline = r"\ul" in ctrl and r"\ulnone" not in ctrl
+
+            # Strip residual RTF control sequences from content
+            text = re.sub(r"\{[^{}]*\}", "", content)   # nested groups
+            text = re.sub(r"\\u(\d+)\?", lambda x: chr(int(x.group(1))), text)
+            text = re.sub(r"\\['`][0-9a-fA-F]{2}", "", text)
+            text = re.sub(r"\\[a-zA-Z]+[-\d]*\s?", "", text)
+            text = re.sub(r"[{}\\]", "", text).strip()
+
+            if text or style != "Normal":
+                records.append({
+                    "style": style, "level": level,
+                    "text": text,
+                    "bold": bold, "italic": italic, "underline": underline,
+                })
+        return records
 
     wdoc = docx.Document()
     wdoc.core_properties.title  = doc.title or ""
@@ -385,20 +448,171 @@ def _export_docx_native(doc: ArcScanDocument, path: str, opts: dict) -> None:
 
     for idx, page in enumerate(doc.pages):
         if idx > 0:
-            # Add page break before each new page
             wdoc.add_page_break()
 
-        plain = _rtf_to_plain(page.rtf_content or "")
-        for line in plain.splitlines():
-            s = line.strip()
-            if not s:
-                wdoc.add_paragraph("")
+        rtf = page.rtf_content or ""
+        if not rtf.strip().startswith("{"):
+            # Not RTF — add as plain text
+            for line in rtf.splitlines():
+                s = line.strip()
+                wdoc.add_paragraph(s) if s else wdoc.add_paragraph("")
+            continue
+
+        records = _parse_rtf_blocks(rtf)
+        if not records:
+            # Fallback: strip RTF and dump as plain paragraphs
+            plain = _rtf_to_plain(rtf)
+            for line in plain.splitlines():
+                s = line.strip()
+                wdoc.add_paragraph(s) if s else wdoc.add_paragraph("")
+            continue
+
+        for rec in records:
+            style   = rec["style"]
+            text    = rec["text"]
+            bold    = rec["bold"]
+            italic  = rec["italic"]
+            ul      = rec["underline"]
+
+            try:
+                para = wdoc.add_paragraph(style=style)
+            except KeyError:
+                para = wdoc.add_paragraph()
+
+            if not text:
                 continue
-            # Detect headings by heuristics (short lines at start of text
-            # followed by longer lines) — simple but effective for plain text
-            wdoc.add_paragraph(s)
+
+            run = para.add_run(text)
+            # Only apply explicit formatting for Normal paragraphs;
+            # heading styles already embed bold/size via the style definition.
+            if style == "Normal":
+                if bold:
+                    run.bold = True
+                if italic:
+                    run.italic = True
+                if ul:
+                    run.underline = True
 
     wdoc.save(path)
+
+
+# ---------------------------------------------------------------------------
+# ODT exporter (odfpy with Pandoc fallback)
+# ---------------------------------------------------------------------------
+
+def _export_odt(doc: ArcScanDocument, path: str, opts: dict) -> None:
+    """Export *doc* as an ODT file using ``odfpy``; falls back to Pandoc."""
+    try:
+        _export_odt_native(doc, path, opts)
+    except ImportError:
+        _export_via_pandoc(doc, path, "odt")
+
+
+def _export_odt_native(doc: ArcScanDocument, path: str, opts: dict) -> None:
+    """``odfpy``-based ODT exporter."""
+    from odf.opendocument import OpenDocumentText  # type: ignore[import]
+    from odf.style import Style, TextProperties, ParagraphProperties  # type: ignore[import]
+    from odf.text import H, P, Span  # type: ignore[import]
+
+    odf_doc = OpenDocumentText()
+
+    # Define built-in styles
+    def _make_text_style(name: str, parent: str = "", bold: bool = False,
+                         italic: bool = False, size_pt: int = 12) -> Style:
+        s = Style(name=name, family="paragraph")
+        if parent:
+            s.setAttribute("style:parent-style-name", parent)
+        tp = TextProperties()
+        if bold:
+            tp.setAttribute("fo:font-weight", "bold")
+        if italic:
+            tp.setAttribute("fo:font-style", "italic")
+        tp.setAttribute("fo:font-size", f"{size_pt}pt")
+        s.addElement(tp)
+        return s
+
+    heading_sizes = {1: 24, 2: 20, 3: 16, 4: 14, 5: 13, 6: 12}
+    for lvl, sz in heading_sizes.items():
+        odf_doc.styles.addElement(
+            _make_text_style(f"Heading_20_{lvl}", bold=True, size_pt=sz)
+        )
+    odf_doc.styles.addElement(_make_text_style("Normal_20_Text", size_pt=12))
+    odf_doc.styles.addElement(_make_text_style("Code_20_Text", size_pt=10))
+    odf_doc.styles.addElement(
+        _make_text_style("Quotations", italic=True, size_pt=12)
+    )
+
+    def _add_para(text: str, style_name: str = "Normal_20_Text") -> None:
+        p = P(stylename=style_name)
+        if text:
+            p.addText(text)
+        odf_doc.text.addElement(p)
+
+    def _add_heading(text: str, level: int) -> None:
+        h = H(outlinelevel=level, stylename=f"Heading_20_{level}")
+        h.addText(text)
+        odf_doc.text.addElement(h)
+
+    for page_idx, page in enumerate(doc.pages):
+        if page_idx > 0:
+            # Page break paragraph
+            pb_style = Style(name=f"PageBreak{page_idx}", family="paragraph")
+            pp = ParagraphProperties()
+            pp.setAttribute("fo:break-before", "page")
+            pb_style.addElement(pp)
+            odf_doc.styles.addElement(pb_style)
+            _add_para("", f"PageBreak{page_idx}")
+
+        rtf = page.rtf_content or ""
+        plain = _rtf_to_plain(rtf)
+
+        # Parse RTF blocks to detect headings (same approach as _export_docx_native)
+        if rtf.strip().startswith("{"):
+            heading_re = re.compile(
+                r"\{\\f1\\fs(\d+)\\b\s*(.*?)\\b0\\par\}", re.S
+            )
+            para_re = re.compile(
+                r"\{\\f0\\fs24\s+(.*?)\\par\}", re.S
+            )
+            code_re = re.compile(
+                r"\{\\f2\\fs20\s+(.*?)\\par\}", re.S
+            )
+            used_positions: set[int] = set()
+            blocks_ordered: list[tuple[int, str, str, int]] = []  # (pos, type, text, level)
+
+            for m in heading_re.finditer(rtf):
+                fs   = int(m.group(1))
+                lvl  = {48: 1, 40: 2, 32: 3, 28: 4, 24: 5, 20: 6}.get(fs, 1)
+                text = re.sub(r"\\[a-zA-Z]+[-\d]*\s?", "", m.group(2)).strip()
+                text = re.sub(r"\{[^{}]*\}", "", text).strip()
+                blocks_ordered.append((m.start(), "heading", text, lvl))
+                used_positions.add(m.start())
+            for m in code_re.finditer(rtf):
+                text = re.sub(r"\\[a-zA-Z]+[-\d]*\s?", "", m.group(1)).strip()
+                blocks_ordered.append((m.start(), "code", text, 0))
+                used_positions.add(m.start())
+            for m in para_re.finditer(rtf):
+                if m.start() not in used_positions:
+                    text = re.sub(r"\\[a-zA-Z]+[-\d]*\s?", "", m.group(1)).strip()
+                    text = re.sub(r"\\u(\d+)\?", lambda x: chr(int(x.group(1))), text)
+                    blocks_ordered.append((m.start(), "paragraph", text, 0))
+
+            blocks_ordered.sort(key=lambda x: x[0])
+            for _, btype, text, level in blocks_ordered:
+                if not text:
+                    continue
+                if btype == "heading":
+                    _add_heading(text, max(1, min(level, 6)))
+                elif btype == "code":
+                    _add_para(text, "Code_20_Text")
+                else:
+                    _add_para(text)
+        else:
+            # Not RTF — add each line as a paragraph
+            for line in plain.splitlines():
+                _add_para(line.strip())
+
+    odf_doc.save(path)
 
 
 # ---------------------------------------------------------------------------
