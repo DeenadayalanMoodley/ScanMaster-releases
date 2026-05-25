@@ -12,15 +12,15 @@ Each open document is displayed in a DocumentView.  The view owns an
 Continuous mode
 ---------------
 When ``VIEW_CONTINUOUS`` is active, all pages are concatenated into a single
-editor buffer separated by styled page-boundary markers of the form::
-
-    ════ Page N of M ════
+editor buffer separated by form-feed characters (``\\x0c``).  RICHEDIT50W
+renders each form feed as a full-width horizontal page-break line with no
+text label, which is silent to screen readers and visually unambiguous.
 
 :attr:`_page_offsets` maps each 0-based page index to the character position
 where that page's text begins in the combined buffer.  :meth:`go_to_page` in
 continuous mode simply moves the cursor to the corresponding offset rather
 than reloading the editor.  When the user switches back to a single-page mode,
-:meth:`_save_from_continuous` splits the buffer at the separator pattern and
+:meth:`_save_from_continuous` splits the buffer at the form-feed characters and
 writes each section back to the corresponding :class:`~scan_master.document.DocumentPage`.
 """
 
@@ -40,9 +40,9 @@ VIEW_TEXT       = "text"
 VIEW_BOTH       = "both"
 VIEW_CONTINUOUS = "continuous"
 
-# Pattern used to identify page-boundary separators in continuous mode.
-# Must NOT appear in normal document text.
-_SEP_RE = re.compile(r'\n\n[^\S\n]*[═]{10,}[^\n]*Page\s+\d+[^\n]*[═]{10,}[^\S\n]*\n\n')
+# Form-feed (U+000C) is used as the page-boundary separator in continuous mode.
+# RICHEDIT50W renders \x0c as a full-width horizontal page-break line.
+_SEP_RE = re.compile(r'\x0c')
 
 
 def _rtf_to_plain(rtf: str) -> str:
@@ -394,11 +394,8 @@ class DocumentView(wx.Panel):
         for idx, page in enumerate(self._document.pages):
             self._page_offsets.append(offset)
             text = _rtf_to_plain(page.rtf_content)
-            # Separator between pages (except after the last one)
-            if idx < total - 1:
-                sep = f"\n\n{'═' * 20}  Page {idx + 2} of {total}  {'═' * 20}\n\n"
-            else:
-                sep = ""
+            # Separator between pages: form feed renders as a page-break line in RICHEDIT.
+            sep = "\x0c" if idx < total - 1 else ""
             segment = text + sep
             parts.append(segment)
             offset += len(segment)
