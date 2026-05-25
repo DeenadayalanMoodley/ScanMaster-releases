@@ -1234,6 +1234,12 @@ class MainFrame(wx.Frame):
             event.Skip()
             return
         view = self._get_active_view()
+        # Do not mark dirty while the view is programmatically loading a page.
+        # load_rtf() fires EN_CHANGE before DiscardEdits() is called; without
+        # this guard every file open would immediately appear as unsaved.
+        if view is not None and getattr(view, "_loading", False):
+            event.Skip()
+            return
         if view:
             page = view.get_document().current_page
             if page:

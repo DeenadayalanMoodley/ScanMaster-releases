@@ -808,28 +808,47 @@ class ScanMasterEditor(wx.TextCtrl):
     def load_rtf(self, rtf: str) -> None:
         """Replace the entire document with *rtf*.
 
-        wx.TextCtrl.LoadFile always treats files as plain text (RTF format
-        is not honoured).  Instead: select-all then use the same clipboard
-        paste used by _stream_rtf_at_selection — EM_PASTESPECIAL replaces
-        the whole-document selection with the RTF from the clipboard.
+        Uses a temporary file and wx.TextCtrl.LoadFile() so that RICHEDIT50W
+        loads the RTF via its native EM_STREAMIN path (SF_RTF, not
+        SFF_SELECTION).  This ensures that full-document formatting — heading
+        font sizes, bold, paragraph spacing — is applied correctly.
+
+        The EM_PASTESPECIAL / clipboard path is kept as a fallback in case the
+        temp-file write fails.
         """
-        hwnd = self.GetHandle()
-        if not hwnd:
-            self.Clear()
-            return
+        import os, tempfile
 
-        _u32 = _ctypes.WinDLL("user32")
-        _u32.SendMessageW.argtypes = [
-            _ctypes.c_void_p, _ctypes.c_uint,
-            _ctypes.c_size_t, _ctypes.c_ssize_t,
-        ]
-        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+        tmp_path: str | None = None
+        loaded = False
+        try:
+            fd, tmp_path = tempfile.mkstemp(suffix=".rtf")
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(rtf.encode("latin-1", errors="replace"))
+            loaded = self.LoadFile(tmp_path)
+        except Exception:
+            loaded = False
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
 
-        # Select all existing content so EM_PASTESPECIAL replaces it.
-        _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL
+        if not loaded:
+            # Fallback: select-all + EM_PASTESPECIAL via clipboard
+            hwnd = self.GetHandle()
+            if not hwnd:
+                self.Clear()
+            else:
+                _u32 = _ctypes.WinDLL("user32")
+                _u32.SendMessageW.argtypes = [
+                    _ctypes.c_void_p, _ctypes.c_uint,
+                    _ctypes.c_size_t, _ctypes.c_ssize_t,
+                ]
+                _u32.SendMessageW.restype = _ctypes.c_ssize_t
+                _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL all
+                self._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
 
-        # Reuse the clipboard paste helper from _stream_rtf_at_selection.
-        self._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
         self.DiscardEdits()
 
     def load_file(self, path: str) -> bool:

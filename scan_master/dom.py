@@ -761,16 +761,24 @@ def _block_to_rtf(
         parts.append(f"\\ri{block.indent_right}".encode())
     if block.indent_first:
         parts.append(f"\\fi{block.indent_first}".encode())
-    if block.space_before:
-        parts.append(f"\\sb{block.space_before}".encode())
-    if block.space_after:
-        parts.append(f"\\sa{block.space_after}".encode())
+    # Apply space-before/after from the block if set, otherwise fall back to
+    # the named style's values (headings define space_before/after in Style).
+    sb = block.space_before or style.space_before
+    sa = block.space_after  or style.space_after
+    if sb:
+        parts.append(f"\\sb{sb}".encode())
+    if sa:
+        parts.append(f"\\sa{sa}".encode())
 
     # BiDi
     if block.direction == "rtl":
         parts.append(b"\\rtlpar")
     elif block.direction == "ltr":
         parts.append(b"\\ltrpar")
+
+    # \plain resets all character formatting so that a previous block's bold /
+    # font-size / italic cannot bleed into this block's default character state.
+    parts.append(b"\\plain")
 
     # Character formatting from style (default for the block)
     parts.append(_char_fmt_rtf(
