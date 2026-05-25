@@ -24,15 +24,34 @@ import wx
 # ---------------------------------------------------------------------------
 _EM_SETPARAFORMAT = 0x0447   # WM_USER + 71
 _EM_GETPARAFORMAT = 0x043D   # WM_USER + 61
-_PFM_NUMBERING    = 0x00000020
-_PFM_NUMBERINGSTART = 0x00000080
-_PFM_NUMBERINGSTYLE = 0x00002000
-_PFN_BULLET       = 0x0001
-_PFN_ARABIC       = 0x0002
-_PFN_LCLETTER     = 0x0003
-_PFN_UCLETTER     = 0x0004
-_PFN_LCROMAN      = 0x0005
-_PFM_TABSTOPS     = 0x00000010   # rgxTabs field of PARAFORMAT2
+
+# PARAFORMAT2 dwMask bits (Windows SDK RICHEDIT)
+_PFM_STARTINDENT    = 0x00000001   # dxStartIndent (twips)
+_PFM_RIGHTINDENT    = 0x00000002   # dxRightIndent
+_PFM_OFFSET         = 0x00000004   # dxOffset (first-line relative indent)
+_PFM_ALIGNMENT      = 0x00000008   # wAlignment
+_PFM_TABSTOPS       = 0x00000010   # rgxTabs
+_PFM_NUMBERING      = 0x00000020   # wNumbering
+_PFM_SPACEBEFORE    = 0x00000040   # dySpaceBefore (twips)
+_PFM_SPACEAFTER     = 0x00000080   # dySpaceAfter  (twips)
+_PFM_NUMBERINGSTART = 0x00000400   # wNumberingStart (corrected from 0x80)
+_PFM_NUMBERINGSTYLE = 0x00002000   # wNumberingStyle
+
+# wAlignment values
+_PFA_LEFT    = 1
+_PFA_RIGHT   = 2
+_PFA_CENTER  = 3
+_PFA_JUSTIFY = 4
+
+_PFN_BULLET   = 0x0001
+_PFN_ARABIC   = 0x0002
+_PFN_LCLETTER = 0x0003
+_PFN_UCLETTER = 0x0004
+_PFN_LCROMAN  = 0x0005
+
+# CFM_STRIKEOUT / CFE_STRIKEOUT (CHARFORMAT)
+_CFM_STRIKEOUT = 0x00000008
+_CFE_STRIKEOUT = 0x00000008
 
 # Tab alignment codes (stored in high byte of each rgxTabs entry)
 _PFT_LEFT         = 0   # Left-aligned tab (default)
@@ -808,48 +827,261 @@ class ScanMasterEditor(wx.TextCtrl):
     def load_rtf(self, rtf: str) -> None:
         """Replace the entire document with *rtf*.
 
-        Uses a temporary file and wx.TextCtrl.LoadFile() so that RICHEDIT50W
-        loads the RTF via its native EM_STREAMIN path (SF_RTF, not
-        SFF_SELECTION).  This ensures that full-document formatting — heading
-        font sizes, bold, paragraph spacing — is applied correctly.
+        Selects all existing content, then pastes the RTF via EM_PASTESPECIAL
+        so that RICHEDIT50W's own CFG-safe RTF parser handles the formatting —
+        heading font sizes, bold, paragraph spacing, etc.
 
-        The EM_PASTESPECIAL / clipboard path is kept as a fallback in case the
-        temp-file write fails.
+        wx.TextCtrl.LoadFile() is intentionally NOT used here: on Windows with
+        TE_RICH2 it uses SF_TEXT (not SF_RTF), which causes raw RTF control
+        words to appear as literal text in the editor.
         """
-        import os, tempfile
+        hwnd = self.GetHandle()
+        if not hwnd:
+            self.Clear()
+            self.DiscardEdits()
+            return
 
-        tmp_path: str | None = None
-        loaded = False
+        _u32 = _ctypes.WinDLL("user32")
+        _u32.SendMessageW.argtypes = [
+            _ctypes.c_void_p, _ctypes.c_uint,
+            _ctypes.c_size_t, _ctypes.c_ssize_t,
+        ]
+        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+
+        # Select all existing content so EM_PASTESPECIAL replaces everything.
+        _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL(0, -1) = select all
+        self._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
+        self.DiscardEdits()
+
+    def load_dom_page(self, page, styles: dict | None = None) -> None:
+        """Load a DOM ``Page`` directly into the editor — no RTF involved.
+
+        Builds plain text from the ``Block``/``Run`` hierarchy, then applies
+        character formatting (CHARFORMATW via EM_SETCHARFORMAT) and paragraph
+        formatting (PARAFORMAT2 via EM_SETPARAFORMAT) through direct
+        RICHEDIT50W API calls.  This gives accurate heading sizes, bold/italic,
+        paragraph spacing, and alignment without the round-trip through RTF
+        serialisation and parsing.
+
+        Heading styles are rendered correctly because the style object's
+        ``font_size`` and ``bold`` are treated as the per-block baseline; run-
+        level attributes are OR-ed on top (so a plain run inside Heading 1 is
+        still bold and large without requiring the run to carry its own bold
+        flag).
+
+        After loading, ``DiscardEdits()`` is called so the control does not
+        appear modified.
+
+        Args:
+            page:   A ``dom.Page`` object whose ``blocks`` to render.
+            styles: ``{name: dom.Style}`` mapping — pass ``doc.dom.styles``.
+                    May be ``None``; sensible defaults are used in that case.
+        """
+        blocks    = getattr(page, "blocks", []) or []
+        style_map = styles or {}
+
+        # ------------------------------------------------------------------ #
+        # Pass 1 — build plain-text string and formatting tables             #
+        # ------------------------------------------------------------------ #
+        text_parts: list[str] = []
+        # (b_start, b_end, block, style_obj)  — one entry per block
+        block_fmt: list[tuple] = []
+        # (r_start, r_end, run, style_obj)    — one entry per run with text
+        run_fmt: list[tuple] = []
+        pos = 0
+
+        for bi, block in enumerate(blocks):
+            style_name = getattr(block, "style", "Normal") or "Normal"
+            style_obj  = style_map.get(style_name)
+            btype      = getattr(block, "block_type", "paragraph") or "paragraph"
+            b_start    = pos
+
+            if btype == "image":
+                # Render image as an alt-text placeholder line
+                alt         = getattr(block, "image_alt", "") or ""
+                placeholder = f"[Image: {alt}]" if alt else "[Image]"
+                text_parts.append(placeholder)
+                run_fmt.append((pos, pos + len(placeholder), None, style_obj))
+                pos += len(placeholder)
+            else:
+                runs = getattr(block, "runs", []) or []
+                for run in runs:
+                    r_text = getattr(run, "text", "") or ""
+                    if r_text:
+                        run_fmt.append((pos, pos + len(r_text), run, style_obj))
+                        text_parts.append(r_text)
+                        pos += len(r_text)
+
+            block_fmt.append((b_start, pos, block, style_obj))
+
+            # Paragraph separator — newline between blocks (not after the last)
+            if bi < len(blocks) - 1:
+                text_parts.append("\n")
+                pos += 1
+
+        plain_text = "".join(text_parts)
+
+        # ------------------------------------------------------------------ #
+        # Set content and apply formatting                                     #
+        # ------------------------------------------------------------------ #
+        self.Freeze()
         try:
-            fd, tmp_path = tempfile.mkstemp(suffix=".rtf")
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(rtf.encode("latin-1", errors="replace"))
-            loaded = self.LoadFile(tmp_path)
-        except Exception:
-            loaded = False
-        finally:
-            if tmp_path is not None:
-                try:
-                    os.unlink(tmp_path)
-                except Exception:
-                    pass
+            # ChangeValue does NOT fire EVT_TEXT, so dirty tracking is safe.
+            self.ChangeValue(plain_text)
 
-        if not loaded:
-            # Fallback: select-all + EM_PASTESPECIAL via clipboard
             hwnd = self.GetHandle()
             if not hwnd:
-                self.Clear()
-            else:
-                _u32 = _ctypes.WinDLL("user32")
-                _u32.SendMessageW.argtypes = [
-                    _ctypes.c_void_p, _ctypes.c_uint,
-                    _ctypes.c_size_t, _ctypes.c_ssize_t,
-                ]
-                _u32.SendMessageW.restype = _ctypes.c_ssize_t
-                _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL all
-                self._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
+                self.DiscardEdits()
+                return
 
-        self.DiscardEdits()
+            # -------------------------------------------------------------- #
+            # Pass 2 — paragraph (block) formatting via PARAFORMAT2          #
+            # -------------------------------------------------------------- #
+            _ALIGN_MAP = {
+                "left":    _PFA_LEFT,
+                "right":   _PFA_RIGHT,
+                "center":  _PFA_CENTER,
+                "centre":  _PFA_CENTER,
+                "justify": _PFA_JUSTIFY,
+            }
+
+            for (b_start, _b_end, block, style_obj) in block_fmt:
+                pf        = _PARAFORMAT2()
+                pf.cbSize = _ctypes.sizeof(_PARAFORMAT2)
+                pf.dwMask = 0
+
+                # Alignment
+                alignment = (
+                    getattr(block, "alignment", None)
+                    or (getattr(style_obj, "alignment", None) if style_obj else None)
+                )
+                if alignment:
+                    pf.dwMask    |= _PFM_ALIGNMENT
+                    pf.wAlignment = _ALIGN_MAP.get(str(alignment).lower(), _PFA_LEFT)
+
+                # Space before / after (twips; 1 pt = 20 tw)
+                sb = int(getattr(block, "space_before", 0) or 0)
+                if not sb and style_obj:
+                    sb = int(getattr(style_obj, "space_before", 0) or 0)
+                sa = int(getattr(block, "space_after", 0) or 0)
+                if not sa and style_obj:
+                    sa = int(getattr(style_obj, "space_after", 0) or 0)
+                if sb:
+                    pf.dwMask       |= _PFM_SPACEBEFORE
+                    pf.dySpaceBefore = sb
+                if sa:
+                    pf.dwMask      |= _PFM_SPACEAFTER
+                    pf.dySpaceAfter = sa
+
+                # Left indent (twips)
+                left_indent = int(getattr(block, "indent_left", 0) or 0)
+                if left_indent:
+                    pf.dwMask       |= _PFM_STARTINDENT
+                    pf.dxStartIndent = left_indent
+
+                if pf.dwMask:
+                    # Cursor-only (no selection) — EM_SETPARAFORMAT targets the
+                    # paragraph that contains the insertion point.
+                    self.SetInsertionPoint(b_start)
+                    _ctypes.windll.user32.SendMessageW(
+                        hwnd, _EM_SETPARAFORMAT, 0, _ctypes.byref(pf)
+                    )
+
+            # -------------------------------------------------------------- #
+            # Pass 3 — character (run) formatting via CHARFORMATW            #
+            # -------------------------------------------------------------- #
+            for (r_start, r_end, run, style_obj) in run_fmt:
+                if r_start >= r_end:
+                    continue
+
+                cf           = _CHARFORMATW()
+                cf.cbSize    = _ctypes.sizeof(_CHARFORMATW)
+                cf.dwMask    = 0
+                cf.dwEffects = 0
+
+                # Bold — style provides the block baseline; run can add it.
+                # We OR style + run so a plain Run inside Heading 1 is still
+                # bold even when run.bold is False (the dataclass default).
+                s_bold = (getattr(style_obj, "bold", False) if style_obj else False) or False
+                r_bold = (getattr(run, "bold", False) if run is not None else False) or False
+                cf.dwMask |= _CFM_BOLD
+                if s_bold or r_bold:
+                    cf.dwEffects |= _CFE_BOLD
+
+                # Italic — same OR logic
+                s_ital = (getattr(style_obj, "italic", False) if style_obj else False) or False
+                r_ital = (getattr(run, "italic", False) if run is not None else False) or False
+                cf.dwMask |= _CFM_ITALIC
+                if s_ital or r_ital:
+                    cf.dwEffects |= _CFE_ITALIC
+
+                # Underline — same OR logic
+                s_ul = (getattr(style_obj, "underline", False) if style_obj else False) or False
+                r_ul = (getattr(run, "underline", False) if run is not None else False) or False
+                cf.dwMask |= _CFM_UNDERLINE
+                if s_ul or r_ul:
+                    cf.dwEffects |= _CFE_UNDERLINE
+
+                # Strikethrough — run only (styles don't carry strikethrough)
+                strike = (getattr(run, "strikethrough", False) if run is not None else False) or False
+                cf.dwMask |= _CFM_STRIKEOUT
+                if strike:
+                    cf.dwEffects |= _CFE_STRIKEOUT
+
+                # Font face — run override, then style, then sensible default
+                face = (getattr(run, "font_face", None) if run is not None else None) or None
+                if not face and style_obj:
+                    face = getattr(style_obj, "font_face", None)
+                face = face or "Times New Roman"
+                cf.dwMask    |= _CFM_FACE
+                cf.szFaceName = face[:31]
+
+                # Font size (points → twips: pt × 20)
+                fsize = int((getattr(run, "font_size", 0) if run is not None else 0) or 0)
+                if not fsize and style_obj:
+                    fsize = int(getattr(style_obj, "font_size", 0) or 0)
+                fsize = fsize or 12
+                cf.dwMask |= _CFM_SIZE
+                cf.yHeight  = fsize * 20
+
+                # Text colour (COLORREF = 0x00BBGGRR)
+                colour = (getattr(run, "colour", None) if run is not None else None) or None
+                if not colour and style_obj:
+                    colour = getattr(style_obj, "colour", None)
+                if colour and colour not in ("auto", "automatic", ""):
+                    try:
+                        if isinstance(colour, str) and colour.startswith("#") and len(colour) == 7:
+                            rc = int(colour[1:3], 16)
+                            gc = int(colour[3:5], 16)
+                            bc = int(colour[5:7], 16)
+                            cf.dwMask     |= _CFM_COLOR
+                            cf.crTextColor = (bc << 16) | (gc << 8) | rc
+                        elif isinstance(colour, (tuple, list)) and len(colour) >= 3:
+                            rc, gc, bc = int(colour[0]), int(colour[1]), int(colour[2])
+                            cf.dwMask     |= _CFM_COLOR
+                            cf.crTextColor = (bc << 16) | (gc << 8) | rc
+                        else:
+                            cf.dwMask    |= _CFM_COLOR
+                            cf.dwEffects |= _CFE_AUTOCOLOR
+                    except Exception:
+                        cf.dwMask    |= _CFM_COLOR
+                        cf.dwEffects |= _CFE_AUTOCOLOR
+                else:
+                    cf.dwMask    |= _CFM_COLOR
+                    cf.dwEffects |= _CFE_AUTOCOLOR
+
+                # Select the run range then apply the character format.
+                self.SetSelection(r_start, r_end)
+                _ctypes.windll.user32.SendMessageW(
+                    hwnd, _EM_SETCHARFORMAT, _SCF_SELECTION, _ctypes.byref(cf)
+                )
+
+            # Collapse selection, reset modification flag.
+            self.SetInsertionPoint(0)
+            self.DiscardEdits()
+
+        finally:
+            self.Thaw()
 
     def load_file(self, path: str) -> bool:
         """Load an RTF (.rtf) or plain-text file.  Returns True on success."""

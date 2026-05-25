@@ -301,6 +301,13 @@ class DocumentView(wx.Panel):
         page = self._document.current_page
         if page is None:
             return
+        # Only capture changes when the user has actually modified the content.
+        # IsModified() is False after load_rtf() / load_dom_page() (both call
+        # DiscardEdits()), so this prevents the document being marked dirty
+        # solely because RICHEDIT's internal RTF representation differs from
+        # the stored page.rtf_content.
+        if not self._editor.IsModified():
+            return
         try:
             rtf = self._editor.get_rtf()
             if rtf and rtf.strip() and rtf != page.rtf_content:
@@ -344,10 +351,30 @@ class DocumentView(wx.Panel):
                 self._editor.load_rtf(BLANK_RTF)
                 self._image_panel.set_image(None)
                 return
-            # When the document has a DOM and the page's RTF is stale or absent,
-            # regenerate it from the DOM so the editor always reflects DOM state.
-            rtf = self._get_rtf_for_page(page)
-            self._editor.load_rtf(rtf or BLANK_RTF)
+
+            doc = self._document
+            loaded_via_dom = False
+
+            # When the document has a DOM, render directly via the
+            # EM_SETCHARFORMAT / EM_SETPARAFORMAT path.  This gives accurate
+            # heading sizes, bold/italic, and paragraph spacing without going
+            # through RTF serialisation and re-parsing.
+            if doc.dom is not None:
+                page_idx = doc.current_page_index
+                if page_idx < len(doc.dom.pages):
+                    try:
+                        self._editor.load_dom_page(
+                            doc.dom.pages[page_idx], doc.dom.styles
+                        )
+                        loaded_via_dom = True
+                    except Exception:
+                        pass   # Fall through to RTF path
+
+            if not loaded_via_dom:
+                # RTF path — used for non-DOM documents (.rtf, plain files …)
+                rtf = self._get_rtf_for_page(page)
+                self._editor.load_rtf(rtf or BLANK_RTF)
+
             self._image_panel.set_image(page.image)
         finally:
             self._loading = False
