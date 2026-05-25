@@ -103,10 +103,10 @@ FILE_WILDCARD = IMPORT_WILDCARD
 # Navigation key codes that trigger "speech follows focus" when reading is active.
 _NAV_KEYS: frozenset = frozenset({
     wx.WXK_LEFT, wx.WXK_RIGHT, wx.WXK_UP, wx.WXK_DOWN,
-    wx.WXK_PRIOR, wx.WXK_NEXT, wx.WXK_HOME, wx.WXK_END,
+    wx.WXK_PAGEUP, wx.WXK_PAGEDOWN, wx.WXK_HOME, wx.WXK_END,
     wx.WXK_NUMPAD_LEFT, wx.WXK_NUMPAD_RIGHT,
     wx.WXK_NUMPAD_UP,   wx.WXK_NUMPAD_DOWN,
-    wx.WXK_NUMPAD_PRIOR, wx.WXK_NUMPAD_NEXT,
+    wx.WXK_NUMPAD_PAGEUP, wx.WXK_NUMPAD_PAGEDOWN,
     wx.WXK_NUMPAD_HOME,  wx.WXK_NUMPAD_END,
 })
 
