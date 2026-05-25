@@ -703,6 +703,156 @@ class ScanMasterEditor(wx.TextCtrl):
         except Exception:
             return False
 
+    def _load_rtf_via_itextdoc(self, rtf_path: str) -> bool:
+        """Load an RTF file into RICHEDIT50W via ITextDocument::Open() (COM).
+
+        This is the **only** approach that processes the RTF ``\\stylesheet``
+        section so that RICHEDIT50W populates ``UIA_StyleIdAttributeId`` for
+        each paragraph — which NVDA reads to announce "heading level N" and
+        enable H-key navigation.
+
+        Why not EM_STREAMIN?
+            Python ctypes callbacks are not in the Windows CFG (Control Flow
+            Guard) bitmap.  riched20.dll terminates the process immediately
+            when it attempts an indirect call to a Python callback.
+
+        Why not EM_PASTESPECIAL?
+            ``EM_PASTESPECIAL`` treats RTF as a paste *fragment*; RICHEDIT
+            strips document-level constructs including ``\\stylesheet`` before
+            inserting.  Even if the entire document is selected, the paste path
+            never honours the style table.
+
+        This method uses **only COM vtable calls from Python → native code**,
+        which is always CFG-safe (CFG only restricts native code → Python).
+
+        Vtable indices (IUnknown 0-2, IDispatch 3-6, ITextDocument 7+):
+            [16] Open(VARIANT *pVar, long Flags, long CodePage)
+        """
+        import os as _os
+        import ctypes as _ct
+
+        hwnd = self.GetHandle()
+        if not hwnd:
+            return False
+
+        _u32 = _ct.WinDLL("user32")
+        _u32.SendMessageW.restype  = _ct.c_ssize_t
+        _u32.SendMessageW.argtypes = [
+            _ct.c_void_p, _ct.c_uint, _ct.c_size_t, _ct.c_void_p
+        ]
+
+        # ------------------------------------------------------------------ #
+        # Step 1 — obtain IRichEditOle* via EM_GETOLEINTERFACE               #
+        # ------------------------------------------------------------------ #
+        EM_GETOLEINTERFACE = 0x043C   # WM_USER + 60
+
+        riched_ole = _ct.c_void_p(0)
+        _u32.SendMessageW(hwnd, EM_GETOLEINTERFACE, 0, _ct.byref(riched_ole))
+        if not riched_ole.value:
+            return False
+
+        # Helper: dereference COM object → vtable pointer array.
+        def _vtbl(iface_ptr: _ct.c_void_p) -> "_ct.Array[_ct.c_void_p]":
+            obj_addr  = iface_ptr.value
+            vtbl_addr = _ct.cast(obj_addr, _ct.POINTER(_ct.c_void_p))[0]
+            return _ct.cast(vtbl_addr, _ct.POINTER(_ct.c_void_p))
+
+        def _release(iface_ptr: _ct.c_void_p) -> None:
+            vtbl = _vtbl(iface_ptr)
+            _ct.WINFUNCTYPE(_ct.c_ulong, _ct.c_void_p)(vtbl[2])(iface_ptr.value)
+
+        # ------------------------------------------------------------------ #
+        # Step 2 — QueryInterface(IRichEditOle) → ITextDocument             #
+        # IID_ITextDocument = {8CC497C0-A1DF-11CE-8098-00AA0047BE5D}        #
+        # ------------------------------------------------------------------ #
+        class _GUID(_ct.Structure):
+            _fields_ = [
+                ("Data1", _ct.c_ulong),
+                ("Data2", _ct.c_ushort),
+                ("Data3", _ct.c_ushort),
+                ("Data4", _ct.c_ubyte * 8),
+            ]
+
+        iid = _GUID(
+            0x8CC497C0, 0xA1DF, 0x11CE,
+            (_ct.c_ubyte * 8)(0x80, 0x98, 0x00, 0xAA, 0x00, 0x47, 0xBE, 0x5D),
+        )
+
+        vtbl_ole = _vtbl(riched_ole)
+        _QI = _ct.WINFUNCTYPE(
+            _ct.HRESULT, _ct.c_void_p,
+            _ct.POINTER(_GUID), _ct.POINTER(_ct.c_void_p),
+        )(vtbl_ole[0])
+
+        itextdoc = _ct.c_void_p(0)
+        hr = _QI(riched_ole.value, _ct.byref(iid), _ct.byref(itextdoc))
+        _release(riched_ole)
+
+        if hr != 0 or not itextdoc.value:
+            return False
+
+        # ------------------------------------------------------------------ #
+        # Step 3 — build VARIANT(VT_BSTR) wrapping the RTF file path        #
+        # ------------------------------------------------------------------ #
+        class _VARIANT(_ct.Structure):
+            class _U(_ct.Union):
+                _fields_ = [
+                    ("bstrVal", _ct.c_void_p),
+                    ("_pad",    _ct.c_ulonglong),
+                ]
+            _fields_ = [
+                ("vt",        _ct.c_ushort),
+                ("reserved1", _ct.c_ushort),
+                ("reserved2", _ct.c_ushort),
+                ("reserved3", _ct.c_ushort),
+                ("_u",        _U),
+            ]
+
+        VT_BSTR = 8
+        _oa = _ct.WinDLL("oleaut32")
+        _oa.SysAllocString.restype  = _ct.c_void_p
+        _oa.SysAllocString.argtypes = [_ct.c_wchar_p]
+        _oa.SysFreeString.restype   = None
+        _oa.SysFreeString.argtypes  = [_ct.c_void_p]
+
+        bstr = _oa.SysAllocString(rtf_path)
+        if not bstr:
+            _release(itextdoc)
+            return False
+
+        var = _VARIANT()
+        var.vt           = VT_BSTR
+        var._u.bstrVal   = bstr
+
+        # ------------------------------------------------------------------ #
+        # Step 4 — call ITextDocument::Open(pVar, Flags, CodePage)          #
+        # vtable index 16 (IUnknown×3 + IDispatch×4 + 9 ITextDocument)      #
+        # tomOpenExisting=0x30000  tomRTF=0x20  CP1252=1252                  #
+        # ------------------------------------------------------------------ #
+        vtbl_doc = _vtbl(itextdoc)
+        _Open = _ct.WINFUNCTYPE(
+            _ct.HRESULT,
+            _ct.c_void_p,           # this
+            _ct.POINTER(_VARIANT),  # pVar
+            _ct.c_long,             # Flags
+            _ct.c_long,             # CodePage
+        )(vtbl_doc[16])
+
+        hr = _Open(
+            itextdoc.value,
+            _ct.byref(var),
+            0x30000 | 0x20,   # tomOpenExisting | tomRTF
+            1252,
+        )
+
+        # ------------------------------------------------------------------ #
+        # Step 5 — cleanup                                                    #
+        # ------------------------------------------------------------------ #
+        _oa.SysFreeString(bstr)
+        _release(itextdoc)
+
+        return hr == 0
+
     def _stream_rtf_at_selection(self, rtf_bytes: bytes) -> bool:
         """Insert RTF at the current selection using the Win32 clipboard.
 
@@ -825,32 +975,69 @@ class ScanMasterEditor(wx.TextCtrl):
         return result.decode("latin-1", errors="replace") if result else ""
 
     def load_rtf(self, rtf: str) -> None:
-        """Replace the entire document with *rtf*.
+        """Replace the entire document with *rtf*, preserving ``\\stylesheet``.
 
-        Selects all existing content, then pastes the RTF via EM_PASTESPECIAL
-        so that RICHEDIT50W's own CFG-safe RTF parser handles the formatting —
-        heading font sizes, bold, paragraph spacing, etc.
+        Primary path — ITextDocument::Open() via COM
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+        Writes the RTF to a temporary ``.rtf`` file, then calls
+        ``ITextDocument::Open()`` on the COM interface exposed by
+        RICHEDIT50W.  This is equivalent to ``EM_STREAMIN + SF_RTF``
+        (full-document load mode) and therefore correctly processes the
+        ``\\stylesheet`` section.  RICHEDIT50W then populates
+        ``UIA_StyleIdAttributeId`` for every paragraph so that NVDA reads
+        style names ("heading level 1", etc.) and exposes H-key navigation.
 
-        wx.TextCtrl.LoadFile() is intentionally NOT used here: on Windows with
-        TE_RICH2 it uses SF_TEXT (not SF_RTF), which causes raw RTF control
-        words to appear as literal text in the editor.
+        Fallback — EM_PASTESPECIAL via clipboard
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+        Used only when the COM path fails.  ``EM_PASTESPECIAL`` strips
+        ``\\stylesheet`` (fragment-paste mode) so UIA styles will not be set,
+        but the visual formatting (font size, bold…) is still applied.
+
+        Why not EM_STREAMIN directly?
+            Python ctypes callbacks are not in the Windows CFG bitmap.
+            riched20.dll terminates the process on the first indirect call.
+
+        Why not LoadFile()?
+            wx.TextCtrl.LoadFile() on TE_RICH2 uses SF_TEXT regardless of
+            file extension, causing raw RTF control words to appear as text.
         """
+        import os as _os
+        import tempfile as _tf
+
         hwnd = self.GetHandle()
         if not hwnd:
             self.Clear()
             self.DiscardEdits()
             return
 
-        _u32 = _ctypes.WinDLL("user32")
-        _u32.SendMessageW.argtypes = [
-            _ctypes.c_void_p, _ctypes.c_uint,
-            _ctypes.c_size_t, _ctypes.c_ssize_t,
-        ]
-        _u32.SendMessageW.restype = _ctypes.c_ssize_t
+        rtf_bytes = rtf.encode("latin-1", errors="replace")
 
-        # Select all existing content so EM_PASTESPECIAL replaces everything.
-        _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL(0, -1) = select all
-        self._stream_rtf_at_selection(rtf.encode("latin-1", errors="replace"))
+        # --- Primary: ITextDocument::Open() ---
+        fd, tmp_path = _tf.mkstemp(suffix=".rtf")
+        itextdoc_ok = False
+        try:
+            with _os.fdopen(fd, "wb") as fh:
+                fh.write(rtf_bytes)
+            itextdoc_ok = self._load_rtf_via_itextdoc(tmp_path)
+        except Exception:
+            itextdoc_ok = False
+        finally:
+            try:
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+
+        if not itextdoc_ok:
+            # --- Fallback: select-all + EM_PASTESPECIAL (no stylesheet) ---
+            _u32 = _ctypes.WinDLL("user32")
+            _u32.SendMessageW.argtypes = [
+                _ctypes.c_void_p, _ctypes.c_uint,
+                _ctypes.c_size_t, _ctypes.c_ssize_t,
+            ]
+            _u32.SendMessageW.restype = _ctypes.c_ssize_t
+            _u32.SendMessageW(hwnd, 0x00B1, 0, -1)  # EM_SETSEL(0, -1) select all
+            self._stream_rtf_at_selection(rtf_bytes)
+
         self.DiscardEdits()
 
     def load_dom_page(self, page, styles: dict | None = None) -> None:
