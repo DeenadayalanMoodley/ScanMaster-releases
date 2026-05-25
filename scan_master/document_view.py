@@ -352,29 +352,15 @@ class DocumentView(wx.Panel):
                 self._image_panel.set_image(None)
                 return
 
-            doc = self._document
-            loaded_via_dom = False
-
-            # When the document has a DOM, render directly via the
-            # EM_SETCHARFORMAT / EM_SETPARAFORMAT path.  This gives accurate
-            # heading sizes, bold/italic, and paragraph spacing without going
-            # through RTF serialisation and re-parsing.
-            if doc.dom is not None:
-                page_idx = doc.current_page_index
-                if page_idx < len(doc.dom.pages):
-                    try:
-                        self._editor.load_dom_page(
-                            doc.dom.pages[page_idx], doc.dom.styles
-                        )
-                        loaded_via_dom = True
-                    except Exception:
-                        pass   # Fall through to RTF path
-
-            if not loaded_via_dom:
-                # RTF path — used for non-DOM documents (.rtf, plain files …)
-                rtf = self._get_rtf_for_page(page)
-                self._editor.load_rtf(rtf or BLANK_RTF)
-
+            # Always render via RTF.  page_to_rtf() now emits a \stylesheet
+            # section with named style entries (\s1 = "heading 1" etc.) so
+            # RICHEDIT50W correctly populates UIA_StyleIdAttributeId for each
+            # paragraph.  NVDA reads those attributes to announce heading levels
+            # and support H-key heading navigation — something EM_SETCHARFORMAT
+            # alone cannot achieve because it sets only visual attributes, not
+            # named style identifiers.
+            rtf = self._get_rtf_for_page(page)
+            self._editor.load_rtf(rtf or BLANK_RTF)
             self._image_panel.set_image(page.image)
         finally:
             self._loading = False

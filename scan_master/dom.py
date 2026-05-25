@@ -650,6 +650,109 @@ _RTF_ALIGN = {
 _ALIGN_RTF = {v: k for k, v in _RTF_ALIGN.items()}
 _ALIGN_RTF["left"] = "ql"   # ensure "left" maps to ql explicitly
 
+# ---------------------------------------------------------------------------
+# RTF stylesheet support — maps DOM style names to RTF \s indices.
+#
+# RICHEDIT50W populates UIA_StyleIdAttributeId and UIA_StyleNameAttributeId
+# for each text range only when the loaded RTF contains a \stylesheet section
+# AND each paragraph carries a \sN index control word.  NVDA reads those UIA
+# attributes to:
+#   • Announce "heading level N" when reading or moving to a heading
+#   • Expose H-key navigation (jump to next/previous heading)
+#   • Allow the speech engine to query the current paragraph style
+#
+# Heading style names in the RTF stylesheet MUST be lowercase "heading N"
+# (matching the format Word generates) so RICHEDIT maps them to the UIA
+# StyleId_HeadingN constants (70001–70006).
+# ---------------------------------------------------------------------------
+
+# DOM style name → RTF \s index
+_STYLE_RTF_INDEX: dict[str, int] = {
+    "Normal":    0,
+    "Heading 1": 1,
+    "Heading 2": 2,
+    "Heading 3": 3,
+    "Heading 4": 4,
+    "Heading 5": 5,
+    "Heading 6": 6,
+    "Quote":     7,
+    "Code":      8,
+    "Header":    9,
+    "Footer":   10,
+    "Caption":  11,
+}
+
+# DOM style name → RTF stylesheet entry name.
+# The "heading N" form (all lowercase) is required for RICHEDIT50W to
+# populate UIA StyleId_HeadingN so NVDA announces heading levels.
+_STYLE_RTF_NAMES: dict[str, str] = {
+    "Heading 1": "heading 1",
+    "Heading 2": "heading 2",
+    "Heading 3": "heading 3",
+    "Heading 4": "heading 4",
+    "Heading 5": "heading 5",
+    "Heading 6": "heading 6",
+}
+
+
+def _build_rtf_stylesheet(styles: dict[str, Style]) -> bytes:
+    """Return an RTF ``{\\stylesheet …}`` section from the document style table.
+
+    Each entry carries its paragraph and character formatting so that
+    RICHEDIT50W can report the correct ``UIA_StyleNameAttributeId`` /
+    ``UIA_StyleIdAttributeId`` for every text range.  NVDA and other UIA
+    clients read these attributes to identify heading levels, announce style
+    changes, and support H-key / heading-landmark navigation.
+
+    The font-table indices (\\f0 = Times New Roman, \\f1 = Arial,
+    \\f2 = Courier New) must match those emitted by :func:`page_to_rtf`.
+    """
+    _FONT_IDX = {"Times New Roman": 0, "Arial": 1, "Courier New": 2}
+    parts: list[bytes] = [b"{\\stylesheet"]
+
+    for style_name, idx in _STYLE_RTF_INDEX.items():
+        style = styles.get(style_name)
+        if style is None:
+            continue
+
+        entry = bytearray(b"{\\s" + str(idx).encode())
+
+        # --- Paragraph formatting ---
+        align = _ALIGN_RTF.get(style.alignment, "ql")
+        if align != "ql":
+            entry += f"\\{align}".encode()
+        if style.space_before:
+            entry += f"\\sb{style.space_before}".encode()
+        if style.space_after:
+            entry += f"\\sa{style.space_after}".encode()
+        if style_name.startswith("Heading "):
+            entry += b"\\keepn"   # keep heading with the following paragraph
+
+        # --- Character formatting ---
+        fidx = _FONT_IDX.get(style.font_face, 0)
+        entry += f"\\f{fidx}".encode()
+        if style.font_size:
+            entry += f"\\fs{style.font_size * 2}".encode()   # RTF = half-points
+        if style.bold:
+            entry += b"\\b"
+        if style.italic:
+            entry += b"\\i"
+        if style.underline:
+            entry += b"\\ul"
+
+        entry += b"\\lang1033 "
+
+        # Style name — headings must be "heading N" (lowercase) for RICHEDIT
+        # to map them to UIA StyleId_Heading1…StyleId_Heading6 (70001–70006).
+        rtf_name = _STYLE_RTF_NAMES.get(style_name, style_name)
+        entry += rtf_name.encode("ascii", errors="replace")
+        entry += b";}"
+
+        parts.append(bytes(entry))
+
+    parts.append(b"}")
+    return b"".join(parts)
+
 
 def _rtf_escape(text: str) -> bytes:
     """Encode a Unicode string as RTF-escaped ASCII bytes."""
@@ -709,6 +812,11 @@ def page_to_rtf(
     # Colour table (black=1 for default)
     parts.append(b"{\\colortbl ;\\red0\\green0\\blue0;}")
 
+    # Stylesheet — enables RICHEDIT50W to report UIA_StyleIdAttributeId /
+    # UIA_StyleNameAttributeId for each text range so that NVDA announces
+    # heading levels (e.g. "heading level 1") and exposes H-key navigation.
+    parts.append(_build_rtf_stylesheet(styles))
+
     for i, block in enumerate(page.blocks):
         style = styles.get(block.style, styles.get("Normal", Style()))
         parts.append(_block_to_rtf(block, style, image_data=image_data or {}))
@@ -750,10 +858,13 @@ def _block_to_rtf(
 
     parts: list[bytes] = []
 
-    # Paragraph formatting
-    align = block.alignment if block.alignment != "left" else style.alignment
+    # Paragraph formatting — \sN references the stylesheet entry so RICHEDIT
+    # sets UIA_StyleIdAttributeId for this paragraph.  NVDA reads that attribute
+    # to announce heading levels and enable H-key navigation.
+    align     = block.alignment if block.alignment != "left" else style.alignment
     rtf_align = _ALIGN_RTF.get(align, "ql")
-    parts.append(f"\\pard\\{rtf_align}".encode())
+    style_idx = _STYLE_RTF_INDEX.get(block.style, 0)
+    parts.append(f"\\pard\\s{style_idx}\\{rtf_align}".encode())
 
     if block.indent_left:
         parts.append(f"\\li{block.indent_left}".encode())
