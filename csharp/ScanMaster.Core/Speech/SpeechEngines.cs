@@ -79,43 +79,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public void Dispose() => _synth.Dispose();
 }
 
-// -------------------------------------------------------------------------
-// WinRT SpeechSynthesis (neural voices)
-// -------------------------------------------------------------------------
-public class WinRtEngine : ISpeechEngine
-{
-    public string Name      => "WinRT";
-    public bool   Available => OperatingSystem.IsWindowsVersionAtLeast(10);
-
-    public IReadOnlyList<VoiceInfo> GetVoices()
-    {
-        // TODO: enumerate via Windows.Media.SpeechSynthesis.SpeechSynthesizer.AllVoices
-        // return Windows.Media.SpeechSynthesis.SpeechSynthesizer.AllVoices
-        //     .Select(v => new VoiceInfo(v.DisplayName, v.Language, v.Gender.ToString(), "WinRT"))
-        //     .ToList().AsReadOnly();
-        return Array.Empty<VoiceInfo>();
-    }
-
-    public void SetVoice(string name) { /* TODO */ }
-    public void SetRate(int wpm)      { /* TODO */ }
-    public void SetVolume(int pct)    { /* TODO */ }
-
-    public Task SpeakAsync(string text, CancellationToken ct = default)
-    {
-        // TODO: var synth = new Windows.Media.SpeechSynthesis.SpeechSynthesizer();
-        //       var stream = await synth.SynthesizeTextToStreamAsync(text);
-        //       var player = new Windows.Media.Playback.MediaPlayer();
-        //       player.Source = Windows.Media.Core.MediaSource.CreateFromStream(stream, stream.ContentType);
-        //       player.Play();
-        throw new NotImplementedException(
-            "WinRT speech: implement via Windows.Media.SpeechSynthesis.SpeechSynthesizer.");
-    }
-
-    public Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
-        => SpeakAsync(ssml, ct);
-
-    public void Stop() { /* TODO: cancel in-progress media player */ }
-}
+// WinRtEngine → WinRtEngine.cs (real implementation using Windows.Media.SpeechSynthesis)
 
 // -------------------------------------------------------------------------
 // Speech manager — selects engine and provides a unified interface
@@ -155,5 +119,6 @@ public sealed class SpeechManager : IDisposable
     public void Dispose()
     {
         _sapi5.Dispose();
+        _winrt.Dispose();
     }
 }

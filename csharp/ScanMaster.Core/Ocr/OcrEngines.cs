@@ -20,33 +20,8 @@ using System.Threading.Tasks;
 
 namespace ScanMaster.Core.Ocr;
 
-// WindowsOcrEngine → WindowsOcrEngine.cs (real WinRT implementation)
-
-// -------------------------------------------------------------------------
-// Tesseract OCR
-// -------------------------------------------------------------------------
-public class TesseractOcrEngine : IOcrEngine
-{
-    private readonly string _tessDataPath;
-    public string Name      => "Tesseract";
-    public bool   Available => System.IO.Directory.Exists(_tessDataPath);
-
-    public TesseractOcrEngine(string tessDataPath = @"tools\tesseract\tessdata")
-        => _tessDataPath = tessDataPath;
-
-    public Task<OcrResult> RecognizeAsync(byte[] imageBytes, string language = "en",
-        CancellationToken ct = default)
-    {
-        // TODO: implement using Tesseract NuGet package
-        // using var engine = new TesseractEngine(_tessDataPath, language, EngineMode.Default);
-        // using var ms  = new System.IO.MemoryStream(imageBytes);
-        // using var pix = Pix.LoadFromMemory(imageBytes);
-        // using var page = engine.Process(pix);
-        // return new OcrResult(page.GetText(), Array.Empty<OcrWord>());
-        throw new NotImplementedException(
-            "Tesseract OCR: add 'Tesseract' NuGet package and tessdata/ language files.");
-    }
-}
+// WindowsOcrEngine  → WindowsOcrEngine.cs  (real WinRT implementation)
+// TesseractOcrEngine → TesseractOcrEngine.cs (real Tesseract NuGet implementation)
 
 // -------------------------------------------------------------------------
 // PaddleOCR

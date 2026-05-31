@@ -1,0 +1,91 @@
+// Pandoc-backed importer for ODT, DOC, and CHM.
+// Runs Pandoc as a subprocess: pandoc <input> -t html -o <temp.html>
+// then delegates to HtmlImporter.
+
+using System;
+using System.Diagnostics;
+using System.IO;
+using ScanMaster.Core.Dom;
+
+namespace ScanMaster.Core.Import;
+
+public class PandocImporter : IImporter
+{
+    private readonly string _format;
+
+    public PandocImporter(string format) => _format = format;
+
+    public Document Import(string path, ImportOptions? options = null, Action<int, int>? progress = null)
+    {
+        if (!IsPandocAvailable())
+            throw new InvalidOperationException(
+                "Pandoc is not installed or not on PATH. " +
+                "Download from https://pandoc.org/installing.html " +
+                "or place pandoc.exe in the tools/ directory.");
+
+        var tmpHtml = Path.GetTempFileName() + ".html";
+        try
+        {
+            RunPandoc(path, tmpHtml);
+            var html  = File.ReadAllText(tmpHtml, System.Text.Encoding.UTF8);
+            var title = Path.GetFileNameWithoutExtension(path);
+            return HtmlImporter.ImportHtml(html, title);
+        }
+        finally
+        {
+            if (File.Exists(tmpHtml)) File.Delete(tmpHtml);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Pandoc subprocess
+    // -----------------------------------------------------------------
+
+    private static void RunPandoc(string inputPath, string outputPath)
+    {
+        var pandoc = FindPandoc();
+        var psi    = new ProcessStartInfo(pandoc,
+            $"\"{inputPath}\" -t html5 --no-highlight -o \"{outputPath}\"")
+        {
+            UseShellExecute        = false,
+            RedirectStandardError  = true,
+            CreateNoWindow         = true,
+        };
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start Pandoc");
+
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(60_000); // 60 s timeout
+
+        if (proc.ExitCode != 0)
+            throw new InvalidOperationException(
+                $"Pandoc exited with code {proc.ExitCode}: {stderr}");
+
+        if (!File.Exists(outputPath))
+            throw new InvalidOperationException("Pandoc did not produce output file.");
+    }
+
+    private static bool IsPandocAvailable()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo(FindPandoc(), "--version")
+            {
+                UseShellExecute       = false,
+                RedirectStandardOutput = true,
+                CreateNoWindow        = true,
+            });
+            p?.WaitForExit(5_000);
+            return p?.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    private static string FindPandoc()
+    {
+        // Check bundled tools/ first, then PATH
+        var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "pandoc.exe");
+        return File.Exists(bundled) ? bundled : "pandoc";
+    }
+}
