@@ -14,7 +14,7 @@ public partial class PdfImportDialog : Window
     public int    Dpi         { get; private set; } = 150;
     public bool   AppendToCurrent { get; private set; }
 
-    public PdfImportDialog(int totalPages, int textPages)
+    public PdfImportDialog(int totalPages, int textPages, bool hasActiveDocument = false)
     {
         InitializeComponent();
 
@@ -24,13 +24,20 @@ public partial class PdfImportDialog : Window
             $"{textPages} with extractable text,  " +
             $"{imagePgs} image-based (scanned).";
 
-        // Smart default
+        // Smart default method
         if (textPages == totalPages)
             RbText.IsChecked = true;
         else if (textPages == 0)
             RbWindowsOcr.IsChecked = true;
         else
             RbAuto.IsChecked = true;
+
+        // Disable "Append to current" when no document is open
+        if (!hasActiveDocument)
+        {
+            RbAppend.IsEnabled = false;
+            RbNewDoc.IsChecked = true;
+        }
 
         // Populate OCR language list
         PopulateLangs();

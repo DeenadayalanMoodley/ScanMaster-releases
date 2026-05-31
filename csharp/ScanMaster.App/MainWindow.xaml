@@ -46,6 +46,9 @@
         <KeyBinding Key="F2" Modifiers="Shift" Command="{Binding PrevBookmarkCommand}"       />
         <!-- Help -->
         <KeyBinding Key="F1" Command="{Binding HelpCommand}"                                 />
+        <!-- Pane navigation (standard Windows convention) -->
+        <KeyBinding Key="F6"              Command="{Binding NextPaneCommand}"     />
+        <KeyBinding Key="F6" Modifiers="Shift" Command="{Binding PrevPaneCommand}" />
     </Window.InputBindings>
 
     <DockPanel>
@@ -399,25 +402,31 @@
         </ToolBar>
 
         <!-- ===== Status bar =============================================== -->
-        <StatusBar x:Name="MainStatusBar" DockPanel.Dock="Bottom" AutomationProperties.Name="Status Bar">
-            <StatusBarItem>
-                <TextBlock x:Name="StatusPage"  Text="Page 1 of 1" />
+        <!-- Focusable so F6 can navigate here; NVDA+End also finds ControlType.StatusBar -->
+        <StatusBar x:Name="MainStatusBar" DockPanel.Dock="Bottom"
+                   AutomationProperties.Name="Status Bar"
+                   Focusable="True" KeyboardNavigation.TabIndex="100">
+            <StatusBarItem AutomationProperties.Name="Page">
+                <TextBlock x:Name="StatusPage"  Text="Page 1 of 1"
+                           AutomationProperties.LiveSetting="Polite" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem>
+            <StatusBarItem AutomationProperties.Name="Style">
                 <TextBlock x:Name="StatusStyle" Text="Normal" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem>
+            <StatusBarItem AutomationProperties.Name="Word count">
                 <TextBlock x:Name="StatusWords" Text="0 words" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem>
+            <StatusBarItem AutomationProperties.Name="Speech">
                 <TextBlock x:Name="StatusSpeech" Text="" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem>
-                <TextBlock x:Name="StatusFile" Text="Ready" />
+            <!-- Primary status region — NVDA announces changes here automatically -->
+            <StatusBarItem AutomationProperties.Name="Status">
+                <TextBlock x:Name="StatusFile"  Text="Ready"
+                           AutomationProperties.LiveSetting="Polite" />
             </StatusBarItem>
         </StatusBar>
 

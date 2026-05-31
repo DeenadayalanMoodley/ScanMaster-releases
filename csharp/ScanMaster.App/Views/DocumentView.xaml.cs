@@ -34,6 +34,27 @@ public partial class DocumentView : UserControl
         LoadCurrentPage();
     }
 
+    public void UpdateSlider()
+    {
+        int count = _model.Dom.Pages.Count;
+        PageSlider.Maximum = Math.Max(0, count - 1);
+        PageSlider.IsEnabled = count > 1;
+        // Suppress re-entrant navigation when we move the slider programmatically.
+        _suppressSliderEvent = true;
+        PageSlider.Value = _currentPageIndex;
+        _suppressSliderEvent = false;
+    }
+
+    private bool _suppressSliderEvent;
+
+    private void PageSlider_ValueChanged(object sender, System.Windows.RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressSliderEvent) return;
+        int target = (int)Math.Round(e.NewValue);
+        if (target != _currentPageIndex)
+            NavigateToPage(target);
+    }
+
     public DocumentView(DocumentModel model)
     {
         InitializeComponent();
@@ -59,6 +80,7 @@ public partial class DocumentView : UserControl
             _currentPageIndex = pageIndex;
             LoadCurrentPage();
         }
+        UpdateSlider();
     }
 
     public void LoadCurrentPage()
@@ -68,6 +90,36 @@ public partial class DocumentView : UserControl
         var page = _model.Dom.Pages[_currentPageIndex];
         DocEditor.LoadPage(page, _model.Dom.Styles);
         LoadPageImage(page);
+    }
+
+    /// <summary>
+    /// Incrementally appends one page's content to the current view without
+    /// rebuilding the entire FlowDocument.  Used by the streaming OCR import.
+    /// </summary>
+    public void AppendPageToView(DomPage page)
+    {
+        if (!_continuous)
+            return; // Single-page view: user navigates manually; nothing to do here.
+
+        var fd = DocEditor.Document;
+
+        // Page separator (same style as LoadContinuousView)
+        if (fd.Blocks.Count > 0)
+        {
+            fd.Blocks.Add(new Paragraph
+            {
+                Background  = Brushes.Gray,
+                Margin      = new Thickness(0, 8, 0, 8),
+                Padding     = new Thickness(0, 2, 0, 2),
+            });
+        }
+
+        foreach (var block in page.Blocks)
+        {
+            var para = BuildFlowParagraph(block);
+            if (para is not null)
+                fd.Blocks.Add(para);
+        }
     }
 
     public void SaveCurrentPage()

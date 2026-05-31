@@ -93,6 +93,9 @@ public partial class MainWindow : Window
     public ICommand ZoomResetCommand        { get; }
     public ICommand NextDocumentCommand     { get; }
     public ICommand PrevDocumentCommand     { get; }
+    // Pane navigation (F6 / Shift+F6)
+    public ICommand NextPaneCommand         { get; }
+    public ICommand PrevPaneCommand         { get; }
     // Insert
     public ICommand InsertPageBreakCommand  { get; }
     public ICommand InsertImageCommand      { get; }
@@ -256,6 +259,8 @@ public partial class MainWindow : Window
         ZoomResetCommand        = Cmd(_ => SetZoom(100));
         NextDocumentCommand     = Cmd(_ => CycleTab(+1));
         PrevDocumentCommand     = Cmd(_ => CycleTab(-1));
+        NextPaneCommand         = Cmd(_ => CyclePane(+1));
+        PrevPaneCommand         = Cmd(_ => CyclePane(-1));
         // Insert
         InsertPageBreakCommand  = Cmd(_ => InsertPageBreak());
         InsertImageCommand      = Cmd(_ => InsertImage());
@@ -489,7 +494,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        var dlg = new Dialogs.PdfImportDialog(totalPages, textPages) { Owner = this };
+        // Pass whether a document is open so the dialog can enable/disable Append
+        bool hasActiveDoc = ActiveModel is not null;
+        var dlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc) { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
         var opts = new ScanMaster.Core.Import.ImportOptions
@@ -502,7 +509,7 @@ public partial class MainWindow : Window
         StatusFile.Text = $"Importing {System.IO.Path.GetFileName(path)}…";
 
         // --- Append-to-current: wait for all pages then splice in ---
-        if (dlg.AppendToCurrent)
+        if (dlg.AppendToCurrent && ActiveModel is not null)
         {
             var targetModel = ActiveModel;
             Task.Run(() =>
@@ -611,11 +618,13 @@ public partial class MainWindow : Window
                             Pages = new List<DomPage> { page },
                         });
                         firstPage = false;
-                        ActiveView?.LoadCurrentPage();
+                        ActiveView?.LoadCurrentPage(); // full load for page 1
                     }
                     else
                     {
                         liveModel.AppendPage(page);
+                        // Append incrementally to the FlowDocument without a full rebuild
+                        ActiveView?.AppendPageToView(page);
                     }
                     RefreshPageSidebar();
                 });
@@ -1338,6 +1347,49 @@ public partial class MainWindow : Window
     }
 
     // -----------------------------------------------------------------
+    // Pane navigation — F6 / Shift+F6
+    // Cycle: Editor → Page sidebar → Document slider → Status bar → Editor
+    // -----------------------------------------------------------------
+
+    private int _paneIndex = 0; // tracks which pane is "active" in the cycle
+
+    private void CyclePane(int direction)
+    {
+        // Collect focusable pane elements in order
+        var view = ActiveView;
+        System.Windows.UIElement?[] panes =
+        {
+            view?.Editor,           // 0 — document editor
+            PageSidebar,            // 1 — page thumbnail list
+            view?.PageSlider,       // 2 — document position slider
+            FormattingToolbar,      // 3 — toolbar
+            MainStatusBar,          // 4 — status bar
+        };
+
+        // Remove null entries (e.g. when no document is open)
+        var valid = panes.Where(p => p is not null).ToArray();
+        if (valid.Length == 0) return;
+
+        _paneIndex = (_paneIndex + direction + valid.Length) % valid.Length;
+        var target = valid[_paneIndex];
+        target!.Focus();
+
+        // Announce focus to NVDA via automation name so screen readers know where we are
+        var name = target switch
+        {
+            _ when target == view?.Editor      => "Document editor",
+            _ when target == PageSidebar       => "Page list",
+            _ when target == view?.PageSlider  => "Page slider",
+            _ when target == FormattingToolbar => "Toolbar",
+            _                                  => "Status bar",
+        };
+        StatusFile.Text = name;
+        // Immediately restore "Ready" so the announcement doesn't persist
+        Dispatcher.InvokeAsync(() => StatusFile.Text = "Ready",
+            System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    // -----------------------------------------------------------------
     // Insert — footnote/endnote helper, header/footer
     // -----------------------------------------------------------------
 
@@ -1639,7 +1691,6 @@ public partial class MainWindow : Window
 
     private void RefreshPageSidebar()
     {
-        // Simple text-only page list for now; thumbnail rendering is Phase 3b
         PageSidebar.Items.Clear();
         var model = ActiveModel;
         if (model is null) return;
@@ -1655,6 +1706,7 @@ public partial class MainWindow : Window
         if (model.Dom.Pages.Count > 0)
             PageSidebar.SelectedIndex = ActiveView?.CurrentPageIndex ?? 0;
         StatusPage.Text = $"Page {(ActiveView?.CurrentPageIndex ?? 0) + 1} of {model.Dom.Pages.Count}";
+        ActiveView?.UpdateSlider();
     }
 
     // -----------------------------------------------------------------

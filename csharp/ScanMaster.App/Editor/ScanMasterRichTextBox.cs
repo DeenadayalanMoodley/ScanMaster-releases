@@ -63,6 +63,7 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         IsUndoEnabled = true;
         UndoLimit     = -1;   // unlimited undo history
         AcceptsReturn = true;
+        AcceptsTab    = true; // Tab inserts a tab stop; F6 handles pane switching
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
     }
 

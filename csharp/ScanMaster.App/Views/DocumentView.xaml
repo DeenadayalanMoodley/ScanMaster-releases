@@ -4,33 +4,47 @@
              xmlns:editor="clr-namespace:ScanMaster.App.Editor"
              AutomationProperties.Name="Document View">
 
-    <Grid x:Name="DocGrid">
-        <Grid.ColumnDefinitions>
-            <!-- Col 0: image panel (hidden by default); Col 1: splitter; Col 2: editor -->
-            <ColumnDefinition Width="0" />
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
+    <DockPanel>
+        <!-- Page-position slider — docked to bottom for rapid document navigation -->
+        <Slider x:Name="PageSlider"
+                DockPanel.Dock="Bottom"
+                Minimum="0" Maximum="0" Value="0"
+                TickFrequency="1" IsSnapToTickEnabled="True"
+                SmallChange="1" LargeChange="10"
+                AutomationProperties.Name="Page position"
+                AutomationProperties.HelpText="Drag to jump to any page"
+                ValueChanged="PageSlider_ValueChanged"
+                Margin="4,2,4,2" />
 
-        <!-- Scanned page image -->
-        <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
-                      AutomationProperties.Name="Page Image">
-            <Image x:Name="PageImage" Stretch="Uniform"
-                   AutomationProperties.Name="Scanned page image" />
-        </ScrollViewer>
+        <!-- Content area: image panel + splitter + editor -->
+        <Grid x:Name="DocGrid">
+            <Grid.ColumnDefinitions>
+                <!-- Col 0: image panel (hidden by default); Col 1: splitter; Col 2: editor -->
+                <ColumnDefinition Width="0" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
-        <!-- Image / editor splitter (shown only when both panels are visible) -->
-        <GridSplitter x:Name="ImageSplitter" Grid.Column="1"
-                      Width="4" HorizontalAlignment="Stretch"
-                      Visibility="Collapsed" Background="#CCCCCC"
-                      AutomationProperties.Name="Image panel splitter" />
+            <!-- Scanned page image -->
+            <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                          AutomationProperties.Name="Page Image">
+                <Image x:Name="PageImage" Stretch="Uniform"
+                       AutomationProperties.Name="Scanned page image" />
+            </ScrollViewer>
 
-        <!-- Rich text editor -->
-        <editor:ScanMasterRichTextBox
-            x:Name="DocEditor"
-            Grid.Column="2"
-            AutomationProperties.Name="Document Editor"
-            VerticalScrollBarVisibility="Auto"
-            HorizontalScrollBarVisibility="Auto" />
-    </Grid>
+            <!-- Image / editor splitter (shown only when both panels are visible) -->
+            <GridSplitter x:Name="ImageSplitter" Grid.Column="1"
+                          Width="4" HorizontalAlignment="Stretch"
+                          Visibility="Collapsed" Background="#CCCCCC"
+                          AutomationProperties.Name="Image panel splitter" />
+
+            <!-- Rich text editor -->
+            <editor:ScanMasterRichTextBox
+                x:Name="DocEditor"
+                Grid.Column="2"
+                AutomationProperties.Name="Document Editor"
+                VerticalScrollBarVisibility="Auto"
+                HorizontalScrollBarVisibility="Auto" />
+        </Grid>
+    </DockPanel>
 </UserControl>
