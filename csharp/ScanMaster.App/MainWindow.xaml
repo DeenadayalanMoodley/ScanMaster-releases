@@ -2,16 +2,170 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:editor="clr-namespace:ScanMaster.App.Editor"
-        Title="ScanMaster" Height="600" Width="1000"
-        AutomationProperties.Name="ScanMaster Word Processor">
+        Title="ScanMaster" Height="700" Width="1100"
+        AutomationProperties.Name="ScanMaster Word Processor"
+        Closing="Window_Closing">
+
+    <Window.InputBindings>
+        <!-- File -->
+        <KeyBinding Key="N" Modifiers="Ctrl"      Command="{Binding NewDocumentCommand}"   />
+        <KeyBinding Key="O" Modifiers="Ctrl"      Command="{Binding OpenCommand}"          />
+        <KeyBinding Key="S" Modifiers="Ctrl"      Command="{Binding SaveCommand}"          />
+        <KeyBinding Key="S" Modifiers="Ctrl+Shift" Command="{Binding SaveAsCommand}"       />
+        <KeyBinding Key="W" Modifiers="Ctrl"      Command="{Binding CloseTabCommand}"      />
+        <!-- Edit -->
+        <KeyBinding Key="F" Modifiers="Ctrl"      Command="{Binding FindCommand}"          />
+        <KeyBinding Key="H" Modifiers="Ctrl"      Command="{Binding ReplaceCommand}"       />
+        <!-- View -->
+        <KeyBinding Key="OemPlus"  Modifiers="Ctrl" Command="{Binding ZoomInCommand}"     />
+        <KeyBinding Key="OemMinus" Modifiers="Ctrl" Command="{Binding ZoomOutCommand}"    />
+        <KeyBinding Key="D0"       Modifiers="Ctrl" Command="{Binding ZoomResetCommand}"  />
+    </Window.InputBindings>
 
     <DockPanel>
-        <!-- Toolbar -->
-        <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Formatting Toolbar">
-            <Button Content="Bold"   Command="EditingCommands.ToggleBold"   AutomationProperties.Name="Bold" />
-            <Button Content="Italic" Command="EditingCommands.ToggleItalic" AutomationProperties.Name="Italic" />
+        <!-- ===== Menu bar ================================================== -->
+        <Menu DockPanel.Dock="Top" AutomationProperties.Name="Menu Bar">
+
+            <MenuItem Header="_File" AutomationProperties.Name="File menu">
+                <MenuItem Header="_New"            InputGestureText="Ctrl+N" Command="{Binding NewDocumentCommand}" />
+                <MenuItem Header="_Open…"          InputGestureText="Ctrl+O" Command="{Binding OpenCommand}"        />
+                <Separator />
+                <MenuItem Header="_Save"           InputGestureText="Ctrl+S" Command="{Binding SaveCommand}"        />
+                <MenuItem Header="Save _As…"       InputGestureText="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
+                <MenuItem Header="_Export As…"     Command="{Binding ExportAsCommand}"    />
+                <Separator />
+                <MenuItem Header="Page Set_up…"    Command="{Binding PageSetupCommand}"   />
+                <MenuItem Header="_Print…"         InputGestureText="Ctrl+P" Command="{Binding PrintCommand}"       />
+                <Separator />
+                <MenuItem Header="Recent _Files"   x:Name="RecentFilesMenu" />
+                <Separator />
+                <MenuItem Header="E_xit"           InputGestureText="Alt+F4" Command="{Binding ExitCommand}"        />
+            </MenuItem>
+
+            <MenuItem Header="_Edit" AutomationProperties.Name="Edit menu">
+                <MenuItem Header="_Undo"           InputGestureText="Ctrl+Z" Command="ApplicationCommands.Undo"  />
+                <MenuItem Header="_Redo"           InputGestureText="Ctrl+Y" Command="ApplicationCommands.Redo"  />
+                <Separator />
+                <MenuItem Header="Cu_t"            InputGestureText="Ctrl+X" Command="ApplicationCommands.Cut"   />
+                <MenuItem Header="_Copy"           InputGestureText="Ctrl+C" Command="ApplicationCommands.Copy"  />
+                <MenuItem Header="_Paste"          InputGestureText="Ctrl+V" Command="ApplicationCommands.Paste" />
+                <MenuItem Header="Select _All"     InputGestureText="Ctrl+A" Command="ApplicationCommands.SelectAll" />
+                <Separator />
+                <MenuItem Header="_Find…"          InputGestureText="Ctrl+F" Command="{Binding FindCommand}"      />
+                <MenuItem Header="Find and _Replace…" InputGestureText="Ctrl+H" Command="{Binding ReplaceCommand}" />
+                <Separator />
+                <MenuItem Header="_Word Count…"    Command="{Binding WordCountCommand}"   />
+            </MenuItem>
+
+            <MenuItem Header="_View" AutomationProperties.Name="View menu">
+                <MenuItem Header="_Text Only"      IsCheckable="True" x:Name="MenuViewText"   Click="MenuViewText_Click"  />
+                <MenuItem Header="_Image Only"     IsCheckable="True" x:Name="MenuViewImage"  Click="MenuViewImage_Click" />
+                <MenuItem Header="_Both"           IsCheckable="True" x:Name="MenuViewBoth"   Click="MenuViewBoth_Click"  />
+                <Separator />
+                <MenuItem Header="_Zoom In"        InputGestureText="Ctrl++" Command="{Binding ZoomInCommand}"    />
+                <MenuItem Header="Zoom _Out"       InputGestureText="Ctrl+-" Command="{Binding ZoomOutCommand}"   />
+                <MenuItem Header="_Normal Size"    InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
+                <Separator />
+                <MenuItem Header="_Page Sidebar"   IsCheckable="True" x:Name="MenuSidebar" Click="MenuSidebar_Click" IsChecked="True" />
+                <Separator />
+                <MenuItem Header="Accessibility _Template">
+                    <MenuItem Header="_Default"       Tag="default"       Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Low Vision"     Tag="low_vision"   Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Dyslexia"       Tag="dyslexia"     Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_High Contrast"  Tag="high_contrast" Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Screen Reader"  Tag="screen_reader" Click="TemplateMenuItem_Click" />
+                </MenuItem>
+            </MenuItem>
+
+            <MenuItem Header="_Insert" AutomationProperties.Name="Insert menu">
+                <MenuItem Header="_Page Break"     Command="{Binding InsertPageBreakCommand}" />
+                <MenuItem Header="_Image…"         Command="{Binding InsertImageCommand}"     />
+                <MenuItem Header="_Table…"         Command="{Binding InsertTableCommand}"     />
+                <Separator />
+                <MenuItem Header="_Date and Time…" Command="{Binding InsertDateTimeCommand}"  />
+                <MenuItem Header="_Symbol…"        Command="{Binding InsertSymbolCommand}"    />
+                <MenuItem Header="_Special Character…" Command="{Binding InsertSpecialCharCommand}" />
+            </MenuItem>
+
+            <MenuItem Header="_Format" AutomationProperties.Name="Format menu">
+                <MenuItem Header="_Bold"           InputGestureText="Ctrl+B" Command="EditingCommands.ToggleBold"      />
+                <MenuItem Header="_Italic"         InputGestureText="Ctrl+I" Command="EditingCommands.ToggleItalic"    />
+                <MenuItem Header="_Underline"      InputGestureText="Ctrl+U" Command="EditingCommands.ToggleUnderline" />
+                <Separator />
+                <MenuItem Header="_Paragraph Style…"  Command="{Binding ParagraphStyleCommand}" />
+                <MenuItem Header="_Styles…"            Command="{Binding StylesDialogCommand}"   />
+                <MenuItem Header="_Font…"              Command="{Binding FontDialogCommand}"      />
+                <MenuItem Header="_Paragraph…"         Command="{Binding ParagraphDialogCommand}" />
+                <Separator />
+                <MenuItem Header="Align _Left"     Command="EditingCommands.AlignLeft"    />
+                <MenuItem Header="Align _Center"   Command="EditingCommands.AlignCenter"  />
+                <MenuItem Header="Align _Right"    Command="EditingCommands.AlignRight"   />
+                <MenuItem Header="_Justify"        Command="EditingCommands.AlignJustify" />
+                <Separator />
+                <MenuItem Header="Heading _1"      InputGestureText="Ctrl+1" Command="{Binding ApplyHeadingCommand}" CommandParameter="1" />
+                <MenuItem Header="Heading _2"      InputGestureText="Ctrl+2" Command="{Binding ApplyHeadingCommand}" CommandParameter="2" />
+                <MenuItem Header="Heading _3"      InputGestureText="Ctrl+3" Command="{Binding ApplyHeadingCommand}" CommandParameter="3" />
+                <MenuItem Header="Normal"          InputGestureText="Ctrl+0" Command="{Binding ApplyHeadingCommand}" CommandParameter="0" />
+            </MenuItem>
+
+            <MenuItem Header="_Tools" AutomationProperties.Name="Tools menu">
+                <MenuItem Header="_Spelling…"       Command="{Binding SpellCheckCommand}"    />
+                <MenuItem Header="_Grammar…"        Command="{Binding GrammarCommand}"       />
+                <MenuItem Header="_Autocorrect…"    Command="{Binding AutocorrectCommand}"   />
+                <Separator />
+                <MenuItem Header="_Speech Settings…" Command="{Binding SpeechSettingsCommand}" />
+                <MenuItem Header="_OCR Settings…"   Command="{Binding OcrSettingsCommand}"   />
+                <Separator />
+                <MenuItem Header="_Preferences…"    Command="{Binding PreferencesCommand}"   />
+            </MenuItem>
+
+            <MenuItem Header="_Scan" AutomationProperties.Name="Scan menu">
+                <MenuItem Header="_Scan Document…"  Command="{Binding ScanCommand}"          />
+                <MenuItem Header="_Camera Capture…" Command="{Binding CameraCommand}"        />
+                <Separator />
+                <MenuItem Header="_OCR Current Page…"  Command="{Binding OcrPageCommand}"   />
+                <MenuItem Header="OCR _All Pages…"     Command="{Binding OcrAllCommand}"    />
+            </MenuItem>
+
+            <MenuItem Header="_Speech" AutomationProperties.Name="Speech menu">
+                <MenuItem Header="_Read All"        InputGestureText="Ctrl+F5" Command="{Binding SpeakAllCommand}"       />
+                <MenuItem Header="_Read Selection"  InputGestureText="F5"      Command="{Binding SpeakSelectionCommand}" />
+                <MenuItem Header="_Stop"            InputGestureText="Escape"  Command="{Binding SpeakStopCommand}"      />
+                <Separator />
+                <MenuItem Header="Read _Word"       Command="{Binding SpeakWordCommand}"     />
+                <MenuItem Header="Read _Line"       Command="{Binding SpeakLineCommand}"     />
+                <MenuItem Header="Read _Paragraph"  Command="{Binding SpeakParagraphCommand}"/>
+                <MenuItem Header="Read _Page"       Command="{Binding SpeakPageCommand}"     />
+            </MenuItem>
+
+            <MenuItem Header="_Help" AutomationProperties.Name="Help menu">
+                <MenuItem Header="_User Guide…"     Command="{Binding HelpCommand}"          />
+                <MenuItem Header="_Keyboard Shortcuts…" Command="{Binding KeyboardHelpCommand}" />
+                <Separator />
+                <MenuItem Header="_About ScanMaster…"  Command="{Binding AboutCommand}"     />
+            </MenuItem>
+        </Menu>
+
+        <!-- ===== Formatting toolbar ======================================= -->
+        <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Formatting Toolbar" x:Name="FormattingToolbar">
+            <!-- Standard commands -->
+            <Button ToolTip="New (Ctrl+N)"   Command="{Binding NewDocumentCommand}"   AutomationProperties.Name="New">New</Button>
+            <Button ToolTip="Open (Ctrl+O)"  Command="{Binding OpenCommand}"          AutomationProperties.Name="Open">Open</Button>
+            <Button ToolTip="Save (Ctrl+S)"  Command="{Binding SaveCommand}"          AutomationProperties.Name="Save">Save</Button>
             <Separator />
-            <ComboBox x:Name="StyleCombo" Width="130" AutomationProperties.Name="Paragraph Style"
+            <!-- Character formatting -->
+            <ToggleButton ToolTip="Bold (Ctrl+B)"      Command="EditingCommands.ToggleBold"
+                          AutomationProperties.Name="Bold"      FontWeight="Bold">B</ToggleButton>
+            <ToggleButton ToolTip="Italic (Ctrl+I)"    Command="EditingCommands.ToggleItalic"
+                          AutomationProperties.Name="Italic"    FontStyle="Italic">I</ToggleButton>
+            <ToggleButton ToolTip="Underline (Ctrl+U)" Command="EditingCommands.ToggleUnderline"
+                          AutomationProperties.Name="Underline">
+                <TextBlock TextDecorations="Underline">U</TextBlock>
+            </ToggleButton>
+            <Separator />
+            <!-- Paragraph style -->
+            <ComboBox x:Name="StyleCombo" Width="140"
+                      AutomationProperties.Name="Paragraph Style"
                       SelectionChanged="StyleCombo_SelectionChanged">
                 <ComboBoxItem Content="Normal"    />
                 <ComboBoxItem Content="Heading 1" />
@@ -23,18 +177,73 @@
                 <ComboBoxItem Content="Quote"     />
                 <ComboBoxItem Content="Code"      />
             </ComboBox>
+            <Separator />
+            <!-- Zoom -->
+            <TextBlock VerticalAlignment="Center" Margin="4,0">Zoom:</TextBlock>
+            <ComboBox x:Name="ZoomCombo" Width="70" IsEditable="True"
+                      AutomationProperties.Name="Zoom level"
+                      SelectionChanged="ZoomCombo_SelectionChanged">
+                <ComboBoxItem Content="50%"  />
+                <ComboBoxItem Content="75%"  />
+                <ComboBoxItem Content="100%" />
+                <ComboBoxItem Content="125%" />
+                <ComboBoxItem Content="150%" />
+                <ComboBoxItem Content="200%" />
+            </ComboBox>
         </ToolBar>
 
-        <!-- Status bar -->
+        <!-- ===== Status bar =============================================== -->
         <StatusBar DockPanel.Dock="Bottom" AutomationProperties.Name="Status Bar">
             <StatusBarItem>
-                <TextBlock x:Name="StatusText" Text="Ready" />
+                <TextBlock x:Name="StatusPage"  Text="Page 1 of 1" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
+                <TextBlock x:Name="StatusStyle" Text="Normal" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
+                <TextBlock x:Name="StatusWords" Text="0 words" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
+                <TextBlock x:Name="StatusFile" Text="Ready" />
             </StatusBarItem>
         </StatusBar>
 
-        <!-- Document editor -->
-        <editor:ScanMasterRichTextBox x:Name="DocEditor"
-            AutomationProperties.Name="Document Editor"
-            SelectionChanged="DocEditor_SelectionChanged" />
+        <!-- ===== Main area: sidebar + tabs ================================ -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SidebarCol" Width="160" MinWidth="0" />
+                <ColumnDefinition Width="4" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Page sidebar -->
+            <Border Grid.Column="0" x:Name="SidebarBorder"
+                    BorderBrush="#CCCCCC" BorderThickness="0,0,1,0">
+                <ListBox x:Name="PageSidebar"
+                         AutomationProperties.Name="Pages"
+                         SelectionChanged="PageSidebar_SelectionChanged">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="2">
+                                <Image Source="{Binding Thumbnail}" Width="120" Height="160"
+                                       Stretch="Uniform" />
+                                <TextBlock Text="{Binding Label}" TextAlignment="Center" FontSize="10" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+
+            <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Sidebar splitter" />
+
+            <!-- Document tabs -->
+            <TabControl Grid.Column="2" x:Name="DocumentTabs"
+                        AutomationProperties.Name="Documents"
+                        SelectionChanged="DocumentTabs_SelectionChanged" />
+        </Grid>
     </DockPanel>
 </Window>

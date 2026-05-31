@@ -1,0 +1,33 @@
+<UserControl x:Class="ScanMaster.App.Views.DocumentView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:editor="clr-namespace:ScanMaster.App.Editor"
+             AutomationProperties.Name="Document View">
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <!-- Image panel (hidden by default) -->
+            <ColumnDefinition x:Name="ImageCol" Width="0" />
+            <GridSplitter x:Name="Splitter" Width="4" HorizontalAlignment="Left"
+                          Visibility="Collapsed" Background="#CCCCCC"
+                          AutomationProperties.Name="Splitter" />
+            <!-- Editor -->
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Scanned page image -->
+        <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                      AutomationProperties.Name="Page Image">
+            <Image x:Name="PageImage" Stretch="Uniform"
+                   AutomationProperties.Name="Scanned page image" />
+        </ScrollViewer>
+
+        <!-- Rich text editor -->
+        <editor:ScanMasterRichTextBox
+            x:Name="DocEditor"
+            Grid.Column="2"
+            AutomationProperties.Name="Document Editor"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Auto" />
+    </Grid>
+</UserControl>

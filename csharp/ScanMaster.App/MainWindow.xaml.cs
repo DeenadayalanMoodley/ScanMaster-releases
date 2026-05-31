@@ -1,7 +1,16 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
+using Microsoft.Win32;
 using ScanMaster.App.Editor;
+using ScanMaster.App.Views;
+using ScanMaster.Core;
 using ScanMaster.Core.Dom;
 
 // Alias DOM types that clash with WPF types
@@ -13,85 +22,451 @@ namespace ScanMaster.App;
 
 public partial class MainWindow : Window
 {
+    // -----------------------------------------------------------------
+    // State
+    // -----------------------------------------------------------------
+
+    private readonly List<string> _recentFiles = new();
+    private bool _suppressStyleComboEvent;
+    private bool _suppressZoomComboEvent;
+
+    // -----------------------------------------------------------------
+    // Commands
+    // -----------------------------------------------------------------
+
+    public ICommand NewDocumentCommand   { get; }
+    public ICommand OpenCommand          { get; }
+    public ICommand SaveCommand          { get; }
+    public ICommand SaveAsCommand        { get; }
+    public ICommand ExportAsCommand      { get; }
+    public ICommand CloseTabCommand      { get; }
+    public ICommand PageSetupCommand     { get; }
+    public ICommand PrintCommand         { get; }
+    public ICommand ExitCommand          { get; }
+    public ICommand FindCommand          { get; }
+    public ICommand ReplaceCommand       { get; }
+    public ICommand WordCountCommand     { get; }
+    public ICommand ZoomInCommand        { get; }
+    public ICommand ZoomOutCommand       { get; }
+    public ICommand ZoomResetCommand     { get; }
+    public ICommand InsertPageBreakCommand  { get; }
+    public ICommand InsertImageCommand      { get; }
+    public ICommand InsertTableCommand      { get; }
+    public ICommand InsertDateTimeCommand   { get; }
+    public ICommand InsertSymbolCommand     { get; }
+    public ICommand InsertSpecialCharCommand{ get; }
+    public ICommand ParagraphStyleCommand   { get; }
+    public ICommand StylesDialogCommand     { get; }
+    public ICommand FontDialogCommand       { get; }
+    public ICommand ParagraphDialogCommand  { get; }
+    public ICommand ApplyHeadingCommand     { get; }
+    public ICommand SpellCheckCommand       { get; }
+    public ICommand GrammarCommand          { get; }
+    public ICommand AutocorrectCommand      { get; }
+    public ICommand SpeechSettingsCommand   { get; }
+    public ICommand OcrSettingsCommand      { get; }
+    public ICommand PreferencesCommand      { get; }
+    public ICommand ScanCommand             { get; }
+    public ICommand CameraCommand           { get; }
+    public ICommand OcrPageCommand          { get; }
+    public ICommand OcrAllCommand           { get; }
+    public ICommand SpeakAllCommand         { get; }
+    public ICommand SpeakSelectionCommand   { get; }
+    public ICommand SpeakStopCommand        { get; }
+    public ICommand SpeakWordCommand        { get; }
+    public ICommand SpeakLineCommand        { get; }
+    public ICommand SpeakParagraphCommand   { get; }
+    public ICommand SpeakPageCommand        { get; }
+    public ICommand HelpCommand             { get; }
+    public ICommand KeyboardHelpCommand     { get; }
+    public ICommand AboutCommand            { get; }
+
+    // -----------------------------------------------------------------
+    // Construction
+    // -----------------------------------------------------------------
+
     public MainWindow()
     {
+        // Wire commands before InitializeComponent so XAML bindings resolve
+        NewDocumentCommand    = Cmd(_ => NewDocument());
+        OpenCommand           = Cmd(_ => OpenDocument());
+        SaveCommand           = Cmd(_ => SaveActiveDocument());
+        SaveAsCommand         = Cmd(_ => SaveActiveDocumentAs());
+        ExportAsCommand       = Cmd(_ => ExportAs());
+        CloseTabCommand       = Cmd(_ => CloseActiveTab());
+        PageSetupCommand      = Cmd(_ => StubDialog("Page Setup"));
+        PrintCommand          = Cmd(_ => StubDialog("Print"));
+        ExitCommand           = Cmd(_ => Close());
+        FindCommand           = Cmd(_ => ShowFind());
+        ReplaceCommand        = Cmd(_ => ShowReplace());
+        WordCountCommand      = Cmd(_ => ShowWordCount());
+        ZoomInCommand         = Cmd(_ => AdjustZoom(+25));
+        ZoomOutCommand        = Cmd(_ => AdjustZoom(-25));
+        ZoomResetCommand      = Cmd(_ => SetZoom(100));
+        InsertPageBreakCommand   = Cmd(_ => InsertPageBreak());
+        InsertImageCommand       = Cmd(_ => InsertImage());
+        InsertTableCommand       = Cmd(_ => InsertTable());
+        InsertDateTimeCommand    = Cmd(_ => InsertDateTime());
+        InsertSymbolCommand      = Cmd(_ => StubDialog("Symbol"));
+        InsertSpecialCharCommand = Cmd(_ => StubDialog("Special Character"));
+        ParagraphStyleCommand    = Cmd(_ => StubDialog("Paragraph Style"));
+        StylesDialogCommand      = Cmd(_ => StubDialog("Styles"));
+        FontDialogCommand        = Cmd(_ => ShowFontDialog());
+        ParagraphDialogCommand   = Cmd(_ => StubDialog("Paragraph"));
+        ApplyHeadingCommand      = Cmd(p => ApplyHeading(p as string));
+        SpellCheckCommand        = Cmd(_ => StubDialog("Spell Check"));
+        GrammarCommand           = Cmd(_ => StubDialog("Grammar"));
+        AutocorrectCommand       = Cmd(_ => StubDialog("Autocorrect"));
+        SpeechSettingsCommand    = Cmd(_ => StubDialog("Speech Settings"));
+        OcrSettingsCommand       = Cmd(_ => StubDialog("OCR Settings"));
+        PreferencesCommand       = Cmd(_ => StubDialog("Preferences"));
+        ScanCommand              = Cmd(_ => StubDialog("Scan Document"));
+        CameraCommand            = Cmd(_ => StubDialog("Camera Capture"));
+        OcrPageCommand           = Cmd(_ => StubDialog("OCR Current Page"));
+        OcrAllCommand            = Cmd(_ => StubDialog("OCR All Pages"));
+        SpeakAllCommand          = Cmd(_ => StubDialog("Read All"));
+        SpeakSelectionCommand    = Cmd(_ => StubDialog("Read Selection"));
+        SpeakStopCommand         = Cmd(_ => StubDialog("Stop Speech"));
+        SpeakWordCommand         = Cmd(_ => StubDialog("Read Word"));
+        SpeakLineCommand         = Cmd(_ => StubDialog("Read Line"));
+        SpeakParagraphCommand    = Cmd(_ => StubDialog("Read Paragraph"));
+        SpeakPageCommand         = Cmd(_ => StubDialog("Read Page"));
+        HelpCommand              = Cmd(_ => StubDialog("Help"));
+        KeyboardHelpCommand      = Cmd(_ => StubDialog("Keyboard Shortcuts"));
+        AboutCommand             = Cmd(_ => ShowAbout());
+
+        DataContext = this;
         InitializeComponent();
-        DocEditor.SetDocumentStyles(Application.Current.Resources.MergedDictionaries[0]);
-        LoadSampleDocument();
+
+        ZoomCombo.SelectedIndex = 2; // 100%
+        MenuViewText.IsChecked = true;
+
+        NewDocument();
     }
 
-    private void LoadSampleDocument()
+    // -----------------------------------------------------------------
+    // Active document helpers
+    // -----------------------------------------------------------------
+
+    private DocumentView? ActiveView
+        => DocumentTabs.SelectedContent as DocumentView;
+
+    private ScanMasterRichTextBox? ActiveEditor
+        => ActiveView?.Editor;
+
+    private DocumentModel? ActiveModel
+        => ActiveView?.Model;
+
+    // -----------------------------------------------------------------
+    // File operations
+    // -----------------------------------------------------------------
+
+    private void NewDocument()
     {
-        var page = new DomPage
+        var model = new DocumentModel();
+        AddTab(model);
+    }
+
+    private void OpenDocument()
+    {
+        var dlg = new OpenFileDialog
         {
-            Number = 1,
-            Blocks = new()
-            {
-                new DomBlock
-                {
-                    BlockKind = BlockType.Heading,
-                    Level = 1,
-                    Style = "Heading 1",
-                    Runs  = new() { new DomRun { Text = "Welcome to ScanMaster" } },
-                },
-                new DomBlock
-                {
-                    BlockKind = BlockType.Heading,
-                    Level = 2,
-                    Style = "Heading 2",
-                    Runs  = new() { new DomRun { Text = "Getting Started" } },
-                },
-                new DomBlock
-                {
-                    BlockKind = BlockType.Paragraph,
-                    Style = "Normal",
-                    Runs  = new()
-                    {
-                        new DomRun { Text = "This is a " },
-                        new DomRun { Text = "bold",   Bold = true },
-                        new DomRun { Text = " and " },
-                        new DomRun { Text = "italic", Italic = true },
-                        new DomRun { Text = " document." },
-                    },
-                },
-                new DomBlock
-                {
-                    BlockKind = BlockType.Quote,
-                    Style = "Quote",
-                    Runs  = new() { new DomRun { Text = "Accessibility is not a feature, it is a social trend." } },
-                },
-                new DomBlock
-                {
-                    BlockKind = BlockType.Code,
-                    Style = "Code",
-                    Runs  = new() { new DomRun { Text = "Console.WriteLine(\"Hello, World!\");" } },
-                },
-            },
+            Title  = "Open Document",
+            Filter = "All Supported (*.smdx;*.smf;*.rtf;*.txt;*.docx;*.epub;*.html;*.pdf;*.md)|"
+                   + "*.smdx;*.smf;*.rtf;*.txt;*.docx;*.epub;*.html;*.pdf;*.md|"
+                   + "Scan Master XML (*.smdx)|*.smdx|"
+                   + "Word Document (*.docx)|*.docx|"
+                   + "EPUB eBook (*.epub)|*.epub|"
+                   + "All files (*.*)|*.*",
         };
-
-        DocEditor.LoadPage(page, BuiltinStyles.CreateDefault());
-        DocEditor.Focus();
+        if (dlg.ShowDialog() != true) return;
+        OpenFile(dlg.FileName);
     }
 
-    private void StyleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void OpenFile(string path)
     {
-        if (StyleCombo.SelectedItem is ComboBoxItem item &&
-            item.Content is string styleName &&
-            DocEditor.CaretPosition?.Paragraph is Paragraph para)
+        try
         {
-            var wpfStyle = TryFindResource(styleName) as System.Windows.Style;
-            if (wpfStyle is not null) para.Style = wpfStyle;
+            var model = DocumentModel.Load(path);
+            AddTab(model);
+            AddRecentFile(path);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not open '{Path.GetFileName(path)}':\n{ex.Message}",
+                "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
-    private void DocEditor_SelectionChanged(object sender, RoutedEventArgs e)
+    private void SaveActiveDocument()
     {
-        var para = DocEditor.CaretPosition?.Paragraph;
-        if (para is null) return;
+        var model = ActiveModel;
+        if (model is null) return;
+        if (model.FilePath is null)  { SaveActiveDocumentAs(); return; }
+        SaveModel(model, model.FilePath);
+    }
 
-        var styleName = para.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
-        StatusText.Text = styleName;
+    private void SaveActiveDocumentAs()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        var dlg = new SaveFileDialog
+        {
+            Title      = "Save As",
+            Filter     = "Scan Master XML (*.smdx)|*.smdx|All files (*.*)|*.*",
+            DefaultExt = ".smdx",
+            FileName   = model.Title,
+        };
+        if (dlg.ShowDialog() != true) return;
+        SaveModel(model, dlg.FileName);
+    }
 
+    private void ExportAs()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        var dlg = new SaveFileDialog
+        {
+            Title      = "Export As",
+            Filter     = "Word Document (*.docx)|*.docx|"
+                       + "EPUB eBook (*.epub)|*.epub|"
+                       + "HTML (*.html)|*.html|"
+                       + "Plain Text (*.txt)|*.txt|"
+                       + "Rich Text Format (*.rtf)|*.rtf|"
+                       + "Markdown (*.md)|*.md|"
+                       + "PDF (*.pdf)|*.pdf|"
+                       + "All files (*.*)|*.*",
+            DefaultExt = ".docx",
+            FileName   = model.Title,
+        };
+        if (dlg.ShowDialog() != true) return;
+        StubDialog($"Export to {Path.GetExtension(dlg.FileName).ToUpperInvariant()} — coming soon");
+    }
+
+    private void SaveModel(DocumentModel model, string path)
+    {
+        // Flush current editor content into the DOM first
+        if (ActiveView is { } view)
+        {
+            var page = view.Editor.ExtractPage(view.CurrentPageIndex + 1);
+            var pages = new List<DomPage>(model.Dom.Pages)
+            {
+                [view.CurrentPageIndex] = page
+            };
+            model.ReplaceDocument(model.Dom with { Pages = pages });
+        }
+
+        try
+        {
+            model.Save(path);
+            UpdateTitle();
+            StatusFile.Text = $"Saved: {Path.GetFileName(path)}";
+            AddRecentFile(path);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not save:\n{ex.Message}",
+                "Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Tab management
+    // -----------------------------------------------------------------
+
+    private void AddTab(DocumentModel model)
+    {
+        var view = new DocumentView(model);
+        view.Editor.SelectionChanged += Editor_SelectionChanged;
+        view.Editor.TextChanged      += Editor_TextChanged;
+
+        var header = new TabItemHeader(model);
+        var item   = new TabItem { Header = header, Content = view };
+        DocumentTabs.Items.Add(item);
+        DocumentTabs.SelectedItem = item;
+        view.Editor.Focus();
+        UpdateTitle();
+        RefreshPageSidebar();
+    }
+
+    private void CloseActiveTab()
+    {
+        if (DocumentTabs.SelectedItem is not TabItem item) return;
+        if (item.Content is DocumentView { Model: { IsDirty: true } model })
+        {
+            var r = MessageBox.Show($"'{model.Title}' has unsaved changes. Save before closing?",
+                "Unsaved Changes",
+                MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (r == MessageBoxResult.Cancel) return;
+            if (r == MessageBoxResult.Yes) SaveModel(model, model.FilePath ?? string.Empty);
+        }
+        DocumentTabs.Items.Remove(item);
+        if (DocumentTabs.Items.Count == 0) NewDocument();
+    }
+
+    // -----------------------------------------------------------------
+    // Heading / style application
+    // -----------------------------------------------------------------
+
+    private void ApplyHeading(string? level)
+    {
+        if (ActiveEditor?.CaretPosition?.Paragraph is not Paragraph para) return;
+        var styleName = level switch
+        {
+            "1" => "Heading 1",
+            "2" => "Heading 2",
+            "3" => "Heading 3",
+            "4" => "Heading 4",
+            "5" => "Heading 5",
+            "6" => "Heading 6",
+            _   => "Normal",
+        };
+        var lvl = int.TryParse(level, out var n) && n > 0 ? n : 0;
+        para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
+        para.SetValue(ScanMasterRichTextBox.StyleNameProperty, styleName);
+        if (TryFindResource(styleName) is System.Windows.Style s) para.Style = s;
+        UpdateStyleCombo(styleName);
+    }
+
+    // -----------------------------------------------------------------
+    // Zoom
+    // -----------------------------------------------------------------
+
+    private int _zoomPct = 100;
+
+    private void AdjustZoom(int delta) => SetZoom(_zoomPct + delta);
+
+    private void SetZoom(int pct)
+    {
+        _zoomPct = Math.Clamp(pct, 25, 400);
+        if (ActiveEditor is { } ed)
+        {
+            ed.LayoutTransform = new System.Windows.Media.ScaleTransform(_zoomPct / 100.0, _zoomPct / 100.0);
+        }
+        _suppressZoomComboEvent = true;
+        ZoomCombo.Text = $"{_zoomPct}%";
+        _suppressZoomComboEvent = false;
+    }
+
+    // -----------------------------------------------------------------
+    // Insert operations
+    // -----------------------------------------------------------------
+
+    private void InsertPageBreak()
+    {
+        if (ActiveEditor is null) return;
+        var para = new Paragraph();
+        para.BreakPageBefore = true;
+        // Insert after caret paragraph
+        ActiveEditor.CaretPosition?.Paragraph?.SiblingBlocks.InsertAfter(
+            ActiveEditor.CaretPosition.Paragraph, para);
+    }
+
+    private void InsertImage()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title  = "Insert Image",
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|All files|*.*",
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var img = new System.Windows.Controls.Image();
+        var src = new System.Windows.Media.Imaging.BitmapImage(new Uri(dlg.FileName));
+        img.Source = src;
+        img.MaxWidth = 600;
+        img.Stretch = System.Windows.Media.Stretch.Uniform;
+
+        var container = new BlockUIContainer(img);
+        ActiveEditor?.Document?.Blocks?.Add(container);
+    }
+
+    private void InsertTable()
+    {
+        // Simple 3×3 table for now; full dialog is Phase 3b
+        if (ActiveEditor is null) return;
+        var table = new Table();
+        for (int c = 0; c < 3; c++) table.Columns.Add(new TableColumn());
+        var rg = new TableRowGroup();
+        table.RowGroups.Add(rg);
+        for (int r = 0; r < 3; r++)
+        {
+            var row = new TableRow();
+            rg.Rows.Add(row);
+            for (int c = 0; c < 3; c++)
+                row.Cells.Add(new TableCell(new Paragraph()));
+        }
+        ActiveEditor.Document?.Blocks?.Add(table);
+    }
+
+    private void InsertDateTime()
+    {
+        if (ActiveEditor is null) return;
+        ActiveEditor.CaretPosition?.InsertTextInRun(DateTime.Now.ToString("f"));
+    }
+
+    // -----------------------------------------------------------------
+    // Find / Replace (simple)
+    // -----------------------------------------------------------------
+
+    private void ShowFind()    => StubDialog("Find — coming soon");
+    private void ShowReplace() => StubDialog("Find and Replace — coming soon");
+
+    // -----------------------------------------------------------------
+    // Word count
+    // -----------------------------------------------------------------
+
+    private void ShowWordCount()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        int words = 0;
+        foreach (var page in model.Dom.Pages)
+            foreach (var block in page.Blocks)
+                foreach (var run in block.Runs)
+                    words += run.Text.Split(new[] { ' ', '\t', '\n', '\r' },
+                        StringSplitOptions.RemoveEmptyEntries).Length;
+        MessageBox.Show($"Words: {words}", "Word Count", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    // -----------------------------------------------------------------
+    // Font dialog
+    // -----------------------------------------------------------------
+
+    private void ShowFontDialog()
+    {
+        // WPF doesn't ship a FontDialog; show a simple one
+        StubDialog("Font — coming soon");
+    }
+
+    // -----------------------------------------------------------------
+    // About
+    // -----------------------------------------------------------------
+
+    private void ShowAbout()
+    {
+        MessageBox.Show(
+            "ScanMaster\nAccessible word processor for Windows\n\n" +
+            "C# / WPF / .NET 8",
+            "About ScanMaster", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    // -----------------------------------------------------------------
+    // Status bar helpers
+    // -----------------------------------------------------------------
+
+    private void UpdateTitle()
+    {
+        var model = ActiveModel;
+        if (model is null) { Title = "ScanMaster"; return; }
+        Title = model.IsDirty
+            ? $"*{model.Title} — ScanMaster"
+            : $"{model.Title} — ScanMaster";
+    }
+
+    private void UpdateStyleCombo(string styleName)
+    {
+        _suppressStyleComboEvent = true;
         for (int i = 0; i < StyleCombo.Items.Count; i++)
         {
             if (StyleCombo.Items[i] is ComboBoxItem ci && ci.Content as string == styleName)
@@ -100,5 +475,203 @@ public partial class MainWindow : Window
                 break;
             }
         }
+        StatusStyle.Text = styleName;
+        _suppressStyleComboEvent = false;
     }
+
+    private void RefreshPageSidebar()
+    {
+        // Simple text-only page list for now; thumbnail rendering is Phase 3b
+        PageSidebar.Items.Clear();
+        var model = ActiveModel;
+        if (model is null) return;
+        for (int i = 0; i < model.Dom.Pages.Count; i++)
+        {
+            PageSidebar.Items.Add(new PageSidebarItem
+            {
+                Label     = $"Page {i + 1}",
+                Thumbnail = null,
+                Index     = i,
+            });
+        }
+        if (model.Dom.Pages.Count > 0)
+            PageSidebar.SelectedIndex = ActiveView?.CurrentPageIndex ?? 0;
+        StatusPage.Text = $"Page {(ActiveView?.CurrentPageIndex ?? 0) + 1} of {model.Dom.Pages.Count}";
+    }
+
+    // -----------------------------------------------------------------
+    // Recent files
+    // -----------------------------------------------------------------
+
+    private void AddRecentFile(string path)
+    {
+        _recentFiles.Remove(path);
+        _recentFiles.Insert(0, path);
+        if (_recentFiles.Count > 20) _recentFiles.RemoveAt(20);
+        RebuildRecentFilesMenu();
+    }
+
+    private void RebuildRecentFilesMenu()
+    {
+        RecentFilesMenu.Items.Clear();
+        foreach (var p in _recentFiles)
+        {
+            var item = new MenuItem { Header = Path.GetFileName(p), ToolTip = p };
+            item.Click += (_, _) => OpenFile(p);
+            RecentFilesMenu.Items.Add(item);
+        }
+        if (_recentFiles.Count == 0)
+            RecentFilesMenu.Items.Add(new MenuItem { Header = "(none)", IsEnabled = false });
+    }
+
+    // -----------------------------------------------------------------
+    // Event handlers
+    // -----------------------------------------------------------------
+
+    private void Window_Closing(object sender, CancelEventArgs e)
+    {
+        foreach (TabItem ti in DocumentTabs.Items)
+        {
+            if (ti.Content is DocumentView { Model: { IsDirty: true } model })
+            {
+                var r = MessageBox.Show($"'{model.Title}' has unsaved changes. Save before exiting?",
+                    "Unsaved Changes", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; }
+                if (r == MessageBoxResult.Yes) SaveModel(model, model.FilePath ?? string.Empty);
+            }
+        }
+    }
+
+    private void DocumentTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateTitle();
+        RefreshPageSidebar();
+        var para = ActiveEditor?.CaretPosition?.Paragraph;
+        var styleName = para?.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
+        UpdateStyleCombo(styleName);
+    }
+
+    private void Editor_SelectionChanged(object sender, RoutedEventArgs e)
+    {
+        var para = ActiveEditor?.CaretPosition?.Paragraph;
+        if (para is null) return;
+        var styleName = para.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
+        UpdateStyleCombo(styleName);
+    }
+
+    private void Editor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        ActiveModel?.MarkDirty();
+        UpdateTitle();
+        // Update word count in status bar (lightweight estimate from current page)
+        if (ActiveEditor is { } ed)
+        {
+            var text = new System.Windows.Documents.TextRange(
+                ed.Document.ContentStart, ed.Document.ContentEnd).Text;
+            var wc = text.Split(new[] { ' ', '\t', '\n', '\r' },
+                StringSplitOptions.RemoveEmptyEntries).Length;
+            StatusWords.Text = $"{wc} word{(wc == 1 ? "" : "s")}";
+        }
+    }
+
+    private void StyleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressStyleComboEvent) return;
+        if (StyleCombo.SelectedItem is not ComboBoxItem ci) return;
+        var styleName = ci.Content as string ?? "Normal";
+        if (ActiveEditor?.CaretPosition?.Paragraph is Paragraph para)
+        {
+            var lvl = styleName.StartsWith("Heading ") && int.TryParse(styleName[8..], out var n) ? n : 0;
+            para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
+            para.SetValue(ScanMasterRichTextBox.StyleNameProperty, styleName);
+            if (TryFindResource(styleName) is System.Windows.Style s) para.Style = s;
+        }
+        StatusStyle.Text = styleName;
+    }
+
+    private void ZoomCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressZoomComboEvent) return;
+        var text = (ZoomCombo.SelectedItem as ComboBoxItem)?.Content as string ?? ZoomCombo.Text;
+        text = text.TrimEnd('%');
+        if (int.TryParse(text, out var pct)) SetZoom(pct);
+    }
+
+    private void PageSidebar_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PageSidebar.SelectedItem is PageSidebarItem item && ActiveView is { } view)
+            view.NavigateToPage(item.Index);
+    }
+
+    private void MenuViewText_Click(object sender, RoutedEventArgs e)
+    {
+        MenuViewText.IsChecked = true; MenuViewImage.IsChecked = false; MenuViewBoth.IsChecked = false;
+        ActiveView?.SetViewMode(ViewMode.Text);
+    }
+    private void MenuViewImage_Click(object sender, RoutedEventArgs e)
+    {
+        MenuViewText.IsChecked = false; MenuViewImage.IsChecked = true; MenuViewBoth.IsChecked = false;
+        ActiveView?.SetViewMode(ViewMode.Image);
+    }
+    private void MenuViewBoth_Click(object sender, RoutedEventArgs e)
+    {
+        MenuViewText.IsChecked = false; MenuViewImage.IsChecked = false; MenuViewBoth.IsChecked = true;
+        ActiveView?.SetViewMode(ViewMode.Both);
+    }
+
+    private void MenuSidebar_Click(object sender, RoutedEventArgs e)
+        => SidebarCol.Width = MenuSidebar.IsChecked ? new GridLength(160) : new GridLength(0);
+
+    private void TemplateMenuItem_Click(object sender, RoutedEventArgs e)
+        => StubDialog($"Template: {(sender as MenuItem)?.Tag} — coming soon");
+
+    // -----------------------------------------------------------------
+    // Utilities
+    // -----------------------------------------------------------------
+
+    private static ICommand Cmd(Action<object?> exec)
+        => new RelayCommand(exec);
+
+    private static void StubDialog(string name)
+        => MessageBox.Show($"{name} — will be implemented in a future phase.",
+            name, MessageBoxButton.OK, MessageBoxImage.Information);
+}
+
+// ---------------------------------------------------------------------------
+// Minimal ICommand relay
+// ---------------------------------------------------------------------------
+
+public class RelayCommand : ICommand
+{
+    private readonly Action<object?> _execute;
+    public RelayCommand(Action<object?> execute) => _execute = execute;
+    public bool CanExecute(object? p) => true;
+    public void Execute(object? p) => _execute(p);
+    public event EventHandler? CanExecuteChanged;
+}
+
+// ---------------------------------------------------------------------------
+// Page sidebar item
+// ---------------------------------------------------------------------------
+
+public class PageSidebarItem
+{
+    public string? Label     { get; init; }
+    public object? Thumbnail { get; init; }
+    public int     Index     { get; init; }
+}
+
+// ---------------------------------------------------------------------------
+// Tab header — shows title + optional dirty marker
+// ---------------------------------------------------------------------------
+
+public class TabItemHeader : TextBlock
+{
+    private readonly DocumentModel _model;
+    public TabItemHeader(DocumentModel m)
+    {
+        _model = m;
+        Refresh();
+    }
+    public void Refresh() => Text = _model.IsDirty ? $"*{_model.Title}" : _model.Title;
 }
