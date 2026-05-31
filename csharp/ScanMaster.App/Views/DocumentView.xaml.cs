@@ -211,8 +211,8 @@ public partial class DocumentView : UserControl
         _showText   = mode is ViewMode.Text  or ViewMode.Both or ViewMode.Continuous;
         _continuous = mode == ViewMode.Continuous;
 
-        ImageCol.Width      = _showImage ? new GridLength(350) : new GridLength(0);
-        Splitter.Visibility = _showImage && _showText ? Visibility.Visible : Visibility.Collapsed;
+        DocGrid.ColumnDefinitions[0].Width = _showImage ? new GridLength(350) : new GridLength(0);
+        ImageSplitter.Visibility = _showImage && _showText ? Visibility.Visible : Visibility.Collapsed;
         DocEditor.Visibility = _showText ? Visibility.Visible : Visibility.Collapsed;
 
         LoadCurrentPage();

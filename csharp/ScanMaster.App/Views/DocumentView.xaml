@@ -4,14 +4,11 @@
              xmlns:editor="clr-namespace:ScanMaster.App.Editor"
              AutomationProperties.Name="Document View">
 
-    <Grid>
+    <Grid x:Name="DocGrid">
         <Grid.ColumnDefinitions>
-            <!-- Image panel (hidden by default) -->
-            <ColumnDefinition x:Name="ImageCol" Width="0" />
-            <GridSplitter x:Name="Splitter" Width="4" HorizontalAlignment="Left"
-                          Visibility="Collapsed" Background="#CCCCCC"
-                          AutomationProperties.Name="Splitter" />
-            <!-- Editor -->
+            <!-- Col 0: image panel (hidden by default); Col 1: splitter; Col 2: editor -->
+            <ColumnDefinition Width="0" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
@@ -21,6 +18,12 @@
             <Image x:Name="PageImage" Stretch="Uniform"
                    AutomationProperties.Name="Scanned page image" />
         </ScrollViewer>
+
+        <!-- Image / editor splitter (shown only when both panels are visible) -->
+        <GridSplitter x:Name="ImageSplitter" Grid.Column="1"
+                      Width="4" HorizontalAlignment="Stretch"
+                      Visibility="Collapsed" Background="#CCCCCC"
+                      AutomationProperties.Name="Image panel splitter" />
 
         <!-- Rich text editor -->
         <editor:ScanMasterRichTextBox
