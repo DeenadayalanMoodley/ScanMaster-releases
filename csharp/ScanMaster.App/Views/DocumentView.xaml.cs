@@ -20,7 +20,7 @@ public partial class DocumentView : UserControl
     private int           _currentPageIndex = 0;
     private bool          _showImage;
     private bool          _showText  = true;
-    private bool          _continuous = false;
+    private bool          _continuous = true;
 
     public DocumentModel Model            => _model;
     public ScanMasterRichTextBox Editor   => DocEditor;

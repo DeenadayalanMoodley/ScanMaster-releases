@@ -85,7 +85,7 @@
                 <MenuItem Header="_Text Only"      IsCheckable="True" x:Name="MenuViewText"    Click="MenuViewText_Click"    />
                 <MenuItem Header="_Image Only"     IsCheckable="True" x:Name="MenuViewImage"   Click="MenuViewImage_Click"   />
                 <MenuItem Header="_Both"           IsCheckable="True" x:Name="MenuViewBoth"    Click="MenuViewBoth_Click"    />
-                <MenuItem Header="_Continuous"     IsCheckable="True" x:Name="MenuContinuous"  Click="MenuContinuous_Click"  />
+                <MenuItem Header="_Continuous"     IsCheckable="True" x:Name="MenuContinuous"  Click="MenuContinuous_Click" IsChecked="True" />
                 <Separator />
                 <MenuItem Header="_Zoom In"        InputGestureText="Ctrl++" Command="{Binding ZoomInCommand}"    />
                 <MenuItem Header="Zoom _Out"       InputGestureText="Ctrl+-" Command="{Binding ZoomOutCommand}"   />
