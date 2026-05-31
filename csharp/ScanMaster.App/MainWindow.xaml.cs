@@ -533,6 +533,12 @@ public partial class MainWindow : Window
         if (dlg.AppendToCurrent && ActiveModel is not null)
         {
             var targetModel = ActiveModel;
+            var targetView  = ActiveView;                       // capture before background task
+            int originalCount = targetModel.Dom.Pages.Count;
+
+            // Flush any unsaved edits in the editor into the DOM before we modify it.
+            targetView?.SaveCurrentPage();
+
             Task.Run(() =>
             {
                 try
@@ -544,25 +550,34 @@ public partial class MainWindow : Window
 
                     Dispatcher.Invoke(() =>
                     {
-                        if (targetModel is { } m)
+                        var combined = targetModel.Dom with
                         {
-                            var combined = m.Dom with
-                            {
-                                Pages = new List<DomPage>(m.Dom.Pages)
-                                            .Concat(dom.Pages).ToList(),
-                            };
-                            m.ReplaceDocument(combined);
-                            m.MarkDirty();
-                            ActiveView?.LoadCurrentPage();
+                            Pages = new List<DomPage>(targetModel.Dom.Pages)
+                                        .Concat(dom.Pages).ToList(),
+                        };
+                        targetModel.ReplaceDocument(combined);
+                        targetModel.MarkDirty();
+
+                        // Reload the specific view that owns targetModel, not
+                        // whatever tab happens to be active right now.
+                        targetView?.LoadCurrentPage();
+
+                        // Navigate to the first newly appended page so the user
+                        // can immediately start reading the new content.
+                        if (dom.Pages.Count > 0 && originalCount < combined.Pages.Count)
+                            targetView?.NavigateToPage(originalCount);
+
+                        // Only refresh sidebar/title when this model is still active.
+                        if (targetModel == ActiveModel)
+                        {
                             RefreshPageSidebar();
                             UpdateTitle();
                         }
-                        else
-                        {
-                            AddTab(new DocumentModel(dom, path));
-                            AddRecentFile(path);
-                        }
-                        StatusFile.Text = "Ready";
+
+                        // Announce result — live region picks this up for NVDA.
+                        StatusFile.Text =
+                            $"Appended {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
+                            $"Document now has {combined.Pages.Count} pages.";
                     });
                 }
                 catch (Exception ex)
