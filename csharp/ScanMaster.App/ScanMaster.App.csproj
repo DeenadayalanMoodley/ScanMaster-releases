@@ -29,4 +29,12 @@
     <ProjectReference Include="..\ScanMaster.Accessibility\ScanMaster.Accessibility.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Copy bundled help HTML files to output directory.
+         Path: ScanMaster.App → csharp → worktree → worktrees → .claude → repo root → help -->
+    <Content Include="..\..\..\..\..\help\**\*"
+             Link="help\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

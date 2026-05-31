@@ -49,12 +49,13 @@ public partial class MainWindow : Window
     private FindReplaceDialog?          _findDlg;
     private int _speechRate   = 200;
     private int _speechVolume = 100;
+    private int _speechPitch  = 0;
     private string _activeTemplate = "default";
+    private (int PageIndex, int CharPos)? _pageMarker;
 
     // -----------------------------------------------------------------
-    // Commands
+    // Commands — File
     // -----------------------------------------------------------------
-
     public ICommand NewDocumentCommand      { get; }
     public ICommand OpenCommand             { get; }
     public ICommand SaveCommand             { get; }
@@ -65,14 +66,27 @@ public partial class MainWindow : Window
     public ICommand PrintPreviewCommand     { get; }
     public ICommand PrintCommand            { get; }
     public ICommand ExitCommand             { get; }
+    // Edit
     public ICommand FindCommand             { get; }
     public ICommand ReplaceCommand          { get; }
     public ICommand PastePlainCommand       { get; }
+    public ICommand PasteSpecialCommand     { get; }
+    public ICommand GoToPageCommand         { get; }
     public ICommand GoToLineCommand         { get; }
     public ICommand WordCountCommand        { get; }
+    public ICommand SelectCurrentPageCommand{ get; }
+    public ICommand SelectPrevPageCommand   { get; }
+    public ICommand SelectNextPageCommand   { get; }
+    public ICommand SelectPageRangeCommand  { get; }
+    public ICommand SelectAllPagesCommand   { get; }
+    public ICommand SelectMarkedCommand     { get; }
+    // View
     public ICommand ZoomInCommand           { get; }
     public ICommand ZoomOutCommand          { get; }
     public ICommand ZoomResetCommand        { get; }
+    public ICommand NextDocumentCommand     { get; }
+    public ICommand PrevDocumentCommand     { get; }
+    // Insert
     public ICommand InsertPageBreakCommand  { get; }
     public ICommand InsertImageCommand      { get; }
     public ICommand InsertTableCommand      { get; }
@@ -80,36 +94,31 @@ public partial class MainWindow : Window
     public ICommand InsertSymbolCommand     { get; }
     public ICommand InsertSpecialCharCommand{ get; }
     public ICommand InsertHyperlinkCommand  { get; }
+    public ICommand InsertEquationCommand   { get; }
+    public ICommand InsertObjectCommand     { get; }
+    public ICommand InsertFootnoteCommand   { get; }
+    public ICommand InsertEndnoteCommand    { get; }
+    public ICommand InsertHeaderFooterCommand { get; }
     public ICommand InsertTocCommand        { get; }
+    public ICommand InsertBookmarkCommand   { get; }
+    public ICommand NextBookmarkCommand     { get; }
+    public ICommand PrevBookmarkCommand     { get; }
+    public ICommand ManageBookmarksCommand  { get; }
+    // Format
     public ICommand ParagraphStyleCommand   { get; }
     public ICommand StylesDialogCommand     { get; }
     public ICommand FontDialogCommand       { get; }
     public ICommand ParagraphDialogCommand  { get; }
     public ICommand StrikethroughCommand    { get; }
+    public ICommand SuperscriptCommand      { get; }
+    public ICommand SubscriptCommand        { get; }
+    public ICommand TextColorCommand        { get; }
+    public ICommand HighlightCommand        { get; }
+    public ICommand BulletsNumberingCommand { get; }
+    public ICommand BordersShadingCommand   { get; }
+    public ICommand TabsDialogCommand       { get; }
+    public ICommand LanguageCommand         { get; }
     public ICommand ApplyHeadingCommand     { get; }
-    public ICommand SpellCheckCommand       { get; }
-    public ICommand GrammarCommand          { get; }
-    public ICommand AutocorrectCommand      { get; }
-    public ICommand SpeechSettingsCommand   { get; }
-    public ICommand OcrSettingsCommand      { get; }
-    public ICommand PreferencesCommand      { get; }
-    public ICommand ScanCommand             { get; }
-    public ICommand CameraCommand           { get; }
-    public ICommand OcrPageCommand          { get; }
-    public ICommand OcrAllCommand           { get; }
-    public ICommand SpeakAllCommand         { get; }
-    public ICommand SpeakSelectionCommand   { get; }
-    public ICommand SpeakStopCommand        { get; }
-    public ICommand SpeakWordCommand        { get; }
-    public ICommand SpeakLineCommand        { get; }
-    public ICommand SpeakParagraphCommand   { get; }
-    public ICommand SpeakPageCommand        { get; }
-    public ICommand SpeechRateUpCommand     { get; }
-    public ICommand SpeechRateDownCommand   { get; }
-    public ICommand SpeechRateResetCommand  { get; }
-    public ICommand SpeechVolumeUpCommand   { get; }
-    public ICommand SpeechVolumeDownCommand { get; }
-    public ICommand SpeechVolumeResetCommand{ get; }
     // Pages
     public ICommand InsertPageAfterCommand  { get; }
     public ICommand InsertPageBeforeCommand { get; }
@@ -122,15 +131,72 @@ public partial class MainWindow : Window
     public ICommand PrevPageCommand         { get; }
     public ICommand NextPageCommand         { get; }
     public ICommand LastPageCommand         { get; }
+    public ICommand SetPageMarkerCommand    { get; }
+    // Speech
+    public ICommand SpeakAllCommand         { get; }
+    public ICommand SpeakSelectionCommand   { get; }
+    public ICommand SpeakStopCommand        { get; }
+    public ICommand SpeechPauseCommand      { get; }
+    public ICommand SpeakCharCommand        { get; }
+    public ICommand SpeakWordCommand        { get; }
+    public ICommand SpeakLineCommand        { get; }
+    public ICommand SpeakSentenceCommand    { get; }
+    public ICommand SpeakParagraphCommand   { get; }
+    public ICommand SpeakPageCommand        { get; }
+    public ICommand SpeechPrevWordCommand   { get; }
+    public ICommand SpeechNextWordCommand   { get; }
+    public ICommand SpeechPrevLineCommand   { get; }
+    public ICommand SpeechNextLineCommand   { get; }
+    public ICommand SpeechPrevSentenceCommand { get; }
+    public ICommand SpeechNextSentenceCommand { get; }
+    public ICommand SpeechPrevParaCommand   { get; }
+    public ICommand SpeechNextParaCommand   { get; }
+    public ICommand SpeechRateUpCommand     { get; }
+    public ICommand SpeechRateDownCommand   { get; }
+    public ICommand SpeechRateResetCommand  { get; }
+    public ICommand SpeechRateSetCommand    { get; }
+    public ICommand SpeechVolumeUpCommand   { get; }
+    public ICommand SpeechVolumeDownCommand { get; }
+    public ICommand SpeechVolumeResetCommand{ get; }
+    public ICommand SpeechVolumeSetCommand  { get; }
+    public ICommand SpeechPitchUpCommand    { get; }
+    public ICommand SpeechPitchDownCommand  { get; }
+    public ICommand SpeechPitchResetCommand { get; }
+    public ICommand SpeechPitchSetCommand   { get; }
+    public ICommand SpeechSettingsCommand   { get; }
+    // Scan
+    public ICommand ScanCommand             { get; }
+    public ICommand ScanOnlyCommand         { get; }
+    public ICommand ScanAndRecognizeCommand { get; }
+    public ICommand RecognizeOnlyCommand    { get; }
+    public ICommand ScanBeforeCommand       { get; }
+    public ICommand ScanAfterCommand        { get; }
+    public ICommand ScanAtBeginCommand      { get; }
+    public ICommand ScanAtEndCommand        { get; }
+    public ICommand CameraCommand           { get; }
+    public ICommand OcrPageCommand          { get; }
+    public ICommand OcrAllCommand           { get; }
+    public ICommand OcrLanguageManagerCommand { get; }
     // Tools
+    public ICommand SpellCheckCommand       { get; }
+    public ICommand GrammarCommand          { get; }
+    public ICommand DictionaryLookupCommand { get; }
+    public ICommand AutocorrectCommand      { get; }
+    public ICommand AiAssistantCommand      { get; }
     public ICommand SortLinesCommand        { get; }
-    // Bookmarks
-    public ICommand InsertBookmarkCommand   { get; }
-    public ICommand NextBookmarkCommand     { get; }
-    public ICommand PrevBookmarkCommand     { get; }
-    public ICommand ManageBookmarksCommand  { get; }
+    public ICommand ClipsInsertCommand      { get; }
+    public ICommand ClipsManageCommand      { get; }
+    public ICommand KeyboardManagerCommand  { get; }
+    public ICommand OcrSettingsCommand      { get; }
+    public ICommand PreferencesCommand      { get; }
+    // Review
+    public ICommand CommentInsertCommand    { get; }
+    public ICommand CommentNextCommand      { get; }
+    public ICommand CommentPrevCommand      { get; }
+    public ICommand CommentListCommand      { get; }
     // Help
     public ICommand HelpCommand             { get; }
+    public ICommand QuickStartCommand       { get; }
     public ICommand KeyboardHelpCommand     { get; }
     public ICommand AboutCommand            { get; }
 
@@ -141,6 +207,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         // Wire commands before InitializeComponent so XAML bindings resolve
+        // File
         NewDocumentCommand      = Cmd(_ => NewDocument());
         OpenCommand             = Cmd(_ => OpenDocument());
         SaveCommand             = Cmd(_ => SaveActiveDocument());
@@ -151,14 +218,27 @@ public partial class MainWindow : Window
         PrintPreviewCommand     = Cmd(_ => ShowPrintPreview());
         PrintCommand            = Cmd(_ => PrintDocument());
         ExitCommand             = Cmd(_ => Close());
+        // Edit
         FindCommand             = Cmd(_ => ShowFindReplace(replaceMode: false));
         ReplaceCommand          = Cmd(_ => ShowFindReplace(replaceMode: true));
         PastePlainCommand       = Cmd(_ => PastePlainText());
+        PasteSpecialCommand     = Cmd(_ => ShowPasteSpecial());
+        GoToPageCommand         = Cmd(_ => ShowGoToPage());
         GoToLineCommand         = Cmd(_ => ShowGoToLine());
         WordCountCommand        = Cmd(_ => ShowWordCount());
+        SelectCurrentPageCommand= Cmd(_ => SelectPage(SelectPageMode.Current));
+        SelectPrevPageCommand   = Cmd(_ => SelectPage(SelectPageMode.Previous));
+        SelectNextPageCommand   = Cmd(_ => SelectPage(SelectPageMode.Next));
+        SelectPageRangeCommand  = Cmd(_ => SelectPage(SelectPageMode.Range));
+        SelectAllPagesCommand   = Cmd(_ => SelectPage(SelectPageMode.All));
+        SelectMarkedCommand     = Cmd(_ => SelectPage(SelectPageMode.Marked));
+        // View
         ZoomInCommand           = Cmd(_ => AdjustZoom(+25));
         ZoomOutCommand          = Cmd(_ => AdjustZoom(-25));
         ZoomResetCommand        = Cmd(_ => SetZoom(100));
+        NextDocumentCommand     = Cmd(_ => CycleTab(+1));
+        PrevDocumentCommand     = Cmd(_ => CycleTab(-1));
+        // Insert
         InsertPageBreakCommand  = Cmd(_ => InsertPageBreak());
         InsertImageCommand      = Cmd(_ => InsertImage());
         InsertTableCommand      = Cmd(_ => InsertTable());
@@ -166,36 +246,32 @@ public partial class MainWindow : Window
         InsertSymbolCommand     = Cmd(_ => ShowSymbolDialog());
         InsertSpecialCharCommand= Cmd(_ => ShowSymbolDialog());
         InsertHyperlinkCommand  = Cmd(_ => InsertHyperlink());
+        InsertEquationCommand   = Cmd(_ => ShowSymbolDialog());  // reuses symbol picker
+        InsertObjectCommand     = Cmd(_ => StubDialog("Insert Object"));
+        InsertFootnoteCommand   = Cmd(_ => InsertNote("Footnote"));
+        InsertEndnoteCommand    = Cmd(_ => InsertNote("Endnote"));
+        InsertHeaderFooterCommand= Cmd(_ => ShowHeaderFooter());
         InsertTocCommand        = Cmd(_ => InsertTableOfContents());
+        InsertBookmarkCommand   = Cmd(_ => BookmarkInsert());
+        NextBookmarkCommand     = Cmd(_ => BookmarkNavigate(+1));
+        PrevBookmarkCommand     = Cmd(_ => BookmarkNavigate(-1));
+        ManageBookmarksCommand  = Cmd(_ => BookmarkManage());
+        // Format
         ParagraphStyleCommand   = Cmd(_ => ApplyStyleFromCombo());
         StylesDialogCommand     = Cmd(_ => StubDialog("Styles Manager — coming soon"));
         FontDialogCommand       = Cmd(_ => ShowFontDialog());
         ParagraphDialogCommand  = Cmd(_ => ShowParagraphDialog());
         StrikethroughCommand    = Cmd(_ => ToggleStrikethrough());
+        SuperscriptCommand      = Cmd(_ => ToggleBaseline(BaselineAlignment.Superscript));
+        SubscriptCommand        = Cmd(_ => ToggleBaseline(BaselineAlignment.Subscript));
+        TextColorCommand        = Cmd(_ => ChooseTextColor());
+        HighlightCommand        = Cmd(_ => ChooseHighlight());
+        BulletsNumberingCommand = Cmd(_ => ShowBulletsNumbering());
+        BordersShadingCommand   = Cmd(_ => ShowBordersShading());
+        TabsDialogCommand       = Cmd(_ => ShowTabsDialog());
+        LanguageCommand         = Cmd(_ => ShowLanguageDialog());
         ApplyHeadingCommand     = Cmd(p => ApplyHeading(p as string));
-        SpellCheckCommand       = Cmd(_ => ShowSpellCheck());
-        GrammarCommand          = Cmd(_ => StubDialog("Grammar — requires LanguageTool server"));
-        AutocorrectCommand      = Cmd(_ => ShowAutocorrect());
-        SpeechSettingsCommand   = Cmd(_ => ShowSpeechSettings());
-        OcrSettingsCommand      = Cmd(_ => ShowPreferences());
-        PreferencesCommand      = Cmd(_ => ShowPreferences());
-        ScanCommand             = Cmd(_ => ScanDocument());
-        CameraCommand           = Cmd(_ => StubDialog("Camera Capture — coming soon"));
-        OcrPageCommand          = Cmd(_ => OcrCurrentPage());
-        OcrAllCommand           = Cmd(_ => OcrAllPages());
-        SpeakAllCommand         = Cmd(_ => SpeakAll());
-        SpeakSelectionCommand   = Cmd(_ => SpeakSelection());
-        SpeakStopCommand        = Cmd(_ => StopSpeech());
-        SpeakWordCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Word));
-        SpeakLineCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Line));
-        SpeakParagraphCommand   = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
-        SpeakPageCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
-        SpeechRateUpCommand     = Cmd(_ => AdjustSpeechRate(+10));
-        SpeechRateDownCommand   = Cmd(_ => AdjustSpeechRate(-10));
-        SpeechRateResetCommand  = Cmd(_ => ResetSpeechRate());
-        SpeechVolumeUpCommand   = Cmd(_ => AdjustSpeechVolume(+10));
-        SpeechVolumeDownCommand = Cmd(_ => AdjustSpeechVolume(-10));
-        SpeechVolumeResetCommand= Cmd(_ => ResetSpeechVolume());
+        // Pages
         InsertPageAfterCommand  = Cmd(_ => PageInsertAfter());
         InsertPageBeforeCommand = Cmd(_ => PageInsertBefore());
         CopyPageCommand         = Cmd(_ => PageCopy());
@@ -207,13 +283,73 @@ public partial class MainWindow : Window
         PrevPageCommand         = Cmd(_ => GoToPage(ActiveView?.CurrentPageIndex - 1 ?? 0));
         NextPageCommand         = Cmd(_ => GoToPage(ActiveView?.CurrentPageIndex + 1 ?? 0));
         LastPageCommand         = Cmd(_ => GoToPage((ActiveModel?.Dom.Pages.Count ?? 1) - 1));
+        SetPageMarkerCommand    = Cmd(_ => SetPageMarker());
+        // Speech
+        SpeakAllCommand         = Cmd(_ => SpeakAll());
+        SpeakSelectionCommand   = Cmd(_ => SpeakSelection());
+        SpeakStopCommand        = Cmd(_ => StopSpeech());
+        SpeechPauseCommand      = Cmd(_ => PauseSpeech());
+        SpeakCharCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Char));
+        SpeakWordCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Word));
+        SpeakLineCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Line));
+        SpeakSentenceCommand    = Cmd(_ => SpeakAtCaret(SpeakUnit.Sentence));
+        SpeakParagraphCommand   = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
+        SpeakPageCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
+        SpeechPrevWordCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevWord));
+        SpeechNextWordCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.NextWord));
+        SpeechPrevLineCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevLine));
+        SpeechNextLineCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.NextLine));
+        SpeechPrevSentenceCommand= Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevSentence));
+        SpeechNextSentenceCommand= Cmd(_ => NavigateAndSpeak(NavigateUnit.NextSentence));
+        SpeechPrevParaCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevPara));
+        SpeechNextParaCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.NextPara));
+        SpeechRateUpCommand     = Cmd(_ => AdjustSpeechRate(+10));
+        SpeechRateDownCommand   = Cmd(_ => AdjustSpeechRate(-10));
+        SpeechRateResetCommand  = Cmd(_ => ResetSpeechRate());
+        SpeechRateSetCommand    = Cmd(_ => SetAbsoluteSpeechRate());
+        SpeechVolumeUpCommand   = Cmd(_ => AdjustSpeechVolume(+10));
+        SpeechVolumeDownCommand = Cmd(_ => AdjustSpeechVolume(-10));
+        SpeechVolumeResetCommand= Cmd(_ => ResetSpeechVolume());
+        SpeechVolumeSetCommand  = Cmd(_ => SetAbsoluteSpeechVolume());
+        SpeechPitchUpCommand    = Cmd(_ => AdjustSpeechPitch(+10));
+        SpeechPitchDownCommand  = Cmd(_ => AdjustSpeechPitch(-10));
+        SpeechPitchResetCommand = Cmd(_ => ResetSpeechPitch());
+        SpeechPitchSetCommand   = Cmd(_ => SetAbsoluteSpeechPitch());
+        SpeechSettingsCommand   = Cmd(_ => ShowSpeechSettings());
+        // Scan
+        ScanCommand             = Cmd(_ => ScanDocument());
+        ScanOnlyCommand         = Cmd(_ => ScanWithMode("scan_only"));
+        ScanAndRecognizeCommand = Cmd(_ => ScanWithMode("scan_recognize"));
+        RecognizeOnlyCommand    = Cmd(_ => ScanWithMode("recognize_only"));
+        ScanBeforeCommand       = Cmd(_ => ScanAtPosition("before"));
+        ScanAfterCommand        = Cmd(_ => ScanAtPosition("after"));
+        ScanAtBeginCommand      = Cmd(_ => ScanAtPosition("begin"));
+        ScanAtEndCommand        = Cmd(_ => ScanAtPosition("end"));
+        CameraCommand           = Cmd(_ => StubDialog("Camera Capture — coming soon"));
+        OcrPageCommand          = Cmd(_ => OcrCurrentPage());
+        OcrAllCommand           = Cmd(_ => OcrAllPages());
+        OcrLanguageManagerCommand= Cmd(_ => ShowOcrLanguageManager());
+        // Tools
+        SpellCheckCommand       = Cmd(_ => ShowSpellCheck());
+        GrammarCommand          = Cmd(_ => StubDialog("Grammar — requires LanguageTool server"));
+        DictionaryLookupCommand = Cmd(_ => ShowDictionaryLookup());
+        AutocorrectCommand      = Cmd(_ => ShowAutocorrect());
+        AiAssistantCommand      = Cmd(_ => StubDialog("AI Assistant — coming soon"));
         SortLinesCommand        = Cmd(_ => SortLines());
-        InsertBookmarkCommand   = Cmd(_ => BookmarkInsert());
-        NextBookmarkCommand     = Cmd(_ => BookmarkNavigate(+1));
-        PrevBookmarkCommand     = Cmd(_ => BookmarkNavigate(-1));
-        ManageBookmarksCommand  = Cmd(_ => BookmarkManage());
+        ClipsInsertCommand      = Cmd(_ => StubDialog("Clip List — coming soon"));
+        ClipsManageCommand      = Cmd(_ => StubDialog("Manage Clips — coming soon"));
+        KeyboardManagerCommand  = Cmd(_ => ShowKeyboardHelp());
+        OcrSettingsCommand      = Cmd(_ => ShowPreferences());
+        PreferencesCommand      = Cmd(_ => ShowPreferences());
+        // Review
+        CommentInsertCommand    = Cmd(_ => StubDialog("Insert Comment — coming soon"));
+        CommentNextCommand      = Cmd(_ => StubDialog("Next Comment — coming soon"));
+        CommentPrevCommand      = Cmd(_ => StubDialog("Previous Comment — coming soon"));
+        CommentListCommand      = Cmd(_ => StubDialog("Manage Comments — coming soon"));
+        // Help
         HelpCommand             = Cmd(_ => ShowHelp());
-        KeyboardHelpCommand     = Cmd(_ => ShowKeyboardHelp());
+        QuickStartCommand       = Cmd(_ => ShowHelpPage("getting_started.html"));
+        KeyboardHelpCommand     = Cmd(_ => ShowHelpPage("keyboard_shortcuts.html"));
         AboutCommand            = Cmd(_ => ShowAbout());
 
         DataContext = this;
@@ -884,15 +1020,325 @@ public partial class MainWindow : Window
         dlg.ShowDialog();
     }
 
-    private void ShowHelp()
+    // -----------------------------------------------------------------
+    // Help system
+    // -----------------------------------------------------------------
+
+    private void ShowHelp() => ShowHelpPage("index.html");
+
+    private void ShowHelpPage(string page)
     {
-        // Open bundled help HTML if present, otherwise show message
-        var helpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "help", "index.html");
+        var helpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "help", page);
+        if (!System.IO.File.Exists(helpPath))
+            helpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "help", "index.html");
         if (System.IO.File.Exists(helpPath))
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(helpPath)
-                { UseShellExecute = true });
+            System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo(helpPath) { UseShellExecute = true });
         else
-            StubDialog("Help — place HTML files in tools/help/ directory");
+            MessageBox.Show(
+                "Help files not found.\n\nPlace the 'help' folder next to ScanMaster.exe.\n" +
+                $"Expected: {System.IO.Path.Combine(AppContext.BaseDirectory, "help", "index.html")}",
+                "Help", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    // -----------------------------------------------------------------
+    // View — toolbar / statusbar toggles
+    // -----------------------------------------------------------------
+
+    private void MenuStdToolbar_Click(object sender, RoutedEventArgs e)
+        => FormattingToolbar.Visibility = MenuStdToolbar.IsChecked
+            ? Visibility.Visible : Visibility.Collapsed;
+
+    private void MenuFmtToolbar_Click(object sender, RoutedEventArgs e)
+        => FormattingToolbar.Visibility = MenuFmtToolbar.IsChecked
+            ? Visibility.Visible : Visibility.Collapsed;
+
+    private void MenuStatusBar_Click(object sender, RoutedEventArgs e)
+        => MainStatusBar.Visibility = MenuStatusBar.IsChecked
+            ? Visibility.Visible : Visibility.Collapsed;
+
+    // -----------------------------------------------------------------
+    // Edit — Paste Special, Go to Page, Selection
+    // -----------------------------------------------------------------
+
+    private void ShowPasteSpecial()
+    {
+        if (ActiveEditor is null) return;
+        var formats = new List<string>();
+        if (Clipboard.ContainsText())            formats.Add("Plain Text");
+        if (Clipboard.ContainsData(DataFormats.Rtf)) formats.Add("Rich Text (RTF)");
+        if (Clipboard.ContainsImage())           formats.Add("Bitmap Image");
+        if (formats.Count == 0) { MessageBox.Show("Nothing on the clipboard.", "Paste Special"); return; }
+
+        var dlg = new Dialogs.InputDialog(
+            $"Select format to paste:\n{string.Join("\n", formats.Select((f, i) => $"  {i+1}. {f}"))}",
+            "Paste Special", "1");
+        if (dlg.ShowDialog() != true) return;
+        if (!int.TryParse(dlg.Value, out var idx) || idx < 1 || idx > formats.Count) return;
+
+        var chosen = formats[idx - 1];
+        if (chosen == "Plain Text")     PastePlainText();
+        else if (chosen.StartsWith("Rich")) ApplicationCommands.Paste.Execute(null, ActiveEditor);
+        else if (chosen == "Bitmap Image") ApplicationCommands.Paste.Execute(null, ActiveEditor);
+    }
+
+    private void ShowGoToPage()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        var dlg = new Dialogs.InputDialog(
+            $"Go to page (1 – {model.Dom.Pages.Count}):", "Go to Page",
+            (ActiveView!.CurrentPageIndex + 1).ToString());
+        if (dlg.ShowDialog() != true) return;
+        if (int.TryParse(dlg.Value, out var n))
+            GoToPage(Math.Clamp(n - 1, 0, model.Dom.Pages.Count - 1));
+    }
+
+    private enum SelectPageMode { Current, Previous, Next, Range, All, Marked }
+
+    private void SelectPage(SelectPageMode mode)
+    {
+        // In continuous view the editor holds all pages; just show an informative message
+        // for page-level selection modes that don't map directly to a text range.
+        switch (mode)
+        {
+            case SelectPageMode.All:
+                ApplicationCommands.SelectAll.Execute(null, ActiveEditor);
+                break;
+            case SelectPageMode.Current:
+            case SelectPageMode.Previous:
+            case SelectPageMode.Next:
+            case SelectPageMode.Range:
+            case SelectPageMode.Marked:
+                StubDialog($"Selection: {mode} — in continuous view use Ctrl+A or click-drag");
+                break;
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // View — tab cycling
+    // -----------------------------------------------------------------
+
+    private void CycleTab(int direction)
+    {
+        int count = DocumentTabs.Items.Count;
+        if (count <= 1) return;
+        int next = (DocumentTabs.SelectedIndex + direction + count) % count;
+        DocumentTabs.SelectedIndex = next;
+    }
+
+    // -----------------------------------------------------------------
+    // Insert — footnote/endnote helper, header/footer
+    // -----------------------------------------------------------------
+
+    private void InsertNote(string kind)
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var dlg = new Dialogs.InputDialog($"Enter {kind} text:", $"Insert {kind}", "");
+        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
+        editor.CaretPosition.InsertTextInRun($"[{kind}: {dlg.Value}]");
+    }
+
+    private void ShowHeaderFooter()
+    {
+        if (ActiveModel is null || ActiveView is null) return;
+        var page = ActiveModel.Dom.Pages.Count > ActiveView.CurrentPageIndex
+            ? ActiveModel.Dom.Pages[ActiveView.CurrentPageIndex]
+            : null;
+        if (page is null) return;
+        var dlg = new Dialogs.HeaderFooterDialog(page) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            ActiveModel.MarkDirty();
+            UpdateTitle();
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Format — superscript/subscript, color, bullets, borders, tabs, language
+    // -----------------------------------------------------------------
+
+    private void ToggleBaseline(BaselineAlignment alignment)
+    {
+        var editor = ActiveEditor;
+        if (editor is null || editor.Selection.IsEmpty) return;
+        var current = editor.Selection.GetPropertyValue(Inline.BaselineAlignmentProperty);
+        var newVal  = current is BaselineAlignment ba && ba == alignment
+            ? BaselineAlignment.Baseline
+            : alignment;
+        editor.Selection.ApplyPropertyValue(Inline.BaselineAlignmentProperty, newVal);
+    }
+
+    private void ChooseTextColor() => ApplyColorFromHex(foreground: true);
+    private void ChooseHighlight() => ApplyColorFromHex(foreground: false);
+
+    private void ApplyColorFromHex(bool foreground)
+    {
+        var prop  = foreground ? "text colour" : "highlight colour";
+        var dlg   = new Dialogs.InputDialog($"Enter {prop} as hex (e.g. #FF0000 for red):",
+            foreground ? "Text Color" : "Highlight", "#000000");
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var brush = (System.Windows.Media.Brush)
+                new System.Windows.Media.BrushConverter().ConvertFrom(dlg.Value)!;
+            var depProp = foreground ? TextElement.ForegroundProperty : TextElement.BackgroundProperty;
+            ActiveEditor?.Selection.ApplyPropertyValue(depProp, brush);
+        }
+        catch
+        {
+            MessageBox.Show($"'{dlg.Value}' is not a valid colour. Use #RRGGBB format.",
+                "Color", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void ShowBulletsNumbering()
+    {
+        var dlg = new Dialogs.BulletsNumberingDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (ActiveEditor?.CaretPosition?.Paragraph is Paragraph para)
+        {
+            if (dlg.IsOrdered == null)
+                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, "Normal");
+            else if (dlg.IsOrdered == false)
+                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, "List Bullet");
+            else
+                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, "List Number");
+        }
+    }
+
+    private void ShowBordersShading() => StubDialog("Borders and Shading");
+    private void ShowTabsDialog()     => StubDialog("Tabs — set tab stops for the current paragraph");
+    private void ShowLanguageDialog() => StubDialog("Language — set language for selected text");
+
+    // -----------------------------------------------------------------
+    // Pages — page marker
+    // -----------------------------------------------------------------
+
+    private void SetPageMarker()
+    {
+        if (ActiveView is null) return;
+        _pageMarker = (ActiveView.CurrentPageIndex, 0);
+        StatusFile.Text = $"Marker set at page {ActiveView.CurrentPageIndex + 1}";
+    }
+
+    // -----------------------------------------------------------------
+    // Speech — pause, navigation, pitch
+    // -----------------------------------------------------------------
+
+    private bool _speechPaused;
+
+    private void PauseSpeech()
+    {
+        if (_speechPaused) { _speech.Stop(); _speechPaused = false; }
+        else               { _speech.Stop(); _speechPaused = true;  }
+    }
+
+    private enum NavigateUnit
+    {
+        PrevWord, NextWord, PrevLine, NextLine,
+        PrevSentence, NextSentence, PrevPara, NextPara,
+    }
+
+    private void NavigateAndSpeak(NavigateUnit unit)
+    {
+        if (ActiveEditor is null) return;
+        var cmd = unit switch
+        {
+            NavigateUnit.PrevWord     => EditingCommands.MoveLeftByWord,
+            NavigateUnit.NextWord     => EditingCommands.MoveRightByWord,
+            NavigateUnit.PrevLine     => EditingCommands.MoveUpByLine,
+            NavigateUnit.NextLine     => EditingCommands.MoveDownByLine,
+            NavigateUnit.PrevPara     => EditingCommands.MoveUpByParagraph,
+            NavigateUnit.NextPara     => EditingCommands.MoveDownByParagraph,
+            NavigateUnit.PrevSentence => EditingCommands.MoveUpByLine,   // closest approximation
+            NavigateUnit.NextSentence => EditingCommands.MoveDownByLine,
+            _                         => null,
+        };
+        cmd?.Execute(null, ActiveEditor);
+        SpeakAtCaret(SpeakUnit.Word);
+    }
+
+    private void AdjustSpeechPitch(int delta)
+    {
+        _speechPitch = Math.Clamp(_speechPitch + delta, -100, 100);
+        UpdateSpeechStatus();
+        StatusFile.Text = $"Speech pitch: {_speechPitch:+0;-0;0}";
+    }
+
+    private void ResetSpeechPitch() { _speechPitch = 0; UpdateSpeechStatus(); }
+
+    private void SetAbsoluteSpeechPitch()
+    {
+        var dlg = new Dialogs.InputDialog("Enter pitch offset (−100 to +100):", "Set Pitch",
+            _speechPitch.ToString());
+        if (dlg.ShowDialog() == true && int.TryParse(dlg.Value, out var v))
+            AdjustSpeechPitch(v - _speechPitch);
+    }
+
+    private void SetAbsoluteSpeechRate()
+    {
+        var dlg = new Dialogs.InputDialog("Enter speech rate (50–400 wpm):", "Set Rate",
+            _speechRate.ToString());
+        if (dlg.ShowDialog() == true && int.TryParse(dlg.Value, out var v))
+        {
+            _speechRate = Math.Clamp(v, 50, 400);
+            _speech.SetRate(_speechRate);
+            _prefs.SetSetting("prefs.speech_rate", _speechRate.ToString());
+            UpdateSpeechStatus();
+        }
+    }
+
+    private void SetAbsoluteSpeechVolume()
+    {
+        var dlg = new Dialogs.InputDialog("Enter volume (0–100):", "Set Volume",
+            _speechVolume.ToString());
+        if (dlg.ShowDialog() == true && int.TryParse(dlg.Value, out var v))
+        {
+            _speechVolume = Math.Clamp(v, 0, 100);
+            _speech.SetVolume(_speechVolume);
+            _prefs.SetSetting("prefs.speech_volume", _speechVolume.ToString());
+            UpdateSpeechStatus();
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Scan — mode and position wrappers
+    // -----------------------------------------------------------------
+
+    private string _scanMode     = "scan_recognize"; // default
+    private string _scanPosition = "after";
+
+    private void ScanWithMode(string mode)
+    {
+        _scanMode = mode;
+        ScanDocument();
+    }
+
+    private void ScanAtPosition(string position)
+    {
+        _scanPosition = position;
+        ScanDocument();
+    }
+
+    private void ShowOcrLanguageManager()
+        => StubDialog("OCR Language Manager — place Tesseract traineddata files in tools\\tesseract\\tessdata\\");
+
+    // -----------------------------------------------------------------
+    // Tools — dictionary lookup
+    // -----------------------------------------------------------------
+
+    private void ShowDictionaryLookup()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var word = editor.Selection.IsEmpty
+            ? GetWordAtCaret(editor.CaretPosition)
+            : editor.Selection.Text.Trim();
+        if (string.IsNullOrWhiteSpace(word)) { StubDialog("Dictionary Lookup — place cursor on a word"); return; }
+        var url = $"https://www.merriam-webster.com/dictionary/{Uri.EscapeDataString(word)}";
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
     }
 
     private void ShowKeyboardHelp()
@@ -1664,7 +2110,7 @@ public partial class MainWindow : Window
     // Speech
     // -----------------------------------------------------------------
 
-    private enum SpeakUnit { Word, Line, Paragraph, Page }
+    private enum SpeakUnit { Char, Word, Line, Sentence, Paragraph, Page }
 
     private void SpeakAll()
     {
@@ -1695,8 +2141,10 @@ public partial class MainWindow : Window
         if (ActiveEditor?.CaretPosition is not TextPointer pos) return;
         string text = unit switch
         {
+            SpeakUnit.Char      => new TextRange(pos, pos.GetPositionAtOffset(1) ?? pos).Text,
             SpeakUnit.Word      => GetWordAtCaret(pos),
             SpeakUnit.Line      => GetLineAtCaret(pos),
+            SpeakUnit.Sentence  => GetLineAtCaret(pos), // approximation
             SpeakUnit.Paragraph => pos.Paragraph?.ContentStart is { } ps
                                    ? new TextRange(ps, pos.Paragraph.ContentEnd).Text
                                    : string.Empty,
