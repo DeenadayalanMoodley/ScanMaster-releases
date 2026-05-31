@@ -561,7 +561,19 @@ public partial class MainWindow : Window
                             ? dom.Pages.ToList()
                             : new List<DomPage>(targetModel.Dom.Pages).Concat(dom.Pages).ToList();
 
-                        var combined = targetModel.Dom with { Pages = newPages };
+                        // When replacing a blank untitled document, adopt the PDF
+                        // filename as the document title so the tab reflects what
+                        // the user opened.
+                        var newMeta = replacingBlank
+                            ? targetModel.Dom.Metadata with
+                              { Title = Path.GetFileNameWithoutExtension(path) }
+                            : targetModel.Dom.Metadata;
+
+                        var combined = targetModel.Dom with
+                        {
+                            Pages    = newPages,
+                            Metadata = newMeta,
+                        };
                         targetModel.ReplaceDocument(combined);
                         targetModel.MarkDirty();
 
