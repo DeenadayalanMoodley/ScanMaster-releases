@@ -429,12 +429,21 @@ public partial class MainWindow : Window
         var dlg = new OpenFileDialog
         {
             Title  = "Open Document",
-            Filter = "All Supported (*.smdx;*.smf;*.rtf;*.txt;*.docx;*.epub;*.html;*.pdf;*.md)|"
-                   + "*.smdx;*.smf;*.rtf;*.txt;*.docx;*.epub;*.html;*.pdf;*.md|"
-                   + "Scan Master XML (*.smdx)|*.smdx|"
-                   + "Word Document (*.docx)|*.docx|"
-                   + "EPUB eBook (*.epub)|*.epub|"
-                   + "All files (*.*)|*.*",
+            Filter =
+                "All Supported (*.smdx;*.smf;*.docx;*.epub;*.rtf;*.txt;*.html;*.htm;*.pdf;*.md;*.odt;*.zip)|"
+              + "*.smdx;*.smf;*.docx;*.epub;*.rtf;*.txt;*.html;*.htm;*.pdf;*.md;*.odt;*.zip|"
+              + "Scan Master XML (*.smdx)|*.smdx|"
+              + "Legacy Scan Master (*.smf)|*.smf|"
+              + "Word Document (*.docx;*.doc)|*.docx;*.doc|"
+              + "EPUB eBook (*.epub)|*.epub|"
+              + "Rich Text Format (*.rtf)|*.rtf|"
+              + "Plain Text (*.txt)|*.txt|"
+              + "HTML (*.html;*.htm)|*.html;*.htm|"
+              + "PDF (*.pdf)|*.pdf|"
+              + "Markdown (*.md)|*.md|"
+              + "OpenDocument Text (*.odt)|*.odt|"
+              + "ZIP Archive (*.zip)|*.zip|"
+              + "All files (*.*)|*.*",
         };
         if (dlg.ShowDialog() != true) return;
         OpenFile(dlg.FileName);
@@ -444,15 +453,103 @@ public partial class MainWindow : Window
     {
         try
         {
-            var model = DocumentModel.Load(path);
+            var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+
+            // PDF gets its own import dialog to choose OCR method
+            if (ext == ".pdf")
+            {
+                OpenPdf(path);
+                return;
+            }
+
+            // All other formats go through ImportDispatcher
+            StatusFile.Text = $"Opening {System.IO.Path.GetFileName(path)}…";
+            var dom   = ScanMaster.Core.Import.ImportDispatcher.ImportFile(path);
+            var model = new DocumentModel(dom, path);
             AddTab(model);
             AddRecentFile(path);
+            StatusFile.Text = "Ready";
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Could not open '{Path.GetFileName(path)}':\n{ex.Message}",
+            StatusFile.Text = "Ready";
+            MessageBox.Show($"Could not open '{System.IO.Path.GetFileName(path)}':\n{ex.Message}",
                 "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    private void OpenPdf(string path)
+    {
+        // Check how many pages have text vs image content
+        var (totalPages, textPages) = ScanMaster.Core.Import.ScannedPdfImporter.CheckText(path);
+        if (totalPages == 0)
+        {
+            MessageBox.Show($"Could not read PDF:\n{System.IO.Path.GetFileName(path)}",
+                "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var dlg = new Dialogs.PdfImportDialog(totalPages, textPages) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        var opts = new ScanMaster.Core.Import.ImportOptions
+        {
+            PdfMethod  = dlg.Method,
+            OcrLang    = dlg.OcrLanguage,
+            Dpi        = dlg.Dpi,
+        };
+
+        // Run import on a background thread to keep UI responsive
+        StatusFile.Text = $"Importing {System.IO.Path.GetFileName(path)}…";
+        var progress = new System.Progress<(int current, int total)>(p =>
+            StatusFile.Text = $"Importing page {p.current} of {p.total}…");
+
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                var importer = dlg.Method == "text"
+                    ? (ScanMaster.Core.Import.IImporter)new ScanMaster.Core.Import.PdfImporter()
+                    : new ScanMaster.Core.Import.ScannedPdfImporter();
+
+                Document dom = importer.Import(path, opts, (cur, tot) =>
+                    ((System.IProgress<(int, int)>)progress).Report((cur, tot)));
+
+                Dispatcher.Invoke(() =>
+                {
+                    if (dlg.AppendToCurrent && ActiveModel is { } m)
+                    {
+                        // Append pages to the current document
+                        var combined = m.Dom with
+                        {
+                            Pages = new List<ScanMaster.Core.Dom.Page>(m.Dom.Pages)
+                                        .Concat(dom.Pages).ToList(),
+                        };
+                        m.ReplaceDocument(combined);
+                        m.MarkDirty();
+                        ActiveView?.LoadCurrentPage();
+                        RefreshPageSidebar();
+                        UpdateTitle();
+                    }
+                    else
+                    {
+                        var model = new DocumentModel(dom, path);
+                        AddTab(model);
+                        AddRecentFile(path);
+                    }
+                    StatusFile.Text = "Ready";
+                });
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    StatusFile.Text = "Ready";
+                    MessageBox.Show($"PDF import failed:\n{ex.Message}",
+                        "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                });
+            }
+        });
     }
 
     private void SaveActiveDocument()

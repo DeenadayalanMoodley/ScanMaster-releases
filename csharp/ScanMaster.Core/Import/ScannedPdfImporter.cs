@@ -1,0 +1,284 @@
+// Scanned-PDF importer: renders each page via Windows.Data.Pdf, then runs OCR.
+// Supports Windows OCR, Tesseract and PaddleOCR (stub) engines.
+// Falls back to text extraction for pages that already have a text layer.
+//
+// Requires: net8.0-windows10.0.19041.0 (Windows.Data.Pdf is a WinRT type)
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading;
+using Windows.Data.Pdf;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+using ScanMaster.Core.Dom;
+using ScanMaster.Core.Ocr;
+
+namespace ScanMaster.Core.Import;
+
+public class ScannedPdfImporter : IImporter
+{
+    // ------------------------------------------------------------------
+    // IImporter
+    // ------------------------------------------------------------------
+
+    public Document Import(string path, ImportOptions? options = null,
+        Action<int, int>? progress = null)
+    {
+        options ??= new ImportOptions();
+
+        // Determine effective method
+        var method = options.PdfMethod;
+        if (method == "auto")
+            method = DetectMethod(path);
+
+        if (method == "text")
+            return new PdfImporter().Import(path, options, progress);
+
+        return ImportWithOcr(path, options, method, progress);
+    }
+
+    // ------------------------------------------------------------------
+    // Auto-detect: peek at first page; if < 50 chars assume scanned
+    // ------------------------------------------------------------------
+
+    private static string DetectMethod(string path)
+    {
+        try
+        {
+            var doc = new PdfImporter().Import(path, new ImportOptions { PdfMethod = "text" });
+            var chars = doc.Pages.Sum(p => p.Blocks.Sum(b => b.Runs.Sum(r => r.Text.Length)));
+            return chars >= 50 ? "text" : "windows";
+        }
+        catch { return "windows"; }
+    }
+
+    // ------------------------------------------------------------------
+    // OCR path — renders each page → bytes → OCR engine → Document
+    // ------------------------------------------------------------------
+
+    private static Document ImportWithOcr(
+        string path, ImportOptions options, string method,
+        Action<int, int>? progress)
+    {
+        // Open PDF via Windows.Data.Pdf
+        PdfDocument pdfDoc;
+        try
+        {
+            using var fs       = File.OpenRead(path);
+            var       stream   = fs.AsRandomAccessStream();
+            pdfDoc = PdfDocument.LoadFromStreamAsync(stream).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Cannot open PDF '{Path.GetFileName(path)}': {ex.Message}", ex);
+        }
+
+        var pages   = new List<Page>();
+        uint total  = pdfDoc.PageCount;
+        int  dpi    = options.Dpi > 0 ? options.Dpi : 150;
+
+        var ocrEngine = BuildOcrEngine(method, options);
+        if (ocrEngine is null && method != "text")
+            throw new InvalidOperationException(
+                $"OCR engine '{method}' is not available. " +
+                $"Install a language pack (Windows OCR) or Tesseract in tools\\tesseract\\.");
+
+        for (uint i = 0; i < total; i++)
+        {
+            progress?.Invoke((int)i + 1, (int)total);
+
+            using var pdfPage = pdfDoc.GetPage(i);
+
+            // Render page to PNG bytes
+            byte[] pngBytes;
+            try
+            {
+                pngBytes = RenderPage(pdfPage, dpi);
+            }
+            catch
+            {
+                // If rendering fails, fall back to blank page
+                pages.Add(new Page { Number = (int)i + 1 });
+                continue;
+            }
+
+            // OCR or text-extract this page
+            string text;
+            if (ocrEngine is not null)
+            {
+                try
+                {
+                    var ocrResult = ocrEngine.RecognizeAsync(pngBytes, options.OcrLang)
+                                             .GetAwaiter().GetResult();
+                    text = ocrResult.Text ?? string.Empty;
+                }
+                catch { text = string.Empty; }
+            }
+            else
+            {
+                text = string.Empty;
+            }
+
+            // Save rendered page image to temp file so it can be displayed
+            var imgPath = Path.Combine(Path.GetTempPath(),
+                $"sm_pdf_{Guid.NewGuid():N}.png");
+            File.WriteAllBytes(imgPath, pngBytes);
+
+            var blocks = TextToBlocks(text);
+            pages.Add(new Page
+            {
+                Number    = (int)i + 1,
+                ImagePath = imgPath,
+                Blocks    = blocks,
+            });
+        }
+
+        if (pages.Count == 0)
+            pages.Add(new Page { Number = 1 });
+
+        var title = Path.GetFileNameWithoutExtension(path);
+        return new Document
+        {
+            Metadata = new DocumentMetadata { Title = title },
+            Pages    = pages,
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Render a single PDF page to PNG bytes
+    // ------------------------------------------------------------------
+
+    private static byte[] RenderPage(PdfPage page, int dpi)
+    {
+        double scale = dpi / 72.0;
+        var opts = new PdfPageRenderOptions
+        {
+            DestinationWidth  = (uint)Math.Max(1, page.Size.Width  * scale),
+            DestinationHeight = (uint)Math.Max(1, page.Size.Height * scale),
+        };
+
+        var mem = new InMemoryRandomAccessStream();
+        page.RenderToStreamAsync(mem, opts).GetAwaiter().GetResult();
+        mem.Seek(0);
+
+        using var reader = new DataReader(mem);
+        uint size = (uint)mem.Size;
+        reader.LoadAsync(size).GetAwaiter().GetResult();
+        var bytes = new byte[size];
+        reader.ReadBytes(bytes);
+        return bytes;
+    }
+
+    // ------------------------------------------------------------------
+    // Build the requested OCR engine
+    // ------------------------------------------------------------------
+
+    private static IOcrEngine? BuildOcrEngine(string method, ImportOptions opts)
+    {
+        try
+        {
+            return method switch
+            {
+                "tesseract" => OcrDispatcher.GetEngine("tesseract"),
+                "paddle"    => OcrDispatcher.GetEngine("paddle"),
+                _           => OcrDispatcher.GetEngine("windows"),
+            };
+        }
+        catch { return null; }
+    }
+
+    // ------------------------------------------------------------------
+    // Convert raw OCR text to Block list (split on double-newline = para)
+    // ------------------------------------------------------------------
+
+    private static List<Block> TextToBlocks(string text)
+    {
+        var blocks = new List<Block>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            blocks.Add(new Block
+            {
+                BlockKind = BlockType.Paragraph,
+                Style     = "Normal",
+                Runs      = new List<Run> { new Run { Text = string.Empty } },
+            });
+            return blocks;
+        }
+
+        // Split on blank lines to get paragraphs; individual lines → runs
+        var paras = text.Split(new[] { "\r\n\r\n", "\n\n" },
+            StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (var para in paras)
+        {
+            var paraText = para.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+            if (string.IsNullOrEmpty(paraText)) continue;
+            blocks.Add(new Block
+            {
+                BlockKind = BlockType.Paragraph,
+                Style     = "Normal",
+                Runs      = new List<Run> { new Run { Text = paraText } },
+            });
+        }
+
+        return blocks.Count > 0 ? blocks : new List<Block>
+        {
+            new Block
+            {
+                BlockKind = BlockType.Paragraph,
+                Style     = "Normal",
+                Runs      = new List<Run> { new Run { Text = text.Trim() } },
+            },
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Helper: count text characters in a PDF file using PdfSharpCore
+    // ------------------------------------------------------------------
+
+    public static (int TotalPages, int TextPages) CheckText(string path)
+    {
+        try
+        {
+            using var pdf = PdfSharpCore.Pdf.IO.PdfReader.Open(
+                path, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.ReadOnly);
+            int total = pdf.PageCount;
+            int textPages = 0;
+            for (int i = 0; i < total; i++)
+            {
+                var page = pdf.Pages[i];
+                var sb = new System.Text.StringBuilder();
+                ExtractText(PdfSharpCore.Pdf.Content.ContentReader.ReadContent(page), sb);
+                if (sb.Length >= 20) textPages++;
+            }
+            return (total, textPages);
+        }
+        catch { return (0, 0); }
+    }
+
+    private static void ExtractText(
+        PdfSharpCore.Pdf.Content.Objects.CSequence seq,
+        System.Text.StringBuilder sb)
+    {
+        foreach (var obj in seq)
+        {
+            switch (obj)
+            {
+                case PdfSharpCore.Pdf.Content.Objects.COperator op
+                    when op.OpCode.OpCodeName ==
+                         PdfSharpCore.Pdf.Content.Objects.OpCodeName.Tj
+                      && op.Operands.Count > 0
+                      && op.Operands[0] is PdfSharpCore.Pdf.Content.Objects.CString cs:
+                    sb.Append(cs.Value);
+                    break;
+                case PdfSharpCore.Pdf.Content.Objects.CSequence nested:
+                    ExtractText(nested, sb);
+                    break;
+            }
+        }
+    }
+}

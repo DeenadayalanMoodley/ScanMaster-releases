@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Tesseract;
@@ -18,6 +19,16 @@ public class TesseractOcrEngine : IOcrEngine
 
     public string Name      => "Tesseract";
     public bool   Available => Directory.Exists(_tessDataPath);
+
+    public static IReadOnlyList<string> ListLanguages()
+    {
+        var tessdata = Path.Combine(AppContext.BaseDirectory, "tools", "tesseract", "tessdata");
+        if (!Directory.Exists(tessdata)) return new[] { "en" };
+        return Directory.GetFiles(tessdata, "*.traineddata")
+            .Select(f => Path.GetFileNameWithoutExtension(f))
+            .OrderBy(l => l)
+            .ToList();
+    }
 
     public TesseractOcrEngine(string? tessDataPath = null)
     {
