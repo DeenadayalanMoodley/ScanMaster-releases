@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- Target Windows only; no WPF/WinForms pulled in — this is a pure native launcher -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>ScanMaster</AssemblyName>
+    <RootNamespace>ScanMaster.Launcher</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- NativeAOT produces a self-contained native exe with no extraction overhead -->
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+
+</Project>

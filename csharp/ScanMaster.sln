@@ -5,6 +5,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.App", "ScanMaster.App\ScanMaster.App.csproj", "{01CE5B37-8084-4B9F-B894-7F163EABF50E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Launcher", "ScanMaster.Launcher\ScanMaster.Launcher.csproj", "{A3B7C2D1-5E6F-4A8B-9C0D-1E2F3A4B5C6D}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Core", "ScanMaster.Core\ScanMaster.Core.csproj", "{751FB219-4B12-4F82-B59C-5851BF5563A1}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Accessibility", "ScanMaster.Accessibility\ScanMaster.Accessibility.csproj", "{C4F2BE9F-4E7E-498D-8B2B-0055D281B3CE}"
@@ -36,5 +38,9 @@ Global
 		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A3B7C2D1-5E6F-4A8B-9C0D-1E2F3A4B5C6D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A3B7C2D1-5E6F-4A8B-9C0D-1E2F3A4B5C6D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A3B7C2D1-5E6F-4A8B-9C0D-1E2F3A4B5C6D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A3B7C2D1-5E6F-4A8B-9C0D-1E2F3A4B5C6D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

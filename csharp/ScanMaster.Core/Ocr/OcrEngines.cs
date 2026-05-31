@@ -48,10 +48,14 @@ public class PaddleOcrEngine : IOcrEngine
         {
             File.WriteAllBytes(tmpImg, imageBytes);
 
-            var scriptPath  = EnsureHelperScript();
-            var paddleLang  = MapLanguage(language);
+            // Use shipped helper script from tools\paddleocr\; fall back to temp copy.
+            var scriptPath = File.Exists(AppPaths.PaddleHelperScript)
+                ? AppPaths.PaddleHelperScript
+                : EnsureHelperScript();
+            var paddleLang = MapLanguage(language);
 
-            var psi = new ProcessStartInfo("python",
+            // Use bundled portable Python from tools\paddleocr\python.exe if present.
+            var psi = new ProcessStartInfo(AppPaths.PaddlePython,
                 $"\"{scriptPath}\" \"{tmpImg}\" \"{paddleLang}\"")
             {
                 RedirectStandardOutput = true,
@@ -116,7 +120,9 @@ public class PaddleOcrEngine : IOcrEngine
     {
         try
         {
-            var psi = new ProcessStartInfo("python", "-c \"import paddleocr\"")
+            // Accept either the bundled portable Python or the system Python.
+            var python = AppPaths.PaddlePython;
+            var psi = new ProcessStartInfo(python, "-c \"import paddleocr\"")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError  = true,

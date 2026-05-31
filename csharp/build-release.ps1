@@ -1,0 +1,151 @@
+#Requires -Version 7
+<#
+.SYNOPSIS
+    Builds the complete ScanMaster portable distribution.
+
+.DESCRIPTION
+    Produces the following layout under csharp\dist\ScanMaster\:
+
+        ScanMaster\
+        ├── ScanMaster.exe          <- native AOT launcher (no .NET required)
+        ├── app\                    <- self-contained .NET application + runtime
+        │   ├── ScanMaster.exe      <- inner app (started by root launcher)
+        │   ├── *.dll
+        │   ├── help\
+        │   └── ...
+        └── tools\
+            ├── tesseract\          <- tesseract.exe + tessdata\
+            ├── pandoc\             <- pandoc.exe
+            └── paddleocr\          <- portable Python + paddleocr package
+                ├── python.exe
+                ├── sm_paddle_ocr_helper.py
+                └── ...
+
+.NOTES
+    Prerequisites:
+      - .NET 8 SDK
+      - Visual Studio C++ build tools  (required for NativeAOT launcher)
+      - Source tools in csharp\tools-src\  OR  tools already present in dist
+
+    Run from the csharp\ directory:
+        .\build-release.ps1
+#>
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$CSharpDir  = $PSScriptRoot
+$DistDir    = Join-Path $CSharpDir "dist\ScanMaster"
+$AppDir     = Join-Path $DistDir   "app"
+$ToolsDir   = Join-Path $DistDir   "tools"
+$RepoRoot   = Split-Path $CSharpDir -Parent   # one level up from csharp\
+
+Write-Host ""
+Write-Host "=== ScanMaster release build ===" -ForegroundColor Cyan
+Write-Host "Output: $DistDir"
+Write-Host ""
+
+# ---------------------------------------------------------------------------
+# 1. Publish the main application into dist\ScanMaster\app\
+# ---------------------------------------------------------------------------
+Write-Host "--- [1/4] Publishing application to app\ ---" -ForegroundColor Yellow
+dotnet publish "$CSharpDir\ScanMaster.App\ScanMaster.App.csproj" `
+    -p:PublishProfile=SelfContained `
+    --nologo
+if ($LASTEXITCODE -ne 0) { throw "Application publish failed." }
+
+# ---------------------------------------------------------------------------
+# 2. Publish the native AOT launcher to dist\ScanMaster\ (root)
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- [2/4] Publishing native launcher to root ---" -ForegroundColor Yellow
+dotnet publish "$CSharpDir\ScanMaster.Launcher\ScanMaster.Launcher.csproj" `
+    -p:PublishProfile=NativeAot `
+    --nologo
+if ($LASTEXITCODE -ne 0) { throw "Launcher publish failed." }
+
+# ---------------------------------------------------------------------------
+# 3. Copy help pages to dist\ScanMaster\ (root-level, alongside tools\)
+#    AppPaths.HelpDirectory resolves to HomeDirectory\help\
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- [3/4] Copying help pages ---" -ForegroundColor Yellow
+$HelpSrc = Join-Path $RepoRoot "help"
+$HelpDst = Join-Path $DistDir  "help"
+if (Test-Path $HelpSrc) {
+    if (Test-Path $HelpDst) { Remove-Item $HelpDst -Recurse -Force }
+    Copy-Item $HelpSrc $HelpDst -Recurse
+    Write-Host "  Copied help\ to $HelpDst"
+} else {
+    Write-Host "  (no help\ directory found at $HelpSrc — skipping)" -ForegroundColor DarkGray
+}
+
+# ---------------------------------------------------------------------------
+# 4. Copy / scaffold the tools folder
+#    Source layout: csharp\tools-src\  OR  repo root \tools\
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- [4/4] Scaffolding tools\ ---" -ForegroundColor Yellow
+
+# Prefer csharp\tools-src\ first, then repo-root\tools\
+$ToolsSrc = Join-Path $CSharpDir "tools-src"
+if (-not (Test-Path $ToolsSrc)) {
+    $ToolsSrc = Join-Path $RepoRoot "tools"
+}
+
+if (Test-Path $ToolsSrc) {
+    # Sync tesseract\, pandoc\, and paddleocr\ sub-folders
+    foreach ($sub in @("tesseract", "pandoc", "paddleocr")) {
+        $src = Join-Path $ToolsSrc $sub
+        $dst = Join-Path $ToolsDir $sub
+        if (Test-Path $src) {
+            if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+            Copy-Item $src $dst -Recurse
+            Write-Host "  Copied tools\$sub"
+        } else {
+            Write-Host "  (tools\$sub not found in source — skipping)" -ForegroundColor DarkGray
+        }
+    }
+} else {
+    Write-Host "  No tools source found; creating empty scaffold." -ForegroundColor DarkGray
+    New-Item -ItemType Directory -Force (Join-Path $ToolsDir "tesseract\tessdata") | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $ToolsDir "pandoc")             | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $ToolsDir "paddleocr")          | Out-Null
+}
+
+# Ensure the PaddleOCR helper script is present in tools\paddleocr\
+$PaddleDir    = Join-Path $ToolsDir "paddleocr"
+$HelperScript = Join-Path $PaddleDir "sm_paddle_ocr_helper.py"
+New-Item -ItemType Directory -Force $PaddleDir | Out-Null
+if (-not (Test-Path $HelperScript)) {
+    Set-Content $HelperScript @'
+import sys
+from paddleocr import PaddleOCR
+
+lang = sys.argv[2] if len(sys.argv) > 2 else 'en'
+img_path = sys.argv[1]
+
+ocr = PaddleOCR(use_angle_cls=True, lang=lang, show_log=False)
+result = ocr(img_path)
+if result:
+    for page in result:
+        for item in (page or []):
+            if item and len(item) > 1 and item[1]:
+                print(item[1][0])
+'@
+    Write-Host "  Wrote sm_paddle_ocr_helper.py to tools\paddleocr\"
+}
+
+# ---------------------------------------------------------------------------
+# Done
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "=== Build complete ===" -ForegroundColor Green
+Write-Host ""
+Write-Host "Distribution layout:" -ForegroundColor Cyan
+Get-ChildItem $DistDir | ForEach-Object {
+    $icon = if ($_.PSIsContainer) { "  [D]" } else { "  [F]" }
+    Write-Host "$icon $($_.Name)"
+}
+Write-Host ""
+Write-Host "Run:  $DistDir\ScanMaster.exe"
