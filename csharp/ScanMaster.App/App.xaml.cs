@@ -9,8 +9,6 @@ public partial class App : Application
 {
     private Dialogs.SplashScreen? _splash;
 
-    private void App_OnStartup(object sender, StartupEventArgs e) => OnStartup(e);
-
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
