@@ -1,0 +1,66 @@
+<Window x:Class="ScanMaster.App.Dialogs.FindReplaceDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Find and Replace" Width="420" Height="220"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        AutomationProperties.Name="Find and Replace dialog">
+
+    <Window.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CloseCommand}" />
+    </Window.InputBindings>
+
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="90" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Find -->
+        <Label Grid.Row="0" Grid.Column="0" Content="_Find:" Target="{Binding ElementName=FindBox}"
+               VerticalAlignment="Center" Margin="0,0,8,6" />
+        <TextBox Grid.Row="0" Grid.Column="1" x:Name="FindBox" Margin="0,0,0,6"
+                 AutomationProperties.Name="Find text"
+                 Text="{Binding FindText, UpdateSourceTrigger=PropertyChanged}"
+                 KeyDown="FindBox_KeyDown" />
+
+        <!-- Replace -->
+        <Label Grid.Row="1" Grid.Column="0" Content="_Replace:" Target="{Binding ElementName=ReplaceBox}"
+               VerticalAlignment="Center" Margin="0,0,8,6" />
+        <TextBox Grid.Row="1" Grid.Column="1" x:Name="ReplaceBox" Margin="0,0,0,6"
+                 AutomationProperties.Name="Replace with text"
+                 Text="{Binding ReplaceText, UpdateSourceTrigger=PropertyChanged}" />
+
+        <!-- Options -->
+        <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                    Orientation="Horizontal" Margin="0,0,0,10">
+            <CheckBox Content="Match _case"       IsChecked="{Binding MatchCase}"
+                      AutomationProperties.Name="Match case" Margin="0,0,12,0" />
+            <CheckBox Content="Whole _word only"  IsChecked="{Binding WholeWord}"
+                      AutomationProperties.Name="Whole word only" />
+        </StackPanel>
+
+        <!-- Buttons -->
+        <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2"
+                    Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="_Find Next"     Width="90" Margin="0,0,8,0"
+                    AutomationProperties.Name="Find next"
+                    Command="{Binding FindNextCommand}" />
+            <Button Content="Replace"        Width="90" Margin="0,0,8,0"
+                    AutomationProperties.Name="Replace"
+                    Command="{Binding ReplaceCommand}" />
+            <Button Content="Replace _All"   Width="90" Margin="0,0,8,0"
+                    AutomationProperties.Name="Replace all"
+                    Command="{Binding ReplaceAllCommand}" />
+            <Button Content="Close"          Width="70" IsCancel="True"
+                    AutomationProperties.Name="Close"
+                    Command="{Binding CloseCommand}" />
+        </StackPanel>
+    </Grid>
+</Window>

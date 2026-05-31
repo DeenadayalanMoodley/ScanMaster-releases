@@ -22,8 +22,8 @@ public static class ExportDispatcher
             case ".md":              new MarkdownExporter().Export(doc, path, options);  break;
             case ".docx":            new DocxExporter().Export(doc, path, options);      break;
             case ".epub":            new EpubExporter().Export(doc, path, options);      break;
-            case ".rtf":             new StubExporter("RTF",  "off-screen RICHEDIT50W EM_STREAMOUT").Export(doc, path, options); break;
-            case ".odt":             new StubExporter("ODT",  "Pandoc subprocess: pandoc input.smdx -t odt").Export(doc, path, options); break;
+            case ".rtf":             new RtfExporter().Export(doc, path, options);   break;
+            case ".odt":             new OdtExporter().Export(doc, path, options);   break;
             case ".pdf":             new StubExporter("PDF",  "PdfSharpCore layout engine or Pandoc").Export(doc, path, options); break;
             default:                 throw new NotSupportedException($"Unsupported export format: '{ext}'");
         }

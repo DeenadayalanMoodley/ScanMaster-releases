@@ -10,10 +10,15 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using Microsoft.Win32;
+using ScanMaster.App.Dialogs;
 using ScanMaster.App.Editor;
 using ScanMaster.App.Views;
 using ScanMaster.Core;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Export;
+using ScanMaster.Core.Ocr;
+using ScanMaster.Core.Preferences;
+using ScanMaster.Core.Scanning;
 using ScanMaster.Core.Speech;
 
 // Alias DOM types that clash with WPF types
@@ -29,11 +34,13 @@ public partial class MainWindow : Window
     // State
     // -----------------------------------------------------------------
 
-    private readonly List<string> _recentFiles = new();
+    private readonly List<string>     _recentFiles = new();
     private bool _suppressStyleComboEvent;
     private bool _suppressZoomComboEvent;
-    private readonly SpeechManager _speech = new();
+    private readonly SpeechManager   _speech  = new();
+    private readonly PreferencesDb   _prefs   = new();
     private CancellationTokenSource? _speechCts;
+    private FindReplaceDialog?        _findDlg;
 
     // -----------------------------------------------------------------
     // Commands
@@ -102,8 +109,8 @@ public partial class MainWindow : Window
         PageSetupCommand      = Cmd(_ => StubDialog("Page Setup"));
         PrintCommand          = Cmd(_ => StubDialog("Print"));
         ExitCommand           = Cmd(_ => Close());
-        FindCommand           = Cmd(_ => ShowFind());
-        ReplaceCommand        = Cmd(_ => ShowReplace());
+        FindCommand           = Cmd(_ => ShowFindReplace(replaceMode: false));
+        ReplaceCommand        = Cmd(_ => ShowFindReplace(replaceMode: true));
         WordCountCommand      = Cmd(_ => ShowWordCount());
         ZoomInCommand         = Cmd(_ => AdjustZoom(+25));
         ZoomOutCommand        = Cmd(_ => AdjustZoom(-25));
@@ -124,11 +131,11 @@ public partial class MainWindow : Window
         AutocorrectCommand       = Cmd(_ => StubDialog("Autocorrect"));
         SpeechSettingsCommand    = Cmd(_ => StubDialog("Speech Settings"));
         OcrSettingsCommand       = Cmd(_ => StubDialog("OCR Settings"));
-        PreferencesCommand       = Cmd(_ => StubDialog("Preferences"));
-        ScanCommand              = Cmd(_ => StubDialog("Scan Document"));
-        CameraCommand            = Cmd(_ => StubDialog("Camera Capture"));
-        OcrPageCommand           = Cmd(_ => StubDialog("OCR Current Page"));
-        OcrAllCommand            = Cmd(_ => StubDialog("OCR All Pages"));
+        PreferencesCommand       = Cmd(_ => ShowPreferences());
+        ScanCommand              = Cmd(_ => ScanDocument());
+        CameraCommand            = Cmd(_ => StubDialog("Camera Capture — coming soon"));
+        OcrPageCommand           = Cmd(_ => OcrCurrentPage());
+        OcrAllCommand            = Cmd(_ => OcrAllPages());
         SpeakAllCommand          = Cmd(_ => SpeakAll());
         SpeakSelectionCommand    = Cmd(_ => SpeakSelection());
         SpeakStopCommand         = Cmd(_ => StopSpeech());
@@ -145,6 +152,17 @@ public partial class MainWindow : Window
 
         ZoomCombo.SelectedIndex = 2; // 100%
         MenuViewText.IsChecked = true;
+
+        // Apply saved speech settings
+        _speech.UseEngine(_prefs.GetSetting("prefs.speech_engine") ?? "sapi5");
+        var savedVoice = _prefs.GetSetting("prefs.voice");
+        if (savedVoice is not null) _speech.SetVoice(savedVoice);
+        _speech.SetRate(_prefs.GetSettingInt("prefs.speech_rate", 200));
+        _speech.SetVolume(_prefs.GetSettingInt("prefs.speech_volume", 100));
+
+        // Load recent files
+        foreach (var p in _prefs.GetRecentFiles())
+            AddRecentFile(p);
 
         NewDocument();
     }
@@ -245,7 +263,23 @@ public partial class MainWindow : Window
             FileName   = model.Title,
         };
         if (dlg.ShowDialog() != true) return;
-        StubDialog($"Export to {Path.GetExtension(dlg.FileName).ToUpperInvariant()} — coming soon");
+        try
+        {
+            // Flush current page to DOM before exporting
+            if (ActiveView is { } v)
+            {
+                var page  = v.Editor.ExtractPage(v.CurrentPageIndex + 1);
+                var pages = new List<DomPage>(model.Dom.Pages) { [v.CurrentPageIndex] = page };
+                model.ReplaceDocument(model.Dom with { Pages = pages });
+            }
+            ExportDispatcher.ExportFile(model.Dom, dlg.FileName);
+            StatusFile.Text = $"Exported: {Path.GetFileName(dlg.FileName)}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Export failed:\n{ex.Message}", "Export Error",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void SaveModel(DocumentModel model, string path)
@@ -411,11 +445,23 @@ public partial class MainWindow : Window
     }
 
     // -----------------------------------------------------------------
-    // Find / Replace (simple)
+    // Find / Replace
     // -----------------------------------------------------------------
 
-    private void ShowFind()    => StubDialog("Find — coming soon");
-    private void ShowReplace() => StubDialog("Find and Replace — coming soon");
+    private void ShowFindReplace(bool replaceMode)
+    {
+        if (ActiveEditor is null) return;
+
+        if (_findDlg is null || !_findDlg.IsVisible)
+        {
+            _findDlg = new FindReplaceDialog(ActiveEditor) { Owner = this };
+            _findDlg.Show();
+        }
+        else
+        {
+            _findDlg.Activate();
+        }
+    }
 
     // -----------------------------------------------------------------
     // Word count
@@ -432,6 +478,215 @@ public partial class MainWindow : Window
                     words += run.Text.Split(new[] { ' ', '\t', '\n', '\r' },
                         StringSplitOptions.RemoveEmptyEntries).Length;
         MessageBox.Show($"Words: {words}", "Word Count", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    // -----------------------------------------------------------------
+    // Preferences
+    // -----------------------------------------------------------------
+
+    private void ShowPreferences()
+    {
+        var dlg = new PreferencesDialog(_prefs, _speech) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            // Apply new zoom to active editor
+            var zoom = _prefs.GetSettingInt("prefs.default_zoom", 100);
+            SetZoom(zoom);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Scan
+    // -----------------------------------------------------------------
+
+    private async void ScanDocument()
+    {
+        var devices = ScannerManager.GetDevices();
+        if (devices.Count == 0)
+        {
+            MessageBox.Show(
+                "No scanner found.\n\nMake sure your scanner is connected and drivers are installed.",
+                "No Scanner", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        IScannerDevice scanner;
+        if (devices.Count == 1)
+        {
+            scanner = devices[0];
+        }
+        else
+        {
+            // Let user pick
+            var pick = ShowDevicePicker(devices);
+            if (pick is null) return;
+            scanner = pick;
+        }
+
+        var opts = new ScanOptions
+        {
+            Dpi       = _prefs.GetSettingInt("prefs.scan_dpi", 300),
+            ColorMode = "color",
+        };
+
+        StatusFile.Text = $"Scanning with {scanner.Name}…";
+        try
+        {
+            var cts   = new CancellationTokenSource();
+            var bytes = await scanner.ScanPageAsync(opts, cts.Token);
+            InsertScannedPage(bytes);
+            StatusFile.Text = "Scan complete.";
+        }
+        catch (Exception ex)
+        {
+            StatusFile.Text = "Scan failed.";
+            MessageBox.Show($"Scan error:\n{ex.Message}", "Scan Error",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void InsertScannedPage(byte[] imageBytes)
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+
+        var imgKey = $"images/scan_{DateTime.UtcNow:yyyyMMddHHmmss}.png";
+        var imageData = new Dictionary<string, byte[]>(model.Dom.ImageData) { [imgKey] = imageBytes };
+
+        var newPage = new DomPage
+        {
+            Number    = model.Dom.Pages.Count + 1,
+            ImagePath = imgKey,
+            Blocks    = new(),
+        };
+
+        var pages   = new List<DomPage>(model.Dom.Pages) { newPage };
+        var updated = model.Dom with { Pages = pages, ImageData = imageData };
+        model.ReplaceDocument(updated);
+        model.MarkDirty();
+        RefreshPageSidebar();
+        ActiveView?.NavigateToPage(pages.Count - 1);
+        UpdateTitle();
+    }
+
+    private static IScannerDevice? ShowDevicePicker(IReadOnlyList<IScannerDevice> devices)
+    {
+        // Simple combo-box dialog
+        var dlg   = new Window
+        {
+            Title  = "Select Scanner",
+            Width  = 360, Height = 150,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            ResizeMode = ResizeMode.NoResize,
+        };
+        var panel = new StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(new TextBlock { Text = "Choose scanner:", Margin = new Thickness(0,0,0,8) });
+        var combo = new ComboBox { ItemsSource = devices.Select(d => d.Name).ToList(), SelectedIndex = 0 };
+        panel.Children.Add(combo);
+        var okBtn = new Button { Content = "OK", Width = 80, HorizontalAlignment = HorizontalAlignment.Right,
+                                 Margin = new Thickness(0,12,0,0), IsDefault = true };
+        okBtn.Click += (_, _) => { dlg.DialogResult = true; };
+        panel.Children.Add(okBtn);
+        dlg.Content = panel;
+        return dlg.ShowDialog() == true ? devices[combo.SelectedIndex] : null;
+    }
+
+    // -----------------------------------------------------------------
+    // OCR
+    // -----------------------------------------------------------------
+
+    private async void OcrCurrentPage()
+    {
+        var model = ActiveModel;
+        var view  = ActiveView;
+        if (model is null || view is null) return;
+
+        var page = model.Dom.Pages.Count > view.CurrentPageIndex
+            ? model.Dom.Pages[view.CurrentPageIndex]
+            : null;
+
+        if (page?.ImagePath is null ||
+            !model.Dom.ImageData.TryGetValue(page.ImagePath, out var imgBytes))
+        {
+            MessageBox.Show("No scanned image on this page.",
+                "OCR", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        StatusFile.Text = "Running OCR…";
+        try
+        {
+            var engine    = OcrDispatcher.GetEngine(_prefs.GetSetting("prefs.ocr_engine") ?? "windows");
+            var lang      = _prefs.GetSetting("prefs.ocr_lang") ?? "en";
+            var result    = await engine.RecognizeAsync(imgBytes, lang);
+
+            // Insert OCR text as paragraphs
+            var blocks = result.Text
+                .Split('\n', System.StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => new DomBlock
+                {
+                    BlockKind = BlockType.Paragraph,
+                    Style     = "Normal",
+                    Runs      = new() { new DomRun { Text = line } },
+                })
+                .ToList();
+
+            var pages = new List<DomPage>(model.Dom.Pages);
+            pages[view.CurrentPageIndex] = pages[view.CurrentPageIndex] with { Blocks = blocks };
+            model.ReplaceDocument(model.Dom with { Pages = pages });
+            model.MarkDirty();
+            view.LoadCurrentPage();
+            StatusFile.Text = $"OCR complete — {blocks.Count} paragraphs.";
+        }
+        catch (Exception ex)
+        {
+            StatusFile.Text = "OCR failed.";
+            MessageBox.Show($"OCR error:\n{ex.Message}", "OCR Error",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void OcrAllPages()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+
+        var engine = OcrDispatcher.GetEngine(_prefs.GetSetting("prefs.ocr_engine") ?? "windows");
+        var lang   = _prefs.GetSetting("prefs.ocr_lang") ?? "en";
+        var pages  = new List<DomPage>(model.Dom.Pages);
+        int done   = 0;
+
+        for (int i = 0; i < pages.Count; i++)
+        {
+            var page = pages[i];
+            if (page.ImagePath is null ||
+                !model.Dom.ImageData.TryGetValue(page.ImagePath, out var imgBytes))
+                continue;
+
+            StatusFile.Text = $"OCR page {i + 1} of {pages.Count}…";
+            try
+            {
+                var result = await engine.RecognizeAsync(imgBytes, lang);
+                var blocks = result.Text
+                    .Split('\n', System.StringSplitOptions.RemoveEmptyEntries)
+                    .Select(line => new DomBlock
+                    {
+                        BlockKind = BlockType.Paragraph,
+                        Style     = "Normal",
+                        Runs      = new() { new DomRun { Text = line } },
+                    })
+                    .ToList();
+                pages[i] = page with { Blocks = blocks };
+                done++;
+            }
+            catch { /* skip unreadable pages */ }
+        }
+
+        model.ReplaceDocument(model.Dom with { Pages = pages });
+        model.MarkDirty();
+        ActiveView?.LoadCurrentPage();
+        RefreshPageSidebar();
+        StatusFile.Text = $"OCR complete — {done} pages processed.";
     }
 
     // -----------------------------------------------------------------
@@ -513,6 +768,7 @@ public partial class MainWindow : Window
         _recentFiles.Remove(path);
         _recentFiles.Insert(0, path);
         if (_recentFiles.Count > 20) _recentFiles.RemoveAt(20);
+        try { _prefs.AddRecentFile(path); } catch { /* non-fatal */ }
         RebuildRecentFilesMenu();
     }
 
@@ -537,6 +793,7 @@ public partial class MainWindow : Window
     {
         _speech.Stop();
         _speech.Dispose();
+        _prefs.Dispose();
 
         foreach (TabItem ti in DocumentTabs.Items)
         {
