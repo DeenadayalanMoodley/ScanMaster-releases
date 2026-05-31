@@ -27,6 +27,13 @@ public partial class DocumentView : UserControl
     public int CurrentPageIndex           => _currentPageIndex;
     public bool IsContinuous              => _continuous;
 
+    public void SetContinuous(bool continuous)
+    {
+        if (_continuous == continuous) return;
+        _continuous = continuous;
+        LoadCurrentPage();
+    }
+
     public DocumentView(DocumentModel model)
     {
         InitializeComponent();

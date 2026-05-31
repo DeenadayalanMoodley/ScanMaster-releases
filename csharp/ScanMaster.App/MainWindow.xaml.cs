@@ -37,46 +37,55 @@ public partial class MainWindow : Window
     // State
     // -----------------------------------------------------------------
 
-    private readonly List<string>       _recentFiles   = new();
+    private readonly List<string>        _recentFiles  = new();
     private bool _suppressStyleComboEvent;
     private bool _suppressZoomComboEvent;
-    private readonly SpeechManager     _speech        = new();
-    private readonly PreferencesDb     _prefs         = new();
-    private readonly SpellChecker      _spellChecker  = new();
+    private readonly SpeechManager      _speech       = new();
+    private readonly PreferencesDb      _prefs        = new();
+    private readonly SpellChecker       _spellChecker = new();
     private readonly AutocorrectManager _autocorrect  = new();
-    private KeyboardManager?           _keyboard;
-    private CancellationTokenSource?   _speechCts;
-    private FindReplaceDialog?         _findDlg;
+    private KeyboardManager?            _keyboard;
+    private CancellationTokenSource?    _speechCts;
+    private FindReplaceDialog?          _findDlg;
+    private int _speechRate   = 200;
+    private int _speechVolume = 100;
+    private string _activeTemplate = "default";
 
     // -----------------------------------------------------------------
     // Commands
     // -----------------------------------------------------------------
 
-    public ICommand NewDocumentCommand   { get; }
-    public ICommand OpenCommand          { get; }
-    public ICommand SaveCommand          { get; }
-    public ICommand SaveAsCommand        { get; }
-    public ICommand ExportAsCommand      { get; }
-    public ICommand CloseTabCommand      { get; }
-    public ICommand PageSetupCommand     { get; }
-    public ICommand PrintCommand         { get; }
-    public ICommand ExitCommand          { get; }
-    public ICommand FindCommand          { get; }
-    public ICommand ReplaceCommand       { get; }
-    public ICommand WordCountCommand     { get; }
-    public ICommand ZoomInCommand        { get; }
-    public ICommand ZoomOutCommand       { get; }
-    public ICommand ZoomResetCommand     { get; }
+    public ICommand NewDocumentCommand      { get; }
+    public ICommand OpenCommand             { get; }
+    public ICommand SaveCommand             { get; }
+    public ICommand SaveAsCommand           { get; }
+    public ICommand ExportAsCommand         { get; }
+    public ICommand CloseTabCommand         { get; }
+    public ICommand PageSetupCommand        { get; }
+    public ICommand PrintPreviewCommand     { get; }
+    public ICommand PrintCommand            { get; }
+    public ICommand ExitCommand             { get; }
+    public ICommand FindCommand             { get; }
+    public ICommand ReplaceCommand          { get; }
+    public ICommand PastePlainCommand       { get; }
+    public ICommand GoToLineCommand         { get; }
+    public ICommand WordCountCommand        { get; }
+    public ICommand ZoomInCommand           { get; }
+    public ICommand ZoomOutCommand          { get; }
+    public ICommand ZoomResetCommand        { get; }
     public ICommand InsertPageBreakCommand  { get; }
     public ICommand InsertImageCommand      { get; }
     public ICommand InsertTableCommand      { get; }
     public ICommand InsertDateTimeCommand   { get; }
     public ICommand InsertSymbolCommand     { get; }
     public ICommand InsertSpecialCharCommand{ get; }
+    public ICommand InsertHyperlinkCommand  { get; }
+    public ICommand InsertTocCommand        { get; }
     public ICommand ParagraphStyleCommand   { get; }
     public ICommand StylesDialogCommand     { get; }
     public ICommand FontDialogCommand       { get; }
     public ICommand ParagraphDialogCommand  { get; }
+    public ICommand StrikethroughCommand    { get; }
     public ICommand ApplyHeadingCommand     { get; }
     public ICommand SpellCheckCommand       { get; }
     public ICommand GrammarCommand          { get; }
@@ -95,6 +104,12 @@ public partial class MainWindow : Window
     public ICommand SpeakLineCommand        { get; }
     public ICommand SpeakParagraphCommand   { get; }
     public ICommand SpeakPageCommand        { get; }
+    public ICommand SpeechRateUpCommand     { get; }
+    public ICommand SpeechRateDownCommand   { get; }
+    public ICommand SpeechRateResetCommand  { get; }
+    public ICommand SpeechVolumeUpCommand   { get; }
+    public ICommand SpeechVolumeDownCommand { get; }
+    public ICommand SpeechVolumeResetCommand{ get; }
     public ICommand HelpCommand             { get; }
     public ICommand KeyboardHelpCommand     { get; }
     public ICommand AboutCommand            { get; }
@@ -106,52 +121,64 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         // Wire commands before InitializeComponent so XAML bindings resolve
-        NewDocumentCommand    = Cmd(_ => NewDocument());
-        OpenCommand           = Cmd(_ => OpenDocument());
-        SaveCommand           = Cmd(_ => SaveActiveDocument());
-        SaveAsCommand         = Cmd(_ => SaveActiveDocumentAs());
-        ExportAsCommand       = Cmd(_ => ExportAs());
-        CloseTabCommand       = Cmd(_ => CloseActiveTab());
-        PageSetupCommand      = Cmd(_ => ShowPageSetup());
-        PrintCommand          = Cmd(_ => PrintDocument());
-        ExitCommand           = Cmd(_ => Close());
-        FindCommand           = Cmd(_ => ShowFindReplace(replaceMode: false));
-        ReplaceCommand        = Cmd(_ => ShowFindReplace(replaceMode: true));
-        WordCountCommand      = Cmd(_ => ShowWordCount());
-        ZoomInCommand         = Cmd(_ => AdjustZoom(+25));
-        ZoomOutCommand        = Cmd(_ => AdjustZoom(-25));
-        ZoomResetCommand      = Cmd(_ => SetZoom(100));
-        InsertPageBreakCommand   = Cmd(_ => InsertPageBreak());
-        InsertImageCommand       = Cmd(_ => InsertImage());
-        InsertTableCommand       = Cmd(_ => InsertTable());
-        InsertDateTimeCommand    = Cmd(_ => InsertDateTime());
-        InsertSymbolCommand      = Cmd(_ => ShowSymbolDialog());
-        InsertSpecialCharCommand = Cmd(_ => ShowSymbolDialog());
-        ParagraphStyleCommand    = Cmd(_ => ApplyStyleFromCombo());
-        StylesDialogCommand      = Cmd(_ => StubDialog("Styles Manager — coming soon"));
-        FontDialogCommand        = Cmd(_ => ShowFontDialog());
-        ParagraphDialogCommand   = Cmd(_ => ShowParagraphDialog());
-        ApplyHeadingCommand      = Cmd(p => ApplyHeading(p as string));
-        SpellCheckCommand        = Cmd(_ => ShowSpellCheck());
-        GrammarCommand           = Cmd(_ => StubDialog("Grammar — requires LanguageTool server"));
-        AutocorrectCommand       = Cmd(_ => ShowAutocorrect());
-        SpeechSettingsCommand    = Cmd(_ => ShowSpeechSettings());
-        OcrSettingsCommand       = Cmd(_ => ShowPreferences());
-        PreferencesCommand       = Cmd(_ => ShowPreferences());
-        ScanCommand              = Cmd(_ => ScanDocument());
-        CameraCommand            = Cmd(_ => StubDialog("Camera Capture — coming soon"));
-        OcrPageCommand           = Cmd(_ => OcrCurrentPage());
-        OcrAllCommand            = Cmd(_ => OcrAllPages());
-        SpeakAllCommand          = Cmd(_ => SpeakAll());
-        SpeakSelectionCommand    = Cmd(_ => SpeakSelection());
-        SpeakStopCommand         = Cmd(_ => StopSpeech());
-        SpeakWordCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Word));
-        SpeakLineCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Line));
-        SpeakParagraphCommand    = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
-        SpeakPageCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
-        HelpCommand              = Cmd(_ => ShowHelp());
-        KeyboardHelpCommand      = Cmd(_ => ShowKeyboardHelp());
-        AboutCommand             = Cmd(_ => ShowAbout());
+        NewDocumentCommand      = Cmd(_ => NewDocument());
+        OpenCommand             = Cmd(_ => OpenDocument());
+        SaveCommand             = Cmd(_ => SaveActiveDocument());
+        SaveAsCommand           = Cmd(_ => SaveActiveDocumentAs());
+        ExportAsCommand         = Cmd(_ => ExportAs());
+        CloseTabCommand         = Cmd(_ => CloseActiveTab());
+        PageSetupCommand        = Cmd(_ => ShowPageSetup());
+        PrintPreviewCommand     = Cmd(_ => ShowPrintPreview());
+        PrintCommand            = Cmd(_ => PrintDocument());
+        ExitCommand             = Cmd(_ => Close());
+        FindCommand             = Cmd(_ => ShowFindReplace(replaceMode: false));
+        ReplaceCommand          = Cmd(_ => ShowFindReplace(replaceMode: true));
+        PastePlainCommand       = Cmd(_ => PastePlainText());
+        GoToLineCommand         = Cmd(_ => ShowGoToLine());
+        WordCountCommand        = Cmd(_ => ShowWordCount());
+        ZoomInCommand           = Cmd(_ => AdjustZoom(+25));
+        ZoomOutCommand          = Cmd(_ => AdjustZoom(-25));
+        ZoomResetCommand        = Cmd(_ => SetZoom(100));
+        InsertPageBreakCommand  = Cmd(_ => InsertPageBreak());
+        InsertImageCommand      = Cmd(_ => InsertImage());
+        InsertTableCommand      = Cmd(_ => InsertTable());
+        InsertDateTimeCommand   = Cmd(_ => InsertDateTime());
+        InsertSymbolCommand     = Cmd(_ => ShowSymbolDialog());
+        InsertSpecialCharCommand= Cmd(_ => ShowSymbolDialog());
+        InsertHyperlinkCommand  = Cmd(_ => InsertHyperlink());
+        InsertTocCommand        = Cmd(_ => InsertTableOfContents());
+        ParagraphStyleCommand   = Cmd(_ => ApplyStyleFromCombo());
+        StylesDialogCommand     = Cmd(_ => StubDialog("Styles Manager — coming soon"));
+        FontDialogCommand       = Cmd(_ => ShowFontDialog());
+        ParagraphDialogCommand  = Cmd(_ => ShowParagraphDialog());
+        StrikethroughCommand    = Cmd(_ => ToggleStrikethrough());
+        ApplyHeadingCommand     = Cmd(p => ApplyHeading(p as string));
+        SpellCheckCommand       = Cmd(_ => ShowSpellCheck());
+        GrammarCommand          = Cmd(_ => StubDialog("Grammar — requires LanguageTool server"));
+        AutocorrectCommand      = Cmd(_ => ShowAutocorrect());
+        SpeechSettingsCommand   = Cmd(_ => ShowSpeechSettings());
+        OcrSettingsCommand      = Cmd(_ => ShowPreferences());
+        PreferencesCommand      = Cmd(_ => ShowPreferences());
+        ScanCommand             = Cmd(_ => ScanDocument());
+        CameraCommand           = Cmd(_ => StubDialog("Camera Capture — coming soon"));
+        OcrPageCommand          = Cmd(_ => OcrCurrentPage());
+        OcrAllCommand           = Cmd(_ => OcrAllPages());
+        SpeakAllCommand         = Cmd(_ => SpeakAll());
+        SpeakSelectionCommand   = Cmd(_ => SpeakSelection());
+        SpeakStopCommand        = Cmd(_ => StopSpeech());
+        SpeakWordCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Word));
+        SpeakLineCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Line));
+        SpeakParagraphCommand   = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
+        SpeakPageCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
+        SpeechRateUpCommand     = Cmd(_ => AdjustSpeechRate(+10));
+        SpeechRateDownCommand   = Cmd(_ => AdjustSpeechRate(-10));
+        SpeechRateResetCommand  = Cmd(_ => ResetSpeechRate());
+        SpeechVolumeUpCommand   = Cmd(_ => AdjustSpeechVolume(+10));
+        SpeechVolumeDownCommand = Cmd(_ => AdjustSpeechVolume(-10));
+        SpeechVolumeResetCommand= Cmd(_ => ResetSpeechVolume());
+        HelpCommand             = Cmd(_ => ShowHelp());
+        KeyboardHelpCommand     = Cmd(_ => ShowKeyboardHelp());
+        AboutCommand            = Cmd(_ => ShowAbout());
 
         DataContext = this;
         InitializeComponent();
@@ -160,11 +187,14 @@ public partial class MainWindow : Window
         MenuViewText.IsChecked = true;
 
         // Apply saved speech settings
+        _speechRate   = _prefs.GetSettingInt("prefs.speech_rate",   200);
+        _speechVolume = _prefs.GetSettingInt("prefs.speech_volume",  100);
         _speech.UseEngine(_prefs.GetSetting("prefs.speech_engine") ?? "sapi5");
         var savedVoice = _prefs.GetSetting("prefs.voice");
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
-        _speech.SetRate(_prefs.GetSettingInt("prefs.speech_rate", 200));
-        _speech.SetVolume(_prefs.GetSettingInt("prefs.speech_volume", 100));
+        _speech.SetRate(_speechRate);
+        _speech.SetVolume(_speechVolume);
+        UpdateSpeechStatus();
 
         // Load autocorrect rules and keyboard profile
         _autocorrect.ReloadRules(_prefs);
@@ -976,6 +1006,7 @@ public partial class MainWindow : Window
     {
         UpdateTitle();
         RefreshPageSidebar();
+        RefreshOutlinePanel();
         var para = ActiveEditor?.CaretPosition?.Paragraph;
         var styleName = para?.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
         UpdateStyleCombo(styleName);
@@ -1052,8 +1083,333 @@ public partial class MainWindow : Window
     private void MenuSidebar_Click(object sender, RoutedEventArgs e)
         => SidebarCol.Width = MenuSidebar.IsChecked ? new GridLength(160) : new GridLength(0);
 
+    private void MenuOutline_Click(object sender, RoutedEventArgs e)
+    {
+        if (MenuOutline.IsChecked)
+        {
+            OutlineCol.Width     = new GridLength(220);
+            OutlineSplitter.IsEnabled = true;
+            RefreshOutlinePanel();
+        }
+        else
+        {
+            OutlineCol.Width     = new GridLength(0);
+            OutlineSplitter.IsEnabled = false;
+        }
+    }
+
+    private void MenuContinuous_Click(object sender, RoutedEventArgs e)
+    {
+        if (ActiveView is not { } view) return;
+        view.SetContinuous(MenuContinuous.IsChecked);
+    }
+
+    private void RefreshOutlinePanel()
+    {
+        if (!MenuOutline.IsChecked) return;
+        OutlinePanelCtrl.SetDocumentView(ActiveView);
+        OutlinePanelCtrl.Refresh(ActiveModel?.Dom);
+    }
+
+    // -----------------------------------------------------------------
+    // Print Preview
+    // -----------------------------------------------------------------
+
+    private void ShowPrintPreview()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        var styles = Application.Current.Resources.MergedDictionaries.Count > 0
+            ? Application.Current.Resources.MergedDictionaries[0]
+            : null;
+        var dlg = new Dialogs.PrintPreviewDialog(model.Dom, model.Title, styles)
+        {
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        dlg.ShowDialog();
+    }
+
+    // -----------------------------------------------------------------
+    // Accessibility Templates
+    // -----------------------------------------------------------------
+
     private void TemplateMenuItem_Click(object sender, RoutedEventArgs e)
-        => StubDialog($"Template: {(sender as MenuItem)?.Tag} — coming soon");
+    {
+        if (sender is not MenuItem mi) return;
+        var tag = mi.Tag as string ?? "default";
+        _activeTemplate = tag;
+
+        // Uncheck all template items
+        TmplDefault.IsChecked     = false;
+        TmplLowVision.IsChecked   = false;
+        TmplDyslexia.IsChecked    = false;
+        TmplHighContrast.IsChecked = false;
+        TmplScreenReader.IsChecked = false;
+        mi.IsChecked = true;
+
+        ApplyTemplate(tag);
+    }
+
+    private void ApplyTemplate(string tag)
+    {
+        if (ActiveView?.Editor is not { } editor) return;
+
+        switch (tag)
+        {
+            case "low_vision":
+                editor.FontFamily  = new System.Windows.Media.FontFamily("Arial");
+                editor.FontSize    = 20;
+                editor.Background  = System.Windows.Media.Brushes.White;
+                editor.Foreground  = System.Windows.Media.Brushes.Black;
+                editor.Document.LineHeight = 36;
+                break;
+
+            case "dyslexia":
+                // OpenDyslexic if installed; fall back to a rounded sans-serif
+                var dyslexicFont = new System.Windows.Media.FontFamily("OpenDyslexic, Comic Sans MS, Arial Rounded MT Bold");
+                editor.FontFamily  = dyslexicFont;
+                editor.FontSize    = 15;
+                editor.Background  = new System.Windows.Media.SolidColorBrush(
+                    System.Windows.Media.Color.FromRgb(0xFF, 0xFB, 0xD0)); // cream
+                editor.Foreground  = System.Windows.Media.Brushes.Black;
+                editor.Document.LineHeight = 26;
+                break;
+
+            case "high_contrast":
+                editor.FontFamily  = new System.Windows.Media.FontFamily("Segoe UI");
+                editor.FontSize    = 14;
+                editor.Background  = System.Windows.Media.Brushes.Black;
+                editor.Foreground  = System.Windows.Media.Brushes.White;
+                editor.Document.LineHeight = double.NaN;
+                break;
+
+            case "screen_reader":
+                // Simplified: no fancy colours, no decorative elements
+                editor.FontFamily  = new System.Windows.Media.FontFamily("Segoe UI");
+                editor.FontSize    = 13;
+                editor.Background  = System.Windows.Media.Brushes.White;
+                editor.Foreground  = System.Windows.Media.Brushes.Black;
+                editor.Document.LineHeight = double.NaN;
+                break;
+
+            default: // "default"
+                editor.FontFamily  = new System.Windows.Media.FontFamily("Times New Roman");
+                editor.FontSize    = 12;
+                editor.Background  = System.Windows.Media.Brushes.White;
+                editor.Foreground  = System.Windows.Media.Brushes.Black;
+                editor.Document.LineHeight = double.NaN;
+                break;
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Edit — Paste Plain Text / Go to Line
+    // -----------------------------------------------------------------
+
+    private void PastePlainText()
+    {
+        if (ActiveEditor is null) return;
+        if (!Clipboard.ContainsText()) return;
+        var text = Clipboard.GetText(TextDataFormat.UnicodeText);
+        ActiveEditor.BeginChange();
+        ActiveEditor.Selection.Text = string.Empty;
+        ActiveEditor.CaretPosition.InsertTextInRun(text);
+        ActiveEditor.EndChange();
+    }
+
+    private void ShowGoToLine()
+    {
+        if (ActiveEditor is null) return;
+        var dlg = new GoToLineDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        int line = dlg.LineNumber;
+        if (line < 1) return;
+
+        var pos = ActiveEditor.Document.ContentStart;
+        if (pos is null) return;
+        for (int i = 1; i < line; i++)
+        {
+            var next = pos.GetLineStartPosition(1);
+            if (next is null) break;
+            pos = next;
+        }
+        ActiveEditor.CaretPosition = pos;
+        ActiveEditor.Focus();
+    }
+
+    // -----------------------------------------------------------------
+    // Insert — Hyperlink, Table of Contents
+    // -----------------------------------------------------------------
+
+    private void InsertHyperlink()
+    {
+        if (ActiveEditor is null) return;
+        var dlg = new Dialogs.HyperlinkDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        var uri = dlg.Url;
+        var displayText = string.IsNullOrWhiteSpace(dlg.DisplayText)
+            ? uri
+            : dlg.DisplayText;
+
+        if (!ActiveEditor.Selection.IsEmpty)
+            ActiveEditor.Selection.Text = string.Empty;
+
+        var hyperlink = new Hyperlink(new System.Windows.Documents.Run(displayText))
+        {
+            NavigateUri = Uri.TryCreate(uri, UriKind.Absolute, out var u) ? u : null,
+        };
+        hyperlink.RequestNavigate += (_, e2) =>
+            System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo(e2.Uri.AbsoluteUri)
+                    { UseShellExecute = true });
+
+        var container = ActiveEditor.CaretPosition;
+        if (container?.Paragraph is Paragraph para)
+            para.Inlines.Add(hyperlink);
+    }
+
+    private void InsertTableOfContents()
+    {
+        var model = ActiveModel;
+        var editor = ActiveEditor;
+        if (model is null || editor is null) return;
+
+        // Gather all heading blocks across all pages
+        var entries = new List<(int Level, string Text, int PageNum)>();
+        for (int pi = 0; pi < model.Dom.Pages.Count; pi++)
+        {
+            foreach (var block in model.Dom.Pages[pi].Blocks)
+            {
+                if (block.BlockKind != ScanMaster.Core.Dom.BlockType.Heading) continue;
+                var text = string.Concat(block.Runs.Select(r => r.Text)).Trim();
+                if (!string.IsNullOrEmpty(text))
+                    entries.Add((block.Level, text, pi + 1));
+            }
+        }
+
+        if (entries.Count == 0)
+        {
+            MessageBox.Show("No headings found in the document. Add Heading 1–6 paragraphs first.",
+                "Table of Contents", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        // Build a FlowDocument paragraph block at the caret
+        var tocPara = new Paragraph(new System.Windows.Documents.Run("Table of Contents"))
+        {
+            FontSize    = 16,
+            FontWeight  = FontWeights.Bold,
+            Margin      = new Thickness(0, 0, 0, 8),
+        };
+
+        var insertPos = editor.CaretPosition;
+        if (insertPos.Paragraph is not { } targetPara) return;
+
+        var parent = targetPara.Parent as FlowDocument ?? editor.Document;
+
+        // Insert TOC heading
+        parent.Blocks.InsertBefore(targetPara, tocPara);
+
+        // Insert one paragraph per heading
+        foreach (var (level, text, page) in entries)
+        {
+            var indent = (level - 1) * 20.0;
+            var entry  = new Paragraph(new System.Windows.Documents.Run($"{text}  —  p.{page}"))
+            {
+                Margin     = new Thickness(indent, 0, 0, 2),
+                FontSize   = level <= 2 ? 13 : 12,
+                FontWeight = level == 1 ? FontWeights.SemiBold : FontWeights.Normal,
+            };
+            parent.Blocks.InsertBefore(targetPara, entry);
+        }
+
+        // Blank separator after TOC
+        parent.Blocks.InsertBefore(targetPara, new Paragraph());
+
+        RefreshOutlinePanel();
+    }
+
+    // -----------------------------------------------------------------
+    // Format — Change Case, Strikethrough
+    // -----------------------------------------------------------------
+
+    private void ChangeCase_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem mi) return;
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var sel = editor.Selection;
+        if (sel.IsEmpty) return;
+
+        var text    = sel.Text;
+        var newText = (mi.Tag as string) switch
+        {
+            "upper"    => text.ToUpper(),
+            "lower"    => text.ToLower(),
+            "title"    => System.Globalization.CultureInfo.CurrentCulture.TextInfo.ToTitleCase(text.ToLower()),
+            "toggle"   => new string(text.Select(c => char.IsUpper(c) ? char.ToLower(c) : char.ToUpper(c)).ToArray()),
+            "sentence" => char.ToUpper(text[0]) + text[1..].ToLower(),
+            _          => text,
+        };
+        sel.Text = newText;
+    }
+
+    private void ToggleStrikethrough()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var sel = editor.Selection;
+        if (sel.IsEmpty) return;
+
+        var current = sel.GetPropertyValue(Inline.TextDecorationsProperty) as TextDecorationCollection;
+        var hasStrike = current?.Any(d => d.Location == TextDecorationLocation.Strikethrough) == true;
+
+        if (hasStrike)
+            sel.ApplyPropertyValue(Inline.TextDecorationsProperty, null);
+        else
+            sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Strikethrough);
+    }
+
+    // -----------------------------------------------------------------
+    // Speech Rate / Volume
+    // -----------------------------------------------------------------
+
+    private void AdjustSpeechRate(int delta)
+    {
+        _speechRate = Math.Clamp(_speechRate + delta, 50, 400);
+        _speech.SetRate(_speechRate);
+        _prefs.SetSetting("prefs.speech_rate", _speechRate.ToString());
+        UpdateSpeechStatus();
+    }
+
+    private void ResetSpeechRate()
+    {
+        _speechRate = 200;
+        _speech.SetRate(_speechRate);
+        _prefs.SetSetting("prefs.speech_rate", _speechRate.ToString());
+        UpdateSpeechStatus();
+    }
+
+    private void AdjustSpeechVolume(int delta)
+    {
+        _speechVolume = Math.Clamp(_speechVolume + delta, 0, 100);
+        _speech.SetVolume(_speechVolume);
+        _prefs.SetSetting("prefs.speech_volume", _speechVolume.ToString());
+        UpdateSpeechStatus();
+    }
+
+    private void ResetSpeechVolume()
+    {
+        _speechVolume = 100;
+        _speech.SetVolume(_speechVolume);
+        _prefs.SetSetting("prefs.speech_volume", _speechVolume.ToString());
+        UpdateSpeechStatus();
+    }
+
+    private void UpdateSpeechStatus()
+        => StatusSpeech.Text = $"Rate:{_speechRate}  Vol:{_speechVolume}%";
 
     // -----------------------------------------------------------------
     // Speech

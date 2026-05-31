@@ -2,24 +2,34 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:editor="clr-namespace:ScanMaster.App.Editor"
+        xmlns:views="clr-namespace:ScanMaster.App.Views"
         Title="ScanMaster" Height="700" Width="1100"
         AutomationProperties.Name="ScanMaster Word Processor"
         Closing="Window_Closing">
 
     <Window.InputBindings>
         <!-- File -->
-        <KeyBinding Key="N" Modifiers="Ctrl"      Command="{Binding NewDocumentCommand}"   />
-        <KeyBinding Key="O" Modifiers="Ctrl"      Command="{Binding OpenCommand}"          />
-        <KeyBinding Key="S" Modifiers="Ctrl"      Command="{Binding SaveCommand}"          />
-        <KeyBinding Key="S" Modifiers="Ctrl+Shift" Command="{Binding SaveAsCommand}"       />
-        <KeyBinding Key="W" Modifiers="Ctrl"      Command="{Binding CloseTabCommand}"      />
+        <KeyBinding Key="N" Modifiers="Ctrl"       Command="{Binding NewDocumentCommand}"     />
+        <KeyBinding Key="O" Modifiers="Ctrl"       Command="{Binding OpenCommand}"            />
+        <KeyBinding Key="S" Modifiers="Ctrl"       Command="{Binding SaveCommand}"            />
+        <KeyBinding Key="S" Modifiers="Ctrl+Shift" Command="{Binding SaveAsCommand}"          />
+        <KeyBinding Key="W" Modifiers="Ctrl"       Command="{Binding CloseTabCommand}"        />
+        <KeyBinding Key="P" Modifiers="Ctrl"       Command="{Binding PrintCommand}"           />
         <!-- Edit -->
-        <KeyBinding Key="F" Modifiers="Ctrl"      Command="{Binding FindCommand}"          />
-        <KeyBinding Key="H" Modifiers="Ctrl"      Command="{Binding ReplaceCommand}"       />
+        <KeyBinding Key="F" Modifiers="Ctrl"       Command="{Binding FindCommand}"            />
+        <KeyBinding Key="H" Modifiers="Ctrl"       Command="{Binding ReplaceCommand}"         />
+        <KeyBinding Key="V" Modifiers="Ctrl+Shift" Command="{Binding PastePlainCommand}"      />
+        <KeyBinding Key="G" Modifiers="Ctrl"       Command="{Binding GoToLineCommand}"        />
         <!-- View -->
-        <KeyBinding Key="OemPlus"  Modifiers="Ctrl" Command="{Binding ZoomInCommand}"     />
-        <KeyBinding Key="OemMinus" Modifiers="Ctrl" Command="{Binding ZoomOutCommand}"    />
-        <KeyBinding Key="D0"       Modifiers="Ctrl" Command="{Binding ZoomResetCommand}"  />
+        <KeyBinding Key="OemPlus"  Modifiers="Ctrl" Command="{Binding ZoomInCommand}"        />
+        <KeyBinding Key="OemMinus" Modifiers="Ctrl" Command="{Binding ZoomOutCommand}"       />
+        <KeyBinding Key="D0"       Modifiers="Ctrl" Command="{Binding ZoomResetCommand}"     />
+        <!-- Speech -->
+        <KeyBinding Key="F5"  Modifiers="Ctrl"  Command="{Binding SpeakAllCommand}"          />
+        <KeyBinding Key="F5"                    Command="{Binding SpeakSelectionCommand}"    />
+        <KeyBinding Key="Escape"                Command="{Binding SpeakStopCommand}"         />
+        <KeyBinding Key="OemCloseBrackets" Modifiers="Ctrl" Command="{Binding SpeechRateUpCommand}"   />
+        <KeyBinding Key="OemOpenBrackets"  Modifiers="Ctrl" Command="{Binding SpeechRateDownCommand}" />
     </Window.InputBindings>
 
     <DockPanel>
@@ -27,70 +37,94 @@
         <Menu DockPanel.Dock="Top" AutomationProperties.Name="Menu Bar">
 
             <MenuItem Header="_File" AutomationProperties.Name="File menu">
-                <MenuItem Header="_New"            InputGestureText="Ctrl+N" Command="{Binding NewDocumentCommand}" />
-                <MenuItem Header="_Open…"          InputGestureText="Ctrl+O" Command="{Binding OpenCommand}"        />
+                <MenuItem Header="_New"              InputGestureText="Ctrl+N"       Command="{Binding NewDocumentCommand}" />
+                <MenuItem Header="_Open…"            InputGestureText="Ctrl+O"       Command="{Binding OpenCommand}"        />
                 <Separator />
-                <MenuItem Header="_Save"           InputGestureText="Ctrl+S" Command="{Binding SaveCommand}"        />
-                <MenuItem Header="Save _As…"       InputGestureText="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
-                <MenuItem Header="_Export As…"     Command="{Binding ExportAsCommand}"    />
+                <MenuItem Header="_Save"             InputGestureText="Ctrl+S"       Command="{Binding SaveCommand}"        />
+                <MenuItem Header="Save _As…"         InputGestureText="Ctrl+Shift+S" Command="{Binding SaveAsCommand}"     />
+                <MenuItem Header="_Export As…"                                        Command="{Binding ExportAsCommand}"   />
                 <Separator />
-                <MenuItem Header="Page Set_up…"    Command="{Binding PageSetupCommand}"   />
-                <MenuItem Header="_Print…"         InputGestureText="Ctrl+P" Command="{Binding PrintCommand}"       />
+                <MenuItem Header="Page Set_up…"                                       Command="{Binding PageSetupCommand}"  />
+                <MenuItem Header="Print Pre_view…"                                    Command="{Binding PrintPreviewCommand}" />
+                <MenuItem Header="_Print…"           InputGestureText="Ctrl+P"       Command="{Binding PrintCommand}"       />
                 <Separator />
-                <MenuItem Header="Recent _Files"   x:Name="RecentFilesMenu" />
+                <MenuItem Header="Recent _Files"     x:Name="RecentFilesMenu" />
                 <Separator />
-                <MenuItem Header="E_xit"           InputGestureText="Alt+F4" Command="{Binding ExitCommand}"        />
+                <MenuItem Header="E_xit"             InputGestureText="Alt+F4"       Command="{Binding ExitCommand}"        />
             </MenuItem>
 
             <MenuItem Header="_Edit" AutomationProperties.Name="Edit menu">
-                <MenuItem Header="_Undo"           InputGestureText="Ctrl+Z" Command="ApplicationCommands.Undo"  />
-                <MenuItem Header="_Redo"           InputGestureText="Ctrl+Y" Command="ApplicationCommands.Redo"  />
+                <MenuItem Header="_Undo"             InputGestureText="Ctrl+Z"       Command="ApplicationCommands.Undo"    />
+                <MenuItem Header="_Redo"             InputGestureText="Ctrl+Y"       Command="ApplicationCommands.Redo"    />
                 <Separator />
-                <MenuItem Header="Cu_t"            InputGestureText="Ctrl+X" Command="ApplicationCommands.Cut"   />
-                <MenuItem Header="_Copy"           InputGestureText="Ctrl+C" Command="ApplicationCommands.Copy"  />
-                <MenuItem Header="_Paste"          InputGestureText="Ctrl+V" Command="ApplicationCommands.Paste" />
-                <MenuItem Header="Select _All"     InputGestureText="Ctrl+A" Command="ApplicationCommands.SelectAll" />
+                <MenuItem Header="Cu_t"              InputGestureText="Ctrl+X"       Command="ApplicationCommands.Cut"     />
+                <MenuItem Header="_Copy"             InputGestureText="Ctrl+C"       Command="ApplicationCommands.Copy"    />
+                <MenuItem Header="_Paste"            InputGestureText="Ctrl+V"       Command="ApplicationCommands.Paste"   />
+                <MenuItem Header="Paste _Plain Text" InputGestureText="Ctrl+Shift+V" Command="{Binding PastePlainCommand}" />
+                <MenuItem Header="Select _All"       InputGestureText="Ctrl+A"       Command="ApplicationCommands.SelectAll" />
                 <Separator />
-                <MenuItem Header="_Find…"          InputGestureText="Ctrl+F" Command="{Binding FindCommand}"      />
-                <MenuItem Header="Find and _Replace…" InputGestureText="Ctrl+H" Command="{Binding ReplaceCommand}" />
+                <MenuItem Header="_Find…"            InputGestureText="Ctrl+F"       Command="{Binding FindCommand}"       />
+                <MenuItem Header="Find and _Replace…" InputGestureText="Ctrl+H"     Command="{Binding ReplaceCommand}"    />
                 <Separator />
-                <MenuItem Header="_Word Count…"    Command="{Binding WordCountCommand}"   />
+                <MenuItem Header="_Go to Line…"      InputGestureText="Ctrl+G"       Command="{Binding GoToLineCommand}"   />
+                <Separator />
+                <MenuItem Header="_Word Count…"                                       Command="{Binding WordCountCommand}"  />
             </MenuItem>
 
             <MenuItem Header="_View" AutomationProperties.Name="View menu">
-                <MenuItem Header="_Text Only"      IsCheckable="True" x:Name="MenuViewText"   Click="MenuViewText_Click"  />
-                <MenuItem Header="_Image Only"     IsCheckable="True" x:Name="MenuViewImage"  Click="MenuViewImage_Click" />
-                <MenuItem Header="_Both"           IsCheckable="True" x:Name="MenuViewBoth"   Click="MenuViewBoth_Click"  />
+                <MenuItem Header="_Text Only"      IsCheckable="True" x:Name="MenuViewText"    Click="MenuViewText_Click"    />
+                <MenuItem Header="_Image Only"     IsCheckable="True" x:Name="MenuViewImage"   Click="MenuViewImage_Click"   />
+                <MenuItem Header="_Both"           IsCheckable="True" x:Name="MenuViewBoth"    Click="MenuViewBoth_Click"    />
+                <MenuItem Header="_Continuous"     IsCheckable="True" x:Name="MenuContinuous"  Click="MenuContinuous_Click"  />
                 <Separator />
                 <MenuItem Header="_Zoom In"        InputGestureText="Ctrl++" Command="{Binding ZoomInCommand}"    />
                 <MenuItem Header="Zoom _Out"       InputGestureText="Ctrl+-" Command="{Binding ZoomOutCommand}"   />
                 <MenuItem Header="_Normal Size"    InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
                 <Separator />
-                <MenuItem Header="_Page Sidebar"   IsCheckable="True" x:Name="MenuSidebar" Click="MenuSidebar_Click" IsChecked="True" />
+                <MenuItem Header="_Page Sidebar"   IsCheckable="True" x:Name="MenuSidebar"  Click="MenuSidebar_Click"  IsChecked="True" />
+                <MenuItem Header="_Outline Panel"  IsCheckable="True" x:Name="MenuOutline"  Click="MenuOutline_Click"  />
                 <Separator />
                 <MenuItem Header="Accessibility _Template">
-                    <MenuItem Header="_Default"       Tag="default"       Click="TemplateMenuItem_Click" />
-                    <MenuItem Header="_Low Vision"     Tag="low_vision"   Click="TemplateMenuItem_Click" />
-                    <MenuItem Header="_Dyslexia"       Tag="dyslexia"     Click="TemplateMenuItem_Click" />
-                    <MenuItem Header="_High Contrast"  Tag="high_contrast" Click="TemplateMenuItem_Click" />
-                    <MenuItem Header="_Screen Reader"  Tag="screen_reader" Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Default"       Tag="default"       IsCheckable="True" IsChecked="True"
+                              x:Name="TmplDefault"    Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Low Vision"     Tag="low_vision"    IsCheckable="True"
+                              x:Name="TmplLowVision"  Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Dyslexia"       Tag="dyslexia"      IsCheckable="True"
+                              x:Name="TmplDyslexia"   Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_High Contrast"  Tag="high_contrast" IsCheckable="True"
+                              x:Name="TmplHighContrast" Click="TemplateMenuItem_Click" />
+                    <MenuItem Header="_Screen Reader"  Tag="screen_reader" IsCheckable="True"
+                              x:Name="TmplScreenReader" Click="TemplateMenuItem_Click" />
                 </MenuItem>
             </MenuItem>
 
             <MenuItem Header="_Insert" AutomationProperties.Name="Insert menu">
-                <MenuItem Header="_Page Break"     Command="{Binding InsertPageBreakCommand}" />
-                <MenuItem Header="_Image…"         Command="{Binding InsertImageCommand}"     />
-                <MenuItem Header="_Table…"         Command="{Binding InsertTableCommand}"     />
+                <MenuItem Header="_Page Break"         Command="{Binding InsertPageBreakCommand}"  />
+                <MenuItem Header="_Image…"             Command="{Binding InsertImageCommand}"      />
+                <MenuItem Header="_Table…"             Command="{Binding InsertTableCommand}"      />
                 <Separator />
-                <MenuItem Header="_Date and Time…" Command="{Binding InsertDateTimeCommand}"  />
-                <MenuItem Header="_Symbol…"        Command="{Binding InsertSymbolCommand}"    />
+                <MenuItem Header="_Hyperlink…"         Command="{Binding InsertHyperlinkCommand}"  />
+                <Separator />
+                <MenuItem Header="_Date and Time…"     Command="{Binding InsertDateTimeCommand}"   />
+                <MenuItem Header="_Symbol…"            Command="{Binding InsertSymbolCommand}"     />
                 <MenuItem Header="_Special Character…" Command="{Binding InsertSpecialCharCommand}" />
+                <Separator />
+                <MenuItem Header="Table of _Contents…" Command="{Binding InsertTocCommand}"       />
             </MenuItem>
 
             <MenuItem Header="_Format" AutomationProperties.Name="Format menu">
                 <MenuItem Header="_Bold"           InputGestureText="Ctrl+B" Command="EditingCommands.ToggleBold"      />
                 <MenuItem Header="_Italic"         InputGestureText="Ctrl+I" Command="EditingCommands.ToggleItalic"    />
                 <MenuItem Header="_Underline"      InputGestureText="Ctrl+U" Command="EditingCommands.ToggleUnderline" />
+                <MenuItem Header="_Strikethrough"                             Command="{Binding StrikethroughCommand}"  />
+                <Separator />
+                <MenuItem Header="Change _Case">
+                    <MenuItem Header="_UPPERCASE"    Tag="upper"    Click="ChangeCase_Click" />
+                    <MenuItem Header="_lowercase"    Tag="lower"    Click="ChangeCase_Click" />
+                    <MenuItem Header="_Title Case"   Tag="title"    Click="ChangeCase_Click" />
+                    <MenuItem Header="T_oggle Case"  Tag="toggle"   Click="ChangeCase_Click" />
+                    <MenuItem Header="_Sentence case" Tag="sentence" Click="ChangeCase_Click" />
+                </MenuItem>
                 <Separator />
                 <MenuItem Header="_Paragraph Style…"  Command="{Binding ParagraphStyleCommand}" />
                 <MenuItem Header="_Styles…"            Command="{Binding StylesDialogCommand}"   />
@@ -105,55 +139,67 @@
                 <MenuItem Header="Heading _1"      InputGestureText="Ctrl+1" Command="{Binding ApplyHeadingCommand}" CommandParameter="1" />
                 <MenuItem Header="Heading _2"      InputGestureText="Ctrl+2" Command="{Binding ApplyHeadingCommand}" CommandParameter="2" />
                 <MenuItem Header="Heading _3"      InputGestureText="Ctrl+3" Command="{Binding ApplyHeadingCommand}" CommandParameter="3" />
+                <MenuItem Header="Heading _4"                                  Command="{Binding ApplyHeadingCommand}" CommandParameter="4" />
+                <MenuItem Header="Heading _5"                                  Command="{Binding ApplyHeadingCommand}" CommandParameter="5" />
+                <MenuItem Header="Heading _6"                                  Command="{Binding ApplyHeadingCommand}" CommandParameter="6" />
                 <MenuItem Header="Normal"          InputGestureText="Ctrl+0" Command="{Binding ApplyHeadingCommand}" CommandParameter="0" />
             </MenuItem>
 
             <MenuItem Header="_Tools" AutomationProperties.Name="Tools menu">
-                <MenuItem Header="_Spelling…"       Command="{Binding SpellCheckCommand}"    />
-                <MenuItem Header="_Grammar…"        Command="{Binding GrammarCommand}"       />
-                <MenuItem Header="_Autocorrect…"    Command="{Binding AutocorrectCommand}"   />
+                <MenuItem Header="_Spelling…"        Command="{Binding SpellCheckCommand}"    />
+                <MenuItem Header="_Grammar…"         Command="{Binding GrammarCommand}"       />
+                <MenuItem Header="_Autocorrect…"     Command="{Binding AutocorrectCommand}"   />
                 <Separator />
                 <MenuItem Header="_Speech Settings…" Command="{Binding SpeechSettingsCommand}" />
-                <MenuItem Header="_OCR Settings…"   Command="{Binding OcrSettingsCommand}"   />
+                <MenuItem Header="_OCR Settings…"    Command="{Binding OcrSettingsCommand}"   />
                 <Separator />
-                <MenuItem Header="_Preferences…"    Command="{Binding PreferencesCommand}"   />
+                <MenuItem Header="_Preferences…"     Command="{Binding PreferencesCommand}"   />
             </MenuItem>
 
             <MenuItem Header="_Scan" AutomationProperties.Name="Scan menu">
-                <MenuItem Header="_Scan Document…"  Command="{Binding ScanCommand}"          />
-                <MenuItem Header="_Camera Capture…" Command="{Binding CameraCommand}"        />
+                <MenuItem Header="_Scan Document…"    Command="{Binding ScanCommand}"     />
+                <MenuItem Header="_Camera Capture…"   Command="{Binding CameraCommand}"   />
                 <Separator />
-                <MenuItem Header="_OCR Current Page…"  Command="{Binding OcrPageCommand}"   />
-                <MenuItem Header="OCR _All Pages…"     Command="{Binding OcrAllCommand}"    />
+                <MenuItem Header="_OCR Current Page…" Command="{Binding OcrPageCommand}"  />
+                <MenuItem Header="OCR _All Pages…"    Command="{Binding OcrAllCommand}"   />
             </MenuItem>
 
             <MenuItem Header="_Speech" AutomationProperties.Name="Speech menu">
-                <MenuItem Header="_Read All"        InputGestureText="Ctrl+F5" Command="{Binding SpeakAllCommand}"       />
-                <MenuItem Header="_Read Selection"  InputGestureText="F5"      Command="{Binding SpeakSelectionCommand}" />
-                <MenuItem Header="_Stop"            InputGestureText="Escape"  Command="{Binding SpeakStopCommand}"      />
+                <MenuItem Header="_Read All"       InputGestureText="Ctrl+F5" Command="{Binding SpeakAllCommand}"       />
+                <MenuItem Header="_Read Selection" InputGestureText="F5"      Command="{Binding SpeakSelectionCommand}" />
+                <MenuItem Header="_Stop"           InputGestureText="Escape"  Command="{Binding SpeakStopCommand}"      />
                 <Separator />
-                <MenuItem Header="Read _Word"       Command="{Binding SpeakWordCommand}"     />
-                <MenuItem Header="Read _Line"       Command="{Binding SpeakLineCommand}"     />
-                <MenuItem Header="Read _Paragraph"  Command="{Binding SpeakParagraphCommand}"/>
-                <MenuItem Header="Read _Page"       Command="{Binding SpeakPageCommand}"     />
+                <MenuItem Header="Read _Word"      Command="{Binding SpeakWordCommand}"      />
+                <MenuItem Header="Read _Line"      Command="{Binding SpeakLineCommand}"      />
+                <MenuItem Header="Read _Paragraph" Command="{Binding SpeakParagraphCommand}" />
+                <MenuItem Header="Read _Page"      Command="{Binding SpeakPageCommand}"      />
+                <Separator />
+                <MenuItem Header="_Rate">
+                    <MenuItem Header="_Increase Rate" InputGestureText="Ctrl+]" Command="{Binding SpeechRateUpCommand}"    />
+                    <MenuItem Header="_Decrease Rate" InputGestureText="Ctrl+[" Command="{Binding SpeechRateDownCommand}"  />
+                    <MenuItem Header="_Reset Rate"                               Command="{Binding SpeechRateResetCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Volume">
+                    <MenuItem Header="_Increase Volume" Command="{Binding SpeechVolumeUpCommand}"    />
+                    <MenuItem Header="_Decrease Volume" Command="{Binding SpeechVolumeDownCommand}"  />
+                    <MenuItem Header="_Reset Volume"    Command="{Binding SpeechVolumeResetCommand}" />
+                </MenuItem>
             </MenuItem>
 
             <MenuItem Header="_Help" AutomationProperties.Name="Help menu">
-                <MenuItem Header="_User Guide…"     Command="{Binding HelpCommand}"          />
+                <MenuItem Header="_User Guide…"         Command="{Binding HelpCommand}"         />
                 <MenuItem Header="_Keyboard Shortcuts…" Command="{Binding KeyboardHelpCommand}" />
                 <Separator />
-                <MenuItem Header="_About ScanMaster…"  Command="{Binding AboutCommand}"     />
+                <MenuItem Header="_About ScanMaster…"  Command="{Binding AboutCommand}"         />
             </MenuItem>
         </Menu>
 
         <!-- ===== Formatting toolbar ======================================= -->
         <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Formatting Toolbar" x:Name="FormattingToolbar">
-            <!-- Standard commands -->
             <Button ToolTip="New (Ctrl+N)"   Command="{Binding NewDocumentCommand}"   AutomationProperties.Name="New">New</Button>
             <Button ToolTip="Open (Ctrl+O)"  Command="{Binding OpenCommand}"          AutomationProperties.Name="Open">Open</Button>
             <Button ToolTip="Save (Ctrl+S)"  Command="{Binding SaveCommand}"          AutomationProperties.Name="Save">Save</Button>
             <Separator />
-            <!-- Character formatting -->
             <ToggleButton ToolTip="Bold (Ctrl+B)"      Command="EditingCommands.ToggleBold"
                           AutomationProperties.Name="Bold"      FontWeight="Bold">B</ToggleButton>
             <ToggleButton ToolTip="Italic (Ctrl+I)"    Command="EditingCommands.ToggleItalic"
@@ -163,7 +209,6 @@
                 <TextBlock TextDecorations="Underline">U</TextBlock>
             </ToggleButton>
             <Separator />
-            <!-- Paragraph style -->
             <ComboBox x:Name="StyleCombo" Width="140"
                       AutomationProperties.Name="Paragraph Style"
                       SelectionChanged="StyleCombo_SelectionChanged">
@@ -178,7 +223,6 @@
                 <ComboBoxItem Content="Code"      />
             </ComboBox>
             <Separator />
-            <!-- Zoom -->
             <TextBlock VerticalAlignment="Center" Margin="4,0">Zoom:</TextBlock>
             <ComboBox x:Name="ZoomCombo" Width="70" IsEditable="True"
                       AutomationProperties.Name="Zoom level"
@@ -207,16 +251,22 @@
             </StatusBarItem>
             <Separator />
             <StatusBarItem>
+                <TextBlock x:Name="StatusSpeech" Text="" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
                 <TextBlock x:Name="StatusFile" Text="Ready" />
             </StatusBarItem>
         </StatusBar>
 
-        <!-- ===== Main area: sidebar + tabs ================================ -->
+        <!-- ===== Main area: sidebar + tabs + outline ====================== -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="SidebarCol" Width="160" MinWidth="0" />
+                <ColumnDefinition x:Name="SidebarCol"  Width="160" MinWidth="0" />
                 <ColumnDefinition Width="4" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="4" />
+                <ColumnDefinition x:Name="OutlineCol"  Width="0"   MinWidth="0" />
             </Grid.ColumnDefinitions>
 
             <!-- Page sidebar -->
@@ -244,6 +294,16 @@
             <TabControl Grid.Column="2" x:Name="DocumentTabs"
                         AutomationProperties.Name="Documents"
                         SelectionChanged="DocumentTabs_SelectionChanged" />
+
+            <GridSplitter Grid.Column="3" Width="4" HorizontalAlignment="Stretch"
+                          x:Name="OutlineSplitter" IsEnabled="False"
+                          AutomationProperties.Name="Outline splitter" />
+
+            <!-- Outline panel -->
+            <Border Grid.Column="4" x:Name="OutlineBorder"
+                    BorderBrush="#CCCCCC" BorderThickness="1,0,0,0">
+                <views:OutlinePanel x:Name="OutlinePanelCtrl" />
+            </Border>
         </Grid>
     </DockPanel>
 </Window>

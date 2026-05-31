@@ -1,0 +1,34 @@
+<UserControl x:Class="ScanMaster.App.Views.OutlinePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.Name="Document Outline">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Background="#F0F0F0" BorderBrush="#CCCCCC" BorderThickness="0,0,0,1">
+            <TextBlock Text="Outline" FontWeight="Bold" Margin="6,4"
+                       AutomationProperties.Name="Outline panel heading" />
+        </Border>
+        <TreeView x:Name="OutlineTree"
+                  AutomationProperties.Name="Document headings"
+                  SelectedItemChanged="OutlineTree_SelectedItemChanged"
+                  KeyDown="OutlineTree_KeyDown">
+            <TreeView.ItemContainerStyle>
+                <Style TargetType="TreeViewItem">
+                    <Setter Property="IsExpanded" Value="True" />
+                    <Setter Property="Padding" Value="2,1" />
+                </Style>
+            </TreeView.ItemContainerStyle>
+            <TreeView.ItemTemplate>
+                <HierarchicalDataTemplate DataType="{x:Type local:OutlineItem}"
+                    xmlns:local="clr-namespace:ScanMaster.App.Views"
+                    ItemsSource="{Binding Children}">
+                    <TextBlock Text="{Binding Title}"
+                               FontSize="{Binding FontSize}"
+                               FontWeight="{Binding FontWeight}"
+                               Margin="{Binding Indent}"
+                               AutomationProperties.Name="{Binding AccessibleName}"
+                               ToolTip="{Binding ToolTipText}" />
+                </HierarchicalDataTemplate>
+            </TreeView.ItemTemplate>
+        </TreeView>
+    </DockPanel>
+</UserControl>
