@@ -20,29 +20,7 @@ using System.Threading.Tasks;
 
 namespace ScanMaster.Core.Ocr;
 
-// -------------------------------------------------------------------------
-// Windows OCR (WinRT)
-// -------------------------------------------------------------------------
-public class WindowsOcrEngine : IOcrEngine
-{
-    public string Name      => "Windows OCR";
-    public bool   Available => OperatingSystem.IsWindowsVersionAtLeast(10);
-
-    public Task<OcrResult> RecognizeAsync(byte[] imageBytes, string language = "en",
-        CancellationToken ct = default)
-    {
-        // TODO: implement using Windows.Media.Ocr
-        // var stream = imageBytes.AsBuffer().AsStream().AsRandomAccessStream();
-        // var bmp    = await BitmapDecoder.CreateAsync(stream);
-        // var engine = OcrEngine.TryCreateFromLanguage(new Language(language))
-        //              ?? OcrEngine.TryCreateFromUserProfileLanguages();
-        // var result = await engine.RecognizeAsync(await bmp.GetSoftwareBitmapAsync());
-        // return new OcrResult(result.Text, result.Lines.SelectMany(l => l.Words)
-        //     .Select(w => new OcrWord(w.Text, new RectangleF(...), 1f)).ToArray());
-        throw new NotImplementedException(
-            "Windows OCR: implement via Windows.Media.Ocr WinRT API.");
-    }
-}
+// WindowsOcrEngine → WindowsOcrEngine.cs (real WinRT implementation)
 
 // -------------------------------------------------------------------------
 // Tesseract OCR

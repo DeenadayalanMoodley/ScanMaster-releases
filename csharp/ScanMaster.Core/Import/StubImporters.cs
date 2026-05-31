@@ -18,26 +18,8 @@ public class SmfImporter : IImporter
             "Implement via RICHEDIT50W off-screen parse or a managed RTF library.");
 }
 
-// -------------------------------------------------------------------------
-// DOCX — requires DocumentFormat.OpenXml
-// -------------------------------------------------------------------------
-public class DocxImporter : IImporter
-{
-    public Document Import(string path, ImportOptions? options = null, Action<int, int>? progress = null)
-        => throw new NotImplementedException(
-            "DOCX import requires 'DocumentFormat.OpenXml' NuGet package. " +
-            "Add it to ScanMaster.Core.csproj and implement DocxImporter.");
-}
-
-// -------------------------------------------------------------------------
-// EPUB — requires VersOne.Epub
-// -------------------------------------------------------------------------
-public class EpubImporter : IImporter
-{
-    public Document Import(string path, ImportOptions? options = null, Action<int, int>? progress = null)
-        => throw new NotImplementedException(
-            "EPUB import requires 'VersOne.Epub' NuGet package.");
-}
+// DocxImporter → DocxImporter.cs (real implementation)
+// EpubImporter → EpubImporter.cs (real implementation)
 
 // -------------------------------------------------------------------------
 // RTF — requires off-screen RICHEDIT or managed RTF library
@@ -50,16 +32,7 @@ public class RtfImporter : IImporter
             "load via EM_STREAMIN, then read back via EM_GETCHARFORMAT/EM_GETPARAFORMAT.");
 }
 
-// -------------------------------------------------------------------------
-// Markdown — requires Markdig
-// -------------------------------------------------------------------------
-public class MarkdownImporter : IImporter
-{
-    public Document Import(string path, ImportOptions? options = null, Action<int, int>? progress = null)
-        => throw new NotImplementedException(
-            "Markdown import requires 'Markdig' NuGet package. " +
-            "Convert MD→HTML with Markdig, then pass to HtmlImporter.");
-}
+// MarkdownImporter → MarkdownImporter.cs (real implementation)
 
 // -------------------------------------------------------------------------
 // PDF — requires Pdfium.NET or Pandoc

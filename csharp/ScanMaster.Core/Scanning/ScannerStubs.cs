@@ -22,37 +22,7 @@ using System.Threading.Tasks;
 
 namespace ScanMaster.Core.Scanning;
 
-// -------------------------------------------------------------------------
-// WIA 2.0
-// -------------------------------------------------------------------------
-public class Wia2Scanner : IScannerDevice
-{
-    public string Name      { get; }
-    public string Protocol  => "WIA2";
-    public bool   IsAvailable => true;
-
-    public Wia2Scanner(string name) => Name = name;
-
-    public static IEnumerable<IScannerDevice> GetDevices()
-    {
-        // TODO: enumerate via WIA DeviceManager
-        // var mgr = new WIA.DeviceManager();
-        // foreach (WIA.DeviceInfo info in mgr.DeviceInfos)
-        //     if (info.Type == WIA.WiaDeviceType.ScannerDeviceType)
-        //         yield return new Wia2Scanner(info.Properties["Name"].get_Value());
-        yield break;
-    }
-
-    public Task<byte[]> ScanPageAsync(ScanOptions options, CancellationToken ct = default)
-        => throw new NotImplementedException(
-            "WIA 2.0: Add 'Interop.WIA' NuGet package and implement via WIA.DeviceManager.");
-
-    public async IAsyncEnumerable<byte[]> ScanAdfAsync(ScanOptions options,
-        [EnumeratorCancellation] CancellationToken ct = default)
-    {
-        yield break;
-    }
-}
+// Wia2Scanner → Wia2Scanner.cs (real COM late-binding implementation)
 
 // -------------------------------------------------------------------------
 // WIA 1.0 (legacy)

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -12,6 +14,7 @@ using ScanMaster.App.Editor;
 using ScanMaster.App.Views;
 using ScanMaster.Core;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Speech;
 
 // Alias DOM types that clash with WPF types
 using DomBlock = ScanMaster.Core.Dom.Block;
@@ -29,6 +32,8 @@ public partial class MainWindow : Window
     private readonly List<string> _recentFiles = new();
     private bool _suppressStyleComboEvent;
     private bool _suppressZoomComboEvent;
+    private readonly SpeechManager _speech = new();
+    private CancellationTokenSource? _speechCts;
 
     // -----------------------------------------------------------------
     // Commands
@@ -124,13 +129,13 @@ public partial class MainWindow : Window
         CameraCommand            = Cmd(_ => StubDialog("Camera Capture"));
         OcrPageCommand           = Cmd(_ => StubDialog("OCR Current Page"));
         OcrAllCommand            = Cmd(_ => StubDialog("OCR All Pages"));
-        SpeakAllCommand          = Cmd(_ => StubDialog("Read All"));
-        SpeakSelectionCommand    = Cmd(_ => StubDialog("Read Selection"));
-        SpeakStopCommand         = Cmd(_ => StubDialog("Stop Speech"));
-        SpeakWordCommand         = Cmd(_ => StubDialog("Read Word"));
-        SpeakLineCommand         = Cmd(_ => StubDialog("Read Line"));
-        SpeakParagraphCommand    = Cmd(_ => StubDialog("Read Paragraph"));
-        SpeakPageCommand         = Cmd(_ => StubDialog("Read Page"));
+        SpeakAllCommand          = Cmd(_ => SpeakAll());
+        SpeakSelectionCommand    = Cmd(_ => SpeakSelection());
+        SpeakStopCommand         = Cmd(_ => StopSpeech());
+        SpeakWordCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Word));
+        SpeakLineCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Line));
+        SpeakParagraphCommand    = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
+        SpeakPageCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
         HelpCommand              = Cmd(_ => StubDialog("Help"));
         KeyboardHelpCommand      = Cmd(_ => StubDialog("Keyboard Shortcuts"));
         AboutCommand             = Cmd(_ => ShowAbout());
@@ -530,6 +535,9 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
+        _speech.Stop();
+        _speech.Dispose();
+
         foreach (TabItem ti in DocumentTabs.Items)
         {
             if (ti.Content is DocumentView { Model: { IsDirty: true } model })
@@ -624,6 +632,108 @@ public partial class MainWindow : Window
 
     private void TemplateMenuItem_Click(object sender, RoutedEventArgs e)
         => StubDialog($"Template: {(sender as MenuItem)?.Tag} — coming soon");
+
+    // -----------------------------------------------------------------
+    // Speech
+    // -----------------------------------------------------------------
+
+    private enum SpeakUnit { Word, Line, Paragraph, Page }
+
+    private void SpeakAll()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        var text = AllDocumentText(model);
+        FireAndForget(_speech.SpeakAsync(text));
+    }
+
+    private void SpeakSelection()
+    {
+        if (ActiveEditor is null) return;
+        var sel = new TextRange(
+            ActiveEditor.Selection.Start,
+            ActiveEditor.Selection.End).Text;
+        if (string.IsNullOrWhiteSpace(sel)) { SpeakAll(); return; }
+        FireAndForget(_speech.SpeakAsync(sel));
+    }
+
+    private void StopSpeech()
+    {
+        _speechCts?.Cancel();
+        _speech.Stop();
+    }
+
+    private void SpeakAtCaret(SpeakUnit unit)
+    {
+        if (ActiveEditor?.CaretPosition is not TextPointer pos) return;
+        string text = unit switch
+        {
+            SpeakUnit.Word      => GetWordAtCaret(pos),
+            SpeakUnit.Line      => GetLineAtCaret(pos),
+            SpeakUnit.Paragraph => pos.Paragraph?.ContentStart is { } ps
+                                   ? new TextRange(ps, pos.Paragraph.ContentEnd).Text
+                                   : string.Empty,
+            SpeakUnit.Page      => ActiveModel is { } m && ActiveView is { } v
+                                   ? PageText(m, v.CurrentPageIndex)
+                                   : string.Empty,
+            _ => string.Empty,
+        };
+        if (!string.IsNullOrWhiteSpace(text))
+            FireAndForget(_speech.SpeakAsync(text));
+    }
+
+    private static string GetWordAtCaret(TextPointer pos)
+    {
+        var start = pos.GetPositionAtOffset(-50, LogicalDirection.Backward) ?? pos.DocumentStart;
+        var end   = pos.GetPositionAtOffset( 50, LogicalDirection.Forward)  ?? pos.DocumentEnd;
+        var txt   = new TextRange(start, end).Text;
+        // Find the word under cursor by splitting and taking the middle token
+        var words = txt.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+        return words.FirstOrDefault() ?? string.Empty;
+    }
+
+    private static string GetLineAtCaret(TextPointer pos)
+    {
+        var lineStart = pos.GetLineStartPosition(0) ?? pos.DocumentStart;
+        var lineEnd   = lineStart.GetLineStartPosition(1) ?? pos.DocumentEnd;
+        return new TextRange(lineStart, lineEnd).Text;
+    }
+
+    private static string AllDocumentText(DocumentModel model)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var page in model.Dom.Pages)
+            foreach (var block in page.Blocks)
+            {
+                foreach (var run in block.Runs) sb.Append(run.Text);
+                sb.AppendLine();
+            }
+        return sb.ToString();
+    }
+
+    private static string PageText(DocumentModel model, int pageIdx)
+    {
+        if (pageIdx < 0 || pageIdx >= model.Dom.Pages.Count) return string.Empty;
+        var sb = new System.Text.StringBuilder();
+        foreach (var block in model.Dom.Pages[pageIdx].Blocks)
+        {
+            foreach (var run in block.Runs) sb.Append(run.Text);
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
+
+    private void FireAndForget(Task task)
+    {
+        _speechCts?.Cancel();
+        _speechCts = new CancellationTokenSource();
+        task.ContinueWith(t =>
+        {
+            if (t.IsFaulted)
+                Dispatcher.Invoke(() =>
+                    StatusFile.Text = $"Speech error: {t.Exception?.InnerException?.Message}");
+        });
+    }
 
     // -----------------------------------------------------------------
     // Utilities
