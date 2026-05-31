@@ -10,25 +10,6 @@
         <TreeView x:Name="OutlineTree"
                   AutomationProperties.Name="Document headings"
                   SelectedItemChanged="OutlineTree_SelectedItemChanged"
-                  KeyDown="OutlineTree_KeyDown">
-            <TreeView.ItemContainerStyle>
-                <Style TargetType="TreeViewItem">
-                    <Setter Property="IsExpanded" Value="True" />
-                    <Setter Property="Padding" Value="2,1" />
-                </Style>
-            </TreeView.ItemContainerStyle>
-            <TreeView.ItemTemplate>
-                <HierarchicalDataTemplate DataType="{x:Type local:OutlineItem}"
-                    xmlns:local="clr-namespace:ScanMaster.App.Views"
-                    ItemsSource="{Binding Children}">
-                    <TextBlock Text="{Binding Title}"
-                               FontSize="{Binding FontSize}"
-                               FontWeight="{Binding FontWeight}"
-                               Margin="{Binding Indent}"
-                               AutomationProperties.Name="{Binding AccessibleName}"
-                               ToolTip="{Binding ToolTipText}" />
-                </HierarchicalDataTemplate>
-            </TreeView.ItemTemplate>
-        </TreeView>
+                  KeyDown="OutlineTree_KeyDown" />
     </DockPanel>
 </UserControl>

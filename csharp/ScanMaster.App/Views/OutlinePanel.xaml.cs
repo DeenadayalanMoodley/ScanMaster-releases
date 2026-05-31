@@ -1,41 +1,26 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Automation;
+using System.Windows.Media;
 using ScanMaster.Core.Dom;
 
 namespace ScanMaster.App.Views;
 
-/// <summary>Single node in the outline tree.</summary>
-public class OutlineItem : INotifyPropertyChanged
-{
-    public string Title         { get; init; } = string.Empty;
-    public string AccessibleName { get; init; } = string.Empty;
-    public string ToolTipText   { get; init; } = string.Empty;
-    public int    PageIndex     { get; init; }
-    public int    HeadingLevel  { get; init; }
-    public double FontSize      { get; init; } = 13;
-    public FontWeight FontWeight { get; init; } = FontWeights.Normal;
-    public Thickness  Indent    { get; init; } = new Thickness(0, 0, 0, 0);
-    public List<OutlineItem> Children { get; } = new();
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-}
-
 /// <summary>
-/// Collapsible outline panel that shows heading blocks from the active document.
-/// Activating a node navigates to that page via the attached DocumentView.
+/// Collapsible outline panel showing heading blocks from the active document.
+/// Built from TreeViewItem objects in code-behind to avoid XAML type-resolution issues.
 /// </summary>
 public partial class OutlinePanel : UserControl
 {
+    // Associates each TreeViewItem with its DOM page index for navigation.
+    private readonly Dictionary<TreeViewItem, int> _pageMap = new();
     private DocumentView? _docView;
 
-    public OutlinePanel()
-    {
-        InitializeComponent();
-    }
+    public OutlinePanel() => InitializeComponent();
 
     // -----------------------------------------------------------------
     // Public API
@@ -50,103 +35,112 @@ public partial class OutlinePanel : UserControl
     public void Refresh(Document? dom)
     {
         OutlineTree.Items.Clear();
+        _pageMap.Clear();
+
         if (dom is null || dom.Pages.Count == 0)
         {
-            var empty = new TreeViewItem { Header = "(no headings)", IsEnabled = false };
-            OutlineTree.Items.Add(empty);
+            OutlineTree.Items.Add(MakeEmpty());
             return;
         }
 
-        var roots = BuildOutlineItems(dom);
-        if (roots.Count == 0)
-        {
-            var empty = new TreeViewItem { Header = "(no headings)", IsEnabled = false };
-            OutlineTree.Items.Add(empty);
-            return;
-        }
+        var roots = BuildTree(dom);
+        if (roots.Count == 0) { OutlineTree.Items.Add(MakeEmpty()); return; }
 
         foreach (var item in roots)
             OutlineTree.Items.Add(item);
     }
 
     // -----------------------------------------------------------------
-    // Build the tree
+    // Tree construction — each heading → one TreeViewItem
     // -----------------------------------------------------------------
 
-    private static List<OutlineItem> BuildOutlineItems(Document dom)
+    private List<TreeViewItem> BuildTree(Document dom)
     {
-        var roots   = new List<OutlineItem>();
-        var stack   = new List<OutlineItem>(); // stack by level
+        var roots = new List<TreeViewItem>();
+        var stack = new List<TreeViewItem>(); // ancestors by level
+        var lvlStack = new List<int>();
 
-        for (int pageIdx = 0; pageIdx < dom.Pages.Count; pageIdx++)
+        for (int pi = 0; pi < dom.Pages.Count; pi++)
         {
-            var page = dom.Pages[pageIdx];
-            foreach (var block in page.Blocks)
+            foreach (var block in dom.Pages[pi].Blocks)
             {
                 if (block.BlockKind != BlockType.Heading) continue;
+                var text = string.Concat(block.Runs.Select(r => r.Text)).Trim();
+                if (string.IsNullOrEmpty(text)) continue;
+
                 int level = Math.Clamp(block.Level, 1, 6);
+                var item  = MakeItem(text, level, pi);
 
-                var title = BlockText(block);
-                if (string.IsNullOrWhiteSpace(title)) continue;
-
-                var item = new OutlineItem
+                // Pop stack until we find a parent with a smaller level
+                while (lvlStack.Count > 0 && lvlStack[^1] >= level)
                 {
-                    Title         = title,
-                    AccessibleName = $"Heading level {level}: {title}, page {pageIdx + 1}",
-                    ToolTipText   = $"Page {pageIdx + 1}",
-                    PageIndex     = pageIdx,
-                    HeadingLevel  = level,
-                    FontSize      = LevelFontSize(level),
-                    FontWeight    = level <= 2 ? FontWeights.Bold : FontWeights.Normal,
-                    Indent        = new Thickness((level - 1) * 12, 0, 0, 0),
-                };
-
-                // Maintain a stack of ancestors so we nest correctly
-                while (stack.Count > 0 && stack[^1].HeadingLevel >= level)
                     stack.RemoveAt(stack.Count - 1);
+                    lvlStack.RemoveAt(lvlStack.Count - 1);
+                }
 
                 if (stack.Count == 0)
                     roots.Add(item);
                 else
-                    stack[^1].Children.Add(item);
+                    stack[^1].Items.Add(item);
 
                 stack.Add(item);
+                lvlStack.Add(level);
             }
         }
 
         return roots;
     }
 
-    private static string BlockText(Block b)
+    private TreeViewItem MakeItem(string text, int level, int pageIndex)
     {
-        var sb = new System.Text.StringBuilder();
-        foreach (var run in b.Runs) sb.Append(run.Text);
-        return sb.ToString().Trim();
+        double fontSize   = level switch { 1 => 13, 2 => 12, _ => 11 };
+        var    fontWeight = level <= 2 ? FontWeights.SemiBold : FontWeights.Normal;
+        double leftPad    = (level - 1) * 10.0;
+
+        var header = new TextBlock
+        {
+            Text        = text,
+            FontSize    = fontSize,
+            FontWeight  = fontWeight,
+            Margin      = new Thickness(leftPad, 0, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip     = $"Page {pageIndex + 1} — {text}",
+        };
+        AutomationProperties.SetName(header, $"Heading level {level}: {text}, page {pageIndex + 1}");
+
+        var item = new TreeViewItem
+        {
+            Header      = header,
+            IsExpanded  = true,
+            Padding     = new Thickness(1),
+        };
+
+        _pageMap[item] = pageIndex;
+        return item;
     }
 
-    private static double LevelFontSize(int level) => level switch
-    {
-        1 => 14,
-        2 => 13,
-        _ => 12,
-    };
+    private static TreeViewItem MakeEmpty() =>
+        new() { Header = "(no headings)", IsEnabled = false, Foreground = Brushes.Gray };
 
     // -----------------------------------------------------------------
     // Event handlers
     // -----------------------------------------------------------------
 
-    private void OutlineTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    private void OutlineTree_SelectedItemChanged(object sender,
+        RoutedPropertyChangedEventArgs<object> e)
     {
-        if (e.NewValue is OutlineItem item && _docView is not null)
-            _docView.NavigateToPage(item.PageIndex);
+        if (e.NewValue is TreeViewItem tvi && _pageMap.TryGetValue(tvi, out var pageIdx))
+            _docView?.NavigateToPage(pageIdx);
     }
 
     private void OutlineTree_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Return && OutlineTree.SelectedItem is OutlineItem item && _docView is not null)
+        if (e.Key == Key.Return
+            && OutlineTree.SelectedItem is TreeViewItem tvi
+            && _pageMap.TryGetValue(tvi, out var pageIdx))
         {
-            _docView.NavigateToPage(item.PageIndex);
-            _docView.Editor.Focus();
+            _docView?.NavigateToPage(pageIdx);
+            _docView?.Editor.Focus();
             e.Handled = true;
         }
     }
