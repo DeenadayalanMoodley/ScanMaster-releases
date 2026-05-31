@@ -226,7 +226,7 @@
             </MenuItem>
 
             <!-- SPEECH -->
-            <MenuItem Header="S_peech" AutomationProperties.Name="Speech menu">
+            <MenuItem Header="Spee_ch" AutomationProperties.Name="Speech menu">
                 <MenuItem Header="_Read All"          InputGestureText="Ctrl+F5"    Command="{Binding SpeakAllCommand}"       />
                 <MenuItem Header="Read from _Cursor"  InputGestureText="F5"         Command="{Binding SpeakSelectionCommand}" />
                 <MenuItem Header="_Stop"              InputGestureText="Escape"     Command="{Binding SpeakStopCommand}"      />
