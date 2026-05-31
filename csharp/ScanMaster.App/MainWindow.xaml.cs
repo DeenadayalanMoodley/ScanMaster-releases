@@ -150,6 +150,8 @@ public partial class MainWindow : Window
     public ICommand SpeakSentenceCommand    { get; }
     public ICommand SpeakParagraphCommand   { get; }
     public ICommand SpeakPageCommand        { get; }
+    public ICommand SpeechPrevCharCommand   { get; }
+    public ICommand SpeechNextCharCommand   { get; }
     public ICommand SpeechPrevWordCommand   { get; }
     public ICommand SpeechNextWordCommand   { get; }
     public ICommand SpeechPrevLineCommand   { get; }
@@ -158,6 +160,8 @@ public partial class MainWindow : Window
     public ICommand SpeechNextSentenceCommand { get; }
     public ICommand SpeechPrevParaCommand   { get; }
     public ICommand SpeechNextParaCommand   { get; }
+    public ICommand SpeechPrevPageCommand   { get; }
+    public ICommand SpeechNextPageCommand   { get; }
     public ICommand SpeechRateUpCommand     { get; }
     public ICommand SpeechRateDownCommand   { get; }
     public ICommand SpeechRateResetCommand  { get; }
@@ -309,6 +313,8 @@ public partial class MainWindow : Window
         SpeakSentenceCommand    = Cmd(_ => SpeakAtCaret(SpeakUnit.Sentence));
         SpeakParagraphCommand   = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
         SpeakPageCommand        = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
+        SpeechPrevCharCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevChar));
+        SpeechNextCharCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.NextChar));
         SpeechPrevWordCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevWord));
         SpeechNextWordCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.NextWord));
         SpeechPrevLineCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevLine));
@@ -317,6 +323,8 @@ public partial class MainWindow : Window
         SpeechNextSentenceCommand= Cmd(_ => NavigateAndSpeak(NavigateUnit.NextSentence));
         SpeechPrevParaCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.PrevPara));
         SpeechNextParaCommand   = Cmd(_ => NavigateAndSpeak(NavigateUnit.NextPara));
+        SpeechPrevPageCommand   = Cmd(_ => SpeechNavigatePage(-1));
+        SpeechNextPageCommand   = Cmd(_ => SpeechNavigatePage(+1));
         SpeechRateUpCommand     = Cmd(_ => AdjustSpeechRate(+10));
         SpeechRateDownCommand   = Cmd(_ => AdjustSpeechRate(-10));
         SpeechRateResetCommand  = Cmd(_ => ResetSpeechRate());
@@ -1251,27 +1259,38 @@ public partial class MainWindow : Window
 
     private enum NavigateUnit
     {
-        PrevWord, NextWord, PrevLine, NextLine,
-        PrevSentence, NextSentence, PrevPara, NextPara,
+        PrevChar, NextChar,
+        PrevWord, NextWord,
+        PrevLine, NextLine,
+        PrevSentence, NextSentence,
+        PrevPara, NextPara,
     }
 
     private void NavigateAndSpeak(NavigateUnit unit)
     {
         if (ActiveEditor is null) return;
-        var cmd = unit switch
+        var (editCmd, speakUnit) = unit switch
         {
-            NavigateUnit.PrevWord     => EditingCommands.MoveLeftByWord,
-            NavigateUnit.NextWord     => EditingCommands.MoveRightByWord,
-            NavigateUnit.PrevLine     => EditingCommands.MoveUpByLine,
-            NavigateUnit.NextLine     => EditingCommands.MoveDownByLine,
-            NavigateUnit.PrevPara     => EditingCommands.MoveUpByParagraph,
-            NavigateUnit.NextPara     => EditingCommands.MoveDownByParagraph,
-            NavigateUnit.PrevSentence => EditingCommands.MoveUpByLine,   // closest approximation
-            NavigateUnit.NextSentence => EditingCommands.MoveDownByLine,
-            _                         => null,
+            NavigateUnit.PrevChar     => (EditingCommands.MoveLeftByCharacter,  SpeakUnit.Char),
+            NavigateUnit.NextChar     => (EditingCommands.MoveRightByCharacter, SpeakUnit.Char),
+            NavigateUnit.PrevWord     => (EditingCommands.MoveLeftByWord,       SpeakUnit.Word),
+            NavigateUnit.NextWord     => (EditingCommands.MoveRightByWord,      SpeakUnit.Word),
+            NavigateUnit.PrevLine     => (EditingCommands.MoveUpByLine,         SpeakUnit.Line),
+            NavigateUnit.NextLine     => (EditingCommands.MoveDownByLine,       SpeakUnit.Line),
+            NavigateUnit.PrevSentence => (EditingCommands.MoveUpByLine,         SpeakUnit.Sentence),
+            NavigateUnit.NextSentence => (EditingCommands.MoveDownByLine,       SpeakUnit.Sentence),
+            NavigateUnit.PrevPara     => (EditingCommands.MoveUpByParagraph,    SpeakUnit.Paragraph),
+            NavigateUnit.NextPara     => (EditingCommands.MoveDownByParagraph,  SpeakUnit.Paragraph),
+            _                         => ((RoutedUICommand?)null,               SpeakUnit.Word),
         };
-        cmd?.Execute(null, ActiveEditor);
-        SpeakAtCaret(SpeakUnit.Word);
+        editCmd?.Execute(null, ActiveEditor);
+        SpeakAtCaret(speakUnit);
+    }
+
+    private void SpeechNavigatePage(int direction)
+    {
+        GoToPage((ActiveView?.CurrentPageIndex ?? 0) + direction);
+        SpeakAtCaret(SpeakUnit.Page);
     }
 
     private void AdjustSpeechPitch(int delta)

@@ -227,35 +227,50 @@
 
             <!-- SPEECH -->
             <MenuItem Header="Spee_ch" AutomationProperties.Name="Speech menu">
-                <MenuItem Header="_Read All"          InputGestureText="Ctrl+F5"    Command="{Binding SpeakAllCommand}"       />
-                <MenuItem Header="Read from _Cursor"  InputGestureText="F5"         Command="{Binding SpeakSelectionCommand}" />
-                <MenuItem Header="_Stop"              InputGestureText="Escape"     Command="{Binding SpeakStopCommand}"      />
-                <MenuItem Header="_Pause / Resume"    InputGestureText="Ctrl+Space" Command="{Binding SpeechPauseCommand}"    />
-                <Separator />
-                <MenuItem Header="Read _Character"    Command="{Binding SpeakCharCommand}"     />
-                <MenuItem Header="Read _Word"         Command="{Binding SpeakWordCommand}"     />
-                <MenuItem Header="Read _Line"         Command="{Binding SpeakLineCommand}"     />
-                <MenuItem Header="Read Se_ntence"     Command="{Binding SpeakSentenceCommand}" />
-                <MenuItem Header="Read _Paragraph"    Command="{Binding SpeakParagraphCommand}" />
-                <MenuItem Header="Read _Page"         Command="{Binding SpeakPageCommand}"     />
+                <MenuItem Header="_Read All"         InputGestureText="Ctrl+F5"    Command="{Binding SpeakAllCommand}"       />
+                <MenuItem Header="Read from _Cursor" InputGestureText="F5"         Command="{Binding SpeakSelectionCommand}" />
+                <MenuItem Header="_Stop"             InputGestureText="Escape"     Command="{Binding SpeakStopCommand}"      />
+                <MenuItem Header="_Pause / Resume"   InputGestureText="Ctrl+Space" Command="{Binding SpeechPauseCommand}"    />
                 <Separator />
                 <MenuItem Header="_Navigate">
-                    <MenuItem Header="Previous _Word"      InputGestureText="Alt+Left"      Command="{Binding SpeechPrevWordCommand}"      />
-                    <MenuItem Header="Next _Word"          InputGestureText="Alt+Right"     Command="{Binding SpeechNextWordCommand}"      />
-                    <MenuItem Header="Previous _Line"      InputGestureText="Alt+Up"        Command="{Binding SpeechPrevLineCommand}"      />
-                    <MenuItem Header="Next L_ine"          InputGestureText="Alt+Down"      Command="{Binding SpeechNextLineCommand}"      />
-                    <MenuItem Header="Previous Se_ntence"  InputGestureText="Ctrl+Shift+["  Command="{Binding SpeechPrevSentenceCommand}" />
-                    <MenuItem Header="Next Sente_nce"      InputGestureText="Ctrl+Shift+]"  Command="{Binding SpeechNextSentenceCommand}" />
-                    <MenuItem Header="Previous Para_graph" InputGestureText="Ctrl+Shift+{"  Command="{Binding SpeechPrevParaCommand}"     />
-                    <MenuItem Header="Next Paragr_aph"     InputGestureText="Ctrl+Shift+}"  Command="{Binding SpeechNextParaCommand}"     />
+                    <MenuItem Header="_Character">
+                        <MenuItem Header="_Previous Character" InputGestureText="Alt+Left"  Command="{Binding SpeechPrevCharCommand}"    />
+                        <MenuItem Header="_Current Character"                                Command="{Binding SpeakCharCommand}"         />
+                        <MenuItem Header="_Next Character"     InputGestureText="Alt+Right" Command="{Binding SpeechNextCharCommand}"    />
+                    </MenuItem>
+                    <MenuItem Header="_Word">
+                        <MenuItem Header="_Previous Word"  InputGestureText="Ctrl+Alt+Left"  Command="{Binding SpeechPrevWordCommand}" />
+                        <MenuItem Header="_Current Word"                                      Command="{Binding SpeakWordCommand}"      />
+                        <MenuItem Header="_Next Word"       InputGestureText="Ctrl+Alt+Right" Command="{Binding SpeechNextWordCommand}" />
+                    </MenuItem>
+                    <MenuItem Header="_Line">
+                        <MenuItem Header="_Previous Line"  InputGestureText="Alt+Up"   Command="{Binding SpeechPrevLineCommand}" />
+                        <MenuItem Header="_Current Line"                                Command="{Binding SpeakLineCommand}"     />
+                        <MenuItem Header="_Next Line"      InputGestureText="Alt+Down" Command="{Binding SpeechNextLineCommand}" />
+                    </MenuItem>
+                    <MenuItem Header="_Sentence">
+                        <MenuItem Header="_Previous Sentence" InputGestureText="Ctrl+Shift+[" Command="{Binding SpeechPrevSentenceCommand}" />
+                        <MenuItem Header="_Current Sentence"                                   Command="{Binding SpeakSentenceCommand}"      />
+                        <MenuItem Header="_Next Sentence"     InputGestureText="Ctrl+Shift+]" Command="{Binding SpeechNextSentenceCommand}" />
+                    </MenuItem>
+                    <MenuItem Header="_Paragraph">
+                        <MenuItem Header="_Previous Paragraph" InputGestureText="Ctrl+Shift+{" Command="{Binding SpeechPrevParaCommand}"    />
+                        <MenuItem Header="_Current Paragraph"                                   Command="{Binding SpeakParagraphCommand}"   />
+                        <MenuItem Header="_Next Paragraph"     InputGestureText="Ctrl+Shift+}" Command="{Binding SpeechNextParaCommand}"    />
+                    </MenuItem>
+                    <MenuItem Header="P_age">
+                        <MenuItem Header="_Previous Page" Command="{Binding SpeechPrevPageCommand}" />
+                        <MenuItem Header="_Current Page"  Command="{Binding SpeakPageCommand}"      />
+                        <MenuItem Header="_Next Page"     Command="{Binding SpeechNextPageCommand}"  />
+                    </MenuItem>
                 </MenuItem>
                 <Separator />
                 <MenuItem Header="_Rate">
-                    <MenuItem Header="_Increase Rate" InputGestureText="Ctrl+]"  Command="{Binding SpeechRateUpCommand}"    />
-                    <MenuItem Header="_Decrease Rate" InputGestureText="Ctrl+["  Command="{Binding SpeechRateDownCommand}"  />
-                    <MenuItem Header="_Reset Rate"                                Command="{Binding SpeechRateResetCommand}" />
+                    <MenuItem Header="_Increase Rate" InputGestureText="Ctrl+]" Command="{Binding SpeechRateUpCommand}"    />
+                    <MenuItem Header="_Decrease Rate" InputGestureText="Ctrl+[" Command="{Binding SpeechRateDownCommand}"  />
+                    <MenuItem Header="_Reset Rate"                               Command="{Binding SpeechRateResetCommand}" />
                     <Separator />
-                    <MenuItem Header="Set _Absolute Rate…"                        Command="{Binding SpeechRateSetCommand}"   />
+                    <MenuItem Header="Set _Absolute Rate…"                       Command="{Binding SpeechRateSetCommand}"   />
                 </MenuItem>
                 <MenuItem Header="_Volume">
                     <MenuItem Header="_Increase Volume" InputGestureText="Ctrl+Shift+]" Command="{Binding SpeechVolumeUpCommand}"    />
