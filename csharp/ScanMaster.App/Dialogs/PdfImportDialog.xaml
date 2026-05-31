@@ -11,9 +11,12 @@
                    FontWeight="SemiBold"
                    AutomationProperties.LiveSetting="Assertive" />
 
-        <!-- Import method — single GroupName so arrow keys navigate within group -->
+        <!-- Import method — TabNavigation="Once" makes the whole group one tab stop;
+             arrow keys then select within it (standard Windows radio button behaviour) -->
         <GroupBox Header="Import _method" Margin="0,0,0,10">
-            <StackPanel Margin="8,4,8,8">
+            <StackPanel Margin="8,4,8,8"
+                        KeyboardNavigation.TabNavigation="Once"
+                        KeyboardNavigation.DirectionalNavigation="Contained">
                 <RadioButton x:Name="RbAuto"
                              Content="_Automatic (detect text vs image)"
                              GroupName="ImportMethod" Margin="0,4,0,0"
@@ -70,9 +73,11 @@
             </ComboBox>
         </Grid>
 
-        <!-- Destination — separate GroupName from ImportMethod -->
+        <!-- Destination — same tab-group treatment -->
         <GroupBox Header="Place pages _in" Margin="0,0,0,14">
-            <StackPanel Margin="8,4,8,8">
+            <StackPanel Margin="8,4,8,8"
+                        KeyboardNavigation.TabNavigation="Once"
+                        KeyboardNavigation.DirectionalNavigation="Contained">
                 <RadioButton x:Name="RbNewDoc"  Content="_New document"
                              GroupName="Destination" IsChecked="True" Margin="0,4,0,0" />
                 <RadioButton x:Name="RbAppend"  Content="_Append to current document"
