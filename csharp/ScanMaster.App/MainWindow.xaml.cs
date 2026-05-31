@@ -534,10 +534,15 @@ public partial class MainWindow : Window
         {
             var targetModel = ActiveModel;
             var targetView  = ActiveView;                       // capture before background task
-            int originalCount = targetModel.Dom.Pages.Count;
+
+            // If the document is a pristine untitled blank, the single empty page is
+            // just a placeholder — replace it entirely so PDF pages start at page 1.
+            bool replacingBlank = targetModel.FilePath is null && !targetModel.IsDirty;
+            int originalCount   = replacingBlank ? 0 : targetModel.Dom.Pages.Count;
 
             // Flush any unsaved edits in the editor into the DOM before we modify it.
-            targetView?.SaveCurrentPage();
+            if (!replacingBlank)
+                targetView?.SaveCurrentPage();
 
             Task.Run(() =>
             {
@@ -550,11 +555,13 @@ public partial class MainWindow : Window
 
                     Dispatcher.Invoke(() =>
                     {
-                        var combined = targetModel.Dom with
-                        {
-                            Pages = new List<DomPage>(targetModel.Dom.Pages)
-                                        .Concat(dom.Pages).ToList(),
-                        };
+                        // For a blank untitled document use the PDF pages directly;
+                        // for a real document concatenate after the existing pages.
+                        var newPages = replacingBlank
+                            ? dom.Pages.ToList()
+                            : new List<DomPage>(targetModel.Dom.Pages).Concat(dom.Pages).ToList();
+
+                        var combined = targetModel.Dom with { Pages = newPages };
                         targetModel.ReplaceDocument(combined);
                         targetModel.MarkDirty();
 
@@ -562,9 +569,8 @@ public partial class MainWindow : Window
                         // whatever tab happens to be active right now.
                         targetView?.LoadCurrentPage();
 
-                        // Navigate to the first newly appended page so the user
-                        // can immediately start reading the new content.
-                        if (dom.Pages.Count > 0 && originalCount < combined.Pages.Count)
+                        // Navigate to the first newly inserted page.
+                        if (dom.Pages.Count > 0)
                             targetView?.NavigateToPage(originalCount);
 
                         // Only refresh sidebar/title when this model is still active.
@@ -576,7 +582,7 @@ public partial class MainWindow : Window
 
                         // Announce result — live region picks this up for NVDA.
                         StatusFile.Text =
-                            $"Appended {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
+                            $"Imported {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
                             $"Document now has {combined.Pages.Count} pages.";
                     });
                 }
