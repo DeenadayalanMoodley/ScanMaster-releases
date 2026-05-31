@@ -1,0 +1,190 @@
+// ScanMaster document object model.
+// Mirrors the hierarchy in scan_master/dom.py:
+//   Document > Page > Block > Run
+// All records are immutable; builders use with-expressions or init setters.
+
+using System;
+using System.Collections.Generic;
+
+namespace ScanMaster.Core.Dom;
+
+// ---------------------------------------------------------------------------
+// Namespaces
+// ---------------------------------------------------------------------------
+public static class Ns
+{
+    public const string Doc  = "https://scanmaster.app/ns/doc/2";
+    public const string Ssml = "http://www.w3.org/2001/10/synthesis";
+}
+
+// ---------------------------------------------------------------------------
+// Run — inline text span with character formatting + optional SSML annotation
+// ---------------------------------------------------------------------------
+public record Run
+{
+    public string Text          { get; init; } = string.Empty;
+
+    // Character formatting
+    public bool   Bold          { get; init; }
+    public bool   Italic        { get; init; }
+    public bool   Underline     { get; init; }
+    public bool   Strikethrough { get; init; }
+    public bool   Superscript   { get; init; }
+    public bool   Subscript     { get; init; }
+    public string? FontFace     { get; init; }
+    public int?   FontSize      { get; init; }   // half-points
+    public string? Colour       { get; init; }   // "#RRGGBB"
+    public string? Highlight    { get; init; }   // "#RRGGBB"
+
+    // Locale / bidi
+    public string? Lang      { get; init; }      // BCP-47
+    public string? Direction { get; init; }      // "ltr" | "rtl" | "auto"
+
+    // SSML
+    public string?              SsmlTag   { get; init; }
+    public Dictionary<string, string>? SsmlAttrs { get; init; }
+}
+
+// ---------------------------------------------------------------------------
+// BlockType
+// ---------------------------------------------------------------------------
+public enum BlockType
+{
+    Paragraph,
+    Heading,
+    List,
+    Code,
+    Quote,
+    Image,
+    Table,
+    Break,
+}
+
+// ---------------------------------------------------------------------------
+// Block — paragraph-level element
+// ---------------------------------------------------------------------------
+public record Block
+{
+    public BlockType BlockKind  { get; init; } = BlockType.Paragraph;
+    public string    Style      { get; init; } = "Normal";
+    public int       Level      { get; init; } = 1;     // heading 1-6; list nesting 1-9
+    public string    Alignment  { get; init; } = "left"; // left|center|right|justify
+
+    // Indentation / spacing (twips)
+    public int IndentLeft   { get; init; }
+    public int IndentRight  { get; init; }
+    public int IndentFirst  { get; init; }
+    public int SpaceBefore  { get; init; }
+    public int SpaceAfter   { get; init; }
+    public int LineSpacing  { get; init; }  // 0 = auto
+
+    // List metadata
+    public bool   IsOrdered    { get; init; }
+    public string ListStyle    { get; init; } = "bullet"; // bullet|arabic|lcletter|ucletter|lcroman|ucroman
+    public int    ListStart    { get; init; } = 1;
+
+    // Locale / bidi
+    public string? Lang      { get; init; }
+    public string? Direction { get; init; }
+
+    // Image fields (BlockKind == Image)
+    public string? ImagePath   { get; init; }
+    public string? ImageAlt    { get; init; }
+    public int?    ImageWidth  { get; init; }
+    public int?    ImageHeight { get; init; }
+
+    // Table: rows[row][col] = list of blocks (nested content)
+    public List<List<List<Block>>>? TableRows { get; init; }
+
+    // Break type (BlockKind == Break)
+    public string BreakType { get; init; } = "page"; // page|section|column
+
+    // Inline content
+    public List<Run> Runs { get; init; } = new();
+}
+
+// ---------------------------------------------------------------------------
+// PageLayout
+// ---------------------------------------------------------------------------
+public record PageLayout
+{
+    public string PaperSize   { get; init; } = "A4";    // A4|Letter|Legal|Custom
+    public int    Width       { get; init; } = 11906;   // twips
+    public int    Height      { get; init; } = 16838;   // twips
+    public int    MarginTop   { get; init; } = 1440;
+    public int    MarginBottom{ get; init; } = 1440;
+    public int    MarginLeft  { get; init; } = 1800;
+    public int    MarginRight { get; init; } = 1800;
+    public bool   Landscape   { get; init; }
+    public int    Columns     { get; init; } = 1;
+    public int    ColumnGap   { get; init; } = 720;
+
+    public static readonly PageLayout A4 = new();
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+public record Page
+{
+    public int          Number       { get; init; } = 1;
+    public string       NumberFormat { get; init; } = "arabic";
+    public int?         NumberStart  { get; init; }
+    public PageLayout?  Layout       { get; init; }
+    public string?      ImagePath    { get; init; }
+    public string?      Lang         { get; init; }
+    public string?      Direction    { get; init; }
+
+    public List<Block> Header { get; init; } = new();
+    public List<Block> Footer { get; init; } = new();
+    public List<Block> Blocks { get; init; } = new();
+}
+
+// ---------------------------------------------------------------------------
+// Style — named paragraph / character style
+// ---------------------------------------------------------------------------
+public record Style
+{
+    public string  Name        { get; init; } = "Normal";
+    public string? BasedOn     { get; init; }
+    public bool?   Bold        { get; init; }
+    public bool?   Italic      { get; init; }
+    public bool?   Underline   { get; init; }
+    public string? FontFace    { get; init; }
+    public int?    FontSize    { get; init; }   // half-points
+    public string? Colour      { get; init; }
+    public string? Alignment   { get; init; }
+    public int?    SpaceBefore { get; init; }
+    public int?    SpaceAfter  { get; init; }
+    public int?    LineSpacing { get; init; }
+    public int?    IndentLeft  { get; init; }
+    public int?    IndentRight { get; init; }
+    public int?    IndentFirst { get; init; }
+}
+
+// ---------------------------------------------------------------------------
+// DocumentMetadata
+// ---------------------------------------------------------------------------
+public record DocumentMetadata
+{
+    public string    Title       { get; init; } = string.Empty;
+    public string    Author      { get; init; } = string.Empty;
+    public string    Subject     { get; init; } = string.Empty;
+    public string    Keywords    { get; init; } = string.Empty;
+    public string    Description { get; init; } = string.Empty;
+    public string    Lang        { get; init; } = "en";
+    public DateTime  CreatedAt   { get; init; } = DateTime.UtcNow;
+    public DateTime  ModifiedAt  { get; init; } = DateTime.UtcNow;
+}
+
+// ---------------------------------------------------------------------------
+// Document — root of the in-memory model
+// ---------------------------------------------------------------------------
+public record Document
+{
+    public DocumentMetadata         Metadata   { get; init; } = new();
+    public PageLayout               PageLayout { get; init; } = PageLayout.A4;
+    public Dictionary<string, Style> Styles    { get; init; } = BuiltinStyles.CreateDefault();
+    public List<Page>               Pages      { get; init; } = new();
+    public Dictionary<string, byte[]> ImageData { get; init; } = new();
+}

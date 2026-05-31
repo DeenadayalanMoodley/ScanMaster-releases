@@ -1,0 +1,40 @@
+<Window x:Class="ScanMaster.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:editor="clr-namespace:ScanMaster.App.Editor"
+        Title="ScanMaster" Height="600" Width="1000"
+        AutomationProperties.Name="ScanMaster Word Processor">
+
+    <DockPanel>
+        <!-- Toolbar -->
+        <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Formatting Toolbar">
+            <Button Content="Bold"   Command="EditingCommands.ToggleBold"   AutomationProperties.Name="Bold" />
+            <Button Content="Italic" Command="EditingCommands.ToggleItalic" AutomationProperties.Name="Italic" />
+            <Separator />
+            <ComboBox x:Name="StyleCombo" Width="130" AutomationProperties.Name="Paragraph Style"
+                      SelectionChanged="StyleCombo_SelectionChanged">
+                <ComboBoxItem Content="Normal"    />
+                <ComboBoxItem Content="Heading 1" />
+                <ComboBoxItem Content="Heading 2" />
+                <ComboBoxItem Content="Heading 3" />
+                <ComboBoxItem Content="Heading 4" />
+                <ComboBoxItem Content="Heading 5" />
+                <ComboBoxItem Content="Heading 6" />
+                <ComboBoxItem Content="Quote"     />
+                <ComboBoxItem Content="Code"      />
+            </ComboBox>
+        </ToolBar>
+
+        <!-- Status bar -->
+        <StatusBar DockPanel.Dock="Bottom" AutomationProperties.Name="Status Bar">
+            <StatusBarItem>
+                <TextBlock x:Name="StatusText" Text="Ready" />
+            </StatusBarItem>
+        </StatusBar>
+
+        <!-- Document editor -->
+        <editor:ScanMasterRichTextBox x:Name="DocEditor"
+            AutomationProperties.Name="Document Editor"
+            SelectionChanged="DocEditor_SelectionChanged" />
+    </DockPanel>
+</Window>

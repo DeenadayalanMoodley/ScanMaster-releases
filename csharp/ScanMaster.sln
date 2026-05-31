@@ -1,0 +1,40 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.App", "ScanMaster.App\ScanMaster.App.csproj", "{01CE5B37-8084-4B9F-B894-7F163EABF50E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Core", "ScanMaster.Core\ScanMaster.Core.csproj", "{751FB219-4B12-4F82-B59C-5851BF5563A1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Accessibility", "ScanMaster.Accessibility\ScanMaster.Accessibility.csproj", "{C4F2BE9F-4E7E-498D-8B2B-0055D281B3CE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Tests", "ScanMaster.Tests\ScanMaster.Tests.csproj", "{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{01CE5B37-8084-4B9F-B894-7F163EABF50E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{01CE5B37-8084-4B9F-B894-7F163EABF50E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{01CE5B37-8084-4B9F-B894-7F163EABF50E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{01CE5B37-8084-4B9F-B894-7F163EABF50E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{751FB219-4B12-4F82-B59C-5851BF5563A1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{751FB219-4B12-4F82-B59C-5851BF5563A1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{751FB219-4B12-4F82-B59C-5851BF5563A1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{751FB219-4B12-4F82-B59C-5851BF5563A1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C4F2BE9F-4E7E-498D-8B2B-0055D281B3CE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C4F2BE9F-4E7E-498D-8B2B-0055D281B3CE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C4F2BE9F-4E7E-498D-8B2B-0055D281B3CE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C4F2BE9F-4E7E-498D-8B2B-0055D281B3CE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EDA7E193-DEC8-46B5-9C7E-58FAF7012700}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal
