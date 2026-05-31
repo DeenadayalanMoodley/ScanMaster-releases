@@ -403,7 +403,28 @@ public partial class MainWindow : Window
         foreach (var p in _prefs.GetRecentFiles())
             AddRecentFile(p);
 
+        // Keep the StatusBar's UIA Name in sync with all status text fields so
+        // NVDA+End (read status bar) always reads the full current status.
+        var textProp = System.ComponentModel.DependencyPropertyDescriptor
+            .FromProperty(System.Windows.Controls.TextBlock.TextProperty,
+                          typeof(System.Windows.Controls.TextBlock));
+        foreach (var tb in new[]
+            { StatusPage, StatusStyle, StatusWords, StatusSpeech, StatusFile })
+        {
+            var captured = tb;
+            textProp.AddValueChanged(captured, (_, _) => UpdateStatusBarName());
+        }
+
         NewDocument();
+    }
+
+    private void UpdateStatusBarName()
+    {
+        var parts = new[]
+            { StatusPage.Text, StatusStyle.Text, StatusWords.Text, StatusFile.Text }
+            .Where(t => !string.IsNullOrWhiteSpace(t));
+        System.Windows.Automation.AutomationProperties.SetName(
+            MainStatusBar, string.Join(", ", parts));
     }
 
     // -----------------------------------------------------------------
@@ -601,6 +622,9 @@ public partial class MainWindow : Window
 
         AddTab(liveModel);
         AddRecentFile(path);
+        // Capture the view NOW (while liveModel's tab is selected) so the callback
+        // always appends to the correct DocumentView even if the user switches tabs.
+        var liveView = ActiveView;
 
         Task.Run(() =>
         {
@@ -618,13 +642,14 @@ public partial class MainWindow : Window
                             Pages = new List<DomPage> { page },
                         });
                         firstPage = false;
-                        ActiveView?.LoadCurrentPage(); // full load for page 1
+                        liveView?.LoadCurrentPage(); // full load for page 1
                     }
                     else
                     {
                         liveModel.AppendPage(page);
-                        // Append incrementally to the FlowDocument without a full rebuild
-                        ActiveView?.AppendPageToView(page);
+                        // Append paragraphs directly to the live FlowDocument —
+                        // no full rebuild, so pages appear as each one finishes OCR.
+                        liveView?.AppendPageToView(page);
                     }
                     RefreshPageSidebar();
                 });

@@ -61,10 +61,23 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     {
         AutomationProperties.SetName(this, "Document Editor");
         IsUndoEnabled = true;
-        UndoLimit     = -1;   // unlimited undo history
+        UndoLimit     = -1;
         AcceptsReturn = true;
-        AcceptsTab    = true; // Tab inserts a tab stop; F6 handles pane switching
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+    }
+
+    // PreviewKeyDown tunnels from Window → this control, so it fires before
+    // any parent's (TabControl, Window) key handling.
+    protected override void OnPreviewKeyDown(System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Tab && !IsReadOnly)
+        {
+            // Insert a tab character at the caret position.
+            CaretPosition.InsertTextInRun("\t");
+            e.Handled = true; // prevent focus-navigation
+            return;
+        }
+        base.OnPreviewKeyDown(e);
     }
 
     // -----------------------------------------------------------------

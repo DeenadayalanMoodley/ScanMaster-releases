@@ -402,29 +402,33 @@
         </ToolBar>
 
         <!-- ===== Status bar =============================================== -->
-        <!-- Focusable so F6 can navigate here; NVDA+End also finds ControlType.StatusBar -->
+        <!--
+            AutomationProperties.Name is kept empty here; it is set dynamically in
+            UpdateStatusBarName() so that NVDA+End (read status bar) reads the full
+            live status text instead of a static label.
+            Focusable="True" lets F6 land here; NVDA can then use standard review
+            commands to read the individual items.
+        -->
         <StatusBar x:Name="MainStatusBar" DockPanel.Dock="Bottom"
-                   AutomationProperties.Name="Status Bar"
                    Focusable="True" KeyboardNavigation.TabIndex="100">
-            <StatusBarItem AutomationProperties.Name="Page">
+            <StatusBarItem>
                 <TextBlock x:Name="StatusPage"  Text="Page 1 of 1"
                            AutomationProperties.LiveSetting="Polite" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem AutomationProperties.Name="Style">
+            <StatusBarItem>
                 <TextBlock x:Name="StatusStyle" Text="Normal" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem AutomationProperties.Name="Word count">
+            <StatusBarItem>
                 <TextBlock x:Name="StatusWords" Text="0 words" />
             </StatusBarItem>
             <Separator />
-            <StatusBarItem AutomationProperties.Name="Speech">
+            <StatusBarItem>
                 <TextBlock x:Name="StatusSpeech" Text="" />
             </StatusBarItem>
             <Separator />
-            <!-- Primary status region — NVDA announces changes here automatically -->
-            <StatusBarItem AutomationProperties.Name="Status">
+            <StatusBarItem>
                 <TextBlock x:Name="StatusFile"  Text="Ready"
                            AutomationProperties.LiveSetting="Polite" />
             </StatusBarItem>

@@ -1,36 +1,43 @@
 <Window x:Class="ScanMaster.App.Dialogs.PdfImportDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Import PDF" SizeToContent="Height" Width="440" ResizeMode="NoResize"
+        Title="Import PDF" SizeToContent="Height" Width="460" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         AutomationProperties.Name="Import PDF dialog">
     <StackPanel Margin="16">
 
-        <!-- Page count info -->
+        <!-- Page count info — live region so NVDA reads it when dialog opens -->
         <TextBlock x:Name="InfoLabel" TextWrapping="Wrap" Margin="0,0,0,12"
-                   AutomationProperties.Name="PDF page count information" />
+                   FontWeight="SemiBold"
+                   AutomationProperties.LiveSetting="Assertive" />
 
-        <!-- Import method -->
-        <GroupBox Header="Import method" Margin="0,0,0,10"
-                  AutomationProperties.Name="Import method">
+        <!-- Import method — single GroupName so arrow keys navigate within group -->
+        <GroupBox Header="Import _method" Margin="0,0,0,10">
             <StackPanel Margin="8,4,8,8">
-                <RadioButton x:Name="RbAuto"      Content="_Automatic (detect text vs image)" Margin="0,4,0,0"
-                             AutomationProperties.Name="Automatic" />
-                <RadioButton x:Name="RbText"      Content="_Text extraction (fast, for searchable PDFs)" Margin="0,4,0,0"
-                             AutomationProperties.Name="Text extraction" />
-                <RadioButton x:Name="RbWindowsOcr" Content="_Windows OCR (built-in, no install needed)" Margin="0,4,0,0"
-                             AutomationProperties.Name="Windows OCR"
+                <RadioButton x:Name="RbAuto"
+                             Content="_Automatic (detect text vs image)"
+                             GroupName="ImportMethod" Margin="0,4,0,0"
                              Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
-                <RadioButton x:Name="RbTesseract" Content="T_esseract OCR (requires tools\tesseract\)" Margin="0,4,0,0"
-                             AutomationProperties.Name="Tesseract OCR"
+                <RadioButton x:Name="RbText"
+                             Content="_Text extraction (fast, for searchable PDFs)"
+                             GroupName="ImportMethod" Margin="0,4,0,0"
                              Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
-                <RadioButton x:Name="RbPaddle"    Content="_PaddleOCR (requires paddle_ocr in PATH)" Margin="0,4,0,0"
-                             AutomationProperties.Name="PaddleOCR"
+                <RadioButton x:Name="RbWindowsOcr"
+                             Content="_Windows OCR (built-in, no install needed)"
+                             GroupName="ImportMethod" Margin="0,4,0,0"
+                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
+                <RadioButton x:Name="RbTesseract"
+                             Content="T_esseract OCR (requires tools\tesseract\)"
+                             GroupName="ImportMethod" Margin="0,4,0,0"
+                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
+                <RadioButton x:Name="RbPaddle"
+                             Content="_PaddleOCR (requires tools\paddleocr\)"
+                             GroupName="ImportMethod" Margin="0,4,0,0"
                              Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
             </StackPanel>
         </GroupBox>
 
-        <!-- OCR options (shown only when an OCR method is selected) -->
+        <!-- OCR options — enabled only when an OCR engine is selected -->
         <Grid x:Name="OcrOptionsPanel" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
@@ -39,10 +46,11 @@
                 <ColumnDefinition Width="16" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="80" />
+                <ColumnDefinition Width="90" />
             </Grid.ColumnDefinitions>
 
-            <Label Grid.Column="0" Content="OCR _language:" Target="{Binding ElementName=LangCombo}"
+            <Label Grid.Column="0" x:Name="LangLabel"
+                   Content="OCR _language:" Target="{Binding ElementName=LangCombo}"
                    VerticalAlignment="Center" />
             <ComboBox Grid.Column="2" x:Name="LangCombo"
                       AutomationProperties.Name="OCR language"
@@ -53,26 +61,29 @@
             <ComboBox Grid.Column="6" x:Name="DpiCombo"
                       AutomationProperties.Name="Render DPI">
                 <ComboBoxItem Content="75"  />
-                <ComboBoxItem Content="150" IsSelected="True" />
-                <ComboBoxItem Content="300" />
+                <ComboBoxItem Content="100" />
+                <ComboBoxItem Content="150" />
+                <ComboBoxItem Content="200" />
+                <ComboBoxItem Content="300" IsSelected="True" />
+                <ComboBoxItem Content="400" />
+                <ComboBoxItem Content="600" />
             </ComboBox>
         </Grid>
 
-        <!-- Destination -->
-        <GroupBox Header="Place pages in" Margin="0,0,0,14"
-                  AutomationProperties.Name="Destination">
+        <!-- Destination — separate GroupName from ImportMethod -->
+        <GroupBox Header="Place pages _in" Margin="0,0,0,14">
             <StackPanel Margin="8,4,8,8">
-                <RadioButton x:Name="RbNewDoc"    Content="_New document" IsChecked="True" Margin="0,4,0,0"
-                             AutomationProperties.Name="New document" />
-                <RadioButton x:Name="RbAppend"    Content="_Append to current document" Margin="0,4,0,0"
-                             AutomationProperties.Name="Append to current document" />
+                <RadioButton x:Name="RbNewDoc"  Content="_New document"
+                             GroupName="Destination" IsChecked="True" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbAppend"  Content="_Append to current document"
+                             GroupName="Destination" Margin="0,4,0,0" />
             </StackPanel>
         </GroupBox>
 
         <!-- Buttons -->
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="_Import" IsDefault="True" Width="80" Click="Import_Click" />
-            <Button Content="Cancel" IsCancel="True"  Width="80" Margin="8,0,0,0" />
+            <Button Content="Cancel"  IsCancel="True"  Width="80" Margin="8,0,0,0" />
         </StackPanel>
     </StackPanel>
 </Window>
