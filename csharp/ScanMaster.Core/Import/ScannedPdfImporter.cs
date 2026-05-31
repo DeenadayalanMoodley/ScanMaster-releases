@@ -26,10 +26,17 @@ public class ScannedPdfImporter : IImporter
 
     public Document Import(string path, ImportOptions? options = null,
         Action<int, int>? progress = null)
+        => Import(path, options, progress, onPage: null);
+
+    /// <summary>
+    /// Overload that fires <paramref name="onPage"/> for every completed page so the
+    /// caller can update the UI incrementally without waiting for the full import.
+    /// </summary>
+    public Document Import(string path, ImportOptions? options,
+        Action<int, int>? progress, Action<Page>? onPage)
     {
         options ??= new ImportOptions();
 
-        // Determine effective method
         var method = options.PdfMethod;
         if (method == "auto")
             method = DetectMethod(path);
@@ -37,7 +44,7 @@ public class ScannedPdfImporter : IImporter
         if (method == "text")
             return new PdfImporter().Import(path, options, progress);
 
-        return ImportWithOcr(path, options, method, progress);
+        return ImportWithOcr(path, options, method, progress, onPage);
     }
 
     // ------------------------------------------------------------------
@@ -61,7 +68,7 @@ public class ScannedPdfImporter : IImporter
 
     private static Document ImportWithOcr(
         string path, ImportOptions options, string method,
-        Action<int, int>? progress)
+        Action<int, int>? progress, Action<Page>? onPage = null)
     {
         // Open PDF via Windows.Data.Pdf
         PdfDocument pdfDoc;
@@ -101,8 +108,9 @@ public class ScannedPdfImporter : IImporter
             }
             catch
             {
-                // If rendering fails, fall back to blank page
-                pages.Add(new Page { Number = (int)i + 1 });
+                var blank = new Page { Number = (int)i + 1 };
+                pages.Add(blank);
+                onPage?.Invoke(blank);
                 continue;
             }
 
@@ -129,12 +137,14 @@ public class ScannedPdfImporter : IImporter
             File.WriteAllBytes(imgPath, pngBytes);
 
             var blocks = TextToBlocks(text);
-            pages.Add(new Page
+            var page = new Page
             {
                 Number    = (int)i + 1,
                 ImagePath = imgPath,
                 Blocks    = blocks,
-            });
+            };
+            pages.Add(page);
+            onPage?.Invoke(page);
         }
 
         if (pages.Count == 0)

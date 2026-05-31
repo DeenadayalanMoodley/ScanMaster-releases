@@ -10,11 +10,13 @@
 //   Requires tessdata/ language files and the Tesseract binary (already bundled in tools/).
 //
 // PaddleOcrEngine
-//   Option A: 'PaddleSharp' NuGet (https://github.com/sdcb/PaddleSharp)
-//   Option B: Python subprocess: `python -m paddleocr --image_dir <path>`
-//   Optional — only enabled when PaddleOCR is installed.
+//   Invokes PaddleOCR via a Python subprocess.
+//   Requires: Python + paddleocr installed (`pip install paddleocr`).
+//   Optional — only enabled when the above are present.
 
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -24,7 +26,7 @@ namespace ScanMaster.Core.Ocr;
 // TesseractOcrEngine → TesseractOcrEngine.cs (real Tesseract NuGet implementation)
 
 // -------------------------------------------------------------------------
-// PaddleOCR
+// PaddleOCR — Python subprocess implementation
 // -------------------------------------------------------------------------
 public class PaddleOcrEngine : IOcrEngine
 {
@@ -33,30 +35,96 @@ public class PaddleOcrEngine : IOcrEngine
 
     public Task<OcrResult> RecognizeAsync(byte[] imageBytes, string language = "en",
         CancellationToken ct = default)
+        => Task.Run(() => RunPaddleOcr(imageBytes, language), ct);
+
+    // ------------------------------------------------------------------
+    // Internal: write image to temp file, call Python helper, parse stdout
+    // ------------------------------------------------------------------
+
+    private static OcrResult RunPaddleOcr(byte[] imageBytes, string language)
     {
-        // Option A: PaddleSharp NuGet
-        // Option B: Python subprocess
-        //   var tmpImg = Path.GetTempFileName() + ".png";
-        //   File.WriteAllBytes(tmpImg, imageBytes);
-        //   var psi = new ProcessStartInfo("python",
-        //       $"-m paddleocr --image_dir {tmpImg} --use_angle_cls true --lang {language}");
-        //   ...
-        throw new NotImplementedException(
-            "PaddleOCR: add 'PaddleSharp' NuGet or implement Python subprocess call.");
+        var tmpImg = Path.Combine(Path.GetTempPath(), $"sm_paddle_{Guid.NewGuid():N}.png");
+        try
+        {
+            File.WriteAllBytes(tmpImg, imageBytes);
+
+            var scriptPath  = EnsureHelperScript();
+            var paddleLang  = MapLanguage(language);
+
+            var psi = new ProcessStartInfo("python",
+                $"\"{scriptPath}\" \"{tmpImg}\" \"{paddleLang}\"")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError  = true,
+                UseShellExecute        = false,
+                CreateNoWindow         = true,
+            };
+
+            using var proc = Process.Start(psi)
+                ?? throw new InvalidOperationException("Could not start Python process.");
+
+            var stdout = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(120_000); // 2-minute timeout per page
+
+            return new OcrResult(stdout.Trim(), Array.Empty<OcrWord>());
+        }
+        finally
+        {
+            try { File.Delete(tmpImg); } catch { }
+        }
     }
+
+    // Writes a small helper script to %TEMP% the first time it is needed.
+    private static string EnsureHelperScript()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "sm_paddle_ocr_helper.py");
+        if (!File.Exists(path))
+            File.WriteAllText(path, HelperScript);
+        return path;
+    }
+
+    private const string HelperScript =
+        "import sys\n" +
+        "from paddleocr import PaddleOCR\n" +
+        "img = sys.argv[1]\n" +
+        "lang = sys.argv[2] if len(sys.argv) > 2 else 'en'\n" +
+        "ocr = PaddleOCR(use_angle_cls=True, lang=lang, show_log=False)\n" +
+        "result = ocr(img)\n" +
+        "if result:\n" +
+        "    for page in result:\n" +
+        "        for item in (page or []):\n" +
+        "            if item and len(item) > 1 and item[1]:\n" +
+        "                print(item[1][0])\n";
+
+    // Maps BCP-47 language codes to PaddleOCR language identifiers.
+    private static string MapLanguage(string bcp47) =>
+        bcp47.Split('-')[0].ToLowerInvariant() switch
+        {
+            "zh" or "zho" => "ch",
+            "ja" or "jpn" => "japan",
+            "ko" or "kor" => "korean",
+            "fr" or "fra" => "french",
+            "de" or "deu" => "german",
+            "es" or "spa" => "es",
+            "pt" or "por" => "pt",
+            "ru" or "rus" => "ru",
+            "ar" or "ara" => "ar",
+            _             => "en",
+        };
 
     private static bool IsPaddleInstalled()
     {
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo("python", "-c \"import paddleocr\"")
+            var psi = new ProcessStartInfo("python", "-c \"import paddleocr\"")
             {
                 RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow  = true,
+                RedirectStandardError  = true,
+                UseShellExecute        = false,
+                CreateNoWindow         = true,
             };
-            using var p = System.Diagnostics.Process.Start(psi);
-            p?.WaitForExit(2000);
+            using var p = Process.Start(psi);
+            p?.WaitForExit(5000);
             return p?.ExitCode == 0;
         }
         catch { return false; }

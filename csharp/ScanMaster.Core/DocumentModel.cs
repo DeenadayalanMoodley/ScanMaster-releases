@@ -63,6 +63,14 @@ public class DocumentModel
         IsDirty = true;
     }
 
+    public void AppendPage(Page page)
+    {
+        var pages = new List<Page>(Dom.Pages);
+        pages.Add(page with { Number = pages.Count + 1 });
+        Dom     = Dom with { Pages = pages };
+        IsDirty = true;
+    }
+
     public void InsertPageAfter(int index)
         => ApplyPageOp(pages =>
         {

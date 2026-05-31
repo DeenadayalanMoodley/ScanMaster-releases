@@ -499,44 +499,135 @@ public partial class MainWindow : Window
             Dpi        = dlg.Dpi,
         };
 
-        // Run import on a background thread to keep UI responsive
         StatusFile.Text = $"Importing {System.IO.Path.GetFileName(path)}…";
-        var progress = new System.Progress<(int current, int total)>(p =>
-            StatusFile.Text = $"Importing page {p.current} of {p.total}…");
 
-        System.Threading.Tasks.Task.Run(() =>
+        // --- Append-to-current: wait for all pages then splice in ---
+        if (dlg.AppendToCurrent)
+        {
+            var targetModel = ActiveModel;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var importer = new ScanMaster.Core.Import.ScannedPdfImporter();
+                    var dom = importer.Import(path, opts, (cur, tot) =>
+                        Dispatcher.InvokeAsync(() =>
+                            StatusFile.Text = $"Importing page {cur} of {tot}…"));
+
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (targetModel is { } m)
+                        {
+                            var combined = m.Dom with
+                            {
+                                Pages = new List<DomPage>(m.Dom.Pages)
+                                            .Concat(dom.Pages).ToList(),
+                            };
+                            m.ReplaceDocument(combined);
+                            m.MarkDirty();
+                            ActiveView?.LoadCurrentPage();
+                            RefreshPageSidebar();
+                            UpdateTitle();
+                        }
+                        else
+                        {
+                            AddTab(new DocumentModel(dom, path));
+                            AddRecentFile(path);
+                        }
+                        StatusFile.Text = "Ready";
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.Invoke(() =>
+                    {
+                        StatusFile.Text = "Ready";
+                        MessageBox.Show($"PDF import failed:\n{ex.Message}",
+                            "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                    });
+                }
+            });
+            return;
+        }
+
+        // --- Normal open: create tab immediately, stream pages in as they complete ---
+        if (dlg.Method == "text")
+        {
+            // Text extraction is fast; no need for incremental streaming.
+            Task.Run(() =>
+            {
+                try
+                {
+                    var dom = new ScanMaster.Core.Import.PdfImporter().Import(path, opts,
+                        (cur, tot) => Dispatcher.InvokeAsync(() =>
+                            StatusFile.Text = $"Importing page {cur} of {tot}…"));
+                    Dispatcher.Invoke(() =>
+                    {
+                        AddTab(new DocumentModel(dom, path));
+                        AddRecentFile(path);
+                        StatusFile.Text = "Ready";
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.Invoke(() =>
+                    {
+                        StatusFile.Text = "Ready";
+                        MessageBox.Show($"PDF import failed:\n{ex.Message}",
+                            "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                    });
+                }
+            });
+            return;
+        }
+
+        // OCR path: open tab immediately with a placeholder so user can start reading
+        // as each page is recognised and streamed in.
+        var title = System.IO.Path.GetFileNameWithoutExtension(path);
+        var placeholder = new Document
+        {
+            Metadata = new DocumentMetadata { Title = title },
+            Pages    = new List<DomPage> { new DomPage { Number = 1 } },
+        };
+        var liveModel   = new DocumentModel(placeholder, path);
+        bool firstPage  = true;
+
+        AddTab(liveModel);
+        AddRecentFile(path);
+
+        Task.Run(() =>
         {
             try
             {
-                var importer = dlg.Method == "text"
-                    ? (ScanMaster.Core.Import.IImporter)new ScanMaster.Core.Import.PdfImporter()
-                    : new ScanMaster.Core.Import.ScannedPdfImporter();
+                var importer = new ScanMaster.Core.Import.ScannedPdfImporter();
 
-                Document dom = importer.Import(path, opts, (cur, tot) =>
-                    ((System.IProgress<(int, int)>)progress).Report((cur, tot)));
-
-                Dispatcher.Invoke(() =>
+                Action<DomPage> onPage = page => Dispatcher.Invoke(() =>
                 {
-                    if (dlg.AppendToCurrent && ActiveModel is { } m)
+                    if (firstPage)
                     {
-                        // Append pages to the current document
-                        var combined = m.Dom with
+                        // Replace the placeholder with the first real page
+                        liveModel.ReplaceDocument(liveModel.Dom with
                         {
-                            Pages = new List<ScanMaster.Core.Dom.Page>(m.Dom.Pages)
-                                        .Concat(dom.Pages).ToList(),
-                        };
-                        m.ReplaceDocument(combined);
-                        m.MarkDirty();
+                            Pages = new List<DomPage> { page },
+                        });
+                        firstPage = false;
                         ActiveView?.LoadCurrentPage();
-                        RefreshPageSidebar();
-                        UpdateTitle();
                     }
                     else
                     {
-                        var model = new DocumentModel(dom, path);
-                        AddTab(model);
-                        AddRecentFile(path);
+                        liveModel.AppendPage(page);
                     }
+                    RefreshPageSidebar();
+                });
+
+                importer.Import(path, opts,
+                    progress: (cur, tot) => Dispatcher.InvokeAsync(() =>
+                        StatusFile.Text = $"Importing page {cur} of {tot}…"),
+                    onPage: onPage);
+
+                Dispatcher.Invoke(() =>
+                {
+                    liveModel.MarkDirty();
                     StatusFile.Text = "Ready";
                 });
             }
