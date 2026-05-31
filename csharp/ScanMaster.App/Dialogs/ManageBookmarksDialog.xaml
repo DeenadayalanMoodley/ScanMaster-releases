@@ -1,0 +1,25 @@
+<Window x:Class="ScanMaster.App.Dialogs.ManageBookmarksDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Manage Bookmarks" Width="380" Height="320" ResizeMode="CanResize"
+        WindowStartupLocation="CenterOwner"
+        AutomationProperties.Name="Manage Bookmarks dialog">
+    <DockPanel Margin="12">
+        <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Top">
+            <Button Content="_Delete"  Width="80" Click="Delete_Click"  Margin="0,0,0,4"
+                    AutomationProperties.Name="Delete selected bookmark" />
+            <Button Content="Delete _All" Width="80" Click="DeleteAll_Click"
+                    AutomationProperties.Name="Delete all bookmarks" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="_OK"    IsDefault="True" Width="70" Click="Ok_Click" />
+            <Button Content="Cancel" IsCancel="True"  Width="70" Margin="8,0,0,0" />
+        </StackPanel>
+
+        <ListBox x:Name="BookmarkList"
+                 AutomationProperties.Name="Bookmarks"
+                 SelectionMode="Single" />
+    </DockPanel>
+</Window>

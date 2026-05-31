@@ -1,0 +1,28 @@
+<Window x:Class="ScanMaster.App.Dialogs.PageReorderDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Reorder Pages" Width="320" Height="400" ResizeMode="CanResize"
+        WindowStartupLocation="CenterOwner"
+        AutomationProperties.Name="Reorder Pages dialog">
+    <DockPanel Margin="12">
+        <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
+                   Text="Select a page and use the buttons to reorder. Click OK to apply." />
+
+        <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Top">
+            <Button Content="Move _Up"   Width="80" Click="MoveUp_Click"   Margin="0,0,0,4"
+                    AutomationProperties.Name="Move page up" />
+            <Button Content="Move _Down" Width="80" Click="MoveDown_Click"
+                    AutomationProperties.Name="Move page down" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="_OK"    IsDefault="True" Width="70" Click="Ok_Click" />
+            <Button Content="Cancel" IsCancel="True"  Width="70" Margin="8,0,0,0" />
+        </StackPanel>
+
+        <ListBox x:Name="PageList"
+                 AutomationProperties.Name="Page list"
+                 SelectionMode="Single" />
+    </DockPanel>
+</Window>

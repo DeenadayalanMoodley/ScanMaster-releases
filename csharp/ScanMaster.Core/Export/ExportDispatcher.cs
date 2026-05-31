@@ -24,7 +24,7 @@ public static class ExportDispatcher
             case ".epub":            new EpubExporter().Export(doc, path, options);      break;
             case ".rtf":             new RtfExporter().Export(doc, path, options);   break;
             case ".odt":             new OdtExporter().Export(doc, path, options);   break;
-            case ".pdf":             new StubExporter("PDF",  "PdfSharpCore layout engine or Pandoc").Export(doc, path, options); break;
+            case ".pdf":             new PdfExporter().Export(doc, path, options); break;
             default:                 throw new NotSupportedException($"Unsupported export format: '{ext}'");
         }
     }

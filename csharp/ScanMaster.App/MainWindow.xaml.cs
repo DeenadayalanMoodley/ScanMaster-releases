@@ -110,6 +110,26 @@ public partial class MainWindow : Window
     public ICommand SpeechVolumeUpCommand   { get; }
     public ICommand SpeechVolumeDownCommand { get; }
     public ICommand SpeechVolumeResetCommand{ get; }
+    // Pages
+    public ICommand InsertPageAfterCommand  { get; }
+    public ICommand InsertPageBeforeCommand { get; }
+    public ICommand CopyPageCommand         { get; }
+    public ICommand DeletePageCommand       { get; }
+    public ICommand MovePageUpCommand       { get; }
+    public ICommand MovePageDownCommand     { get; }
+    public ICommand ReorderPagesCommand     { get; }
+    public ICommand FirstPageCommand        { get; }
+    public ICommand PrevPageCommand         { get; }
+    public ICommand NextPageCommand         { get; }
+    public ICommand LastPageCommand         { get; }
+    // Tools
+    public ICommand SortLinesCommand        { get; }
+    // Bookmarks
+    public ICommand InsertBookmarkCommand   { get; }
+    public ICommand NextBookmarkCommand     { get; }
+    public ICommand PrevBookmarkCommand     { get; }
+    public ICommand ManageBookmarksCommand  { get; }
+    // Help
     public ICommand HelpCommand             { get; }
     public ICommand KeyboardHelpCommand     { get; }
     public ICommand AboutCommand            { get; }
@@ -176,6 +196,22 @@ public partial class MainWindow : Window
         SpeechVolumeUpCommand   = Cmd(_ => AdjustSpeechVolume(+10));
         SpeechVolumeDownCommand = Cmd(_ => AdjustSpeechVolume(-10));
         SpeechVolumeResetCommand= Cmd(_ => ResetSpeechVolume());
+        InsertPageAfterCommand  = Cmd(_ => PageInsertAfter());
+        InsertPageBeforeCommand = Cmd(_ => PageInsertBefore());
+        CopyPageCommand         = Cmd(_ => PageCopy());
+        DeletePageCommand       = Cmd(_ => PageDelete());
+        MovePageUpCommand       = Cmd(_ => PageMove(-1));
+        MovePageDownCommand     = Cmd(_ => PageMove(+1));
+        ReorderPagesCommand     = Cmd(_ => PageReorder());
+        FirstPageCommand        = Cmd(_ => GoToPage(0));
+        PrevPageCommand         = Cmd(_ => GoToPage(ActiveView?.CurrentPageIndex - 1 ?? 0));
+        NextPageCommand         = Cmd(_ => GoToPage(ActiveView?.CurrentPageIndex + 1 ?? 0));
+        LastPageCommand         = Cmd(_ => GoToPage((ActiveModel?.Dom.Pages.Count ?? 1) - 1));
+        SortLinesCommand        = Cmd(_ => SortLines());
+        InsertBookmarkCommand   = Cmd(_ => BookmarkInsert());
+        NextBookmarkCommand     = Cmd(_ => BookmarkNavigate(+1));
+        PrevBookmarkCommand     = Cmd(_ => BookmarkNavigate(-1));
+        ManageBookmarksCommand  = Cmd(_ => BookmarkManage());
         HelpCommand             = Cmd(_ => ShowHelp());
         KeyboardHelpCommand     = Cmd(_ => ShowKeyboardHelp());
         AboutCommand            = Cmd(_ => ShowAbout());
@@ -1410,6 +1446,219 @@ public partial class MainWindow : Window
 
     private void UpdateSpeechStatus()
         => StatusSpeech.Text = $"Rate:{_speechRate}  Vol:{_speechVolume}%";
+
+    // -----------------------------------------------------------------
+    // Page management
+    // -----------------------------------------------------------------
+
+    private void PageInsertAfter()
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        view.SaveCurrentPage();
+        model.InsertPageAfter(view.CurrentPageIndex);
+        RefreshPageSidebar();
+        RefreshOutlinePanel();
+        view.NavigateToPage(view.CurrentPageIndex + 1);
+        UpdateStatusPage();
+    }
+
+    private void PageInsertBefore()
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        view.SaveCurrentPage();
+        model.InsertPageBefore(view.CurrentPageIndex);
+        RefreshPageSidebar();
+        RefreshOutlinePanel();
+        view.NavigateToPage(view.CurrentPageIndex);
+        UpdateStatusPage();
+    }
+
+    private void PageCopy()
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        view.SaveCurrentPage();
+        model.CopyPage(view.CurrentPageIndex);
+        RefreshPageSidebar();
+        view.NavigateToPage(view.CurrentPageIndex + 1);
+        UpdateStatusPage();
+    }
+
+    private void PageDelete()
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        if (model.Dom.Pages.Count == 1)
+        {
+            // Last page: blank it instead of removing
+            MessageBox.Show("Cannot delete the only page. The page content has been cleared.",
+                "Delete Page", MessageBoxButton.OK, MessageBoxImage.Information);
+            ActiveEditor?.Document.Blocks.Clear();
+            view.SaveCurrentPage();
+            return;
+        }
+        view.SaveCurrentPage();
+        int idx = view.CurrentPageIndex;
+        model.DeletePage(idx);
+        RefreshPageSidebar();
+        RefreshOutlinePanel();
+        view.NavigateToPage(Math.Min(idx, model.Dom.Pages.Count - 1));
+        UpdateStatusPage();
+    }
+
+    private void PageMove(int delta)
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        view.SaveCurrentPage();
+        int idx = view.CurrentPageIndex;
+        if (delta < 0) model.MovePageUp(idx);
+        else           model.MovePageDown(idx);
+        int newIdx = Math.Clamp(idx + delta, 0, model.Dom.Pages.Count - 1);
+        RefreshPageSidebar();
+        view.NavigateToPage(newIdx);
+        UpdateStatusPage();
+        UpdateTitle();
+    }
+
+    private void PageReorder()
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        view.SaveCurrentPage();
+        var dlg = new Dialogs.PageReorderDialog(model.Dom.Pages) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        model.ReorderPages(dlg.NewOrder);
+        RefreshPageSidebar();
+        RefreshOutlinePanel();
+        view.NavigateToPage(0);
+        UpdateStatusPage();
+        UpdateTitle();
+    }
+
+    private void GoToPage(int index)
+    {
+        var model = ActiveModel; var view = ActiveView;
+        if (model is null || view is null) return;
+        int clamped = Math.Clamp(index, 0, model.Dom.Pages.Count - 1);
+        if (clamped == view.CurrentPageIndex) return;
+        view.SaveCurrentPage();
+        view.NavigateToPage(clamped);
+        UpdateStatusPage();
+    }
+
+    private void UpdateStatusPage()
+    {
+        if (ActiveModel is not { } m || ActiveView is not { } v) return;
+        StatusPage.Text = $"Page {v.CurrentPageIndex + 1} of {m.Dom.Pages.Count}";
+    }
+
+    // -----------------------------------------------------------------
+    // Tools — Sort Lines
+    // -----------------------------------------------------------------
+
+    private void SortLines()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var sel = editor.Selection;
+        if (sel.IsEmpty)
+        {
+            MessageBox.Show("Select the lines you want to sort first.",
+                "Sort Lines", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dlg = new Dialogs.SortLinesDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        var text  = sel.Text;
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+
+        var sorted = dlg.Ascending
+            ? lines.OrderBy(l => l, dlg.CaseSensitive
+                ? StringComparer.Ordinal
+                : StringComparer.OrdinalIgnoreCase)
+            : lines.OrderByDescending(l => l, dlg.CaseSensitive
+                ? StringComparer.Ordinal
+                : StringComparer.OrdinalIgnoreCase);
+
+        sel.Text = string.Join("\n", sorted);
+    }
+
+    // -----------------------------------------------------------------
+    // Bookmarks
+    // -----------------------------------------------------------------
+
+    // Bookmarks stored in prefs as JSON: list of {name, page, docTitle}
+    // Key: "bookmarks.<docTitle>"
+
+    private List<(string Name, int Page)> GetBookmarks()
+    {
+        var key  = $"bookmarks.{ActiveModel?.Title ?? ""}";
+        var json = _prefs.GetSetting(key);
+        if (string.IsNullOrEmpty(json)) return new();
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<List<BookmarkEntry>>(json)
+                       ?.Select(e => (e.Name, e.Page)).ToList()
+                   ?? new();
+        }
+        catch { return new(); }
+    }
+
+    private void SaveBookmarks(List<(string Name, int Page)> bms)
+    {
+        var key     = $"bookmarks.{ActiveModel?.Title ?? ""}";
+        var entries = bms.Select(b => new BookmarkEntry { Name = b.Name, Page = b.Page });
+        var json    = System.Text.Json.JsonSerializer.Serialize(entries);
+        _prefs.SetSetting(key, json);
+    }
+
+    private void BookmarkInsert()
+    {
+        if (ActiveModel is null || ActiveView is null) return;
+        var name = PromptString("Bookmark name:", "Insert Bookmark", $"Bookmark {GetBookmarks().Count + 1}");
+        if (name is null) return;
+        var bms = GetBookmarks();
+        bms.Add((name, ActiveView.CurrentPageIndex));
+        SaveBookmarks(bms);
+    }
+
+    private void BookmarkNavigate(int direction)
+    {
+        if (ActiveView is null) return;
+        var bms = GetBookmarks();
+        if (bms.Count == 0) { MessageBox.Show("No bookmarks in this document.", "Bookmarks"); return; }
+        int cur  = ActiveView.CurrentPageIndex;
+        int next = direction > 0
+            ? bms.FirstOrDefault(b => b.Page > cur).Page
+            : bms.LastOrDefault( b => b.Page < cur).Page;
+        GoToPage(next);
+    }
+
+    private void BookmarkManage()
+    {
+        if (ActiveModel is null || ActiveView is null) return;
+        var bms = GetBookmarks();
+        var dlg = new Dialogs.ManageBookmarksDialog(bms) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        SaveBookmarks(dlg.Bookmarks.ToList());
+    }
+
+    private static string? PromptString(string message, string title, string defaultValue)
+    {
+        var dlg = new Dialogs.InputDialog(message, title, defaultValue);
+        return dlg.ShowDialog() == true ? dlg.Value : null;
+    }
+
+    private record BookmarkEntry
+    {
+        public string Name { get; init; } = string.Empty;
+        public int    Page { get; init; }
+    }
 
     // -----------------------------------------------------------------
     // Speech

@@ -28,8 +28,18 @@
         <KeyBinding Key="F5"  Modifiers="Ctrl"  Command="{Binding SpeakAllCommand}"          />
         <KeyBinding Key="F5"                    Command="{Binding SpeakSelectionCommand}"    />
         <KeyBinding Key="Escape"                Command="{Binding SpeakStopCommand}"         />
-        <KeyBinding Key="OemCloseBrackets" Modifiers="Ctrl" Command="{Binding SpeechRateUpCommand}"   />
-        <KeyBinding Key="OemOpenBrackets"  Modifiers="Ctrl" Command="{Binding SpeechRateDownCommand}" />
+        <KeyBinding Key="OemCloseBrackets" Modifiers="Ctrl"       Command="{Binding SpeechRateUpCommand}"   />
+        <KeyBinding Key="OemOpenBrackets"  Modifiers="Ctrl"       Command="{Binding SpeechRateDownCommand}" />
+        <!-- Page navigation -->
+        <KeyBinding Key="PageUp"   Modifiers="Ctrl"       Command="{Binding PrevPageCommand}"         />
+        <KeyBinding Key="PageDown" Modifiers="Ctrl"       Command="{Binding NextPageCommand}"         />
+        <KeyBinding Key="Home"     Modifiers="Ctrl"       Command="{Binding FirstPageCommand}"        />
+        <KeyBinding Key="End"      Modifiers="Ctrl"       Command="{Binding LastPageCommand}"         />
+        <KeyBinding Key="Up"       Modifiers="Ctrl+Shift" Command="{Binding MovePageUpCommand}"       />
+        <KeyBinding Key="Down"     Modifiers="Ctrl+Shift" Command="{Binding MovePageDownCommand}"     />
+        <!-- Bookmarks -->
+        <KeyBinding Key="F2"       Modifiers="Ctrl"       Command="{Binding NextBookmarkCommand}"     />
+        <KeyBinding Key="F2"       Modifiers="Shift"      Command="{Binding PrevBookmarkCommand}"     />
     </Window.InputBindings>
 
     <DockPanel>
@@ -109,7 +119,14 @@
                 <MenuItem Header="_Symbol…"            Command="{Binding InsertSymbolCommand}"     />
                 <MenuItem Header="_Special Character…" Command="{Binding InsertSpecialCharCommand}" />
                 <Separator />
-                <MenuItem Header="Table of _Contents…" Command="{Binding InsertTocCommand}"       />
+                <MenuItem Header="Table of _Contents…" Command="{Binding InsertTocCommand}"        />
+                <Separator />
+                <MenuItem Header="_Bookmark">
+                    <MenuItem Header="_Insert Bookmark…"       Command="{Binding InsertBookmarkCommand}"   />
+                    <MenuItem Header="_Next Bookmark"          Command="{Binding NextBookmarkCommand}"     InputGestureText="Ctrl+F2" />
+                    <MenuItem Header="_Previous Bookmark"      Command="{Binding PrevBookmarkCommand}"     InputGestureText="Shift+F2" />
+                    <MenuItem Header="_Manage Bookmarks…"      Command="{Binding ManageBookmarksCommand}"  />
+                </MenuItem>
             </MenuItem>
 
             <MenuItem Header="_Format" AutomationProperties.Name="Format menu">
@@ -145,10 +162,29 @@
                 <MenuItem Header="Normal"          InputGestureText="Ctrl+0" Command="{Binding ApplyHeadingCommand}" CommandParameter="0" />
             </MenuItem>
 
+            <MenuItem Header="_Pages" AutomationProperties.Name="Pages menu">
+                <MenuItem Header="_Insert Page After"           Command="{Binding InsertPageAfterCommand}"  />
+                <MenuItem Header="Insert Page _Before"          Command="{Binding InsertPageBeforeCommand}" />
+                <MenuItem Header="_Copy Page"                   Command="{Binding CopyPageCommand}"         />
+                <MenuItem Header="_Delete Page"                 Command="{Binding DeletePageCommand}"       />
+                <Separator />
+                <MenuItem Header="Move Page _Up"   InputGestureText="Ctrl+Shift+Up"   Command="{Binding MovePageUpCommand}"   />
+                <MenuItem Header="Move Page _Down" InputGestureText="Ctrl+Shift+Down" Command="{Binding MovePageDownCommand}" />
+                <Separator />
+                <MenuItem Header="_Reorder Pages…"              Command="{Binding ReorderPagesCommand}"     />
+                <Separator />
+                <MenuItem Header="_First Page"  InputGestureText="Ctrl+Home" Command="{Binding FirstPageCommand}"  />
+                <MenuItem Header="_Previous Page" InputGestureText="Ctrl+PgUp" Command="{Binding PrevPageCommand}"  />
+                <MenuItem Header="_Next Page"   InputGestureText="Ctrl+PgDn" Command="{Binding NextPageCommand}"   />
+                <MenuItem Header="_Last Page"   InputGestureText="Ctrl+End"  Command="{Binding LastPageCommand}"   />
+            </MenuItem>
+
             <MenuItem Header="_Tools" AutomationProperties.Name="Tools menu">
                 <MenuItem Header="_Spelling…"        Command="{Binding SpellCheckCommand}"    />
                 <MenuItem Header="_Grammar…"         Command="{Binding GrammarCommand}"       />
                 <MenuItem Header="_Autocorrect…"     Command="{Binding AutocorrectCommand}"   />
+                <Separator />
+                <MenuItem Header="_Sort Lines…"      Command="{Binding SortLinesCommand}"     />
                 <Separator />
                 <MenuItem Header="_Speech Settings…" Command="{Binding SpeechSettingsCommand}" />
                 <MenuItem Header="_OCR Settings…"    Command="{Binding OcrSettingsCommand}"   />
