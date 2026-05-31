@@ -66,7 +66,14 @@ public partial class MainWindow : Window
     public ICommand PrintPreviewCommand     { get; }
     public ICommand PrintCommand            { get; }
     public ICommand ExitCommand             { get; }
-    // Edit
+    // Edit — clipboard / undo (explicit routing so they work even when menu has focus)
+    public ICommand UndoCommand             { get; }
+    public ICommand RedoCommand             { get; }
+    public ICommand CutCommand              { get; }
+    public ICommand CopyCommand             { get; }
+    public ICommand PasteCommand            { get; }
+    public ICommand SelectAllCommand        { get; }
+    // Edit — find/replace
     public ICommand FindCommand             { get; }
     public ICommand ReplaceCommand          { get; }
     public ICommand PastePlainCommand       { get; }
@@ -218,7 +225,14 @@ public partial class MainWindow : Window
         PrintPreviewCommand     = Cmd(_ => ShowPrintPreview());
         PrintCommand            = Cmd(_ => PrintDocument());
         ExitCommand             = Cmd(_ => Close());
-        // Edit
+        // Edit — clipboard / undo
+        UndoCommand             = Cmd(_ => ActiveEditor?.Undo());
+        RedoCommand             = Cmd(_ => ActiveEditor?.Redo());
+        CutCommand              = Cmd(_ => ActiveEditor?.Cut());
+        CopyCommand             = Cmd(_ => ActiveEditor?.Copy());
+        PasteCommand            = Cmd(_ => ActiveEditor?.Paste());
+        SelectAllCommand        = Cmd(_ => ActiveEditor?.SelectAll());
+        // Edit — find/replace
         FindCommand             = Cmd(_ => ShowFindReplace(replaceMode: false));
         ReplaceCommand          = Cmd(_ => ShowFindReplace(replaceMode: true));
         PastePlainCommand       = Cmd(_ => PastePlainText());

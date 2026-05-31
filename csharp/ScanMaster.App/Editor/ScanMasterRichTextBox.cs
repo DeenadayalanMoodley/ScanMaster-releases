@@ -61,6 +61,7 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     {
         AutomationProperties.SetName(this, "Document Editor");
         IsUndoEnabled = true;
+        UndoLimit     = -1;   // unlimited undo history
         AcceptsReturn = true;
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
     }

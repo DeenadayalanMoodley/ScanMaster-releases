@@ -73,17 +73,17 @@
 
             <!-- EDIT -->
             <MenuItem Header="_Edit" AutomationProperties.Name="Edit menu">
-                <MenuItem Header="_Undo"              InputGestureText="Ctrl+Z"       Command="ApplicationCommands.Undo"    />
-                <MenuItem Header="_Redo"              InputGestureText="Ctrl+Y"       Command="ApplicationCommands.Redo"    />
+                <MenuItem Header="_Undo"              InputGestureText="Ctrl+Z"       Command="{Binding UndoCommand}"       />
+                <MenuItem Header="_Redo"              InputGestureText="Ctrl+Y"       Command="{Binding RedoCommand}"       />
                 <Separator />
-                <MenuItem Header="Cu_t"               InputGestureText="Ctrl+X"       Command="ApplicationCommands.Cut"     />
-                <MenuItem Header="_Copy"              InputGestureText="Ctrl+C"       Command="ApplicationCommands.Copy"    />
-                <MenuItem Header="_Paste"             InputGestureText="Ctrl+V"       Command="ApplicationCommands.Paste"   />
+                <MenuItem Header="Cu_t"               InputGestureText="Ctrl+X"       Command="{Binding CutCommand}"        />
+                <MenuItem Header="_Copy"              InputGestureText="Ctrl+C"       Command="{Binding CopyCommand}"       />
+                <MenuItem Header="_Paste"             InputGestureText="Ctrl+V"       Command="{Binding PasteCommand}"      />
                 <MenuItem Header="Paste _Plain Text"  InputGestureText="Ctrl+Shift+V" Command="{Binding PastePlainCommand}" />
                 <MenuItem Header="Paste _Special…"                                    Command="{Binding PasteSpecialCommand}" />
                 <Separator />
                 <MenuItem Header="_Selection">
-                    <MenuItem Header="Select _All"           InputGestureText="Ctrl+A" Command="ApplicationCommands.SelectAll" />
+                    <MenuItem Header="Select _All"           InputGestureText="Ctrl+A" Command="{Binding SelectAllCommand}" />
                     <Separator />
                     <MenuItem Header="Select _Current Page"  Command="{Binding SelectCurrentPageCommand}" />
                     <MenuItem Header="Select _Previous Page" Command="{Binding SelectPrevPageCommand}"    />
