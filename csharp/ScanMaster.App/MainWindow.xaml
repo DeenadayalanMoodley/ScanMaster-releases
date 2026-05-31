@@ -296,13 +296,14 @@
         </StatusBar>
 
         <!-- ===== Main area: sidebar + tabs + outline ====================== -->
-        <Grid>
+        <!-- Columns: 0=sidebar 1=sidebar-splitter 2=content 3=outline-splitter 4=outline -->
+        <Grid x:Name="MainGrid">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="SidebarCol"  Width="160" MinWidth="0" />
+                <ColumnDefinition Width="160" MinWidth="0" />
                 <ColumnDefinition Width="4" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="4" />
-                <ColumnDefinition x:Name="OutlineCol"  Width="0"   MinWidth="0" />
+                <ColumnDefinition Width="0"  MinWidth="0" />
             </Grid.ColumnDefinitions>
 
             <!-- Page sidebar -->

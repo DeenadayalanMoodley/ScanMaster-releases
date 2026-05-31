@@ -1117,19 +1117,19 @@ public partial class MainWindow : Window
     }
 
     private void MenuSidebar_Click(object sender, RoutedEventArgs e)
-        => SidebarCol.Width = MenuSidebar.IsChecked ? new GridLength(160) : new GridLength(0);
+        => MainGrid.ColumnDefinitions[0].Width = MenuSidebar.IsChecked ? new GridLength(160) : new GridLength(0);
 
     private void MenuOutline_Click(object sender, RoutedEventArgs e)
     {
         if (MenuOutline.IsChecked)
         {
-            OutlineCol.Width     = new GridLength(220);
+            MainGrid.ColumnDefinitions[4].Width = new GridLength(220);
             OutlineSplitter.IsEnabled = true;
             RefreshOutlinePanel();
         }
         else
         {
-            OutlineCol.Width     = new GridLength(0);
+            MainGrid.ColumnDefinitions[4].Width = new GridLength(0);
             OutlineSplitter.IsEnabled = false;
         }
     }
