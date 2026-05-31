@@ -13,6 +13,9 @@ using Microsoft.Win32;
 using ScanMaster.App.Dialogs;
 using ScanMaster.App.Editor;
 using ScanMaster.App.Views;
+using ScanMaster.App.Input;
+using ScanMaster.App.Printing;
+using ScanMaster.Core.Spelling;
 using ScanMaster.Core;
 using ScanMaster.Core.Dom;
 using ScanMaster.Core.Export;
@@ -34,13 +37,16 @@ public partial class MainWindow : Window
     // State
     // -----------------------------------------------------------------
 
-    private readonly List<string>     _recentFiles = new();
+    private readonly List<string>       _recentFiles   = new();
     private bool _suppressStyleComboEvent;
     private bool _suppressZoomComboEvent;
-    private readonly SpeechManager   _speech  = new();
-    private readonly PreferencesDb   _prefs   = new();
-    private CancellationTokenSource? _speechCts;
-    private FindReplaceDialog?        _findDlg;
+    private readonly SpeechManager     _speech        = new();
+    private readonly PreferencesDb     _prefs         = new();
+    private readonly SpellChecker      _spellChecker  = new();
+    private readonly AutocorrectManager _autocorrect  = new();
+    private KeyboardManager?           _keyboard;
+    private CancellationTokenSource?   _speechCts;
+    private FindReplaceDialog?         _findDlg;
 
     // -----------------------------------------------------------------
     // Commands
@@ -106,8 +112,8 @@ public partial class MainWindow : Window
         SaveAsCommand         = Cmd(_ => SaveActiveDocumentAs());
         ExportAsCommand       = Cmd(_ => ExportAs());
         CloseTabCommand       = Cmd(_ => CloseActiveTab());
-        PageSetupCommand      = Cmd(_ => StubDialog("Page Setup"));
-        PrintCommand          = Cmd(_ => StubDialog("Print"));
+        PageSetupCommand      = Cmd(_ => ShowPageSetup());
+        PrintCommand          = Cmd(_ => PrintDocument());
         ExitCommand           = Cmd(_ => Close());
         FindCommand           = Cmd(_ => ShowFindReplace(replaceMode: false));
         ReplaceCommand        = Cmd(_ => ShowFindReplace(replaceMode: true));
@@ -119,18 +125,18 @@ public partial class MainWindow : Window
         InsertImageCommand       = Cmd(_ => InsertImage());
         InsertTableCommand       = Cmd(_ => InsertTable());
         InsertDateTimeCommand    = Cmd(_ => InsertDateTime());
-        InsertSymbolCommand      = Cmd(_ => StubDialog("Symbol"));
-        InsertSpecialCharCommand = Cmd(_ => StubDialog("Special Character"));
-        ParagraphStyleCommand    = Cmd(_ => StubDialog("Paragraph Style"));
-        StylesDialogCommand      = Cmd(_ => StubDialog("Styles"));
+        InsertSymbolCommand      = Cmd(_ => ShowSymbolDialog());
+        InsertSpecialCharCommand = Cmd(_ => ShowSymbolDialog());
+        ParagraphStyleCommand    = Cmd(_ => ApplyStyleFromCombo());
+        StylesDialogCommand      = Cmd(_ => StubDialog("Styles Manager — coming soon"));
         FontDialogCommand        = Cmd(_ => ShowFontDialog());
-        ParagraphDialogCommand   = Cmd(_ => StubDialog("Paragraph"));
+        ParagraphDialogCommand   = Cmd(_ => ShowParagraphDialog());
         ApplyHeadingCommand      = Cmd(p => ApplyHeading(p as string));
-        SpellCheckCommand        = Cmd(_ => StubDialog("Spell Check"));
-        GrammarCommand           = Cmd(_ => StubDialog("Grammar"));
-        AutocorrectCommand       = Cmd(_ => StubDialog("Autocorrect"));
-        SpeechSettingsCommand    = Cmd(_ => StubDialog("Speech Settings"));
-        OcrSettingsCommand       = Cmd(_ => StubDialog("OCR Settings"));
+        SpellCheckCommand        = Cmd(_ => ShowSpellCheck());
+        GrammarCommand           = Cmd(_ => StubDialog("Grammar — requires LanguageTool server"));
+        AutocorrectCommand       = Cmd(_ => ShowAutocorrect());
+        SpeechSettingsCommand    = Cmd(_ => ShowSpeechSettings());
+        OcrSettingsCommand       = Cmd(_ => ShowPreferences());
         PreferencesCommand       = Cmd(_ => ShowPreferences());
         ScanCommand              = Cmd(_ => ScanDocument());
         CameraCommand            = Cmd(_ => StubDialog("Camera Capture — coming soon"));
@@ -143,8 +149,8 @@ public partial class MainWindow : Window
         SpeakLineCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Line));
         SpeakParagraphCommand    = Cmd(_ => SpeakAtCaret(SpeakUnit.Paragraph));
         SpeakPageCommand         = Cmd(_ => SpeakAtCaret(SpeakUnit.Page));
-        HelpCommand              = Cmd(_ => StubDialog("Help"));
-        KeyboardHelpCommand      = Cmd(_ => StubDialog("Keyboard Shortcuts"));
+        HelpCommand              = Cmd(_ => ShowHelp());
+        KeyboardHelpCommand      = Cmd(_ => ShowKeyboardHelp());
         AboutCommand             = Cmd(_ => ShowAbout());
 
         DataContext = this;
@@ -159,6 +165,10 @@ public partial class MainWindow : Window
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
         _speech.SetRate(_prefs.GetSettingInt("prefs.speech_rate", 200));
         _speech.SetVolume(_prefs.GetSettingInt("prefs.speech_volume", 100));
+
+        // Load autocorrect rules and keyboard profile
+        _autocorrect.ReloadRules(_prefs);
+        _keyboard = new KeyboardManager(_prefs);
 
         // Load recent files
         foreach (var p in _prefs.GetRecentFiles())
@@ -318,6 +328,7 @@ public partial class MainWindow : Window
         var view = new DocumentView(model);
         view.Editor.SelectionChanged += Editor_SelectionChanged;
         view.Editor.TextChanged      += Editor_TextChanged;
+        view.Editor.KeyDown          += Editor_KeyDown;
 
         var header = new TabItemHeader(model);
         var item   = new TabItem { Header = header, Content = view };
@@ -422,18 +433,25 @@ public partial class MainWindow : Window
 
     private void InsertTable()
     {
-        // Simple 3×3 table for now; full dialog is Phase 3b
         if (ActiveEditor is null) return;
+        var dlg = new TableDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
         var table = new Table();
-        for (int c = 0; c < 3; c++) table.Columns.Add(new TableColumn());
+        for (int c = 0; c < dlg.Cols; c++) table.Columns.Add(new TableColumn());
         var rg = new TableRowGroup();
         table.RowGroups.Add(rg);
-        for (int r = 0; r < 3; r++)
+        for (int r = 0; r < dlg.Rows; r++)
         {
             var row = new TableRow();
             rg.Rows.Add(row);
-            for (int c = 0; c < 3; c++)
-                row.Cells.Add(new TableCell(new Paragraph()));
+            for (int c = 0; c < dlg.Cols; c++)
+                row.Cells.Add(new TableCell(new Paragraph())
+                {
+                    BorderBrush     = System.Windows.Media.Brushes.Gray,
+                    BorderThickness = new Thickness(0.5),
+                    Padding         = new Thickness(4),
+                });
         }
         ActiveEditor.Document?.Blocks?.Add(table);
     }
@@ -499,7 +517,21 @@ public partial class MainWindow : Window
     // Scan
     // -----------------------------------------------------------------
 
-    private async void ScanDocument()
+    private void ScanDocument()
+    {
+        var devices = ScannerManager.GetDevices();
+        var dlg     = new ScanDialog(devices) { Owner = this };
+        if (dlg.ShowDialog() != true || dlg.ScannedPages.Count == 0) return;
+
+        foreach (var bytes in dlg.ScannedPages)
+            InsertScannedPage(bytes);
+
+        if (dlg.RunOcr && dlg.ScannedPages.Count > 0)
+            OcrAllPages();
+        return;
+    }
+
+    private async void ScanDocument_Legacy()
     {
         var devices = ScannerManager.GetDevices();
         if (devices.Count == 0)
@@ -695,8 +727,141 @@ public partial class MainWindow : Window
 
     private void ShowFontDialog()
     {
-        // WPF doesn't ship a FontDialog; show a simple one
-        StubDialog("Font — coming soon");
+        if (ActiveEditor is null) return;
+        var currentRun = ActiveEditor.Selection.Start
+            .GetAdjacentElement(LogicalDirection.Forward) as System.Windows.Documents.Run;
+        var dlg = new FontDialog(currentRun) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        var sel = ActiveEditor.Selection;
+        if (!sel.IsEmpty)
+        {
+            if (dlg.Bold      is not null) sel.ApplyPropertyValue(TextElement.FontWeightProperty,
+                dlg.Bold.Value ? FontWeights.Bold : FontWeights.Normal);
+            if (dlg.Italic    is not null) sel.ApplyPropertyValue(TextElement.FontStyleProperty,
+                dlg.Italic.Value ? FontStyles.Italic : FontStyles.Normal);
+            if (dlg.FontFace  is not null) sel.ApplyPropertyValue(TextElement.FontFamilyProperty,
+                new System.Windows.Media.FontFamily(dlg.FontFace));
+            if (dlg.FontSizeHp is not null) sel.ApplyPropertyValue(TextElement.FontSizeProperty,
+                dlg.FontSizeHp.Value / 2.0);
+            if (dlg.Colour    is not null) sel.ApplyPropertyValue(TextElement.ForegroundProperty,
+                ParseBrush(dlg.Colour));
+            if (dlg.Underline == true)
+                sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Underline);
+            if (dlg.Strikethrough == true)
+                sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Strikethrough);
+        }
+    }
+
+    private void ShowParagraphDialog()
+    {
+        if (ActiveEditor?.CaretPosition?.Paragraph is not Paragraph para) return;
+        var dlg = new ParagraphDialog(para) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        para.TextAlignment = dlg.Alignment switch
+        {
+            "center"  => TextAlignment.Center,
+            "right"   => TextAlignment.Right,
+            "justify" => TextAlignment.Justify,
+            _         => TextAlignment.Left,
+        };
+        if (dlg.IndentLeft  > 0) para.Margin = new Thickness(dlg.IndentLeft / 15.0, para.Margin.Top, para.Margin.Right, para.Margin.Bottom);
+        if (dlg.SpaceBefore > 0) para.Margin = new Thickness(para.Margin.Left, dlg.SpaceBefore / 15.0, para.Margin.Right, para.Margin.Bottom);
+        if (dlg.SpaceAfter  > 0) para.Margin = new Thickness(para.Margin.Left, para.Margin.Top, para.Margin.Right, dlg.SpaceAfter / 15.0);
+    }
+
+    private void ShowSymbolDialog()
+    {
+        if (ActiveEditor is null) return;
+        var dlg = new SymbolDialog { Owner = this };
+        if (dlg.ShowDialog() != true || string.IsNullOrEmpty(dlg.SelectedChar)) return;
+        ActiveEditor.CaretPosition?.InsertTextInRun(dlg.SelectedChar);
+    }
+
+    private void ShowSpellCheck()
+    {
+        if (ActiveEditor is null) return;
+        var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker) { Owner = this };
+        dlg.Show();
+    }
+
+    private void ShowAutocorrect()
+    {
+        _autocorrect.ReloadRules(_prefs);
+        var rules = _autocorrect.Rules;
+        var lines = string.Join("\n", rules.Select(kv => $"{kv.Key} → {kv.Value}"));
+        MessageBox.Show(
+            string.IsNullOrEmpty(lines)
+                ? "No autocorrect rules configured.\nAdd rules to the autocorrect table in scan_master.db."
+                : $"Active rules:\n{lines}",
+            "Autocorrect", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ShowSpeechSettings()
+    {
+        var dlg = new SpeechSettingsDialog(_prefs, _speech) { Owner = this };
+        dlg.ShowDialog();
+    }
+
+    private void PrintDocument()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        DocumentPrinter.Print(model.Dom, model.Title,
+            Application.Current.Resources.MergedDictionaries[0]);
+    }
+
+    private void ShowPageSetup()
+    {
+        var dlg = new System.Windows.Controls.PrintDialog();
+        dlg.ShowDialog();
+    }
+
+    private void ShowHelp()
+    {
+        // Open bundled help HTML if present, otherwise show message
+        var helpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "help", "index.html");
+        if (System.IO.File.Exists(helpPath))
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(helpPath)
+                { UseShellExecute = true });
+        else
+            StubDialog("Help — place HTML files in tools/help/ directory");
+    }
+
+    private void ShowKeyboardHelp()
+    {
+        _keyboard ??= new KeyboardManager(_prefs);
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("Keyboard Shortcuts\n");
+        foreach (var f in ScanMaster.App.Input.FeatureRegistry.All)
+        {
+            var chord = _keyboard.GetChord(f.Name);
+            sb.AppendLine($"{chord,-20} {f.Description}");
+        }
+        MessageBox.Show(sb.ToString(), "Keyboard Shortcuts",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ApplyStyleFromCombo()
+    {
+        if (StyleCombo.SelectedItem is ComboBoxItem ci && ci.Content is string name)
+        {
+            if (ActiveEditor?.CaretPosition?.Paragraph is Paragraph para)
+            {
+                var lvl = name.StartsWith("Heading ") && int.TryParse(name[8..], out var n) ? n : 0;
+                para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
+                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, name);
+                if (TryFindResource(name) is System.Windows.Style s) para.Style = s;
+            }
+        }
+    }
+
+    private static System.Windows.Media.SolidColorBrush ParseBrush(string hex)
+    {
+        try { return new System.Windows.Media.SolidColorBrush(
+            (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex)); }
+        catch { return System.Windows.Media.Brushes.Black; }
     }
 
     // -----------------------------------------------------------------
@@ -990,6 +1155,12 @@ public partial class MainWindow : Window
                 Dispatcher.Invoke(() =>
                     StatusFile.Text = $"Speech error: {t.Exception?.InnerException?.Message}");
         });
+    }
+
+    private void Editor_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (_prefs.GetSettingBool("prefs.autocorrect", true) && sender is ScanMasterRichTextBox rtb)
+            _autocorrect.CheckAndApply(rtb, e);
     }
 
     // -----------------------------------------------------------------

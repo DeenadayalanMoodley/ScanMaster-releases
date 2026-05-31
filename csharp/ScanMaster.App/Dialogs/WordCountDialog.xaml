@@ -1,0 +1,29 @@
+<Window x:Class="ScanMaster.App.Dialogs.WordCountDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Word Count" Width="280" Height="220"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False" AutomationProperties.Name="Word Count dialog">
+    <DockPanel Margin="16">
+        <Button DockPanel.Dock="Bottom" Content="Close" Width="75" HorizontalAlignment="Right"
+                IsCancel="True" AutomationProperties.Name="Close" Margin="0,12,0,0" />
+        <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Pages:"      Margin="0,4" />
+            <TextBlock Grid.Row="0" Grid.Column="1" x:Name="PagesVal"  Text="0" FontWeight="Bold" />
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="Words:"      Margin="0,4" />
+            <TextBlock Grid.Row="1" Grid.Column="1" x:Name="WordsVal"  Text="0" FontWeight="Bold" />
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="Characters (no spaces):" Margin="0,4" />
+            <TextBlock Grid.Row="2" Grid.Column="1" x:Name="CharsVal"  Text="0" FontWeight="Bold" />
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="Characters (with spaces):" Margin="0,4" />
+            <TextBlock Grid.Row="3" Grid.Column="1" x:Name="CharsSpVal" Text="0" FontWeight="Bold" />
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="Paragraphs:" Margin="0,4" />
+            <TextBlock Grid.Row="4" Grid.Column="1" x:Name="ParasVal"  Text="0" FontWeight="Bold" />
+        </Grid>
+    </DockPanel>
+</Window>

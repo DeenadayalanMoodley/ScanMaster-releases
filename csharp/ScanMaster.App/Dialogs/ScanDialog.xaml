@@ -1,0 +1,64 @@
+<Window x:Class="ScanMaster.App.Dialogs.ScanDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Scan Document" Width="480" Height="400"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        ShowInTaskbar="False" AutomationProperties.Name="Scan Document dialog">
+    <DockPanel Margin="12">
+        <!-- Buttons -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="ScanBtn" Content="_Scan" Width="80" Margin="0,0,8,0"
+                    Click="Scan_Click" AutomationProperties.Name="Scan page" />
+            <Button Content="Close"  Width="80" IsCancel="True"
+                    AutomationProperties.Name="Close" />
+        </StackPanel>
+
+        <!-- Progress -->
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,0,0,8">
+            <ProgressBar x:Name="Progress" Height="14" Visibility="Collapsed"
+                         IsIndeterminate="True" AutomationProperties.Name="Scan progress" />
+            <TextBlock x:Name="StatusLabel" Text="Ready." AutomationProperties.Name="Status" />
+        </StackPanel>
+
+        <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+
+            <!-- Settings -->
+            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                <Label Content="_Scanner:" Target="{Binding ElementName=DeviceCombo}" />
+                <ComboBox x:Name="DeviceCombo" Margin="0,0,0,8"
+                          AutomationProperties.Name="Scanner device" />
+
+                <Label Content="_DPI:" Target="{Binding ElementName=DpiCombo}" />
+                <ComboBox x:Name="DpiCombo" Margin="0,0,0,8"
+                          AutomationProperties.Name="Scan resolution DPI">
+                    <ComboBoxItem Content="150 DPI" Tag="150" />
+                    <ComboBoxItem Content="200 DPI" Tag="200" />
+                    <ComboBoxItem Content="300 DPI" Tag="300" IsSelected="True" />
+                    <ComboBoxItem Content="400 DPI" Tag="400" />
+                    <ComboBoxItem Content="600 DPI" Tag="600" />
+                </ComboBox>
+
+                <Label Content="_Colour mode:" Target="{Binding ElementName=ColourCombo}" />
+                <ComboBox x:Name="ColourCombo" Margin="0,0,0,8"
+                          AutomationProperties.Name="Colour mode">
+                    <ComboBoxItem Content="Colour"    Tag="color"  IsSelected="True" />
+                    <ComboBoxItem Content="Grayscale" Tag="gray" />
+                    <ComboBoxItem Content="Black and white" Tag="bw" />
+                </ComboBox>
+
+                <CheckBox x:Name="AdfCheck" Content="Use _ADF (document feeder)"
+                          Margin="0,0,0,8" AutomationProperties.Name="Use ADF" />
+
+                <CheckBox x:Name="OcrCheck" Content="Run _OCR after scanning"
+                          IsChecked="True" AutomationProperties.Name="Run OCR after scan" />
+            </StackPanel>
+
+            <!-- Preview -->
+            <Border Grid.Column="1" BorderBrush="#CCCCCC" BorderThickness="1">
+                <Image x:Name="PreviewImage" Stretch="Uniform"
+                       AutomationProperties.Name="Scan preview" />
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

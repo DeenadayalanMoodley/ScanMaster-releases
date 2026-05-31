@@ -130,6 +130,73 @@ public sealed class PreferencesDb : IDisposable
     }
 
     // -----------------------------------------------------------------
+    // Keyboard bindings
+    // -----------------------------------------------------------------
+
+    public List<(string Feature, string Chord)> GetKeyboardBindings(int profileId = 1)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT feature, chord FROM keyboard_bindings WHERE profile_id = $p";
+        cmd.Parameters.AddWithValue("$p", profileId);
+        using var reader = cmd.ExecuteReader();
+        var result = new List<(string, string)>();
+        while (reader.Read()) result.Add((reader.GetString(0), reader.GetString(1)));
+        return result;
+    }
+
+    public void SetKeyboardBinding(int profileId, string feature, string chord)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT OR REPLACE INTO keyboard_bindings (profile_id, feature, chord)
+            VALUES ($p, $f, $c)";
+        cmd.Parameters.AddWithValue("$p", profileId);
+        cmd.Parameters.AddWithValue("$f", feature);
+        cmd.Parameters.AddWithValue("$c", chord);
+        cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
+    // Autocorrect rules
+    // -----------------------------------------------------------------
+
+    public List<(string Trigger, string Replacement)> GetAutocorrectRules()
+    {
+        // Ensure table exists
+        Execute(@"CREATE TABLE IF NOT EXISTS autocorrect (
+            trigger_text TEXT PRIMARY KEY,
+            replacement  TEXT NOT NULL
+        )");
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT trigger_text, replacement FROM autocorrect ORDER BY trigger_text";
+        using var reader = cmd.ExecuteReader();
+        var result = new List<(string, string)>();
+        while (reader.Read()) result.Add((reader.GetString(0), reader.GetString(1)));
+        return result;
+    }
+
+    public void SetAutocorrectRule(string trigger, string replacement)
+    {
+        Execute(@"CREATE TABLE IF NOT EXISTS autocorrect (
+            trigger_text TEXT PRIMARY KEY,
+            replacement  TEXT NOT NULL
+        )");
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO autocorrect (trigger_text, replacement) VALUES ($t, $r)";
+        cmd.Parameters.AddWithValue("$t", trigger);
+        cmd.Parameters.AddWithValue("$r", replacement);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteAutocorrectRule(string trigger)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM autocorrect WHERE trigger_text = $t";
+        cmd.Parameters.AddWithValue("$t", trigger);
+        cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 

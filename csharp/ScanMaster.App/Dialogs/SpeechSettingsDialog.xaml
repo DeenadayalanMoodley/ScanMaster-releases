@@ -1,0 +1,84 @@
+<Window x:Class="ScanMaster.App.Dialogs.SpeechSettingsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Speech Settings" Width="540" Height="480"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        ShowInTaskbar="False" AutomationProperties.Name="Speech Settings dialog">
+    <DockPanel Margin="12">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="_Test" Width="75" Margin="0,0,8,0" Click="Test_Click"
+                    AutomationProperties.Name="Test speech" />
+            <Button Content="_OK"   Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"
+                    AutomationProperties.Name="OK" />
+            <Button Content="Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
+        </StackPanel>
+
+        <TabControl>
+            <!-- Global defaults -->
+            <TabItem Header="_Defaults" AutomationProperties.Name="Default speech settings">
+                <StackPanel Margin="12">
+                    <Label Content="_Engine:" Target="{Binding ElementName=EngineCombo}" />
+                    <ComboBox x:Name="EngineCombo" Width="200" HorizontalAlignment="Left" Margin="0,0,0,10"
+                              AutomationProperties.Name="Speech engine">
+                        <ComboBoxItem Content="SAPI5 (System voices)"  Tag="sapi5" IsSelected="True" />
+                        <ComboBoxItem Content="WinRT (Neural voices)"   Tag="winrt" />
+                    </ComboBox>
+
+                    <Label Content="_Voice:" Target="{Binding ElementName=VoiceCombo}" />
+                    <ComboBox x:Name="VoiceCombo" Width="300" HorizontalAlignment="Left" Margin="0,0,0,10"
+                              AutomationProperties.Name="Voice" />
+
+                    <Label Content="Rate (words per minute):" />
+                    <Slider x:Name="RateSlider" Minimum="50" Maximum="400" Value="200"
+                            Width="300" HorizontalAlignment="Left" TickFrequency="50"
+                            IsSnapToTickEnabled="True" AutomationProperties.Name="Speech rate"
+                            ValueChanged="RateSlider_Changed" />
+                    <TextBlock x:Name="RateLabel" Text="200 wpm" Margin="0,0,0,10" />
+
+                    <Label Content="Volume (%):" />
+                    <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="100"
+                            Width="300" HorizontalAlignment="Left" TickFrequency="10"
+                            IsSnapToTickEnabled="True" AutomationProperties.Name="Volume" />
+                </StackPanel>
+            </TabItem>
+
+            <!-- Per-style profiles -->
+            <TabItem Header="_Style Profiles" AutomationProperties.Name="Per-style speech profiles">
+                <DockPanel Margin="12">
+                    <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Text="Assign a different voice/rate to each paragraph style. Leave blank to use the default." />
+                    <DataGrid x:Name="ProfileGrid" AutoGenerateColumns="False"
+                              AutomationProperties.Name="Style speech profiles" CanUserAddRows="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Style"  Binding="{Binding StyleName}" Width="120" />
+                            <DataGridTextColumn Header="Voice"  Binding="{Binding VoiceName}" Width="160" />
+                            <DataGridTextColumn Header="Rate"   Binding="{Binding Rate}"      Width="60" />
+                            <DataGridTextColumn Header="Volume" Binding="{Binding Volume}"    Width="60" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- Pronunciation dictionary -->
+            <TabItem Header="_Pronunciation" AutomationProperties.Name="Pronunciation dictionary">
+                <DockPanel Margin="12">
+                    <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
+                               Text="Add word replacements for text-to-speech. The word will be spoken as the replacement." />
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button Content="_Add"    Width="70" Margin="0,0,8,0" Click="AddPron_Click"
+                                AutomationProperties.Name="Add pronunciation entry" />
+                        <Button Content="_Delete" Width="70" Click="DelPron_Click"
+                                AutomationProperties.Name="Delete pronunciation entry" />
+                    </StackPanel>
+                    <DataGrid x:Name="PronGrid" AutoGenerateColumns="False" CanUserAddRows="True"
+                              AutomationProperties.Name="Pronunciation entries">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Word"        Binding="{Binding Word}"        Width="*" />
+                            <DataGridTextColumn Header="Speak as"    Binding="{Binding Replacement}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

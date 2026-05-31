@@ -1,0 +1,28 @@
+<Window x:Class="ScanMaster.App.Dialogs.SymbolDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Symbol" Width="500" Height="440"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" AutomationProperties.Name="Symbol picker">
+    <DockPanel Margin="8">
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <TextBlock DockPanel.Dock="Left" x:Name="CharInfo"
+                       VerticalAlignment="Center" Margin="0,0,12,0"
+                       AutomationProperties.Name="Selected character info" />
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="_Insert"  Width="75" Margin="0,0,8,0" IsDefault="True" Click="Insert_Click" AutomationProperties.Name="Insert selected symbol" />
+                <Button Content="Close"    Width="75" IsCancel="True" AutomationProperties.Name="Close" />
+            </StackPanel>
+        </DockPanel>
+
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Label Content="_Font:" Target="{Binding ElementName=FontCombo}" />
+            <ComboBox x:Name="FontCombo" Width="200" SelectionChanged="FontCombo_Changed"
+                      AutomationProperties.Name="Symbol font" />
+        </DockPanel>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <WrapPanel x:Name="SymbolPanel" AutomationProperties.Name="Symbol grid" />
+        </ScrollViewer>
+    </DockPanel>
+</Window>

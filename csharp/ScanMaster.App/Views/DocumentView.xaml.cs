@@ -1,5 +1,11 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using ScanMaster.App.Editor;
 using ScanMaster.Core;
@@ -13,11 +19,13 @@ public partial class DocumentView : UserControl
     private DocumentModel _model;
     private int           _currentPageIndex = 0;
     private bool          _showImage;
-    private bool          _showText = true;
+    private bool          _showText  = true;
+    private bool          _continuous = false;
 
-    public DocumentModel Model => _model;
-    public ScanMasterRichTextBox Editor => DocEditor;
-    public int CurrentPageIndex => _currentPageIndex;
+    public DocumentModel Model            => _model;
+    public ScanMasterRichTextBox Editor   => DocEditor;
+    public int CurrentPageIndex           => _currentPageIndex;
+    public bool IsContinuous              => _continuous;
 
     public DocumentView(DocumentModel model)
     {
@@ -33,32 +41,142 @@ public partial class DocumentView : UserControl
 
     public void NavigateToPage(int pageIndex)
     {
-        SaveCurrentPage();
-        _currentPageIndex = pageIndex;
-        LoadCurrentPage();
+        if (_continuous)
+        {
+            ScrollToPageInContinuousView(pageIndex);
+            _currentPageIndex = pageIndex;
+        }
+        else
+        {
+            SaveCurrentPage();
+            _currentPageIndex = pageIndex;
+            LoadCurrentPage();
+        }
     }
 
     public void LoadCurrentPage()
     {
+        if (_continuous)   { LoadContinuousView(); return; }
         if (_model.Dom.Pages.Count == 0) return;
         var page = _model.Dom.Pages[_currentPageIndex];
         DocEditor.LoadPage(page, _model.Dom.Styles);
         LoadPageImage(page);
     }
 
-    private void SaveCurrentPage()
+    public void SaveCurrentPage()
     {
+        if (_continuous) { SaveContinuousView(); return; }
         if (_model.Dom.Pages.Count == 0) return;
         var extractedPage = DocEditor.ExtractPage(_currentPageIndex + 1);
-
-        // Replace the page in the DOM
-        var pages = new System.Collections.Generic.List<DomPage>(_model.Dom.Pages)
-        {
-            [_currentPageIndex] = extractedPage
-        };
-        var updated = _model.Dom with { Pages = pages };
-        _model.ReplaceDocument(updated);
+        var pages = new List<DomPage>(_model.Dom.Pages) { [_currentPageIndex] = extractedPage };
+        _model.ReplaceDocument(_model.Dom with { Pages = pages });
         _model.MarkDirty();
+    }
+
+    // -----------------------------------------------------------------
+    // Continuous view
+    // -----------------------------------------------------------------
+
+    private void LoadContinuousView()
+    {
+        // Build one FlowDocument with all pages; page breaks between them
+        var fd = new FlowDocument
+        {
+            FontFamily  = new FontFamily("Times New Roman"),
+            FontSize    = 12,
+        };
+
+        bool first = true;
+        foreach (var page in _model.Dom.Pages)
+        {
+            if (!first)
+            {
+                // Visual page separator
+                var sep = new Paragraph
+                {
+                    Background       = Brushes.Gray,
+                    Margin           = new Thickness(0, 8, 0, 8),
+                    // height via padding
+                    Padding          = new Thickness(0, 2, 0, 2),
+                    BreakPageBefore  = false,
+                };
+                fd.Blocks.Add(sep);
+            }
+            first = false;
+
+            foreach (var block in page.Blocks)
+            {
+                var para = BuildFlowParagraph(block);
+                if (para is not null) fd.Blocks.Add(para);
+            }
+
+        }
+
+        DocEditor.Document = fd;
+    }
+
+    private System.Windows.Documents.Block? BuildFlowParagraph(Core.Dom.Block b)
+    {
+        // Mirror ScanMasterRichTextBox.LoadPage but inline here for continuous view
+        switch (b.BlockKind)
+        {
+            case BlockType.Paragraph:
+            case BlockType.Heading:
+            case BlockType.Quote:
+            case BlockType.Code:
+            {
+                var para     = new Paragraph();
+                var styleName = b.BlockKind == BlockType.Heading
+                    ? $"Heading {b.Level}" : b.Style;
+                var res = Application.Current.TryFindResource(styleName);
+                if (res is System.Windows.Style st) para.Style = st;
+
+                para.TextAlignment = b.Alignment switch
+                {
+                    "center"  => TextAlignment.Center,
+                    "right"   => TextAlignment.Right,
+                    "justify" => TextAlignment.Justify,
+                    _         => TextAlignment.Left,
+                };
+
+                foreach (var run in b.Runs)
+                {
+                    var wr = new System.Windows.Documents.Run(run.Text);
+                    if (run.Bold)   wr.FontWeight = FontWeights.Bold;
+                    if (run.Italic) wr.FontStyle  = FontStyles.Italic;
+                    para.Inlines.Add(wr);
+                }
+                return para;
+            }
+            default:
+                return null;
+        }
+    }
+
+    private void SaveContinuousView()
+    {
+        // In continuous view we don't extract per-page — too complex for now.
+        // Mark dirty so the user knows to save explicitly.
+        _model.MarkDirty();
+    }
+
+    private void ScrollToPageInContinuousView(int pageIndex)
+    {
+        // Jump to page separator block at index pageIndex
+        int blockIdx = 0;
+        int separatorCount = 0;
+        foreach (System.Windows.Documents.Block fb in DocEditor.Document.Blocks)
+        {
+            if (fb is Paragraph p && p.Background == Brushes.Gray)
+            {
+                separatorCount++;
+                if (separatorCount == pageIndex)
+                {
+                    p.BringIntoView();
+                    return;
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------
@@ -73,25 +191,85 @@ public partial class DocumentView : UserControl
             PageImage.Source = null;
             return;
         }
-
-        using var ms = new System.IO.MemoryStream(bytes);
-        var bitmap = new BitmapImage();
-        bitmap.BeginInit();
-        bitmap.StreamSource = ms;
-        bitmap.CacheOption  = BitmapCacheOption.OnLoad;
-        bitmap.EndInit();
-        PageImage.Source = bitmap;
+        PageImage.Source = LoadBitmapFromBytes(bytes);
     }
+
+    // -----------------------------------------------------------------
+    // View mode
+    // -----------------------------------------------------------------
 
     public void SetViewMode(ViewMode mode)
     {
-        _showImage = mode is ViewMode.Image or ViewMode.Both;
-        _showText  = mode is ViewMode.Text  or ViewMode.Both;
+        _showImage  = mode is ViewMode.Image or ViewMode.Both;
+        _showText   = mode is ViewMode.Text  or ViewMode.Both or ViewMode.Continuous;
+        _continuous = mode == ViewMode.Continuous;
 
-        ImageCol.Width   = _showImage ? new GridLength(350) : new GridLength(0);
+        ImageCol.Width      = _showImage ? new GridLength(350) : new GridLength(0);
         Splitter.Visibility = _showImage && _showText ? Visibility.Visible : Visibility.Collapsed;
         DocEditor.Visibility = _showText ? Visibility.Visible : Visibility.Collapsed;
+
+        LoadCurrentPage();
+    }
+
+    // -----------------------------------------------------------------
+    // Page thumbnails (RenderTargetBitmap)
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Renders the current page content to a 120×160 thumbnail bitmap.
+    /// Call this after LoadCurrentPage() while the editor is visible.
+    /// </summary>
+    public BitmapSource? RenderThumbnail(int width = 120, int height = 160)
+    {
+        if (!IsLoaded || !IsVisible) return null;
+        try
+        {
+            // Scale editor content to thumbnail size
+            double scaleX = width  / ActualWidth;
+            double scaleY = height / ActualHeight;
+            double scale  = Math.Min(scaleX, scaleY);
+
+            var rtb = new RenderTargetBitmap(
+                (int)(ActualWidth * scale),
+                (int)(ActualHeight * scale),
+                96 * scale, 96 * scale,
+                PixelFormats.Pbgra32);
+
+            var transform = new ScaleTransform(scale, scale);
+            var drawingVisual = new DrawingVisual();
+            using (var dc = drawingVisual.RenderOpen())
+            {
+                var vb = new VisualBrush(DocEditor)
+                {
+                    Stretch = Stretch.None,
+                    AlignmentX = AlignmentX.Left,
+                    AlignmentY = AlignmentY.Top,
+                };
+                dc.DrawRectangle(vb, null,
+                    new Rect(0, 0, ActualWidth * scale, ActualHeight * scale));
+            }
+            rtb.Render(drawingVisual);
+            rtb.Freeze();
+            return rtb;
+        }
+        catch { return null; }
+    }
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+
+    private static BitmapImage LoadBitmapFromBytes(byte[] bytes)
+    {
+        using var ms = new MemoryStream(bytes);
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.StreamSource = ms;
+        bmp.CacheOption  = BitmapCacheOption.OnLoad;
+        bmp.EndInit();
+        bmp.Freeze();
+        return bmp;
     }
 }
 
-public enum ViewMode { Text, Image, Both }
+public enum ViewMode { Text, Image, Both, Continuous }

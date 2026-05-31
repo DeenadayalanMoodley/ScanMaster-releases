@@ -18,6 +18,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" Condition="false" />
     <PackageReference Include="Tesseract" Version="5.2.0" />
     <PackageReference Include="VersOne.Epub" Version="3.3.6" />
+    <PackageReference Include="WeCantSpell.Hunspell" Version="7.0.1" />
   </ItemGroup>
 
 </Project>
