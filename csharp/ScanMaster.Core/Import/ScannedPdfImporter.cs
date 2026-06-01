@@ -92,9 +92,11 @@ public class ScannedPdfImporter : IImporter
         }
 
         var pages     = new List<Page>();
-        var imageData = new Dictionary<string, byte[]>();
-        uint total    = pdfDoc.PageCount;
-        int  dpi      = options.Dpi > 0 ? options.Dpi : 300;
+        var imageData  = new Dictionary<string, byte[]>();
+        uint total     = pdfDoc.PageCount;
+        int  dpi       = options.Dpi > 0 ? options.Dpi : 300;
+        string? firstRenderError = null;
+        string? firstOcrError    = null;
 
         var ocrEngine = BuildOcrEngine(method, options);
         if (ocrEngine is null && method != "text")
@@ -108,16 +110,16 @@ public class ScannedPdfImporter : IImporter
 
             using var pdfPage = pdfDoc.GetPage(i);
 
-            // Render page to PNG bytes. WinRT rendering MUST run on the same STA
-            // thread that opened the PdfDocument — we are guaranteed to be on one
-            // because ImportWithOcr is only ever called from an STA thread.
             byte[] pngBytes;
             try
             {
                 pngBytes = RenderPage(pdfPage, dpi);
+                if (pngBytes.Length == 0)
+                    throw new InvalidOperationException("Render produced 0 bytes.");
             }
-            catch
+            catch (Exception ex)
             {
+                firstRenderError ??= $"Page {i + 1}: {ex.Message}";
                 var blank = new Page { Number = (int)i + 1 };
                 pages.Add(blank);
                 onPage?.Invoke(blank);
@@ -134,7 +136,11 @@ public class ScannedPdfImporter : IImporter
                                              .GetAwaiter().GetResult();
                     text = ocrResult.Text ?? string.Empty;
                 }
-                catch { text = string.Empty; }
+                catch (Exception ex)
+                {
+                    firstOcrError ??= $"[{ocrEngine.Name}] Page {i + 1}: {ex.GetType().Name}: {ex.Message}";
+                    text = string.Empty;
+                }
             }
 
             // Store image in the Document's ImageData dictionary so it can be
@@ -156,13 +162,42 @@ public class ScannedPdfImporter : IImporter
         // PDF bytes are no longer needed once all pages are rendered.
         pdfMemStream.Dispose();
 
+        // Write a diagnostic log so render/OCR failures are visible.
+        if (firstRenderError is not null || firstOcrError is not null)
+        {
+            try
+            {
+                var logPath = Path.Combine(AppPaths.HomeDirectory, "ocr_error.log");
+                var lines   = new List<string>
+                {
+                    $"PDF: {path}",
+                    $"Pages: {total}",
+                    $"Engine: {ocrEngine?.Name ?? "none"}",
+                    $"First render error: {firstRenderError ?? "none"}",
+                    $"First OCR error: {firstOcrError ?? "none"}",
+                    $"Timestamp: {DateTime.Now:O}",
+                };
+                File.WriteAllLines(logPath, lines);
+            }
+            catch { /* log write failure is non-fatal */ }
+        }
+
         if (pages.Count == 0)
             pages.Add(new Page { Number = 1 });
 
         var title = Path.GetFileNameWithoutExtension(path);
+
+        // Surface the first error in the document description so MainWindow
+        // can announce it via the status bar live region.
+        var desc = firstRenderError is not null
+            ? $"Render error — {firstRenderError}"
+            : firstOcrError is not null
+                ? $"OCR error — {firstOcrError}"
+                : string.Empty;
+
         return new Document
         {
-            Metadata  = new DocumentMetadata { Title = title },
+            Metadata  = new DocumentMetadata { Title = title, Description = desc },
             Pages     = pages,
             ImageData = imageData,
         };
@@ -179,6 +214,11 @@ public class ScannedPdfImporter : IImporter
         {
             DestinationWidth  = (uint)Math.Max(1, page.Size.Width  * scale),
             DestinationHeight = (uint)Math.Max(1, page.Size.Height * scale),
+            // Force PNG output so both Tesseract (Leptonica) and Windows OCR
+            // receive a standard format they can reliably decode.  The default
+            // BMP output from RenderToStreamAsync can be in a raw/non-standard
+            // variant that Leptonica silently fails to load.
+            BitmapEncoderId   = Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId,
         };
 
         var mem = new InMemoryRandomAccessStream();

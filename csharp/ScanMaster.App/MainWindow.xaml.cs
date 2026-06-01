@@ -593,9 +593,11 @@ public partial class MainWindow : Window
                         }
 
                         // Announce result — live region picks this up for NVDA.
-                        StatusFile.Text =
-                            $"Imported {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
-                            $"Document now has {combined.Pages.Count} pages.";
+                        var err = dom.Metadata.Description;
+                        StatusFile.Text = string.IsNullOrEmpty(err)
+                            ? $"Imported {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
+                              $"Document now has {combined.Pages.Count} pages."
+                            : $"Imported {dom.Pages.Count} pages — {err}. See ocr_error.log.";
                     });
                 }
                 catch (Exception ex)
@@ -695,7 +697,11 @@ public partial class MainWindow : Window
                 Dispatcher.Invoke(() =>
                 {
                     liveModel.MarkDirty();
-                    StatusFile.Text = "Ready";
+                    // Surface any render/OCR error from the import.
+                    var err = liveModel.Dom.Metadata.Description;
+                    StatusFile.Text = string.IsNullOrEmpty(err)
+                        ? "Ready"
+                        : $"Import complete — {err}. See ocr_error.log for details.";
                 });
             }
             catch (Exception ex)
