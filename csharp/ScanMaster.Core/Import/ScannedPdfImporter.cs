@@ -97,6 +97,8 @@ public class ScannedPdfImporter : IImporter
         int  dpi       = options.Dpi > 0 ? options.Dpi : 300;
         string? firstRenderError = null;
         string? firstOcrError    = null;
+        int     page1Bytes       = 0;
+        string  firstOcrText     = "(not attempted)";
 
         var ocrEngine = BuildOcrEngine(method, options);
         if (ocrEngine is null && method != "text")
@@ -126,6 +128,19 @@ public class ScannedPdfImporter : IImporter
                 continue;
             }
 
+            // Save first page image to disk for diagnostic inspection.
+            if (i == 0)
+            {
+                page1Bytes = pngBytes.Length;
+                try
+                {
+                    File.WriteAllBytes(
+                        Path.Combine(AppPaths.HomeDirectory, "debug_page_1.png"),
+                        pngBytes);
+                }
+                catch { /* non-fatal */ }
+            }
+
             // OCR the rendered image.
             string text = string.Empty;
             if (ocrEngine is not null)
@@ -135,10 +150,17 @@ public class ScannedPdfImporter : IImporter
                     var ocrResult = ocrEngine.RecognizeAsync(pngBytes, options.OcrLang)
                                              .GetAwaiter().GetResult();
                     text = ocrResult.Text ?? string.Empty;
+
+                    // Capture the first page result (even empty) for the diagnostic log.
+                    if (i == 0)
+                        firstOcrText = text.Length == 0
+                            ? "(engine ran, returned empty string)"
+                            : text[..Math.Min(200, text.Length)];
                 }
                 catch (Exception ex)
                 {
                     firstOcrError ??= $"[{ocrEngine.Name}] Page {i + 1}: {ex.GetType().Name}: {ex.Message}";
+                    if (i == 0) firstOcrText = $"EXCEPTION: {ex.GetType().Name}: {ex.Message}";
                     text = string.Empty;
                 }
             }
@@ -162,25 +184,27 @@ public class ScannedPdfImporter : IImporter
         // PDF bytes are no longer needed once all pages are rendered.
         pdfMemStream.Dispose();
 
-        // Write a diagnostic log so render/OCR failures are visible.
-        if (firstRenderError is not null || firstOcrError is not null)
+        // Always write a diagnostic log so we can inspect render and OCR results.
+        try
         {
-            try
+            var logPath = Path.Combine(AppPaths.HomeDirectory, "ocr_debug.log");
+            var lines   = new List<string>
             {
-                var logPath = Path.Combine(AppPaths.HomeDirectory, "ocr_error.log");
-                var lines   = new List<string>
-                {
-                    $"PDF: {path}",
-                    $"Pages: {total}",
-                    $"Engine: {ocrEngine?.Name ?? "none"}",
-                    $"First render error: {firstRenderError ?? "none"}",
-                    $"First OCR error: {firstOcrError ?? "none"}",
-                    $"Timestamp: {DateTime.Now:O}",
-                };
-                File.WriteAllLines(logPath, lines);
-            }
-            catch { /* log write failure is non-fatal */ }
+                $"Timestamp:          {DateTime.Now:O}",
+                $"PDF:                {path}",
+                $"Pages:              {total}",
+                $"DPI:                {dpi}",
+                $"Engine:             {ocrEngine?.Name ?? "none"}",
+                $"Language:           {options.OcrLang}",
+                $"Page 1 PNG bytes:   {page1Bytes}",
+                $"  (image saved to debug_page_1.png if > 0)",
+                $"Page 1 OCR result:  {firstOcrText}",
+                $"First render error: {firstRenderError ?? "none"}",
+                $"First OCR error:    {firstOcrError ?? "none"}",
+            };
+            File.WriteAllLines(logPath, lines);
         }
+        catch { /* log write failure is non-fatal */ }
 
         if (pages.Count == 0)
             pages.Add(new Page { Number = 1 });
