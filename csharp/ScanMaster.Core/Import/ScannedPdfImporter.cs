@@ -408,48 +408,30 @@ public class ScannedPdfImporter : IImporter
     }
 
     // ------------------------------------------------------------------
-    // Helper: count text characters in a PDF file using PdfSharpCore
+    // Helper: count text characters using PdfPig (replaces PdfSharpCore
+    // which could not decode fonts and returned empty for most PDFs)
     // ------------------------------------------------------------------
 
     public static (int TotalPages, int TextPages) CheckText(string path)
     {
         try
         {
-            using var pdf = PdfSharpCore.Pdf.IO.PdfReader.Open(
-                path, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.ReadOnly);
-            int total = pdf.PageCount;
-            int textPages = 0;
-            for (int i = 0; i < total; i++)
+            using var pdf  = UglyToad.PdfPig.PdfDocument.Open(path);
+            int total      = pdf.NumberOfPages;
+            int textPages  = 0;
+            // Peek at up to 10 pages to keep the check fast.
+            int sampleSize = Math.Min(total, 10);
+            for (int i = 1; i <= sampleSize; i++)
             {
-                var page = pdf.Pages[i];
-                var sb = new System.Text.StringBuilder();
-                ExtractText(PdfSharpCore.Pdf.Content.ContentReader.ReadContent(page), sb);
-                if (sb.Length >= 20) textPages++;
+                var page  = pdf.GetPage(i);
+                var words = page.GetWords().Take(5).ToList();
+                if (words.Sum(w => w.Text.Length) >= 20) textPages++;
             }
+            // Scale up the textPage count proportionally for the full document.
+            if (sampleSize < total)
+                textPages = (int)Math.Round((double)textPages / sampleSize * total);
             return (total, textPages);
         }
         catch { return (0, 0); }
-    }
-
-    private static void ExtractText(
-        PdfSharpCore.Pdf.Content.Objects.CSequence seq,
-        System.Text.StringBuilder sb)
-    {
-        foreach (var obj in seq)
-        {
-            switch (obj)
-            {
-                case PdfSharpCore.Pdf.Content.Objects.COperator op
-                    when op.OpCode.OpCodeName ==
-                         PdfSharpCore.Pdf.Content.Objects.OpCodeName.Tj
-                      && op.Operands.Count > 0
-                      && op.Operands[0] is PdfSharpCore.Pdf.Content.Objects.CString cs:
-                    sb.Append(cs.Value);
-                    break;
-                case PdfSharpCore.Pdf.Content.Objects.CSequence nested:
-                    ExtractText(nested, sb);
-                    break;
-            }
-        }
     }
 }
