@@ -1,7 +1,18 @@
+// PreferencesDialog — 12-tab preferences.
+// Tabs: General, Appearance, Languages, Spelling, Grammar, OCR,
+//       Scanning, Speech, Keyboard, Autocorrect, AI, Advanced.
+// Uses a left ListBox + right content area (mirrors Python wx.Listbook).
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
 using ScanMaster.Core.Preferences;
 using ScanMaster.Core.Speech;
+using ScanMaster.Core.Logging;
 
 namespace ScanMaster.App.Dialogs;
 
@@ -10,132 +21,702 @@ public partial class PreferencesDialog : Window
     private readonly PreferencesDb _db;
     private readonly SpeechManager _speech;
 
+    // ── Page controls — populated by BuildPages() ──────────────────────────
+
+    // General
+    private TextBox   _zoomBox       = null!;
+    private TextBox   _linesBox      = null!;
+    private CheckBox  _autosaveCheck = null!;
+    private TextBox   _autosaveMin   = null!;
+    private ComboBox  _docLangCombo  = null!;
+
+    // Appearance
+    private RadioButton _themeLight = null!, _themeDark = null!, _themeSystem = null!;
+    private RadioButton _tbIcons    = null!, _tbText    = null!, _tbBoth      = null!;
+    private CheckBox    _showStatusbar = null!, _showSidebar = null!;
+
+    // Spelling
+    private ComboBox  _spellLangCombo   = null!;
+    private CheckBox  _spellAsYouType   = null!;
+
+    // Grammar
+    private CheckBox  _grammarEnabled   = null!;
+    private TextBox   _ltHost           = null!;
+    private TextBox   _ltPort           = null!;
+
+    // OCR
+    private ComboBox  _ocrEngineCombo   = null!;
+    private TextBox   _ocrLangBox       = null!;
+
+    // Scanning
+    private ComboBox  _scanDriverCombo  = null!;
+    private ComboBox  _scanDpiCombo     = null!;
+    private ComboBox  _scanColorCombo   = null!;
+    private ComboBox  _scanModeCombo    = null!;
+    private CheckBox  _scanBackground   = null!;
+    private CheckBox  _scanPreview      = null!;
+    private TextBox   _scanMaxAdf       = null!;
+
+    // Speech
+    private ComboBox  _engineCombo      = null!;
+    private ComboBox  _voiceCombo       = null!;
+    private Slider    _rateSlider       = null!;
+    private TextBlock _rateLabel        = null!;
+    private Slider    _volumeSlider     = null!;
+    private CheckBox  _readOnMove       = null!;
+    private TextBox   _pauseSentenceBox = null!;
+    private TextBox   _pauseParaBox     = null!;
+    private CheckBox  _hlWord           = null!;
+    private TextBox   _hlWordColour     = null!;
+    private CheckBox  _hlSentence       = null!;
+    private TextBox   _hlSentenceColour = null!;
+    private CheckBox  _hlParagraph      = null!;
+    private TextBox   _hlParagraphColour= null!;
+    private CheckBox  _trackInsertion   = null!;
+
+    // Keyboard (display only — links to KeyboardManagerDialog)
+    private ComboBox  _kbProfileCombo   = null!;
+
+    // Autocorrect
+    private CheckBox  _acEnabled        = null!;
+    private CheckBox  _acOnSpace        = null!;
+    private CheckBox  _acSentenceCase   = null!;
+
+    // AI
+    private CheckBox  _aiEnabled        = null!;
+    private ComboBox  _aiProvider       = null!;
+    private PasswordBox _aiApiKey       = null!;
+    private TextBox   _aiModel          = null!;
+    private TextBox   _aiOllamaHost     = null!;
+
+    // Advanced
+    private TextBox   _maxRecentBox     = null!;
+    private CheckBox  _backupOnSave     = null!;
+    private CheckBox  _confirmOverwrite = null!;
+    private CheckBox  _debugLogging     = null!;
+
+    // Page panels list (parallel with CategoryList items)
+    private readonly List<StackPanel> _pages = new();
+
+    // ── Constructor ───────────────────────────────────────────────────────────
+
     public PreferencesDialog(PreferencesDb db, SpeechManager speech)
     {
         _db     = db;
         _speech = speech;
         InitializeComponent();
+        BuildPages();
         LoadSettings();
-        PopulateVoices();
-        RateSlider.ValueChanged += (_, e) => RateLabel.Text = $"{(int)e.NewValue} wpm";
+        CategoryList.SelectedIndex = 0;
     }
 
-    // -----------------------------------------------------------------
-    // Load / Save
-    // -----------------------------------------------------------------
+    // ── Page builder ──────────────────────────────────────────────────────────
+
+    private void BuildPages()
+    {
+        AddPage("General",     BuildGeneralPage());
+        AddPage("Appearance",  BuildAppearancePage());
+        AddPage("Languages",   BuildLanguagesPage());
+        AddPage("Spelling",    BuildSpellingPage());
+        AddPage("Grammar",     BuildGrammarPage());
+        AddPage("OCR",         BuildOcrPage());
+        AddPage("Scanning",    BuildScanningPage());
+        AddPage("Speech",      BuildSpeechPage());
+        AddPage("Keyboard",    BuildKeyboardPage());
+        AddPage("Autocorrect", BuildAutocorrectPage());
+        AddPage("AI",          BuildAiPage());
+        AddPage("Advanced",    BuildAdvancedPage());
+    }
+
+    private void AddPage(string title, StackPanel page)
+    {
+        CategoryList.Items.Add(title);
+        page.Visibility = Visibility.Collapsed;
+        PageHost.Children.Add(page);
+        _pages.Add(page);
+    }
+
+    private void CategoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        for (int i = 0; i < _pages.Count; i++)
+            _pages[i].Visibility = i == CategoryList.SelectedIndex
+                ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ── Individual pages ──────────────────────────────────────────────────────
+
+    private StackPanel BuildGeneralPage()
+    {
+        var p = Page();
+        p.Children.Add(H("General"));
+        p.Children.Add(L("Default _zoom (%):"));
+        p.Children.Add(_zoomBox = TB("100", "Default zoom percent", 80));
+        p.Children.Add(L("_Lines per page (plain text import):"));
+        p.Children.Add(_linesBox = TB("50", "Lines per page", 80));
+        var row = Row();
+        row.Children.Add(_autosaveCheck = CB("Enable _autosave every", "Enable autosave"));
+        row.Children.Add(_autosaveMin   = TB("5", "Autosave interval minutes", 50));
+        row.Children.Add(new TextBlock { Text = " min", VerticalAlignment = VerticalAlignment.Center });
+        p.Children.Add(row);
+        p.Children.Add(L("Default document _language:"));
+        _docLangCombo = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_docLangCombo, "Default document language");
+        foreach (var (tag, name) in DocLanguages())
+            _docLangCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_docLangCombo);
+        return p;
+    }
+
+    private StackPanel BuildAppearancePage()
+    {
+        var p = Page();
+        p.Children.Add(H("Appearance"));
+        p.Children.Add(L("Theme:"));
+        var tRow = Row();
+        tRow.Children.Add(_themeLight  = RB("_Light",  "Light",  "theme"));
+        tRow.Children.Add(_themeDark   = RB("_Dark",   "Dark",   "theme"));
+        tRow.Children.Add(_themeSystem = RB("_System", "System", "theme"));
+        p.Children.Add(tRow);
+        p.Children.Add(L("Toolbar style:"));
+        var tbRow = Row();
+        tbRow.Children.Add(_tbIcons = RB("_Icons only",  "icons", "tb"));
+        tbRow.Children.Add(_tbText  = RB("_Text only",   "text",  "tb"));
+        tbRow.Children.Add(_tbBoth  = RB("Icons + _Text","both",  "tb"));
+        p.Children.Add(tbRow);
+        p.Children.Add(_showStatusbar = CB("Show status _bar",  "Show status bar"));
+        p.Children.Add(_showSidebar   = CB("Show page side_bar","Show sidebar"));
+        return p;
+    }
+
+    private StackPanel BuildLanguagesPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Languages"));
+        p.Children.Add(new TextBlock
+        {
+            Text = "Language management is not yet implemented.\n" +
+                   "Spell-check language can be set on the Spelling tab.",
+            TextWrapping = TextWrapping.Wrap, Margin = Gap,
+        });
+        return p;
+    }
+
+    private StackPanel BuildSpellingPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Spelling"));
+        p.Children.Add(L("Spell-check _language:"));
+        _spellLangCombo = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_spellLangCombo, "Spell check language");
+        foreach (var (tag, name) in DocLanguages())
+            _spellLangCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_spellLangCombo);
+        p.Children.Add(_spellAsYouType = CB("Spell-check as you _type", "Spell check as you type"));
+        return p;
+    }
+
+    private StackPanel BuildGrammarPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Grammar"));
+        p.Children.Add(_grammarEnabled = CB("Enable _grammar check (requires LanguageTool)", "Enable grammar check"));
+        p.Children.Add(L("LanguageTool _host:"));
+        p.Children.Add(_ltHost = TB("localhost", "LanguageTool host", 200));
+        p.Children.Add(L("_Port:"));
+        p.Children.Add(_ltPort = TB("8081", "LanguageTool port", 80));
+        return p;
+    }
+
+    private StackPanel BuildOcrPage()
+    {
+        var p = Page();
+        p.Children.Add(H("OCR"));
+        p.Children.Add(L("Default OCR _engine:"));
+        _ocrEngineCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrEngineCombo, "Default OCR engine");
+        foreach (var (t, n) in new[] { ("windows","Windows OCR (built-in)"), ("tesseract","Tesseract"), ("paddle","PaddleOCR (if installed)") })
+            _ocrEngineCombo.Items.Add(new ComboBoxItem { Content = n, Tag = t });
+        p.Children.Add(_ocrEngineCombo);
+        p.Children.Add(L("Default OCR _language:"));
+        p.Children.Add(_ocrLangBox = TB("en", "OCR language code", 100));
+        p.Children.Add(new TextBlock
+        {
+            Text = "Scan DPI and driver settings are on the Scanning tab.",
+            Foreground = Brushes.Gray, Margin = Gap, FontStyle = FontStyles.Italic,
+        });
+        return p;
+    }
+
+    private StackPanel BuildScanningPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Scanning"));
+
+        p.Children.Add(L("Default _driver:"));
+        _scanDriverCombo = new ComboBox { Width = 240, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_scanDriverCombo, "Default scanner driver");
+        foreach (var (tag, name) in new[] {
+            ("wia-default", "WIA Default (recommended)"),
+            ("wia1",        "WIA 1.0 (legacy devices)"),
+            ("wia2",        "WIA 2.0"),
+            ("twain",       "TWAIN"),
+        })
+            _scanDriverCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_scanDriverCombo);
+
+        p.Children.Add(L("Default _DPI:"));
+        _scanDpiCombo = new ComboBox { Width = 130, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_scanDpiCombo, "Default scan DPI");
+        foreach (var d in new[] { "75","150","300","600" })
+            _scanDpiCombo.Items.Add(new ComboBoxItem { Content = $"{d} DPI", Tag = d });
+        p.Children.Add(_scanDpiCombo);
+
+        p.Children.Add(L("Default _colour mode:"));
+        _scanColorCombo = new ComboBox { Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_scanColorCombo, "Default colour mode");
+        foreach (var (tag, name) in new[] { ("color","Colour"), ("grayscale","Grayscale"), ("bw","Black and White") })
+            _scanColorCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_scanColorCombo);
+
+        p.Children.Add(L("Default scan _mode:"));
+        _scanModeCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_scanModeCombo, "Default scan mode");
+        foreach (var (tag, name) in new[] {
+            ("single", "Single Page"),
+            ("adf",    "ADF Multi-Page"),
+            ("manual", "Manual Multi-Page"),
+            ("timed",  "Timed"),
+        })
+            _scanModeCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_scanModeCombo);
+
+        p.Children.Add(Sep());
+        p.Children.Add(_scanBackground = CB("Scan in _background by default", "Scan in background by default"));
+        p.Children.Add(_scanPreview    = CB("Show _preview during scan",       "Show preview during scan"));
+
+        var maxRow = Row();
+        maxRow.Children.Add(new Label { Content = "Max _ADF pages:", Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,8,0) });
+        maxRow.Children.Add(_scanMaxAdf = TB("50", "Max ADF pages", 60));
+        p.Children.Add(maxRow);
+
+        return p;
+    }
+
+    private StackPanel BuildSpeechPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Speech"));
+
+        p.Children.Add(L("Speech _engine:"));
+        _engineCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_engineCombo, "Speech engine");
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "SAPI5 (System voices)", Tag = "sapi5" });
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "WinRT (Neural voices)",  Tag = "winrt" });
+        p.Children.Add(_engineCombo);
+
+        p.Children.Add(L("_Voice:"));
+        _voiceCombo = new ComboBox { Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_voiceCombo, "Voice");
+        p.Children.Add(_voiceCombo);
+
+        p.Children.Add(L("_Rate (words per minute):"));
+        _rateSlider = new Slider { Minimum=50, Maximum=400, Value=200, Width=300, HorizontalAlignment=HorizontalAlignment.Left, TickFrequency=50, IsSnapToTickEnabled=true, Margin=Gap };
+        AutomationProperties.SetName(_rateSlider, "Speech rate");
+        _rateLabel  = new TextBlock { Text="200 wpm", Margin=Gap };
+        _rateSlider.ValueChanged += (_, e) => _rateLabel.Text = $"{(int)e.NewValue} wpm";
+        p.Children.Add(_rateSlider);
+        p.Children.Add(_rateLabel);
+
+        p.Children.Add(L("_Volume (%):"));
+        _volumeSlider = new Slider { Minimum=0, Maximum=100, Value=100, Width=300, HorizontalAlignment=HorizontalAlignment.Left, TickFrequency=10, IsSnapToTickEnabled=true, Margin=Gap };
+        AutomationProperties.SetName(_volumeSlider, "Speech volume");
+        p.Children.Add(_volumeSlider);
+
+        p.Children.Add(_readOnMove = CB("Read _aloud when caret moves", "Read on caret move"));
+
+        var pRow1 = Row();
+        pRow1.Children.Add(new TextBlock { Text = "Pause after sentence:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,6,0) });
+        pRow1.Children.Add(_pauseSentenceBox = TB("0", "Pause after sentence ms", 60));
+        pRow1.Children.Add(new TextBlock { Text = " ms", VerticalAlignment = VerticalAlignment.Center });
+        p.Children.Add(pRow1);
+
+        var pRow2 = Row();
+        pRow2.Children.Add(new TextBlock { Text = "Pause after paragraph:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,6,0) });
+        pRow2.Children.Add(_pauseParaBox = TB("0", "Pause after paragraph ms", 60));
+        pRow2.Children.Add(new TextBlock { Text = " ms", VerticalAlignment = VerticalAlignment.Center });
+        p.Children.Add(pRow2);
+
+        var openBtn = new Button { Content = "Open _Speech Settings…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8,2,8,2), Margin = Gap };
+        openBtn.Click += (_, _) =>
+            MessageBox.Show("Open Speech Settings via the Speech menu.", "Speech Settings",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        p.Children.Add(openBtn);
+
+        // Highlighting group
+        p.Children.Add(Sep());
+        p.Children.Add(H2("Highlighting"));
+
+        p.Children.Add(ColourRow(ref _hlWord,      ref _hlWordColour,      "Highlight _word",      "#FFFF00"));
+        p.Children.Add(ColourRow(ref _hlSentence,  ref _hlSentenceColour,  "Highlight _sentence",  "#FFF0A0"));
+        p.Children.Add(ColourRow(ref _hlParagraph, ref _hlParagraphColour, "Highlight _paragraph", "#E8F4FF"));
+        p.Children.Add(_trackInsertion = CB("_Track insertion pointer with speech", "Track insertion pointer"));
+
+        return p;
+    }
+
+    private StackPanel BuildKeyboardPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Keyboard"));
+        p.Children.Add(L("Active _profile:"));
+        _kbProfileCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_kbProfileCombo, "Keyboard profile");
+        foreach (var prof in _db.GetKeyboardProfiles())
+            _kbProfileCombo.Items.Add(new ComboBoxItem { Content = prof.Name, Tag = prof.Id.ToString() });
+        SelectComboByTag(_kbProfileCombo, _db.GetActiveProfileId().ToString());
+        p.Children.Add(_kbProfileCombo);
+        var btn = new Button { Content = "Open _Keyboard Manager…", HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(8,2,8,2), Margin = Gap };
+        btn.Click += (_, _) => MessageBox.Show("Open the Keyboard Manager via Tools → Keyboard Manager.", "Keyboard Manager", MessageBoxButton.OK, MessageBoxImage.Information);
+        p.Children.Add(btn);
+        return p;
+    }
+
+    private StackPanel BuildAutocorrectPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Autocorrect"));
+        p.Children.Add(_acEnabled      = CB("Enable _autocorrect",                "Enable autocorrect"));
+        p.Children.Add(_acOnSpace      = CB("Autocorrect on _space",               "Autocorrect on space"));
+        p.Children.Add(_acSentenceCase = CB("Auto _sentence case after full stop", "Auto sentence case"));
+        return p;
+    }
+
+    private StackPanel BuildAiPage()
+    {
+        var p = Page();
+        p.Children.Add(H("AI"));
+        p.Children.Add(_aiEnabled = CB("Enable AI _features", "Enable AI features"));
+        p.Children.Add(L("_Provider:"));
+        _aiProvider = new ComboBox { Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_aiProvider, "AI provider");
+        foreach (var t in new[] { "openai","anthropic","ollama" })
+            _aiProvider.Items.Add(new ComboBoxItem { Content = t.ToUpperInvariant()[0] + t[1..], Tag = t });
+        p.Children.Add(_aiProvider);
+        p.Children.Add(L("API _key:"));
+        _aiApiKey = new PasswordBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_aiApiKey, "API key");
+        p.Children.Add(_aiApiKey);
+        p.Children.Add(L("_Model:"));
+        p.Children.Add(_aiModel = TB("", "AI model name", 200));
+        p.Children.Add(L("Ollama _host:"));
+        p.Children.Add(_aiOllamaHost = TB("http://localhost:11434", "Ollama host URL", 300));
+        return p;
+    }
+
+    private StackPanel BuildAdvancedPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Advanced"));
+        var rr = Row();
+        rr.Children.Add(new TextBlock { Text = "Max _recent files:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,6,0) });
+        rr.Children.Add(_maxRecentBox = TB("10", "Max recent files", 60));
+        p.Children.Add(rr);
+        p.Children.Add(_backupOnSave     = CB("_Backup on save",         "Backup on save"));
+        p.Children.Add(_confirmOverwrite = CB("_Confirm file overwrite", "Confirm overwrite"));
+        p.Children.Add(_debugLogging     = CB("Enable _debug logging",   "Debug logging"));
+        return p;
+    }
+
+    // ── Load / Save ───────────────────────────────────────────────────────────
 
     private void LoadSettings()
     {
-        ZoomBox.Text     = _db.GetSettingInt("prefs.default_zoom", 100).ToString();
-        LinesBox.Text    = _db.GetSettingInt("prefs.lines_per_page", 50).ToString();
-        AutosaveCheck.IsChecked = _db.GetSettingBool("prefs.autosave", false);
-        SpellCheck.IsChecked    = _db.GetSettingBool("prefs.spell_check", false);
+        // General
+        _zoomBox.Text    = _db.GetSettingInt("prefs.default_zoom",    100).ToString();
+        _linesBox.Text   = _db.GetSettingInt("prefs.lines_per_page",   50).ToString();
+        _autosaveCheck.IsChecked = _db.GetSettingBool("prefs.autosave",  false);
+        _autosaveMin.Text        = _db.GetSettingInt("prefs.autosave_interval", 5).ToString();
+        SelectComboByTag(_docLangCombo, _db.GetSetting("prefs.default_doc_lang") ?? "en");
 
-        var engine = _db.GetSetting("prefs.speech_engine") ?? "sapi5";
-        SelectComboByTag(EngineCombo, engine);
+        // Appearance
+        SetRadio(_db.GetSetting("prefs.theme") ?? "system", _themeLight, _themeDark, _themeSystem);
+        SetRadio(_db.GetSetting("prefs.toolbar_style") ?? "both", _tbIcons, _tbText, _tbBoth);
+        _showStatusbar.IsChecked = _db.GetSettingBool("prefs.show_statusbar", true);
+        _showSidebar.IsChecked   = _db.GetSettingBool("prefs.show_sidebar",   true);
 
-        var voiceName = _db.GetSetting("prefs.voice") ?? string.Empty;
-        // VoiceCombo populated in PopulateVoices
+        // Spelling
+        SelectComboByTag(_spellLangCombo, _db.GetSetting("prefs.spell_lang") ?? "en");
+        _spellAsYouType.IsChecked = _db.GetSettingBool("prefs.spell_as_you_type", false);
 
-        var rate = _db.GetSettingInt("prefs.speech_rate", 200);
-        RateSlider.Value = rate;
+        // Grammar
+        _grammarEnabled.IsChecked = _db.GetSettingBool("prefs.grammar_enabled", false);
+        _ltHost.Text = _db.GetSetting("prefs.lt_host") ?? "localhost";
+        _ltPort.Text = _db.GetSettingInt("prefs.lt_port", 8081).ToString();
 
-        var volume = _db.GetSettingInt("prefs.speech_volume", 100);
-        VolumeSlider.Value = volume;
+        // OCR
+        SelectComboByTag(_ocrEngineCombo, _db.GetSetting("prefs.ocr_engine") ?? "windows");
+        _ocrLangBox.Text = _db.GetSetting("prefs.ocr_lang") ?? "en";
 
-        var ocrEngine = _db.GetSetting("prefs.ocr_engine") ?? "windows";
-        SelectComboByTag(OcrEngineCombo, ocrEngine);
+        // Scanning
+        SelectComboByTag(_scanDriverCombo, _db.GetSetting("prefs.scan_driver")     ?? "wia-default");
+        SelectComboByTag(_scanDpiCombo,    _db.GetSettingInt("prefs.scan_dpi", 300).ToString());
+        SelectComboByTag(_scanColorCombo,  _db.GetSetting("prefs.scan_color_mode") ?? "grayscale");
+        SelectComboByTag(_scanModeCombo,   _db.GetSetting("prefs.scan_mode")       ?? "single");
+        _scanBackground.IsChecked = _db.GetSettingBool("prefs.scan_background", false);
+        _scanPreview.IsChecked    = _db.GetSettingBool("prefs.scan_preview",    true);
+        _scanMaxAdf.Text          = _db.GetSettingInt("prefs.scan_max_adf_pages", 50).ToString();
 
-        OcrLangBox.Text = _db.GetSetting("prefs.ocr_lang") ?? "en";
+        // Speech
+        SelectComboByTag(_engineCombo, _db.GetSetting("prefs.speech_engine") ?? "sapi5");
+        PopulateVoices();
+        _rateSlider.Value   = _db.GetSettingInt("prefs.speech_rate",   200);
+        _volumeSlider.Value = _db.GetSettingInt("prefs.speech_volume", 100);
+        _readOnMove.IsChecked      = _db.GetSettingBool("prefs.speech_read_on_move", false);
+        _pauseSentenceBox.Text     = _db.GetSettingInt("prefs.speech_pause_sentence",   0).ToString();
+        _pauseParaBox.Text         = _db.GetSettingInt("prefs.speech_pause_paragraph",  0).ToString();
+        _hlWord.IsChecked          = _db.GetSettingBool("prefs.speech_highlight_word",      true);
+        _hlWordColour.Text         = _db.GetSetting("prefs.speech_highlight_word_colour")      ?? "#FFFF00";
+        _hlSentence.IsChecked      = _db.GetSettingBool("prefs.speech_highlight_sentence",  false);
+        _hlSentenceColour.Text     = _db.GetSetting("prefs.speech_highlight_sentence_colour") ?? "#FFF0A0";
+        _hlParagraph.IsChecked     = _db.GetSettingBool("prefs.speech_highlight_paragraph", false);
+        _hlParagraphColour.Text    = _db.GetSetting("prefs.speech_highlight_paragraph_colour") ?? "#E8F4FF";
+        _trackInsertion.IsChecked  = _db.GetSettingBool("prefs.speech_track_insertion",  true);
 
-        var dpi = _db.GetSettingInt("prefs.scan_dpi", 300).ToString();
-        SelectComboByTag(DpiBox, dpi);
+        // Autocorrect
+        _acEnabled.IsChecked      = _db.GetSettingBool("prefs.autocorrect_enabled",       true);
+        _acOnSpace.IsChecked      = _db.GetSettingBool("prefs.autocorrect_on_space",       true);
+        _acSentenceCase.IsChecked = _db.GetSettingBool("prefs.autocorrect_sentence_case", false);
+
+        // AI
+        _aiEnabled.IsChecked    = _db.GetSettingBool("prefs.ai_enabled", false);
+        SelectComboByTag(_aiProvider, _db.GetSetting("prefs.ai_provider") ?? "openai");
+        _aiApiKey.Password      = _db.GetSetting("prefs.ai_api_key")      ?? string.Empty;
+        _aiModel.Text           = _db.GetSetting("prefs.ai_model")         ?? string.Empty;
+        _aiOllamaHost.Text      = _db.GetSetting("prefs.ai_ollama_host")   ?? "http://localhost:11434";
+
+        // Advanced
+        _maxRecentBox.Text         = _db.GetSettingInt("prefs.max_recent_files", 10).ToString();
+        _backupOnSave.IsChecked    = _db.GetSettingBool("prefs.backup_on_save",    false);
+        _confirmOverwrite.IsChecked= _db.GetSettingBool("prefs.confirm_overwrite", true);
+        _debugLogging.IsChecked    = _db.GetSettingBool("prefs.debug_logging",     false);
     }
 
     private void SaveSettings()
     {
-        if (int.TryParse(ZoomBox.Text, out var zoom) && zoom is >= 25 and <= 400)
-            _db.SetSetting("prefs.default_zoom", zoom);
+        // General
+        if (int.TryParse(_zoomBox.Text,  out var z) && z is >= 25  and <= 400) _db.SetSetting("prefs.default_zoom",    z);
+        if (int.TryParse(_linesBox.Text, out var l) && l > 0)                  _db.SetSetting("prefs.lines_per_page",  l);
+        _db.SetSetting("prefs.autosave", _autosaveCheck.IsChecked == true);
+        if (int.TryParse(_autosaveMin.Text, out var am)) _db.SetSetting("prefs.autosave_interval", am);
+        _db.SetSetting("prefs.default_doc_lang", GetComboTag(_docLangCombo) ?? "en");
 
-        if (int.TryParse(LinesBox.Text, out var lines) && lines > 0)
-            _db.SetSetting("prefs.lines_per_page", lines);
+        // Appearance
+        _db.SetSetting("prefs.theme",         GetRadio(_themeLight, "light", _themeDark, "dark", _themeSystem, "system"));
+        _db.SetSetting("prefs.toolbar_style",  GetRadio(_tbIcons,   "icons", _tbText,   "text",  _tbBoth,     "both"));
+        _db.SetSetting("prefs.show_statusbar", _showStatusbar.IsChecked == true);
+        _db.SetSetting("prefs.show_sidebar",   _showSidebar.IsChecked   == true);
 
-        _db.SetSetting("prefs.autosave",     AutosaveCheck.IsChecked == true);
-        _db.SetSetting("prefs.spell_check",  SpellCheck.IsChecked    == true);
+        // Spelling
+        _db.SetSetting("prefs.spell_lang",         GetComboTag(_spellLangCombo) ?? "en");
+        _db.SetSetting("prefs.spell_as_you_type",  _spellAsYouType.IsChecked == true);
 
-        var engine = GetComboTag(EngineCombo) ?? "sapi5";
+        // Grammar
+        _db.SetSetting("prefs.grammar_enabled", _grammarEnabled.IsChecked == true);
+        _db.SetSetting("prefs.lt_host",         _ltHost.Text.Trim());
+        if (int.TryParse(_ltPort.Text, out var port)) _db.SetSetting("prefs.lt_port", port);
+
+        // OCR
+        _db.SetSetting("prefs.ocr_engine", GetComboTag(_ocrEngineCombo) ?? "windows");
+        _db.SetSetting("prefs.ocr_lang",   _ocrLangBox.Text.Trim());
+
+        // Scanning
+        _db.SetSetting("prefs.scan_driver",      GetComboTag(_scanDriverCombo) ?? "wia-default");
+        if (int.TryParse(GetComboTag(_scanDpiCombo), out var scanDpi)) _db.SetSetting("prefs.scan_dpi", scanDpi);
+        _db.SetSetting("prefs.scan_color_mode",  GetComboTag(_scanColorCombo) ?? "grayscale");
+        _db.SetSetting("prefs.scan_mode",        GetComboTag(_scanModeCombo)  ?? "single");
+        _db.SetSetting("prefs.scan_background",  _scanBackground.IsChecked == true);
+        _db.SetSetting("prefs.scan_preview",     _scanPreview.IsChecked    == true);
+        if (int.TryParse(_scanMaxAdf.Text, out var maxAdf)) _db.SetSetting("prefs.scan_max_adf_pages", maxAdf);
+
+        // Speech
+        var engine = GetComboTag(_engineCombo) ?? "sapi5";
         _db.SetSetting("prefs.speech_engine", engine);
+        _speech.UseEngine(engine);
+        if (_voiceCombo.SelectedItem is ComboBoxItem vi && vi.Content is string vn)
+        { _db.SetSetting("prefs.voice", vn); _speech.SetVoice(vn); }
+        var rate   = (int)_rateSlider.Value;
+        var volume = (int)_volumeSlider.Value;
+        _db.SetSetting("prefs.speech_rate",   rate);   _speech.SetRate(rate);
+        _db.SetSetting("prefs.speech_volume", volume); _speech.SetVolume(volume);
+        _db.SetSetting("prefs.speech_read_on_move", _readOnMove.IsChecked == true);
+        if (int.TryParse(_pauseSentenceBox.Text, out var ps)) _db.SetSetting("prefs.speech_pause_sentence",  ps);
+        if (int.TryParse(_pauseParaBox.Text,     out var pp)) _db.SetSetting("prefs.speech_pause_paragraph", pp);
+        _db.SetSetting("prefs.speech_highlight_word",               _hlWord.IsChecked      == true);
+        _db.SetSetting("prefs.speech_highlight_word_colour",        _hlWordColour.Text.Trim());
+        _db.SetSetting("prefs.speech_highlight_sentence",           _hlSentence.IsChecked  == true);
+        _db.SetSetting("prefs.speech_highlight_sentence_colour",    _hlSentenceColour.Text.Trim());
+        _db.SetSetting("prefs.speech_highlight_paragraph",          _hlParagraph.IsChecked == true);
+        _db.SetSetting("prefs.speech_highlight_paragraph_colour",   _hlParagraphColour.Text.Trim());
+        _db.SetSetting("prefs.speech_track_insertion",              _trackInsertion.IsChecked == true);
 
-        if (VoiceCombo.SelectedItem is ComboBoxItem vi && vi.Content is string vn)
-        {
-            _db.SetSetting("prefs.voice", vn);
-            _speech.SetVoice(vn);
-        }
+        // Autocorrect
+        _db.SetSetting("prefs.autocorrect_enabled",       _acEnabled.IsChecked      == true);
+        _db.SetSetting("prefs.autocorrect_on_space",      _acOnSpace.IsChecked      == true);
+        _db.SetSetting("prefs.autocorrect_sentence_case", _acSentenceCase.IsChecked == true);
 
-        var rate = (int)RateSlider.Value;
-        _db.SetSetting("prefs.speech_rate", rate);
-        _speech.SetRate(rate);
+        // AI
+        _db.SetSetting("prefs.ai_enabled",      _aiEnabled.IsChecked == true);
+        _db.SetSetting("prefs.ai_provider",     GetComboTag(_aiProvider) ?? "openai");
+        _db.SetSetting("prefs.ai_api_key",      _aiApiKey.Password);
+        _db.SetSetting("prefs.ai_model",        _aiModel.Text.Trim());
+        _db.SetSetting("prefs.ai_ollama_host",  _aiOllamaHost.Text.Trim());
 
-        var volume = (int)VolumeSlider.Value;
-        _db.SetSetting("prefs.speech_volume", volume);
-        _speech.SetVolume(volume);
+        // Advanced
+        if (int.TryParse(_maxRecentBox.Text, out var mr)) _db.SetSetting("prefs.max_recent_files", mr);
+        _db.SetSetting("prefs.backup_on_save",    _backupOnSave.IsChecked     == true);
+        _db.SetSetting("prefs.confirm_overwrite", _confirmOverwrite.IsChecked == true);
+        _db.SetSetting("prefs.debug_logging",     _debugLogging.IsChecked     == true);
+        if (_debugLogging.IsChecked == true)
+            AppLogger.MinLevel = AppLogger.Level.Debug;
+        else
+            AppLogger.MinLevel = AppLogger.Level.Info;
 
-        var ocrEngine = GetComboTag(OcrEngineCombo) ?? "windows";
-        _db.SetSetting("prefs.ocr_engine", ocrEngine);
-
-        _db.SetSetting("prefs.ocr_lang", OcrLangBox.Text.Trim());
-
-        var dpiTag = GetComboTag(DpiBox);
-        if (int.TryParse(dpiTag, out var dpi))
-            _db.SetSetting("prefs.scan_dpi", dpi);
+        // Keyboard — profile selection
+        if (_kbProfileCombo.SelectedItem is ComboBoxItem kbItem
+            && int.TryParse(kbItem.Tag as string, out var pid))
+            _db.SetActiveProfileId(pid);
     }
 
-    // -----------------------------------------------------------------
-    // Voices
-    // -----------------------------------------------------------------
+    // ── Voices ────────────────────────────────────────────────────────────────
 
     private void PopulateVoices()
     {
-        var savedVoice = _db.GetSetting("prefs.voice") ?? string.Empty;
-        VoiceCombo.Items.Clear();
-
+        var saved = _db.GetSetting("prefs.voice") ?? string.Empty;
+        _voiceCombo.Items.Clear();
         foreach (var v in _speech.GetVoices())
         {
-            var item = new ComboBoxItem
-            {
-                Content = v.Name,
-                ToolTip = $"{v.Language} — {v.Engine}",
-            };
-            VoiceCombo.Items.Add(item);
-            if (v.Name == savedVoice)
-                VoiceCombo.SelectedItem = item;
+            var item = new ComboBoxItem { Content = v.Name, ToolTip = $"{v.Language} — {v.Engine}" };
+            _voiceCombo.Items.Add(item);
+            if (v.Name == saved) _voiceCombo.SelectedItem = item;
         }
-        if (VoiceCombo.SelectedItem is null && VoiceCombo.Items.Count > 0)
-            VoiceCombo.SelectedIndex = 0;
+        if (_voiceCombo.SelectedItem is null && _voiceCombo.Items.Count > 0)
+            _voiceCombo.SelectedIndex = 0;
     }
 
-    // -----------------------------------------------------------------
-    // Helpers
-    // -----------------------------------------------------------------
-
-    private static void SelectComboByTag(ComboBox combo, string tag)
-    {
-        foreach (ComboBoxItem item in combo.Items)
-            if (item.Tag as string == tag)
-            { combo.SelectedItem = item; return; }
-        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
-    }
-
-    private static string? GetComboTag(ComboBox combo)
-        => (combo.SelectedItem as ComboBoxItem)?.Tag as string;
-
-    // -----------------------------------------------------------------
-    // OK / Cancel
-    // -----------------------------------------------------------------
+    // ── OK ────────────────────────────────────────────────────────────────────
 
     private void Ok_Click(object sender, RoutedEventArgs e)
     {
         SaveSettings();
         DialogResult = true;
     }
+
+    // ── UI control helpers ────────────────────────────────────────────────────
+
+    private static readonly Thickness Gap = new(0, 0, 0, 8);
+
+    private static StackPanel Page() => new() { Orientation = Orientation.Vertical };
+    private static StackPanel Row()  => new() { Orientation = Orientation.Horizontal, Margin = Gap };
+
+    private static TextBlock H(string text) => new()
+        { Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,0,0,10) };
+
+    private static TextBlock H2(string text) => new()
+        { Text = text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,6,0,6) };
+
+    private static Label L(string text) => new()
+        { Content = text, Padding = new Thickness(0), Margin = new Thickness(0,4,0,2) };
+
+    private static Separator Sep() => new() { Margin = new Thickness(0,8,0,8) };
+
+    private static TextBox TB(string def, string name, double width) =>
+        new TextBox
+        {
+            Text = def, Width = width, HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(4,2,4,2), Margin = Gap,
+        }.Also(tb => AutomationProperties.SetName(tb, name));
+
+    private static CheckBox CB(string content, string name) =>
+        new CheckBox { Content = content, Margin = Gap }
+            .Also(cb => AutomationProperties.SetName(cb, name));
+
+    private static RadioButton RB(string content, string tag, string group) =>
+        new RadioButton
+        {
+            Content = content, GroupName = group, Tag = tag,
+            Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
+
+    // Returns a horizontal row with a CheckBox + colour TextBox
+    private StackPanel ColourRow(ref CheckBox cb, ref TextBox tb, string label, string defColour)
+    {
+        var row = Row();
+        cb = CB(label, label);
+        cb.Margin = new Thickness(0, 0, 10, 0);
+        row.Children.Add(cb);
+        tb = TB(defColour, label + " colour", 80);
+        tb.Margin = new Thickness(0);
+        row.Children.Add(tb);
+        return row;
+    }
+
+    private static void SelectComboByTag(ComboBox combo, string tag)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+            if (item.Tag as string == tag) { combo.SelectedItem = item; return; }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
+
+    private static string? GetComboTag(ComboBox combo)
+        => (combo.SelectedItem as ComboBoxItem)?.Tag as string;
+
+    private static void SetRadio(string value, params object[] pairs)
+    {
+        // pairs: rb1, "tag1", rb2, "tag2", ...
+        for (int i = 0; i < pairs.Length - 1; i += 2)
+        {
+            if (pairs[i] is RadioButton rb && pairs[i + 1] is string tag)
+                rb.IsChecked = tag.Equals(value, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static string GetRadio(params object[] pairs)
+    {
+        for (int i = 0; i < pairs.Length - 1; i += 2)
+            if (pairs[i] is RadioButton { IsChecked: true } && pairs[i + 1] is string tag)
+                return tag;
+        return pairs.Length >= 2 && pairs[1] is string def ? def : string.Empty;
+    }
+
+    // ── Language list ─────────────────────────────────────────────────────────
+
+    private static IEnumerable<(string tag, string name)> DocLanguages() => new[]
+    {
+        ("en",    "English"),
+        ("en-US", "English (US)"),
+        ("en-GB", "English (UK)"),
+        ("af",    "Afrikaans"),
+        ("ar",    "Arabic"),
+        ("zh",    "Chinese"),
+        ("fr",    "French"),
+        ("de",    "German"),
+        ("hi",    "Hindi"),
+        ("it",    "Italian"),
+        ("ja",    "Japanese"),
+        ("ko",    "Korean"),
+        ("nl",    "Dutch"),
+        ("pl",    "Polish"),
+        ("pt",    "Portuguese"),
+        ("ru",    "Russian"),
+        ("es",    "Spanish"),
+        ("sv",    "Swedish"),
+        ("tr",    "Turkish"),
+    };
+}
+
+// ── Extension helper (avoids nested method calls) ─────────────────────────────
+internal static class ControlExt
+{
+    internal static T Also<T>(this T self, Action<T> configure) { configure(self); return self; }
 }

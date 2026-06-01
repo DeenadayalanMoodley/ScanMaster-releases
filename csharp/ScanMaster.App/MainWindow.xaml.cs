@@ -23,6 +23,8 @@ using ScanMaster.Core.Ocr;
 using ScanMaster.Core.Preferences;
 using ScanMaster.Core.Scanning;
 using ScanMaster.Core.Speech;
+using ScanMaster.Core.Logging;
+using ScanMaster.App.Speech;
 
 // Alias DOM types that clash with WPF types
 using DomBlock = ScanMaster.Core.Dom.Block;
@@ -42,6 +44,7 @@ public partial class MainWindow : Window
     private bool _suppressZoomComboEvent;
     private readonly SpeechManager      _speech       = new();
     private readonly PreferencesDb      _prefs        = new();
+    private readonly SpeechHighlighter  _highlighter  = new();
     private readonly SpellChecker       _spellChecker = new();
     private readonly AutocorrectManager _autocorrect  = new();
     private KeyboardManager?            _keyboard;
@@ -365,7 +368,7 @@ public partial class MainWindow : Window
         SortLinesCommand        = Cmd(_ => SortLines());
         ClipsInsertCommand      = Cmd(_ => StubDialog("Clip List — coming soon"));
         ClipsManageCommand      = Cmd(_ => StubDialog("Manage Clips — coming soon"));
-        KeyboardManagerCommand  = Cmd(_ => ShowKeyboardHelp());
+        KeyboardManagerCommand  = Cmd(_ => ShowKeyboardManager());
         OcrSettingsCommand      = Cmd(_ => ShowPreferences());
         PreferencesCommand      = Cmd(_ => ShowPreferences());
         // Review
@@ -388,16 +391,23 @@ public partial class MainWindow : Window
         // Apply saved speech settings
         _speechRate   = _prefs.GetSettingInt("prefs.speech_rate",   200);
         _speechVolume = _prefs.GetSettingInt("prefs.speech_volume",  100);
-        _speech.UseEngine(_prefs.GetSetting("prefs.speech_engine") ?? "sapi5");
+        var engine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
+        _speech.UseEngine(engine);
         var savedVoice = _prefs.GetSetting("prefs.voice");
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
         _speech.SetRate(_speechRate);
         _speech.SetVolume(_speechVolume);
+        _speech.SpeakCompleted += () => { _speechState = SpeechState.Idle; };
         UpdateSpeechStatus();
+        AppLogger.Info("Speech", "Engine={0}  Voice={1}  Rate={2}  Volume={3}",
+            engine, savedVoice ?? "(default)", _speechRate, _speechVolume);
 
         // Load autocorrect rules and keyboard profile
         _autocorrect.ReloadRules(_prefs);
-        _keyboard = new KeyboardManager(_prefs);
+        _keyboard = new KeyboardManager(_prefs, _prefs.GetActiveProfileId());
+        ApplyKeyboardBindings();
+        AppLogger.Info("Keyboard", "Profile id={0} loaded with {1} binding(s)",
+            _prefs.GetActiveProfileId(), _keyboard.AllBindings.Count);
 
         // Load recent files
         foreach (var p in _prefs.GetRecentFiles())
@@ -477,6 +487,7 @@ public partial class MainWindow : Window
 
     private void OpenFile(string path)
     {
+        AppLogger.Info("Import", "Opening file: {0}", path);
         try
         {
             var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
@@ -494,10 +505,12 @@ public partial class MainWindow : Window
             var model = new DocumentModel(dom, path);
             AddTab(model);
             AddRecentFile(path);
+            AppLogger.Info("Import", "Opened {0} — {1} page(s)", System.IO.Path.GetFileName(path), dom.Pages.Count);
             StatusFile.Text = "Ready";
         }
         catch (Exception ex)
         {
+            AppLogger.Error("Import", ex, "Failed to open: {0}", path);
             StatusFile.Text = "Ready";
             MessageBox.Show($"Could not open '{System.IO.Path.GetFileName(path)}':\n{ex.Message}",
                 "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -607,6 +620,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
+                    AppLogger.Error("Import", ex, "PDF import failed: {0}", path);
                     Dispatcher.Invoke(() =>
                     {
                         StatusFile.Text = "Ready";
@@ -638,6 +652,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
+                    AppLogger.Error("Import", ex, "PDF import failed: {0}", path);
                     Dispatcher.Invoke(() =>
                     {
                         StatusFile.Text = "Ready";
@@ -810,6 +825,8 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(Path.GetExtension(path)))
             path = Path.ChangeExtension(path, ".smdx");
 
+        AppLogger.Info("Save", "Saving: {0}", path);
+
         // Flush current editor content into the DOM first
         if (ActiveView is { } view)
         {
@@ -824,12 +841,14 @@ public partial class MainWindow : Window
         try
         {
             model.Save(path);
+            AppLogger.Info("Save", "Saved: {0}", path);
             UpdateTitle();
             StatusFile.Text = $"Saved: {Path.GetFileName(path)}";
             AddRecentFile(path);
         }
         catch (Exception ex)
         {
+            AppLogger.Error("Save", ex, "Failed to save: {0}", path);
             MessageBox.Show($"Could not save:\n{ex.Message}",
                 "Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -845,6 +864,21 @@ public partial class MainWindow : Window
         view.Editor.SelectionChanged += Editor_SelectionChanged;
         view.Editor.TextChanged      += Editor_TextChanged;
         view.Editor.KeyDown          += Editor_KeyDown;
+
+        // Announce paragraph style changes via the status bar's live region.
+        // StatusStyle is at Window level where NVDA reliably monitors live regions.
+        bool styleToggle = false;
+        view.StyleAtCaretChanged += announcement =>
+        {
+            // Text must differ from the previous value to trigger the live event.
+            styleToggle = !styleToggle;
+            var text = styleToggle ? announcement : announcement + "​";
+            StatusStyle.Text = text;
+
+            var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(StatusStyle)
+                       ?? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(StatusStyle);
+            peer?.RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
+        };
 
         var header = new TabItemHeader(model);
         var item   = new TabItem { Header = header, Content = view };
@@ -1023,9 +1057,23 @@ public partial class MainWindow : Window
         var dlg = new PreferencesDialog(_prefs, _speech) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
-            // Apply new zoom to active editor
+            // Apply zoom
             var zoom = _prefs.GetSettingInt("prefs.default_zoom", 100);
             SetZoom(zoom);
+
+            // Apply debug logging level
+            AppLogger.MinLevel = _prefs.GetSettingBool("prefs.debug_logging", false)
+                ? AppLogger.Level.Debug
+                : AppLogger.Level.Info;
+
+            // Rebuild keyboard profile if changed
+            var profileId = _prefs.GetActiveProfileId();
+            if (_keyboard?.ActiveProfileId != profileId)
+            {
+                _keyboard ??= new KeyboardManager(_prefs, profileId);
+                _keyboard.Reload(profileId);
+                ApplyKeyboardBindings();
+            }
         }
     }
 
@@ -1035,16 +1083,38 @@ public partial class MainWindow : Window
 
     private void ScanDocument()
     {
-        var devices = ScannerManager.GetDevices();
-        var dlg     = new ScanDialog(devices) { Owner = this };
-        if (dlg.ShowDialog() != true || dlg.ScannedPages.Count == 0) return;
+        var defaults = new ScanDefaults(
+            Driver:      _prefs.GetSetting("prefs.scan_driver")     ?? "wia-default",
+            Dpi:         _prefs.GetSettingInt("prefs.scan_dpi",     300),
+            ColorMode:   _prefs.GetSetting("prefs.scan_color_mode") ?? "grayscale",
+            ScanMode:    _prefs.GetSetting("prefs.scan_mode")       ?? "single",
+            Background:  _prefs.GetSettingBool("prefs.scan_background",  false),
+            ShowPreview: _prefs.GetSettingBool("prefs.scan_preview",     true),
+            MaxAdfPages: _prefs.GetSettingInt("prefs.scan_max_adf_pages", 50)
+        );
 
-        foreach (var bytes in dlg.ScannedPages)
-            InsertScannedPage(bytes);
+        var dlg = new ScanDialog(defaults) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
 
-        if (dlg.RunOcr && dlg.ScannedPages.Count > 0)
+        if (dlg.OperationType == "ocr")
+        {
             OcrAllPages();
-        return;
+            return;
+        }
+
+        if (dlg.ScannedPages.Count == 0) return;
+
+        if (dlg.NewDocument)
+        {
+            NewDocument();
+            foreach (var p in dlg.ScannedPages)
+                InsertScannedPage(p.ImageBytes, p.OcrText, "end");
+        }
+        else
+        {
+            foreach (var p in dlg.ScannedPages)
+                InsertScannedPage(p.ImageBytes, p.OcrText, dlg.InsertPosition);
+        }
     }
 
     private async void ScanDocument_Legacy()
@@ -1093,27 +1163,56 @@ public partial class MainWindow : Window
         }
     }
 
-    private void InsertScannedPage(byte[] imageBytes)
+    private void InsertScannedPage(byte[] imageBytes, string ocrText = "", string position = "end")
     {
         var model = ActiveModel;
         if (model is null) return;
 
-        var imgKey = $"images/scan_{DateTime.UtcNow:yyyyMMddHHmmss}.png";
+        var imgKey    = $"images/scan_{DateTime.UtcNow:yyyyMMddHHmmss}.png";
         var imageData = new Dictionary<string, byte[]>(model.Dom.ImageData) { [imgKey] = imageBytes };
+
+        // Build page content from OCR text if available
+        var blocks = new List<DomBlock>();
+        if (!string.IsNullOrWhiteSpace(ocrText))
+        {
+            foreach (var line in ocrText.Split('\n'))
+            {
+                blocks.Add(new DomBlock
+                {
+                    Runs = new List<DomRun> { new DomRun { Text = line.TrimEnd() } }
+                });
+            }
+        }
 
         var newPage = new DomPage
         {
             Number    = model.Dom.Pages.Count + 1,
             ImagePath = imgKey,
-            Blocks    = new(),
+            Blocks    = blocks,
         };
 
-        var pages   = new List<DomPage>(model.Dom.Pages) { newPage };
+        // Calculate insertion index from position
+        var curIdx  = ActiveView?.CurrentPageIndex ?? (model.Dom.Pages.Count - 1);
+        int insertAt = position switch
+        {
+            "before" => curIdx,
+            "begin"  => 0,
+            "after"  => curIdx + 1,
+            _        => model.Dom.Pages.Count,   // "end" or default
+        };
+        insertAt = Math.Clamp(insertAt, 0, model.Dom.Pages.Count);
+
+        var pages = new List<DomPage>(model.Dom.Pages);
+        pages.Insert(insertAt, newPage);
+        // Renumber pages
+        for (int i = 0; i < pages.Count; i++)
+            pages[i] = pages[i] with { Number = i + 1 };
+
         var updated = model.Dom with { Pages = pages, ImageData = imageData };
         model.ReplaceDocument(updated);
         model.MarkDirty();
         RefreshPageSidebar();
-        ActiveView?.NavigateToPage(pages.Count - 1);
+        ActiveView?.NavigateToPage(insertAt);
         UpdateTitle();
     }
 
@@ -1603,12 +1702,22 @@ public partial class MainWindow : Window
     // Speech — pause, navigation, pitch
     // -----------------------------------------------------------------
 
-    private bool _speechPaused;
+    private enum SpeechState { Idle, Speaking, Paused }
+    private SpeechState _speechState = SpeechState.Idle;
 
     private void PauseSpeech()
     {
-        if (_speechPaused) { _speech.Stop(); _speechPaused = false; }
-        else               { _speech.Stop(); _speechPaused = true;  }
+        switch (_speechState)
+        {
+            case SpeechState.Speaking:
+                _speech.Pause();
+                _speechState = SpeechState.Paused;
+                break;
+            case SpeechState.Paused:
+                _speech.Resume();
+                _speechState = SpeechState.Speaking;
+                break;
+        }
     }
 
     private enum NavigateUnit
@@ -1728,18 +1837,210 @@ public partial class MainWindow : Window
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
     }
 
-    private void ShowKeyboardHelp()
+    private void ShowKeyboardManager()
     {
-        _keyboard ??= new KeyboardManager(_prefs);
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("Keyboard Shortcuts\n");
-        foreach (var f in ScanMaster.App.Input.FeatureRegistry.All)
+        _keyboard ??= new KeyboardManager(_prefs, _prefs.GetActiveProfileId());
+        var dlg = new Dialogs.KeyboardManagerDialog(_prefs, _keyboard) { Owner = this };
+        dlg.BindingsChanged += ApplyKeyboardBindings;
+        dlg.ShowDialog();
+        dlg.BindingsChanged -= ApplyKeyboardBindings;
+    }
+
+    // ── SAPI tag insertion ────────────────────────────────────────────────────
+
+    private void SapiVoice_Click   (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Voice);
+    private void SapiRate_Click    (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Rate);
+    private void SapiVolume_Click  (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Volume);
+    private void SapiPitch_Click   (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Pitch);
+    private void SapiSilence_Click (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Silence);
+    private void SapiEmphasis_Click(object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Emphasis);
+    private void SapiSpell_Click   (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Spell);
+
+    private void InsertSapiTag(Dialogs.SapiTagType tagType)
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+
+        // Pre-fill dialog with selected text (if any).
+        var selectedText = editor.Selection.IsEmpty ? string.Empty : editor.Selection.Text;
+
+        var dlg = new Dialogs.SapiTagDialog(tagType, selectedText) { Owner = this };
+        if (dlg.ShowDialog() != true || string.IsNullOrEmpty(dlg.Result)) return;
+
+        // Replace selection with tagged text, or insert at caret.
+        if (!editor.Selection.IsEmpty)
+            editor.Selection.Text = dlg.Result;
+        else
+            editor.CaretPosition.InsertTextInRun(dlg.Result);
+
+        ActiveModel?.MarkDirty();
+        AppLogger.Info("SapiTag", "Inserted {0} tag", tagType);
+    }
+
+    // Map feature names to their ICommand so we can rebuild InputBindings dynamically.
+    private Dictionary<string, ICommand> BuildFeatureCommandMap() => new()
+    {
+        ["file.new"]             = NewDocumentCommand,
+        ["file.open"]            = OpenCommand,
+        ["file.save"]            = SaveCommand,
+        ["file.save_as"]         = SaveAsCommand,
+        ["file.export_as"]       = ExportAsCommand,
+        ["file.close_tab"]       = CloseTabCommand,
+        ["file.print"]           = PrintCommand,
+        ["file.print_preview"]   = PrintPreviewCommand,
+        ["file.page_setup"]      = PageSetupCommand,
+        ["edit.undo"]            = UndoCommand,
+        ["edit.redo"]            = RedoCommand,
+        ["edit.cut"]             = CutCommand,
+        ["edit.copy"]            = CopyCommand,
+        ["edit.paste"]           = PasteCommand,
+        ["edit.paste_plain"]     = PastePlainCommand,
+        ["edit.select_all"]      = SelectAllCommand,
+        ["edit.find"]            = FindCommand,
+        ["edit.replace"]         = ReplaceCommand,
+        ["edit.goto_page"]       = GoToPageCommand,
+        ["edit.word_count"]      = WordCountCommand,
+        ["view.zoom_in"]         = ZoomInCommand,
+        ["view.zoom_out"]        = ZoomOutCommand,
+        ["view.zoom_reset"]      = ZoomResetCommand,
+        ["view.next_document"]   = NextDocumentCommand,
+        ["view.prev_document"]   = PrevDocumentCommand,
+        ["view.next_pane"]       = NextPaneCommand,
+        ["view.prev_pane"]       = PrevPaneCommand,
+        ["insert.page_break"]    = InsertPageBreakCommand,
+        ["insert.image"]         = InsertImageCommand,
+        ["insert.table"]         = InsertTableCommand,
+        ["insert.datetime"]      = InsertDateTimeCommand,
+        ["insert.bookmark"]      = InsertBookmarkCommand,
+        ["insert.next_bookmark"] = NextBookmarkCommand,
+        ["insert.prev_bookmark"] = PrevBookmarkCommand,
+        ["format.bold"]          = ApplyHeadingCommand, // handled separately below
+        ["format.italic"]        = ApplyHeadingCommand,
+        ["format.underline"]     = ApplyHeadingCommand,
+        ["format.strikethrough"] = StrikethroughCommand,
+        ["format.superscript"]   = SuperscriptCommand,
+        ["format.subscript"]     = SubscriptCommand,
+        ["format.font"]          = FontDialogCommand,
+        ["format.paragraph"]     = ParagraphDialogCommand,
+        ["format.styles"]        = StylesDialogCommand,
+        ["format.bullets"]       = BulletsNumberingCommand,
+        ["pages.first"]          = FirstPageCommand,
+        ["pages.prev"]           = PrevPageCommand,
+        ["pages.next"]           = NextPageCommand,
+        ["pages.last"]           = LastPageCommand,
+        ["pages.insert_after"]   = InsertPageAfterCommand,
+        ["pages.insert_before"]  = InsertPageBeforeCommand,
+        ["pages.delete"]         = DeletePageCommand,
+        ["pages.move_up"]        = MovePageUpCommand,
+        ["pages.move_down"]      = MovePageDownCommand,
+        ["speech.read_all"]      = SpeakAllCommand,
+        ["speech.read_selection"]= SpeakSelectionCommand,
+        ["speech.stop"]          = SpeakStopCommand,
+        ["speech.pause"]         = SpeechPauseCommand,
+        ["speech.read_word"]     = SpeakWordCommand,
+        ["speech.read_line"]     = SpeakLineCommand,
+        ["speech.read_sentence"] = SpeakSentenceCommand,
+        ["speech.read_paragraph"]= SpeakParagraphCommand,
+        ["speech.read_page"]     = SpeakPageCommand,
+        ["speech.settings"]      = SpeechSettingsCommand,
+        ["scan.scan"]            = ScanCommand,
+        ["scan.camera"]          = CameraCommand,
+        ["scan.ocr_page"]        = OcrPageCommand,
+        ["scan.ocr_all"]         = OcrAllCommand,
+        ["tools.spell_check"]    = SpellCheckCommand,
+        ["tools.grammar"]        = GrammarCommand,
+        ["tools.dictionary"]     = DictionaryLookupCommand,
+        ["tools.autocorrect"]    = AutocorrectCommand,
+        ["tools.keyboard_manager"]= KeyboardManagerCommand,
+        ["tools.preferences"]    = PreferencesCommand,
+        ["tools.sort_lines"]     = SortLinesCommand,
+        ["review.comment_insert"]= CommentInsertCommand,
+        ["review.comment_next"]  = CommentNextCommand,
+        ["review.comment_prev"]  = CommentPrevCommand,
+        ["review.comment_list"]  = CommentListCommand,
+        ["help.manual"]          = HelpCommand,
+        ["help.keyboard"]        = KeyboardHelpCommand,
+        ["help.about"]           = AboutCommand,
+    };
+
+    private void ApplyKeyboardBindings()
+    {
+        if (_keyboard is null) return;
+
+        // Remove all previously added dynamic KeyBindings (EditingCommands for
+        // bold/italic/underline which still go through InputBindings).
+        var toRemove = InputBindings.OfType<KeyBinding>().ToList();
+        foreach (var kb in toRemove) InputBindings.Remove(kb);
+
+        // Bold / Italic / Underline must route as EditingCommands so the
+        // RichTextBox handles them correctly (with undo, caret etc.).
+        foreach (var feature in new[] { "format.bold", "format.italic", "format.underline" })
         {
-            var chord = _keyboard.GetChord(f.Name);
-            sb.AppendLine($"{chord,-20} {f.Description}");
+            var chord = _keyboard.GetChord(feature);
+            if (string.IsNullOrEmpty(chord)) continue;
+            var gesture = KeyboardManager.ParseChord(chord);
+            if (gesture is null) continue;
+            var editCmd = feature switch
+            {
+                "format.bold"      => EditingCommands.ToggleBold,
+                "format.italic"    => EditingCommands.ToggleItalic,
+                "format.underline" => EditingCommands.ToggleUnderline,
+                _                  => null,
+            };
+            if (editCmd is null) continue;
+            InputBindings.Add(new KeyBinding(editCmd, gesture));
         }
-        MessageBox.Show(sb.ToString(), "Keyboard Shortcuts",
-            MessageBoxButton.OK, MessageBoxImage.Information);
+
+        // All other features are dispatched via PreviewKeyDown (see
+        // MainWindow_PreviewKeyDown), so no InputBindings needed for them.
+    }
+
+    // Handles ALL custom keyboard shortcuts via the tunnelling PreviewKeyDown
+    // event.  This fires before any focused child (e.g. RichTextBox) can
+    // consume the key, so page-navigation and speech commands work regardless
+    // of where focus is.
+    private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_keyboard is null) return;
+
+        var chord   = KeyboardManager.BuildChord(e);
+        var feature = _keyboard.Dispatch(e);
+        AppLogger.Debug("Key", "PreviewKeyDown chord='{0}'  feature='{1}'", chord, feature ?? "(none)");
+
+        if (feature is null) return;
+
+        // Bold / Italic / Underline are handled by InputBindings → EditingCommands.
+        // Don't intercept them here or they'll fire twice.
+        if (feature is "format.bold" or "format.italic" or "format.underline") return;
+
+        var map = BuildFeatureCommandMap();
+        ICommand? cmd  = null;
+        object?   param = null;
+
+        if (feature.StartsWith("format.heading") &&
+            int.TryParse(feature.Last().ToString(), out var lvl))
+        {
+            cmd   = ApplyHeadingCommand;
+            param = lvl.ToString();
+        }
+        else if (feature == "format.normal")
+        {
+            cmd   = ApplyHeadingCommand;
+            param = "0";
+        }
+        else
+        {
+            map.TryGetValue(feature, out cmd);
+        }
+
+        AppLogger.Debug("Key", "  → cmd={0}  param={1}", cmd?.GetType().Name ?? "null", param ?? "(null)");
+
+        if (cmd is null) return;
+        if (!cmd.CanExecute(param)) return;
+
+        e.Handled = true;
+        cmd.Execute(param);
+        AppLogger.Debug("Key", "  → executed");
     }
 
     private void ApplyStyleFromCombo()
@@ -1799,7 +2100,8 @@ public partial class MainWindow : Window
                 break;
             }
         }
-        StatusStyle.Text = styleName;
+        // StatusStyle.Text is owned by the StyleAtCaretChanged live-region handler.
+        // Setting it here would double-fire the assertive live region on every keypress.
         _suppressStyleComboEvent = false;
     }
 
@@ -1855,10 +2157,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
-        _speech.Stop();
-        _speech.Dispose();
-        _prefs.Dispose();
-
+        // Check for unsaved changes first (may cancel the close).
         foreach (TabItem ti in DocumentTabs.Items)
         {
             if (ti.Content is DocumentView { Model: { IsDirty: true } model })
@@ -1869,6 +2168,37 @@ public partial class MainWindow : Window
                 if (r == MessageBoxResult.Yes) SaveModel(model, model.FilePath ?? string.Empty);
             }
         }
+
+        AppLogger.Info("App", "Window closing — releasing resources");
+
+        // Stop speech immediately on the UI thread (fast).
+        try { _speech.Stop(); }
+        catch (Exception ex) { AppLogger.Warn("Speech", ex, "Stop() threw during shutdown"); }
+
+        // Dispose speech engines on a background thread — COM/WinRT cleanup
+        // can block for several seconds if we do it on the UI thread.
+        var speechRef = _speech;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try   { speechRef.Dispose(); }
+            catch (Exception ex) { AppLogger.Warn("Speech", ex, "Dispose() threw during shutdown"); }
+        }) { IsBackground = true, Name = "SpeechDispose" };
+        thread.Start();
+        // Give it up to 2 s; if it hasn't finished we let the process exit anyway.
+        thread.Join(TimeSpan.FromSeconds(2));
+
+        try { _prefs.Dispose(); }
+        catch (Exception ex) { AppLogger.Warn("Prefs", ex, "Prefs.Dispose() threw during shutdown"); }
+
+        AppLogger.Shutdown();
+
+        // Ensure the process exits cleanly even if any background thread
+        // is still blocked (e.g. a hung COM call).
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            System.Threading.Thread.Sleep(500);
+            Environment.Exit(0);
+        });
     }
 
     private void DocumentTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1916,7 +2246,6 @@ public partial class MainWindow : Window
             para.SetValue(ScanMasterRichTextBox.StyleNameProperty, styleName);
             if (TryFindResource(styleName) is System.Windows.Style s) para.Style = s;
         }
-        StatusStyle.Text = styleName;
     }
 
     private void ZoomCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2501,19 +2830,41 @@ public partial class MainWindow : Window
 
     private void SpeakAll()
     {
-        var model = ActiveModel;
-        if (model is null) return;
-        var text = AllDocumentText(model);
-        FireAndForget(_speech.SpeakAsync(text));
+        switch (_speechState)
+        {
+            case SpeechState.Speaking:
+                // Already speaking — pause.
+                _speech.Pause();
+                _speechState = SpeechState.Paused;
+                return;
+
+            case SpeechState.Paused:
+                // Paused — resume.
+                _speech.Resume();
+                _speechState = SpeechState.Speaking;
+                return;
+
+            default:
+                // Idle — start reading.
+                var model  = ActiveModel;
+                var editor = ActiveEditor;
+                if (model is null || editor is null) return;
+                var text = AllDocumentText(model);
+                AttachHighlighter(editor);
+                _speechState = SpeechState.Speaking;
+                FireAndForget(_speech.SpeakAsync(text));
+                break;
+        }
     }
 
     private void SpeakSelection()
     {
-        if (ActiveEditor is null) return;
-        var sel = new TextRange(
-            ActiveEditor.Selection.Start,
-            ActiveEditor.Selection.End).Text;
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var sel = new TextRange(editor.Selection.Start, editor.Selection.End).Text;
         if (string.IsNullOrWhiteSpace(sel)) { SpeakAll(); return; }
+        AttachHighlighter(editor);
+        _speechState = SpeechState.Speaking;
         FireAndForget(_speech.SpeakAsync(sel));
     }
 
@@ -2521,7 +2872,23 @@ public partial class MainWindow : Window
     {
         _speechCts?.Cancel();
         _speech.Stop();
+        _highlighter.Detach();
+        _speechState = SpeechState.Idle;
     }
+
+    private void AttachHighlighter(ScanMasterRichTextBox editor)
+        => _highlighter.Attach(editor, _speech, BuildHighlightOptions());
+
+    private SpeechHighlightOptions BuildHighlightOptions()
+        => new(
+            HighlightWord       : _prefs.GetSettingBool("prefs.speech_highlight_word",       true),
+            HighlightSentence   : _prefs.GetSettingBool("prefs.speech_highlight_sentence",   false),
+            HighlightParagraph  : _prefs.GetSettingBool("prefs.speech_highlight_paragraph",  false),
+            WordColour          : _prefs.GetSetting("prefs.speech_highlight_word_colour")      ?? "#FFFF00",
+            SentenceColour      : _prefs.GetSetting("prefs.speech_highlight_sentence_colour") ?? "#FFF0A0",
+            ParagraphColour     : _prefs.GetSetting("prefs.speech_highlight_paragraph_colour")?? "#E8F4FF",
+            TrackInsertionPoint : _prefs.GetSettingBool("prefs.speech_track_insertion",       true)
+        );
 
     private void SpeakAtCaret(SpeakUnit unit)
     {
@@ -2541,7 +2908,11 @@ public partial class MainWindow : Window
             _ => string.Empty,
         };
         if (!string.IsNullOrWhiteSpace(text))
+        {
+            if (ActiveEditor is { } ed) AttachHighlighter(ed);
+            _speechState = SpeechState.Speaking;
             FireAndForget(_speech.SpeakAsync(text));
+        }
     }
 
     private static string GetWordAtCaret(TextPointer pos)

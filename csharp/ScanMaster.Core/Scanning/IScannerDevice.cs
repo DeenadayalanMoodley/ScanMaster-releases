@@ -8,13 +8,18 @@ using System.Threading.Tasks;
 
 namespace ScanMaster.Core.Scanning;
 
+public enum ScannerProtocol { WiaDefault, Wia1, Wia2, Twain }
+
 public interface IScannerDevice
 {
     string Name     { get; }
     string Protocol { get; }  // "WIA1" | "WIA2" | "TWAIN"
     bool   IsAvailable { get; }
 
-    /// <summary>Scan a single page and return raw image bytes (PNG or TIFF).</summary>
+    /// <summary>Test connectivity without scanning. Returns (ok, friendlyMessage).</summary>
+    Task<(bool Ok, string Message)> TestConnectionAsync(CancellationToken ct = default);
+
+    /// <summary>Scan a single page and return raw image bytes (PNG/BMP/JPEG).</summary>
     Task<byte[]> ScanPageAsync(ScanOptions options, CancellationToken ct = default);
 
     /// <summary>Scan all pages from ADF and return one byte[] per page.</summary>
@@ -23,25 +28,74 @@ public interface IScannerDevice
 
 public class ScanOptions
 {
-    public int    Dpi        { get; init; } = 300;
-    public string ColorMode  { get; init; } = "color";   // color | gray | bw
-    public string PageSize   { get; init; } = "a4";
-    public bool   Duplex     { get; init; }
-    public int    Brightness { get; init; }
-    public int    Contrast   { get; init; }
+    public int    Dpi           { get; init; } = 300;
+    public string ColorMode     { get; init; } = "grayscale"; // color | grayscale | bw
+    public string PageSize      { get; init; } = "a4";
+    public bool   Duplex        { get; init; }
+    public int    Brightness    { get; init; }
+    public int    Contrast      { get; init; }
+    public string Driver        { get; init; } = "wia-default"; // wia-default|wia1|wia2|twain
+    public int    TimeoutSeconds { get; init; } = 60;
+    public int    MaxAdfPages   { get; init; } = 50;
 }
 
 /// <summary>
-/// Discovers all available scanner devices from WIA 1, WIA 2, and TWAIN.
+/// Result of a scan operation — image bytes plus any OCR text extracted.
+/// </summary>
+public record ScannedPage(byte[] ImageBytes, string OcrText = "");
+
+/// <summary>
+/// Default values loaded from preferences and passed to ScanDialog on open.
+/// </summary>
+public record ScanDefaults(
+    string Driver        = "wia-default",
+    int    Dpi           = 300,
+    string ColorMode     = "grayscale",
+    string ScanMode      = "single",
+    bool   Background    = false,
+    bool   ShowPreview   = true,
+    int    MaxAdfPages   = 50
+);
+
+/// <summary>
+/// Discovers scanner devices from WIA 1, WIA 2, or TWAIN based on the requested protocol.
+/// All discovery methods are safe to call from a background thread.
 /// </summary>
 public static class ScannerManager
 {
-    public static IReadOnlyList<IScannerDevice> GetDevices()
+    public static IReadOnlyList<IScannerDevice> GetDevices(
+        ScannerProtocol protocol = ScannerProtocol.WiaDefault)
     {
         var devices = new List<IScannerDevice>();
-        devices.AddRange(Wia2Scanner.GetDevices());
-        devices.AddRange(Wia1Scanner.GetDevices());
-        devices.AddRange(TwainScanner.GetDevices());
+        switch (protocol)
+        {
+            case ScannerProtocol.WiaDefault:
+                // Try WIA.DeviceManager (1.0 automation layer) first — most reliable
+                devices.AddRange(Wia2Scanner.GetDevices("WIA.DeviceManager"));
+                if (devices.Count == 0)
+                    devices.AddRange(Wia2Scanner.GetDevices("WIA.DeviceManager2"));
+                break;
+
+            case ScannerProtocol.Wia1:
+                devices.AddRange(Wia2Scanner.GetDevices("WIA.DeviceManager"));
+                break;
+
+            case ScannerProtocol.Wia2:
+                devices.AddRange(Wia2Scanner.GetDevices("WIA.DeviceManager2"));
+                break;
+
+            case ScannerProtocol.Twain:
+                devices.AddRange(TwainScanner.GetDevices());
+                break;
+        }
         return devices.AsReadOnly();
     }
+
+    public static ScannerProtocol ParseProtocol(string tag) => tag switch
+    {
+        "wia1"  => ScannerProtocol.Wia1,
+        "wia2"  => ScannerProtocol.Wia2,
+        "twain" => ScannerProtocol.Twain,
+        _       => ScannerProtocol.WiaDefault,
+    };
 }
