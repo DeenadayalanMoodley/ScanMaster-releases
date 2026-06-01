@@ -544,7 +544,8 @@ public partial class MainWindow : Window
             if (!replacingBlank)
                 targetView?.SaveCurrentPage();
 
-            Task.Run(() =>
+            // STA thread required: WinRT PDF rendering fails silently on MTA thread-pool threads.
+            RunOnStaThread(() =>
             {
                 try
                 {
@@ -659,7 +660,8 @@ public partial class MainWindow : Window
         // always appends to the correct DocumentView even if the user switches tabs.
         var liveView = ActiveView;
 
-        Task.Run(() =>
+        // STA thread required: WinRT PDF rendering fails silently on MTA thread-pool threads.
+        RunOnStaThread(() =>
         {
             try
             {
@@ -773,6 +775,10 @@ public partial class MainWindow : Window
 
     private void SaveModel(DocumentModel model, string path)
     {
+        // Guarantee .smdx extension even if the save dialog omitted it.
+        if (string.IsNullOrEmpty(Path.GetExtension(path)))
+            path = Path.ChangeExtension(path, ".smdx");
+
         // Flush current editor content into the DOM first
         if (ActiveView is { } view)
         {
@@ -1390,6 +1396,25 @@ public partial class MainWindow : Window
                 StubDialog($"Selection: {mode} — in continuous view use Ctrl+A or click-drag");
                 break;
         }
+    }
+
+    // -----------------------------------------------------------------
+    // Threading helpers
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Runs <paramref name="action"/> on a dedicated STA background thread.
+    /// WinRT PDF APIs (Windows.Data.Pdf) require STA; Task.Run uses MTA thread-pool
+    /// threads which cause silent failures in WinRT rendering.
+    /// </summary>
+    private static void RunOnStaThread(Action action)
+    {
+        var thread = new System.Threading.Thread(() => action())
+        {
+            IsBackground = true,
+        };
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
     }
 
     // -----------------------------------------------------------------

@@ -84,9 +84,10 @@ public class ScannedPdfImporter : IImporter
                 $"Cannot open PDF '{Path.GetFileName(path)}': {ex.Message}", ex);
         }
 
-        var pages   = new List<Page>();
-        uint total  = pdfDoc.PageCount;
-        int  dpi    = options.Dpi > 0 ? options.Dpi : 150;
+        var pages     = new List<Page>();
+        var imageData = new Dictionary<string, byte[]>();
+        uint total    = pdfDoc.PageCount;
+        int  dpi      = options.Dpi > 0 ? options.Dpi : 300;
 
         var ocrEngine = BuildOcrEngine(method, options);
         if (ocrEngine is null && method != "text")
@@ -100,7 +101,9 @@ public class ScannedPdfImporter : IImporter
 
             using var pdfPage = pdfDoc.GetPage(i);
 
-            // Render page to PNG bytes
+            // Render page to PNG bytes. WinRT rendering MUST run on the same STA
+            // thread that opened the PdfDocument — we are guaranteed to be on one
+            // because ImportWithOcr is only ever called from an STA thread.
             byte[] pngBytes;
             try
             {
@@ -114,8 +117,8 @@ public class ScannedPdfImporter : IImporter
                 continue;
             }
 
-            // OCR or text-extract this page
-            string text;
+            // OCR the rendered image.
+            string text = string.Empty;
             if (ocrEngine is not null)
             {
                 try
@@ -126,21 +129,17 @@ public class ScannedPdfImporter : IImporter
                 }
                 catch { text = string.Empty; }
             }
-            else
-            {
-                text = string.Empty;
-            }
 
-            // Save rendered page image to temp file so it can be displayed
-            var imgPath = Path.Combine(Path.GetTempPath(),
-                $"sm_pdf_{Guid.NewGuid():N}.png");
-            File.WriteAllBytes(imgPath, pngBytes);
+            // Store image in the Document's ImageData dictionary so it can be
+            // displayed in the editor and embedded when saving as SMDX.
+            var imgKey = $"images/page_{i + 1:D4}.png";
+            imageData[imgKey] = pngBytes;
 
             var blocks = TextToBlocks(text);
             var page = new Page
             {
                 Number    = (int)i + 1,
-                ImagePath = imgPath,
+                ImagePath = imgKey,
                 Blocks    = blocks,
             };
             pages.Add(page);
@@ -153,8 +152,9 @@ public class ScannedPdfImporter : IImporter
         var title = Path.GetFileNameWithoutExtension(path);
         return new Document
         {
-            Metadata = new DocumentMetadata { Title = title },
-            Pages    = pages,
+            Metadata  = new DocumentMetadata { Title = title },
+            Pages     = pages,
+            ImageData = imageData,
         };
     }
 
