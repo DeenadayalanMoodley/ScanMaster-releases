@@ -128,16 +128,12 @@ public class ScannedPdfImporter : IImporter
                 continue;
             }
 
-            // Save first page image to disk for diagnostic inspection.
+            // Save first page image and write a partial log immediately after page 1
+            // so we have diagnostics even if the import is interrupted mid-way.
             if (i == 0)
             {
                 page1Bytes = pngBytes.Length;
-                try
-                {
-                    File.WriteAllBytes(
-                        Path.Combine(AppPaths.HomeDirectory, "debug_page_1.png"),
-                        pngBytes);
-                }
+                try { File.WriteAllBytes(Path.Combine(AppPaths.HomeDirectory, "debug_page_1.png"), pngBytes); }
                 catch { /* non-fatal */ }
             }
 
@@ -151,7 +147,6 @@ public class ScannedPdfImporter : IImporter
                                              .GetAwaiter().GetResult();
                     text = ocrResult.Text ?? string.Empty;
 
-                    // Capture the first page result (even empty) for the diagnostic log.
                     if (i == 0)
                         firstOcrText = text.Length == 0
                             ? "(engine ran, returned empty string)"
@@ -163,6 +158,30 @@ public class ScannedPdfImporter : IImporter
                     if (i == 0) firstOcrText = $"EXCEPTION: {ex.GetType().Name}: {ex.Message}";
                     text = string.Empty;
                 }
+            }
+
+            // Write the diagnostic log right after page 1 so it exists even if the
+            // import is later interrupted (e.g. ScanMaster closed mid-import).
+            if (i == 0)
+            {
+                try
+                {
+                    File.WriteAllLines(Path.Combine(AppPaths.HomeDirectory, "ocr_debug.log"), new[]
+                    {
+                        $"Timestamp:          {DateTime.Now:O}",
+                        $"PDF:                {path}",
+                        $"Total pages:        {total}",
+                        $"DPI:                {dpi}",
+                        $"Engine:             {ocrEngine?.Name ?? "none"}",
+                        $"Language:           {options.OcrLang}",
+                        $"Page 1 PNG bytes:   {page1Bytes}",
+                        $"Page 1 OCR result:  {firstOcrText}",
+                        $"First render error: {firstRenderError ?? "none"}",
+                        $"First OCR error:    {firstOcrError ?? "none"}",
+                        "(log written after page 1 — may not reflect later pages)",
+                    });
+                }
+                catch { /* non-fatal */ }
             }
 
             // Store image in the Document's ImageData dictionary so it can be
