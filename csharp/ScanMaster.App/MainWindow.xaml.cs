@@ -544,8 +544,7 @@ public partial class MainWindow : Window
             if (!replacingBlank)
                 targetView?.SaveCurrentPage();
 
-            // STA thread required: WinRT PDF rendering fails silently on MTA thread-pool threads.
-            RunOnStaThread(() =>
+            Task.Run(() =>
             {
                 try
                 {
@@ -660,8 +659,7 @@ public partial class MainWindow : Window
         // always appends to the correct DocumentView even if the user switches tabs.
         var liveView = ActiveView;
 
-        // STA thread required: WinRT PDF rendering fails silently on MTA thread-pool threads.
-        RunOnStaThread(() =>
+        Task.Run(() =>
         {
             try
             {

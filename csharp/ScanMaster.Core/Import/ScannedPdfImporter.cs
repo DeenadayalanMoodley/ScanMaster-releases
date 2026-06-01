@@ -70,13 +70,20 @@ public class ScannedPdfImporter : IImporter
         string path, ImportOptions options, string method,
         Action<int, int>? progress, Action<Page>? onPage = null)
     {
-        // Open PDF via Windows.Data.Pdf
+        // Open PDF via Windows.Data.Pdf.
+        // IMPORTANT: read all bytes into a MemoryStream FIRST and keep it alive for
+        // the entire import loop.  PdfDocument holds a lazy reference to the stream
+        // and calls it again on every RenderToStreamAsync — if the FileStream is
+        // disposed after LoadFromStreamAsync returns, all subsequent renders produce
+        // 0 bytes with no exception.
         PdfDocument pdfDoc;
+        MemoryStream pdfMemStream;
         try
         {
-            using var fs       = File.OpenRead(path);
-            var       stream   = fs.AsRandomAccessStream();
-            pdfDoc = PdfDocument.LoadFromStreamAsync(stream).GetAwaiter().GetResult();
+            var pdfBytes  = File.ReadAllBytes(path);
+            pdfMemStream  = new MemoryStream(pdfBytes);
+            var ras       = pdfMemStream.AsRandomAccessStream();
+            pdfDoc        = PdfDocument.LoadFromStreamAsync(ras).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -145,6 +152,9 @@ public class ScannedPdfImporter : IImporter
             pages.Add(page);
             onPage?.Invoke(page);
         }
+
+        // PDF bytes are no longer needed once all pages are rendered.
+        pdfMemStream.Dispose();
 
         if (pages.Count == 0)
             pages.Add(new Page { Number = 1 });
