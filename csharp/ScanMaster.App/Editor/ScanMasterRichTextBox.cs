@@ -105,6 +105,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             AddBlock(fd.Blocks, block);
 
         Document = fd;
+        // Move caret to the first actual text position, not the structural
+        // ContentStart which sits before the first <Paragraph> tag.
+        // Without this, arrow-key navigation lands on structural symbols and
+        // NVDA reads silence even though the document has content.
+        var firstTextPos = Document.ContentStart
+            .GetInsertionPosition(LogicalDirection.Forward);
+        if (firstTextPos is not null)
+            CaretPosition = firstTextPos;
     }
 
     // -----------------------------------------------------------------

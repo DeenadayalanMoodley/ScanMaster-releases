@@ -236,6 +236,12 @@ public partial class DocumentView : UserControl
         }
 
         DocEditor.Document = fd;
+        // Place caret at first real text position (inside the first Run),
+        // not at ContentStart which is before the first Paragraph tag.
+        var firstTextPos = DocEditor.Document.ContentStart
+            .GetInsertionPosition(LogicalDirection.Forward);
+        if (firstTextPos is not null)
+            DocEditor.CaretPosition = firstTextPos;
     }
 
     private System.Windows.Documents.Block? BuildFlowParagraph(Core.Dom.Block b)
