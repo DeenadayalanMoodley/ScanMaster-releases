@@ -590,6 +590,11 @@ public partial class MainWindow : Window
                         {
                             RefreshPageSidebar();
                             UpdateTitle();
+
+                            // TabItemHeader has no data binding — refresh it explicitly.
+                            if (DocumentTabs.SelectedItem is TabItem ti2
+                                && ti2.Header is TabItemHeader hdr2)
+                                hdr2.Refresh();
                         }
 
                         // Announce result — live region picks this up for NVDA.
@@ -689,15 +694,37 @@ public partial class MainWindow : Window
                     RefreshPageSidebar();
                 });
 
-                importer.Import(path, opts,
+                var dom = importer.Import(path, opts,
                     progress: (cur, tot) => Dispatcher.InvokeAsync(() =>
                         StatusFile.Text = $"Importing page {cur} of {tot}…"),
                     onPage: onPage);
 
                 Dispatcher.Invoke(() =>
                 {
+                    // If onPage was never called (text-extraction path returns the
+                    // complete document without using the streaming callback), apply
+                    // the returned document directly to the model now.
+                    if (firstPage && dom.Pages.Count > 0)
+                    {
+                        liveModel.ReplaceDocument(dom);
+                        liveView?.LoadCurrentPage();
+                        RefreshPageSidebar();
+                    }
+
                     liveModel.MarkDirty();
-                    // Surface any render/OCR error from the import.
+
+                    // Refresh tab header — DocumentModel has no INotifyPropertyChanged
+                    // so the title update requires an explicit Refresh() call.
+                    if (DocumentTabs.SelectedContent is Views.DocumentView dv
+                        && dv.Model == liveModel
+                        && DocumentTabs.SelectedItem is TabItem ti
+                        && ti.Header is TabItemHeader hdr)
+                    {
+                        hdr.Refresh();
+                    }
+
+                    UpdateTitle();
+
                     var err = liveModel.Dom.Metadata.Description;
                     StatusFile.Text = string.IsNullOrEmpty(err)
                         ? "Ready"
