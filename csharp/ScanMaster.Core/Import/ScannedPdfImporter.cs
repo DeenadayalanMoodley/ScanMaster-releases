@@ -359,7 +359,9 @@ public class ScannedPdfImporter : IImporter
     }
 
     // ------------------------------------------------------------------
-    // Convert raw OCR text to Block list (split on double-newline = para)
+    // Convert raw OCR text to Block list
+    // Each OCR line becomes its own paragraph so screen readers can
+    // navigate line-by-line with arrow keys.  Blank lines are dropped.
     // ------------------------------------------------------------------
 
     private static List<Block> TextToBlocks(string text)
@@ -376,31 +378,33 @@ public class ScannedPdfImporter : IImporter
             return blocks;
         }
 
-        // Split on blank lines to get paragraphs; individual lines → runs
-        var paras = text.Split(new[] { "\r\n\r\n", "\n\n" },
-            StringSplitOptions.RemoveEmptyEntries);
+        // Split on every newline so each OCR line becomes its own paragraph.
+        // This gives NVDA/JAWS short, navigable units instead of one enormous
+        // run containing an entire page of text joined with spaces.
+        var lines = text.Split(new[] { "\r\n", "\r", "\n" },
+            StringSplitOptions.None);
 
-        foreach (var para in paras)
+        foreach (var line in lines)
         {
-            var paraText = para.Replace("\r\n", " ").Replace('\n', ' ').Trim();
-            if (string.IsNullOrEmpty(paraText)) continue;
+            var lineText = line.Trim();
+            if (string.IsNullOrEmpty(lineText)) continue;
             blocks.Add(new Block
             {
                 BlockKind = BlockType.Paragraph,
                 Style     = "Normal",
-                Runs      = new List<Run> { new Run { Text = paraText } },
+                Runs      = new List<Run> { new Run { Text = lineText } },
             });
         }
 
-        return blocks.Count > 0 ? blocks : new List<Block>
-        {
-            new Block
+        if (blocks.Count == 0)
+            blocks.Add(new Block
             {
                 BlockKind = BlockType.Paragraph,
                 Style     = "Normal",
                 Runs      = new List<Run> { new Run { Text = text.Trim() } },
-            },
-        };
+            });
+
+        return blocks;
     }
 
     // ------------------------------------------------------------------

@@ -139,6 +139,10 @@ public partial class DocumentView : UserControl
             SaveCurrentPage();
             _currentPageIndex = pageIndex;
             LoadCurrentPage();
+            // Move keyboard focus to the editor after loading the new page so
+            // NVDA/JAWS immediately reads the page content without the user
+            // having to Tab or click into the editor manually.
+            DocEditor.Focus();
         }
         UpdateSlider();
     }
