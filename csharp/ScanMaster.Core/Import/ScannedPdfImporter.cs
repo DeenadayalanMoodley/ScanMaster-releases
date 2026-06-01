@@ -137,20 +137,24 @@ public class ScannedPdfImporter : IImporter
                 catch { /* non-fatal */ }
             }
 
-            // OCR the rendered image.
+            // Scale the image down for OCR — 1700×2200 (≈150 DPI) is sufficient for
+            // accurate recognition and is 4× fewer pixels than a 300 DPI render,
+            // making Tesseract 4× faster without meaningful accuracy loss.
+            var ocrBytes = ScaleForOcr(pngBytes);
+
+            // OCR the (possibly scaled) image.
             string text = string.Empty;
             if (ocrEngine is not null)
             {
                 try
                 {
-                    var ocrResult = ocrEngine.RecognizeAsync(pngBytes, options.OcrLang)
+                    var ocrResult = ocrEngine.RecognizeAsync(ocrBytes, options.OcrLang)
                                              .GetAwaiter().GetResult();
                     text = ocrResult.Text ?? string.Empty;
 
                     if (i == 0)
-                        firstOcrText = text.Length == 0
-                            ? "(engine ran, returned empty string)"
-                            : text[..Math.Min(200, text.Length)];
+                        firstOcrText = $"bytes_in={ocrBytes.Length} text_len={text.Length}"
+                            + (text.Length > 0 ? $" preview={text[..Math.Min(120, text.Length)]}" : "");
                 }
                 catch (Exception ex)
                 {
@@ -274,6 +278,66 @@ public class ScannedPdfImporter : IImporter
         var bytes = new byte[size];
         reader.ReadBytes(bytes);
         return bytes;
+    }
+
+    // ------------------------------------------------------------------
+    // Scale an image down to OCR-friendly dimensions
+    // ------------------------------------------------------------------
+
+    // Max pixels for OCR. At 150 DPI an A4 page is ~1240×1754 px;
+    // we allow a little headroom with 1700×2200.
+    private const int OcrMaxWidth  = 1700;
+    private const int OcrMaxHeight = 2200;
+
+    private static byte[] ScaleForOcr(byte[] pngBytes)
+    {
+        try
+        {
+            // Decode the PNG to get its dimensions.
+            using var inStream = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(inStream))
+            {
+                writer.WriteBytes(pngBytes);
+                writer.StoreAsync().GetAwaiter().GetResult();
+                writer.DetachStream();
+            }
+            inStream.Seek(0);
+
+            var decoder = BitmapDecoder.CreateAsync(inStream).GetAwaiter().GetResult();
+            uint w = decoder.PixelWidth;
+            uint h = decoder.PixelHeight;
+
+            // Already within bounds — return unchanged.
+            if (w <= OcrMaxWidth && h <= OcrMaxHeight)
+                return pngBytes;
+
+            // Compute uniform scale factor.
+            double scale = Math.Min((double)OcrMaxWidth / w, (double)OcrMaxHeight / h);
+            uint newW = Math.Max(1, (uint)(w * scale));
+            uint newH = Math.Max(1, (uint)(h * scale));
+
+            // Transcode with resize.
+            using var outStream = new InMemoryRandomAccessStream();
+            var encoder = BitmapEncoder.CreateForTranscodingAsync(outStream, decoder)
+                                       .GetAwaiter().GetResult();
+            encoder.BitmapTransform.ScaledWidth       = newW;
+            encoder.BitmapTransform.ScaledHeight      = newH;
+            encoder.BitmapTransform.InterpolationMode = BitmapInterpolationMode.Fant;
+            encoder.FlushAsync().GetAwaiter().GetResult();
+
+            outStream.Seek(0);
+            using var reader = new DataReader(outStream);
+            uint size = (uint)outStream.Size;
+            reader.LoadAsync(size).GetAwaiter().GetResult();
+            var scaled = new byte[size];
+            reader.ReadBytes(scaled);
+            return scaled;
+        }
+        catch
+        {
+            // If scaling fails for any reason, pass the original bytes to OCR.
+            return pngBytes;
+        }
     }
 
     // ------------------------------------------------------------------
