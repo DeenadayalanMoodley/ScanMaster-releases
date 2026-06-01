@@ -34,15 +34,50 @@ public partial class DocumentView : UserControl
         LoadCurrentPage();
     }
 
+    // -----------------------------------------------------------------
+    // Document-position slider
+    // In continuous mode the slider moves the insertion point (caret)
+    // through the document by character offset without stealing focus.
+    // In single-page mode it falls back to page navigation.
+    // -----------------------------------------------------------------
+
     public void UpdateSlider()
     {
-        int count = _model.Dom.Pages.Count;
-        PageSlider.Maximum = Math.Max(0, count - 1);
-        PageSlider.IsEnabled = count > 1;
-        // Suppress re-entrant navigation when we move the slider programmatically.
         _suppressSliderEvent = true;
-        PageSlider.Value = _currentPageIndex;
-        _suppressSliderEvent = false;
+        try
+        {
+            if (_continuous)
+            {
+                var doc   = DocEditor.Document;
+                int total = doc.ContentStart.GetOffsetToPosition(doc.ContentEnd);
+                int cur   = 0;
+                try { cur = doc.ContentStart.GetOffsetToPosition(DocEditor.CaretPosition); }
+                catch { /* caret may be invalid during load */ }
+
+                PageSlider.Maximum   = Math.Max(1, total);
+                PageSlider.IsEnabled = total > 0;
+                PageSlider.Value     = Math.Max(0, Math.Min(cur, total));
+                PageSlider.SmallChange = 1;
+                PageSlider.LargeChange = Math.Max(1, total / 20); // ~5% jump per Page key
+
+                // Update the accessible name so NVDA reads position when slider is focused.
+                System.Windows.Automation.AutomationProperties.SetName(
+                    PageSlider, $"Document position, character {Math.Max(0, cur)} of {total}");
+            }
+            else
+            {
+                int count = _model.Dom.Pages.Count;
+                PageSlider.Maximum   = Math.Max(0, count - 1);
+                PageSlider.IsEnabled = count > 1;
+                PageSlider.Value     = _currentPageIndex;
+                PageSlider.SmallChange = 1;
+                PageSlider.LargeChange = 1;
+            }
+        }
+        finally
+        {
+            _suppressSliderEvent = false;
+        }
     }
 
     private bool _suppressSliderEvent;
@@ -50,9 +85,27 @@ public partial class DocumentView : UserControl
     private void PageSlider_ValueChanged(object sender, System.Windows.RoutedPropertyChangedEventArgs<double> e)
     {
         if (_suppressSliderEvent) return;
-        int target = (int)Math.Round(e.NewValue);
-        if (target != _currentPageIndex)
-            NavigateToPage(target);
+
+        if (_continuous)
+        {
+            // Move the insertion point without focusing the editor.
+            int offset = (int)Math.Round(e.NewValue);
+            var doc = DocEditor.Document;
+            var pos = doc.ContentStart.GetPositionAtOffset(offset, LogicalDirection.Forward);
+            if (pos is null) return;
+
+            // Set caret — this does NOT steal focus from the slider.
+            DocEditor.CaretPosition = pos;
+
+            // Scroll so the new position is visible without focusing the editor.
+            pos.Paragraph?.BringIntoView();
+        }
+        else
+        {
+            int target = (int)Math.Round(e.NewValue);
+            if (target != _currentPageIndex)
+                NavigateToPage(target);
+        }
     }
 
     public DocumentView(DocumentModel model)
@@ -60,6 +113,13 @@ public partial class DocumentView : UserControl
         InitializeComponent();
         _model = model;
         DocEditor.SetDocumentStyles(Application.Current.Resources.MergedDictionaries[0]);
+
+        // Keep the position slider in sync with the caret as the user navigates.
+        // Background priority so rapid keystrokes don't freeze the UI.
+        DocEditor.SelectionChanged += (_, _) =>
+            Dispatcher.InvokeAsync(UpdateSlider,
+                System.Windows.Threading.DispatcherPriority.Background);
+
         LoadCurrentPage();
     }
 
@@ -176,7 +236,7 @@ public partial class DocumentView : UserControl
 
     private System.Windows.Documents.Block? BuildFlowParagraph(Core.Dom.Block b)
     {
-        // Mirror ScanMasterRichTextBox.LoadPage but inline here for continuous view
+        // Mirror ScanMasterRichTextBox.LoadPage but inline here for continuous view.
         switch (b.BlockKind)
         {
             case BlockType.Paragraph:
@@ -184,11 +244,19 @@ public partial class DocumentView : UserControl
             case BlockType.Quote:
             case BlockType.Code:
             {
-                var para     = new Paragraph();
+                var para      = new Paragraph();
                 var styleName = b.BlockKind == BlockType.Heading
                     ? $"Heading {b.Level}" : b.Style;
+
+                // Apply the named WPF paragraph style (font size, weight, etc.)
                 var res = Application.Current.TryFindResource(styleName);
                 if (res is System.Windows.Style st) para.Style = st;
+
+                // Tag the paragraph so the automation peer can report heading level
+                // to NVDA/JAWS (UIA StyleId) and so style extraction round-trips.
+                if (b.BlockKind == BlockType.Heading)
+                    para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, b.Level);
+                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, styleName);
 
                 para.TextAlignment = b.Alignment switch
                 {

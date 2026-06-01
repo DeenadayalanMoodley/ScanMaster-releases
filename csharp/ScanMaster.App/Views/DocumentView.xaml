@@ -5,14 +5,14 @@
              AutomationProperties.Name="Document View">
 
     <DockPanel>
-        <!-- Page-position slider — docked to bottom for rapid document navigation -->
+        <!-- Document-position slider: moves insertion point by character offset.
+             Focus stays here; press F6 or click the editor to start reading. -->
         <Slider x:Name="PageSlider"
                 DockPanel.Dock="Bottom"
                 Minimum="0" Maximum="0" Value="0"
-                TickFrequency="1" IsSnapToTickEnabled="True"
-                SmallChange="1" LargeChange="10"
-                AutomationProperties.Name="Page position"
-                AutomationProperties.HelpText="Drag to jump to any page"
+                SmallChange="1" LargeChange="100"
+                AutomationProperties.Name="Document position"
+                AutomationProperties.HelpText="Drag to move the insertion point. Press F6 to move to the editor and read from that position."
                 ValueChanged="PageSlider_ValueChanged"
                 Margin="4,2,4,2" />
 
