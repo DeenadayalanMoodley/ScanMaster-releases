@@ -21,16 +21,16 @@
             <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
                         HorizontalAlignment="Right" Margin="0,4,0,0">
                 <Button x:Name="ScanBtn" Content="_Scan" Width="80" Margin="0,0,6,0"
-                        Click="Scan_Click"
+                        IsDefault="True" Click="Scan_Click"
                         AutomationProperties.Name="Scan" />
                 <Button x:Name="ScanNextBtn" Content="Scan _Next Page" Width="110" Margin="0,0,6,0"
                         Visibility="Collapsed" Click="ScanNext_Click"
                         AutomationProperties.Name="Scan next page" />
-                <Button x:Name="DoneBtn" Content="_Done" Width="70" Margin="0,0,6,0"
+                <Button x:Name="DoneBtn" Content="Done" Width="70" Margin="0,0,6,0"
                         Visibility="Collapsed" Click="Done_Click"
                         AutomationProperties.Name="Done" />
-                <Button x:Name="CancelBtn" Content="Cancel" Width="80"
-                        Click="Cancel_Click"
+                <Button x:Name="CancelBtn" Content="_Cancel" Width="80"
+                        IsCancel="True" Click="Cancel_Click"
                         AutomationProperties.Name="Cancel" />
             </StackPanel>
         </DockPanel>
@@ -48,21 +48,18 @@
                 <StackPanel>
 
                     <!-- Operation type -->
-                    <GroupBox Header="Operation" Margin="0,0,0,8">
-                        <StackPanel Margin="4">
-                            <RadioButton x:Name="OpScan" Content="Scan _Only"
-                                         GroupName="OpType" Margin="0,0,0,2"
-                                         AutomationProperties.Name="Scan only" />
-                            <RadioButton x:Name="OpScanOcr" Content="Scan and _Recognize"
-                                         GroupName="OpType" IsChecked="True" Margin="0,0,0,2"
-                                         AutomationProperties.Name="Scan and recognize"
-                                         Checked="OpType_Changed" Unchecked="OpType_Changed" />
-                            <RadioButton x:Name="OpOcr" Content="Recognize Onl_y"
-                                         GroupName="OpType" Margin="0,0,0,0"
-                                         AutomationProperties.Name="Recognize only"
-                                         Checked="OpType_Changed" />
-                        </StackPanel>
-                    </GroupBox>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8"
+                                VerticalAlignment="Center">
+                        <Label Content="_Operation:" Padding="0,0,8,0"
+                               VerticalAlignment="Center" />
+                        <ComboBox x:Name="OperationCombo" Width="210"
+                                  SelectionChanged="OpType_Changed"
+                                  AutomationProperties.Name="Operation">
+                            <ComboBoxItem Content="Scan Only"            Tag="scan" />
+                            <ComboBoxItem Content="Scan and Recognize"   Tag="scan-ocr" IsSelected="True" />
+                            <ComboBoxItem Content="Recognize Only"       Tag="ocr" />
+                        </ComboBox>
+                    </StackPanel>
 
                     <!-- Scanner device -->
                     <GroupBox Header="Scanner" Margin="0,0,0,8">
@@ -76,8 +73,9 @@
                                 <ComboBoxItem Content="WIA 2.0" Tag="wia2" />
                                 <ComboBoxItem Content="TWAIN" Tag="twain" />
                             </ComboBox>
-                            <Label Content="D_evice:" Padding="0,0,0,2" />
+                            <Label Content="De_vice:" Padding="0,0,0,2" />
                             <ComboBox x:Name="DeviceCombo" Margin="0,0,0,8"
+                                      SelectionChanged="Device_SelectionChanged"
                                       AutomationProperties.Name="Scanner device" />
                             <StackPanel Orientation="Horizontal">
                                 <Button Content="_Refresh" Width="80" Margin="0,0,8,0"
@@ -91,110 +89,102 @@
                     </GroupBox>
 
                     <!-- Resolution -->
-                    <GroupBox x:Name="ResGroup" Header="Resolution" Margin="0,0,0,8">
-                        <StackPanel Orientation="Horizontal" Margin="4">
-                            <RadioButton Content="_75 DPI"  GroupName="DPI" Tag="75"  Margin="0,0,12,0"
-                                         AutomationProperties.Name="75 DPI" />
-                            <RadioButton Content="_150 DPI" GroupName="DPI" Tag="150" Margin="0,0,12,0"
-                                         AutomationProperties.Name="150 DPI" />
-                            <RadioButton x:Name="Dpi300" Content="_300 DPI" GroupName="DPI" Tag="300"
-                                         IsChecked="True" Margin="0,0,12,0"
-                                         AutomationProperties.Name="300 DPI" />
-                            <RadioButton Content="_600 DPI" GroupName="DPI" Tag="600"
-                                         AutomationProperties.Name="600 DPI" />
-                        </StackPanel>
-                    </GroupBox>
+                    <StackPanel x:Name="ResGroup" Orientation="Horizontal" Margin="0,0,0,8"
+                                VerticalAlignment="Center">
+                        <Label Content="Resol_ution:" Padding="0,0,8,0"
+                               VerticalAlignment="Center" />
+                        <ComboBox x:Name="DpiCombo" Width="160"
+                                  SelectionChanged="DpiCombo_SelectionChanged"
+                                  AutomationProperties.Name="Scan resolution" />
+                    </StackPanel>
 
                     <!-- Colour mode -->
-                    <GroupBox Header="Colour Mode" Margin="0,0,0,8">
-                        <StackPanel Orientation="Horizontal" Margin="4">
-                            <RadioButton Content="_Colour"     GroupName="Colour" Tag="color"
-                                         Margin="0,0,12,0"
-                                         AutomationProperties.Name="Colour" />
-                            <RadioButton x:Name="ColourGray" Content="_Grayscale" GroupName="Colour" Tag="grayscale"
-                                         IsChecked="True" Margin="0,0,12,0"
-                                         AutomationProperties.Name="Grayscale" />
-                            <RadioButton Content="_Black and White" GroupName="Colour" Tag="bw"
-                                         AutomationProperties.Name="Black and white" />
-                        </StackPanel>
-                    </GroupBox>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8"
+                                VerticalAlignment="Center">
+                        <Label Content="Colour mode:" Padding="0,0,8,0"
+                               VerticalAlignment="Center" />
+                        <ComboBox x:Name="ColourCombo" Width="160"
+                                  AutomationProperties.Name="Colour mode">
+                            <ComboBoxItem Content="Colour"          Tag="color" />
+                            <ComboBoxItem Content="Grayscale"       Tag="grayscale" IsSelected="True" />
+                            <ComboBoxItem Content="Black and White" Tag="bw" />
+                        </ComboBox>
+                    </StackPanel>
 
                     <!-- Scan mode -->
-                    <GroupBox Header="Scan Mode" Margin="0,0,0,8">
-                        <StackPanel Margin="4">
-                            <RadioButton x:Name="ModeSingle" Content="_Single Page"
-                                         GroupName="Mode" Tag="single" IsChecked="True"
-                                         Margin="0,0,0,2"
-                                         AutomationProperties.Name="Single page"
-                                         Checked="Mode_Changed" />
-                            <RadioButton x:Name="ModeAdf" Content="_ADF Multi-Page (auto feeder)"
-                                         GroupName="Mode" Tag="adf" Margin="0,0,0,2"
-                                         AutomationProperties.Name="ADF multi-page"
-                                         Checked="Mode_Changed" />
-                            <RadioButton x:Name="ModeManual" Content="_Manual Multi-Page"
-                                         GroupName="Mode" Tag="manual" Margin="0,0,0,2"
-                                         AutomationProperties.Name="Manual multi-page"
-                                         Checked="Mode_Changed" />
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,0">
-                                <RadioButton x:Name="ModeTimed" Content="_Timed (countdown):"
-                                             GroupName="Mode" Tag="timed" Margin="0,0,8,0"
-                                             AutomationProperties.Name="Timed scan"
-                                             Checked="Mode_Changed" />
-                                <TextBox x:Name="TimedSeconds" Text="10" Width="44"
-                                         VerticalContentAlignment="Center"
-                                         AutomationProperties.Name="Countdown seconds" />
-                                <TextBlock Text="s" VerticalAlignment="Center" Margin="4,0,0,0" />
-                            </StackPanel>
+                    <StackPanel Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                    Margin="0,0,0,4">
+                            <Label Content="Scan _mode:" Padding="0,0,8,0"
+                                   VerticalAlignment="Center" />
+                            <ComboBox x:Name="ScanModeCombo" Width="200"
+                                      SelectionChanged="Mode_Changed"
+                                      AutomationProperties.Name="Scan mode">
+                                <ComboBoxItem Content="Single Page"            Tag="single" IsSelected="True" />
+                                <ComboBoxItem Content="ADF Multi-Page"         Tag="adf" />
+                                <ComboBoxItem Content="Manual Multi-Page"      Tag="manual" />
+                                <ComboBoxItem Content="Timed (countdown)"      Tag="timed" />
+                            </ComboBox>
                         </StackPanel>
-                    </GroupBox>
+                        <StackPanel x:Name="TimedPanel" Orientation="Horizontal"
+                                    Visibility="Collapsed" Margin="0,2,0,0">
+                            <Label Content="Countdown seconds:" Padding="0,0,8,0"
+                                   VerticalAlignment="Center" />
+                            <TextBox x:Name="TimedSeconds" Text="10" Width="50"
+                                     VerticalContentAlignment="Center"
+                                     AutomationProperties.Name="Countdown seconds" />
+                            <TextBlock Text="s" VerticalAlignment="Center" Margin="4,0,0,0" />
+                        </StackPanel>
+                    </StackPanel>
 
                     <!-- Insert position (hidden in Recognize Only mode) -->
-                    <GroupBox x:Name="InsertGroup" Header="Insert Position" Margin="0,0,0,8">
-                        <StackPanel Margin="4">
-                            <RadioButton x:Name="InsertAfter" Content="_After current page"
-                                         GroupName="Insert" Tag="after" IsChecked="True"
-                                         Margin="0,0,0,2"
-                                         AutomationProperties.Name="After current page" />
-                            <RadioButton Content="_Before current page"
-                                         GroupName="Insert" Tag="before" Margin="0,0,0,2"
-                                         AutomationProperties.Name="Before current page" />
-                            <RadioButton Content="At _beginning"
-                                         GroupName="Insert" Tag="begin" Margin="0,0,0,2"
-                                         AutomationProperties.Name="At beginning" />
-                            <RadioButton Content="At _end"
-                                         GroupName="Insert" Tag="end"
-                                         AutomationProperties.Name="At end" />
-                        </StackPanel>
-                    </GroupBox>
+                    <StackPanel x:Name="InsertGroup" Orientation="Horizontal" Margin="0,0,0,8"
+                                VerticalAlignment="Center">
+                        <Label Content="_Insert position:" Padding="0,0,8,0"
+                               VerticalAlignment="Center" />
+                        <ComboBox x:Name="InsertCombo" Width="200"
+                                  AutomationProperties.Name="Insert position">
+                            <ComboBoxItem Content="After current page"  Tag="after"  IsSelected="True" />
+                            <ComboBoxItem Content="Before current page" Tag="before" />
+                            <ComboBoxItem Content="At beginning"        Tag="begin" />
+                            <ComboBoxItem Content="At end"              Tag="end" />
+                        </ComboBox>
+                    </StackPanel>
 
                     <!-- OCR settings (hidden when Scan Only) -->
                     <GroupBox x:Name="OcrGroup" Header="OCR" Margin="0,0,0,8">
                         <StackPanel Margin="4">
                             <Label Content="OCR _Engine:" Padding="0,0,0,2" />
                             <ComboBox x:Name="OcrEngineCombo" Margin="0,0,0,8"
+                                      SelectionChanged="OcrEngine_Changed"
                                       AutomationProperties.Name="OCR engine">
                                 <ComboBoxItem Content="Windows OCR (built-in)" Tag="windows" IsSelected="True" />
                                 <ComboBoxItem Content="Tesseract" Tag="tesseract" />
                                 <ComboBoxItem Content="PaddleOCR (if installed)" Tag="paddle" />
                             </ComboBox>
                             <Label Content="OCR _Language:" Padding="0,0,0,2" />
-                            <TextBox x:Name="OcrLangBox" Text="en" Width="100"
-                                     HorizontalAlignment="Left"
-                                     AutomationProperties.Name="OCR language" />
+                            <ComboBox x:Name="OcrLangCombo" IsEditable="True" Width="200"
+                                      HorizontalAlignment="Left" Margin="0,0,0,0"
+                                      AutomationProperties.Name="OCR language" />
+                            <TextBlock x:Name="OcrLangHint"
+                                       Text="Install more languages via Preferences → Language Packs"
+                                       FontStyle="Italic" FontSize="11" Foreground="#888888"
+                                       TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed"
+                                       AutomationProperties.Name="Language packs hint" />
                         </StackPanel>
                     </GroupBox>
 
                     <!-- Destination -->
-                    <GroupBox Header="Destination" Margin="0,0,0,8">
-                        <StackPanel Orientation="Horizontal" Margin="4">
-                            <RadioButton x:Name="DestCurrent" Content="_Current document"
-                                         GroupName="Dest" IsChecked="True" Margin="0,0,16,0"
-                                         AutomationProperties.Name="Current document" />
-                            <RadioButton x:Name="DestNew" Content="_New document"
-                                         GroupName="Dest"
-                                         AutomationProperties.Name="New document" />
-                        </StackPanel>
-                    </GroupBox>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8"
+                                VerticalAlignment="Center">
+                        <Label Content="Destination:" Padding="0,0,8,0"
+                               VerticalAlignment="Center" />
+                        <ComboBox x:Name="DestCombo" Width="200"
+                                  AutomationProperties.Name="Destination">
+                            <ComboBoxItem Content="Current document" Tag="current" IsSelected="True" />
+                            <ComboBoxItem Content="New document"     Tag="new" />
+                        </ComboBox>
+                    </StackPanel>
 
                     <!-- Options -->
                     <CheckBox x:Name="BackgroundCheck" Content="Scan in _background (non-blocking)"

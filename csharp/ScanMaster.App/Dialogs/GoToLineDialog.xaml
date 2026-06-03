@@ -26,7 +26,7 @@
         <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3"
                     Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="_Go" IsDefault="True" Width="70" Click="Go_Click" />
-            <Button Content="Cancel" IsCancel="True" Width="70" Margin="8,0,0,0" />
+            <Button Content="_Cancel" IsCancel="True" Width="70" Margin="8,0,0,0" />
         </StackPanel>
     </Grid>
 </Window>

@@ -466,12 +466,13 @@ public partial class MainWindow : Window
         {
             Title  = "Open Document",
             Filter =
-                "All Supported (*.smdx;*.smf;*.docx;*.epub;*.rtf;*.txt;*.html;*.htm;*.pdf;*.md;*.odt;*.zip)|"
-              + "*.smdx;*.smf;*.docx;*.epub;*.rtf;*.txt;*.html;*.htm;*.pdf;*.md;*.odt;*.zip|"
+                "All Supported (*.smdx;*.smf;*.docx;*.epub;*.chm;*.rtf;*.txt;*.html;*.htm;*.pdf;*.md;*.odt;*.zip)|"
+              + "*.smdx;*.smf;*.docx;*.epub;*.chm;*.rtf;*.txt;*.html;*.htm;*.pdf;*.md;*.odt;*.zip|"
               + "Scan Master XML (*.smdx)|*.smdx|"
               + "Legacy Scan Master (*.smf)|*.smf|"
               + "Word Document (*.docx;*.doc)|*.docx;*.doc|"
               + "EPUB eBook (*.epub)|*.epub|"
+              + "Windows Help (*.chm)|*.chm|"
               + "Rich Text Format (*.rtf)|*.rtf|"
               + "Plain Text (*.txt)|*.txt|"
               + "HTML (*.html;*.htm)|*.html;*.htm|"
@@ -485,36 +486,64 @@ public partial class MainWindow : Window
         OpenFile(dlg.FileName);
     }
 
-    private void OpenFile(string path)
+    // OpenFile is fire-and-forget (called from event handlers and menu items).
+    // The actual import runs on a thread-pool thread so the UI stays responsive
+    // even for slow formats (Pandoc, large EPUB, CHM decompile, etc.).
+    private void OpenFile(string path) => _ = OpenFileAsync(path);
+
+    private async Task OpenFileAsync(string path)
     {
         AppLogger.Info("Import", "Opening file: {0}", path);
+        var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+
+        // PDF and ZIP have their own dialogs / logic and handle UI themselves.
+        if (ext == ".pdf") { OpenPdf(path); return; }
+        if (ext == ".zip") { OpenZip(path); return; }
+
+        // All other formats: import on a background thread so the UI stays
+        // responsive.  CHM decompile and Pandoc can take several seconds.
+        StatusFile.Text = $"Opening {System.IO.Path.GetFileName(path)}…";
         try
         {
-            var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+            var dom = await Task.Run(
+                () => ScanMaster.Core.Import.ImportDispatcher.ImportFile(path));
 
-            // PDF gets its own import dialog to choose OCR method
-            if (ext == ".pdf")
-            {
-                OpenPdf(path);
-                return;
-            }
-
-            // All other formats go through ImportDispatcher
-            StatusFile.Text = $"Opening {System.IO.Path.GetFileName(path)}…";
-            var dom   = ScanMaster.Core.Import.ImportDispatcher.ImportFile(path);
             var model = new DocumentModel(dom, path);
             AddTab(model);
             AddRecentFile(path);
-            AppLogger.Info("Import", "Opened {0} — {1} page(s)", System.IO.Path.GetFileName(path), dom.Pages.Count);
-            StatusFile.Text = "Ready";
+            MaybeShowNavigationPanel(dom);
+            AppLogger.Info("Import", "Opened {0} — {1} page(s)",
+                System.IO.Path.GetFileName(path), dom.Pages.Count);
         }
         catch (Exception ex)
         {
             AppLogger.Error("Import", ex, "Failed to open: {0}", path);
-            StatusFile.Text = "Ready";
             MessageBox.Show($"Could not open '{System.IO.Path.GetFileName(path)}':\n{ex.Message}",
                 "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+        finally
+        {
+            StatusFile.Text = "Ready";
+        }
+    }
+
+    /// <summary>
+    /// Auto-reveals the Navigation panel when opening a document that has an
+    /// explicit TOC (EPUB, CHM) or contains heading blocks (DOCX, HTML, etc.).
+    /// Does nothing if the panel is already visible.
+    /// </summary>
+    private void MaybeShowNavigationPanel(Document dom)
+    {
+        bool hasStructure = dom.TableOfContents is { Count: > 0 }
+            || dom.Pages.Any(p => p.Blocks.Any(b => b.BlockKind == BlockType.Heading));
+
+        if (!hasStructure) return;
+        if (MenuOutline.IsChecked) return;   // already visible
+
+        MenuOutline.IsChecked = true;
+        MainGrid.ColumnDefinitions[4].Width = new GridLength(220);
+        OutlineSplitter.IsEnabled = true;
+        RefreshOutlinePanel();
     }
 
     private void OpenPdf(string path)
@@ -530,112 +559,20 @@ public partial class MainWindow : Window
 
         // Pass whether a document is open so the dialog can enable/disable Append
         bool hasActiveDoc = ActiveModel is not null;
-        var dlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc) { Owner = this };
-        if (dlg.ShowDialog() != true) return;
+        var importDlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc) { Owner = this };
+        if (importDlg.ShowDialog() != true) return;
 
         var opts = new ScanMaster.Core.Import.ImportOptions
         {
-            PdfMethod  = dlg.Method,
-            OcrLang    = dlg.OcrLanguage,
-            Dpi        = dlg.Dpi,
+            PdfMethod  = importDlg.Method,
+            OcrLang    = importDlg.OcrLanguage,
+            Dpi        = importDlg.Dpi,
         };
 
-        StatusFile.Text = $"Importing {System.IO.Path.GetFileName(path)}…";
-
-        // --- Append-to-current: wait for all pages then splice in ---
-        if (dlg.AppendToCurrent && ActiveModel is not null)
+        // Text extraction is fast — no progress dialog needed.
+        if (importDlg.Method == "text")
         {
-            var targetModel = ActiveModel;
-            var targetView  = ActiveView;                       // capture before background task
-
-            // If the document is a pristine untitled blank, the single empty page is
-            // just a placeholder — replace it entirely so PDF pages start at page 1.
-            bool replacingBlank = targetModel.FilePath is null && !targetModel.IsDirty;
-            int originalCount   = replacingBlank ? 0 : targetModel.Dom.Pages.Count;
-
-            // Flush any unsaved edits in the editor into the DOM before we modify it.
-            if (!replacingBlank)
-                targetView?.SaveCurrentPage();
-
-            Task.Run(() =>
-            {
-                try
-                {
-                    var importer = new ScanMaster.Core.Import.ScannedPdfImporter();
-                    var dom = importer.Import(path, opts, (cur, tot) =>
-                        Dispatcher.InvokeAsync(() =>
-                            StatusFile.Text = $"Importing page {cur} of {tot}…"));
-
-                    Dispatcher.Invoke(() =>
-                    {
-                        // For a blank untitled document use the PDF pages directly;
-                        // for a real document concatenate after the existing pages.
-                        var newPages = replacingBlank
-                            ? dom.Pages.ToList()
-                            : new List<DomPage>(targetModel.Dom.Pages).Concat(dom.Pages).ToList();
-
-                        // When replacing a blank untitled document, adopt the PDF
-                        // filename as the document title so the tab reflects what
-                        // the user opened.
-                        var newMeta = replacingBlank
-                            ? targetModel.Dom.Metadata with
-                              { Title = Path.GetFileNameWithoutExtension(path) }
-                            : targetModel.Dom.Metadata;
-
-                        var combined = targetModel.Dom with
-                        {
-                            Pages    = newPages,
-                            Metadata = newMeta,
-                        };
-                        targetModel.ReplaceDocument(combined);
-                        targetModel.MarkDirty();
-
-                        // Reload the specific view that owns targetModel, not
-                        // whatever tab happens to be active right now.
-                        targetView?.LoadCurrentPage();
-
-                        // Navigate to the first newly inserted page.
-                        if (dom.Pages.Count > 0)
-                            targetView?.NavigateToPage(originalCount);
-
-                        // Only refresh sidebar/title when this model is still active.
-                        if (targetModel == ActiveModel)
-                        {
-                            RefreshPageSidebar();
-                            UpdateTitle();
-
-                            // TabItemHeader has no data binding — refresh it explicitly.
-                            if (DocumentTabs.SelectedItem is TabItem ti2
-                                && ti2.Header is TabItemHeader hdr2)
-                                hdr2.Refresh();
-                        }
-
-                        // Announce result — live region picks this up for NVDA.
-                        var err = dom.Metadata.Description;
-                        StatusFile.Text = string.IsNullOrEmpty(err)
-                            ? $"Imported {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
-                              $"Document now has {combined.Pages.Count} pages."
-                            : $"Imported {dom.Pages.Count} pages — {err}. See ocr_error.log.";
-                    });
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Error("Import", ex, "PDF import failed: {0}", path);
-                    Dispatcher.Invoke(() =>
-                    {
-                        StatusFile.Text = "Ready";
-                        MessageBox.Show($"PDF import failed:\n{ex.Message}",
-                            "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
-                    });
-                }
-            });
-            return;
-        }
-
-        // --- Normal open: create tab immediately, stream pages in as they complete ---
-        if (dlg.Method == "text")
-        {
-            // Text extraction is fast; no need for incremental streaming.
+            StatusFile.Text = $"Importing {System.IO.Path.GetFileName(path)}…";
             Task.Run(() =>
             {
                 try
@@ -645,9 +582,10 @@ public partial class MainWindow : Window
                             StatusFile.Text = $"Importing page {cur} of {tot}…"));
                     Dispatcher.Invoke(() =>
                     {
-                        AddTab(new DocumentModel(dom, path));
-                        AddRecentFile(path);
-                        StatusFile.Text = "Ready";
+                        if (importDlg.AppendToCurrent && ActiveModel is not null)
+                            AppendPdfToCurrentDocument(dom, path);
+                        else
+                            OpenNewPdfTab(dom, path);
                     });
                 }
                 catch (Exception ex)
@@ -664,98 +602,239 @@ public partial class MainWindow : Window
             return;
         }
 
-        // OCR path: open tab immediately with a placeholder so user can start reading
-        // as each page is recognised and streamed in.
-        var title = System.IO.Path.GetFileNameWithoutExtension(path);
-        var placeholder = new Document
-        {
-            Metadata = new DocumentMetadata { Title = title },
-            Pages    = new List<DomPage> { new DomPage { Number = 1 } },
-        };
-        var liveModel   = new DocumentModel(placeholder, path);
-        bool firstPage  = true;
+        // OCR path: show a dedicated progress dialog so the user can see per-page
+        // progress, elapsed time, and estimated remaining time.  The import runs
+        // entirely on a background thread; only after all pages are recognised is
+        // the document loaded into the editor.
+        var fileName    = System.IO.Path.GetFileName(path);
+        var progressDlg = new Dialogs.PdfProgressDialog(fileName, totalPages) { Owner = this };
+        var appendMode  = importDlg.AppendToCurrent && ActiveModel is not null;
 
-        AddTab(liveModel);
-        AddRecentFile(path);
-        // Capture the view NOW (while liveModel's tab is selected) so the callback
-        // always appends to the correct DocumentView even if the user switches tabs.
-        var liveView = ActiveView;
+        // Capture the append target BEFORE the dialog opens (user may switch tabs).
+        var appendTarget     = appendMode ? ActiveModel : null;
+        var appendTargetView = appendMode ? ActiveView  : null;
 
-        Task.Run(() =>
+        // Assign OnLoaded so the OCR task starts only after the dialog is fully
+        // rendered and the modal loop is running. Starting Task.Run before ShowDialog()
+        // causes a race: Complete() can call DialogResult=true before the window is
+        // shown, which throws InvalidOperationException on some page counts.
+        progressDlg.OnLoaded = () => _ = Task.Run(() =>
         {
             try
             {
                 var importer = new ScanMaster.Core.Import.ScannedPdfImporter();
+                var dom = importer.Import(
+                    path, opts,
+                    progress: (cur, tot) =>
+                        Dispatcher.Invoke(() => progressDlg.Report(cur, tot)),
+                    onPage:   null,
+                    ct:       progressDlg.Cts.Token);
 
-                Action<DomPage> onPage = page => Dispatcher.Invoke(() =>
-                {
-                    if (firstPage)
-                    {
-                        // Replace the placeholder with the first real page
-                        liveModel.ReplaceDocument(liveModel.Dom with
-                        {
-                            Pages = new List<DomPage> { page },
-                        });
-                        firstPage = false;
-                        liveView?.LoadCurrentPage(); // full load for page 1
-                    }
-                    else
-                    {
-                        liveModel.AppendPage(page);
-                        // Append paragraphs directly to the live FlowDocument —
-                        // no full rebuild, so pages appear as each one finishes OCR.
-                        liveView?.AppendPageToView(page);
-                    }
-                    RefreshPageSidebar();
-                });
-
-                var dom = importer.Import(path, opts,
-                    progress: (cur, tot) => Dispatcher.InvokeAsync(() =>
-                        StatusFile.Text = $"Importing page {cur} of {tot}…"),
-                    onPage: onPage);
-
-                Dispatcher.Invoke(() =>
-                {
-                    // If onPage was never called (text-extraction path returns the
-                    // complete document without using the streaming callback), apply
-                    // the returned document directly to the model now.
-                    if (firstPage && dom.Pages.Count > 0)
-                    {
-                        liveModel.ReplaceDocument(dom);
-                        liveView?.LoadCurrentPage();
-                        RefreshPageSidebar();
-                    }
-
-                    liveModel.MarkDirty();
-
-                    // Refresh tab header — DocumentModel has no INotifyPropertyChanged
-                    // so the title update requires an explicit Refresh() call.
-                    if (DocumentTabs.SelectedContent is Views.DocumentView dv
-                        && dv.Model == liveModel
-                        && DocumentTabs.SelectedItem is TabItem ti
-                        && ti.Header is TabItemHeader hdr)
-                    {
-                        hdr.Refresh();
-                    }
-
-                    UpdateTitle();
-
-                    var err = liveModel.Dom.Metadata.Description;
-                    StatusFile.Text = string.IsNullOrEmpty(err)
-                        ? "Ready"
-                        : $"Import complete — {err}. See ocr_error.log for details.";
-                });
+                // Hand the completed document back to the UI thread to load.
+                Dispatcher.Invoke(() => progressDlg.Complete(dom));
+            }
+            catch (OperationCanceledException)
+            {
+                // User clicked Cancel — dialog already closed itself.
             }
             catch (Exception ex)
             {
+                AppLogger.Error("Import", ex, "PDF import failed: {0}", path);
                 Dispatcher.Invoke(() =>
                 {
-                    StatusFile.Text = "Ready";
+                    if (!progressDlg.Cts.IsCancellationRequested)
+                        progressDlg.Close();
                     MessageBox.Show($"PDF import failed:\n{ex.Message}",
                         "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
                 });
             }
         });
+
+        // ShowDialog blocks until Complete() sets DialogResult=true or Cancel is clicked.
+        if (progressDlg.ShowDialog() != true)
+        {
+            StatusFile.Text = "Ready";
+            return;
+        }
+
+        var result = progressDlg.ImportedDocument!;
+
+        if (appendMode && appendTarget is not null)
+        {
+            // Flush unsaved edits before modifying the DOM.
+            bool replacingBlank = appendTarget.FilePath is null && !appendTarget.IsDirty;
+            if (!replacingBlank)
+                appendTargetView?.SaveCurrentPage();
+
+            AppendPdfToCurrentDocument(result, path, appendTarget, appendTargetView);
+        }
+        else
+        {
+            OpenNewPdfTab(result, path);
+        }
+    }
+
+    // Loads a fully-imported PDF document into a new tab and focuses the editor.
+    private void OpenNewPdfTab(Document dom, string path)
+    {
+        var model = new DocumentModel(dom, path);
+        AddTab(model);
+        // Capture the view IMMEDIATELY after AddTab selects the new tab.
+        var newView = ActiveView;
+        AddRecentFile(path);
+        UpdateTitle();
+
+        var err = dom.Metadata.Description;
+        StatusFile.Text = string.IsNullOrEmpty(err)
+            ? $"Opened — {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}."
+            : $"Opened with warnings — {err}. See ocr_debug.log.";
+
+        // Load the first page (continuous: first 50-page chunk; single-page: page 1).
+        newView?.LoadCurrentPage();
+
+        // Build the sidebar at idle time so the editor is interactive first.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            RefreshPageSidebar();
+            newView?.Editor?.Focus();
+        }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    // Appends a fully-imported PDF document into the current document.
+    private void AppendPdfToCurrentDocument(Document dom, string path,
+        DocumentModel? targetModel = null, Views.DocumentView? targetView = null)
+    {
+        targetModel ??= ActiveModel;
+        targetView  ??= ActiveView;
+        if (targetModel is null) return;
+
+        bool replacingBlank = targetModel.FilePath is null && !targetModel.IsDirty;
+        int  originalCount  = replacingBlank ? 0 : targetModel.Dom.Pages.Count;
+
+        var newPages = replacingBlank
+            ? dom.Pages.ToList()
+            : new List<DomPage>(targetModel.Dom.Pages).Concat(dom.Pages).ToList();
+
+        var newMeta = replacingBlank
+            ? targetModel.Dom.Metadata with { Title = Path.GetFileNameWithoutExtension(path) }
+            : targetModel.Dom.Metadata;
+
+        var combined = targetModel.Dom with { Pages = newPages, Metadata = newMeta };
+        targetModel.ReplaceDocument(combined);
+        targetModel.MarkDirty();
+
+        targetView?.LoadCurrentPage();
+        if (dom.Pages.Count > 0)
+            targetView?.NavigateToPage(originalCount);
+
+        if (targetModel == ActiveModel)
+        {
+            UpdateTitle();
+            if (DocumentTabs.SelectedItem is TabItem ti && ti.Header is TabItemHeader hdr)
+                hdr.Refresh();
+        }
+
+        var err = dom.Metadata.Description;
+        StatusFile.Text = string.IsNullOrEmpty(err)
+            ? $"Imported {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
+              $"Document now has {combined.Pages.Count} pages."
+            : $"Imported {dom.Pages.Count} pages — {err}. See ocr_debug.log.";
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (targetModel == ActiveModel) RefreshPageSidebar();
+            targetView?.Editor?.Focus();
+        }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    private void OpenZip(string zipPath)
+    {
+        // Let ZipImporter handle self-describing formats (EPUB, SMDX, SMF) transparently
+        bool isSelfDescribing;
+        try
+        {
+            using var peek = System.IO.Compression.ZipFile.OpenRead(zipPath);
+            isSelfDescribing =
+                peek.GetEntry("META-INF/container.xml") is not null ||
+                peek.GetEntry("document.xml")          is not null ||
+                peek.GetEntry("metadata.xml")          is not null;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not open '{Path.GetFileName(zipPath)}':\n{ex.Message}",
+                "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (isSelfDescribing)
+        {
+            StatusFile.Text = $"Opening {Path.GetFileName(zipPath)}…";
+            var dom   = ScanMaster.Core.Import.ImportDispatcher.ImportFile(zipPath);
+            var model = new DocumentModel(dom, zipPath);
+            AddTab(model);
+            AddRecentFile(zipPath);
+            StatusFile.Text = "Ready";
+            return;
+        }
+
+        // Show picker for all other ZIPs
+        var entries = ScanMaster.Core.Import.ZipImporter.GetImportableEntries(zipPath);
+        if (entries.Count == 0)
+        {
+            MessageBox.Show(
+                $"No supported files found inside '{Path.GetFileName(zipPath)}'.\n\n" +
+                "Supported: .docx .doc .rtf .txt .html .pdf .epub .md .odt .smdx .smf .chm",
+                "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var picker = new Dialogs.ZipPickerDialog(zipPath, entries) { Owner = this };
+        if (picker.ShowDialog() != true || picker.SelectedEntry is null) return;
+
+        var tmpDir = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string tmpFile;
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(zipPath))
+            {
+                var entry = zip.GetEntry(picker.SelectedEntry)
+                    ?? throw new FileNotFoundException($"Entry not found: {picker.SelectedEntry}");
+                tmpFile = Path.Combine(tmpDir, Path.GetFileName(picker.SelectedEntry));
+                using (var fs = File.Create(tmpFile))
+                using (var es = entry.Open())
+                    es.CopyTo(fs);
+            }
+
+            var ext = Path.GetExtension(tmpFile).ToLowerInvariant();
+            if (ext == ".pdf")
+            {
+                // PDF import dialog needs the actual file path; temp file is valid until cleanup
+                OpenPdf(tmpFile);
+            }
+            else
+            {
+                StatusFile.Text = $"Opening {picker.SelectedEntry}…";
+                var dom   = ScanMaster.Core.Import.ImportDispatcher.ImportFile(tmpFile);
+                var model = new DocumentModel(dom, zipPath);
+                AddTab(model);
+                AddRecentFile(zipPath);
+                AppLogger.Info("Import", "Opened {0}/{1} — {2} page(s)",
+                    Path.GetFileName(zipPath), picker.SelectedEntry, dom.Pages.Count);
+                StatusFile.Text = "Ready";
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Import", ex, "Failed to open from ZIP: {0}", picker.SelectedEntry);
+            StatusFile.Text = "Ready";
+            MessageBox.Show($"Could not open '{picker.SelectedEntry}':\n{ex.Message}",
+                "Open Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 
     private void SaveActiveDocument()
@@ -864,6 +943,7 @@ public partial class MainWindow : Window
         view.Editor.SelectionChanged += Editor_SelectionChanged;
         view.Editor.TextChanged      += Editor_TextChanged;
         view.Editor.KeyDown          += Editor_KeyDown;
+        view.Editor.PreviewKeyDown   += Editor_SpeechNavKeyDown;
 
         // Announce paragraph style changes via the status bar's live region.
         // StatusStyle is at Window level where NVDA reliably monitors live regions.
@@ -1084,13 +1164,18 @@ public partial class MainWindow : Window
     private void ScanDocument()
     {
         var defaults = new ScanDefaults(
-            Driver:      _prefs.GetSetting("prefs.scan_driver")     ?? "wia-default",
-            Dpi:         _prefs.GetSettingInt("prefs.scan_dpi",     300),
-            ColorMode:   _prefs.GetSetting("prefs.scan_color_mode") ?? "grayscale",
-            ScanMode:    _prefs.GetSetting("prefs.scan_mode")       ?? "single",
+            Driver:      _prefs.GetSetting("prefs.scan_driver")      ?? "wia-default",
+            Dpi:         _prefs.GetSettingInt("prefs.scan_dpi",      300),
+            ColorMode:   _prefs.GetSetting("prefs.scan_color_mode")  ?? "grayscale",
+            ScanMode:    _prefs.GetSetting("prefs.scan_mode")        ?? "single",
             Background:  _prefs.GetSettingBool("prefs.scan_background",  false),
             ShowPreview: _prefs.GetSettingBool("prefs.scan_preview",     true),
-            MaxAdfPages: _prefs.GetSettingInt("prefs.scan_max_adf_pages", 50)
+            MaxAdfPages: _prefs.GetSettingInt("prefs.scan_max_adf_pages", 50),
+            Operation:   _prefs.GetSetting("prefs.scan_operation")   ?? "scan-ocr",
+            InsertPos:   _prefs.GetSetting("prefs.scan_insert_pos")  ?? "after",
+            NewDocument: _prefs.GetSetting("prefs.scan_destination") == "new",
+            OcrEngine:   _prefs.GetSetting("prefs.scan_ocr_engine")  ?? "windows",
+            OcrLang:     _prefs.GetSetting("prefs.scan_ocr_lang")    ?? "en"
         );
 
         var dlg = new ScanDialog(defaults) { Owner = this };
@@ -1561,25 +1646,28 @@ public partial class MainWindow : Window
 
     // -----------------------------------------------------------------
     // Pane navigation — F6 / Shift+F6
-    // Cycle: Editor → Page sidebar → Document slider → Status bar → Editor
+    // Cycle: Editor → Page sidebar → Document slider → Navigation panel → Status bar → Editor
+    // Navigation panel only appears in the cycle when it is visible.
     // -----------------------------------------------------------------
 
     private int _paneIndex = 0; // tracks which pane is "active" in the cycle
 
     private void CyclePane(int direction)
     {
-        // Collect focusable pane elements in order
+        // Collect focusable pane elements in order.
+        // Navigation panel is null (excluded) when the panel is hidden.
         var view = ActiveView;
         System.Windows.UIElement?[] panes =
         {
-            view?.Editor,           // 0 — document editor
-            PageSidebar,            // 1 — page thumbnail list
-            view?.PageSlider,       // 2 — document position slider
-            FormattingToolbar,      // 3 — toolbar
-            MainStatusBar,          // 4 — status bar
+            view?.Editor,                                                   // 0 — document editor
+            PageSidebar,                                                    // 1 — page thumbnail list
+            view?.PageSlider,                                               // 2 — document position slider
+            MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null, // 3 — navigation/TOC panel
+            FormattingToolbar,                                              // 4 — toolbar
+            MainStatusBar,                                                  // 5 — status bar
         };
 
-        // Remove null entries (e.g. when no document is open)
+        // Remove null entries (e.g. when no document is open, or nav panel is hidden)
         var valid = panes.Where(p => p is not null).ToArray();
         if (valid.Length == 0) return;
 
@@ -1588,11 +1676,13 @@ public partial class MainWindow : Window
         target!.Focus();
 
         // Announce focus to NVDA via automation name so screen readers know where we are
+        var navTree = MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null;
         var name = target switch
         {
             _ when target == view?.Editor      => "Document editor",
             _ when target == PageSidebar       => "Page list",
-            _ when target == view?.PageSlider  => "Page slider",
+            _ when target == view?.PageSlider  => "Document position slider",
+            _ when target == navTree           => "Navigation panel",
             _ when target == FormattingToolbar => "Toolbar",
             _                                  => "Status bar",
         };
@@ -2221,7 +2311,11 @@ public partial class MainWindow : Window
 
     private void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
-        ActiveModel?.MarkDirty();
+        // Do not mark dirty for TextChanged events fired by programmatic page
+        // loads (LoadCurrentPage, NavigateToPage).  Only user typing should dirty
+        // the document.  DocumentView.IsLoadingPage is true during those loads.
+        if (ActiveView?.IsLoadingPage != true)
+            ActiveModel?.MarkDirty();
         UpdateTitle();
         // Update word count in status bar (lightweight estimate from current page)
         if (ActiveEditor is { } ed)
@@ -2706,9 +2800,20 @@ public partial class MainWindow : Window
         if (model is null || view is null) return;
         int clamped = Math.Clamp(index, 0, model.Dom.Pages.Count - 1);
         if (clamped == view.CurrentPageIndex) return;
+
+        bool wasSpeaking = _speechState == SpeechState.Speaking;
+        if (wasSpeaking) StopSpeech();
+
         view.SaveCurrentPage();
         view.NavigateToPage(clamped);
         UpdateStatusPage();
+
+        // Resume reading from the top of the new page (caret is placed there by NavigateToPage).
+        if (wasSpeaking)
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (ActiveEditor is { } ed) StartSpeakFromCaretAsync(ed);
+            }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private void UpdateStatusPage()
@@ -2845,14 +2950,11 @@ public partial class MainWindow : Window
                 return;
 
             default:
-                // Idle — start reading.
-                var model  = ActiveModel;
+                // Idle — start reading from the current caret position so that
+                // navigation before pressing Read All picks up from the right place.
                 var editor = ActiveEditor;
-                if (model is null || editor is null) return;
-                var text = AllDocumentText(model);
-                AttachHighlighter(editor);
-                _speechState = SpeechState.Speaking;
-                FireAndForget(_speech.SpeakAsync(text));
+                if (editor is null) return;
+                StartSpeakFromCaretAsync(editor);
                 break;
         }
     }
@@ -2876,8 +2978,87 @@ public partial class MainWindow : Window
         _speechState = SpeechState.Idle;
     }
 
-    private void AttachHighlighter(ScanMasterRichTextBox editor)
-        => _highlighter.Attach(editor, _speech, BuildHighlightOptions());
+    /// <summary>
+    /// Stops any current speech and immediately starts reading from the caret
+    /// position of <paramref name="editor"/> to the end of the document.
+    /// Per-element voice / rate overrides (configured in Speech Settings) are
+    /// applied: headings use their configured voice and rate, normal text uses
+    /// the default.
+    /// </summary>
+    private void StartSpeakFromCaretAsync(ScanMasterRichTextBox editor)
+    {
+        StopSpeech();
+        var startPos = editor.CaretPosition?.GetInsertionPosition(LogicalDirection.Forward)
+                       ?? editor.Document.ContentStart;
+
+        // Extract the full plain text (same range as SpeechHighlighter uses for its
+        // pointer map so word-boundary offsets match exactly).
+        var fullText = new TextRange(startPos, editor.Document.ContentEnd).Text;
+        if (string.IsNullOrWhiteSpace(fullText)) return;
+
+        // Build styled blocks by walking FlowDocument paragraphs.
+        var styledBlocks = BuildStyledBlocks(editor.Document, startPos, fullText);
+
+        AttachHighlighter(editor, startPos);
+        _speechState = SpeechState.Speaking;
+        FireAndForget(_speech.SpeakStyledAsync(fullText, styledBlocks));
+    }
+
+    /// <summary>
+    /// Walks FlowDocument paragraphs from <paramref name="startFrom"/>, looks up
+    /// each paragraph's element speech style in the active profile, and returns
+    /// <see cref="StyledTextBlock"/> entries for every paragraph that has a
+    /// voice or rate override.  Paragraphs using the profile default are omitted —
+    /// the engine treats them as unstyled.
+    /// </summary>
+    private IReadOnlyList<ScanMaster.Core.Speech.StyledTextBlock> BuildStyledBlocks(
+        System.Windows.Documents.FlowDocument doc,
+        TextPointer startFrom,
+        string fullText)
+    {
+        var profile = _prefs.GetActiveSpeechProfile();
+        if (profile is null) return Array.Empty<ScanMaster.Core.Speech.StyledTextBlock>();
+
+        var blocks = new List<ScanMaster.Core.Speech.StyledTextBlock>();
+        int searchPos = 0;   // running scan position within fullText
+
+        foreach (var block in doc.Blocks.OfType<Paragraph>())
+        {
+            // Skip paragraphs entirely before the caret start.
+            if (block.ContentEnd.CompareTo(startFrom) <= 0) continue;
+
+            var pStart   = block.ContentStart.CompareTo(startFrom) < 0 ? startFrom : block.ContentStart;
+            var paraText = new TextRange(pStart, block.ContentEnd).Text;
+            if (string.IsNullOrEmpty(paraText)) continue;
+
+            // Look up style name from the attached WPF property set by the editor.
+            var styleName = block.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string
+                            ?? "Normal";
+
+            // Retrieve the element style for this paragraph from the active profile.
+            var elemStyle = _prefs.GetElementSpeechStyle(profile.Id, styleName);
+            if (elemStyle is null) { searchPos += paraText.Length; continue; }
+
+            var voice = string.IsNullOrEmpty(elemStyle.VoiceId) ? null : elemStyle.VoiceId;
+            int? rate = elemStyle.Rate != 0 ? elemStyle.Rate : null;
+
+            // No override configured for this element — skip.
+            if (voice is null && rate is null) { searchPos += paraText.Length; continue; }
+
+            // Locate this paragraph's text in fullText.
+            // Paragraphs appear in document order, so searching from searchPos is O(N).
+            int idx = fullText.IndexOf(paraText, searchPos, StringComparison.Ordinal);
+            if (idx < 0) idx = searchPos;   // fallback: use running offset
+
+            blocks.Add(new ScanMaster.Core.Speech.StyledTextBlock(idx, idx + paraText.Length, voice, rate));
+            searchPos = idx + paraText.Length;
+        }
+
+        return blocks;
+    }
+
+    private void AttachHighlighter(ScanMasterRichTextBox editor, TextPointer? startFrom = null)
+        => _highlighter.Attach(editor, _speech, BuildHighlightOptions(), startFrom);
 
     private SpeechHighlightOptions BuildHighlightOptions()
         => new(
@@ -2902,8 +3083,9 @@ public partial class MainWindow : Window
             SpeakUnit.Paragraph => pos.Paragraph?.ContentStart is { } ps
                                    ? new TextRange(ps, pos.Paragraph.ContentEnd).Text
                                    : string.Empty,
-            SpeakUnit.Page      => ActiveModel is { } m && ActiveView is { } v
-                                   ? PageText(m, v.CurrentPageIndex)
+            SpeakUnit.Page      => ActiveEditor is { } pe
+                                   ? new TextRange(pe.Document.ContentStart,
+                                                   pe.Document.ContentEnd).Text
                                    : string.Empty,
             _ => string.Empty,
         };
@@ -2972,6 +3154,32 @@ public partial class MainWindow : Window
     {
         if (_prefs.GetSettingBool("prefs.autocorrect", true) && sender is ScanMasterRichTextBox rtb)
             _autocorrect.CheckAndApply(rtb, e);
+    }
+
+    // Navigation keys that should interrupt speech and restart from the new caret.
+    private static readonly System.Windows.Input.Key[] _speechNavKeys =
+    {
+        System.Windows.Input.Key.Left,  System.Windows.Input.Key.Right,
+        System.Windows.Input.Key.Up,    System.Windows.Input.Key.Down,
+        System.Windows.Input.Key.Home,  System.Windows.Input.Key.End,
+        System.Windows.Input.Key.PageUp,System.Windows.Input.Key.PageDown,
+    };
+
+    private void Editor_SpeechNavKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (_speechState != SpeechState.Speaking) return;
+        if (sender is not ScanMasterRichTextBox rtb) return;
+        if (!Array.Exists(_speechNavKeys, k => k == e.Key)) return;
+
+        // Stop speech now; the key event will finish and move the caret.
+        // Restart at Background priority so we read the caret *after* it has moved.
+        _speech.Stop();
+        _highlighter.Detach();
+        _speechState = SpeechState.Idle;
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (ActiveEditor is { } ed) StartSpeakFromCaretAsync(ed);
+        }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
     // -----------------------------------------------------------------

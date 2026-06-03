@@ -55,8 +55,19 @@ public class PandocImporter : IImporter
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start Pandoc");
 
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit(60_000); // 60 s timeout
+        // ReadToEnd() MUST be started asynchronously before WaitForExit().
+        // Reading synchronously first would block forever if the process hangs,
+        // because the stream only closes when the process exits.
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        bool exited    = proc.WaitForExit(60_000); // 60 s timeout
+
+        if (!exited)
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { /* best-effort */ }
+            throw new TimeoutException("Pandoc did not complete within 60 seconds.");
+        }
+
+        var stderr = stderrTask.GetAwaiter().GetResult();
 
         if (proc.ExitCode != 0)
             throw new InvalidOperationException(
@@ -82,10 +93,5 @@ public class PandocImporter : IImporter
         catch { return false; }
     }
 
-    private static string FindPandoc()
-    {
-        // Check bundled tools/ first, then PATH
-        var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "pandoc.exe");
-        return File.Exists(bundled) ? bundled : "pandoc";
-    }
+    private static string FindPandoc() => AppPaths.FindTool("pandoc");
 }

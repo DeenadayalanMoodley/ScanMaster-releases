@@ -1,24 +1,27 @@
 using System.Windows;
+using System.Windows.Input;
 
 namespace ScanMaster.App.Dialogs;
 
 public partial class InputDialog : Window
 {
-    public string Value { get; private set; } = string.Empty;
+    public string Value => InputBox.Text;
 
-    public InputDialog(string message, string title, string defaultValue = "")
+    public InputDialog(string prompt, string title, string defaultValue = "")
     {
         InitializeComponent();
-        Title              = title;
-        MessageLabel.Text  = message;
-        InputBox.Text      = defaultValue;
+        Title            = title;
+        PromptLabel.Text = prompt;
+        InputBox.Text    = defaultValue;
+        InputBox.SelectAll();
+        Loaded += (_, _) => InputBox.Focus();
     }
 
-    private void InputBox_GotFocus(object sender, RoutedEventArgs e) => InputBox.SelectAll();
-
     private void Ok_Click(object sender, RoutedEventArgs e)
+        => DialogResult = true;
+
+    private void InputBox_KeyDown(object sender, KeyEventArgs e)
     {
-        Value        = InputBox.Text;
-        DialogResult = true;
+        if (e.Key == Key.Return) DialogResult = true;
     }
 }

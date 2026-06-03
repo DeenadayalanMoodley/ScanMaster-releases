@@ -1,150 +1,359 @@
 // Keyboard manager — mirrors scan_master/keyboard_manager.py.
-// Maps feature names (e.g. "format.bold") to key chords ("Ctrl+B").
-// Profiles stored in SQLite keyboard_profiles + keyboard_bindings tables.
+// Maps feature names ("file.save") to key chords ("Ctrl+S").
+// Profiles stored in SQLite keyboard_profiles / keyboard_bindings tables.
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows.Input;
 using ScanMaster.Core.Preferences;
 
 namespace ScanMaster.App.Input;
 
-/// <summary>All registered features with their default key chords.</summary>
-public record FeatureDefinition(string Name, string DefaultChord, string Description);
+// ── Feature definition ────────────────────────────────────────────────────────
+
+public record FeatureDefinition(string Name, string DefaultChord, string Description, string Category);
+
+// ── Feature registry ──────────────────────────────────────────────────────────
 
 public static class FeatureRegistry
 {
     public static readonly IReadOnlyList<FeatureDefinition> All = new[]
     {
         // File
-        new FeatureDefinition("file.new",         "Ctrl+N",       "New document"),
-        new FeatureDefinition("file.open",         "Ctrl+O",       "Open document"),
-        new FeatureDefinition("file.save",         "Ctrl+S",       "Save"),
-        new FeatureDefinition("file.save_as",      "Ctrl+Shift+S", "Save As"),
-        new FeatureDefinition("file.print",        "Ctrl+P",       "Print"),
-        new FeatureDefinition("file.close_tab",    "Ctrl+W",       "Close tab"),
+        new FeatureDefinition("file.new",            "Ctrl+N",          "New document",           "File"),
+        new FeatureDefinition("file.open",            "Ctrl+O",          "Open document",          "File"),
+        new FeatureDefinition("file.save",            "Ctrl+S",          "Save",                   "File"),
+        new FeatureDefinition("file.save_as",         "Ctrl+Shift+S",    "Save As",                "File"),
+        new FeatureDefinition("file.export_as",       "",                "Export As",              "File"),
+        new FeatureDefinition("file.close_tab",       "Ctrl+W",          "Close tab",              "File"),
+        new FeatureDefinition("file.print",           "Ctrl+P",          "Print",                  "File"),
+        new FeatureDefinition("file.print_preview",   "",                "Print preview",          "File"),
+        new FeatureDefinition("file.page_setup",      "",                "Page setup",             "File"),
+        new FeatureDefinition("file.exit",            "Alt+F4",          "Exit",                   "File"),
 
         // Edit
-        new FeatureDefinition("edit.undo",         "Ctrl+Z",       "Undo"),
-        new FeatureDefinition("edit.redo",         "Ctrl+Y",       "Redo"),
-        new FeatureDefinition("edit.cut",          "Ctrl+X",       "Cut"),
-        new FeatureDefinition("edit.copy",         "Ctrl+C",       "Copy"),
-        new FeatureDefinition("edit.paste",        "Ctrl+V",       "Paste"),
-        new FeatureDefinition("edit.select_all",   "Ctrl+A",       "Select All"),
-        new FeatureDefinition("edit.find",         "Ctrl+F",       "Find"),
-        new FeatureDefinition("edit.replace",      "Ctrl+H",       "Replace"),
-
-        // Format
-        new FeatureDefinition("format.bold",       "Ctrl+B",       "Bold"),
-        new FeatureDefinition("format.italic",     "Ctrl+I",       "Italic"),
-        new FeatureDefinition("format.underline",  "Ctrl+U",       "Underline"),
-        new FeatureDefinition("format.heading1",   "Ctrl+1",       "Heading 1"),
-        new FeatureDefinition("format.heading2",   "Ctrl+2",       "Heading 2"),
-        new FeatureDefinition("format.heading3",   "Ctrl+3",       "Heading 3"),
-        new FeatureDefinition("format.normal",     "Ctrl+0",       "Normal paragraph"),
+        new FeatureDefinition("edit.undo",            "Ctrl+Z",          "Undo",                   "Edit"),
+        new FeatureDefinition("edit.redo",            "Ctrl+Y",          "Redo",                   "Edit"),
+        new FeatureDefinition("edit.cut",             "Ctrl+X",          "Cut",                    "Edit"),
+        new FeatureDefinition("edit.copy",            "Ctrl+C",          "Copy",                   "Edit"),
+        new FeatureDefinition("edit.paste",           "Ctrl+V",          "Paste",                  "Edit"),
+        new FeatureDefinition("edit.paste_plain",     "Ctrl+Shift+V",    "Paste plain text",       "Edit"),
+        new FeatureDefinition("edit.select_all",      "Ctrl+A",          "Select All",             "Edit"),
+        new FeatureDefinition("edit.find",            "Ctrl+F",          "Find",                   "Edit"),
+        new FeatureDefinition("edit.replace",         "Ctrl+H",          "Replace",                "Edit"),
+        new FeatureDefinition("edit.goto_page",       "Ctrl+G",          "Go to page",             "Edit"),
+        new FeatureDefinition("edit.word_count",      "",                "Word count",             "Edit"),
 
         // View
-        new FeatureDefinition("view.zoom_in",      "Ctrl+OemPlus",  "Zoom in"),
-        new FeatureDefinition("view.zoom_out",     "Ctrl+OemMinus", "Zoom out"),
-        new FeatureDefinition("view.zoom_reset",   "Ctrl+D0",       "Reset zoom"),
+        new FeatureDefinition("view.zoom_in",         "Ctrl+OemPlus",    "Zoom in",                "View"),
+        new FeatureDefinition("view.zoom_out",        "Ctrl+OemMinus",   "Zoom out",               "View"),
+        new FeatureDefinition("view.zoom_reset",      "Ctrl+D0",         "Reset zoom",             "View"),
+        new FeatureDefinition("view.next_document",   "Ctrl+Tab",        "Next document tab",      "View"),
+        new FeatureDefinition("view.prev_document",   "Ctrl+Shift+Tab",  "Previous document tab",  "View"),
+        new FeatureDefinition("view.next_pane",       "F6",              "Next panel",             "View"),
+        new FeatureDefinition("view.prev_pane",       "Shift+F6",        "Previous panel",         "View"),
+
+        // Insert
+        new FeatureDefinition("insert.page_break",    "Ctrl+Return",     "Insert page break",      "Insert"),
+        new FeatureDefinition("insert.image",         "",                "Insert image",           "Insert"),
+        new FeatureDefinition("insert.table",         "",                "Insert table",           "Insert"),
+        new FeatureDefinition("insert.datetime",      "",                "Insert date/time",       "Insert"),
+        new FeatureDefinition("insert.bookmark",      "",                "Insert bookmark",        "Insert"),
+        new FeatureDefinition("insert.next_bookmark", "",                "Next bookmark",          "Insert"),
+        new FeatureDefinition("insert.prev_bookmark", "",                "Previous bookmark",      "Insert"),
+
+        // Format
+        new FeatureDefinition("format.bold",          "Ctrl+B",          "Bold",                   "Format"),
+        new FeatureDefinition("format.italic",        "Ctrl+I",          "Italic",                 "Format"),
+        new FeatureDefinition("format.underline",     "Ctrl+U",          "Underline",              "Format"),
+        new FeatureDefinition("format.strikethrough", "Ctrl+Shift+K",    "Strikethrough",          "Format"),
+        new FeatureDefinition("format.superscript",   "Ctrl+Shift+OemPlus", "Superscript",         "Format"),
+        new FeatureDefinition("format.subscript",     "Ctrl+OemPlus",    "Subscript",              "Format"),
+        new FeatureDefinition("format.heading1",      "Ctrl+D1",         "Heading 1",              "Format"),
+        new FeatureDefinition("format.heading2",      "Ctrl+D2",         "Heading 2",              "Format"),
+        new FeatureDefinition("format.heading3",      "Ctrl+D3",         "Heading 3",              "Format"),
+        new FeatureDefinition("format.heading4",      "Ctrl+D4",         "Heading 4",              "Format"),
+        new FeatureDefinition("format.heading5",      "Ctrl+D5",         "Heading 5",              "Format"),
+        new FeatureDefinition("format.heading6",      "Ctrl+D6",         "Heading 6",              "Format"),
+        new FeatureDefinition("format.normal",        "Ctrl+D0",         "Normal paragraph",       "Format"),
+        new FeatureDefinition("format.font",          "",                "Font dialog",            "Format"),
+        new FeatureDefinition("format.paragraph",     "",                "Paragraph dialog",       "Format"),
+        new FeatureDefinition("format.styles",        "",                "Styles dialog",          "Format"),
+        new FeatureDefinition("format.bullets",       "",                "Bullets/numbering",      "Format"),
+
+        // Pages
+        new FeatureDefinition("pages.first",          "Ctrl+Home",       "First page",             "Pages"),
+        new FeatureDefinition("pages.prev",           "Alt+PageUp",      "Previous page",          "Pages"),
+        new FeatureDefinition("pages.next",           "Alt+PageDown",    "Next page",              "Pages"),
+        new FeatureDefinition("pages.last",           "Ctrl+End",        "Last page",              "Pages"),
+        new FeatureDefinition("pages.insert_after",   "",                "Insert page after",      "Pages"),
+        new FeatureDefinition("pages.insert_before",  "",                "Insert page before",     "Pages"),
+        new FeatureDefinition("pages.delete",         "",                "Delete page",            "Pages"),
+        new FeatureDefinition("pages.move_up",        "",                "Move page up",           "Pages"),
+        new FeatureDefinition("pages.move_down",      "",                "Move page down",         "Pages"),
 
         // Speech
-        new FeatureDefinition("speech.read_all",       "Ctrl+F5",  "Read all"),
-        new FeatureDefinition("speech.read_selection", "F5",       "Read selection"),
-        new FeatureDefinition("speech.stop",           "Escape",   "Stop speech"),
-        new FeatureDefinition("speech.read_word",      "Ctrl+F6",  "Read word"),
-        new FeatureDefinition("speech.read_line",      "Ctrl+F7",  "Read line"),
+        new FeatureDefinition("speech.read_all",      "Ctrl+F5",         "Read all",               "Speech"),
+        new FeatureDefinition("speech.read_selection","F5",              "Read from cursor",       "Speech"),
+        new FeatureDefinition("speech.stop",          "Escape",          "Stop speech",            "Speech"),
+        new FeatureDefinition("speech.pause",         "Ctrl+Pause",      "Pause/resume speech",    "Speech"),
+        new FeatureDefinition("speech.read_char",     "",                "Read character",         "Speech"),
+        new FeatureDefinition("speech.read_word",     "Ctrl+F6",         "Read word",              "Speech"),
+        new FeatureDefinition("speech.read_line",     "Ctrl+F7",         "Read line",              "Speech"),
+        new FeatureDefinition("speech.read_sentence", "",                "Read sentence",          "Speech"),
+        new FeatureDefinition("speech.read_paragraph","",                "Read paragraph",         "Speech"),
+        new FeatureDefinition("speech.read_page",     "",                "Read page",              "Speech"),
+        new FeatureDefinition("speech.prev_word",     "",                "Previous word",          "Speech"),
+        new FeatureDefinition("speech.next_word",     "",                "Next word",              "Speech"),
+        new FeatureDefinition("speech.prev_line",     "",                "Previous line",          "Speech"),
+        new FeatureDefinition("speech.next_line",     "",                "Next line",              "Speech"),
+        new FeatureDefinition("speech.prev_sentence", "",                "Previous sentence",      "Speech"),
+        new FeatureDefinition("speech.next_sentence", "",                "Next sentence",          "Speech"),
+        new FeatureDefinition("speech.prev_paragraph","",                "Previous paragraph",     "Speech"),
+        new FeatureDefinition("speech.next_paragraph","",                "Next paragraph",         "Speech"),
+        new FeatureDefinition("speech.rate_up",       "",                "Increase rate",          "Speech"),
+        new FeatureDefinition("speech.rate_down",     "",                "Decrease rate",          "Speech"),
+        new FeatureDefinition("speech.rate_reset",    "",                "Reset rate",             "Speech"),
+        new FeatureDefinition("speech.volume_up",     "",                "Increase volume",        "Speech"),
+        new FeatureDefinition("speech.volume_down",   "",                "Decrease volume",        "Speech"),
+        new FeatureDefinition("speech.volume_reset",  "",                "Reset volume",           "Speech"),
+        new FeatureDefinition("speech.settings",      "",                "Speech settings",        "Speech"),
 
         // Scan
-        new FeatureDefinition("scan.scan",             "Ctrl+Shift+G", "Scan document"),
-        new FeatureDefinition("scan.ocr_page",         "Ctrl+Shift+O", "OCR current page"),
+        new FeatureDefinition("scan.scan",            "Ctrl+Shift+G",    "Scan document",          "Scan"),
+        new FeatureDefinition("scan.camera",          "",                "Camera capture",         "Scan"),
+        new FeatureDefinition("scan.ocr_page",        "Ctrl+Shift+O",    "OCR current page",       "Scan"),
+        new FeatureDefinition("scan.ocr_all",         "",                "OCR all pages",          "Scan"),
+
+        // Tools
+        new FeatureDefinition("tools.spell_check",    "F7",              "Spell check",            "Tools"),
+        new FeatureDefinition("tools.grammar",        "",                "Grammar check",          "Tools"),
+        new FeatureDefinition("tools.dictionary",     "",                "Dictionary lookup",      "Tools"),
+        new FeatureDefinition("tools.autocorrect",    "",                "Autocorrect settings",   "Tools"),
+        new FeatureDefinition("tools.keyboard_manager","Ctrl+Alt+K",     "Keyboard manager",       "Tools"),
+        new FeatureDefinition("tools.preferences",    "",                "Preferences",            "Tools"),
+        new FeatureDefinition("tools.sort_lines",     "",                "Sort lines",             "Tools"),
+
+        // Review
+        new FeatureDefinition("review.comment_insert","",                "Insert comment",         "Review"),
+        new FeatureDefinition("review.comment_next",  "",                "Next comment",           "Review"),
+        new FeatureDefinition("review.comment_prev",  "",                "Previous comment",       "Review"),
+        new FeatureDefinition("review.comment_list",  "",                "Comment list",           "Review"),
+
+        // Help
+        new FeatureDefinition("help.manual",          "F1",              "Help manual",            "Help"),
+        new FeatureDefinition("help.keyboard",        "",                "Keyboard shortcuts",     "Help"),
+        new FeatureDefinition("help.about",           "",                "About",                  "Help"),
     };
+
+    // Group features by their category for tree display.
+    public static IReadOnlyDictionary<string, IReadOnlyList<FeatureDefinition>> ByCategory
+        => All.GroupBy(f => f.Category)
+              .ToDictionary(g => g.Key,
+                            g => (IReadOnlyList<FeatureDefinition>)g.ToList());
+
+    // Quick lookup by name.
+    public static FeatureDefinition? Find(string name)
+        => All.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 }
 
-/// <summary>Active chord → feature name mapping, loaded from a SQLite profile.</summary>
+// ── Keyboard manager ──────────────────────────────────────────────────────────
+
 public class KeyboardManager
 {
-    // feature name → chord string
-    private readonly Dictionary<string, string> _chords = new(StringComparer.OrdinalIgnoreCase);
-    // chord string → feature name (reverse lookup)
-    private readonly Dictionary<string, string> _dispatch = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _chords = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _dispatch = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly PreferencesDb? _db;
+    private int _profileId;
 
     public KeyboardManager(PreferencesDb? db = null, int profileId = 1)
     {
-        // Load defaults
-        foreach (var f in FeatureRegistry.All)
-            _chords[f.Name] = f.DefaultChord;
+        _db        = db;
+        _profileId = profileId;
+        Reload();
+    }
 
-        // Override with DB bindings
-        if (db is not null)
+    public void Reload(int? profileId = null)
+    {
+        if (profileId.HasValue) _profileId = profileId.Value;
+
+        _chords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in FeatureRegistry.All)
+            if (!string.IsNullOrEmpty(f.DefaultChord))
+                _chords[f.Name] = f.DefaultChord;
+
+        if (_db is not null)
         {
             try
             {
-                foreach (var (feature, chord) in db.GetKeyboardBindings(profileId))
+                foreach (var (feature, chord) in _db.GetKeyboardBindings(_profileId))
                     _chords[feature] = chord;
             }
-            catch { /* DB not yet populated */ }
+            catch { }
         }
 
-        // Build reverse map
+        _dispatch = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (feature, chord) in _chords)
-            _dispatch[chord] = feature;
+            if (!string.IsNullOrEmpty(chord))
+                _dispatch[chord] = feature;
     }
 
-    /// <summary>Get the chord for a feature name.</summary>
+    // ── Queries ───────────────────────────────────────────────────────────────
+
     public string GetChord(string featureName)
         => _chords.TryGetValue(featureName, out var c) ? c : string.Empty;
 
-    /// <summary>Get the feature name for a keyboard event, or null.</summary>
     public string? Dispatch(KeyEventArgs e)
     {
         var chord = BuildChord(e);
-        return _dispatch.TryGetValue(chord, out var feature) ? feature : null;
+        return string.IsNullOrEmpty(chord) ? null
+            : _dispatch.TryGetValue(chord, out var f) ? f : null;
+    }
+
+    public string? ConflictsWith(string chord, string excludeFeature)
+    {
+        if (string.IsNullOrEmpty(chord)) return null;
+        if (_dispatch.TryGetValue(chord, out var f) &&
+            !f.Equals(excludeFeature, StringComparison.OrdinalIgnoreCase))
+            return f;
+        return null;
     }
 
     public IReadOnlyDictionary<string, string> AllBindings => _chords;
+    public int ActiveProfileId => _profileId;
 
-    // -----------------------------------------------------------------
-    // Chord builder
-    // -----------------------------------------------------------------
+    // ── Mutations (write to DB + reload) ──────────────────────────────────────
+
+    public void SetChord(string feature, string chord, int profileId)
+    {
+        _db?.SetKeyboardBinding(profileId, feature, chord);
+        Reload(profileId);
+    }
+
+    public void ResetChord(string feature, int profileId)
+    {
+        var defaultChord = FeatureRegistry.Find(feature)?.DefaultChord ?? string.Empty;
+        _db?.SetKeyboardBinding(profileId, feature, defaultChord);
+        Reload(profileId);
+    }
+
+    // ── Chord builder / parser ────────────────────────────────────────────────
 
     public static string BuildChord(KeyEventArgs e)
     {
         var parts = new List<string>();
-        if (e.KeyboardDevice.IsKeyDown(Key.LeftCtrl)  ||
-            e.KeyboardDevice.IsKeyDown(Key.RightCtrl))  parts.Add("Ctrl");
-        if (e.KeyboardDevice.IsKeyDown(Key.LeftShift) ||
-            e.KeyboardDevice.IsKeyDown(Key.RightShift)) parts.Add("Shift");
-        if (e.KeyboardDevice.IsKeyDown(Key.LeftAlt)   ||
-            e.KeyboardDevice.IsKeyDown(Key.RightAlt))   parts.Add("Alt");
+        if (e.KeyboardDevice.IsKeyDown(Key.LeftCtrl)  || e.KeyboardDevice.IsKeyDown(Key.RightCtrl))
+            parts.Add("Ctrl");
+        if (e.KeyboardDevice.IsKeyDown(Key.LeftShift) || e.KeyboardDevice.IsKeyDown(Key.RightShift))
+            parts.Add("Shift");
+        if (e.KeyboardDevice.IsKeyDown(Key.LeftAlt)   || e.KeyboardDevice.IsKeyDown(Key.RightAlt))
+            parts.Add("Alt");
 
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        parts.Add(KeyToString(key));
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
+                or Key.LeftAlt  or Key.RightAlt  or Key.LWin      or Key.RWin)
+            return string.Empty; // pure modifier press — not a chord
+
+        parts.Add(KeyName(key));
         return string.Join("+", parts);
     }
 
-    private static string KeyToString(Key key) => key switch
+    public static KeyGesture? ParseChord(string chord)
+    {
+        if (string.IsNullOrWhiteSpace(chord)) return null;
+        var parts     = chord.Split('+');
+        var modifiers = ModifierKeys.None;
+        Key key       = Key.None;
+        foreach (var p in parts)
+        {
+            switch (p.Trim().ToLowerInvariant())
+            {
+                case "ctrl":  modifiers |= ModifierKeys.Control; break;
+                case "shift": modifiers |= ModifierKeys.Shift;   break;
+                case "alt":   modifiers |= ModifierKeys.Alt;     break;
+                default:
+                    key = ParseKey(p.Trim());
+                    break;
+            }
+        }
+        if (key == Key.None) return null;
+        try { return new KeyGesture(key, modifiers); }
+        catch { return null; }
+    }
+
+    private static string KeyName(Key key) => key switch
     {
         Key.D0 => "D0", Key.D1 => "D1", Key.D2 => "D2", Key.D3 => "D3",
         Key.D4 => "D4", Key.D5 => "D5", Key.D6 => "D6", Key.D7 => "D7",
         Key.D8 => "D8", Key.D9 => "D9",
-        Key.OemPlus  => "OemPlus",
-        Key.OemMinus => "OemMinus",
-        Key.Escape   => "Escape",
-        Key.Return   => "Return",
-        Key.Tab      => "Tab",
-        Key.Delete   => "Delete",
-        Key.Insert   => "Insert",
-        Key.Home     => "Home",
-        Key.End      => "End",
-        Key.Prior    => "PageUp",
-        Key.Next     => "PageDown",
-        Key.Up       => "Up",  Key.Down  => "Down",
-        Key.Left     => "Left",Key.Right => "Right",
-        Key.F1  => "F1",  Key.F2  => "F2",  Key.F3  => "F3",
-        Key.F4  => "F4",  Key.F5  => "F5",  Key.F6  => "F6",
-        Key.F7  => "F7",  Key.F8  => "F8",  Key.F9  => "F9",
-        Key.F10 => "F10", Key.F11 => "F11", Key.F12 => "F12",
+        Key.NumPad0 => "NumPad0", Key.NumPad1 => "NumPad1", Key.NumPad2 => "NumPad2",
+        Key.NumPad3 => "NumPad3", Key.NumPad4 => "NumPad4", Key.NumPad5 => "NumPad5",
+        Key.NumPad6 => "NumPad6", Key.NumPad7 => "NumPad7", Key.NumPad8 => "NumPad8",
+        Key.NumPad9 => "NumPad9",
+        Key.OemPlus   => "OemPlus",
+        Key.OemMinus  => "OemMinus",
+        Key.OemComma  => "OemComma",
+        Key.OemPeriod => "OemPeriod",
+        Key.Oem2      => "OemSlash",
+        Key.OemSemicolon => "OemSemicolon",
+        Key.Escape    => "Escape",
+        Key.Return    => "Return",
+        Key.Tab       => "Tab",
+        Key.Space     => "Space",
+        Key.Back      => "Back",
+        Key.Delete    => "Delete",
+        Key.Insert    => "Insert",
+        Key.Home      => "Home",
+        Key.End       => "End",
+        Key.Prior     => "PageUp",
+        Key.Next      => "PageDown",
+        Key.Up        => "Up",   Key.Down  => "Down",
+        Key.Left      => "Left", Key.Right => "Right",
+        Key.Pause     => "Pause",
+        Key.F1  => "F1",  Key.F2  => "F2",  Key.F3  => "F3",  Key.F4  => "F4",
+        Key.F5  => "F5",  Key.F6  => "F6",  Key.F7  => "F7",  Key.F8  => "F8",
+        Key.F9  => "F9",  Key.F10 => "F10", Key.F11 => "F11", Key.F12 => "F12",
         _ => key.ToString(),
+    };
+
+    private static Key ParseKey(string s) => s.ToUpperInvariant() switch
+    {
+        "D0" => Key.D0, "D1" => Key.D1, "D2" => Key.D2, "D3" => Key.D3,
+        "D4" => Key.D4, "D5" => Key.D5, "D6" => Key.D6, "D7" => Key.D7,
+        "D8" => Key.D8, "D9" => Key.D9,
+        "NUMPAD0" => Key.NumPad0, "NUMPAD1" => Key.NumPad1,
+        "NUMPAD2" => Key.NumPad2, "NUMPAD3" => Key.NumPad3,
+        "NUMPAD4" => Key.NumPad4, "NUMPAD5" => Key.NumPad5,
+        "NUMPAD6" => Key.NumPad6, "NUMPAD7" => Key.NumPad7,
+        "NUMPAD8" => Key.NumPad8, "NUMPAD9" => Key.NumPad9,
+        "OEMPLUS"    => Key.OemPlus,
+        "OEMMINUS"   => Key.OemMinus,
+        "OEMCOMMA"   => Key.OemComma,
+        "OEMPERIOD"  => Key.OemPeriod,
+        "OEMSLASH"   => Key.Oem2,
+        "OEMSEMICOLON" => Key.OemSemicolon,
+        "ESCAPE"     => Key.Escape,
+        "RETURN"     => Key.Return,
+        "ENTER"      => Key.Return,
+        "TAB"        => Key.Tab,
+        "SPACE"      => Key.Space,
+        "BACK"       => Key.Back,
+        "BACKSPACE"  => Key.Back,
+        "DELETE"     => Key.Delete,
+        "INSERT"     => Key.Insert,
+        "HOME"       => Key.Home,
+        "END"        => Key.End,
+        "PAGEUP"     => Key.Prior,
+        "PAGEDOWN"   => Key.Next,
+        "UP"         => Key.Up,   "DOWN"  => Key.Down,
+        "LEFT"       => Key.Left, "RIGHT" => Key.Right,
+        "PAUSE"      => Key.Pause,
+        "F1"  => Key.F1,  "F2"  => Key.F2,  "F3"  => Key.F3,  "F4"  => Key.F4,
+        "F5"  => Key.F5,  "F6"  => Key.F6,  "F7"  => Key.F7,  "F8"  => Key.F8,
+        "F9"  => Key.F9,  "F10" => Key.F10, "F11" => Key.F11, "F12" => Key.F12,
+        "ALT+F4" => Key.F4, // special case — handled via modifiers separately
+        _ => Enum.TryParse<Key>(s, true, out var k) ? k : Key.None,
     };
 }

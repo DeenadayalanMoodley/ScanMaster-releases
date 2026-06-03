@@ -180,6 +180,117 @@ public class Wia2Scanner : IScannerDevice
         return (ok, msg);
     }
 
+    // ── DPI capability query ──────────────────────────────────────────────────
+
+    // Standard DPI values we offer regardless of step size — filter by device min/max.
+    static readonly int[] StandardDpiValues =
+        { 75, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400 };
+
+    public Task<IReadOnlyList<int>> GetSupportedDpiValuesAsync(CancellationToken ct = default)
+        => RunStaAsync<IReadOnlyList<int>>(QueryDpiValues, timeoutMs: 20_000, ct: ct);
+
+    private IReadOnlyList<int> QueryDpiValues()
+    {
+        dynamic? mgr    = null;
+        dynamic? device = null;
+        try
+        {
+            var type = Type.GetTypeFromProgID(_progId);
+            if (type is null) return FallbackDpi();
+            mgr = Activator.CreateInstance(type)!;
+
+            dynamic infos = mgr.DeviceInfos;
+            int count = (int)infos.Count;
+            for (int i = 1; i <= count; i++)
+            {
+                try
+                {
+                    dynamic info = infos[i];
+                    if ((string)info.DeviceID != _deviceId) continue;
+                    device = info.Connect();
+                    break;
+                }
+                catch { }
+            }
+            if (device is null) return FallbackDpi();
+
+            var item = FindScanItem(device);
+            return ReadDpiRange(item.Properties);
+        }
+        catch { return FallbackDpi(); }
+        finally
+        {
+            if (device is not null) TryReleaseCom(device);
+            if (mgr    is not null) TryReleaseCom(mgr);
+        }
+    }
+
+    private static IReadOnlyList<int> ReadDpiRange(dynamic props)
+    {
+        // WIA_IPS_XRES property describes the supported horizontal resolution.
+        // SubType values: 1=Range (SubTypeMin/Max/Step), 2=List (SubTypeValues)
+        try
+        {
+            int count = (int)props.Count;
+            for (int i = 1; i <= count; i++)
+            {
+                try
+                {
+                    dynamic prop = props[i];
+                    if ((int)prop.PropertyID != PropXRes) continue;
+
+                    int subType = (int)prop.SubType;
+
+                    if (subType == 2) // WIA_PROP_LIST
+                    {
+                        var values  = new List<int>();
+                        dynamic list = prop.SubTypeValues;
+                        int lcount  = (int)list.Count;
+                        for (int j = 1; j <= lcount; j++)
+                        {
+                            try { values.Add((int)list[j]); } catch { }
+                        }
+                        if (values.Count > 0)
+                        {
+                            values.Sort();
+                            return values.AsReadOnly();
+                        }
+                    }
+                    else if (subType == 1) // WIA_PROP_RANGE
+                    {
+                        int min  = (int)prop.SubTypeMin;
+                        int max  = (int)prop.SubTypeMax;
+                        int step = Math.Max(1, (int)prop.SubTypeStep);
+
+                        // Pick from the standard set: must be in [min, max] and
+                        // divisible by step (or step==1).
+                        var values = new List<int>();
+                        foreach (var dpi in StandardDpiValues)
+                        {
+                            if (dpi < min || dpi > max) continue;
+                            if (step > 1 && (dpi - min) % step != 0) continue;
+                            values.Add(dpi);
+                        }
+                        // Always include the min and max if they're not already in there
+                        if (values.Count == 0 || values[0] != min)
+                            values.Insert(0, min);
+                        if (values[values.Count - 1] != max)
+                            values.Add(max);
+
+                        values.Sort();
+                        return values.AsReadOnly();
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return FallbackDpi();
+    }
+
+    private static IReadOnlyList<int> FallbackDpi()
+        => Array.AsReadOnly(new[] { 75, 150, 200, 300, 600 });
+
     // ── Single page scan ──────────────────────────────────────────────────────
 
     public Task<byte[]> ScanPageAsync(ScanOptions options, CancellationToken ct = default)

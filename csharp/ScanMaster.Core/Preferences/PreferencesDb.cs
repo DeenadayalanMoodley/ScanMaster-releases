@@ -5,17 +5,27 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 
 namespace ScanMaster.Core.Preferences;
+
+public record KeyboardProfile(int Id, string Name);
+
+public record SpeechProfile(int Id, string Name, string Engine, string Voice,
+    int Rate, int Volume, bool IsActive);
+
+public record ElementSpeechStyle(int Id, int ProfileId, string Element,
+    string VoiceId, int Rate, int Volume, int Pitch);
+
+public record PronunciationEntry(int Id, string Scope, string Word, string Phoneme);
 
 public sealed class PreferencesDb : IDisposable
 {
     private readonly SqliteConnection _conn;
 
-    // Default path: alongside the EXE (portable, no registry)
-    public static readonly string DefaultPath =
-        Path.Combine(AppContext.BaseDirectory, "scan_master.db");
+    // Default path: in the home directory (portable, no registry)
+    public static readonly string DefaultPath = AppPaths.PreferencesDbPath;
 
     public PreferencesDb(string? dbPath = null)
     {
@@ -56,19 +66,35 @@ public sealed class PreferencesDb : IDisposable
                 engine      TEXT,
                 voice       TEXT,
                 rate        INTEGER,
-                volume      INTEGER
+                volume      INTEGER,
+                is_active   INTEGER DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS element_speech_styles (
+                id          INTEGER PRIMARY KEY,
+                profile_id  INTEGER,
+                element     TEXT,
+                voice_id    TEXT,
+                rate        INTEGER DEFAULT 0,
+                volume      INTEGER DEFAULT 100,
+                pitch       INTEGER DEFAULT 0,
+                UNIQUE(profile_id, element)
             );
             CREATE TABLE IF NOT EXISTS pronunciation_dict (
                 id       INTEGER PRIMARY KEY,
                 scope    TEXT,
                 word     TEXT,
-                replace  TEXT
+                replace  TEXT,
+                UNIQUE(scope, word)
             );
             CREATE TABLE IF NOT EXISTS recent_files (
                 path       TEXT PRIMARY KEY,
                 accessed   TEXT
             );
         ");
+
+        // Migrations — ADD COLUMN is idempotent via try/catch (SQLite errors if
+        // the column already exists, which we can safely ignore).
+        TryExecute("ALTER TABLE speech_profiles ADD COLUMN is_active INTEGER DEFAULT 0");
     }
 
     // -----------------------------------------------------------------
@@ -127,6 +153,73 @@ public sealed class PreferencesDb : IDisposable
         cmd.Parameters.AddWithValue("$p", path);
         cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
+    // Keyboard profiles
+    // -----------------------------------------------------------------
+
+    public List<KeyboardProfile> GetKeyboardProfiles()
+    {
+        EnsureDefaultProfile();
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name FROM keyboard_profiles ORDER BY id";
+        using var r = cmd.ExecuteReader();
+        var list = new List<KeyboardProfile>();
+        while (r.Read()) list.Add(new KeyboardProfile(r.GetInt32(0), r.GetString(1)));
+        return list;
+    }
+
+    public int GetActiveProfileId()
+    {
+        var raw = GetSetting("prefs.keyboard_profile_id");
+        return raw is not null && int.TryParse(raw, out var id) ? id : EnsureDefaultProfile();
+    }
+
+    public void SetActiveProfileId(int id)
+        => SetSetting("prefs.keyboard_profile_id", id);
+
+    public int CreateKeyboardProfile(string name)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "INSERT OR IGNORE INTO keyboard_profiles (name) VALUES ($n)";
+        cmd.Parameters.AddWithValue("$n", name);
+        cmd.ExecuteNonQuery();
+        using var cmd2 = _conn.CreateCommand();
+        cmd2.CommandText = "SELECT id FROM keyboard_profiles WHERE name = $n";
+        cmd2.Parameters.AddWithValue("$n", name);
+        return Convert.ToInt32(cmd2.ExecuteScalar() ?? 0);
+    }
+
+    public void CopyKeyboardBindings(int srcId, int dstId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT OR REPLACE INTO keyboard_bindings (profile_id, feature, chord)
+            SELECT $dst, feature, chord FROM keyboard_bindings WHERE profile_id = $src";
+        cmd.Parameters.AddWithValue("$dst", dstId);
+        cmd.Parameters.AddWithValue("$src", srcId);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteKeyboardProfile(int id)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM keyboard_bindings WHERE profile_id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+        using var cmd2 = _conn.CreateCommand();
+        cmd2.CommandText = "DELETE FROM keyboard_profiles WHERE id = $id";
+        cmd2.Parameters.AddWithValue("$id", id);
+        cmd2.ExecuteNonQuery();
+    }
+
+    private int EnsureDefaultProfile()
+    {
+        int id = CreateKeyboardProfile("Default");
+        var cur = GetSetting("prefs.keyboard_profile_id");
+        if (cur is null) SetSetting("prefs.keyboard_profile_id", id);
+        return id;
     }
 
     // -----------------------------------------------------------------
@@ -197,6 +290,172 @@ public sealed class PreferencesDb : IDisposable
     }
 
     // -----------------------------------------------------------------
+    // Speech profiles
+    // -----------------------------------------------------------------
+
+    public List<SpeechProfile> GetSpeechProfiles()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, engine, voice, rate, volume, is_active FROM speech_profiles ORDER BY name";
+        using var r = cmd.ExecuteReader();
+        var list = new List<SpeechProfile>();
+        while (r.Read())
+        {
+            // is_active may be absent on older DB files (migration adds it, but
+            // reader FieldCount tells us if the column was returned).
+            bool isActive = r.FieldCount > 6 && !r.IsDBNull(6) && r.GetInt32(6) == 1;
+            list.Add(new SpeechProfile(r.GetInt32(0), r.GetString(1),
+                r.IsDBNull(2) ? "" : r.GetString(2),
+                r.IsDBNull(3) ? "" : r.GetString(3),
+                r.IsDBNull(4) ? 0  : r.GetInt32(4),
+                r.IsDBNull(5) ? 100: r.GetInt32(5),
+                isActive));
+        }
+        return list;
+    }
+
+    public SpeechProfile? GetActiveSpeechProfile()
+        => GetSpeechProfiles().FirstOrDefault(p => p.IsActive)
+           ?? GetSpeechProfiles().FirstOrDefault();
+
+    public void UpsertSpeechProfile(SpeechProfile p)
+    {
+        if (p.IsActive)
+        {
+            using var clear = _conn.CreateCommand();
+            clear.CommandText = "UPDATE speech_profiles SET is_active = 0";
+            clear.ExecuteNonQuery();
+        }
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active)
+            VALUES ($n, $e, $v, $r, $vol, $a)
+            ON CONFLICT(name) DO UPDATE SET
+                engine=excluded.engine, voice=excluded.voice,
+                rate=excluded.rate, volume=excluded.volume, is_active=excluded.is_active";
+        cmd.Parameters.AddWithValue("$n",   p.Name);
+        cmd.Parameters.AddWithValue("$e",   p.Engine);
+        cmd.Parameters.AddWithValue("$v",   p.Voice);
+        cmd.Parameters.AddWithValue("$r",   p.Rate);
+        cmd.Parameters.AddWithValue("$vol", p.Volume);
+        cmd.Parameters.AddWithValue("$a",   p.IsActive ? 1 : 0);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteSpeechProfile(int id)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM speech_profiles WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+        // also remove associated element styles
+        using var cmd2 = _conn.CreateCommand();
+        cmd2.CommandText = "DELETE FROM element_speech_styles WHERE profile_id = $id";
+        cmd2.Parameters.AddWithValue("$id", id);
+        cmd2.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
+    // Element speech styles
+    // -----------------------------------------------------------------
+
+    public List<ElementSpeechStyle> GetElementSpeechStyles(int profileId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, element, voice_id, rate, volume, pitch FROM element_speech_styles WHERE profile_id = $p ORDER BY element";
+        cmd.Parameters.AddWithValue("$p", profileId);
+        using var r = cmd.ExecuteReader();
+        var list = new List<ElementSpeechStyle>();
+        while (r.Read())
+            list.Add(new ElementSpeechStyle(r.GetInt32(0), profileId, r.GetString(1),
+                r.IsDBNull(2) ? "" : r.GetString(2),
+                r.IsDBNull(3) ? 0  : r.GetInt32(3),
+                r.IsDBNull(4) ? 100: r.GetInt32(4),
+                r.IsDBNull(5) ? 0  : r.GetInt32(5)));
+        return list;
+    }
+
+    public ElementSpeechStyle? GetElementSpeechStyle(int profileId, string element)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, voice_id, rate, volume, pitch FROM element_speech_styles WHERE profile_id = $p AND element = $e";
+        cmd.Parameters.AddWithValue("$p", profileId);
+        cmd.Parameters.AddWithValue("$e", element);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new ElementSpeechStyle(r.GetInt32(0), profileId, element,
+            r.IsDBNull(1) ? "" : r.GetString(1),
+            r.IsDBNull(2) ? 0  : r.GetInt32(2),
+            r.IsDBNull(3) ? 100: r.GetInt32(3),
+            r.IsDBNull(4) ? 0  : r.GetInt32(4));
+    }
+
+    public void UpsertElementSpeechStyle(int profileId, string element,
+        string voiceId, int rate, int volume, int pitch)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch)
+            VALUES ($p, $e, $v, $r, $vol, $pit)
+            ON CONFLICT(profile_id, element) DO UPDATE SET
+                voice_id=excluded.voice_id, rate=excluded.rate,
+                volume=excluded.volume, pitch=excluded.pitch";
+        cmd.Parameters.AddWithValue("$p",   profileId);
+        cmd.Parameters.AddWithValue("$e",   element);
+        cmd.Parameters.AddWithValue("$v",   voiceId);
+        cmd.Parameters.AddWithValue("$r",   rate);
+        cmd.Parameters.AddWithValue("$vol", volume);
+        cmd.Parameters.AddWithValue("$pit", pitch);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteElementSpeechStyle(int profileId, string element)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM element_speech_styles WHERE profile_id = $p AND element = $e";
+        cmd.Parameters.AddWithValue("$p", profileId);
+        cmd.Parameters.AddWithValue("$e", element);
+        cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
+    // Pronunciation dictionary
+    // -----------------------------------------------------------------
+
+    public List<PronunciationEntry> GetPronunciationEntries(string scope)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, word, replace FROM pronunciation_dict WHERE scope = $s ORDER BY word";
+        cmd.Parameters.AddWithValue("$s", scope);
+        using var r = cmd.ExecuteReader();
+        var list = new List<PronunciationEntry>();
+        while (r.Read())
+            list.Add(new PronunciationEntry(r.GetInt32(0), scope,
+                r.GetString(1), r.IsDBNull(2) ? "" : r.GetString(2)));
+        return list;
+    }
+
+    public void UpsertPronunciation(string scope, string word, string phoneme)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO pronunciation_dict (scope, word, replace) VALUES ($s, $w, $p)
+            ON CONFLICT(scope, word) DO UPDATE SET replace=excluded.replace";
+        cmd.Parameters.AddWithValue("$s", scope);
+        cmd.Parameters.AddWithValue("$w", word);
+        cmd.Parameters.AddWithValue("$p", phoneme);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeletePronunciation(int id)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM pronunciation_dict WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 
@@ -205,6 +464,11 @@ public sealed class PreferencesDb : IDisposable
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
+    }
+
+    private void TryExecute(string sql)
+    {
+        try { Execute(sql); } catch { /* ignore — column already exists or unsupported */ }
     }
 
     public void Dispose() => _conn.Dispose();

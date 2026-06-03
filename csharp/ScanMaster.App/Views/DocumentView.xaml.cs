@@ -20,18 +20,39 @@ public partial class DocumentView : UserControl
     private int           _currentPageIndex = 0;
     private bool          _showImage;
     private bool          _showText  = true;
-    private bool          _continuous = true;
+    private bool          _continuous = false;
+
+    /// <summary>
+    /// True while the view is programmatically loading page content into the
+    /// FlowDocument.  MainWindow.Editor_TextChanged reads this to avoid marking
+    /// the document dirty for load-triggered TextChanged events (which are not
+    /// the result of user editing).
+    /// </summary>
+    public bool IsLoadingPage { get; private set; }
+
+    // Continuous-view page buffer.  Only pages [_contBufferStart, _contBufferEnd) are
+    // rendered into the FlowDocument at any time.  Incremental navigation extends the
+    // window forward; large jumps discard the current window and reload around the target.
+    private int           _contBufferStart = 0;
+    private int           _contBufferEnd   = 0;
+    private const int     ContPageBuffer   = 50; // pages per chunk
+    private const int     ContExtendAt     = 10; // extend forward when within this many pages of the loaded edge
 
     public DocumentModel Model            => _model;
     public ScanMasterRichTextBox Editor   => DocEditor;
     public int CurrentPageIndex           => _currentPageIndex;
     public bool IsContinuous              => _continuous;
 
+    /// <summary>Fired when the caret moves into a paragraph with a new style.
+    /// Argument is the announcement string, e.g. "Heading level 1" or "Normal".</summary>
+    public event Action<string>? StyleAtCaretChanged;
+
     public void SetContinuous(bool continuous)
     {
         if (_continuous == continuous) return;
         _continuous = continuous;
         LoadCurrentPage();
+        FocusEditor();
     }
 
     // -----------------------------------------------------------------
@@ -104,7 +125,7 @@ public partial class DocumentView : UserControl
         {
             int target = (int)Math.Round(e.NewValue);
             if (target != _currentPageIndex)
-                NavigateToPage(target);
+                NavigateToPage(target, focusEditor: false);
         }
     }
 
@@ -120,6 +141,10 @@ public partial class DocumentView : UserControl
             Dispatcher.InvokeAsync(UpdateSlider,
                 System.Windows.Threading.DispatcherPriority.Background);
 
+        // Forward the editor's style-at-caret event to any subscriber
+        // (MainWindow will attach the live-region announcer here).
+        DocEditor.StyleAtCaretChanged += a => StyleAtCaretChanged?.Invoke(a);
+
         LoadCurrentPage();
     }
 
@@ -127,63 +152,126 @@ public partial class DocumentView : UserControl
     // Page navigation
     // -----------------------------------------------------------------
 
-    public void NavigateToPage(int pageIndex)
+    /// <param name="focusEditor">
+    /// When true (default) keyboard focus moves to the editor after navigation —
+    /// the normal behaviour for command-driven page jumps.
+    /// Pass false when navigating from the position slider or the Navigation panel
+    /// so those controls keep focus and the user can keep browsing without tabbing back.
+    /// </param>
+    public void NavigateToPage(int pageIndex, bool focusEditor = true)
     {
-        if (_continuous)
+        IsLoadingPage = true;
+        try
         {
-            ScrollToPageInContinuousView(pageIndex);
-            _currentPageIndex = pageIndex;
+            if (_continuous)
+            {
+                int total = _model.Dom.Pages.Count;
+
+                if (pageIndex >= _contBufferEnd || pageIndex < _contBufferStart)
+                {
+                    // Target is outside the loaded window — cold reload.
+                    ReloadBufferAtPage(pageIndex);
+                }
+                else
+                {
+                    // Extend forward if close to the loaded edge.
+                    while (pageIndex >= _contBufferEnd - ContExtendAt &&
+                           _contBufferEnd < total)
+                    {
+                        ExtendContinuousBuffer();
+                    }
+                }
+
+                ScrollToPageInContinuousView(pageIndex);
+                _currentPageIndex = pageIndex;
+            }
+            else
+            {
+                SaveCurrentPage();
+                _currentPageIndex = pageIndex;
+                LoadCurrentPage();  // sets/clears IsLoadingPage internally too
+                if (focusEditor) FocusEditor();
+            }
+            UpdateSlider();
         }
-        else
+        finally
         {
-            SaveCurrentPage();
-            _currentPageIndex = pageIndex;
-            LoadCurrentPage();
-            // Move keyboard focus to the editor after loading the new page so
-            // NVDA/JAWS immediately reads the page content without the user
-            // having to Tab or click into the editor manually.
-            DocEditor.Focus();
+            IsLoadingPage = false;
         }
-        UpdateSlider();
+    }
+
+    /// <summary>
+    /// Scrolls the editor to the first paragraph whose plain text matches
+    /// <paramref name="headingText"/> (case-insensitive).  Call this after
+    /// <see cref="NavigateToPage"/> so the page content is already in the
+    /// FlowDocument.  Silently does nothing if the text is not found.
+    /// </summary>
+    public void ScrollToHeading(string headingText)
+    {
+        if (string.IsNullOrWhiteSpace(headingText)) return;
+        var target = headingText.Trim();
+        var fd     = DocEditor.Document;
+
+        foreach (System.Windows.Documents.Block block in fd.Blocks)
+        {
+            if (block is not Paragraph para) continue;
+            var text = new TextRange(para.ContentStart, para.ContentEnd).Text.Trim();
+            if (string.Equals(text, target, StringComparison.OrdinalIgnoreCase))
+            {
+                para.BringIntoView();
+                // Move caret to the heading so screen readers announce it
+                var pos = para.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+                if (pos is not null) DocEditor.CaretPosition = pos;
+                return;
+            }
+        }
     }
 
     public void LoadCurrentPage()
     {
-        if (_continuous)   { LoadContinuousView(); return; }
-        if (_model.Dom.Pages.Count == 0) return;
-        var page = _model.Dom.Pages[_currentPageIndex];
-        DocEditor.LoadPage(page, _model.Dom.Styles);
-        LoadPageImage(page);
+        IsLoadingPage = true;
+        try
+        {
+            if (_continuous)   { LoadContinuousView(); return; }
+            if (_model.Dom.Pages.Count == 0) return;
+            var page = _model.Dom.Pages[_currentPageIndex];
+            DocEditor.LoadPage(page, _model.Dom.Styles);
+            LoadPageImage(page);
+        }
+        finally
+        {
+            IsLoadingPage = false;
+        }
     }
 
     /// <summary>
     /// Incrementally appends one page's content to the current view without
     /// rebuilding the entire FlowDocument.  Used by the streaming OCR import.
+    /// Only renders within the initial buffer cap; later pages load on demand.
     /// </summary>
     public void AppendPageToView(DomPage page)
     {
-        if (!_continuous)
-            return; // Single-page view: user navigates manually; nothing to do here.
+        if (!_continuous) return;
+        // _contBufferStart is always 0 during streaming OCR (called right after import).
+        if (_contBufferEnd - _contBufferStart >= ContPageBuffer) return; // buffer full — load on demand
 
         var fd = DocEditor.Document;
-
-        // Page separator (same style as LoadContinuousView)
         if (fd.Blocks.Count > 0)
         {
             fd.Blocks.Add(new Paragraph
             {
-                Background  = Brushes.Gray,
-                Margin      = new Thickness(0, 8, 0, 8),
-                Padding     = new Thickness(0, 2, 0, 2),
+                Background = Brushes.Gray,
+                Margin     = new Thickness(0, 8, 0, 8),
+                Padding    = new Thickness(0, 2, 0, 2),
             });
         }
-
         foreach (var block in page.Blocks)
         {
             var para = BuildFlowParagraph(block);
             if (para is not null)
                 fd.Blocks.Add(para);
         }
+        _contBufferEnd++;
     }
 
     public void SaveCurrentPage()
@@ -192,56 +280,108 @@ public partial class DocumentView : UserControl
         if (_model.Dom.Pages.Count == 0) return;
         var extractedPage = DocEditor.ExtractPage(_currentPageIndex + 1);
         var pages = new List<DomPage>(_model.Dom.Pages) { [_currentPageIndex] = extractedPage };
+        // Preserve the existing dirty state: ReplaceDocument clears dirty, so
+        // if the model was already dirty (user typed something) we restore that.
+        // We do NOT unconditionally MarkDirty here — page navigation alone must
+        // not dirty a document the user has not edited.
+        bool wasDirty = _model.IsDirty;
         _model.ReplaceDocument(_model.Dom with { Pages = pages });
-        _model.MarkDirty();
+        if (wasDirty) _model.MarkDirty();
     }
 
     // -----------------------------------------------------------------
-    // Continuous view
+    // Continuous view with lazy page buffer
     // -----------------------------------------------------------------
 
     private void LoadContinuousView()
     {
-        // Build one FlowDocument with all pages; page breaks between them
-        var fd = new FlowDocument
-        {
-            FontFamily  = new FontFamily("Times New Roman"),
-            FontSize    = 12,
-        };
+        // Reset style tracking so the first paragraph is always announced afresh.
+        DocEditor.ResetStyleTracking();
 
-        bool first = true;
-        foreach (var page in _model.Dom.Pages)
+        // Reuse the existing FlowDocument object rather than replacing it.
+        // Replacing DocEditor.Document invalidates NVDA's ITextProvider reference,
+        // causing the screen reader to lose caret tracking after the first switch.
+        var fd = DocEditor.Document;
+        fd.Blocks.Clear();
+        fd.FontFamily = new FontFamily("Times New Roman");
+        fd.FontSize   = 12;
+
+        // Only render the first buffer-chunk.  Remaining pages are appended on
+        // demand as the user navigates toward the loaded edge.
+        int initialEnd = Math.Min(ContPageBuffer, _model.Dom.Pages.Count);
+        RenderPageRange(fd, 0, initialEnd, addLeadingSeparator: false);
+        _contBufferStart = 0;
+        _contBufferEnd   = initialEnd;
+
+        // Place caret at first real text position so NVDA reads from there.
+        var firstTextPos = fd.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+        if (firstTextPos is not null)
+            DocEditor.CaretPosition = firstTextPos;
+
+        FocusEditor();
+    }
+
+    // Appends pages [from, to) to an existing FlowDocument.
+    // addLeadingSeparator=true when appending to a non-empty document.
+    private void RenderPageRange(FlowDocument fd, int from, int to, bool addLeadingSeparator)
+    {
+        bool needSep = addLeadingSeparator;
+        int  total   = _model.Dom.Pages.Count;
+        for (int i = from; i < to && i < total; i++)
         {
-            if (!first)
+            if (needSep)
             {
-                // Visual page separator
-                var sep = new Paragraph
+                fd.Blocks.Add(new Paragraph
                 {
-                    Background       = Brushes.Gray,
-                    Margin           = new Thickness(0, 8, 0, 8),
-                    // height via padding
-                    Padding          = new Thickness(0, 2, 0, 2),
-                    BreakPageBefore  = false,
-                };
-                fd.Blocks.Add(sep);
+                    Background = Brushes.Gray,
+                    Margin     = new Thickness(0, 8, 0, 8),
+                    Padding    = new Thickness(0, 2, 0, 2),
+                });
             }
-            first = false;
+            needSep = true;
 
-            foreach (var block in page.Blocks)
+            foreach (var block in _model.Dom.Pages[i].Blocks)
             {
                 var para = BuildFlowParagraph(block);
                 if (para is not null) fd.Blocks.Add(para);
             }
-
         }
+    }
 
-        DocEditor.Document = fd;
-        // Place caret at first real text position (inside the first Run),
-        // not at ContentStart which is before the first Paragraph tag.
-        var firstTextPos = DocEditor.Document.ContentStart
-            .GetInsertionPosition(LogicalDirection.Forward);
-        if (firstTextPos is not null)
-            DocEditor.CaretPosition = firstTextPos;
+    // Loads the next buffer chunk and appends it to the FlowDocument.
+    private void ExtendContinuousBuffer()
+    {
+        int total  = _model.Dom.Pages.Count;
+        if (_contBufferEnd >= total) return;
+
+        int newEnd = Math.Min(_contBufferEnd + ContPageBuffer, total);
+        RenderPageRange(DocEditor.Document, _contBufferEnd, newEnd, addLeadingSeparator: true);
+        _contBufferEnd = newEnd;
+
+        UpdateSlider();
+    }
+
+    // Discards the current buffer and loads a fresh ContPageBuffer-page window that
+    // includes pageIndex.  Used for large jumps so only 50 pages are ever rendered
+    // synchronously, regardless of how far the user jumped.
+    private void ReloadBufferAtPage(int pageIndex)
+    {
+        int total    = _model.Dom.Pages.Count;
+        // Start ContExtendAt pages before the target so there is context behind the caret.
+        int newStart = Math.Max(0, pageIndex - ContExtendAt);
+        int newEnd   = Math.Min(newStart + ContPageBuffer, total);
+        // If we hit the document end, shift the window left to keep it full.
+        if (newEnd == total)
+            newStart = Math.Max(0, newEnd - ContPageBuffer);
+
+        DocEditor.ResetStyleTracking();
+        var fd = DocEditor.Document;
+        fd.Blocks.Clear();
+        RenderPageRange(fd, newStart, newEnd, addLeadingSeparator: false);
+        _contBufferStart = newStart;
+        _contBufferEnd   = newEnd;
+
+        UpdateSlider();
     }
 
     private System.Windows.Documents.Block? BuildFlowParagraph(Core.Dom.Block b)
@@ -285,10 +425,23 @@ public partial class DocumentView : UserControl
                 }
                 return para;
             }
+            case BlockType.Break when b.BreakType == "page":
+            {
+                // Form feed character (ASCII 12) as the page-break marker.
+                return new Paragraph(new System.Windows.Documents.Run("\f"));
+            }
+
             default:
                 return null;
         }
     }
+
+    // Defer focus so it fires after menu-close / button-release focus returns
+    // that WPF dispatches synchronously after command handlers complete.
+    private void FocusEditor()
+        => Dispatcher.BeginInvoke(
+            new Action(() => DocEditor.Focus()),
+            System.Windows.Threading.DispatcherPriority.Input);
 
     private void SaveContinuousView()
     {
@@ -299,21 +452,65 @@ public partial class DocumentView : UserControl
 
     private void ScrollToPageInContinuousView(int pageIndex)
     {
-        // Jump to page separator block at index pageIndex
-        int blockIdx = 0;
-        int separatorCount = 0;
-        foreach (System.Windows.Documents.Block fb in DocEditor.Document.Blocks)
+        // Collect all blocks so we can find the first content paragraph
+        // of the target page (i.e. the block just after the Nth gray separator).
+        var blocks = DocEditor.Document.Blocks.ToList();
+
+        // The FlowDocument starts at _contBufferStart, so separator N in the document
+        // corresponds to the boundary between pages (_contBufferStart + N - 1) and
+        // (_contBufferStart + N).  The target's local index is (pageIndex - _contBufferStart).
+        int localIndex = pageIndex - _contBufferStart;
+
+        Paragraph? target = null;
+
+        if (localIndex <= 0)
         {
-            if (fb is Paragraph p && p.Background == Brushes.Gray)
+            // First page in the buffer — first non-separator paragraph in the document.
+            target = blocks.OfType<Paragraph>()
+                           .FirstOrDefault(p => p.Background != Brushes.Gray);
+        }
+        else
+        {
+            int separatorCount = 0;
+            bool pastSeparator = false;
+            foreach (var fb in blocks)
             {
-                separatorCount++;
-                if (separatorCount == pageIndex)
+                if (!pastSeparator)
                 {
-                    p.BringIntoView();
-                    return;
+                    if (fb is Paragraph sep && sep.Background == Brushes.Gray)
+                    {
+                        separatorCount++;
+                        if (separatorCount == localIndex)
+                            pastSeparator = true;
+                    }
+                }
+                else
+                {
+                    // First content paragraph after the separator.
+                    if (fb is Paragraph cp)
+                    {
+                        target = cp;
+                        break;
+                    }
                 }
             }
         }
+
+        if (target is null) return;
+
+        // Move the caret — scrolls the RichTextBox to the new position and
+        // triggers OnSelectionChanged so style/heading is announced.
+        var insertPos = target.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+        if (insertPos is not null)
+            DocEditor.CaretPosition = insertPos;
+
+        target.BringIntoView();
+
+        // Only transfer focus if the editor doesn't already have it.
+        // Re-focusing causes NVDA to re-read the current line, producing
+        // a duplicate speech announcement of the heading text.
+        if (!DocEditor.IsKeyboardFocusWithin)
+            FocusEditor();
     }
 
     // -----------------------------------------------------------------
@@ -346,6 +543,9 @@ public partial class DocumentView : UserControl
         DocEditor.Visibility = _showText ? Visibility.Visible : Visibility.Collapsed;
 
         LoadCurrentPage();
+
+        if (_showText)
+            FocusEditor();
     }
 
     // -----------------------------------------------------------------

@@ -7,13 +7,13 @@
 
     <DockPanel>
         <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Print Preview toolbar">
-            <Button Content="Print…"     Click="Print_Click"   AutomationProperties.Name="Print" />
+            <Button Content="_Print…"    Click="Print_Click"   AutomationProperties.Name="Print" />
             <Separator />
-            <Button Content="◀ Previous" Click="Prev_Click"    AutomationProperties.Name="Previous page" />
+            <Button Content="◀ Pre_vious" Click="Prev_Click"  AutomationProperties.Name="Previous page" />
             <TextBlock VerticalAlignment="Center" Margin="8,0" x:Name="PageLabel" Text="Page 1 of 1" />
-            <Button Content="Next ▶"     Click="Next_Click"    AutomationProperties.Name="Next page" />
+            <Button Content="_Next ▶"    Click="Next_Click"    AutomationProperties.Name="Next page" />
             <Separator />
-            <Button Content="Close"      Click="Close_Click"   AutomationProperties.Name="Close" />
+            <Button Content="_Close"     Click="Close_Click"   AutomationProperties.Name="Close" />
         </ToolBar>
 
         <DocumentViewer x:Name="Viewer" AutomationProperties.Name="Document preview" />

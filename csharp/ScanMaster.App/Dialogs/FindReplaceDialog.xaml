@@ -52,13 +52,13 @@
             <Button Content="_Find Next"     Width="90" Margin="0,0,8,0"
                     AutomationProperties.Name="Find next"
                     Command="{Binding FindNextCommand}" />
-            <Button Content="Replace"        Width="90" Margin="0,0,8,0"
+            <Button Content="_Replace"       Width="90" Margin="0,0,8,0"
                     AutomationProperties.Name="Replace"
                     Command="{Binding ReplaceCommand}" />
             <Button Content="Replace _All"   Width="90" Margin="0,0,8,0"
                     AutomationProperties.Name="Replace all"
                     Command="{Binding ReplaceAllCommand}" />
-            <Button Content="Close"          Width="70" IsCancel="True"
+            <Button Content="_Close"         Width="70" IsCancel="True"
                     AutomationProperties.Name="Close"
                     Command="{Binding CloseCommand}" />
         </StackPanel>

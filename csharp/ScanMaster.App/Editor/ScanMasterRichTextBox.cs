@@ -57,6 +57,10 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     protected override AutomationPeer OnCreateAutomationPeer()
         => new ScanMasterRichTextBoxAutomationPeer(this);
 
+    // Tracks the last-announced heading/style so we only speak on paragraph change.
+    private int    _lastHeadingLevel = -1;
+    private string _lastStyleName    = string.Empty;
+
     public ScanMasterRichTextBox()
     {
         AutomationProperties.SetName(this, "Document Editor");
@@ -64,6 +68,44 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         UndoLimit     = -1;
         AcceptsReturn = true;
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+
+        // Announce heading / style changes to NVDA as the caret moves.
+        SelectionChanged += OnSelectionChanged;
+    }
+
+    // Raised when the caret moves into a paragraph with a different style.
+    // Consumers (e.g. DocumentView) should update an accessible live region.
+    public event Action<string>? StyleAtCaretChanged;
+
+    private void OnSelectionChanged(object sender, RoutedEventArgs e)
+    {
+        var para = CaretPosition?.Paragraph;
+        ScanMaster.Core.Logging.AppLogger.Debug("Style",
+            "SelectionChanged para={0}", para is null ? "null" : "found");
+        if (para is null) return;
+
+        var level = (int)para.GetValue(HeadingLevelProperty);
+        var style = para.GetValue(StyleNameProperty) as string ?? string.Empty;
+
+        ScanMaster.Core.Logging.AppLogger.Debug("Style",
+            "  level={0} style='{1}' lastLevel={2} lastStyle='{3}'",
+            level, style, _lastHeadingLevel, _lastStyleName);
+
+        // Only fire when entering a paragraph with a different style/level.
+        if (level == _lastHeadingLevel && style == _lastStyleName) return;
+        _lastHeadingLevel = level;
+        _lastStyleName    = style;
+
+        string announcement;
+        if (level > 0)
+            announcement = $"Heading level {level}";
+        else if (!string.IsNullOrEmpty(style) && style != "Normal")
+            announcement = style;
+        else
+            announcement = "Normal";
+
+        ScanMaster.Core.Logging.AppLogger.Debug("Style", "  firing StyleAtCaretChanged: '{0}'", announcement);
+        StyleAtCaretChanged?.Invoke(announcement);
     }
 
     // PreviewKeyDown tunnels from Window → this control, so it fires before
@@ -86,6 +128,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
     public void SetDocumentStyles(ResourceDictionary styles) => _docStyles = styles;
 
+    /// <summary>Reset the paragraph-tracking state so the next caret move
+    /// re-announces the style, even if it matches the previous document.</summary>
+    public void ResetStyleTracking()
+    {
+        _lastHeadingLevel = -1;
+        _lastStyleName    = string.Empty;
+    }
+
     private System.Windows.Style? GetParagraphStyle(string name)
         => _docStyles?.Contains(name) == true
             ? _docStyles[name] as System.Windows.Style
@@ -97,20 +147,23 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
     public void LoadPage(Dom.Page page, Dictionary<string, Dom.Style> styles)
     {
-        var fd = new FlowDocument();
-        fd.FontFamily  = new FontFamily("Times New Roman");
-        fd.FontSize    = 12;
+        // Reset paragraph tracking so the first paragraph in the new document
+        // is always announced when the caret lands there.
+        _lastHeadingLevel = -1;
+        _lastStyleName    = string.Empty;
+
+        // Reuse the existing FlowDocument to preserve NVDA's ITextProvider
+        // reference. Replacing Document breaks screen-reader caret tracking.
+        var fd = Document;
+        fd.Blocks.Clear();
+        fd.FontFamily = new FontFamily("Times New Roman");
+        fd.FontSize   = 12;
 
         foreach (var block in page.Blocks)
             AddBlock(fd.Blocks, block);
 
-        Document = fd;
-        // Move caret to the first actual text position, not the structural
-        // ContentStart which sits before the first <Paragraph> tag.
-        // Without this, arrow-key navigation lands on structural symbols and
-        // NVDA reads silence even though the document has content.
-        var firstTextPos = Document.ContentStart
-            .GetInsertionPosition(LogicalDirection.Forward);
+        // Move caret to the first actual text position so NVDA reads from there.
+        var firstTextPos = fd.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
         if (firstTextPos is not null)
             CaretPosition = firstTextPos;
     }

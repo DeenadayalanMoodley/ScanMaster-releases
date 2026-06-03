@@ -40,7 +40,20 @@ public record Run
     public string? Lang      { get; init; }      // BCP-47
     public string? Direction { get; init; }      // "ltr" | "rtl" | "auto"
 
-    // SSML
+    // SAPI 5 / SSML annotation — applied during speech synthesis only; invisible in the editor.
+    // Supported SsmlTag values (SAPI 5 XML spec):
+    //   "voice"    → <voice required="Name=...;Gender=...">  attrs: required
+    //   "rate"     → <rate speed="N">                        attrs: speed (-10..+10) or absspeed
+    //   "volume"   → <volume level="N">                      attrs: level (0..100)
+    //   "pitch"    → <pitch middle="N">                      attrs: middle or absmiddle (-10..+10)
+    //   "emph"     → <emph>                                  attrs: (none)
+    //   "spell"    → <spell>                                 attrs: (none)
+    //   "silence"  → <silence msec="N"/>  (self-closing)     attrs: msec
+    //   "pron"     → <pron sym="...">                        attrs: sym (ARPAbet phonemes)
+    //   "bookmark" → <bookmark mark="..."/>  (self-closing)  attrs: mark
+    //   "lang"     → <lang langid="NNN">                     attrs: langid (hex locale, e.g. "409")
+    //   "partofsp" → <partofsp part="...">                   attrs: part (noun/verb/modifier/...)
+    //   "context"  → <context id="...">                      attrs: id (date_mdy/date_dmy/date_ymd)
     public string?              SsmlTag   { get; init; }
     public Dictionary<string, string>? SsmlAttrs { get; init; }
 }
@@ -178,13 +191,38 @@ public record DocumentMetadata
 }
 
 // ---------------------------------------------------------------------------
+// TocEntry — one node in an explicit table of contents
+// Populated by importers that have native TOC data (EPUB nav, CHM .hhc).
+// Documents without explicit TOC leave this null; the Navigation panel falls
+// back to scanning heading blocks instead.
+// ---------------------------------------------------------------------------
+public record TocEntry(
+    string                   Title,
+    int                      Level,
+    int                      PageIndex,
+    /// <summary>
+    /// Anchor text / heading text used for intra-page scroll after page navigation.
+    /// For EPUB this is the #fragment from the nav href; for CHM the .hhc anchor.
+    /// </summary>
+    string?                  HeadingText = null,
+    IReadOnlyList<TocEntry>? Children    = null
+);
+
+// ---------------------------------------------------------------------------
 // Document — root of the in-memory model
 // ---------------------------------------------------------------------------
 public record Document
 {
-    public DocumentMetadata         Metadata   { get; init; } = new();
-    public PageLayout               PageLayout { get; init; } = PageLayout.A4;
-    public Dictionary<string, Style> Styles    { get; init; } = BuiltinStyles.CreateDefault();
-    public List<Page>               Pages      { get; init; } = new();
-    public Dictionary<string, byte[]> ImageData { get; init; } = new();
+    public DocumentMetadata          Metadata         { get; init; } = new();
+    public PageLayout                PageLayout       { get; init; } = PageLayout.A4;
+    public Dictionary<string, Style> Styles           { get; init; } = BuiltinStyles.CreateDefault();
+    public List<Page>                Pages            { get; init; } = new();
+    public Dictionary<string, byte[]> ImageData       { get; init; } = new();
+
+    /// <summary>
+    /// Explicit table of contents supplied by the importer (EPUB, CHM).
+    /// Null for formats that don't have a native TOC; the Navigation panel
+    /// builds one from heading blocks in that case.
+    /// </summary>
+    public IReadOnlyList<TocEntry>?  TableOfContents  { get; init; }
 }

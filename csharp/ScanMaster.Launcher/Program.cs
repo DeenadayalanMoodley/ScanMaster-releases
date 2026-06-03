@@ -11,6 +11,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Non-single-file publish: AppContext.BaseDirectory is the real exe directory.
         var root   = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         var appExe = Path.Combine(root, "app", "ScanMaster.exe");
 

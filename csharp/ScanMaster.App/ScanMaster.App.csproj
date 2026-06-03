@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.5.0</Version>
-    <AssemblyVersion>2.5.0.0</AssemblyVersion>
-    <FileVersion>2.5.0.0</FileVersion>
+    <Version>2.6.0</Version>
+    <AssemblyVersion>2.6.0.0</AssemblyVersion>
+    <FileVersion>2.6.0.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -32,9 +32,11 @@
   <ItemGroup>
     <!-- Copy bundled help HTML files to output directory.
          Path: ScanMaster.App → csharp → worktree → worktrees → .claude → repo root → help -->
-    <Content Include="..\..\..\..\..\help\**\*"
-             Link="help\%(RecursiveDir)%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\..\..\..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Sdcb.PaddleInference.runtime.win64.mkl" Version="3.3.1.70" />
   </ItemGroup>
 
 </Project>

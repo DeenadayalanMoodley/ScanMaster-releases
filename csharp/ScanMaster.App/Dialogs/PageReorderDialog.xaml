@@ -17,8 +17,8 @@
 
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,8,0,0">
-            <Button Content="_OK"    IsDefault="True" Width="70" Click="Ok_Click" />
-            <Button Content="Cancel" IsCancel="True"  Width="70" Margin="8,0,0,0" />
+            <Button Content="_OK"     IsDefault="True" Width="70" Click="Ok_Click" />
+            <Button Content="_Cancel" IsCancel="True"  Width="70" Margin="8,0,0,0" />
         </StackPanel>
 
         <ListBox x:Name="PageList"

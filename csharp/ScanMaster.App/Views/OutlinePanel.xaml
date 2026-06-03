@@ -1,14 +1,14 @@
 <UserControl x:Class="ScanMaster.App.Views.OutlinePanel"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             AutomationProperties.Name="Document Outline">
+             AutomationProperties.Name="Navigation panel">
     <DockPanel>
         <Border DockPanel.Dock="Top" Background="#F0F0F0" BorderBrush="#CCCCCC" BorderThickness="0,0,0,1">
-            <TextBlock Text="Outline" FontWeight="Bold" Margin="6,4"
-                       AutomationProperties.Name="Outline panel heading" />
+            <TextBlock Text="Navigation" FontWeight="Bold" Margin="6,4"
+                       AutomationProperties.Name="Navigation panel heading" />
         </Border>
         <TreeView x:Name="OutlineTree"
-                  AutomationProperties.Name="Document headings"
+                  AutomationProperties.Name="Document navigation"
                   SelectedItemChanged="OutlineTree_SelectedItemChanged"
                   KeyDown="OutlineTree_KeyDown" />
     </DockPanel>

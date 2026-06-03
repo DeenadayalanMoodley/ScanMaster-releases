@@ -5,6 +5,7 @@
 //   Sapi5Engine   — System.Speech.Synthesis (.NET built-in, SAPI5 voices)
 //   WinRtEngine   — Windows.Media.SpeechSynthesis WinRT (neural voices: Aria, Jenny, Guy)
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +13,18 @@ using System.Threading.Tasks;
 namespace ScanMaster.Core.Speech;
 
 public record VoiceInfo(string Name, string Language, string Gender, string Engine);
+
+/// <summary>
+/// A contiguous run of document text that carries an optional voice / rate override.
+/// Offsets are character positions within the full <c>fullText</c> string passed to
+/// <see cref="ISpeechEngine.SpeakStyledAsync"/>.
+/// </summary>
+/// <param name="StartOffset">First character of this block in <c>fullText</c>.</param>
+/// <param name="EndOffset">One past the last character of this block.</param>
+/// <param name="VoiceOverride">SAPI voice name, or null to keep the current default voice.</param>
+/// <param name="SapiRate">Rate in SAPI −10 … +10 scale, or null to keep the current rate.</param>
+public record StyledTextBlock(int StartOffset, int EndOffset,
+                               string? VoiceOverride, int? SapiRate);
 
 public interface ISpeechEngine
 {
@@ -24,6 +37,37 @@ public interface ISpeechEngine
     void SetVolume(int percent);
 
     Task SpeakAsync(string text, CancellationToken ct = default);
+
+    /// <summary>
+    /// Speaks <paramref name="fullText"/> applying per-block voice and rate overrides
+    /// described by <paramref name="styledBlocks"/>.  Blocks that have no override are
+    /// spoken with the current default voice and rate.  Word / sentence boundary events
+    /// still fire; offsets are in terms of <paramref name="fullText"/>.
+    /// </summary>
+    Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> styledBlocks,
+                           CancellationToken ct = default);
+
     Task SpeakSsmlAsync(string ssml, CancellationToken ct = default);
     void Stop();
+    void Pause();
+    void Resume();
+
+    // ── Word / sentence boundary events ──────────────────────────────────────
+    // All events are raised on the UI / calling thread (marshalled via
+    // Application.Current.Dispatcher where needed).
+
+    /// <summary>Raised for each spoken word.
+    /// Args: originalTextOffset, wordLength, wordText.</summary>
+    event Action<int, int, string>? WordBoundary;
+
+    /// <summary>Raised when a sentence boundary is reached.
+    /// Args: originalTextOffset, sentenceLength.</summary>
+    event Action<int, int>? SentenceBoundary;
+
+    /// <summary>Raised when a user-inserted SAPI bookmark is reached.
+    /// Arg: bookmark mark name.</summary>
+    event Action<string>? BookmarkReached;
+
+    /// <summary>Raised when speech finishes (naturally or stopped).</summary>
+    event Action? SpeakCompleted;
 }

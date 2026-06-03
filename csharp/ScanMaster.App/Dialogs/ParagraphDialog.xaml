@@ -6,8 +6,8 @@
         ShowInTaskbar="False" AutomationProperties.Name="Paragraph dialog">
     <DockPanel Margin="12">
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_OK"    Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
-            <Button Content="Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
+            <Button Content="_OK"     Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
+            <Button Content="_Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
         </StackPanel>
 
         <StackPanel>
@@ -15,7 +15,7 @@
             <GroupBox Header="Alignment" Margin="0,0,0,8" AutomationProperties.Name="Alignment">
                 <StackPanel Orientation="Horizontal">
                     <RadioButton x:Name="RbLeft"    Content="_Left"      Margin="0,0,10,0" AutomationProperties.Name="Left"      IsChecked="True" />
-                    <RadioButton x:Name="RbCenter"  Content="_Center"    Margin="0,0,10,0" AutomationProperties.Name="Center" />
+                    <RadioButton x:Name="RbCenter"  Content="C_enter"    Margin="0,0,10,0" AutomationProperties.Name="Center" />
                     <RadioButton x:Name="RbRight"   Content="_Right"     Margin="0,0,10,0" AutomationProperties.Name="Right" />
                     <RadioButton x:Name="RbJustify" Content="_Justify"   AutomationProperties.Name="Justify" />
                 </StackPanel>
@@ -28,9 +28,9 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <Label Grid.Row="0" Grid.Column="0" Content="_Left:"    Target="{Binding ElementName=SpinLeft}" />
+                    <Label Grid.Row="0" Grid.Column="0" Content="Left _indent:"  Target="{Binding ElementName=SpinLeft}" />
                     <TextBox Grid.Row="0" Grid.Column="1" x:Name="SpinLeft"    Text="0" AutomationProperties.Name="Left indent" Margin="0,2" />
-                    <Label Grid.Row="1" Grid.Column="0" Content="_Right:"   Target="{Binding ElementName=SpinRight}" />
+                    <Label Grid.Row="1" Grid.Column="0" Content="Righ_t indent:" Target="{Binding ElementName=SpinRight}" />
                     <TextBox Grid.Row="1" Grid.Column="1" x:Name="SpinRight"   Text="0" AutomationProperties.Name="Right indent" Margin="0,2" />
                     <Label Grid.Row="2" Grid.Column="0" Content="_First line:" Target="{Binding ElementName=SpinFirst}" />
                     <TextBox Grid.Row="2" Grid.Column="1" x:Name="SpinFirst"   Text="0" AutomationProperties.Name="First line indent" Margin="0,2" />
@@ -48,7 +48,7 @@
                     <TextBox Grid.Row="0" Grid.Column="1" x:Name="SpinBefore" Text="0" AutomationProperties.Name="Space before" Margin="0,2" />
                     <Label Grid.Row="1" Grid.Column="0" Content="_After:"  Target="{Binding ElementName=SpinAfter}" />
                     <TextBox Grid.Row="1" Grid.Column="1" x:Name="SpinAfter"  Text="0" AutomationProperties.Name="Space after" Margin="0,2" />
-                    <Label Grid.Row="2" Grid.Column="0" Content="_Line:"   Target="{Binding ElementName=SpinLine}" />
+                    <Label Grid.Row="2" Grid.Column="0" Content="Line s_pacing:" Target="{Binding ElementName=SpinLine}" />
                     <TextBox Grid.Row="2" Grid.Column="1" x:Name="SpinLine"   Text="0" AutomationProperties.Name="Line spacing (0=auto)" Margin="0,2" />
                 </Grid>
             </GroupBox>

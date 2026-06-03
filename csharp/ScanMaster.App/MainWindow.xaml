@@ -5,7 +5,8 @@
         xmlns:views="clr-namespace:ScanMaster.App.Views"
         Title="ScanMaster" Height="700" Width="1100"
         AutomationProperties.Name="ScanMaster Word Processor"
-        Closing="Window_Closing">
+        Closing="Window_Closing"
+        PreviewKeyDown="MainWindow_PreviewKeyDown">
 
     <Window.InputBindings>
         <!-- File -->
@@ -126,7 +127,7 @@
                 <MenuItem Header="Zoom _Out"           InputGestureText="Ctrl+-" Command="{Binding ZoomOutCommand}"   />
                 <MenuItem Header="_Normal Size"        InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
                 <Separator />
-                <MenuItem Header="Outlin_e Panel"      IsCheckable="True" x:Name="MenuOutline"     Click="MenuOutline_Click"   />
+                <MenuItem Header="_Navigation"         IsCheckable="True" x:Name="MenuOutline"     Click="MenuOutline_Click"   />
                 <Separator />
                 <MenuItem Header="_Accessibility Template">
                     <!-- D L Y H S -->
@@ -300,6 +301,16 @@
                     <MenuItem Header="Set Absolute _Pitch…"                           Command="{Binding SpeechPitchSetCommand}"   />
                 </MenuItem>
                 <Separator />
+                <MenuItem Header="S_API Tags" AutomationProperties.Name="SAPI tags submenu">
+                    <MenuItem Header="_Voice…"    Click="SapiVoice_Click"    AutomationProperties.Name="Insert SAPI voice tag"/>
+                    <MenuItem Header="_Rate…"     Click="SapiRate_Click"     AutomationProperties.Name="Insert SAPI rate tag"/>
+                    <MenuItem Header="V_olume…"   Click="SapiVolume_Click"   AutomationProperties.Name="Insert SAPI volume tag"/>
+                    <MenuItem Header="_Pitch…"    Click="SapiPitch_Click"    AutomationProperties.Name="Insert SAPI pitch tag"/>
+                    <MenuItem Header="_Silence…"  Click="SapiSilence_Click"  AutomationProperties.Name="Insert SAPI silence tag"/>
+                    <MenuItem Header="_Emphasis…" Click="SapiEmphasis_Click" AutomationProperties.Name="Insert SAPI emphasis tag"/>
+                    <MenuItem Header="Spell _Out…" Click="SapiSpell_Click"   AutomationProperties.Name="Insert SAPI spell-out tag"/>
+                </MenuItem>
+                <Separator />
                 <MenuItem Header="Speech Se_ttings…" Command="{Binding SpeechSettingsCommand}" />
             </MenuItem>
 
@@ -417,7 +428,8 @@
             </StatusBarItem>
             <Separator />
             <StatusBarItem>
-                <TextBlock x:Name="StatusStyle" Text="Normal" />
+                <TextBlock x:Name="StatusStyle" Text="Normal"
+                           AutomationProperties.LiveSetting="Assertive" />
             </StatusBarItem>
             <Separator />
             <StatusBarItem>
@@ -473,9 +485,9 @@
 
             <GridSplitter Grid.Column="3" Width="4" HorizontalAlignment="Stretch"
                           x:Name="OutlineSplitter" IsEnabled="False"
-                          AutomationProperties.Name="Outline splitter" />
+                          AutomationProperties.Name="Navigation splitter" />
 
-            <!-- Outline panel -->
+            <!-- Navigation panel -->
             <Border Grid.Column="4" x:Name="OutlineBorder"
                     BorderBrush="#CCCCCC" BorderThickness="1,0,0,0">
                 <views:OutlinePanel x:Name="OutlinePanelCtrl" />

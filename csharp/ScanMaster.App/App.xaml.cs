@@ -1,7 +1,11 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
+using Sdcb.PaddleOCR.Models.Online;
 using ScanMaster.App.Dialogs;
+using ScanMaster.Core;
+using ScanMaster.Core.Logging;
 
 namespace ScanMaster.App;
 
@@ -12,6 +16,32 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // Point Sdcb.PaddleOCR model downloads to tools\paddleocr\models\ (in the tools folder)
+        Directory.CreateDirectory(AppPaths.PaddleModelCacheDirectory);
+        Settings.GlobalModelDirectory = AppPaths.PaddleModelCacheDirectory;
+
+        // Start logger first — rotates scanmaster.log → scanmaster.old
+        var logDir = System.IO.Path.Combine(AppContext.BaseDirectory);
+        AppLogger.Initialize(logDir);
+        AppLogger.MinLevel = ScanMaster.Core.Logging.AppLogger.Level.Debug;
+
+        // Catch any unhandled exceptions and log them before the app dies.
+        DispatcherUnhandledException += (_, ex) =>
+        {
+            AppLogger.Error("App", ex.Exception, "Unhandled dispatcher exception");
+            ex.Handled = false; // let WPF still show the default dialog
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
+        {
+            if (ex.ExceptionObject is Exception exception)
+                AppLogger.Error("App", exception, "Unhandled AppDomain exception (IsTerminating={0})", ex.IsTerminating);
+        };
+
+        AppLogger.Info("App", "ScanMaster version  {0}",
+            System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "unknown");
+        AppLogger.Info("App", "Base directory: {0}", AppContext.BaseDirectory);
+        AppLogger.Info("App", "OS: {0}", Environment.OSVersion);
 
         // Show splash while loading
         _splash = new Dialogs.SplashScreen();
@@ -30,6 +60,7 @@ public partial class App : Application
                 await Task.Delay(80);
 
                 _splash.SetStatus("Opening main window…", 90);
+                AppLogger.Info("App", "Creating main window");
                 var main = new MainWindow();
                 MainWindow = main;
 
@@ -39,23 +70,16 @@ public partial class App : Application
                 _splash.Close();
                 main.Show();
                 main.Activate();
+                AppLogger.Info("App", "Startup complete");
             }
             catch (Exception ex)
             {
+                AppLogger.Error("App", ex, "Startup failed");
                 _splash?.Close();
-                // Build full exception chain for diagnosis
-                var sb = new System.Text.StringBuilder();
-                var e2 = ex;
-                while (e2 is not null)
-                {
-                    sb.AppendLine(e2.GetType().Name + ": " + e2.Message);
-                    e2 = e2.InnerException;
-                    if (e2 is not null) sb.AppendLine("  Caused by:");
-                }
-                var logPath = System.IO.Path.Combine(AppContext.BaseDirectory, "startup_error.log");
-                System.IO.File.WriteAllText(logPath, sb.ToString() + "\n\n" + ex.ToString());
-                MessageBox.Show($"Startup error — see startup_error.log for details.\n\n{sb}",
+                MessageBox.Show(
+                    $"Startup error — see scanmaster.log for details.\n\n{ex.Message}",
                     "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Error);
+                AppLogger.Shutdown();
                 Shutdown(1);
             }
         });

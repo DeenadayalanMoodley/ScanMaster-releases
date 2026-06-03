@@ -1,0 +1,101 @@
+<Window x:Class="ScanMaster.App.Dialogs.KeyboardManagerDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Keyboard Manager" Width="700" Height="560"
+        MinWidth="600" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        ShowInTaskbar="False" AutomationProperties.Name="Keyboard Manager dialog">
+    <DockPanel Margin="8">
+
+        <!-- OK / Cancel -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="_OK"     Width="75" Margin="0,0,6,0"
+                    IsDefault="True" Click="Ok_Click"/>
+            <Button Content="_Cancel"  Width="75" IsCancel="True"/>
+        </StackPanel>
+
+        <!-- Profile row -->
+        <Separator DockPanel.Dock="Bottom" Margin="0,6,0,6"/>
+        <Grid DockPanel.Dock="Bottom">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Label Grid.Column="0" Content="_Profile:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=ProfileCombo}"/>
+            <ComboBox Grid.Column="1" x:Name="ProfileCombo" Margin="4,0,8,0"
+                      SelectionChanged="ProfileCombo_SelectionChanged"
+                      AutomationProperties.Name="Keyboard profile"/>
+            <Button Grid.Column="2" Content="_New Profile" Padding="8,2"
+                    Margin="0,0,4,0" Click="NewProfile_Click"/>
+            <Button Grid.Column="3" Content="_Delete Profile" Padding="8,2"
+                    Click="DeleteProfile_Click"/>
+        </Grid>
+        <Separator DockPanel.Dock="Bottom" Margin="0,6,0,6"/>
+
+        <!-- Main content: tree (left) + details (right) -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="180"/>
+                <ColumnDefinition Width="4"/>
+                <ColumnDefinition Width="*" MinWidth="200"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Feature tree -->
+            <TreeView Grid.Column="0" x:Name="FeatureTree"
+                      AutomationProperties.Name="Features"
+                      SelectedItemChanged="FeatureTree_SelectedItemChanged"/>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch"
+                          Background="#CCCCCC"/>
+
+            <!-- Details panel -->
+            <DockPanel Grid.Column="2" Margin="8,0,0,0">
+
+                <!-- Feature name header -->
+                <TextBlock DockPanel.Dock="Top" x:Name="FeatureNameLabel"
+                           Text="(select a feature)"
+                           FontWeight="SemiBold" TextWrapping="Wrap"
+                           Margin="0,0,0,12"
+                           AutomationProperties.Name="Selected feature"/>
+
+                <!-- Buttons at bottom of detail panel -->
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="_Reset" Width="70" Margin="0,0,6,0"
+                                x:Name="ResetBtn" IsEnabled="False"
+                                Click="Reset_Click"
+                                AutomationProperties.Name="Reset to default"/>
+                        <Button Content="C_lear" Width="70"
+                                x:Name="ClearBtn" IsEnabled="False"
+                                Click="Clear_Click"
+                                AutomationProperties.Name="Clear binding"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Labels and capture controls -->
+                <StackPanel>
+                    <Label Content="Current binding:"/>
+                    <TextBox x:Name="CurrentBindingBox" IsReadOnly="True"
+                             Margin="0,0,0,12" Padding="4,2"
+                             AutomationProperties.Name="Current key binding"/>
+
+                    <Button x:Name="AddKeystrokeBtn" Content="_Add Keystroke"
+                            Padding="8,2" Margin="0,4,0,0"
+                            IsEnabled="False"
+                            Click="AddKeystroke_Click"
+                            AutomationProperties.Name="Add keystroke"
+                            AutomationProperties.HelpText="Opens a dialog to capture a new key combination and saves it immediately."/>
+
+                    <TextBlock x:Name="ConflictLabel"
+                               TextWrapping="Wrap" Foreground="Red"
+                               Margin="0,4,0,0" Visibility="Collapsed"
+                               AutomationProperties.Name="Conflict warning"/>
+                </StackPanel>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</Window>

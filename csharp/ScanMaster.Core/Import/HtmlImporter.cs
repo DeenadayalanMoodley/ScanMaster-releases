@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
+using System.Web;
 using System.Xml.Linq;
 using ScanMaster.Core.Dom;
 
@@ -19,8 +21,8 @@ public class HtmlImporter : IImporter
 
     public static Document ImportHtml(string html, string title = "")
     {
-        // Strip doctype and fix common HTML so XDocument can parse it
-        var cleaned = StripDoctype(html);
+        // Normalize old/CHM HTML so XDocument can parse it as XML
+        var cleaned = NormalizeHtml(html);
         XDocument? xdoc = null;
         try { xdoc = XDocument.Parse(cleaned); }
         catch
@@ -33,17 +35,19 @@ public class HtmlImporter : IImporter
         var blocks = new List<Block>();
         if (xdoc != null)
         {
-            var body = xdoc.Descendants("body").FirstOrDefault() ?? xdoc.Root;
+            // Use LocalName comparison so EPUB XHTML (xmlns="http://www.w3.org/1999/xhtml")
+            // is handled correctly — Descendants("body") would miss namespace-qualified elements.
+            var body = xdoc.Descendants()
+                           .FirstOrDefault(e => e.Name.LocalName == "body")
+                       ?? xdoc.Root;
             if (body != null) ParseChildren(body, blocks);
         }
         else
         {
-            blocks.Add(new Block
-            {
-                BlockKind = BlockType.Paragraph,
-                Style     = "Normal",
-                Runs      = new() { new Run { Text = "(HTML parse failed — raw content)" } },
-            });
+            // XML parsing failed even after normalization — HTML is too malformed
+            // (unquoted attributes, bare < in text, missing end tags, etc.).
+            // Fall back to a regex-based extractor that produces readable text.
+            blocks.AddRange(ExtractBlocksByRegex(cleaned));
         }
 
         return new Document
@@ -119,8 +123,20 @@ public class HtmlImporter : IImporter
             case "br":
                 break;
 
+            // Non-content elements — skip entirely.
+            case "head":
+            case "title":
+            case "meta":
+            case "link":
+            case "style":
+            case "script":
+            case "noscript":
+            // Navigation elements (EPUB toc, breadcrumbs, etc.) are never reading content.
+            case "nav":
+                break;
+
             default:
-                // Recurse into div, section, article, main, etc.
+                // Recurse into div, section, article, nav, main, etc.
                 ParseChildren(el, blocks);
                 break;
         }
@@ -146,14 +162,140 @@ public class HtmlImporter : IImporter
         }
     }
 
-    private static string StripDoctype(string html)
+    // -------------------------------------------------------------------------
+    // Regex-based fallback — used when XDocument.Parse fails entirely
+    // -------------------------------------------------------------------------
+
+    // Sentinel used to round-trip heading level through the text pipeline.
+    // \x01 = heading-start  \x02 = separator  \x03 = heading-end
+    private static readonly Regex HeadingTagRegex = new(
+        @"<(h[1-6])\b[^>]*>([\s\S]*?)</\1>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex BlockEndTagRegex = new(
+        @"</(?:p|div|li|td|th|dt|dd|blockquote|pre|tr)\b[^>]*>|<br\s*/?>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex AnyTagRegex = new(
+        @"<[^>]+>",
+        RegexOptions.Compiled);
+
+    private static readonly Regex WhitespaceRegex = new(
+        @"\s+",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// Extracts readable blocks from HTML that is too malformed for XDocument.
+    /// Headings (h1-h6) are preserved; everything else becomes paragraphs.
+    /// </summary>
+    private static IEnumerable<Block> ExtractBlocksByRegex(string html)
     {
-        var idx = html.IndexOf("<!DOCTYPE", StringComparison.OrdinalIgnoreCase);
-        if (idx >= 0)
+        // Remove non-content sections
+        html = Regex.Replace(html,
+            @"<(?:script|style|head)\b[^>]*>[\s\S]*?</(?:script|style|head)>",
+            "", RegexOptions.IgnoreCase);
+
+        // Mark headings with sentinels before stripping all tags
+        html = HeadingTagRegex.Replace(html, m =>
         {
-            var end = html.IndexOf('>', idx);
-            if (end >= 0) html = html[(end + 1)..];
+            var level   = m.Groups[1].Value[1] - '0';   // h1→1 … h6→6
+            var inner   = AnyTagRegex.Replace(m.Groups[2].Value, "");
+            var decoded = HttpUtility.HtmlDecode(inner).Trim();
+            return $"\x01{level}\x02{decoded}\x03\n";
+        });
+
+        // Turn block-closing tags into line breaks so paragraph structure survives
+        html = BlockEndTagRegex.Replace(html, "\n");
+
+        // Strip all remaining tags and decode entities
+        html = AnyTagRegex.Replace(html, " ");
+        html = HttpUtility.HtmlDecode(html);
+
+        foreach (var line in html.Split('\n'))
+        {
+            var text = WhitespaceRegex.Replace(line, " ").Trim();
+            if (string.IsNullOrWhiteSpace(text)) continue;
+
+            // Detect sentinel-marked headings
+            if (text.Length >= 4 && text[0] == '\x01' && text[2] == '\x02')
+            {
+                var level  = text[1] - '0';
+                var htext  = text[3..].TrimEnd('\x03').Trim();
+                if (!string.IsNullOrEmpty(htext))
+                    yield return new Block
+                    {
+                        BlockKind = BlockType.Heading,
+                        Level     = Math.Clamp(level, 1, 6),
+                        Style     = $"Heading {level}",
+                        Runs      = new() { new Run { Text = htext } },
+                    };
+            }
+            else
+            {
+                yield return new Block
+                {
+                    BlockKind = BlockType.Paragraph,
+                    Style     = "Normal",
+                    Runs      = new() { new Run { Text = text } },
+                };
+            }
         }
+    }
+
+    // Void elements — must be self-closed in XML but are written as <br> in HTML 4 / CHM.
+    private static readonly Regex VoidElementRegex = new(
+        @"<(area|base|basefont|br|col|frame|hr|img|input|isindex|link|meta|param|embed|source|track|wbr)(\b[^>]*?)(?<!/)>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // IE conditional comments are not valid XML — strip them.
+    private static readonly Regex IeConditionalRegex = new(
+        @"<!--\[if[^\]]*\]>.*?<!\[endif\]-->",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    // XML / HTML processing instructions that conflict with XDocument parsing.
+    private static readonly Regex XmlDeclRegex = new(
+        @"<\?xml[^?]*\?>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // HTML named entities (other than the 5 built into XML).
+    private static readonly Regex NamedEntityRegex = new(
+        @"&([A-Za-z][A-Za-z0-9]*);",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// Converts old / CHM-style HTML 4 into something XDocument can parse as XML.
+    /// Handles: DOCTYPE, XML declarations, IE conditional comments, HTML named entities,
+    /// and void elements that are not self-closed.
+    /// </summary>
+    private static string NormalizeHtml(string html)
+    {
+        // 1. Strip DOCTYPE declaration
+        var idx = html.IndexOf("<!DOCTYPE", StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0) { var end = html.IndexOf('>', idx); if (end >= 0) html = html[(end + 1)..]; }
+
+        // 2. Strip <?xml ...?> declarations (charset may differ from UTF-8 causing confusion)
+        html = XmlDeclRegex.Replace(html, "");
+
+        // 3. Strip IE conditional comments (<!--[if IE]>...<![endif]-->)
+        html = IeConditionalRegex.Replace(html, "");
+
+        // 4. Convert HTML named entities → numeric XML entities.
+        //    XML only has 5 predefined named entities; everything else must be numeric.
+        //    HttpUtility.HtmlDecode handles all 253 HTML4 named entities.
+        html = NamedEntityRegex.Replace(html, m =>
+        {
+            var name = m.Groups[1].Value;
+            if (name is "amp" or "lt" or "gt" or "quot" or "apos") return m.Value;
+            var decoded = HttpUtility.HtmlDecode(m.Value);
+            // If HttpUtility recognised it, emit numeric entity; otherwise leave as-is.
+            return decoded != m.Value && decoded.Length > 0
+                ? string.Concat(decoded.Select(c => $"&#x{(int)c:X4};"))
+                : m.Value;
+        });
+
+        // 5. Self-close void HTML elements: <br> → <br/>  <img src="x"> → <img src="x"/>
+        html = VoidElementRegex.Replace(html, m => m.Value[..^1] + "/>");
+
         return html;
     }
 }

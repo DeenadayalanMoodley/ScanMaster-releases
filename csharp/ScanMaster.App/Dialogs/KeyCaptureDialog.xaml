@@ -1,0 +1,17 @@
+<Window x:Class="ScanMaster.App.Dialogs.KeyCaptureDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Add Keystroke" Width="280" Height="130"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        AutomationProperties.Name="Add keystroke dialog"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <StackPanel Margin="16">
+        <Label Content="Enter a key:" Margin="0,0,0,4"/>
+        <TextBox x:Name="CaptureBox" IsReadOnly="True"
+                 FontSize="14" Padding="6,4"
+                 AutomationProperties.Name="Key capture"
+                 AutomationProperties.HelpText="Press any key combination to capture it."
+                 Text="(press a key combination)"/>
+    </StackPanel>
+</Window>

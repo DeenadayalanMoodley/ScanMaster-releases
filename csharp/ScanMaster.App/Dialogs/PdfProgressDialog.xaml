@@ -1,0 +1,57 @@
+<Window x:Class="ScanMaster.App.Dialogs.PdfProgressDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Converting PDF" Width="520" SizeToContent="Height"
+        MinHeight="180" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        AutomationProperties.Name="PDF conversion progress dialog">
+
+    <DockPanel Margin="16">
+
+        <!-- Cancel button docked to the bottom -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,10,0,0">
+            <Button x:Name="CancelBtn" Content="_Cancel" Width="80"
+                    IsCancel="True" Click="Cancel_Click"
+                    AutomationProperties.Name="Cancel conversion" />
+        </StackPanel>
+
+        <!-- Main content -->
+        <StackPanel>
+
+            <!-- File name -->
+            <TextBlock x:Name="FileNameLabel" Text=""
+                       TextWrapping="Wrap" Margin="0,0,0,12"
+                       FontWeight="SemiBold"
+                       AutomationProperties.Name="File being converted" />
+
+            <!-- Page counter — live region: NVDA/JAWS reads each update automatically -->
+            <TextBlock x:Name="PageLabel" Text="Preparing…"
+                       FontSize="13" Margin="0,0,0,8"
+                       AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.Name="Page progress" />
+
+            <!-- Progress bar -->
+            <ProgressBar x:Name="ProgressBar" Height="20" Minimum="0" Maximum="1"
+                         Value="0" Margin="0,0,0,10"
+                         AutomationProperties.Name="Conversion progress" />
+
+            <!-- Elapsed / remaining — each is a live region so time ticks are announced -->
+            <Grid Margin="0,0,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" x:Name="ElapsedLabel" Text="Elapsed: 0:00"
+                           AutomationProperties.LiveSetting="Off"
+                           AutomationProperties.Name="Elapsed time" />
+                <TextBlock Grid.Column="1" x:Name="EtaLabel" Text="Remaining: calculating…"
+                           HorizontalAlignment="Right"
+                           AutomationProperties.LiveSetting="Off"
+                           AutomationProperties.Name="Estimated time remaining" />
+            </Grid>
+
+        </StackPanel>
+    </DockPanel>
+</Window>

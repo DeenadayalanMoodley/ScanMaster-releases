@@ -1,84 +1,278 @@
 <Window x:Class="ScanMaster.App.Dialogs.SpeechSettingsDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Speech Settings" Width="540" Height="480"
+        Title="Speech Settings" Width="700" Height="560"
+        MinWidth="660" MinHeight="520"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         ShowInTaskbar="False" AutomationProperties.Name="Speech Settings dialog">
-    <DockPanel Margin="12">
-        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_Test" Width="75" Margin="0,0,8,0" Click="Test_Click"
-                    AutomationProperties.Name="Test speech" />
-            <Button Content="_OK"   Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"
-                    AutomationProperties.Name="OK" />
-            <Button Content="Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
+    <DockPanel Margin="8">
+
+        <!-- OK / Cancel -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button Content="_OK"     Width="75" Margin="0,0,6,0"
+                    IsDefault="True" Click="Ok_Click"
+                    AutomationProperties.Name="OK"/>
+            <Button Content="_Cancel"  Width="75" IsCancel="True"
+                    AutomationProperties.Name="Cancel"/>
         </StackPanel>
 
+        <!-- Profile row -->
+        <Separator DockPanel.Dock="Bottom" Margin="0,4,0,4"/>
+        <Grid DockPanel.Dock="Bottom" Margin="0,0,0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Label Grid.Column="0" Content="_Profile:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=ProfileCombo}"/>
+            <ComboBox Grid.Column="1" x:Name="ProfileCombo" Margin="4,0,8,0"
+                      SelectionChanged="ProfileCombo_SelectionChanged"
+                      AutomationProperties.Name="Speech profile"/>
+            <TextBox  Grid.Column="2" x:Name="ProfileNameBox" Margin="0,0,4,0"
+                      AutomationProperties.Name="Profile name"/>
+            <Button   Grid.Column="3" Content="&amp;Save Profile" Margin="0,0,4,0"
+                      Padding="8,2" Click="SaveProfile_Click"
+                      AutomationProperties.Name="Save profile"/>
+            <Button   Grid.Column="4" Content="&amp;Delete Profile"
+                      Padding="8,2" Click="DeleteProfile_Click"
+                      AutomationProperties.Name="Delete profile"/>
+        </Grid>
+        <Separator DockPanel.Dock="Bottom" Margin="0,4,0,4"/>
+
+        <!-- Tab control -->
         <TabControl>
-            <!-- Global defaults -->
-            <TabItem Header="_Defaults" AutomationProperties.Name="Default speech settings">
-                <StackPanel Margin="12">
-                    <Label Content="_Engine:" Target="{Binding ElementName=EngineCombo}" />
-                    <ComboBox x:Name="EngineCombo" Width="200" HorizontalAlignment="Left" Margin="0,0,0,10"
-                              AutomationProperties.Name="Speech engine">
-                        <ComboBoxItem Content="SAPI5 (System voices)"  Tag="sapi5" IsSelected="True" />
-                        <ComboBoxItem Content="WinRT (Neural voices)"   Tag="winrt" />
-                    </ComboBox>
 
-                    <Label Content="_Voice:" Target="{Binding ElementName=VoiceCombo}" />
-                    <ComboBox x:Name="VoiceCombo" Width="300" HorizontalAlignment="Left" Margin="0,0,0,10"
-                              AutomationProperties.Name="Voice" />
+            <!-- ── Voice tab ─────────────────────────────────────── -->
+            <TabItem Header="&amp;Voice" AutomationProperties.Name="Voice">
+                <Grid Margin="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                    <Label Content="Rate (words per minute):" />
-                    <Slider x:Name="RateSlider" Minimum="50" Maximum="400" Value="200"
-                            Width="300" HorizontalAlignment="Left" TickFrequency="50"
-                            IsSnapToTickEnabled="True" AutomationProperties.Name="Speech rate"
-                            ValueChanged="RateSlider_Changed" />
-                    <TextBlock x:Name="RateLabel" Text="200 wpm" Margin="0,0,0,10" />
+                    <!-- Left: voice tree -->
+                    <TreeView Grid.Column="0" x:Name="VoiceTree" Margin="0,0,8,0"
+                              AutomationProperties.Name="Voice selection"
+                              SelectedItemChanged="VoiceTree_SelectedItemChanged"/>
 
-                    <Label Content="Volume (%):" />
-                    <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="100"
-                            Width="300" HorizontalAlignment="Left" TickFrequency="10"
-                            IsSnapToTickEnabled="True" AutomationProperties.Name="Volume" />
-                </StackPanel>
-            </TabItem>
+                    <!-- Right: selected label + sliders + test -->
+                    <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                        <TextBlock x:Name="SelectedVoiceLabel"
+                                   Text="No voice selected"
+                                   FontWeight="SemiBold" TextWrapping="Wrap"
+                                   Margin="0,0,0,12"/>
 
-            <!-- Per-style profiles -->
-            <TabItem Header="_Style Profiles" AutomationProperties.Name="Per-style speech profiles">
-                <DockPanel Margin="12">
-                    <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
-                               Text="Assign a different voice/rate to each paragraph style. Leave blank to use the default." />
-                    <DataGrid x:Name="ProfileGrid" AutoGenerateColumns="False"
-                              AutomationProperties.Name="Style speech profiles" CanUserAddRows="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Style"  Binding="{Binding StyleName}" Width="120" />
-                            <DataGridTextColumn Header="Voice"  Binding="{Binding VoiceName}" Width="160" />
-                            <DataGridTextColumn Header="Rate"   Binding="{Binding Rate}"      Width="60" />
-                            <DataGridTextColumn Header="Volume" Binding="{Binding Volume}"    Width="60" />
-                        </DataGrid.Columns>
-                    </DataGrid>
-                </DockPanel>
-            </TabItem>
+                        <Label Content="&amp;Rate:" Target="{Binding ElementName=RateSlider}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="32"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="RateSlider"
+                                    Minimum="-10" Maximum="10" Value="0"
+                                    TickFrequency="1" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Speech rate"
+                                    ValueChanged="RateSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="RateValLabel"
+                                       Text="0" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
 
-            <!-- Pronunciation dictionary -->
-            <TabItem Header="_Pronunciation" AutomationProperties.Name="Pronunciation dictionary">
-                <DockPanel Margin="12">
-                    <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8"
-                               Text="Add word replacements for text-to-speech. The word will be spoken as the replacement." />
-                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
-                        <Button Content="_Add"    Width="70" Margin="0,0,8,0" Click="AddPron_Click"
-                                AutomationProperties.Name="Add pronunciation entry" />
-                        <Button Content="_Delete" Width="70" Click="DelPron_Click"
-                                AutomationProperties.Name="Delete pronunciation entry" />
+                        <Label Content="Volu_me:" Target="{Binding ElementName=VolumeSlider}"
+                               Margin="0,8,0,0"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="32"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="VolumeSlider"
+                                    Minimum="0" Maximum="100" Value="100"
+                                    TickFrequency="5" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Volume"
+                                    ValueChanged="VolumeSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="VolumeValLabel"
+                                       Text="100" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
+
+                        <Button Content="&amp;Test Voice" Width="100"
+                                HorizontalAlignment="Left" Margin="0,16,0,0"
+                                Click="Test_Click"
+                                AutomationProperties.Name="Test voice"/>
                     </StackPanel>
-                    <DataGrid x:Name="PronGrid" AutoGenerateColumns="False" CanUserAddRows="True"
+                </Grid>
+            </TabItem>
+
+            <!-- ── Pronunciation tab ─────────────────────────────── -->
+            <TabItem Header="Pron_unciation" AutomationProperties.Name="Pronunciation">
+                <DockPanel Margin="8">
+                    <!-- Scope row -->
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                        <Label Content="_Filter:" VerticalAlignment="Center"
+                               Target="{Binding ElementName=ScopeCombo}"/>
+                        <ComboBox x:Name="ScopeCombo" Width="220"
+                                  SelectionChanged="ScopeCombo_SelectionChanged"
+                                  AutomationProperties.Name="Pronunciation scope">
+                            <ComboBoxItem Content="global"/>
+                            <ComboBoxItem Content="engine:SAPI5"/>
+                            <ComboBoxItem Content="language:en-US"/>
+                            <ComboBoxItem Content="language:en-GB"/>
+                            <ComboBoxItem Content="language:af-ZA"/>
+                            <ComboBoxItem Content="language:fr-FR"/>
+                            <ComboBoxItem Content="language:de-DE"/>
+                        </ComboBox>
+                    </StackPanel>
+
+                    <!-- Buttons column -->
+                    <StackPanel DockPanel.Dock="Right" Width="90" Margin="8,0,0,0">
+                        <Button Content="&amp;Add"    Margin="0,0,0,4" Click="PronAdd_Click"
+                                AutomationProperties.Name="Add pronunciation"/>
+                        <Button Content="Rev_ise"  Margin="0,0,0,4" Click="PronEdit_Click"
+                                x:Name="PronEditBtn"  IsEnabled="False"
+                                AutomationProperties.Name="Edit pronunciation"/>
+                        <Button Content="De_lete"  Click="PronDelete_Click"
+                                x:Name="PronDeleteBtn" IsEnabled="False"
+                                AutomationProperties.Name="Delete pronunciation"/>
+                    </StackPanel>
+
+                    <ListView x:Name="PronList"
+                              SelectionChanged="PronList_SelectionChanged"
                               AutomationProperties.Name="Pronunciation entries">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Word"        Binding="{Binding Word}"        Width="*" />
-                            <DataGridTextColumn Header="Speak as"    Binding="{Binding Replacement}" Width="*" />
-                        </DataGrid.Columns>
-                    </DataGrid>
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Word"    Width="160"
+                                    DisplayMemberBinding="{Binding Word}"/>
+                                <GridViewColumn Header="Phoneme" Width="280"
+                                    DisplayMemberBinding="{Binding Phoneme}"/>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
                 </DockPanel>
             </TabItem>
+
+            <!-- ── Document Elements tab ─────────────────────────── -->
+            <TabItem Header="Document &amp;Elements"
+                     AutomationProperties.Name="Document elements">
+                <DockPanel Margin="8">
+                    <!-- Controls grid -->
+                    <Grid DockPanel.Dock="Top">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <Label Grid.Row="0" Grid.Column="0" Content="Eleme_nt:"
+                               VerticalAlignment="Center" Margin="0,0,8,4"
+                               Target="{Binding ElementName=ElemCombo}"/>
+                        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="ElemCombo"
+                                  Margin="0,0,0,4"
+                                  SelectionChanged="ElemCombo_SelectionChanged"
+                                  AutomationProperties.Name="Document element"/>
+
+                        <Label Grid.Row="1" Grid.Column="0" Content="Spea_ker:"
+                               VerticalAlignment="Center" Margin="0,0,8,4"
+                               Target="{Binding ElementName=ElemVoiceCombo}"/>
+                        <ComboBox Grid.Row="1" Grid.Column="1" x:Name="ElemVoiceCombo"
+                                  Margin="0,0,0,4"
+                                  AutomationProperties.Name="Element voice"/>
+
+                        <Label Grid.Row="2" Grid.Column="0" Content="Rate:"
+                               VerticalAlignment="Center" Margin="0,0,8,4"/>
+                        <Grid Grid.Row="2" Grid.Column="1" Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="32"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="ElemRateSlider"
+                                    Minimum="-10" Maximum="10" Value="0"
+                                    TickFrequency="1" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Element rate"
+                                    ValueChanged="ElemRateSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="ElemRateValLabel"
+                                       Text="0" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
+
+                        <Label Grid.Row="3" Grid.Column="0" Content="Volume:"
+                               VerticalAlignment="Center" Margin="0,0,8,4"/>
+                        <Grid Grid.Row="3" Grid.Column="1" Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="32"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="ElemVolSlider"
+                                    Minimum="0" Maximum="100" Value="100"
+                                    TickFrequency="5" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Element volume"
+                                    ValueChanged="ElemVolSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="ElemVolValLabel"
+                                       Text="100" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
+
+                        <Label Grid.Row="4" Grid.Column="0" Content="Pitc_h (st):"
+                               VerticalAlignment="Center" Margin="0,0,8,4"/>
+                        <Grid Grid.Row="4" Grid.Column="1" Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="32"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="ElemPitchSlider"
+                                    Minimum="-10" Maximum="10" Value="0"
+                                    TickFrequency="1" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Element pitch"
+                                    ValueChanged="ElemPitchSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="ElemPitchValLabel"
+                                       Text="0" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
+
+                        <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal"
+                                    Margin="0,4,0,8">
+                            <Button Content="Sa_ve Element Style" Padding="8,2"
+                                    Margin="0,0,6,0" Click="ElemSave_Click"
+                                    AutomationProperties.Name="Save element style"/>
+                            <Button Content="Reset to Default" Padding="8,2"
+                                    Margin="0,0,6,0" Click="ElemReset_Click"
+                                    AutomationProperties.Name="Reset element to default"/>
+                            <Button Content="Delete St_yle" Padding="8,2"
+                                    Click="ElemDelete_Click"
+                                    AutomationProperties.Name="Delete element style"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Separator DockPanel.Dock="Top" Margin="0,0,0,4"/>
+                    <TextBlock DockPanel.Dock="Top" Text="Configured elements:"
+                               Margin="0,0,0,4"/>
+
+                    <ListView x:Name="ElemList"
+                              SelectionChanged="ElemList_SelectionChanged"
+                              AutomationProperties.Name="Configured element styles">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Header="Element" Width="130"
+                                    DisplayMemberBinding="{Binding Element}"/>
+                                <GridViewColumn Header="Voice"   Width="180"
+                                    DisplayMemberBinding="{Binding VoiceId}"/>
+                                <GridViewColumn Header="Rate"    Width="55"
+                                    DisplayMemberBinding="{Binding Rate}"/>
+                                <GridViewColumn Header="Volume"  Width="60"
+                                    DisplayMemberBinding="{Binding Volume}"/>
+                                <GridViewColumn Header="Pitch"   Width="55"
+                                    DisplayMemberBinding="{Binding Pitch}"/>
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                </DockPanel>
+            </TabItem>
+
         </TabControl>
     </DockPanel>
 </Window>

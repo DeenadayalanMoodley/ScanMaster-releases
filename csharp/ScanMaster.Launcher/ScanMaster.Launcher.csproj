@@ -9,8 +9,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- NativeAOT produces a self-contained native exe with no extraction overhead -->
-    <PublishAot>true</PublishAot>
   </PropertyGroup>
 
 </Project>

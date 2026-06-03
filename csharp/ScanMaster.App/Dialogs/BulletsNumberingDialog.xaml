@@ -6,8 +6,8 @@
         ShowInTaskbar="False" AutomationProperties.Name="Bullets and Numbering dialog">
     <DockPanel Margin="12">
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_OK"    Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
-            <Button Content="Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
+            <Button Content="_OK"     Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
+            <Button Content="_Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
         </StackPanel>
 
         <StackPanel>
@@ -15,23 +15,23 @@
                 <StackPanel>
                     <RadioButton x:Name="RbNone"    Content="_None (remove list)"    Margin="0,4" AutomationProperties.Name="None" IsChecked="True" />
                     <RadioButton x:Name="RbBullet"  Content="_Bullet list"           Margin="0,4" AutomationProperties.Name="Bullet" />
-                    <RadioButton x:Name="RbOrdered" Content="_Numbered list"         Margin="0,4" AutomationProperties.Name="Numbered" />
+                    <RadioButton x:Name="RbOrdered" Content="Nu_mbered list"         Margin="0,4" AutomationProperties.Name="Numbered" />
                 </StackPanel>
             </GroupBox>
 
             <GroupBox Header="Bullet style" x:Name="BulletGroup" AutomationProperties.Name="Bullet style">
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="RbDisc"   Content="● Disc"   Margin="0,0,12,0" IsChecked="True" AutomationProperties.Name="Disc bullet" />
-                    <RadioButton x:Name="RbCircle" Content="○ Circle" Margin="0,0,12,0" AutomationProperties.Name="Circle bullet" />
-                    <RadioButton x:Name="RbSquare" Content="■ Square" AutomationProperties.Name="Square bullet" />
+                    <RadioButton x:Name="RbDisc"   Content="● _Disc"   Margin="0,0,12,0" IsChecked="True" AutomationProperties.Name="Disc bullet" />
+                    <RadioButton x:Name="RbCircle" Content="○ Ci_rcle" Margin="0,0,12,0" AutomationProperties.Name="Circle bullet" />
+                    <RadioButton x:Name="RbSquare" Content="■ _Square" AutomationProperties.Name="Square bullet" />
                 </StackPanel>
             </GroupBox>
 
             <GroupBox Header="Number style" x:Name="NumberGroup" Margin="0,8,0,0" AutomationProperties.Name="Number style">
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton x:Name="RbArabic"   Content="1, 2, 3"     Margin="0,0,12,0" IsChecked="True" AutomationProperties.Name="Arabic numerals" />
-                    <RadioButton x:Name="RbLcLetter" Content="a, b, c"     Margin="0,0,12,0" AutomationProperties.Name="Lowercase letters" />
-                    <RadioButton x:Name="RbUcLetter" Content="A, B, C"     AutomationProperties.Name="Uppercase letters" />
+                    <RadioButton x:Name="RbArabic"   Content="_Arabic (1, 2, 3)"    Margin="0,0,12,0" IsChecked="True" AutomationProperties.Name="Arabic numerals" />
+                    <RadioButton x:Name="RbLcLetter" Content="_Lowercase (a, b, c)" Margin="0,0,12,0" AutomationProperties.Name="Lowercase letters" />
+                    <RadioButton x:Name="RbUcLetter" Content="_Uppercase (A, B, C)" AutomationProperties.Name="Uppercase letters" />
                 </StackPanel>
             </GroupBox>
         </StackPanel>

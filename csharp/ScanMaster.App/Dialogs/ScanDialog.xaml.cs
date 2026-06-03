@@ -24,6 +24,9 @@ public partial class ScanDialog : Window
     private DispatcherTimer? _countdown;
     private int _countdownSecs;
 
+    // Preferred DPI — remembered across device switches so the user's choice sticks
+    private int _preferredDpi = 300;
+
     // ── Public results ────────────────────────────────────────────────────────
     public IReadOnlyList<ScannedPage> ScannedPages    => _pages.AsReadOnly();
     public string InsertPosition { get; private set; } = "after";
@@ -41,30 +44,32 @@ public partial class ScanDialog : Window
 
     private async void OnLoaded(ScanDefaults? defaults)
     {
+        PopulateOcrLanguages(SelectedOcrEngine());
         ApplyDefaults(defaults);
+        SyncOperationVisibility();
         await RefreshDevicesAsync();
+        OperationCombo.Focus();
     }
 
     private void ApplyDefaults(ScanDefaults? d)
     {
         if (d is null) return;
 
-        SelectComboByTag(DriverCombo, d.Driver);
+        SelectComboByTag(DriverCombo,    d.Driver);
+        SelectComboByTag(OperationCombo, d.Operation);
+        SelectComboByTag(ColourCombo,    d.ColorMode);
+        SelectComboByTag(OcrEngineCombo, d.OcrEngine);
+        if (!SelectComboByTag(OcrLangCombo, d.OcrLang))
+            OcrLangCombo.Text = d.OcrLang;
 
-        // DPI
-        foreach (RadioButton rb in FindDpiRadios())
-            if (rb.Tag as string == d.Dpi.ToString())
-            { rb.IsChecked = true; break; }
+        _preferredDpi = d.Dpi;
 
-        // Colour mode
-        foreach (RadioButton rb in FindColourRadios())
-            if (rb.Tag as string == d.ColorMode)
-            { rb.IsChecked = true; break; }
+        SelectComboByTag(ScanModeCombo, d.ScanMode);
 
-        // Scan mode
-        foreach (RadioButton rb in FindModeRadios())
-            if (rb.Tag as string == d.ScanMode)
-            { rb.IsChecked = true; break; }
+        SelectComboByTag(InsertCombo, d.InsertPos);
+
+        // Destination
+        SelectComboByTag(DestCombo, d.NewDocument ? "new" : "current");
 
         BackgroundCheck.IsChecked = d.Background;
     }
@@ -76,6 +81,7 @@ public partial class ScanDialog : Window
         var protocol = SelectedProtocol();
         DeviceCombo.Items.Clear();
         DeviceCombo.IsEnabled = false;
+        ResetDpiCombo();
         SetStatus("Looking for scanners…");
         ShowProgress(true);
 
@@ -91,8 +97,9 @@ public partial class ScanDialog : Window
 
             if (DeviceCombo.Items.Count > 0)
             {
-                DeviceCombo.SelectedIndex = 0;
                 DeviceCombo.IsEnabled = true;
+                DeviceCombo.SelectedIndex = 0;
+                // SelectionChanged will fire PopulateDpiComboAsync
                 SetStatus($"{DeviceCombo.Items.Count} scanner(s) found.");
             }
             else
@@ -115,6 +122,65 @@ public partial class ScanDialog : Window
     {
         ScanBtn.IsEnabled = true;
         await RefreshDevicesAsync();
+    }
+
+    // ── DPI capability query ──────────────────────────────────────────────────
+
+    private void ResetDpiCombo()
+    {
+        DpiCombo.Items.Clear();
+        DpiCombo.Items.Add(new ComboBoxItem { Content = "300 DPI", Tag = 300 });
+        DpiCombo.SelectedIndex = 0;
+    }
+
+    private async Task PopulateDpiComboAsync(IScannerDevice device)
+    {
+        DpiCombo.IsEnabled = false;
+        DpiCombo.Items.Clear();
+        DpiCombo.Items.Add(new ComboBoxItem { Content = "Querying…", Tag = 0 });
+        DpiCombo.SelectedIndex = 0;
+
+        IReadOnlyList<int> dpis;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            dpis = await device.GetSupportedDpiValuesAsync(cts.Token);
+        }
+        catch
+        {
+            dpis = new[] { 75, 150, 200, 300, 600 };
+        }
+
+        DpiCombo.Items.Clear();
+        int selectIdx = 0;
+        for (int i = 0; i < dpis.Count; i++)
+        {
+            var dpi = dpis[i];
+            DpiCombo.Items.Add(new ComboBoxItem { Content = $"{dpi} DPI", Tag = dpi });
+            if (dpi == _preferredDpi) selectIdx = i;
+        }
+
+        // If preferred DPI wasn't in the list, pick the closest value
+        if (dpis.Count > 0 && (DpiCombo.SelectedIndex < 0 || selectIdx == 0))
+        {
+            selectIdx = 0;
+            int closest = int.MaxValue;
+            for (int i = 0; i < dpis.Count; i++)
+            {
+                int diff = Math.Abs(dpis[i] - _preferredDpi);
+                if (diff < closest) { closest = diff; selectIdx = i; }
+            }
+        }
+
+        DpiCombo.SelectedIndex = selectIdx;
+        DpiCombo.IsEnabled = true;
+    }
+
+    // Track DPI selection changes so _preferredDpi stays in sync
+    private void DpiCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DpiCombo.SelectedItem is ComboBoxItem { Tag: int dpi } && dpi > 0)
+            _preferredDpi = dpi;
     }
 
     // ── Test connection ───────────────────────────────────────────────────────
@@ -148,7 +214,6 @@ public partial class ScanDialog : Window
 
         if (IsRecognizeOnly())
         {
-            // Recognize Only: just close with result flag — caller runs OCR runner
             OperationType = "ocr";
             DialogResult  = true;
             return;
@@ -174,7 +239,7 @@ public partial class ScanDialog : Window
                 case "single":
                     await DoScanSingleAsync(device!, opts);
                     InsertPosition = SelectedInsertPosition();
-                    NewDocument    = DestNew.IsChecked == true;
+                    NewDocument    = IsNewDocument();
                     if (_pages.Count > 0) DialogResult = true;
                     break;
 
@@ -183,14 +248,13 @@ public partial class ScanDialog : Window
                     if (_pages.Count > 0)
                     {
                         InsertPosition = SelectedInsertPosition();
-                        NewDocument    = DestNew.IsChecked == true;
+                        NewDocument    = IsNewDocument();
                         DialogResult   = true;
                     }
                     break;
 
                 case "manual":
                     await DoScanManualFirstAsync(device!, opts);
-                    // Wait for user to click Done — don't set DialogResult yet
                     break;
 
                 case "timed":
@@ -226,7 +290,7 @@ public partial class ScanDialog : Window
         var page  = await OcrPageAsync(bytes, opts);
         _pages.Add(page);
         ShowPreview(bytes);
-        SetStatus($"Done — 1 page scanned.");
+        SetStatus("Done — 1 page scanned.");
     }
 
     private async Task DoScanAdfAsync(IScannerDevice device, ScanOptions opts)
@@ -303,8 +367,6 @@ public partial class ScanDialog : Window
         if (!int.TryParse(TimedSeconds.Text.Trim(), out int secs) || secs < 1)
             secs = 10;
         _countdownSecs = secs;
-
-        // Trigger first scan immediately then schedule repeats
         _ = DoScanTimedPageAsync(device, opts);
     }
 
@@ -318,7 +380,6 @@ public partial class ScanDialog : Window
             ShowPreview(bytes);
             PageCountLabel.Text = $"{_pages.Count} page(s)";
 
-            // Start countdown for next page
             int remaining = _countdownSecs;
             SetStatus($"Page {_pages.Count} scanned. Next in {remaining}s…");
             ShowProgress(false);
@@ -328,9 +389,7 @@ public partial class ScanDialog : Window
             {
                 remaining--;
                 if (remaining > 0)
-                {
                     SetStatus($"Page {_pages.Count} scanned. Next in {remaining}s…");
-                }
                 else
                 {
                     _countdown?.Stop();
@@ -370,7 +429,7 @@ public partial class ScanDialog : Window
     private void Done_Click(object sender, RoutedEventArgs e)
     {
         InsertPosition = SelectedInsertPosition();
-        NewDocument    = DestNew.IsChecked == true;
+        NewDocument    = IsNewDocument();
         DialogResult   = _pages.Count > 0;
     }
 
@@ -380,7 +439,7 @@ public partial class ScanDialog : Window
         {
             _cts?.Cancel();
             _countdown?.Stop();
-            CancelBtn.Content = "Cancelling…";
+            CancelBtn.Content   = "Cancelling…";
             CancelBtn.IsEnabled = false;
         }
         else
@@ -397,7 +456,7 @@ public partial class ScanDialog : Window
         try
         {
             var engine   = OcrDispatcher.GetEngine(SelectedOcrEngine());
-            var language = OcrLangBox.Text.Trim();
+            var language = SelectedOcrLanguage();
             if (string.IsNullOrEmpty(language)) language = "en";
             var result = await engine.RecognizeAsync(bytes, language);
             return new ScannedPage(bytes, result.Text);
@@ -411,37 +470,31 @@ public partial class ScanDialog : Window
     {
         try
         {
-            using var ms  = new MemoryStream(bytes);
+            using var ms = new MemoryStream(bytes);
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.StreamSource = ms;
             bmp.CacheOption  = BitmapCacheOption.OnLoad;
             bmp.EndInit();
             bmp.Freeze();
-            PreviewImage.Source = bmp;
+            PreviewImage.Source     = bmp;
             PreviewLabel.Visibility = Visibility.Collapsed;
         }
         catch { }
     }
 
-    private void SetStatus(string text)
-    {
-        StatusLabel.Text = text;
-    }
-
+    private void SetStatus(string text)          => StatusLabel.Text = text;
     private void ShowProgress(bool show)
-    {
-        ProgressBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-    }
+        => ProgressBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
 
     private void SetButtonState(bool scanning)
     {
-        ScanBtn.IsEnabled    = !scanning;
-        CancelBtn.Content    = scanning ? "Cancel Scan" : "Cancel";
-        CancelBtn.IsEnabled  = true;
+        ScanBtn.IsEnabled   = !scanning;
+        CancelBtn.Content   = scanning ? "Cancel Scan" : "Cancel";
+        CancelBtn.IsEnabled = true;
     }
 
-    // ── Mode / driver change handlers ─────────────────────────────────────────
+    // ── Event handlers ────────────────────────────────────────────────────────
 
     private async void Driver_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -450,22 +503,43 @@ public partial class ScanDialog : Window
         await RefreshDevicesAsync();
     }
 
-    private void OpType_Changed(object sender, RoutedEventArgs e)
+    private async void Device_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded) return;
-        bool showOcr = !IsRecognizeOnly() && !IsScanOnly();
-        OcrGroup.Visibility    = showOcr ? Visibility.Visible : Visibility.Collapsed;
-        InsertGroup.Visibility = IsRecognizeOnly() ? Visibility.Collapsed : Visibility.Visible;
-        ResGroup.Visibility    = IsRecognizeOnly() ? Visibility.Collapsed : Visibility.Visible;
-        ScanBtn.Content        = IsRecognizeOnly() ? "_Recognize…" : "_Scan";
+        var device = SelectedDevice();
+        if (device is not null)
+            await PopulateDpiComboAsync(device);
+        else
+            ResetDpiCombo();
     }
 
-    private void Mode_Changed(object sender, RoutedEventArgs e)
+    private void OpType_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded) return;
-        // Reset manual/timed UI state
+        SyncOperationVisibility();
+    }
+
+    private void SyncOperationVisibility()
+    {
+        OcrGroup.Visibility    = IsScanOnly()      ? Visibility.Collapsed : Visibility.Visible;
+        InsertGroup.Visibility = IsRecognizeOnly() ? Visibility.Collapsed : Visibility.Visible;
+        ResGroup.Visibility    = IsRecognizeOnly() ? Visibility.Collapsed : Visibility.Visible;
+        ScanBtn.Content        = IsRecognizeOnly() ? "_Recognize…"        : "_Scan";
+    }
+
+    private void OcrEngine_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        PopulateOcrLanguages(SelectedOcrEngine());
+    }
+
+    private void Mode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
         ScanNextBtn.Visibility = Visibility.Collapsed;
         DoneBtn.Visibility     = Visibility.Collapsed;
+        TimedPanel.Visibility  = SelectedScanMode() == "timed"
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Cleanup()
@@ -475,7 +549,7 @@ public partial class ScanDialog : Window
         _countdown?.Stop();
     }
 
-    // ── Helpers to read control values ────────────────────────────────────────
+    // ── Control value readers ─────────────────────────────────────────────────
 
     private IScannerDevice? SelectedDevice()
         => (DeviceCombo.SelectedItem as ComboBoxItem)?.Tag as IScannerDevice;
@@ -487,72 +561,70 @@ public partial class ScanDialog : Window
     }
 
     private string SelectedScanMode()
-        => FindModeRadios().FirstOrDefault(r => r.IsChecked == true)?.Tag as string ?? "single";
+        => (ScanModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "single";
 
     private string SelectedInsertPosition()
-    {
-        var panels = InsertGroup.Content as StackPanel;
-        if (panels is null) return "after";
-        foreach (RadioButton rb in panels.Children.OfType<RadioButton>())
-            if (rb.IsChecked == true) return rb.Tag as string ?? "after";
-        return "after";
-    }
+        => (InsertCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "after";
+
+    private bool IsNewDocument()
+        => (DestCombo.SelectedItem as ComboBoxItem)?.Tag as string == "new";
 
     private string SelectedOcrEngine()
         => (OcrEngineCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "windows";
 
-    private bool IsRecognizeOnly() => OpOcr.IsChecked == true;
-    private bool IsScanOnly()      => OpScan.IsChecked == true;
-    private bool IsScanAndOcr()    => OpScanOcr.IsChecked == true;
+    private string SelectedOperation()
+        => (OperationCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "scan-ocr";
+
+    private bool IsRecognizeOnly() => SelectedOperation() == "ocr";
+    private bool IsScanOnly()      => SelectedOperation() == "scan";
+    private bool IsScanAndOcr()    => SelectedOperation() == "scan-ocr";
 
     private ScanOptions BuildOptions()
     {
-        var dpi = FindDpiRadios()
-            .Where(r => r.IsChecked == true)
-            .Select(r => int.TryParse(r.Tag as string, out int v) ? v : 300)
-            .FirstOrDefault(300);
-
-        var colour = FindColourRadios()
-            .Where(r => r.IsChecked == true)
-            .Select(r => r.Tag as string ?? "grayscale")
-            .FirstOrDefault("grayscale");
-
-        return new ScanOptions
-        {
-            Dpi       = dpi,
-            ColorMode = colour,
-        };
+        var dpi    = DpiCombo.SelectedItem is ComboBoxItem { Tag: int d } && d > 0 ? d : _preferredDpi;
+        var colour = (ColourCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "grayscale";
+        return new ScanOptions { Dpi = dpi, ColorMode = colour };
     }
 
-    private IEnumerable<RadioButton> FindDpiRadios()
-        => (FindName("ResGroup") as GroupBox)?.Content is StackPanel sp
-            ? sp.Children.OfType<RadioButton>()
-            : Enumerable.Empty<RadioButton>();
+    // ── OCR language data ─────────────────────────────────────────────────────
 
-    private IEnumerable<RadioButton> FindColourRadios()
+    // ── OCR language population (dynamic — from installed packs) ─────────────
+
+    private void PopulateOcrLanguages(string engine)
     {
-        // Walk visual tree for GroupBox with "Colour Mode" header
-        foreach (var gb in GetDescendants<GroupBox>(this))
-            if (gb.Header?.ToString() == "Colour Mode" && gb.Content is StackPanel sp)
-                return sp.Children.OfType<RadioButton>();
-        return Enumerable.Empty<RadioButton>();
+        var prev  = SelectedOcrLanguage();
+        var packs = new ScanMaster.Core.Ocr.LanguagePackManager().GetInstalledPacks(engine);
+
+        OcrLangCombo.Items.Clear();
+        foreach (var pack in packs)
+            OcrLangCombo.Items.Add(new ComboBoxItem
+                { Content = pack.DisplayName, Tag = pack.Code });
+
+        // Fallback: preserve typed code when no packs are installed
+        if (OcrLangCombo.Items.Count == 0 && !string.IsNullOrEmpty(prev))
+            OcrLangCombo.Items.Add(new ComboBoxItem { Content = prev, Tag = prev });
+
+        if (!SelectComboByTag(OcrLangCombo, prev) && OcrLangCombo.Items.Count > 0)
+            OcrLangCombo.SelectedIndex = 0;
+
+        if (OcrLangHint is not null)
+            OcrLangHint.Visibility = packs.Count < 2 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private IEnumerable<RadioButton> FindModeRadios()
+    private string SelectedOcrLanguage()
     {
-        foreach (var gb in GetDescendants<GroupBox>(this))
-            if (gb.Header?.ToString() == "Scan Mode" && gb.Content is StackPanel sp)
-                return sp.Children.OfType<RadioButton>()
-                    .Concat(sp.Children.OfType<StackPanel>()
-                        .SelectMany(s => s.Children.OfType<RadioButton>()));
-        return Enumerable.Empty<RadioButton>();
+        if (OcrLangCombo?.SelectedItem is ComboBoxItem { Tag: string tag })
+            return tag;
+        var text = OcrLangCombo?.Text.Trim() ?? "";
+        return string.IsNullOrEmpty(text) ? "en" : text;
     }
 
-    private static void SelectComboByTag(ComboBox combo, string tag)
+    private static bool SelectComboByTag(ComboBox combo, string tag)
     {
         foreach (ComboBoxItem item in combo.Items)
             if (item.Tag as string == tag)
-            { combo.SelectedItem = item; return; }
+            { combo.SelectedItem = item; return true; }
+        return false;
     }
 
     private static IEnumerable<T> GetDescendants<T>(DependencyObject parent) where T : DependencyObject

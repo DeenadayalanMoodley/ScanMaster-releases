@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using ScanMaster.Core.Import;
+using ScanMaster.Core.Logging;
 using ScanMaster.Core.Ocr;
 
 namespace ScanMaster.App.Dialogs;
@@ -42,6 +44,9 @@ public partial class PdfImportDialog : Window
 
         PopulateLangs();
         UpdateOcrPanel();
+        Loaded += (_, _) => (RbText.IsChecked == true ? RbText
+                           : RbWindowsOcr.IsChecked == true ? RbWindowsOcr
+                           : RbAuto).Focus();
     }
 
     // -----------------------------------------------------------------
@@ -50,78 +55,75 @@ public partial class PdfImportDialog : Window
 
     private void PopulateLangs()
     {
-        LangCombo.Items.Clear();
-        var langs = GetLanguagesForCurrentEngine();
-        foreach (var l in langs)
-            LangCombo.Items.Add(new ComboBoxItem { Content = l, Tag = l });
+        var engine = RbWindowsOcr.IsChecked == true ? "windows"
+                   : RbTesseract.IsChecked  == true ? "tesseract"
+                   : RbPaddle.IsChecked     == true ? "paddle"
+                   :                                   "windows";
 
-        // Select English if available, otherwise first item
-        int enIdx = langs.IndexOf("en");
+        LangCombo.Items.Clear();
+
+        if (RbWindowsOcr.IsChecked == true || RbTesseract.IsChecked == true || RbPaddle.IsChecked == true)
+        {
+            try
+            {
+                var mgr = new LanguagePackManager();
+
+                // For Windows OCR: show ALL known languages (installed + available).
+                // The installed-only filter relies on exact BCP-47 tag matching which
+                // can miss some packs (e.g. "en" vs "en-US"). Showing all lets the
+                // user pick the right language; Windows will report if it isn't present.
+                var packs = engine == "windows"
+                    ? mgr.GetWindowsPacks()
+                    : mgr.GetInstalledPacks(engine);
+
+                foreach (var p in packs)
+                    LangCombo.Items.Add(new ComboBoxItem
+                    {
+                        // DisplayName for Tesseract is plain "English" (not "English (eng)")
+                        // so we always append the code here for clarity.
+                        Content = $"{p.DisplayName} ({p.Code})",
+                        Tag     = p.Code,
+                    });
+
+                AppLogger.Debug("Import", "Language combo populated: engine={0} count={1}",
+                    engine, LangCombo.Items.Count);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Debug("Import", "Language pack enumerate failed ({0}): {1}", engine, ex.Message);
+            }
+        }
+
+        // Fallback: combo still empty (no engine selected, or scan of pack dir failed).
+        // Use a minimal common set so the combo is never blank.
+        if (LangCombo.Items.Count == 0)
+        {
+            foreach (var (code, name) in new (string, string)[] {
+                ("eng", "English"), ("fra", "French"),   ("deu", "German"),
+                ("spa", "Spanish"), ("ita", "Italian"),  ("por", "Portuguese"),
+                ("rus", "Russian"), ("chi_sim", "Chinese (Simplified)"),
+                ("jpn", "Japanese"),("kor", "Korean"),   ("ara", "Arabic") })
+            {
+                LangCombo.Items.Add(new ComboBoxItem { Content = $"{name} ({code})", Tag = code });
+            }
+        }
+
+        // Select English (by any of its common codes); fall back to first item.
+        int enIdx = -1;
+        for (int i = 0; i < LangCombo.Items.Count; i++)
+        {
+            var tag = (LangCombo.Items[i] as ComboBoxItem)?.Tag as string ?? "";
+            if (tag.Equals("en",    StringComparison.OrdinalIgnoreCase) ||
+                tag.Equals("eng",   StringComparison.OrdinalIgnoreCase) ||
+                tag.Equals("en-US", StringComparison.OrdinalIgnoreCase) ||
+                tag.Equals("en-GB", StringComparison.OrdinalIgnoreCase))
+            {
+                enIdx = i;
+                break;
+            }
+        }
         LangCombo.SelectedIndex = enIdx >= 0 ? enIdx : 0;
     }
-
-    private List<string> GetLanguagesForCurrentEngine()
-    {
-        if (RbWindowsOcr.IsChecked == true)
-            return GetWindowsOcrLanguages();
-
-        if (RbTesseract.IsChecked == true)
-            return GetTesseractLanguages();
-
-        if (RbPaddle.IsChecked == true)
-            return GetPaddleLanguages();
-
-        // Auto / Text — return a common set
-        return new List<string> { "en", "af", "ar", "de", "es", "fr", "it",
-                                   "ja", "ko", "nl", "pt", "ru", "zh" };
-    }
-
-    private static List<string> GetWindowsOcrLanguages()
-    {
-        try
-        {
-            // AvailableRecognizerLanguages lists the language packs installed for Windows OCR.
-            var result = new List<string>();
-            foreach (var lang in Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages)
-            {
-                var bcp47 = lang.LanguageTag.Split('-')[0].ToLowerInvariant();
-                if (!result.Contains(bcp47))
-                    result.Add(bcp47);
-            }
-            return result.Count > 0 ? result : new List<string> { "en" };
-        }
-        catch { return new List<string> { "en" }; }
-    }
-
-    private static List<string> GetTesseractLanguages()
-    {
-        try
-        {
-            // Map Tesseract 3-letter codes to BCP-47 for display
-            var codes = TesseractOcrEngine.ListLanguages();
-            return codes.Select(TessCodeToBcp47).Distinct().OrderBy(l => l).ToList();
-        }
-        catch { return new List<string> { "en" }; }
-    }
-
-    private static string TessCodeToBcp47(string tessCode) => tessCode switch
-    {
-        "eng" => "en", "afr" => "af", "ara" => "ar",
-        "chi_sim" or "chi_tra" => "zh",
-        "hrv" => "hr", "ces" => "cs", "dan" => "da", "nld" => "nl",
-        "fin" => "fi", "fra" => "fr", "deu" => "de", "ell" => "el",
-        "heb" => "he", "hun" => "hu", "ind" => "id", "ita" => "it",
-        "jpn" => "ja", "kor" => "ko", "msa" => "ms", "nor" => "nb",
-        "pol" => "pl", "por" => "pt", "ron" => "ro", "rus" => "ru",
-        "slk" => "sk", "slv" => "sl", "spa" => "es", "swe" => "sv",
-        "tgl" => "tl", "tha" => "th", "tur" => "tr", "ukr" => "uk",
-        "vie" => "vi",
-        _ => tessCode,
-    };
-
-    private static List<string> GetPaddleLanguages() =>
-        new() { "en", "ch", "japan", "korean", "french", "german",
-                "es", "pt", "ru", "ar" };
 
     // -----------------------------------------------------------------
     // Show/hide OCR options panel

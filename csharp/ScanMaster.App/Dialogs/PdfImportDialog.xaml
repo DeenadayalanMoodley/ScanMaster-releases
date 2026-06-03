@@ -80,7 +80,7 @@
                         KeyboardNavigation.DirectionalNavigation="Contained">
                 <RadioButton x:Name="RbNewDoc"  Content="_New document"
                              GroupName="Destination" IsChecked="True" Margin="0,4,0,0" />
-                <RadioButton x:Name="RbAppend"  Content="_Append to current document"
+                <RadioButton x:Name="RbAppend"  Content="Append t_o current document"
                              GroupName="Destination" Margin="0,4,0,0" />
             </StackPanel>
         </GroupBox>
@@ -88,7 +88,7 @@
         <!-- Buttons -->
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="_Import" IsDefault="True" Width="80" Click="Import_Click" />
-            <Button Content="Cancel"  IsCancel="True"  Width="80" Margin="8,0,0,0" />
+            <Button Content="_Cancel" IsCancel="True"  Width="80" Margin="8,0,0,0" />
         </StackPanel>
     </StackPanel>
 </Window>

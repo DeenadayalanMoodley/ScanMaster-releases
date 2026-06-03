@@ -38,10 +38,10 @@
             <Button Content="_Ignore"       Margin="0,0,0,6" Click="Ignore_Click"      AutomationProperties.Name="Ignore" />
             <Button Content="Ignore A_ll"   Margin="0,0,0,6" Click="IgnoreAll_Click"   AutomationProperties.Name="Ignore all" />
             <Button Content="_Change"       Margin="0,0,0,6" Click="Change_Click"      AutomationProperties.Name="Change" IsDefault="True" />
-            <Button Content="Change A_ll"   Margin="0,0,0,6" Click="ChangeAll_Click"   AutomationProperties.Name="Change all" />
-            <Button Content="_Add word"     Margin="0,0,0,6" Click="Add_Click"         AutomationProperties.Name="Add to dictionary" />
+            <Button Content="Chan_ge All"   Margin="0,0,0,6" Click="ChangeAll_Click"   AutomationProperties.Name="Change all" />
+            <Button Content="A_dd word"     Margin="0,0,0,6" Click="Add_Click"         AutomationProperties.Name="Add to dictionary" />
             <Separator Margin="0,4" />
-            <Button Content="Close"         Margin="0,0,0,6" Click="Close_Click" IsCancel="True" AutomationProperties.Name="Close" />
+            <Button Content="Cl_ose"        Margin="0,0,0,6" Click="Close_Click" IsCancel="True" AutomationProperties.Name="Close" />
         </StackPanel>
     </Grid>
 </Window>

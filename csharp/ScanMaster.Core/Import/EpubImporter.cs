@@ -1,12 +1,20 @@
 // EPUB 2/3 importer using VersOne.Epub.
-// Mirrors _import_epub() in scan_master/importer.py.
 // Each spine item becomes one Page; XHTML content is parsed via HtmlImporter.
+// The EPUB3 navigation document (manifest item with property NAV) is excluded
+// from the reading order — it is a navigation aid, not reading content, and
+// causes headings to appear twice when the nav <h1> matches the first chapter.
+//
+// The Navigation View is populated from:
+//   EPUB3 — book.Navigation.NavItems (the nav document)
+//   EPUB2 — book.Schema.Epub2Ncx.NavMap (the NCX file)
+// If neither is available the Navigation panel falls back to scanning headings.
 
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Linq;
 using VersOne.Epub;
+using VersOne.Epub.Schema;
 using ScanMaster.Core.Dom;
 using DomDoc  = ScanMaster.Core.Dom.Document;
 using DomPage = ScanMaster.Core.Dom.Page;
@@ -22,28 +30,49 @@ public class EpubImporter : IImporter
         var title  = book.Title  ?? Path.GetFileNameWithoutExtension(path);
         var author = string.Join(", ", book.AuthorList ?? new List<string>());
 
-        var pages = new List<DomPage>();
+        // Build a set of file paths that are navigation documents so we can
+        // skip them — they duplicate headings from the actual content.
+        var navHrefs = GetNavDocumentHrefs(book);
+
+        var pages      = new List<DomPage>();
         var spineItems = book.ReadingOrder;
-        int total = spineItems.Count;
+        int total      = spineItems.Count;
+
+        // Track which spine items produced pages so we can map TOC hrefs to
+        // page indices.  Key = NormKey(filePath), value = page index.
+        var spinePageMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < total; i++)
         {
             progress?.Invoke(i + 1, total);
             var item = spineItems[i];
 
-            // Each spine item is XHTML; delegate to HtmlImporter
+            // Skip navigation/NCX documents — they are TOC aids, not content.
+            if (navHrefs.Contains(NormKey(item.FilePath)))
+                continue;
+
             string xhtml;
             try { xhtml = item.Content ?? string.Empty; }
             catch { xhtml = string.Empty; }
 
-            var pageDoc = HtmlImporter.ImportHtml(xhtml, title);
+            var pageDoc    = HtmlImporter.ImportHtml(xhtml, title);
             var pageBlocks = pageDoc.Pages.Count > 0
                 ? pageDoc.Pages[0].Blocks
-                : new System.Collections.Generic.List<Block>();
+                : new List<Block>();
+
+            if (pageBlocks.Count == 0) continue;   // skip blank spine items
+
+            // Section break between spine items (rendered as a page break in continuous view).
+            // Added after content so the last section doesn't get a trailing break.
+            if (pages.Count > 0)
+                pages[^1].Blocks.Add(new Block { BlockKind = BlockType.Break });
+
+            var pageIndex = pages.Count;
+            spinePageMap[NormKey(item.FilePath)] = pageIndex;
 
             pages.Add(new DomPage
             {
-                Number = i + 1,
+                Number = pageIndex + 1,
                 Blocks = pageBlocks,
             });
         }
@@ -51,14 +80,135 @@ public class EpubImporter : IImporter
         if (pages.Count == 0)
             pages.Add(new DomPage { Number = 1 });
 
+        // Extract the native EPUB TOC for the Navigation panel
+        var toc = ExtractEpubToc(book, spinePageMap);
+
         return new DomDoc
         {
-            Metadata = new DocumentMetadata
-            {
-                Title  = title,
-                Author = author,
-            },
-            Pages = pages,
+            Metadata        = new DocumentMetadata { Title = title, Author = author },
+            Pages           = pages,
+            TableOfContents = toc.Count > 0 ? toc : null,
         };
     }
+
+    // -------------------------------------------------------------------------
+    // TOC extraction
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Extracts the EPUB navigation hierarchy into <see cref="TocEntry"/> objects.
+    /// Tries EPUB3 nav first (book.Navigation), then EPUB2 NCX (book.Schema.Epub2Ncx).
+    /// Returns an empty list on failure — the Navigation panel falls back to heading scan.
+    /// </summary>
+    private static IReadOnlyList<TocEntry> ExtractEpubToc(
+        EpubBook book, Dictionary<string, int> spinePageMap)
+    {
+        try
+        {
+            // EPUB3 — book.Navigation is List<EpubNavigationItem> directly
+            var navItems = book.Navigation;
+            if (navItems is { Count: > 0 })
+                return BuildTocFromNavItems(navItems, spinePageMap, 1);
+
+            // EPUB2 — book.Schema.Epub2Ncx.NavMap.Items
+            var ncxPoints = book.Schema?.Epub2Ncx?.NavMap?.Items;
+            if (ncxPoints is { Count: > 0 })
+                return BuildTocFromNcxPoints(ncxPoints, spinePageMap, 1);
+        }
+        catch { /* non-critical — fall back to heading scan */ }
+
+        return Array.Empty<TocEntry>();
+    }
+
+    // EPUB3 nav items → TocEntry list (recursive).
+    // EpubNavigationItem has: Title, Link (ContentFilePath + Anchor), NestedItems.
+    private static IReadOnlyList<TocEntry> BuildTocFromNavItems(
+        IEnumerable<EpubNavigationItem> items,
+        Dictionary<string, int>         spinePageMap,
+        int                             level)
+    {
+        var result = new List<TocEntry>();
+        foreach (var item in items)
+        {
+            var t = item.Title ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(t)) continue;
+
+            // Link.ContentFilePath is the bare file path; Link.Anchor is the #fragment
+            var filePath = NormKey(item.Link?.ContentFilePath);
+            var anchor   = item.Link?.Anchor;                        // may be null
+            spinePageMap.TryGetValue(filePath, out var pageIndex);   // 0 if not found
+
+            var headingText = !string.IsNullOrEmpty(anchor) ? anchor : t;
+
+            IReadOnlyList<TocEntry>? children = null;
+            if (item.NestedItems is { Count: > 0 })
+                children = BuildTocFromNavItems(item.NestedItems, spinePageMap, level + 1);
+
+            result.Add(new TocEntry(t, level, pageIndex, headingText, children));
+        }
+        return result;
+    }
+
+    // EPUB2 NCX navigation points → TocEntry list (recursive).
+    // Epub2NcxNavigationPoint has: NavigationLabels, Content.Source, ChildNavigationPoints.
+    private static IReadOnlyList<TocEntry> BuildTocFromNcxPoints(
+        IEnumerable<Epub2NcxNavigationPoint> points,
+        Dictionary<string, int>              spinePageMap,
+        int                                  level)
+    {
+        var result = new List<TocEntry>();
+        foreach (var pt in points)
+        {
+            var t = pt.NavigationLabels?.FirstOrDefault()?.Text ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(t)) continue;
+
+            // Content.Source may include anchor: "chapter1.xhtml#s001"
+            var src     = pt.Content?.Source ?? string.Empty;
+            var hashIdx = src.IndexOf('#');
+            var fileKey = NormKey(hashIdx >= 0 ? src[..hashIdx] : src);
+            var anchor  = hashIdx >= 0 ? src[(hashIdx + 1)..] : null;
+            spinePageMap.TryGetValue(fileKey, out var pageIndex);
+
+            var headingText = !string.IsNullOrEmpty(anchor) ? anchor : t;
+
+            IReadOnlyList<TocEntry>? children = null;
+            if (pt.ChildNavigationPoints is { Count: > 0 })
+                children = BuildTocFromNcxPoints(pt.ChildNavigationPoints, spinePageMap, level + 1);
+
+            result.Add(new TocEntry(t, level, pageIndex, headingText, children));
+        }
+        return result;
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    // Collect the hrefs of all manifest items marked as navigation documents
+    // (EPUB3 NAV property) so we can filter them from the reading order.
+    private static HashSet<string> GetNavDocumentHrefs(EpubBook book)
+    {
+        var hrefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var items = book.Schema?.Package?.Manifest?.Items;
+            if (items is null) return hrefs;
+
+            foreach (var item in items)
+            {
+                if (item.Properties?.Contains(EpubManifestProperty.NAV) == true
+                    && item.Href is not null)
+                {
+                    hrefs.Add(NormKey(item.Href));
+                }
+            }
+        }
+        catch { /* non-critical — return empty set */ }
+        return hrefs;
+    }
+
+    // Normalise a file path/href to a comparable key (basename, lower-case).
+    private static string NormKey(string? s)
+        => string.IsNullOrEmpty(s) ? string.Empty
+           : Path.GetFileName(s).ToLowerInvariant();
 }

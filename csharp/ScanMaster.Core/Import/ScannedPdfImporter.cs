@@ -26,14 +26,15 @@ public class ScannedPdfImporter : IImporter
 
     public Document Import(string path, ImportOptions? options = null,
         Action<int, int>? progress = null)
-        => Import(path, options, progress, onPage: null);
+        => Import(path, options, progress, onPage: null, ct: default);
 
     /// <summary>
     /// Overload that fires <paramref name="onPage"/> for every completed page so the
     /// caller can update the UI incrementally without waiting for the full import.
+    /// Supports cancellation via <paramref name="ct"/>.
     /// </summary>
     public Document Import(string path, ImportOptions? options,
-        Action<int, int>? progress, Action<Page>? onPage)
+        Action<int, int>? progress, Action<Page>? onPage, CancellationToken ct = default)
     {
         options ??= new ImportOptions();
 
@@ -44,7 +45,7 @@ public class ScannedPdfImporter : IImporter
         if (method == "text")
             return new PdfImporter().Import(path, options, progress);
 
-        return ImportWithOcr(path, options, method, progress, onPage);
+        return ImportWithOcr(path, options, method, progress, onPage, ct);
     }
 
     // ------------------------------------------------------------------
@@ -68,7 +69,8 @@ public class ScannedPdfImporter : IImporter
 
     private static Document ImportWithOcr(
         string path, ImportOptions options, string method,
-        Action<int, int>? progress, Action<Page>? onPage = null)
+        Action<int, int>? progress, Action<Page>? onPage = null,
+        CancellationToken ct = default)
     {
         // Open PDF via Windows.Data.Pdf.
         // IMPORTANT: read all bytes into a MemoryStream FIRST and keep it alive for
@@ -108,6 +110,7 @@ public class ScannedPdfImporter : IImporter
 
         for (uint i = 0; i < total; i++)
         {
+            ct.ThrowIfCancellationRequested();
             progress?.Invoke((int)i + 1, (int)total);
 
             using var pdfPage = pdfDoc.GetPage(i);

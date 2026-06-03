@@ -6,8 +6,8 @@
         ShowInTaskbar="False" AutomationProperties.Name="Header and Footer dialog">
     <DockPanel Margin="12">
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_OK"    Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
-            <Button Content="Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
+            <Button Content="_OK"     Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
+            <Button Content="_Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
         </StackPanel>
 
         <TabControl>
@@ -35,10 +35,10 @@
                              VerticalScrollBarVisibility="Auto"
                              AutomationProperties.Name="Footer text" />
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                        <Button Content="Insert &amp;Page Number" Margin="0,0,8,0"
+                        <Button Content="Insert Page _Number" Margin="0,0,8,0"
                                 Click="InsertPageNum_Footer"
                                 AutomationProperties.Name="Insert page number in footer" />
-                        <Button Content="Insert &amp;Date"
+                        <Button Content="Insert D_ate"
                                 Click="InsertDate_Footer"
                                 AutomationProperties.Name="Insert date in footer" />
                     </StackPanel>

@@ -1,0 +1,43 @@
+<Window x:Class="ScanMaster.App.Dialogs.SapiTagDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="440" Height="340"
+        MinWidth="360" MinHeight="280"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        ShowInTaskbar="False">
+
+    <DockPanel Margin="10">
+
+        <!-- OK / Cancel -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button x:Name="OkBtn" Content="_OK" Width="75" Margin="0,0,6,0"
+                    IsDefault="True" Click="Ok_Click"/>
+            <Button Content="_Cancel" Width="75" IsCancel="True"/>
+        </StackPanel>
+
+        <!-- SAPI XML preview -->
+        <GroupBox DockPanel.Dock="Bottom" Header="Preview" Margin="0,6,0,0">
+            <TextBox x:Name="PreviewBox" IsReadOnly="True" FontFamily="Courier New"
+                     FontSize="11" Padding="4,2" TextWrapping="Wrap"
+                     Background="#F8F8F8"
+                     AutomationProperties.Name="SAPI XML preview"/>
+        </GroupBox>
+
+        <!-- Parameter panel — populated in code-behind -->
+        <GroupBox DockPanel.Dock="Top" x:Name="ParamGroup" Header="Settings" Margin="0,0,0,6">
+            <StackPanel x:Name="ParamPanel" Margin="4"/>
+        </GroupBox>
+
+        <!-- Text content -->
+        <GroupBox Header="Text" >
+            <TextBox x:Name="ContentBox" AcceptsReturn="True"
+                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                     Padding="4,2"
+                     TextChanged="Content_Changed"
+                     AutomationProperties.Name="Text content"
+                     AutomationProperties.HelpText="Text to wrap with the SAPI tag. Leave empty to insert a self-closing tag."/>
+        </GroupBox>
+
+    </DockPanel>
+</Window>

@@ -1,20 +1,34 @@
 // SAPI5 and WinRT speech engine implementations.
 //
-// Sapi5Engine:
-//   Uses System.Speech.Synthesis — ships with .NET 8 on Windows.
-//   No extra NuGet package needed.
+// Sapi5Engine — low-latency chunked pipeline:
+//   Neural / OneCore voices (Microsoft Andrew, etc.) have a startup latency
+//   proportional to input length: feeding a full page at once means several
+//   seconds before audio starts.  The fix: split text into sentence-sized
+//   chunks, build all PromptBuilders upfront (pure CPU, ~1 ms/page total),
+//   then pipeline them through SAPI5's internal queue:
 //
-// WinRtEngine:
-//   Uses Windows.Media.SpeechSynthesis WinRT API.
-//   Available on .NET 8 with net8.0-windows10.0.19041.0 TFM.
-//   Neural voices: Microsoft Aria (en-US), Microsoft Jenny (en-US), etc.
+//     1. Build ALL PromptBuilders on a background thread.
+//        Each builder's bookmarks carry GLOBAL character offsets (chunk offset
+//        + local position) so word-highlight callbacks work against the full text.
+//     2. Resume on the UI/STA thread (ConfigureAwait(true)).
+//     3. Seed SAPI5's queue with 2 chunks — sentence 0 starts in ~100 ms;
+//        sentence 1 is pre-synthesised while 0 plays.
+//     4. On each SpeakCompleted (fired on the UI thread), queue the next chunk.
+//        SAPI5 plays them back-to-back with no audible gap.
+//
+//   SpeechSynthesizer wraps a COM STA object; it must be created AND called
+//   from the same STA thread (the WPF UI thread).  Calling _synth.SpeakAsync
+//   from a Task.Run MTA thread causes COM proxy deadlock.
+//
+// WinRtEngine -> WinRtEngine.cs
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Speech.Synthesis;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-
 namespace ScanMaster.Core.Speech;
 
 // -------------------------------------------------------------------------
@@ -22,7 +36,26 @@ namespace ScanMaster.Core.Speech;
 // -------------------------------------------------------------------------
 public class Sapi5Engine : ISpeechEngine, IDisposable
 {
+    // Must be created on the WPF UI thread (STA).
     private readonly SpeechSynthesizer _synth = new();
+    internal SpeechSynthesizer Synth => _synth;
+
+    public event Action<int, int, string>? WordBoundary;
+    public event Action<int, int>?         SentenceBoundary;
+    public event Action<string>?           BookmarkReached;
+    public event Action?                   SpeakCompleted;
+
+    private static readonly Regex _wordRe = new(@"\b\w[\w']*\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // Matches the whitespace that follows a sentence-ending punctuation mark,
+    // or the end of string when the text ends with punctuation.
+    private static readonly Regex _sentenceEndRe = new(@"(?<=[.!?])\s+|(?<=[.!?])$",
+        RegexOptions.Compiled);
+
+    // Matches a blank line (paragraph separator).
+    private static readonly Regex _paraRe = new(@"\r?\n[ \t]*\r?\n",
+        RegexOptions.Compiled);
 
     public string Name      => "SAPI5";
     public bool   Available => true;
@@ -43,12 +76,11 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public void SetVoice(string name)
     {
         try { _synth.SelectVoice(name); }
-        catch { /* voice not found — keep current */ }
+        catch { }
     }
 
     public void SetRate(int wpm)
     {
-        // SAPI5 rate: -10 (slowest) to +10 (fastest); 200wpm ≈ 0
         var rate = Math.Clamp((int)((wpm - 200) / 25.0), -10, 10);
         _synth.Rate = rate;
     }
@@ -56,30 +88,358 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public void SetVolume(int percent)
         => _synth.Volume = Math.Clamp(percent, 0, 100);
 
-    public Task SpeakAsync(string text, CancellationToken ct = default)
+    // ── Speak ─────────────────────────────────────────────────────────────────
+
+    public async Task SpeakAsync(string text, CancellationToken ct = default)
     {
         Stop();
-        return Task.Run(() =>
+        var chunks = SplitIntoChunks(text);
+        if (chunks.Count == 0) return;
+
+        // Build all PromptBuilders on a background thread (pure CPU, ~1 ms/page).
+        // Bookmark offsets include each chunk's global position in the full text
+        // so HandleBookmark can extract words from the original string.
+        var builders = await Task.Run(() =>
         {
-            _synth.Speak(text);
-        }, ct);
+            var list = new List<PromptBuilder>(chunks.Count);
+            foreach (var (chunkText, offset) in chunks)
+                list.Add(BuildPrompt(chunkText, globalOffset: offset).builder);
+            return list;
+        }, ct).ConfigureAwait(true);
+
+        ct.ThrowIfCancellationRequested();
+        await RunChunkPipeline(builders, text, ct).ConfigureAwait(false);
     }
 
-    public Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
+    public async Task SpeakStyledAsync(string fullText,
+                                        IReadOnlyList<StyledTextBlock> styledBlocks,
+                                        CancellationToken ct = default)
     {
         Stop();
-        return Task.Run(() =>
+        if (string.IsNullOrEmpty(fullText)) return;
+
+        // If no blocks carry any override, fall back to plain SpeakAsync —
+        // zero overhead for documents without configured element styles.
+        if (styledBlocks.Count == 0 || styledBlocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
         {
-            _synth.SpeakSsml(ssml);
-        }, ct);
+            await SpeakAsync(fullText, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Split into sentence-sized chunks, but also break at every block
+        // boundary so each chunk lies entirely within one styled block.
+        var extraBreaks = styledBlocks.Select(b => b.StartOffset)
+                                      .Concat(styledBlocks.Select(b => b.EndOffset));
+        var chunks = SplitIntoChunks(fullText, extraBreaks);
+        if (chunks.Count == 0) return;
+
+        // Pre-sort blocks once for efficient range lookup.
+        var sortedBlocks = styledBlocks.OrderBy(b => b.StartOffset).ToList();
+
+        var builders = await Task.Run(() =>
+        {
+            var list = new List<PromptBuilder>(chunks.Count);
+            foreach (var (chunkText, offset) in chunks)
+            {
+                // Find the styled block that contains this chunk's start offset.
+                StyledTextBlock? blk = null;
+                foreach (var b in sortedBlocks)
+                {
+                    if (offset >= b.StartOffset && offset < b.EndOffset) { blk = b; break; }
+                }
+                list.Add(BuildPrompt(chunkText,
+                                     globalOffset: offset,
+                                     voiceOverride: blk?.VoiceOverride,
+                                     sapiRate:      blk?.SapiRate).builder);
+            }
+            return list;
+        }, ct).ConfigureAwait(true);
+
+        ct.ThrowIfCancellationRequested();
+        await RunChunkPipeline(builders, fullText, ct).ConfigureAwait(false);
     }
 
-    public void Stop() => _synth.SpeakAsyncCancelAll();
+    // ── Shared pipeline ───────────────────────────────────────────────────────
 
+    // SpeakCompleted fires for EACH _synth.SpeakAsync call.  On each event
+    // we queue the next sentence; SAPI5 plays them back-to-back, no gap.
+    private Task RunChunkPipeline(List<PromptBuilder> builders, string fullText,
+                                   CancellationToken ct)
+    {
+        int  total     = builders.Count;
+        int  nextQueue = 0;
+        int  doneCount = 0;
+        var  tcs       = new TaskCompletionSource<bool>(
+                             TaskCreationOptions.RunContinuationsAsynchronously);
+
+        EventHandler<BookmarkReachedEventArgs>? bmHandler   = null;
+        EventHandler<SpeakCompletedEventArgs>?  doneHandler = null;
+
+        bmHandler = (_, e) => HandleBookmark(e.Bookmark, fullText);
+
+        // SpeakCompleted fires on the UI thread (SAPI5 _asyncWorkerUI captured
+        // the UI SyncContext at construction time) — calling _synth here is safe.
+        doneHandler = (_, args) =>
+        {
+            doneCount++;
+            if (args.Cancelled || ct.IsCancellationRequested)
+            {
+                _synth.BookmarkReached -= bmHandler;
+                _synth.SpeakCompleted  -= doneHandler;
+                SpeakCompleted?.Invoke();
+                tcs.TrySetCanceled();
+                return;
+            }
+            if (nextQueue < total)
+                _synth.SpeakAsync(builders[nextQueue++]);
+            if (doneCount >= total)
+            {
+                _synth.BookmarkReached -= bmHandler;
+                _synth.SpeakCompleted  -= doneHandler;
+                SpeakCompleted?.Invoke();
+                tcs.TrySetResult(true);
+            }
+        };
+
+        _synth.BookmarkReached += bmHandler;
+        _synth.SpeakCompleted  += doneHandler;
+        ct.Register(() => _synth.SpeakAsyncCancelAll());
+
+        int seed = Math.Min(2, total);
+        for (int i = 0; i < seed; i++)
+            _synth.SpeakAsync(builders[nextQueue++]);
+
+        return tcs.Task;
+    }
+
+    public async Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
+    {
+        Stop();
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        EventHandler<SpeakCompletedEventArgs>? done = null;
+        done = (_, args) =>
+        {
+            _synth.SpeakCompleted -= done;
+            SpeakCompleted?.Invoke();
+            if (args.Cancelled) tcs.TrySetCanceled();
+            else                tcs.TrySetResult(true);
+        };
+        _synth.SpeakCompleted += done;
+        ct.Register(() => _synth.SpeakAsyncCancelAll());
+
+        try { _synth.SpeakSsmlAsync(ssml); }
+        catch (Exception ex) { _synth.SpeakCompleted -= done; tcs.TrySetException(ex); }
+
+        await tcs.Task.ConfigureAwait(false);
+    }
+
+    public void Stop()   => _synth.SpeakAsyncCancelAll();
+    public void Pause()  => _synth.Pause();
+    public void Resume() => _synth.Resume();
     public void Dispose() => _synth.Dispose();
+
+    // ── Text chunking ─────────────────────────────────────────────────────────
+
+    // Split text into sentence-sized chunks for low-latency streaming.
+    // Returns (chunkText, globalOffset) where globalOffset is the position of
+    // chunkText within the original string (used for global bookmark offsets).
+    // extraBreaks adds additional mandatory split positions (e.g. block boundaries
+    // for styled speech) so each chunk stays within one styled region.
+    private static List<(string Text, int Offset)> SplitIntoChunks(
+        string text, IEnumerable<int>? extraBreaks = null)
+    {
+        var result = new List<(string, int)>();
+        if (string.IsNullOrEmpty(text)) return result;
+
+        // Collect candidate split points: sentence endings + paragraph breaks.
+        var breaks = new SortedSet<int> { 0 };
+        foreach (Match m in _sentenceEndRe.Matches(text))
+            breaks.Add(m.Index + m.Length);   // first char of next sentence
+        foreach (Match m in _paraRe.Matches(text))
+            breaks.Add(m.Index + m.Length);
+        if (extraBreaks is not null)
+            foreach (var b in extraBreaks)
+                if (b > 0 && b < text.Length) breaks.Add(b);
+        breaks.Add(text.Length);
+
+        var pts = breaks.ToList();
+
+        const int MaxChunkLen = 400;   // hard cap for very long run-on sentences
+
+        for (int i = 0; i < pts.Count - 1; i++)
+        {
+            int start = pts[i];
+            int end   = pts[i + 1];
+            string raw = text[start..end].TrimEnd();
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+
+            if (raw.Length <= MaxChunkLen)
+            {
+                result.Add((raw, start));
+            }
+            else
+            {
+                // Long sentence: split at last comma / semicolon / space before cap.
+                int sub = 0;
+                while (sub < raw.Length)
+                {
+                    int take = Math.Min(MaxChunkLen, raw.Length - sub);
+                    if (sub + take < raw.Length)
+                    {
+                        int split = raw.LastIndexOfAny(new[] { ',', ';', ' ' },
+                                                        sub + take - 1, take);
+                        if (split > sub) take = split - sub + 1;
+                    }
+                    string piece = raw.Substring(sub, take).Trim();
+                    if (!string.IsNullOrWhiteSpace(piece))
+                        result.Add((piece, start + sub));
+                    sub += take;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    // ── PromptBuilder construction ────────────────────────────────────────────
+
+    // Build a PromptBuilder that injects word and sentence boundary bookmarks.
+    // globalOffset shifts all bookmark positions to match the chunk's position
+    // in the original full text, so HandleBookmark can extract the correct word.
+    //
+    // voiceOverride: if non-null, wrap entire chunk in StartVoice/EndVoice.
+    // sapiRate:      if non-null, wrap entire chunk in StartStyle/EndStyle with
+    //                the nearest SpokenRate value.
+    private static (PromptBuilder builder,
+                    List<(int offset, int len, string word)> words,
+                    List<(int offset, int len)> sentences)
+        BuildPrompt(string text, int globalOffset = 0,
+                    string? voiceOverride = null, int? sapiRate = null)
+    {
+        var builder = new PromptBuilder();
+
+        // Open voice / rate scope BEFORE any bookmarks or text.
+        bool hasVoice = !string.IsNullOrEmpty(voiceOverride);
+        bool hasStyle = sapiRate.HasValue;
+        if (hasVoice)
+        {
+            try { builder.StartVoice(voiceOverride!); }
+            catch { hasVoice = false; }   // ignore invalid voice names gracefully
+        }
+        if (hasStyle)
+        {
+            var promptRate = sapiRate!.Value switch
+            {
+                >= 5  => PromptRate.ExtraFast,
+                >= 2  => PromptRate.Fast,
+                <= -5 => PromptRate.ExtraSlow,
+                <= -2 => PromptRate.Slow,
+                _     => PromptRate.Medium,
+            };
+            builder.StartStyle(new PromptStyle(promptRate));
+        }
+
+        // Identify sentence ranges within this chunk.
+        var sentenceStarts = new List<int> { 0 };
+        foreach (Match m in _sentenceEndRe.Matches(text))
+            sentenceStarts.Add(m.Index + m.Length);
+
+        var sentenceRanges = new List<(int start, int len)>();
+        for (int si = 0; si < sentenceStarts.Count; si++)
+        {
+            int start = sentenceStarts[si];
+            int end   = si + 1 < sentenceStarts.Count ? sentenceStarts[si + 1] : text.Length;
+            if (start < end)
+                sentenceRanges.Add((start, end - start));
+        }
+
+        // Flatten sentence-boundary and word events, sorted by text position.
+        var events = new List<(int pos, bool isWord, int sentIdx, Match? match)>();
+        for (int si = 0; si < sentenceRanges.Count; si++)
+            events.Add((sentenceRanges[si].start, false, si, null));
+        foreach (Match m in _wordRe.Matches(text))
+            events.Add((m.Index, true, -1, m));
+        events.Sort((a, b) => a.pos == b.pos
+            ? (a.isWord ? 1 : -1)   // sentence bookmark before word at same position
+            : a.pos.CompareTo(b.pos));
+
+        var wordList = new List<(int offset, int len, string word)>();
+        int textPos  = 0;
+
+        foreach (var ev in events)
+        {
+            if (!ev.isWord)
+            {
+                if (ev.pos > textPos)
+                {
+                    builder.AppendText(text[textPos..ev.pos]);
+                    textPos = ev.pos;
+                }
+                var sr = sentenceRanges[ev.sentIdx];
+                // Bookmark offsets are global (chunk-local position + globalOffset).
+                builder.AppendBookmark(
+                    $"sb_{sr.start + globalOffset}_{ev.sentIdx}_{sr.len}");
+            }
+            else
+            {
+                var m = ev.match!;
+                if (m.Index > textPos)
+                {
+                    builder.AppendText(text[textPos..m.Index]);
+                    textPos = m.Index;
+                }
+                builder.AppendBookmark($"wb_{m.Index + globalOffset}_{m.Length}");
+                builder.AppendText(m.Value);
+                wordList.Add((m.Index + globalOffset, m.Length, m.Value));
+                textPos = m.Index + m.Length;
+            }
+        }
+
+        if (textPos < text.Length)
+            builder.AppendText(text[textPos..]);
+
+        // Close voice / rate scopes opened at the top.
+        // EndStyle/EndVoice must be called in reverse order.
+        if (hasStyle) builder.EndStyle();
+        if (hasVoice) builder.EndVoice();
+
+        return (builder, wordList, sentenceRanges);
+    }
+
+    // ── Bookmark dispatch ─────────────────────────────────────────────────────
+
+    private void HandleBookmark(string mark, string text)
+    {
+        if (mark.StartsWith("wb_", StringComparison.Ordinal))
+        {
+            var p = mark.Split('_');
+            if (p.Length == 3
+                && int.TryParse(p[1], out var offset)
+                && int.TryParse(p[2], out var len))
+            {
+                var word = offset >= 0 && offset + len <= text.Length
+                    ? text.Substring(offset, len) : string.Empty;
+                WordBoundary?.Invoke(offset, len, word);
+            }
+        }
+        else if (mark.StartsWith("sb_", StringComparison.Ordinal))
+        {
+            var p = mark.Split('_');
+            if (p.Length == 4
+                && int.TryParse(p[1], out var offset)
+                && int.TryParse(p[2], out int _sentIdx)
+                && int.TryParse(p[3], out var len))
+                SentenceBoundary?.Invoke(offset, len);
+        }
+        else
+        {
+            BookmarkReached?.Invoke(mark);
+        }
+    }
 }
 
-// WinRtEngine → WinRtEngine.cs (real implementation using Windows.Media.SpeechSynthesis)
+// WinRtEngine -> WinRtEngine.cs (real implementation using Windows.Media.SpeechSynthesis)
 
 // -------------------------------------------------------------------------
 // Speech manager — selects engine and provides a unified interface
@@ -88,23 +448,74 @@ public sealed class SpeechManager : IDisposable
 {
     private ISpeechEngine _active;
     private readonly Sapi5Engine _sapi5 = new();
-    private readonly WinRtEngine _winrt = new();
+
+    // WinRtEngine creates a MediaPlayer + WinRT SpeechSynthesizer which require
+    // ASTA context.  Instantiate lazily so a failure here never crashes the app.
+    private WinRtEngine? _winrt;
+    private bool         _winrtTried;
+
+    private WinRtEngine? WinRt
+    {
+        get
+        {
+            if (_winrtTried) return _winrt;
+            _winrtTried = true;
+            try { _winrt = new WinRtEngine(); }
+            catch { _winrt = null; }
+            return _winrt;
+        }
+    }
 
     public SpeechManager() => _active = _sapi5;
 
+    // ── Engine events forwarded from whichever engine is active ──────────────
+
+    public event Action<int, int, string>? WordBoundary;
+    public event Action<int, int>?         SentenceBoundary;
+    public event Action<string>?           BookmarkReached;
+    public event Action?                   SpeakCompleted;
+
     public void UseEngine(string name)
     {
+        DetachEvents(_active);
+
         _active = name.ToLowerInvariant() switch
         {
-            "winrt" when _winrt.Available => _winrt,
-            _                             => _sapi5,
+            "winrt" when WinRt?.Available == true => WinRt,
+            _                                      => _sapi5,
         };
+
+        AttachEvents(_active);
     }
+
+    private void AttachEvents(ISpeechEngine eng)
+    {
+        eng.WordBoundary     += OnWordBoundary;
+        eng.SentenceBoundary += OnSentenceBoundary;
+        eng.BookmarkReached  += OnBookmarkReached;
+        eng.SpeakCompleted   += OnSpeakCompleted;
+    }
+
+    private void DetachEvents(ISpeechEngine eng)
+    {
+        eng.WordBoundary     -= OnWordBoundary;
+        eng.SentenceBoundary -= OnSentenceBoundary;
+        eng.BookmarkReached  -= OnBookmarkReached;
+        eng.SpeakCompleted   -= OnSpeakCompleted;
+    }
+
+    private void OnWordBoundary(int o, int l, string w) => WordBoundary?.Invoke(o, l, w);
+    private void OnSentenceBoundary(int o, int l)       => SentenceBoundary?.Invoke(o, l);
+    private void OnBookmarkReached(string m)             => BookmarkReached?.Invoke(m);
+    private void OnSpeakCompleted()                      => SpeakCompleted?.Invoke();
 
     public IReadOnlyList<VoiceInfo> GetVoices()
     {
-        var all = new List<VoiceInfo>(_sapi5.GetVoices());
-        if (_winrt.Available) all.AddRange(_winrt.GetVoices());
+        var all = new List<VoiceInfo>();
+        try { all.AddRange(_sapi5.GetVoices()); }
+        catch { }
+        try { if (WinRt?.Available == true) all.AddRange(WinRt.GetVoices()); }
+        catch { }
         return all.AsReadOnly();
     }
 
@@ -112,13 +523,28 @@ public sealed class SpeechManager : IDisposable
     public void SetRate(int wpm)       => _active.SetRate(wpm);
     public void SetVolume(int pct)     => _active.SetVolume(pct);
 
-    public Task SpeakAsync(string text,   CancellationToken ct = default) => _active.SpeakAsync(text, ct);
-    public Task SpeakSsmlAsync(string ssml, CancellationToken ct = default) => _active.SpeakSsmlAsync(ssml, ct);
-    public void Stop() => _active.Stop();
+    // Set SAPI rate directly (-10 … +10) without wpm conversion.
+    public void SetSapiRate(int rate)
+    {
+        if (_active is Sapi5Engine s5)
+            s5.Synth.Rate = Math.Clamp(rate, -10, 10);
+        else
+            _active.SetRate((int)((rate + 10) / 20.0 * 350 + 50));
+    }
+
+    public Task SpeakAsync(string text,     CancellationToken ct = default) => _active.SpeakAsync(text, ct);
+    public Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> blocks,
+                                  CancellationToken ct = default)
+        => _active.SpeakStyledAsync(fullText, blocks, ct);
+    public Task SpeakSsmlAsync(string ssml,  CancellationToken ct = default) => _active.SpeakSsmlAsync(ssml, ct);
+    public void Stop()   => _active.Stop();
+    public void Pause()  => _active.Pause();
+    public void Resume() => _active.Resume();
 
     public void Dispose()
     {
+        DetachEvents(_active);
         _sapi5.Dispose();
-        _winrt.Dispose();
+        _winrt?.Dispose();
     }
 }

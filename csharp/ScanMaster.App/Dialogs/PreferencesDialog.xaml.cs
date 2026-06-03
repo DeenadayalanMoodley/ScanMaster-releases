@@ -44,15 +44,20 @@ public partial class PreferencesDialog : Window
     private TextBox   _ltHost           = null!;
     private TextBox   _ltPort           = null!;
 
-    // OCR
-    private ComboBox  _ocrEngineCombo   = null!;
-    private TextBox   _ocrLangBox       = null!;
+    // OCR — ListBox controls (accessible: all items visible, arrow-key navigation)
+    private ListBox   _ocrEngineList    = null!;
+    private ListBox   _ocrLangList      = null!;
 
     // Scanning
     private ComboBox  _scanDriverCombo  = null!;
+    private ComboBox  _scanOperCombo    = null!;
     private ComboBox  _scanDpiCombo     = null!;
     private ComboBox  _scanColorCombo   = null!;
     private ComboBox  _scanModeCombo    = null!;
+    private ComboBox  _scanInsertCombo  = null!;
+    private ComboBox  _scanDestCombo    = null!;
+    private ComboBox  _scanOcrEngCombo  = null!;
+    private ComboBox  _scanOcrLangCombo = null!;
     private CheckBox  _scanBackground   = null!;
     private CheckBox  _scanPreview      = null!;
     private TextBox   _scanMaxAdf       = null!;
@@ -108,6 +113,7 @@ public partial class PreferencesDialog : Window
         BuildPages();
         LoadSettings();
         CategoryList.SelectedIndex = 0;
+        Loaded += (_, _) => CategoryList.Focus();
     }
 
     // ── Page builder ──────────────────────────────────────────────────────────
@@ -231,20 +237,111 @@ public partial class PreferencesDialog : Window
     {
         var p = Page();
         p.Children.Add(H("OCR"));
+
+        // ── Engine — ListBox (all 3 options always visible, arrow-key navigation) ──
         p.Children.Add(L("Default OCR _engine:"));
-        _ocrEngineCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_ocrEngineCombo, "Default OCR engine");
-        foreach (var (t, n) in new[] { ("windows","Windows OCR (built-in)"), ("tesseract","Tesseract"), ("paddle","PaddleOCR (if installed)") })
-            _ocrEngineCombo.Items.Add(new ComboBoxItem { Content = n, Tag = t });
-        p.Children.Add(_ocrEngineCombo);
+        _ocrEngineList = new ListBox
+        {
+            Width                 = 260,
+            HorizontalAlignment   = HorizontalAlignment.Left,
+            Margin                = Gap,
+            SelectionMode         = SelectionMode.Single,
+            // Height sized to show all 3 items without a scrollbar.
+            Height                = 76,
+        };
+        AutomationProperties.SetName(_ocrEngineList, "Default OCR engine");
+        foreach (var (t, n) in new[]
+        {
+            ("windows",   "Windows OCR (built-in)"),
+            ("tesseract", "Tesseract"),
+            ("paddle",    "PaddleOCR"),
+        })
+        {
+            _ocrEngineList.Items.Add(new ListBoxItem
+            {
+                Content = n,
+                Tag     = t,
+                Padding = new Thickness(6, 3, 6, 3),
+            });
+        }
+        _ocrEngineList.SelectionChanged += (_, _) =>
+            RefreshOcrLangList(_ocrEngineList, _ocrLangList);
+        p.Children.Add(_ocrEngineList);
+
+        // ── Language — scrollable ListBox (shows installed packs for selected engine) ─
         p.Children.Add(L("Default OCR _language:"));
-        p.Children.Add(_ocrLangBox = TB("en", "OCR language code", 100));
+        _ocrLangList = new ListBox
+        {
+            Width               = 260,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin              = Gap,
+            SelectionMode       = SelectionMode.Single,
+            Height              = 160,    // ~8 items; scrollbar appears automatically
+        };
+        AutomationProperties.SetName(_ocrLangList, "Default OCR language");
+        p.Children.Add(_ocrLangList);
+
+        // ── Manage packs button ───────────────────────────────────────────────────
+        var manageBtn = new Button
+        {
+            Content             = "Manage Language _Packs…",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin              = Gap,
+        };
+        AutomationProperties.SetName(manageBtn, "Manage language packs");
+        manageBtn.Click += (_, _) =>
+        {
+            new LanguagePacksDialog { Owner = this }.ShowDialog();
+            RefreshOcrLangList(_ocrEngineList, _ocrLangList);
+        };
+        p.Children.Add(manageBtn);
+
         p.Children.Add(new TextBlock
         {
-            Text = "Scan DPI and driver settings are on the Scanning tab.",
-            Foreground = Brushes.Gray, Margin = Gap, FontStyle = FontStyles.Italic,
+            Text       = "Scan DPI and driver settings are on the Scanning tab.",
+            Foreground = Brushes.Gray,
+            Margin     = Gap,
+            FontStyle  = FontStyles.Italic,
         });
         return p;
+    }
+
+    // Refreshes the language ListBox to show installed packs for the selected engine.
+    // Used by the OCR preferences page.
+    private static void RefreshOcrLangList(ListBox engList, ListBox langList)
+    {
+        var engine = (engList.SelectedItem as ListBoxItem)?.Tag as string ?? "windows";
+        var saved  = (langList.SelectedItem as ListBoxItem)?.Tag as string ?? string.Empty;
+        var packs  = new ScanMaster.Core.Ocr.LanguagePackManager().GetInstalledPacks(engine);
+        langList.Items.Clear();
+        foreach (var pack in packs)
+            langList.Items.Add(new ListBoxItem
+            {
+                Content = $"{pack.DisplayName} ({pack.Code})",
+                Tag     = pack.Code,
+                Padding = new Thickness(6, 3, 6, 3),
+            });
+        SelectListByTag(langList, saved);
+        if (langList.SelectedItem is null && langList.Items.Count > 0)
+            langList.SelectedIndex = 0;
+    }
+
+    // Refreshes the language ComboBox for the Scanning page (still uses ComboBox).
+    private static void RefreshOcrLangCombo(ComboBox engCombo, ComboBox langCombo)
+    {
+        var engine = (engCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "windows";
+        var saved  = (langCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? langCombo.Text;
+        var packs  = new ScanMaster.Core.Ocr.LanguagePackManager().GetInstalledPacks(engine);
+        langCombo.Items.Clear();
+        foreach (var pack in packs)
+            langCombo.Items.Add(new ComboBoxItem
+            {
+                Content = $"{pack.DisplayName} ({pack.Code})",
+                Tag     = pack.Code,
+            });
+        SelectComboByTag(langCombo, saved);
+        if (langCombo.SelectedItem is null && langCombo.Items.Count > 0)
+            langCombo.SelectedIndex = 0;
     }
 
     private StackPanel BuildScanningPage()
@@ -253,53 +350,98 @@ public partial class PreferencesDialog : Window
         p.Children.Add(H("Scanning"));
 
         p.Children.Add(L("Default _driver:"));
-        _scanDriverCombo = new ComboBox { Width = 240, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_scanDriverCombo, "Default scanner driver");
-        foreach (var (tag, name) in new[] {
+        _scanDriverCombo = Combo("Default scanner driver", 240,
             ("wia-default", "WIA Default (recommended)"),
             ("wia1",        "WIA 1.0 (legacy devices)"),
             ("wia2",        "WIA 2.0"),
-            ("twain",       "TWAIN"),
-        })
-            _scanDriverCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+            ("twain",       "TWAIN"));
         p.Children.Add(_scanDriverCombo);
 
+        p.Children.Add(L("Default _operation:"));
+        _scanOperCombo = Combo("Default operation", 220,
+            ("scan",     "Scan Only"),
+            ("scan-ocr", "Scan and Recognize"),
+            ("ocr",      "Recognize Only"));
+        p.Children.Add(_scanOperCombo);
+
         p.Children.Add(L("Default _DPI:"));
-        _scanDpiCombo = new ComboBox { Width = 130, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_scanDpiCombo, "Default scan DPI");
-        foreach (var d in new[] { "75","150","300","600" })
-            _scanDpiCombo.Items.Add(new ComboBoxItem { Content = $"{d} DPI", Tag = d });
+        _scanDpiCombo = Combo("Default scan DPI", 130,
+            ("75",  "75 DPI"),
+            ("150", "150 DPI"),
+            ("300", "300 DPI"),
+            ("600", "600 DPI"));
         p.Children.Add(_scanDpiCombo);
 
         p.Children.Add(L("Default _colour mode:"));
-        _scanColorCombo = new ComboBox { Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_scanColorCombo, "Default colour mode");
-        foreach (var (tag, name) in new[] { ("color","Colour"), ("grayscale","Grayscale"), ("bw","Black and White") })
-            _scanColorCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        _scanColorCombo = Combo("Default colour mode", 180,
+            ("color",     "Colour"),
+            ("grayscale", "Grayscale"),
+            ("bw",        "Black and White"));
         p.Children.Add(_scanColorCombo);
 
         p.Children.Add(L("Default scan _mode:"));
-        _scanModeCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_scanModeCombo, "Default scan mode");
-        foreach (var (tag, name) in new[] {
+        _scanModeCombo = Combo("Default scan mode", 220,
             ("single", "Single Page"),
             ("adf",    "ADF Multi-Page"),
             ("manual", "Manual Multi-Page"),
-            ("timed",  "Timed"),
-        })
-            _scanModeCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+            ("timed",  "Timed"));
         p.Children.Add(_scanModeCombo);
 
+        p.Children.Add(L("Default _insert position:"));
+        _scanInsertCombo = Combo("Default insert position", 200,
+            ("after",  "After current page"),
+            ("before", "Before current page"),
+            ("begin",  "At beginning"),
+            ("end",    "At end"));
+        p.Children.Add(_scanInsertCombo);
+
+        p.Children.Add(L("Default _destination:"));
+        _scanDestCombo = Combo("Default destination", 180,
+            ("current", "Current document"),
+            ("new",     "New document"));
+        p.Children.Add(_scanDestCombo);
+
         p.Children.Add(Sep());
+        p.Children.Add(H2("OCR defaults (when 'Scan and Recognize' is selected)"));
+
+        p.Children.Add(L("Default OCR _engine:"));
+        _scanOcrEngCombo = Combo("Default OCR engine for scanning", 220,
+            ("windows",   "Windows OCR (built-in)"),
+            ("tesseract", "Tesseract"),
+            ("paddle",    "PaddleOCR"));
+        _scanOcrEngCombo.SelectionChanged += (_, _) => RefreshOcrLangCombo(_scanOcrEngCombo, _scanOcrLangCombo);
+        p.Children.Add(_scanOcrEngCombo);
+
+        p.Children.Add(L("Default OCR _language:"));
+        _scanOcrLangCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = Gap, IsEditable = true };
+        AutomationProperties.SetName(_scanOcrLangCombo, "Default OCR language for scanning");
+        p.Children.Add(_scanOcrLangCombo);
+
+        p.Children.Add(Sep());
+
         p.Children.Add(_scanBackground = CB("Scan in _background by default", "Scan in background by default"));
         p.Children.Add(_scanPreview    = CB("Show _preview during scan",       "Show preview during scan"));
 
         var maxRow = Row();
-        maxRow.Children.Add(new Label { Content = "Max _ADF pages:", Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,8,0) });
+        maxRow.Children.Add(new Label { Content = "Max _ADF pages:", Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,8,0) });
         maxRow.Children.Add(_scanMaxAdf = TB("50", "Max ADF pages", 60));
         p.Children.Add(maxRow);
 
         return p;
+    }
+
+    // Helper: build a ComboBox from (tag, display) pairs
+    private static ComboBox Combo(string automationName, double width,
+        params (string Tag, string Name)[] items)
+    {
+        var cb = new ComboBox { Width = width, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0,0,0,8) };
+        AutomationProperties.SetName(cb, automationName);
+        foreach (var (tag, name) in items)
+            cb.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        if (cb.Items.Count > 0) cb.SelectedIndex = 0;
+        return cb;
     }
 
     private StackPanel BuildSpeechPage()
@@ -455,14 +597,21 @@ public partial class PreferencesDialog : Window
         _ltPort.Text = _db.GetSettingInt("prefs.lt_port", 8081).ToString();
 
         // OCR
-        SelectComboByTag(_ocrEngineCombo, _db.GetSetting("prefs.ocr_engine") ?? "windows");
-        _ocrLangBox.Text = _db.GetSetting("prefs.ocr_lang") ?? "en";
+        SelectListByTag(_ocrEngineList, _db.GetSetting("prefs.ocr_engine") ?? "windows");
+        RefreshOcrLangList(_ocrEngineList, _ocrLangList);
+        SelectListByTag(_ocrLangList, _db.GetSetting("prefs.ocr_lang") ?? "en");
 
         // Scanning
-        SelectComboByTag(_scanDriverCombo, _db.GetSetting("prefs.scan_driver")     ?? "wia-default");
+        SelectComboByTag(_scanDriverCombo, _db.GetSetting("prefs.scan_driver")      ?? "wia-default");
+        SelectComboByTag(_scanOperCombo,   _db.GetSetting("prefs.scan_operation")   ?? "scan-ocr");
         SelectComboByTag(_scanDpiCombo,    _db.GetSettingInt("prefs.scan_dpi", 300).ToString());
-        SelectComboByTag(_scanColorCombo,  _db.GetSetting("prefs.scan_color_mode") ?? "grayscale");
-        SelectComboByTag(_scanModeCombo,   _db.GetSetting("prefs.scan_mode")       ?? "single");
+        SelectComboByTag(_scanColorCombo,  _db.GetSetting("prefs.scan_color_mode")  ?? "grayscale");
+        SelectComboByTag(_scanModeCombo,   _db.GetSetting("prefs.scan_mode")        ?? "single");
+        SelectComboByTag(_scanInsertCombo, _db.GetSetting("prefs.scan_insert_pos")  ?? "after");
+        SelectComboByTag(_scanDestCombo,   _db.GetSetting("prefs.scan_destination") ?? "current");
+        SelectComboByTag(_scanOcrEngCombo, _db.GetSetting("prefs.scan_ocr_engine")  ?? "windows");
+        RefreshOcrLangCombo(_scanOcrEngCombo, _scanOcrLangCombo);
+        SelectComboByTag(_scanOcrLangCombo, _db.GetSetting("prefs.scan_ocr_lang") ?? "en");
         _scanBackground.IsChecked = _db.GetSettingBool("prefs.scan_background", false);
         _scanPreview.IsChecked    = _db.GetSettingBool("prefs.scan_preview",    true);
         _scanMaxAdf.Text          = _db.GetSettingInt("prefs.scan_max_adf_pages", 50).ToString();
@@ -527,14 +676,19 @@ public partial class PreferencesDialog : Window
         if (int.TryParse(_ltPort.Text, out var port)) _db.SetSetting("prefs.lt_port", port);
 
         // OCR
-        _db.SetSetting("prefs.ocr_engine", GetComboTag(_ocrEngineCombo) ?? "windows");
-        _db.SetSetting("prefs.ocr_lang",   _ocrLangBox.Text.Trim());
+        _db.SetSetting("prefs.ocr_engine", GetListTag(_ocrEngineList) ?? "windows");
+        _db.SetSetting("prefs.ocr_lang",   GetListTag(_ocrLangList)   ?? "en");
 
         // Scanning
         _db.SetSetting("prefs.scan_driver",      GetComboTag(_scanDriverCombo) ?? "wia-default");
+        _db.SetSetting("prefs.scan_operation",   GetComboTag(_scanOperCombo)   ?? "scan-ocr");
         if (int.TryParse(GetComboTag(_scanDpiCombo), out var scanDpi)) _db.SetSetting("prefs.scan_dpi", scanDpi);
-        _db.SetSetting("prefs.scan_color_mode",  GetComboTag(_scanColorCombo) ?? "grayscale");
-        _db.SetSetting("prefs.scan_mode",        GetComboTag(_scanModeCombo)  ?? "single");
+        _db.SetSetting("prefs.scan_color_mode",  GetComboTag(_scanColorCombo)  ?? "grayscale");
+        _db.SetSetting("prefs.scan_mode",        GetComboTag(_scanModeCombo)   ?? "single");
+        _db.SetSetting("prefs.scan_insert_pos",  GetComboTag(_scanInsertCombo) ?? "after");
+        _db.SetSetting("prefs.scan_destination", GetComboTag(_scanDestCombo)   ?? "current");
+        _db.SetSetting("prefs.scan_ocr_engine",  GetComboTag(_scanOcrEngCombo) ?? "windows");
+        _db.SetSetting("prefs.scan_ocr_lang",    GetComboTag(_scanOcrLangCombo) ?? _scanOcrLangCombo.Text.Trim());
         _db.SetSetting("prefs.scan_background",  _scanBackground.IsChecked == true);
         _db.SetSetting("prefs.scan_preview",     _scanPreview.IsChecked    == true);
         if (int.TryParse(_scanMaxAdf.Text, out var maxAdf)) _db.SetSetting("prefs.scan_max_adf_pages", maxAdf);
@@ -670,6 +824,16 @@ public partial class PreferencesDialog : Window
 
     private static string? GetComboTag(ComboBox combo)
         => (combo.SelectedItem as ComboBoxItem)?.Tag as string;
+
+    private static void SelectListByTag(ListBox list, string tag)
+    {
+        foreach (ListBoxItem item in list.Items)
+            if (item.Tag as string == tag) { list.SelectedItem = item; return; }
+        if (list.Items.Count > 0) list.SelectedIndex = 0;
+    }
+
+    private static string? GetListTag(ListBox list)
+        => (list.SelectedItem as ListBoxItem)?.Tag as string;
 
     private static void SetRadio(string value, params object[] pairs)
     {

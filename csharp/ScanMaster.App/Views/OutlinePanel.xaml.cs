@@ -11,13 +11,16 @@ using ScanMaster.Core.Dom;
 namespace ScanMaster.App.Views;
 
 /// <summary>
-/// Collapsible outline panel showing heading blocks from the active document.
-/// Built from TreeViewItem objects in code-behind to avoid XAML type-resolution issues.
+/// Navigation panel showing the document's table of contents.
+/// Uses an explicit <see cref="TocEntry"/> tree when the importer provides one
+/// (EPUB, CHM); falls back to scanning heading blocks in all pages otherwise
+/// (DOCX, HTML, plain text, etc.).
 /// </summary>
 public partial class OutlinePanel : UserControl
 {
-    // Associates each TreeViewItem with its DOM page index for navigation.
-    private readonly Dictionary<TreeViewItem, int> _pageMap = new();
+    // Maps each TreeViewItem to its navigation target (page index + optional
+    // heading text for intra-page scroll).
+    private readonly Dictionary<TreeViewItem, (int PageIndex, string? HeadingText)> _navMap = new();
     private DocumentView? _docView;
 
     public OutlinePanel() => InitializeComponent();
@@ -25,6 +28,9 @@ public partial class OutlinePanel : UserControl
     // -----------------------------------------------------------------
     // Public API
     // -----------------------------------------------------------------
+
+    /// <summary>The TreeView element — used by MainWindow F6 pane cycling.</summary>
+    public System.Windows.Controls.TreeView NavigationTree => OutlineTree;
 
     public void SetDocumentView(DocumentView? view)
     {
@@ -35,7 +41,7 @@ public partial class OutlinePanel : UserControl
     public void Refresh(Document? dom)
     {
         OutlineTree.Items.Clear();
-        _pageMap.Clear();
+        _navMap.Clear();
 
         if (dom is null || dom.Pages.Count == 0)
         {
@@ -43,7 +49,14 @@ public partial class OutlinePanel : UserControl
             return;
         }
 
-        var roots = BuildTree(dom);
+        // Use the importer-supplied TOC when available (EPUB, CHM).
+        // Fall back to scanning heading blocks for all other formats.
+        List<TreeViewItem> roots;
+        if (dom.TableOfContents is { Count: > 0 })
+            roots = BuildTocTree(dom.TableOfContents);
+        else
+            roots = BuildTree(dom);
+
         if (roots.Count == 0) { OutlineTree.Items.Add(MakeEmpty()); return; }
 
         foreach (var item in roots)
@@ -51,13 +64,31 @@ public partial class OutlinePanel : UserControl
     }
 
     // -----------------------------------------------------------------
-    // Tree construction — each heading → one TreeViewItem
+    // Tree construction from an explicit TocEntry list (EPUB / CHM)
+    // -----------------------------------------------------------------
+
+    private List<TreeViewItem> BuildTocTree(IReadOnlyList<TocEntry> entries)
+    {
+        var result = new List<TreeViewItem>();
+        foreach (var entry in entries)
+        {
+            var item = MakeItem(entry.Title, entry.Level, entry.PageIndex, entry.HeadingText);
+            if (entry.Children is { Count: > 0 })
+                foreach (var child in BuildTocTree(entry.Children))
+                    item.Items.Add(child);
+            result.Add(item);
+        }
+        return result;
+    }
+
+    // -----------------------------------------------------------------
+    // Tree construction by scanning heading blocks (fallback)
     // -----------------------------------------------------------------
 
     private List<TreeViewItem> BuildTree(Document dom)
     {
-        var roots = new List<TreeViewItem>();
-        var stack = new List<TreeViewItem>(); // ancestors by level
+        var roots    = new List<TreeViewItem>();
+        var stack    = new List<TreeViewItem>();
         var lvlStack = new List<int>();
 
         for (int pi = 0; pi < dom.Pages.Count; pi++)
@@ -69,9 +100,9 @@ public partial class OutlinePanel : UserControl
                 if (string.IsNullOrEmpty(text)) continue;
 
                 int level = Math.Clamp(block.Level, 1, 6);
-                var item  = MakeItem(text, level, pi);
+                var item  = MakeItem(text, level, pi, text);
 
-                // Pop stack until we find a parent with a smaller level
+                // Pop stack until we find a parent with a strictly lower level
                 while (lvlStack.Count > 0 && lvlStack[^1] >= level)
                 {
                     stack.RemoveAt(stack.Count - 1);
@@ -91,7 +122,11 @@ public partial class OutlinePanel : UserControl
         return roots;
     }
 
-    private TreeViewItem MakeItem(string text, int level, int pageIndex)
+    // -----------------------------------------------------------------
+    // Shared item factory
+    // -----------------------------------------------------------------
+
+    private TreeViewItem MakeItem(string text, int level, int pageIndex, string? headingText)
     {
         double fontSize   = level switch { 1 => 13, 2 => 12, _ => 11 };
         var    fontWeight = level <= 2 ? FontWeights.SemiBold : FontWeights.Normal;
@@ -99,28 +134,29 @@ public partial class OutlinePanel : UserControl
 
         var header = new TextBlock
         {
-            Text        = text,
-            FontSize    = fontSize,
-            FontWeight  = fontWeight,
-            Margin      = new Thickness(leftPad, 0, 0, 0),
+            Text         = text,
+            FontSize     = fontSize,
+            FontWeight   = fontWeight,
+            Margin       = new Thickness(leftPad, 0, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
-            ToolTip     = $"Page {pageIndex + 1} — {text}",
+            ToolTip      = $"Page {pageIndex + 1} — {text}",
         };
-        AutomationProperties.SetName(header, $"Heading level {level}: {text}, page {pageIndex + 1}");
+        AutomationProperties.SetName(header,
+            $"Heading level {level}: {text}, page {pageIndex + 1}");
 
         var item = new TreeViewItem
         {
-            Header      = header,
-            IsExpanded  = true,
-            Padding     = new Thickness(1),
+            Header     = header,
+            IsExpanded = true,
+            Padding    = new Thickness(1),
         };
 
-        _pageMap[item] = pageIndex;
+        _navMap[item] = (pageIndex, headingText);
         return item;
     }
 
     private static TreeViewItem MakeEmpty() =>
-        new() { Header = "(no headings)", IsEnabled = false, Foreground = Brushes.Gray };
+        new() { Header = "(no navigation)", IsEnabled = false, Foreground = Brushes.Gray };
 
     // -----------------------------------------------------------------
     // Event handlers
@@ -129,19 +165,30 @@ public partial class OutlinePanel : UserControl
     private void OutlineTree_SelectedItemChanged(object sender,
         RoutedPropertyChangedEventArgs<object> e)
     {
-        if (e.NewValue is TreeViewItem tvi && _pageMap.TryGetValue(tvi, out var pageIdx))
-            _docView?.NavigateToPage(pageIdx);
+        if (e.NewValue is TreeViewItem tvi && _navMap.TryGetValue(tvi, out var nav))
+            Navigate(nav.PageIndex, nav.HeadingText, returnFocusToEditor: false);
     }
 
     private void OutlineTree_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Return
             && OutlineTree.SelectedItem is TreeViewItem tvi
-            && _pageMap.TryGetValue(tvi, out var pageIdx))
+            && _navMap.TryGetValue(tvi, out var nav))
         {
-            _docView?.NavigateToPage(pageIdx);
-            _docView?.Editor.Focus();
+            // Enter = "go to this section and start reading" — move focus to the editor.
+            Navigate(nav.PageIndex, nav.HeadingText, returnFocusToEditor: true);
             e.Handled = true;
         }
+    }
+
+    private void Navigate(int pageIndex, string? headingText, bool returnFocusToEditor = false)
+    {
+        if (_docView is null) return;
+        // Navigate without stealing focus — the panel stays active so the user can keep
+        // browsing with the arrow keys.  Only the Enter key path passes true so that
+        // pressing Enter moves focus to the editor to start reading from that chapter.
+        _docView.NavigateToPage(pageIndex, focusEditor: returnFocusToEditor);
+        if (!string.IsNullOrWhiteSpace(headingText))
+            _docView.ScrollToHeading(headingText);
     }
 }

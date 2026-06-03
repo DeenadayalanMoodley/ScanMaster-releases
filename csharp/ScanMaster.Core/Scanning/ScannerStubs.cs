@@ -41,6 +41,9 @@ public class Wia1Scanner : IScannerDevice
     public Task<(bool Ok, string Message)> TestConnectionAsync(CancellationToken ct = default)
         => _inner.TestConnectionAsync(ct);
 
+    public Task<IReadOnlyList<int>> GetSupportedDpiValuesAsync(CancellationToken ct = default)
+        => _inner.GetSupportedDpiValuesAsync(ct);
+
     public Task<byte[]> ScanPageAsync(ScanOptions options, CancellationToken ct = default)
         => _inner.ScanPageAsync(options, ct);
 
@@ -82,6 +85,10 @@ public class TwainScanner : IScannerDevice
     public Task<(bool Ok, string Message)> TestConnectionAsync(CancellationToken ct = default)
         => Task.FromResult((false,
             "TWAIN support requires the NTwain package. Select WIA Default for now."));
+
+    public Task<IReadOnlyList<int>> GetSupportedDpiValuesAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<int>>(
+            Array.AsReadOnly(new[] { 75, 150, 200, 300, 600 }));
 
     public Task<byte[]> ScanPageAsync(ScanOptions options, CancellationToken ct = default)
         => throw new NotSupportedException(

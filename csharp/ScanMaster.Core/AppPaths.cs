@@ -79,22 +79,12 @@ public static class AppPaths
     public static string DictionaryDirectory(string lang)
         => Path.Combine(HomeDirectory, "tools", "dictionaries", lang);
 
-    // PaddleOCR portable environment: tools\paddleocr\
-    // Contains an embeddable Python distribution with paddleocr installed.
+    // PaddleOCR native tools folder: tools\paddleocr\
     public static string PaddleOcrDirectory
         => Path.Combine(HomeDirectory, "tools", "paddleocr");
 
-    // Portable Python interpreter bundled with PaddleOCR; falls back to system python.
-    public static string PaddlePython
-    {
-        get
-        {
-            var bundled = Path.Combine(PaddleOcrDirectory, "python.exe");
-            return File.Exists(bundled) ? bundled : "python";
-        }
-    }
-
-    // Shipped OCR helper script; if absent, PaddleOcrEngine writes one to %TEMP%.
-    public static string PaddleHelperScript
-        => Path.Combine(PaddleOcrDirectory, "sm_paddle_ocr_helper.py");
+    // Sdcb.PaddleOCR.Models.Online model cache: tools\paddleocr\models\
+    // Set Sdcb.PaddleOCR.Models.Online.Settings.GlobalModelDirectory to this path at startup.
+    public static string PaddleModelCacheDirectory
+        => Path.Combine(PaddleOcrDirectory, "models");
 }

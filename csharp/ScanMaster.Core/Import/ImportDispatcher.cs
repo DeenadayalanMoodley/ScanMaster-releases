@@ -28,7 +28,7 @@ public static class ImportDispatcher
             ".md"   => new MarkdownImporter().Import(path, options, progress),
             ".odt"  => new PandocImporter("odt").Import(path, options, progress),
             ".doc"  => new PandocImporter("doc").Import(path, options, progress),
-            ".chm"  => new PandocImporter("chm").Import(path, options, progress),
+            ".chm"  => new ChmImporter().Import(path, options, progress),
             ".pdf"  => new PdfImporter().Import(path, options, progress),
             ".zip"  => new ZipImporter().Import(path, options, progress),
             _       => throw new NotSupportedException($"Unsupported import format: '{ext}'"),

@@ -82,7 +82,7 @@ public class OdtExporter : IExporter
 
     private static string FindPandoc()
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "pandoc.exe");
+        var bundled = AppPaths.FindTool("pandoc");
         return File.Exists(bundled) ? bundled : "pandoc";
     }
 }

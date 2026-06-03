@@ -22,7 +22,7 @@ public class TesseractOcrEngine : IOcrEngine
 
     public static IReadOnlyList<string> ListLanguages()
     {
-        var tessdata = Path.Combine(AppContext.BaseDirectory, "tools", "tesseract", "tessdata");
+        var tessdata = AppPaths.TessDataDirectory;
         if (!Directory.Exists(tessdata)) return new[] { "en" };
         return Directory.GetFiles(tessdata, "*.traineddata")
             .Select(f => Path.GetFileNameWithoutExtension(f))
@@ -33,7 +33,7 @@ public class TesseractOcrEngine : IOcrEngine
     public TesseractOcrEngine(string? tessDataPath = null)
     {
         _tessDataPath = tessDataPath
-            ?? Path.Combine(AppContext.BaseDirectory, "tools", "tesseract", "tessdata");
+            ?? AppPaths.TessDataDirectory;
     }
 
     public Task<OcrResult> RecognizeAsync(byte[] imageBytes, string language = "en",

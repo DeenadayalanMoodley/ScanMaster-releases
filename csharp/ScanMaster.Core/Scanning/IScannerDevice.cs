@@ -19,6 +19,12 @@ public interface IScannerDevice
     /// <summary>Test connectivity without scanning. Returns (ok, friendlyMessage).</summary>
     Task<(bool Ok, string Message)> TestConnectionAsync(CancellationToken ct = default);
 
+    /// <summary>
+    /// Returns the DPI values supported by this device, sorted ascending.
+    /// Falls back to a standard set if the device does not report capabilities.
+    /// </summary>
+    Task<IReadOnlyList<int>> GetSupportedDpiValuesAsync(CancellationToken ct = default);
+
     /// <summary>Scan a single page and return raw image bytes (PNG/BMP/JPEG).</summary>
     Task<byte[]> ScanPageAsync(ScanOptions options, CancellationToken ct = default);
 
@@ -54,7 +60,12 @@ public record ScanDefaults(
     string ScanMode      = "single",
     bool   Background    = false,
     bool   ShowPreview   = true,
-    int    MaxAdfPages   = 50
+    int    MaxAdfPages   = 50,
+    string Operation     = "scan-ocr",  // scan | scan-ocr | ocr
+    string InsertPos     = "after",     // after | before | begin | end
+    bool   NewDocument   = false,
+    string OcrEngine     = "windows",   // windows | tesseract | paddle
+    string OcrLang       = "en"
 );
 
 /// <summary>

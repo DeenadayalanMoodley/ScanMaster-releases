@@ -6,8 +6,8 @@
         ShowInTaskbar="False" AutomationProperties.Name="Font dialog">
     <DockPanel Margin="12">
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_OK"    Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
-            <Button Content="Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
+            <Button Content="_OK"     Width="75" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click" AutomationProperties.Name="OK" />
+            <Button Content="_Cancel" Width="75" IsCancel="True" AutomationProperties.Name="Cancel" />
         </StackPanel>
 
         <Grid>
@@ -24,7 +24,7 @@
             <!-- Font face -->
             <Label Grid.Row="0" Grid.Column="0" Content="_Font:" Target="{Binding ElementName=FontList}" />
             <Label Grid.Row="0" Grid.Column="1" Content="_Size (pt):" Target="{Binding ElementName=SizeBox}" />
-            <Label Grid.Row="0" Grid.Column="2" Content="_Colour:" Target="{Binding ElementName=ColourBox}" />
+            <Label Grid.Row="0" Grid.Column="2" Content="Co_lour:" Target="{Binding ElementName=ColourBox}" />
 
             <ListBox Grid.Row="1" Grid.Column="0" x:Name="FontList" Margin="0,0,8,0"
                      AutomationProperties.Name="Font family"
@@ -49,12 +49,12 @@
                 <CheckBox x:Name="UnderlineCheck" Content="_Underline"     Margin="0,0,16,0" AutomationProperties.Name="Underline" />
                 <CheckBox x:Name="StrikeCheck"    Content="Stri_kethrough" Margin="0,0,16,0" AutomationProperties.Name="Strikethrough" />
                 <CheckBox x:Name="SuperCheck"     Content="Su_perscript"   Margin="0,0,16,0" AutomationProperties.Name="Superscript" />
-                <CheckBox x:Name="SubCheck"       Content="Su_bscript"     AutomationProperties.Name="Subscript" />
+                <CheckBox x:Name="SubCheck"       Content="Subsc_ript"     AutomationProperties.Name="Subscript" />
             </StackPanel>
 
             <!-- Highlight -->
             <StackPanel Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,0,0,8">
-                <Label Content="_Highlight:" />
+                <Label Content="_Highlight:" Target="{Binding ElementName=HighlightBox}" />
                 <ComboBox x:Name="HighlightBox" Width="120" AutomationProperties.Name="Highlight colour">
                     <ComboBoxItem Content="None"    Tag=""        IsSelected="True" />
                     <ComboBoxItem Content="Yellow"  Tag="#FFFF00" />
