@@ -110,4 +110,76 @@ public class SmdxRoundTripTests
         foreach (var name in new[] { "Normal", "Heading 1", "Heading 2", "Quote", "Code" })
             Assert.True(doc.Styles.ContainsKey(name), $"Missing built-in style: {name}");
     }
+
+    [Fact]
+    public void RoundTrip_CharacterAndLinkedStyles_Preserved()
+    {
+        var doc = new Document();
+        // Add a custom character style.
+        doc.Styles["Highlight"] = new Style
+        {
+            Name = "Highlight", StyleType = "character", Bold = true, Colour = "#FF0000",
+            QuickStyle = false, Hidden = false,
+        };
+        doc.Pages.Add(new Page
+        {
+            Number = 1,
+            Blocks = new()
+            {
+                new Block
+                {
+                    BlockKind = BlockType.Paragraph,
+                    Style     = "Normal",
+                    Runs      = new()
+                    {
+                        new Run { Text = "plain " },
+                        new Run { Text = "styled", CharStyle = "Highlight", Bold = true },
+                    },
+                },
+            },
+        });
+
+        using var ms = new MemoryStream();
+        SmdxWriter.WriteStream(doc, ms);
+        ms.Position = 0;
+        var reloaded = SmdxReader.ReadStream(ms);
+
+        // Style classification round-trips.
+        Assert.True(reloaded.Styles.ContainsKey("Highlight"));
+        var hs = reloaded.Styles["Highlight"];
+        Assert.Equal("character", hs.StyleType);
+        Assert.False(hs.QuickStyle);
+
+        // Heading styles are still tagged as linked.
+        Assert.Equal("linked", reloaded.Styles["Heading 1"].StyleType);
+
+        // Run char-style round-trips.
+        var runs = reloaded.Pages[0].Blocks[0].Runs;
+        Assert.Equal(2, runs.Count);
+        Assert.Null(runs[0].CharStyle);
+        Assert.Equal("Highlight", runs[1].CharStyle);
+    }
+
+    [Fact]
+    public void Read_OldFileWithoutNewAttributes_DefaultsApplied()
+    {
+        // A minimal SMDX-less document: write a normal one, ensure defaults hold.
+        var doc = new Document();
+        doc.Pages.Add(new Page
+        {
+            Number = 1,
+            Blocks = new() { new Block { Style = "Normal", Runs = new() { new Run { Text = "x" } } } },
+        });
+        using var ms = new MemoryStream();
+        SmdxWriter.WriteStream(doc, ms);
+        ms.Position = 0;
+        var reloaded = SmdxReader.ReadStream(ms);
+
+        // Normal is paragraph type, quick style, not hidden, run has no char style.
+        var normal = reloaded.Styles["Normal"];
+        Assert.Equal("paragraph", normal.StyleType);
+        Assert.True(normal.QuickStyle);
+        Assert.False(normal.Hidden);
+        Assert.Null(reloaded.Pages[0].Blocks[0].Runs[0].CharStyle);
+    }
 }

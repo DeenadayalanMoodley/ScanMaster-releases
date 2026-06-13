@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using ScanMaster.Core.Logging;
 using ScanMaster.Core.Ocr;
 using ScanMaster.Core.Scanning;
 
@@ -87,19 +88,23 @@ public partial class ScanDialog : Window
 
         try
         {
+            AppLogger.Info("Scan", "RefreshDevices: protocol={0}", protocol);
             var devices = await Task.Run(() => ScannerManager.GetDevices(protocol));
+            AppLogger.Info("Scan", "RefreshDevices: got {0} device(s)", devices.Count);
             foreach (var d in devices)
+            {
+                AppLogger.Info("Scan", "  Device: '{0}' Protocol={1}", d.Name, d.Protocol);
                 DeviceCombo.Items.Add(new ComboBoxItem
                 {
                     Content = $"{d.Name} ({d.Protocol})",
                     Tag     = d,
                 });
+            }
 
             if (DeviceCombo.Items.Count > 0)
             {
                 DeviceCombo.IsEnabled = true;
                 DeviceCombo.SelectedIndex = 0;
-                // SelectionChanged will fire PopulateDpiComboAsync
                 SetStatus($"{DeviceCombo.Items.Count} scanner(s) found.");
             }
             else
@@ -110,6 +115,7 @@ public partial class ScanDialog : Window
         }
         catch (Exception ex)
         {
+            AppLogger.Error("Scan", ex, "Error enumerating scanners");
             SetStatus($"Error enumerating scanners: {ex.Message}");
         }
         finally
@@ -190,16 +196,42 @@ public partial class ScanDialog : Window
         var device = SelectedDevice();
         if (device is null) { SetStatus("Select a scanner first."); return; }
 
-        SetStatus("Testing connection…");
+        TestBtn.IsEnabled = false;
+        ScanBtn.IsEnabled = false;
+        SetStatus("Testing connection — contacting scanner…");
         ShowProgress(true);
+
+        // Show elapsed time so the user knows it's working
+        int elapsed = 0;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        timer.Tick += (_, _) =>
+        {
+            elapsed++;
+            if (elapsed < 5)
+                SetStatus("Testing connection — contacting scanner…");
+            else if (elapsed < 20)
+                SetStatus($"Testing connection — waiting for scanner to respond ({elapsed}s)…");
+            else
+                SetStatus($"Testing connection — scanner may be asleep, still trying ({elapsed}s)…");
+        };
+        timer.Start();
+
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var (ok, msg) = await device.TestConnectionAsync(cts.Token);
             SetStatus(ok ? $"✓ {msg}" : $"✗ {msg}");
         }
-        catch (Exception ex) { SetStatus($"Connection test failed: {ex.Message}"); }
-        finally { ShowProgress(false); }
+        catch (TimeoutException) { SetStatus("✗ Connection test timed out — scanner did not respond."); }
+        catch (OperationCanceledException) { SetStatus("✗ Connection test cancelled."); }
+        catch (Exception ex) { SetStatus($"✗ Connection test failed: {ex.Message}"); }
+        finally
+        {
+            timer.Stop();
+            ShowProgress(false);
+            TestBtn.IsEnabled = true;
+            ScanBtn.IsEnabled = true;
+        }
     }
 
     // ── Scan button ───────────────────────────────────────────────────────────
@@ -225,8 +257,9 @@ public partial class ScanDialog : Window
 
         var opts = BuildOptions();
 
+        TestBtn.IsEnabled = false;
         SetButtonState(scanning: true);
-        SetStatus("Scanning…");
+        SetStatus("Scanning — connecting to scanner…");
         ShowProgress(true);
 
         OperationType = IsScanAndOcr() ? "scan-ocr" : "scan";
@@ -279,6 +312,7 @@ public partial class ScanDialog : Window
                 SetButtonState(scanning: false);
                 ShowProgress(false);
             }
+            TestBtn.IsEnabled = true;
         }
     }
 

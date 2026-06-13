@@ -75,29 +75,35 @@ public class DocxExporter : IExporter
             if (name == "Normal") continue;
             var styleId = name.Replace(" ", "");
             var isHeading = name.StartsWith("Heading ") && int.TryParse(name[8..], out _);
+            var isChar    = s.StyleType == "character";
             stylesPart.Styles.AppendChild(
-                MakeStyle(styleId, name, "Normal",
+                MakeStyle(styleId, name, isChar ? null : "Normal",
                     s.Bold  ?? isHeading,
                     s.Italic ?? false,
                     s.FontFace ?? "Arial",
-                    s.FontSize ?? (isHeading ? GetHeadingSize(name) : 24)));
+                    s.FontSize ?? (isHeading ? GetHeadingSize(name) : 24),
+                    isChar ? StyleValues.Character : StyleValues.Paragraph,
+                    s.LinkedStyle?.Replace(" ", "")));
         }
 
         stylesPart.Styles.Save();
     }
 
     private static OxStyle MakeStyle(string styleId, string name, string? basedOn,
-        bool bold, bool italic, string font, int halfPts)
+        bool bold, bool italic, string font, int halfPts,
+        StyleValues? type = null, string? linkedStyleId = null)
     {
         var style = new OxStyle
         {
-            Type    = StyleValues.Paragraph,
+            Type    = type ?? StyleValues.Paragraph,
             StyleId = styleId,
             CustomStyle = true,
         };
         style.AppendChild(new StyleName { Val = name });
         if (basedOn is not null)
             style.AppendChild(new BasedOn { Val = basedOn });
+        if (linkedStyleId is not null)
+            style.AppendChild(new LinkedStyle { Val = linkedStyleId });
 
         var rPr = new StyleRunProperties();
         if (bold)   rPr.AppendChild(new Bold());
@@ -231,6 +237,10 @@ public class DocxExporter : IExporter
     {
         var run = new OxRun();
         var rPr = new RunProperties();
+
+        // Character / linked style reference (must precede other run properties).
+        if (!string.IsNullOrEmpty(r.CharStyle))
+            rPr.AppendChild(new RunStyle { Val = r.CharStyle.Replace(" ", "") });
 
         if (r.Bold)          rPr.AppendChild(new Bold());
         if (r.Italic)        rPr.AppendChild(new Italic());

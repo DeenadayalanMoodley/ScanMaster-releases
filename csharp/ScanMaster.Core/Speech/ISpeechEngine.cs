@@ -15,6 +15,23 @@ namespace ScanMaster.Core.Speech;
 public record VoiceInfo(string Name, string Language, string Gender, string Engine);
 
 /// <summary>
+/// Controls how continuous text is split into synthesis chunks.
+/// Larger granularities reduce inter-chunk pauses at the cost of higher
+/// per-chunk start-up latency; smaller granularities give near-instant
+/// response but may produce more frequent micro-pauses.
+/// </summary>
+public enum SpeechChunkGranularity
+{
+    Character = 1,
+    Word      = 2,
+    Line      = 3,
+    Sentence  = 4,   // default
+    Paragraph = 5,
+    Page      = 6,
+    Section   = 7,
+}
+
+/// <summary>
 /// A contiguous run of document text that carries an optional voice / rate override.
 /// Offsets are character positions within the full <c>fullText</c> string passed to
 /// <see cref="ISpeechEngine.SpeakStyledAsync"/>.

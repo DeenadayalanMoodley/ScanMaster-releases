@@ -19,6 +19,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using ScanMaster.Core.Logging;
 
 namespace ScanMaster.Core.Scanning;
 
@@ -73,42 +74,70 @@ public class Wia2Scanner : IScannerDevice
     public static IEnumerable<IScannerDevice> GetDevices(string progId)
     {
         var result = new List<IScannerDevice>();
+        AppLogger.Info("Scan", "Enumerating devices via {0}…", progId);
         RunSta(() =>
         {
             dynamic? mgr = null;
             try
             {
                 var type = Type.GetTypeFromProgID(progId);
-                if (type is null) return;
+                if (type is null)
+                {
+                    AppLogger.Warn("Scan", "ProgID '{0}' is not registered on this system.", progId);
+                    return;
+                }
                 mgr = Activator.CreateInstance(type);
-                if (mgr is null) return;
+                if (mgr is null)
+                {
+                    AppLogger.Warn("Scan", "Failed to create instance of '{0}'.", progId);
+                    return;
+                }
 
                 var infos = (dynamic)mgr.DeviceInfos;
                 int count = (int)infos.Count;
+                AppLogger.Info("Scan", "DeviceInfos.Count = {0}", count);
                 for (int i = 1; i <= count; i++)
                 {
                     try
                     {
                         dynamic info = infos[i];
-                        if ((int)info.Type != 1) continue;  // 1 = scanner
-
+                        int devType = (int)info.Type;
                         string id   = (string)info.DeviceID;
                         string name = GetWiaPropertyStr(info.Properties, "Name") ?? id;
+                        AppLogger.Info("Scan", "  [{0}] Type={1} ID={2} Name={3}",
+                            i, devType, id, name);
+                        if (devType != 1) continue;  // 1 = scanner
+
                         result.Add(new Wia2Scanner(id, name, progId));
                     }
-                    catch { /* skip unreadable device */ }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("Scan", "  [{0}] Failed to read device info: {1}",
+                            i, ex.Message);
+                    }
                 }
             }
-            catch { /* COM not available or ProgID not registered */ }
+            catch (Exception ex)
+            {
+                AppLogger.Error("Scan", ex, "Device enumeration failed for '{0}'", progId);
+            }
             finally
             {
                 if (mgr is not null) TryReleaseCom(mgr);
             }
-        }, timeout: 10_000);
+        }, timeout: 30_000);
+        AppLogger.Info("Scan", "Enumeration complete: {0} device(s) found via {1}.",
+            result.Count, progId);
         return result;
     }
 
     // ── Test connection ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Optional progress callback: fired on the calling thread with a status message.
+    /// Set from UI code before calling TestConnectionAsync / ScanPageAsync.
+    /// </summary>
+    public Action<string>? ProgressReport { get; set; }
 
     public async Task<(bool Ok, string Message)> TestConnectionAsync(
         CancellationToken ct = default)
@@ -116,6 +145,7 @@ public class Wia2Scanner : IScannerDevice
         bool ok  = false;
         string msg = "";
 
+        AppLogger.Info("Scan", "TestConnection for '{0}' (ID={1})…", Name, _deviceId);
         await RunStaAsync(() =>
         {
             dynamic? mgr = null;
@@ -125,6 +155,7 @@ public class Wia2Scanner : IScannerDevice
                 if (type is null)
                 {
                     msg = $"WIA COM server '{_progId}' is not registered on this system.";
+                    AppLogger.Warn("Scan", msg);
                     return;
                 }
                 mgr = Activator.CreateInstance(type)!;
@@ -137,45 +168,61 @@ public class Wia2Scanner : IScannerDevice
                         dynamic info = infos[i];
                         if ((string)info.DeviceID != _deviceId) continue;
 
-                        // Attempt connection (do NOT probe Items — some network MFPs
-                        // restrict item enumeration until a scan is initiated)
-                        try
+                        AppLogger.Info("Scan", "Found matching device, calling Connect()…");
+
+                        // Use TryConnect with hard timeout — Connect() hangs on sleeping
+                        // network eSCL scanners and never returns.
+                        var device = TryConnect(info, ConnectTimeoutMs, out string? err);
+                        if (device is not null)
                         {
-                            dynamic _ = info.Connect();
                             ok  = true;
                             msg = "Connected — scanner is ready.";
+                            AppLogger.Info("Scan", msg);
+                            TryReleaseCom(device);
                             return;
                         }
-                        catch (COMException ex) when ((uint)ex.HResult == 0x80210005)
+
+                        // If offline, retry with increasing delays
+                        if (err == "offline")
                         {
-                            // WIA_ERROR_OFFLINE: give the network MFP one extra attempt
-                            Thread.Sleep(3_000);
-                            try
+                            AppLogger.Warn("Scan", "Device offline, retrying…");
+                            for (int retry = 0; retry < 2; retry++)
                             {
-                                dynamic _ = info.Connect();
-                                ok  = true;
-                                msg = "Connected — scanner is ready.";
-                                return;
-                            }
-                            catch (COMException ex2)
-                            {
-                                msg = FriendlyError(ex2);
-                                return;
+                                int delay = (retry + 1) * 3_000;
+                                AppLogger.Info("Scan", "  Retry {0} after {1}ms…", retry + 1, delay);
+                                Thread.Sleep(delay);
+                                device = TryConnect(info, ConnectTimeoutMs, out err);
+                                if (device is not null)
+                                {
+                                    ok  = true;
+                                    msg = "Connected — scanner is ready (after retry).";
+                                    AppLogger.Info("Scan", msg);
+                                    TryReleaseCom(device);
+                                    return;
+                                }
+                                if (err != "offline") break; // different error, stop retrying
                             }
                         }
-                        catch (COMException ex)
-                        {
-                            msg = FriendlyError(ex);
-                            return;
-                        }
+
+                        msg = err ?? "Scanner is offline. Check that it is powered on and connected to the network.";
+                        AppLogger.Warn("Scan", "TestConnection failed: {0}", msg);
+                        return;
                     }
-                    catch { /* skip */ }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("Scan", "Skip device [{0}]: {1}", i, ex.Message);
+                    }
                 }
                 msg = "Device not found in WIA device list.";
+                AppLogger.Warn("Scan", msg);
             }
-            catch (Exception ex) { msg = ex.Message; }
+            catch (Exception ex)
+            {
+                msg = ex.Message;
+                AppLogger.Error("Scan", ex, "TestConnection error");
+            }
             finally { if (mgr is not null) TryReleaseCom(mgr); }
-        }, timeoutMs: 35_000, ct: ct);
+        }, timeoutMs: 90_000, ct: ct);
 
         return (ok, msg);
     }
@@ -298,6 +345,7 @@ public class Wia2Scanner : IScannerDevice
 
     private byte[] ScanSync(ScanOptions opts)
     {
+        AppLogger.Info("Scan", "ScanSync: DPI={0} Color={1} Device='{2}'", opts.Dpi, opts.ColorMode, Name);
         dynamic? mgr    = null;
         dynamic? device = null;
         try
@@ -313,24 +361,59 @@ public class Wia2Scanner : IScannerDevice
                 try
                 {
                     dynamic info = infos[i];
-                    if ((string)info.DeviceID == _deviceId)
-                    { device = info.Connect(); break; }
+                    if ((string)info.DeviceID != _deviceId) continue;
+
+                    AppLogger.Info("Scan", "Connecting to device…");
+                    device = TryConnect(info, ConnectTimeoutMs, out string? err);
+
+                    if (device is not null)
+                    {
+                        AppLogger.Info("Scan", "Connected.");
+                    }
+                    else if (err == "offline")
+                    {
+                        // Network device may be asleep — retry
+                        AppLogger.Warn("Scan", "Device offline, retrying…");
+                        for (int retry = 0; retry < 2 && device is null; retry++)
+                        {
+                            int delay = (retry + 1) * 3_000;
+                            AppLogger.Info("Scan", "  Retry {0} after {1}ms…", retry + 1, delay);
+                            Thread.Sleep(delay);
+                            device = TryConnect(info, ConnectTimeoutMs, out err);
+                            if (device is not null)
+                                AppLogger.Info("Scan", "  Retry {0} succeeded.", retry + 1);
+                        }
+                    }
+
+                    if (device is null)
+                        throw new InvalidOperationException(
+                            err ?? "Scanner is offline. Check that it is powered on and connected to the network.");
+                    break;
                 }
-                catch { }
+                catch (InvalidOperationException) { throw; }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("Scan", ex, "Failed to connect to device [{0}]", i);
+                }
             }
 
             if (device is null)
                 throw new InvalidOperationException($"Cannot connect to scanner '{Name}'.");
 
             var item = FindScanItem(device);
+            AppLogger.Info("Scan", "Setting DPI and color mode…");
             SetPropById(item.Properties, PropXRes,     opts.Dpi);
             SetPropById(item.Properties, PropYRes,     opts.Dpi);
             SetPropById(item.Properties, PropDataType, ColorModeValue(opts.ColorMode));
 
-            return TransferPage(item);
+            AppLogger.Info("Scan", "Transferring image…");
+            var bytes = TransferPage(item);
+            AppLogger.Info("Scan", "Transfer complete: {0} bytes.", bytes.Length);
+            return bytes;
         }
         catch (COMException ex)
         {
+            AppLogger.Error("Scan", ex, "ScanSync COM error: {0}", FriendlyError(ex));
             throw new InvalidOperationException(FriendlyError(ex), ex);
         }
         finally
@@ -386,28 +469,66 @@ public class Wia2Scanner : IScannerDevice
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    // WIA_IPA_ITEM_FLAGS property ID — used to check if an item supports transfer.
+    const int PropItemFlags = 4101;  // WIA_IPA_ITEM_FLAGS
+    const int WiaItemTransfer = 0x10;  // WiaItemFlag: Transfer
+
     private static dynamic FindScanItem(dynamic device)
     {
         try
         {
             dynamic items = device.Items;
             int count = (int)items.Count;
+            AppLogger.Info("Scan", "FindScanItem: device has {0} item(s).", count);
+
+            // First pass: look for an item with Transfer flag via WIA_IPA_ITEM_FLAGS property
             for (int i = 1; i <= count; i++)
             {
                 try
                 {
                     dynamic item = items[i];
-                    if (((int)item.ItemType & 0x10) != 0)  // WIA flag: Image
+                    int flags = GetPropInt(item.Properties, PropItemFlags, 0);
+                    AppLogger.Info("Scan", "  Item[{0}] flags=0x{1:X}", i, flags);
+                    if ((flags & WiaItemTransfer) != 0)
+                    {
+                        AppLogger.Info("Scan", "  → Using item[{0}] (Transfer flag set).", i);
                         return item;
+                    }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("Scan", "  Item[{0}] error: {1}", i, ex.Message);
+                }
             }
-            return items[1];  // fallback: first item
+
+            AppLogger.Info("Scan", "  → Falling back to item[1].");
+            return items[1];
         }
         catch (Exception ex)
         {
+            AppLogger.Error("Scan", ex, "FindScanItem failed");
             throw new InvalidOperationException("No scan item found on device.", ex);
         }
+    }
+
+    private static int GetPropInt(dynamic props, int propId, int fallback)
+    {
+        try
+        {
+            int count = (int)props.Count;
+            for (int i = 1; i <= count; i++)
+            {
+                try
+                {
+                    dynamic prop = props[i];
+                    if ((int)prop.PropertyID == propId)
+                        return (int)prop.Value;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return fallback;
     }
 
     private static byte[] TransferPage(dynamic item)
@@ -490,6 +611,54 @@ public class Wia2Scanner : IScannerDevice
     private static void TryReleaseCom(object obj)
     {
         try { Marshal.ReleaseComObject(obj); } catch { }
+    }
+
+    // ── Connect with hard timeout ─────────────────────────────────────────────
+    // WIA Connect() on eSCL/network scanners can hang indefinitely when the
+    // device is asleep.  This helper runs Connect() on a throwaway STA thread
+    // and abandons it if it doesn't complete within the deadline.
+
+    private const int ConnectTimeoutMs = 20_000; // 20 s — generous for network wake
+
+    /// <summary>
+    /// Attempt info.Connect() with a hard timeout.  Returns the connected device
+    /// or null if it timed out / failed.  <paramref name="error"/> is set on failure.
+    /// </summary>
+    private static dynamic? TryConnect(dynamic info, int timeoutMs, out string? error)
+    {
+        dynamic? result = null;
+        string?  err    = null;
+
+        var done = new ManualResetEventSlim(false);
+        var t = new Thread(() =>
+        {
+            try
+            {
+                result = info.Connect();
+            }
+            catch (COMException ex)
+            {
+                err = ((uint)ex.HResult == 0x80210005)
+                    ? "offline"  // sentinel for retry logic
+                    : FriendlyError(ex);
+            }
+            catch (Exception ex) { err = ex.Message; }
+            finally { done.Set(); }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+
+        if (!done.Wait(timeoutMs))
+        {
+            AppLogger.Warn("Scan", "Connect() did not return within {0}s — scanner appears unreachable.",
+                timeoutMs / 1000);
+            error = "Scanner did not respond — it may be asleep, powered off, or unreachable on the network.";
+            return null;
+        }
+
+        error = err;
+        return result;
     }
 
     // ── STA thread helpers ────────────────────────────────────────────────────

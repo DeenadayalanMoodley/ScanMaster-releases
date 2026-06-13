@@ -53,6 +53,8 @@ public static class FeatureRegistry
         new FeatureDefinition("view.prev_document",   "Ctrl+Shift+Tab",  "Previous document tab",  "View"),
         new FeatureDefinition("view.next_pane",       "F6",              "Next panel",             "View"),
         new FeatureDefinition("view.prev_pane",       "Shift+F6",        "Previous panel",         "View"),
+        new FeatureDefinition("view.styles_pane",     "Ctrl+Alt+Shift+S","Toggle Styles pane",     "View"),
+        new FeatureDefinition("view.read_status_bar", "",                "Read status bar",        "View"),
 
         // Insert
         new FeatureDefinition("insert.page_break",    "Ctrl+Return",     "Insert page break",      "Insert"),
@@ -80,6 +82,7 @@ public static class FeatureRegistry
         new FeatureDefinition("format.font",          "",                "Font dialog",            "Format"),
         new FeatureDefinition("format.paragraph",     "",                "Paragraph dialog",       "Format"),
         new FeatureDefinition("format.styles",        "",                "Styles dialog",          "Format"),
+        new FeatureDefinition("format.apply_style",   "Ctrl+Shift+Y",    "Apply style (focus box)","Format"),
         new FeatureDefinition("format.bullets",       "",                "Bullets/numbering",      "Format"),
 
         // Pages

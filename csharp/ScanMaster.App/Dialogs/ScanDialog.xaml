@@ -68,9 +68,8 @@
                             <ComboBox x:Name="DriverCombo" Margin="0,0,0,8"
                                       SelectionChanged="Driver_SelectionChanged"
                                       AutomationProperties.Name="Scanner driver">
-                                <ComboBoxItem Content="WIA Default (recommended)" Tag="wia-default" IsSelected="True" />
-                                <ComboBoxItem Content="WIA 1.0 (legacy devices)" Tag="wia1" />
-                                <ComboBoxItem Content="WIA 2.0" Tag="wia2" />
+                                <ComboBoxItem Content="WIA (recommended)" Tag="wia-default" IsSelected="True" />
+                                <ComboBoxItem Content="eSCL (network scanners)" Tag="escl" />
                                 <ComboBoxItem Content="TWAIN" Tag="twain" />
                             </ComboBox>
                             <Label Content="De_vice:" Padding="0,0,0,2" />
@@ -81,7 +80,7 @@
                                 <Button Content="_Refresh" Width="80" Margin="0,0,8,0"
                                         Click="Refresh_Click"
                                         AutomationProperties.Name="Refresh device list" />
-                                <Button Content="_Test Connection" Width="120"
+                                <Button x:Name="TestBtn" Content="_Test Connection" Width="120"
                                         Click="Test_Click"
                                         AutomationProperties.Name="Test connection" />
                             </StackPanel>

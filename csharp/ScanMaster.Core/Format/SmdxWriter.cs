@@ -108,6 +108,10 @@ public static class SmdxWriter
     {
         var e = new XElement(_ns + "style", Attr("name", s.Name));
         if (s.BasedOn     is not null) e.Add(Attr("based-on",    s.BasedOn));
+        if (s.StyleType   != "paragraph") e.Add(Attr("style-type", s.StyleType));
+        if (s.LinkedStyle is not null) e.Add(Attr("linked-style", s.LinkedStyle));
+        if (s.Hidden)                  e.Add(Attr("hidden",      "true"));
+        if (!s.QuickStyle)             e.Add(Attr("quick-style", "false"));
         if (s.Bold        is not null) e.Add(Attr("bold",        s.Bold.Value ? "true" : "false"));
         if (s.Italic      is not null) e.Add(Attr("italic",      s.Italic.Value ? "true" : "false"));
         if (s.Underline   is not null) e.Add(Attr("underline",   s.Underline.Value ? "true" : "false"));
@@ -217,6 +221,7 @@ public static class SmdxWriter
     private static XElement BuildRun(Run r)
     {
         var e = new XElement(_ns + "run");
+        if (r.CharStyle  is not null) e.Add(Attr("char-style", r.CharStyle));
         if (r.Bold)          e.Add(Attr("bold",          "true"));
         if (r.Italic)        e.Add(Attr("italic",        "true"));
         if (r.Underline)     e.Add(Attr("underline",     "true"));

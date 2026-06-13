@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:editor="clr-namespace:ScanMaster.App.Editor"
         xmlns:views="clr-namespace:ScanMaster.App.Views"
+        xmlns:controls="clr-namespace:ScanMaster.App.Controls"
         Title="ScanMaster" Height="700" Width="1100"
         AutomationProperties.Name="ScanMaster Word Processor"
         Closing="Window_Closing"
@@ -128,6 +129,7 @@
                 <MenuItem Header="_Normal Size"        InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
                 <Separator />
                 <MenuItem Header="_Navigation"         IsCheckable="True" x:Name="MenuOutline"     Click="MenuOutline_Click"   />
+                <MenuItem Header="St_yles Pane"        IsCheckable="True" x:Name="MenuStylesPane" Click="MenuStylesPane_Click" />
                 <Separator />
                 <MenuItem Header="_Accessibility Template">
                     <!-- D L Y H S -->
@@ -385,19 +387,13 @@
                 <TextBlock TextDecorations="Underline">U</TextBlock>
             </ToggleButton>
             <Separator />
-            <ComboBox x:Name="StyleCombo" Width="140"
-                      AutomationProperties.Name="Paragraph Style"
-                      SelectionChanged="StyleCombo_SelectionChanged">
-                <ComboBoxItem Content="Normal"    />
-                <ComboBoxItem Content="Heading 1" />
-                <ComboBoxItem Content="Heading 2" />
-                <ComboBoxItem Content="Heading 3" />
-                <ComboBoxItem Content="Heading 4" />
-                <ComboBoxItem Content="Heading 5" />
-                <ComboBoxItem Content="Heading 6" />
-                <ComboBoxItem Content="Quote"     />
-                <ComboBoxItem Content="Code"      />
-            </ComboBox>
+            <!-- Apply Styles box: editable + type-ahead, populated from the
+                 document's styles (Word's "Apply Styles" combo). -->
+            <ComboBox x:Name="StyleCombo" Width="160" IsEditable="True"
+                      IsTextSearchEnabled="True"
+                      AutomationProperties.Name="Style"
+                      SelectionChanged="StyleCombo_SelectionChanged"
+                      KeyDown="StyleCombo_KeyDown" />
             <Separator />
             <TextBlock VerticalAlignment="Center" Margin="4,0">Zoom:</TextBlock>
             <ComboBox x:Name="ZoomCombo" Width="70" IsEditable="True"
@@ -412,86 +408,104 @@
             </ComboBox>
         </ToolBar>
 
-        <!-- ===== Status bar =============================================== -->
-        <!--
-            AutomationProperties.Name is kept empty here; it is set dynamically in
-            UpdateStatusBarName() so that NVDA+End (read status bar) reads the full
-            live status text instead of a static label.
-            Focusable="True" lets F6 land here; NVDA can then use standard review
-            commands to read the individual items.
-        -->
-        <StatusBar x:Name="MainStatusBar" DockPanel.Dock="Bottom"
-                   Focusable="True" KeyboardNavigation.TabIndex="100">
-            <StatusBarItem>
-                <TextBlock x:Name="StatusPage"  Text="Page 1 of 1"
-                           AutomationProperties.LiveSetting="Polite" />
-            </StatusBarItem>
-            <Separator />
-            <StatusBarItem>
-                <TextBlock x:Name="StatusStyle" Text="Normal"
-                           AutomationProperties.LiveSetting="Assertive" />
-            </StatusBarItem>
-            <Separator />
-            <StatusBarItem>
-                <TextBlock x:Name="StatusWords" Text="0 words" />
-            </StatusBarItem>
-            <Separator />
-            <StatusBarItem>
-                <TextBlock x:Name="StatusSpeech" Text="" />
-            </StatusBarItem>
-            <Separator />
-            <StatusBarItem>
-                <TextBlock x:Name="StatusFile"  Text="Ready"
-                           AutomationProperties.LiveSetting="Polite" />
-            </StatusBarItem>
-        </StatusBar>
+        <!-- ===== Content + status bar ====================================
+             Wrapped in a 2-row grid so the status bar is the LAST child of its
+             parent (row 1) while the main content fills row 0. This, combined
+             with AccessibleStatusBar advertising the UIA StatusBar control type,
+             lets NVDA's "report status bar" (NVDA+End) locate it. -->
+        <Grid x:Name="RootContentGrid">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-        <!-- ===== Main area: sidebar + tabs + outline ====================== -->
-        <!-- Columns: 0=sidebar 1=sidebar-splitter 2=content 3=outline-splitter 4=outline -->
-        <Grid x:Name="MainGrid">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="160" MinWidth="0" />
-                <ColumnDefinition Width="4" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="4" />
-                <ColumnDefinition Width="0"  MinWidth="0" />
-            </Grid.ColumnDefinitions>
+            <!-- Main area: sidebar + tabs + outline + styles pane
+                 Columns: 0=sidebar 1=splitter 2=content 3=splitter 4=outline
+                          5=splitter 6=styles-pane -->
+            <Grid x:Name="MainGrid" Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="160" MinWidth="0" />
+                    <ColumnDefinition Width="4" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="4" />
+                    <ColumnDefinition Width="0"  MinWidth="0" />
+                    <ColumnDefinition Width="4" />
+                    <ColumnDefinition Width="0"  MinWidth="0" />
+                </Grid.ColumnDefinitions>
 
-            <!-- Page sidebar -->
-            <Border Grid.Column="0" x:Name="SidebarBorder"
-                    BorderBrush="#CCCCCC" BorderThickness="0,0,1,0">
-                <ListBox x:Name="PageSidebar"
-                         AutomationProperties.Name="Pages"
-                         SelectionChanged="PageSidebar_SelectionChanged">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Margin="2">
-                                <Image Source="{Binding Thumbnail}" Width="120" Height="160"
-                                       Stretch="Uniform" />
-                                <TextBlock Text="{Binding Label}" TextAlignment="Center" FontSize="10" />
-                            </StackPanel>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </Border>
+                <!-- Page sidebar -->
+                <Border Grid.Column="0" x:Name="SidebarBorder"
+                        BorderBrush="#CCCCCC" BorderThickness="0,0,1,0">
+                    <ListBox x:Name="PageSidebar"
+                             AutomationProperties.Name="Pages"
+                             SelectionChanged="PageSidebar_SelectionChanged">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="2">
+                                    <Image Source="{Binding Thumbnail}" Width="120" Height="160"
+                                           Stretch="Uniform" />
+                                    <TextBlock Text="{Binding Label}" TextAlignment="Center" FontSize="10" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Border>
 
-            <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch"
-                          AutomationProperties.Name="Sidebar splitter" />
+                <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch"
+                              AutomationProperties.Name="Sidebar splitter" />
 
-            <!-- Document tabs -->
-            <TabControl Grid.Column="2" x:Name="DocumentTabs"
-                        AutomationProperties.Name="Documents"
-                        SelectionChanged="DocumentTabs_SelectionChanged" />
+                <!-- Document tabs -->
+                <TabControl Grid.Column="2" x:Name="DocumentTabs"
+                            AutomationProperties.Name="Documents"
+                            SelectionChanged="DocumentTabs_SelectionChanged" />
 
-            <GridSplitter Grid.Column="3" Width="4" HorizontalAlignment="Stretch"
-                          x:Name="OutlineSplitter" IsEnabled="False"
-                          AutomationProperties.Name="Navigation splitter" />
+                <GridSplitter Grid.Column="3" Width="4" HorizontalAlignment="Stretch"
+                              x:Name="OutlineSplitter" IsEnabled="False"
+                              AutomationProperties.Name="Navigation splitter" />
 
-            <!-- Navigation panel -->
-            <Border Grid.Column="4" x:Name="OutlineBorder"
-                    BorderBrush="#CCCCCC" BorderThickness="1,0,0,0">
-                <views:OutlinePanel x:Name="OutlinePanelCtrl" />
-            </Border>
+                <!-- Navigation panel -->
+                <Border Grid.Column="4" x:Name="OutlineBorder"
+                        BorderBrush="#CCCCCC" BorderThickness="1,0,0,0">
+                    <views:OutlinePanel x:Name="OutlinePanelCtrl" />
+                </Border>
+
+                <GridSplitter Grid.Column="5" Width="4" HorizontalAlignment="Stretch"
+                              x:Name="StylesSplitter" IsEnabled="False"
+                              AutomationProperties.Name="Styles pane splitter" />
+
+                <!-- Styles task pane -->
+                <Border Grid.Column="6" x:Name="StylesPaneBorder"
+                        BorderBrush="#CCCCCC" BorderThickness="1,0,0,0">
+                    <views:StylesPane x:Name="StylesPaneCtrl" />
+                </Border>
+            </Grid>
+
+            <!-- ===== Status bar (last child of RootContentGrid) =========== -->
+            <controls:AccessibleStatusBar x:Name="MainStatusBar" Grid.Row="1"
+                       Focusable="True" KeyboardNavigation.TabIndex="100">
+                <StatusBarItem>
+                    <TextBlock x:Name="StatusPage"  Text="Page 1 of 1"
+                               AutomationProperties.LiveSetting="Polite" />
+                </StatusBarItem>
+                <Separator />
+                <StatusBarItem>
+                    <TextBlock x:Name="StatusStyle" Text="Normal"
+                               AutomationProperties.LiveSetting="Assertive" />
+                </StatusBarItem>
+                <Separator />
+                <StatusBarItem>
+                    <TextBlock x:Name="StatusWords" Text="0 words" />
+                </StatusBarItem>
+                <Separator />
+                <StatusBarItem>
+                    <TextBlock x:Name="StatusSpeech" Text="" />
+                </StatusBarItem>
+                <Separator />
+                <StatusBarItem>
+                    <TextBlock x:Name="StatusFile"  Text="Ready"
+                               AutomationProperties.LiveSetting="Polite" />
+                </StatusBarItem>
+            </controls:AccessibleStatusBar>
         </Grid>
     </DockPanel>
 </Window>

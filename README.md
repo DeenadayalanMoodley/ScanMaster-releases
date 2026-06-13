@@ -2,47 +2,61 @@
 
 **Accessible Scanning & Word Processor for Windows**
 
-Scan Master is a full-featured, accessible desktop word processor and document scanner built with Python and wxPython. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides native Windows RICHEDIT50W editing, WIA scanner integration, OCR, and SAPI5/WinRT speech.
+Scan Master is a full-featured, accessible desktop word processor and document scanner. The application has been rewritten in C# (.NET 8) with WPF for true WYSIWYG editing and native UIA accessibility. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides WPF FlowDocument editing, WIA/eSCL/TWAIN scanner integration, OCR, and SAPI5/WinRT speech.
 
 ---
 
 ## Features
 
 ### Document Editing
-- Native RICHEDIT50W editor — full UIA/MSAA/ITextProvider support for Narrator, NVDA, and JAWS
+- WPF FlowDocument editor with full UIA Text Pattern 2.0 support for Narrator, NVDA, and JAWS
 - Complete character and paragraph formatting (bold, italic, underline, strikethrough, font, colour, alignment, indentation, spacing, bullets, numbered lists, superscript, subscript)
-- Named styles (Normal, Heading 1–6, Quote, Code) plus user-creatable custom styles
+- Named styles (Normal, Heading 1-6, Quote, Code) plus user-creatable custom styles via Styles Manager
 - Tables, footnotes, endnotes, hyperlinks, inline images, symbols, tab stops
+- Borders and shading on paragraphs
+- Language assignment per text selection
 - Unlimited undo/redo
-- Bookmarks, annotations, comments (Review menu)
-- Change case, sort lines, clip list, paste special, date/time insertion, equation symbols
+- Bookmarks, comments with resolve/navigate/manage
+- Change case, sort lines, clip list with categories, paste special, date/time insertion, equation symbols
+- Insert Object dialog (files, horizontal rules, fields)
 
 ### Document Formats
-- **Native format:** `.smdx` — ZIP container with `document.xml` (DOM-based), images, and XSLT templates
-- **Legacy format:** `.smf` — original Scan Master ZIP format (fully supported for read and write)
-- **Import:** EPUB, DOCX (faithful layout), ODT, RTF, HTML, Markdown, plain text, PDF (text or OCR), CHM, ZIP archives
-- **Export:** SMDX, SMF, EPUB 3, DOCX, ODT, HTML5, RTF, Markdown, plain text, PDF
+- **Native format:** `.smdx` -- ZIP container with `document.xml` (DOM-based), images, and XSLT templates
+- **Legacy format:** `.smf` -- original Scan Master ZIP format (fully supported for read and write)
+- **Import:** EPUB, DOCX, DOC (via Pandoc), ODT, RTF, HTML, Markdown, plain text, PDF (text or OCR), CHM, ZIP archives
+- **Export/Save As:** SMDX, EPUB 3, DOCX, ODT, HTML5, RTF, Markdown, plain text, PDF
 
 ### Scanning and OCR
-- WIA scanner integration — single page, ADF multi-page, manual multi-page, timed countdown
+- WIA scanner integration -- single page, ADF multi-page, manual multi-page, timed countdown
+- eSCL (AirPrint Scan / Mopria) -- direct HTTP scanning for network scanners, HTTPS/HTTP fallback
+- TWAIN support via NTwain
 - Background scanning (non-blocking; main window remains usable during scan)
-- OCR engines: **Tesseract** (bundled in `tools/`), **Windows OCR** (WinRT, no install required), **PaddleOCR** (when installed from source)
+- Camera capture via Windows MediaCapture API
+- OCR engines: **Tesseract** (bundled in `tools/`), **Windows OCR** (WinRT, no install required), **PaddleOCR** (optional)
+- OCR Language Manager for Tesseract traineddata files
 - Image preprocessing: deskew, despeckle, contrast enhancement, auto-rotate, rotation, watermark removal
 
 ### Speech (SAPI5 + WinRT)
-- SAPI5 TTS — reads by character, word, line, sentence, paragraph, page, or all
-- WinRT OneCore TTS — access to modern neural voices (Aria, Jenny, Guy) on Windows 10+
+- SAPI5 TTS -- reads by character, word, line, sentence, paragraph, page, or all
+- WinRT OneCore TTS -- access to modern neural voices (Aria, Jenny, Guy) on Windows 10+
 - Speech Rate, Volume, and Pitch submenus (with absolute-set dialogs)
 - SSML tag insertion (prosody, voice, emphasis, break, phoneme, say-as, lang, mark)
-- Element-based speech styling — assign a distinct voice/rate/volume/pitch per document style (Heading 1, Heading 2, Body Text, etc.)
+- Element-based speech styling -- assign a distinct voice/rate/volume/pitch per document style
 - Pronunciation dictionary (global, engine, language, and voice scopes)
-- Multi-lingual SSML generation with per-run language switching
+
+### Tools
+- Spell checker with Hunspell dictionaries
+- Grammar checker -- LanguageTool API integration with built-in fallback checks
+- AI Assistant -- OpenAI-compatible API with quick actions (summarise, simplify, formalise, expand, translate)
+- Clips -- reusable text snippets with categories and search, persistent JSON storage
+- Autocorrect with configurable rules
+- Dictionary lookup (Merriam-Webster)
 
 ### Accessibility Templates
-- Screen Reader — linearises tables, adds image captions, removes decorative elements
-- Low Vision — large font (18pt+), high contrast, 2× line spacing
-- Dyslexia Friendly — extra letter spacing, pastel background
-- High Contrast — black background, white text
+- Screen Reader -- linearises tables, adds image captions, removes decorative elements
+- Low Vision -- large font (18pt+), high contrast, 2x line spacing
+- Dyslexia Friendly -- extra letter spacing, pastel background
+- High Contrast -- black background, white text
 
 ### Keyboard Manager
 - Every feature registered by name with a default chord
@@ -50,42 +64,25 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - Conflict detection, profile management, per-profile activation
 
 ### Portability
-- Runs from USB drive with no Python installation required
-- No registry writes; all configuration in `preferences.db` next to the executable
-- `python build.py` produces a self-contained `dist/Scan Master/` folder with bundled Tesseract
+- Framework-dependent publish to a single folder
+- No registry writes; all configuration in `scan_master.db` next to the executable
+- Clips stored in `clips.json` next to the executable
 
 ---
 
 ## Requirements
 
 - Windows 10 or Windows 11
-- Python 3.9+
-- wxPython 4.2+
-
-Install dependencies:
-
-```
-pip install -r requirements.txt
-```
-
-Run from source:
-
-```
-python main.py
-```
+- .NET 8 Runtime
 
 ---
 
-## Building a Portable Executable
+## Building
 
 ```
-python build.py
+cd csharp/ScanMaster.App
+dotnet publish -c Release -o <output-dir> --self-contained false
 ```
-
-Output: `dist/Scan Master/Scan Master.exe` (27 MB EXE + bundled tools)
-
-> PaddleOCR and PyTorch are excluded from the bundle (they crash PyInstaller's analysis);
-> Tesseract (bundled) and Windows OCR (WinRT, built-in) provide full OCR coverage in the exe.
 
 ---
 
@@ -96,50 +93,42 @@ Place optional binaries in `tools/` to enable features without a system-wide ins
 | Tool | Path | Feature |
 |------|------|---------|
 | Tesseract | `tools/tesseract/tesseract.exe` | OCR |
-| Pandoc | `tools/pandoc.exe` | DOCX/ODT/MD/PDF import/export |
+| Tesseract Languages | `tools/tesseract/tessdata/*.traineddata` | OCR language packs |
+| Pandoc | `tools/pandoc.exe` | DOC/ODT import via Pandoc |
+| TWAIN DSM | `twaindsm.dll` (next to exe) | TWAIN scanner support |
 
 ---
 
 ## Project Structure
 
 ```
-scan_master/
-  app.py              Scan Master wx.App entry point
-  main_frame.py       MainFrame (menus, handlers, multi-tab)
-  document.py         Scan MasterDocument model (pages, images, RTF)
-  document_view.py    DocumentView per-tab widget
-  dom.py              XML DOM (Document > Page > Block > Run)
-  editor.py           Scan MasterEditor (RICHEDIT50W wrapper)
-  speech_engine.py    SAPI5 + WinRT TTS engines
-  importer.py         Unified import dispatcher
-  exporter.py         Unified export dispatcher
-  dialogs.py          All dialogs
-  menubar.py          Menu/toolbar construction
-  ids.py              wx ID constants
-  keyboard_manager.py Feature registry and key dispatch
-  db.py               SQLite database layer
-  ocr_utils.py        Tesseract / Windows OCR / PaddleOCR
-  scan_utils.py       WIA scanner + camera capture
-  styles.py           Named style registry
-  templates/          Built-in XSLT accessibility stylesheets
-  splash.py           Startup splash screen
-docs/
-  PRD.md              Product Requirements Document
-  QA.md               QA checklist and screen reader test matrix
-help/
-  *.html              Bundled HTML help files
-tools/
-  tesseract/          Bundled Tesseract binary and tessdata
-main.py               Entry point
-build.py              PyInstaller build helper
-scan_master.spec          PyInstaller spec
-requirements.txt      Python dependencies
+csharp/
+  ScanMaster.sln
+  ScanMaster.Core/          Core library (DOM, import/export, scanning, OCR, speech, preferences)
+    Dom/                    Document object model (Document/Page/Block/Run/Style/Comment)
+    Import/                 Format importers (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, CHM, etc.)
+    Export/                 Format exporters (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, ODT)
+    Scanning/               Scanner backends (WIA, eSCL, TWAIN)
+    Ocr/                    OCR engines (Windows OCR, Tesseract, PaddleOCR)
+    Speech/                 TTS engines (SAPI5, WinRT)
+    Clips/                  Reusable text snippets store
+    Preferences/            SQLite preferences database
+    Spelling/               Hunspell spell checker
+    Logging/                Application logger
+  ScanMaster.App/           WPF application
+    MainWindow.xaml/.cs     Main window with menus, toolbar, status bar, multi-tab
+    Views/                  DocumentView, OutlinePanel
+    Editor/                 ScanMasterRichTextBox (FlowDocument editor)
+    Dialogs/                All dialog windows (30+ dialogs)
+    Themes/                 DocumentStyles.xaml (named WPF styles for WYSIWYG)
+  ScanMaster.Accessibility/ Custom AutomationPeer for heading level announcement
+  ScanMaster.Tests/         xUnit tests
 ```
 
 ---
 
 ## Licence
 
-Copyright © 2026 Deenadayalan Moodley. All rights reserved.
+Copyright 2026 Deenadayalan Moodley. All rights reserved.
 
 See [LICENSE](LICENSE) for details.

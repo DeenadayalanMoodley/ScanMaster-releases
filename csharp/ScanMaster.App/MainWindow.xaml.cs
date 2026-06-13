@@ -24,6 +24,7 @@ using ScanMaster.Core.Preferences;
 using ScanMaster.Core.Scanning;
 using ScanMaster.Core.Speech;
 using ScanMaster.Core.Logging;
+using ScanMaster.Core.Clips;
 using ScanMaster.App.Speech;
 
 // Alias DOM types that clash with WPF types
@@ -47,6 +48,8 @@ public partial class MainWindow : Window
     private readonly SpeechHighlighter  _highlighter  = new();
     private readonly SpellChecker       _spellChecker = new();
     private readonly AutocorrectManager _autocorrect  = new();
+    private readonly CommentStore       _commentStore = new();
+    private ClipStore?                  _clipStore;
     private KeyboardManager?            _keyboard;
     private CancellationTokenSource?    _speechCts;
     private FindReplaceDialog?          _findDlg;
@@ -120,6 +123,9 @@ public partial class MainWindow : Window
     // Format
     public ICommand ParagraphStyleCommand   { get; }
     public ICommand StylesDialogCommand     { get; }
+    public ICommand ApplyStyleFocusCommand  { get; }
+    public ICommand StylesPaneToggleCommand { get; }
+    public ICommand ReadStatusBarCommand    { get; }
     public ICommand FontDialogCommand       { get; }
     public ICommand ParagraphDialogCommand  { get; }
     public ICommand StrikethroughCommand    { get; }
@@ -273,7 +279,7 @@ public partial class MainWindow : Window
         InsertSpecialCharCommand= Cmd(_ => ShowSymbolDialog());
         InsertHyperlinkCommand  = Cmd(_ => InsertHyperlink());
         InsertEquationCommand   = Cmd(_ => ShowSymbolDialog());  // reuses symbol picker
-        InsertObjectCommand     = Cmd(_ => StubDialog("Insert Object"));
+        InsertObjectCommand     = Cmd(_ => ShowInsertObject());
         InsertFootnoteCommand   = Cmd(_ => InsertNote("Footnote"));
         InsertEndnoteCommand    = Cmd(_ => InsertNote("Endnote"));
         InsertHeaderFooterCommand= Cmd(_ => ShowHeaderFooter());
@@ -284,7 +290,10 @@ public partial class MainWindow : Window
         ManageBookmarksCommand  = Cmd(_ => BookmarkManage());
         // Format
         ParagraphStyleCommand   = Cmd(_ => ApplyStyleFromCombo());
-        StylesDialogCommand     = Cmd(_ => StubDialog("Styles Manager — coming soon"));
+        StylesDialogCommand     = Cmd(_ => ShowStylesManager());
+        ApplyStyleFocusCommand  = Cmd(_ => FocusStyleCombo());
+        StylesPaneToggleCommand = Cmd(_ => { MenuStylesPane.IsChecked = !MenuStylesPane.IsChecked; ToggleStylesPane(); });
+        ReadStatusBarCommand    = Cmd(_ => ReadStatusBar());
         FontDialogCommand       = Cmd(_ => ShowFontDialog());
         ParagraphDialogCommand  = Cmd(_ => ShowParagraphDialog());
         StrikethroughCommand    = Cmd(_ => ToggleStrikethrough());
@@ -355,27 +364,27 @@ public partial class MainWindow : Window
         ScanAfterCommand        = Cmd(_ => ScanAtPosition("after"));
         ScanAtBeginCommand      = Cmd(_ => ScanAtPosition("begin"));
         ScanAtEndCommand        = Cmd(_ => ScanAtPosition("end"));
-        CameraCommand           = Cmd(_ => StubDialog("Camera Capture — coming soon"));
+        CameraCommand           = Cmd(_ => ShowCameraCapture());
         OcrPageCommand          = Cmd(_ => OcrCurrentPage());
         OcrAllCommand           = Cmd(_ => OcrAllPages());
         OcrLanguageManagerCommand= Cmd(_ => ShowOcrLanguageManager());
         // Tools
         SpellCheckCommand       = Cmd(_ => ShowSpellCheck());
-        GrammarCommand          = Cmd(_ => StubDialog("Grammar — requires LanguageTool server"));
+        GrammarCommand          = Cmd(_ => ShowGrammarCheck());
         DictionaryLookupCommand = Cmd(_ => ShowDictionaryLookup());
         AutocorrectCommand      = Cmd(_ => ShowAutocorrect());
-        AiAssistantCommand      = Cmd(_ => StubDialog("AI Assistant — coming soon"));
+        AiAssistantCommand      = Cmd(_ => ShowAiAssistant());
         SortLinesCommand        = Cmd(_ => SortLines());
-        ClipsInsertCommand      = Cmd(_ => StubDialog("Clip List — coming soon"));
-        ClipsManageCommand      = Cmd(_ => StubDialog("Manage Clips — coming soon"));
+        ClipsInsertCommand      = Cmd(_ => ShowClipsInsert());
+        ClipsManageCommand      = Cmd(_ => ShowClipsManage());
         KeyboardManagerCommand  = Cmd(_ => ShowKeyboardManager());
         OcrSettingsCommand      = Cmd(_ => ShowPreferences());
         PreferencesCommand      = Cmd(_ => ShowPreferences());
         // Review
-        CommentInsertCommand    = Cmd(_ => StubDialog("Insert Comment — coming soon"));
-        CommentNextCommand      = Cmd(_ => StubDialog("Next Comment — coming soon"));
-        CommentPrevCommand      = Cmd(_ => StubDialog("Previous Comment — coming soon"));
-        CommentListCommand      = Cmd(_ => StubDialog("Manage Comments — coming soon"));
+        CommentInsertCommand    = Cmd(_ => InsertComment());
+        CommentNextCommand      = Cmd(_ => NavigateComment(forward: true));
+        CommentPrevCommand      = Cmd(_ => NavigateComment(forward: false));
+        CommentListCommand      = Cmd(_ => ShowCommentsManager());
         // Help
         HelpCommand             = Cmd(_ => ShowHelp());
         QuickStartCommand       = Cmd(_ => ShowHelpPage("getting_started.html"));
@@ -397,10 +406,17 @@ public partial class MainWindow : Window
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
         _speech.SetRate(_speechRate);
         _speech.SetVolume(_speechVolume);
-        _speech.SpeakCompleted += () => { _speechState = SpeechState.Idle; };
+        var savedGran = (ScanMaster.Core.Speech.SpeechChunkGranularity)
+            _prefs.GetSettingInt("prefs.speech_chunk_granularity",
+                (int)ScanMaster.Core.Speech.SpeechChunkGranularity.Sentence);
+        _speech.ChunkGranularity = savedGran;
+        _speech.SpeakCompleted += OnSpeechCompleted;
         UpdateSpeechStatus();
-        AppLogger.Info("Speech", "Engine={0}  Voice={1}  Rate={2}  Volume={3}",
-            engine, savedVoice ?? "(default)", _speechRate, _speechVolume);
+        AppLogger.Info("Speech", "Engine={0}  Voice={1}  Rate={2}  Volume={3}  Chunk={4}",
+            engine, savedVoice ?? "(default)", _speechRate, _speechVolume, savedGran);
+
+        // Initialise clip store
+        _clipStore = new ClipStore(AppDomain.CurrentDomain.BaseDirectory);
 
         // Load autocorrect rules and keyboard profile
         _autocorrect.ReloadRules(_prefs);
@@ -424,17 +440,68 @@ public partial class MainWindow : Window
             var captured = tb;
             textProp.AddValueChanged(captured, (_, _) => UpdateStatusBarName());
         }
+        // The custom StatusBar peer reads this to expose the live status text as
+        // its UIA Name (so NVDA+End reads the current status).
+        MainStatusBar.StatusTextProvider = ComposeStatusText;
+        UpdateStatusBarName();
+
+        // Styles task pane wiring.
+        StylesPaneCtrl.ApplyStyleRequested  += name => { ApplyNamedStyle(name); ActiveEditor?.Focus(); };
+        StylesPaneCtrl.EditStyleRequested   += EditStyleFromPane;
+        StylesPaneCtrl.DeleteStyleRequested += DeleteStyleFromPane;
 
         NewDocument();
     }
 
+    private string ComposeStatusText()
+        => string.Join(", ", new[]
+            { StatusPage.Text, StatusStyle.Text, StatusWords.Text, StatusFile.Text }
+            .Where(t => !string.IsNullOrWhiteSpace(t)));
+
     private void UpdateStatusBarName()
     {
-        var parts = new[]
-            { StatusPage.Text, StatusStyle.Text, StatusWords.Text, StatusFile.Text }
-            .Where(t => !string.IsNullOrWhiteSpace(t));
-        System.Windows.Automation.AutomationProperties.SetName(
-            MainStatusBar, string.Join(", ", parts));
+        System.Windows.Automation.AutomationProperties.SetName(MainStatusBar, ComposeStatusText());
+    }
+
+    /// <summary>Speak the composed status text — an in-app fallback for NVDA+End
+    /// that works regardless of the screen reader's status-bar heuristics.</summary>
+    private void ReadStatusBar()
+    {
+        var text = ComposeStatusText();
+        _ = _speech.SpeakAsync(string.IsNullOrWhiteSpace(text) ? "Status bar empty" : text);
+    }
+
+    private void EditStyleFromPane(string? styleName)
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        var dlg = new StylesDialog(model.Dom.Styles, styleName) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.Applied)
+        {
+            model.ReplaceDocument(model.Dom with { Styles = dlg.ResultStyles });
+            RefreshStylesPane();
+            StatusFile.Text = "Styles updated.";
+        }
+    }
+
+    private void DeleteStyleFromPane(string styleName)
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+        if (ScanMaster.Core.Dom.BuiltinStyles.All.Any(s => string.Equals(s.Name, styleName, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(this, $"The built-in style \"{styleName}\" cannot be deleted.",
+                "Delete Style", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (MessageBox.Show(this, $"Delete the style \"{styleName}\"?", "Delete Style",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        var styles = new Dictionary<string, ScanMaster.Core.Dom.Style>(model.Dom.Styles, StringComparer.OrdinalIgnoreCase);
+        styles.Remove(styleName);
+        model.ReplaceDocument(model.Dom with { Styles = styles });
+        RefreshStylesPane();
+        StatusFile.Text = $"Deleted style: {styleName}";
     }
 
     // -----------------------------------------------------------------
@@ -852,7 +919,16 @@ public partial class MainWindow : Window
         var dlg = new SaveFileDialog
         {
             Title      = "Save As",
-            Filter     = "Scan Master XML (*.smdx)|*.smdx|All files (*.*)|*.*",
+            Filter     = "Scan Master XML (*.smdx)|*.smdx|"
+                       + "Word Document (*.docx)|*.docx|"
+                       + "EPUB eBook (*.epub)|*.epub|"
+                       + "HTML (*.html)|*.html|"
+                       + "Plain Text (*.txt)|*.txt|"
+                       + "Rich Text Format (*.rtf)|*.rtf|"
+                       + "Markdown (*.md)|*.md|"
+                       + "OpenDocument Text (*.odt)|*.odt|"
+                       + "PDF (*.pdf)|*.pdf|"
+                       + "All files (*.*)|*.*",
             DefaultExt = ".smdx",
             FileName   = model.Title,
         };
@@ -873,6 +949,7 @@ public partial class MainWindow : Window
                        + "Plain Text (*.txt)|*.txt|"
                        + "Rich Text Format (*.rtf)|*.rtf|"
                        + "Markdown (*.md)|*.md|"
+                       + "OpenDocument Text (*.odt)|*.odt|"
                        + "PDF (*.pdf)|*.pdf|"
                        + "All files (*.*)|*.*",
             DefaultExt = ".docx",
@@ -917,11 +994,22 @@ public partial class MainWindow : Window
             model.ReplaceDocument(model.Dom with { Pages = pages });
         }
 
+        var ext = Path.GetExtension(path).ToLowerInvariant();
         try
         {
-            model.Save(path);
-            AppLogger.Info("Save", "Saved: {0}", path);
-            UpdateTitle();
+            if (ext == ".smdx")
+            {
+                // Native format — update the model's path and dirty state
+                model.Save(path);
+                AppLogger.Info("Save", "Saved: {0}", path);
+                UpdateTitle();
+            }
+            else
+            {
+                // Non-native format — export via dispatcher (no path/dirty update)
+                ScanMaster.Core.Export.ExportDispatcher.ExportFile(model.Dom, path);
+                AppLogger.Info("Save", "Exported via Save As: {0}", path);
+            }
             StatusFile.Text = $"Saved: {Path.GetFileName(path)}";
             AddRecentFile(path);
         }
@@ -1608,7 +1696,10 @@ public partial class MainWindow : Window
             case SelectPageMode.Next:
             case SelectPageMode.Range:
             case SelectPageMode.Marked:
-                StubDialog($"Selection: {mode} — in continuous view use Ctrl+A or click-drag");
+                MessageBox.Show(
+                    $"Page-level selection ({mode}) is not available in continuous view.\n\n"
+                    + "Use Ctrl+A to select all text, or click and drag to select a range.",
+                    "Selection", MessageBoxButton.OK, MessageBoxImage.Information);
                 break;
         }
     }
@@ -1663,8 +1754,9 @@ public partial class MainWindow : Window
             PageSidebar,                                                    // 1 — page thumbnail list
             view?.PageSlider,                                               // 2 — document position slider
             MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null, // 3 — navigation/TOC panel
-            FormattingToolbar,                                              // 4 — toolbar
-            MainStatusBar,                                                  // 5 — status bar
+            MenuStylesPane.IsChecked ? StylesPaneCtrl.StyleListControl : null, // 4 — styles pane
+            FormattingToolbar,                                              // 5 — toolbar
+            MainStatusBar,                                                  // 6 — status bar
         };
 
         // Remove null entries (e.g. when no document is open, or nav panel is hidden)
@@ -1677,12 +1769,14 @@ public partial class MainWindow : Window
 
         // Announce focus to NVDA via automation name so screen readers know where we are
         var navTree = MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null;
+        var stylesList = MenuStylesPane.IsChecked ? StylesPaneCtrl.StyleListControl : null;
         var name = target switch
         {
             _ when target == view?.Editor      => "Document editor",
             _ when target == PageSidebar       => "Page list",
             _ when target == view?.PageSlider  => "Document position slider",
             _ when target == navTree           => "Navigation panel",
+            _ when target == stylesList        => "Styles pane",
             _ when target == FormattingToolbar => "Toolbar",
             _                                  => "Status bar",
         };
@@ -1773,9 +1867,105 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowBordersShading() => StubDialog("Borders and Shading");
-    private void ShowTabsDialog()     => StubDialog("Tabs — set tab stops for the current paragraph");
-    private void ShowLanguageDialog() => StubDialog("Language — set language for selected text");
+    private void ShowBordersShading()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var para = editor.CaretPosition?.Paragraph;
+        if (para is null) return;
+
+        var dlg = new BordersShadingDialog { Owner = this };
+        dlg.SetFromParagraph(para.BorderThickness, para.BorderBrush, para.Background);
+        if (dlg.ShowDialog() != true) return;
+
+        if (dlg.BorderStyle == "none")
+        {
+            para.BorderThickness = new Thickness(0);
+            para.BorderBrush = null;
+        }
+        else
+        {
+            var w = dlg.BorderWidth;
+            para.BorderThickness = new Thickness(
+                dlg.HasLeft ? w : 0, dlg.HasTop ? w : 0,
+                dlg.HasRight ? w : 0, dlg.HasBottom ? w : 0);
+            try { para.BorderBrush = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(dlg.BorderColour)!; }
+            catch { para.BorderBrush = System.Windows.Media.Brushes.Black; }
+        }
+
+        if (!string.IsNullOrEmpty(dlg.ShadingFill))
+        {
+            try { para.Background = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(dlg.ShadingFill)!; }
+            catch { }
+        }
+        else
+        {
+            para.Background = null;
+        }
+    }
+
+    private void ShowTabsDialog()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var para = editor.CaretPosition?.Paragraph;
+        if (para is null) return;
+
+        var dlg = new TabsDialog { Owner = this };
+
+        // Read existing tab stops from paragraph
+        var existing = new List<TabsDialog.TabStop>();
+        if (para.TextIndent != 0)
+            existing.Add(new TabsDialog.TabStop(para.TextIndent / 96.0, "Left"));
+        dlg.SetTabStops(existing);
+
+        if (dlg.ShowDialog() != true) return;
+
+        // Apply tab stops — WPF Paragraph doesn't have native tab-stop collection,
+        // but we can set TextIndent for the first tab and store others as a custom tag.
+        // For a basic implementation, set TextIndent from the first tab stop.
+        if (dlg.TabStops.Count > 0)
+        {
+            var first = dlg.TabStops.OrderBy(t => t.PositionInches).First();
+            para.TextIndent = first.PositionInches * 96; // 96 DPI
+        }
+        else
+        {
+            para.TextIndent = 0;
+        }
+    }
+
+    private void ShowLanguageDialog()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+
+        // Get current language from selection or paragraph
+        string? currentLang = null;
+        if (editor.Selection is { } sel && !sel.IsEmpty)
+        {
+            var langProp = sel.GetPropertyValue(System.Windows.Documents.Run.LanguageProperty);
+            if (langProp is System.Windows.Markup.XmlLanguage xl)
+                currentLang = xl.IetfLanguageTag;
+        }
+
+        var dlg = new LanguageDialog(currentLang) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        if (dlg.SkipProofing)
+        {
+            // Mark as "do not check" — set language to "zxx" (no linguistic content)
+            editor.Selection.ApplyPropertyValue(
+                System.Windows.Documents.Run.LanguageProperty,
+                System.Windows.Markup.XmlLanguage.GetLanguage("zxx"));
+        }
+        else if (dlg.SelectedLanguage is not null)
+        {
+            editor.Selection.ApplyPropertyValue(
+                System.Windows.Documents.Run.LanguageProperty,
+                System.Windows.Markup.XmlLanguage.GetLanguage(dlg.SelectedLanguage));
+        }
+    }
 
     // -----------------------------------------------------------------
     // Pages — page marker
@@ -1794,6 +1984,7 @@ public partial class MainWindow : Window
 
     private enum SpeechState { Idle, Speaking, Paused }
     private SpeechState _speechState = SpeechState.Idle;
+    private bool _continuousReading; // true when Ctrl+F5 "Read All" is active
 
     private void PauseSpeech()
     {
@@ -1909,7 +2100,10 @@ public partial class MainWindow : Window
     }
 
     private void ShowOcrLanguageManager()
-        => StubDialog("OCR Language Manager — place Tesseract traineddata files in tools\\tesseract\\tessdata\\");
+    {
+        var dlg = new OcrLanguageManagerDialog(AppDomain.CurrentDomain.BaseDirectory) { Owner = this };
+        dlg.ShowDialog();
+    }
 
     // -----------------------------------------------------------------
     // Tools — dictionary lookup
@@ -1922,7 +2116,12 @@ public partial class MainWindow : Window
         var word = editor.Selection.IsEmpty
             ? GetWordAtCaret(editor.CaretPosition)
             : editor.Selection.Text.Trim();
-        if (string.IsNullOrWhiteSpace(word)) { StubDialog("Dictionary Lookup — place cursor on a word"); return; }
+        if (string.IsNullOrWhiteSpace(word))
+        {
+            MessageBox.Show("Place the cursor on a word or select text to look up.",
+                "Dictionary Lookup", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var url = $"https://www.merriam-webster.com/dictionary/{Uri.EscapeDataString(word)}";
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
     }
@@ -2013,7 +2212,10 @@ public partial class MainWindow : Window
         ["format.font"]          = FontDialogCommand,
         ["format.paragraph"]     = ParagraphDialogCommand,
         ["format.styles"]        = StylesDialogCommand,
+        ["format.apply_style"]   = ApplyStyleFocusCommand,
         ["format.bullets"]       = BulletsNumberingCommand,
+        ["view.styles_pane"]     = StylesPaneToggleCommand,
+        ["view.read_status_bar"] = ReadStatusBarCommand,
         ["pages.first"]          = FirstPageCommand,
         ["pages.prev"]           = PrevPageCommand,
         ["pages.next"]           = NextPageCommand,
@@ -2135,16 +2337,59 @@ public partial class MainWindow : Window
 
     private void ApplyStyleFromCombo()
     {
-        if (StyleCombo.SelectedItem is ComboBoxItem ci && ci.Content is string name)
+        var name = (StyleCombo.SelectedItem as string) ?? StyleCombo.Text;
+        ApplyNamedStyle(name);
+    }
+
+    /// <summary>
+    /// Apply a named style to the editor. Paragraph styles (and linked styles
+    /// with no in-paragraph selection) apply to the paragraph; character styles
+    /// (and linked styles with a selection) apply to the selected runs.
+    /// </summary>
+    public void ApplyNamedStyle(string? name)
+    {
+        var model  = ActiveModel;
+        var editor = ActiveEditor;
+        if (model is null || editor is null || string.IsNullOrWhiteSpace(name)) return;
+
+        // Resolve the style; unknown typed names are ignored.
+        if (!model.Dom.Styles.TryGetValue(name, out var styleDef)) return;
+        name = styleDef.Name; // normalise casing
+
+        var hasSelection = editor.Selection is { IsEmpty: false };
+        if (styleDef.StyleType == "character" ||
+            (styleDef.StyleType == "linked" && hasSelection))
         {
-            if (ActiveEditor?.CaretPosition?.Paragraph is Paragraph para)
-            {
-                var lvl = name.StartsWith("Heading ") && int.TryParse(name[8..], out var n) ? n : 0;
-                para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
-                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, name);
-                if (TryFindResource(name) is System.Windows.Style s) para.Style = s;
-            }
+            editor.ApplyCharacterStyle(name);
         }
+        else if (editor.CaretPosition?.Paragraph is Paragraph para)
+        {
+            var lvl = name.StartsWith("Heading ") && int.TryParse(name[8..], out var n) ? n : 0;
+            para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
+            para.SetValue(ScanMasterRichTextBox.StyleNameProperty, name);
+            if (TryFindResource(name) is System.Windows.Style s) para.Style = s;
+        }
+        model.MarkDirty();
+        StatusFile.Text = $"Applied style: {name}";
+    }
+
+    /// <summary>Populate the Apply-Styles combo from the active document's styles
+    /// (Recommended set), preserving the current text.</summary>
+    private void PopulateStyleCombo()
+    {
+        _suppressStyleComboEvent = true;
+        var current = StyleCombo.Text;
+        StyleCombo.Items.Clear();
+        var dom = ActiveModel?.Dom;
+        if (dom is not null)
+        {
+            foreach (var s in dom.Styles.Values
+                         .Where(s => s.QuickStyle && !s.Hidden)
+                         .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
+                StyleCombo.Items.Add(s.Name);
+        }
+        StyleCombo.Text = current;
+        _suppressStyleComboEvent = false;
     }
 
     private static System.Windows.Media.SolidColorBrush ParseBrush(string hex)
@@ -2182,14 +2427,19 @@ public partial class MainWindow : Window
     private void UpdateStyleCombo(string styleName)
     {
         _suppressStyleComboEvent = true;
+        StyleCombo.SelectedItem = null;
         for (int i = 0; i < StyleCombo.Items.Count; i++)
         {
-            if (StyleCombo.Items[i] is ComboBoxItem ci && ci.Content as string == styleName)
+            if (StyleCombo.Items[i] as string == styleName)
             {
                 StyleCombo.SelectedIndex = i;
                 break;
             }
         }
+        // Keep the editable text in sync even when the style is not in the list.
+        StyleCombo.Text = styleName;
+        // Mirror the current style into the Styles pane (without applying).
+        StylesPaneCtrl.HighlightStyle(styleName);
         // StatusStyle.Text is owned by the StyleAtCaretChanged live-region handler.
         // Setting it here would double-fire the assertive live region on every keypress.
         _suppressStyleComboEvent = false;
@@ -2296,6 +2546,7 @@ public partial class MainWindow : Window
         UpdateTitle();
         RefreshPageSidebar();
         RefreshOutlinePanel();
+        RefreshStylesPane();
         var para = ActiveEditor?.CaretPosition?.Paragraph;
         var styleName = para?.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
         UpdateStyleCombo(styleName);
@@ -2331,15 +2582,25 @@ public partial class MainWindow : Window
     private void StyleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressStyleComboEvent) return;
-        if (StyleCombo.SelectedItem is not ComboBoxItem ci) return;
-        var styleName = ci.Content as string ?? "Normal";
-        if (ActiveEditor?.CaretPosition?.Paragraph is Paragraph para)
+        if (StyleCombo.SelectedItem is string styleName)
+            ApplyNamedStyle(styleName);
+    }
+
+    private void StyleCombo_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
         {
-            var lvl = styleName.StartsWith("Heading ") && int.TryParse(styleName[8..], out var n) ? n : 0;
-            para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
-            para.SetValue(ScanMasterRichTextBox.StyleNameProperty, styleName);
-            if (TryFindResource(styleName) is System.Windows.Style s) para.Style = s;
+            ApplyNamedStyle((StyleCombo.SelectedItem as string) ?? StyleCombo.Text);
+            ActiveEditor?.Focus();
+            e.Handled = true;
         }
+    }
+
+    /// <summary>Move focus to the Apply-Styles combo (Word's Ctrl+Shift+S).</summary>
+    private void FocusStyleCombo()
+    {
+        StyleCombo.Focus();
+        StyleCombo.IsDropDownOpen = true;
     }
 
     private void ZoomCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2394,6 +2655,23 @@ public partial class MainWindow : Window
     {
         if (ActiveView is not { } view) return;
         view.SetContinuous(MenuContinuous.IsChecked);
+    }
+
+    private void MenuStylesPane_Click(object sender, RoutedEventArgs e) => ToggleStylesPane();
+
+    private void ToggleStylesPane()
+    {
+        var show = MenuStylesPane.IsChecked;
+        MainGrid.ColumnDefinitions[6].Width = show ? new GridLength(220) : new GridLength(0);
+        StylesSplitter.IsEnabled = show;
+        if (show) StylesPaneCtrl.Refresh(ActiveModel?.Dom);
+    }
+
+    private void RefreshStylesPane()
+    {
+        if (MenuStylesPane.IsChecked)
+            StylesPaneCtrl.Refresh(ActiveModel?.Dom);
+        PopulateStyleCombo();
     }
 
     private void RefreshOutlinePanel()
@@ -2802,6 +3080,7 @@ public partial class MainWindow : Window
         if (clamped == view.CurrentPageIndex) return;
 
         bool wasSpeaking = _speechState == SpeechState.Speaking;
+        bool wasContinuous = _continuousReading;
         if (wasSpeaking) StopSpeech();
 
         view.SaveCurrentPage();
@@ -2810,10 +3089,13 @@ public partial class MainWindow : Window
 
         // Resume reading from the top of the new page (caret is placed there by NavigateToPage).
         if (wasSpeaking)
+        {
+            _continuousReading = wasContinuous;
             Dispatcher.InvokeAsync(() =>
             {
                 if (ActiveEditor is { } ed) StartSpeakFromCaretAsync(ed);
             }, System.Windows.Threading.DispatcherPriority.Background);
+        }
     }
 
     private void UpdateStatusPage()
@@ -2950,21 +3232,63 @@ public partial class MainWindow : Window
                 return;
 
             default:
-                // Idle — start reading from the current caret position so that
-                // navigation before pressing Read All picks up from the right place.
-                var editor = ActiveEditor;
-                if (editor is null) return;
-                StartSpeakFromCaretAsync(editor);
+                // Idle — read the entire document from the beginning, across all pages.
+                StartSpeakEntireDocument();
                 break;
         }
     }
 
+    /// <summary>
+    /// Reads the entire document from page 0 to the last page.  Navigates to
+    /// page 0 first, builds the full text from the DOM, and speaks it.  The
+    /// highlighter tracks words on the current page's editor.
+    /// </summary>
+    private void StartSpeakEntireDocument()
+    {
+        var view = ActiveView;
+        if (view?.Model is null) return;
+
+        _continuousReading = true;
+
+        // Navigate to page 0 and start reading from the top.
+        view.NavigateToPage(0, focusEditor: true);
+
+        // Small delay to let the page render, then start speech.
+        Dispatcher.InvokeAsync(() =>
+        {
+            var editor = ActiveEditor;
+            if (editor is null) return;
+
+            // Move caret to document start.
+            editor.CaretPosition = editor.Document.ContentStart;
+            StartSpeakFromCaretAsync(editor);
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
     private void SpeakSelection()
     {
+        switch (_speechState)
+        {
+            case SpeechState.Speaking:
+                _speech.Pause();
+                _speechState = SpeechState.Paused;
+                return;
+            case SpeechState.Paused:
+                _speech.Resume();
+                _speechState = SpeechState.Speaking;
+                return;
+        }
+
         var editor = ActiveEditor;
         if (editor is null) return;
         var sel = new TextRange(editor.Selection.Start, editor.Selection.End).Text;
-        if (string.IsNullOrWhiteSpace(sel)) { SpeakAll(); return; }
+        if (string.IsNullOrWhiteSpace(sel))
+        {
+            // No selection — read from cursor to end, continuing across pages.
+            _continuousReading = true;
+            StartSpeakFromCaretAsync(editor);
+            return;
+        }
         AttachHighlighter(editor);
         _speechState = SpeechState.Speaking;
         FireAndForget(_speech.SpeakAsync(sel));
@@ -2972,10 +3296,41 @@ public partial class MainWindow : Window
 
     private void StopSpeech()
     {
+        _continuousReading = false;
         _speechCts?.Cancel();
         _speech.Stop();
         _highlighter.Detach();
         _speechState = SpeechState.Idle;
+    }
+
+    private void OnSpeechCompleted()
+    {
+        _speechState = SpeechState.Idle;
+
+        if (!_continuousReading) return;
+
+        // Auto-advance to the next page and continue reading.
+        Dispatcher.InvokeAsync(() =>
+        {
+            var view = ActiveView;
+            if (view?.Model is null) { _continuousReading = false; return; }
+
+            int next = view.CurrentPageIndex + 1;
+            if (next >= view.Model.Dom.Pages.Count)
+            {
+                _continuousReading = false; // reached end of document
+                return;
+            }
+
+            view.NavigateToPage(next, focusEditor: true);
+            Dispatcher.InvokeAsync(() =>
+            {
+                var editor = ActiveEditor;
+                if (editor is null) { _continuousReading = false; return; }
+                editor.CaretPosition = editor.Document.ContentStart;
+                StartSpeakFromCaretAsync(editor);
+            }, System.Windows.Threading.DispatcherPriority.Background);
+        });
     }
 
     /// <summary>
@@ -2987,7 +3342,12 @@ public partial class MainWindow : Window
     /// </summary>
     private void StartSpeakFromCaretAsync(ScanMasterRichTextBox editor)
     {
+        // Preserve _continuousReading across the stop — StopSpeech clears it,
+        // but we may be auto-advancing pages or restarting from a new caret.
+        bool wasContinuous = _continuousReading;
         StopSpeech();
+        _continuousReading = wasContinuous;
+
         var startPos = editor.CaretPosition?.GetInsertionPosition(LogicalDirection.Forward)
                        ?? editor.Document.ContentStart;
 
@@ -3189,9 +3549,287 @@ public partial class MainWindow : Window
     private static ICommand Cmd(Action<object?> exec)
         => new RelayCommand(exec);
 
-    private static void StubDialog(string name)
-        => MessageBox.Show($"{name} — will be implemented in a future phase.",
-            name, MessageBoxButton.OK, MessageBoxImage.Information);
+    // -----------------------------------------------------------------
+    // Insert Object
+    // -----------------------------------------------------------------
+
+    private void ShowInsertObject()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+
+        var dlg = new InsertObjectDialog { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        switch (dlg.InsertType)
+        {
+            case "file":
+                if (dlg.FilePath is not null)
+                {
+                    var ext = Path.GetExtension(dlg.FilePath).ToLowerInvariant();
+                    if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif")
+                    {
+                        var img = new System.Windows.Controls.Image
+                        {
+                            Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(dlg.FilePath)),
+                            MaxWidth = 600,
+                            Stretch = System.Windows.Media.Stretch.Uniform,
+                        };
+                        editor.Document?.Blocks?.Add(new BlockUIContainer(img));
+                    }
+                    else
+                    {
+                        // Text-based files: insert content
+                        try
+                        {
+                            var text = File.ReadAllText(dlg.FilePath);
+                            editor.CaretPosition?.InsertTextInRun(text);
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show($"Cannot read file: {ex.Message}",
+                                "Insert Object", MessageBoxButton.OK, MessageBoxImage.Error);
+                        }
+                    }
+                }
+                break;
+            case "hr":
+                var rule = new Paragraph { BorderBrush = System.Windows.Media.Brushes.Gray,
+                    BorderThickness = new Thickness(0, 0, 0, 1), Margin = new Thickness(0, 8, 0, 8) };
+                editor.Document?.Blocks?.Add(rule);
+                break;
+            case "datetime":
+                editor.CaretPosition?.InsertTextInRun(DateTime.Now.ToString("f"));
+                break;
+            case "pagenum":
+                editor.CaretPosition?.InsertTextInRun("[Page #]");
+                break;
+            case "filename":
+                var name = ActiveModel?.FilePath is not null ? Path.GetFileName(ActiveModel.FilePath) : "(untitled)";
+                editor.CaretPosition?.InsertTextInRun(name);
+                break;
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Styles Manager
+    // -----------------------------------------------------------------
+
+    private void ShowStylesManager()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+
+        var dlg = new StylesDialog(model.Dom.Styles) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.Applied)
+        {
+            model.ReplaceDocument(model.Dom with { Styles = dlg.ResultStyles });
+            RefreshStylesPane();
+            StatusFile.Text = "Styles updated.";
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Camera Capture
+    // -----------------------------------------------------------------
+
+    private void ShowCameraCapture()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+
+        var dlg = new CameraCaptureDialog { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.CapturedImage is { } imageBytes)
+        {
+            // Save to temp file and insert as image
+            var tempPath = Path.Combine(Path.GetTempPath(), $"scanmaster_cam_{DateTime.Now:yyyyMMddHHmmss}.jpg");
+            File.WriteAllBytes(tempPath, imageBytes);
+
+            var img = new System.Windows.Controls.Image
+            {
+                Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(tempPath)),
+                MaxWidth = 600,
+                Stretch = System.Windows.Media.Stretch.Uniform,
+            };
+            editor.Document?.Blocks?.Add(new BlockUIContainer(img));
+            StatusFile.Text = "Camera image inserted.";
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Grammar Check
+    // -----------------------------------------------------------------
+
+    private void ShowGrammarCheck()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+
+        var text = editor.Selection.IsEmpty
+            ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
+            : editor.Selection.Text;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            MessageBox.Show("No text to check.", "Grammar", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var serverUrl = _prefs.GetSetting("prefs.grammar_server") ?? "https://api.languagetool.org/v2/check";
+        var dlg = new GrammarDialog(text) { Owner = this };
+
+        if (dlg.ShowDialog() == true && dlg.AppliedFixes.Count > 0)
+        {
+            // Apply fixes in reverse offset order to preserve positions
+            var fullText = editor.Selection.IsEmpty
+                ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
+                : editor.Selection.Text;
+
+            var result = fullText;
+            foreach (var (offset, length, replacement) in dlg.AppliedFixes.OrderByDescending(f => f.Offset))
+            {
+                if (offset >= 0 && offset + length <= result.Length)
+                    result = result[..offset] + replacement + result[(offset + length)..];
+            }
+
+            if (editor.Selection.IsEmpty)
+            {
+                // Replace all document text — simple approach for full-document check
+                new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text = result;
+            }
+            else
+            {
+                editor.Selection.Text = result;
+            }
+
+            StatusFile.Text = $"Applied {dlg.AppliedFixes.Count} grammar fix(es).";
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // AI Assistant
+    // -----------------------------------------------------------------
+
+    private void ShowAiAssistant()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+
+        var text = editor.Selection.IsEmpty
+            ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
+            : editor.Selection.Text;
+
+        var endpoint = _prefs.GetSetting("prefs.ai_endpoint");
+        var apiKey   = _prefs.GetSetting("prefs.ai_apikey");
+
+        var dlg = new AiAssistantDialog(text, endpoint, apiKey) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.ResultText is not null)
+        {
+            if (dlg.ReplaceMode && !editor.Selection.IsEmpty)
+            {
+                editor.Selection.Text = dlg.ResultText;
+            }
+            else
+            {
+                editor.CaretPosition?.InsertTextInRun(dlg.ResultText);
+            }
+            StatusFile.Text = "AI text inserted.";
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Clips
+    // -----------------------------------------------------------------
+
+    private void ShowClipsInsert()
+    {
+        if (_clipStore is null || ActiveEditor is null) return;
+        var dlg = new ClipsDialog(_clipStore) { Owner = this, InsertMode = true };
+        dlg.InsertRequested += text =>
+        {
+            ActiveEditor?.CaretPosition?.InsertTextInRun(text);
+            StatusFile.Text = "Clip inserted.";
+        };
+        dlg.ShowDialog();
+    }
+
+    private void ShowClipsManage()
+    {
+        if (_clipStore is null) return;
+        var dlg = new ClipsDialog(_clipStore) { Owner = this };
+        dlg.InsertRequested += text =>
+        {
+            ActiveEditor?.CaretPosition?.InsertTextInRun(text);
+            StatusFile.Text = "Clip inserted.";
+        };
+        dlg.ShowDialog();
+    }
+
+    // -----------------------------------------------------------------
+    // Comments
+    // -----------------------------------------------------------------
+
+    private void InsertComment()
+    {
+        var editor = ActiveEditor;
+        var view = ActiveView;
+        if (editor is null || view is null) return;
+
+        var anchorText = editor.Selection.IsEmpty ? "" : editor.Selection.Text.Trim();
+        if (anchorText.Length > 100) anchorText = anchorText[..97] + "...";
+
+        var dlg = new InputDialog("Enter comment:", "Insert Comment") { Owner = this };
+        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
+
+        var comment = new Comment
+        {
+            Text       = dlg.Value,
+            PageIndex  = view.CurrentPageIndex,
+            BlockIndex = 0, // simplified — could calculate from caret position
+            AnchorText = string.IsNullOrEmpty(anchorText) ? "(no selection)" : anchorText,
+        };
+        _commentStore.Add(comment);
+
+        // Highlight the selection with a comment background
+        if (!editor.Selection.IsEmpty)
+        {
+            editor.Selection.ApplyPropertyValue(TextElement.BackgroundProperty,
+                System.Windows.Media.Brushes.LightYellow);
+        }
+
+        StatusFile.Text = $"Comment added ({_commentStore.Count} total).";
+    }
+
+    private void NavigateComment(bool forward)
+    {
+        var view = ActiveView;
+        if (view is null) return;
+
+        var comment = forward
+            ? _commentStore.NextAfter(view.CurrentPageIndex, 0)
+            : _commentStore.PrevBefore(view.CurrentPageIndex, 0);
+
+        if (comment is null)
+        {
+            MessageBox.Show("No comments in the document.", "Comments",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        GoToPage(comment.PageIndex);
+        StatusFile.Text = $"Comment by {comment.Author}: {comment.Text}";
+    }
+
+    private void ShowCommentsManager()
+    {
+        var dlg = new CommentsDialog(_commentStore) { Owner = this };
+        dlg.GoToRequested += comment =>
+        {
+            GoToPage(comment.PageIndex);
+            StatusFile.Text = $"Comment: {comment.Text}";
+        };
+        dlg.ShowDialog();
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -45,7 +45,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public event Action<string>?           BookmarkReached;
     public event Action?                   SpeakCompleted;
 
-    private static readonly Regex _wordRe = new(@"\b\w[\w']*\b",
+    private static readonly Regex _wordRe = new(@"\b\w[\w'’]*\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // Matches the whitespace that follows a sentence-ending punctuation mark,
@@ -59,6 +59,13 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
 
     public string Name      => "SAPI5";
     public bool   Available => true;
+
+    /// <summary>
+    /// Controls how text is split into synthesis chunks for the low-latency
+    /// pipeline.  Larger values reduce inter-chunk pauses; smaller values give
+    /// faster response at the cost of more (shorter) gaps.
+    /// </summary>
+    public SpeechChunkGranularity ChunkGranularity { get; set; } = SpeechChunkGranularity.Sentence;
 
     public IReadOnlyList<VoiceInfo> GetVoices()
     {
@@ -93,7 +100,17 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public async Task SpeakAsync(string text, CancellationToken ct = default)
     {
         Stop();
-        var chunks = SplitIntoChunks(text);
+
+        // If the text contains SAPI 5 XML tags (inserted via Insert > SAPI menu),
+        // route through SpeakSsmlAsync so SAPI5 can honour the prosody/voice tags.
+        // Chunking is skipped in this path — splitting mid-tag would break the XML.
+        if (SpeechTagHelper.ContainsSapiTags(text))
+        {
+            await SpeakSsmlAsync(SpeechTagHelper.ToSapiSpeak(text), ct).ConfigureAwait(false);
+            return;
+        }
+
+        var chunks = SplitIntoChunks(text, ChunkGranularity);
         if (chunks.Count == 0) return;
 
         // Build all PromptBuilders on a background thread (pure CPU, ~1 ms/page).
@@ -126,11 +143,10 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
             return;
         }
 
-        // Split into sentence-sized chunks, but also break at every block
-        // boundary so each chunk lies entirely within one styled block.
+        // Split at every block boundary so each chunk lies within one styled block.
         var extraBreaks = styledBlocks.Select(b => b.StartOffset)
                                       .Concat(styledBlocks.Select(b => b.EndOffset));
-        var chunks = SplitIntoChunks(fullText, extraBreaks);
+        var chunks = SplitIntoChunks(fullText, ChunkGranularity, extraBreaks);
         if (chunks.Count == 0) return;
 
         // Pre-sort blocks once for efficient range lookup.
@@ -241,32 +257,85 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
 
     // ── Text chunking ─────────────────────────────────────────────────────────
 
-    // Split text into sentence-sized chunks for low-latency streaming.
-    // Returns (chunkText, globalOffset) where globalOffset is the position of
-    // chunkText within the original string (used for global bookmark offsets).
-    // extraBreaks adds additional mandatory split positions (e.g. block boundaries
-    // for styled speech) so each chunk stays within one styled region.
+    // Split text into chunks for low-latency streaming.
+    // granularity controls which natural break points are used as chunk boundaries.
+    // extraBreaks adds mandatory split positions (e.g. block boundaries for styled
+    // speech) so each chunk stays within one styled region.
+    // Returns (chunkText, globalOffset) — offset is the char position within the
+    // original string so word-highlight bookmarks resolve correctly.
     private static List<(string Text, int Offset)> SplitIntoChunks(
-        string text, IEnumerable<int>? extraBreaks = null)
+        string text,
+        SpeechChunkGranularity granularity = SpeechChunkGranularity.Sentence,
+        IEnumerable<int>? extraBreaks = null)
     {
         var result = new List<(string, int)>();
         if (string.IsNullOrEmpty(text)) return result;
 
-        // Collect candidate split points: sentence endings + paragraph breaks.
+        // ── Fine-grained fast paths ───────────────────────────────────────────
+
+        if (granularity == SpeechChunkGranularity.Character)
+        {
+            for (int ci = 0; ci < text.Length; ci++)
+                if (!char.IsWhiteSpace(text[ci]))
+                    result.Add((text[ci].ToString(), ci));
+            return result;
+        }
+
+        if (granularity == SpeechChunkGranularity.Word)
+        {
+            foreach (Match m in _wordRe.Matches(text))
+                result.Add((m.Value, m.Index));
+            return result;
+        }
+
+        // ── Break-point collection ────────────────────────────────────────────
+
         var breaks = new SortedSet<int> { 0 };
-        foreach (Match m in _sentenceEndRe.Matches(text))
-            breaks.Add(m.Index + m.Length);   // first char of next sentence
-        foreach (Match m in _paraRe.Matches(text))
-            breaks.Add(m.Index + m.Length);
+
+        if (granularity == SpeechChunkGranularity.Line)
+        {
+            for (int ci = 0; ci < text.Length; ci++)
+                if (text[ci] == '\n') breaks.Add(ci + 1);
+        }
+        else if (granularity <= SpeechChunkGranularity.Sentence)
+        {
+            // Sentence and below: split at sentence endings.
+            foreach (Match m in _sentenceEndRe.Matches(text))
+                breaks.Add(m.Index + m.Length);
+        }
+
+        // Paragraph breaks always apply at Sentence granularity and coarser.
+        if (granularity >= SpeechChunkGranularity.Sentence)
+        {
+            foreach (Match m in _paraRe.Matches(text))
+                breaks.Add(m.Index + m.Length);
+        }
+
+        // Page / Section: also split at form-feed page breaks (\f).
+        if (granularity >= SpeechChunkGranularity.Page)
+        {
+            for (int ci = 0; ci < text.Length; ci++)
+                if (text[ci] == '\f') breaks.Add(ci + 1);
+        }
+
         if (extraBreaks is not null)
             foreach (var b in extraBreaks)
                 if (b > 0 && b < text.Length) breaks.Add(b);
         breaks.Add(text.Length);
 
+        // ── Chunk cap (scales with granularity to limit neural-voice latency) ──
+
+        int maxLen = granularity switch
+        {
+            SpeechChunkGranularity.Line      => 300,
+            SpeechChunkGranularity.Sentence  => 400,
+            SpeechChunkGranularity.Paragraph => 1500,
+            SpeechChunkGranularity.Page      => 8000,
+            SpeechChunkGranularity.Section   => 8000,
+            _                                => 400,
+        };
+
         var pts = breaks.ToList();
-
-        const int MaxChunkLen = 400;   // hard cap for very long run-on sentences
-
         for (int i = 0; i < pts.Count - 1; i++)
         {
             int start = pts[i];
@@ -274,17 +343,17 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
             string raw = text[start..end].TrimEnd();
             if (string.IsNullOrWhiteSpace(raw)) continue;
 
-            if (raw.Length <= MaxChunkLen)
+            if (raw.Length <= maxLen)
             {
                 result.Add((raw, start));
             }
             else
             {
-                // Long sentence: split at last comma / semicolon / space before cap.
+                // Oversized segment: split at last comma / semicolon / space before cap.
                 int sub = 0;
                 while (sub < raw.Length)
                 {
-                    int take = Math.Min(MaxChunkLen, raw.Length - sub);
+                    int take = Math.Min(maxLen, raw.Length - sub);
                     if (sub + take < raw.Length)
                     {
                         int split = raw.LastIndexOfAny(new[] { ',', ';', ' ' },
@@ -454,6 +523,10 @@ public sealed class SpeechManager : IDisposable
     private WinRtEngine? _winrt;
     private bool         _winrtTried;
 
+    // SupertonicEngine loads heavy ONNX models; lazy-init so startup is fast.
+    private SupertonicEngine? _supertonic;
+    private bool              _supersonicTried;
+
     private WinRtEngine? WinRt
     {
         get
@@ -463,6 +536,18 @@ public sealed class SpeechManager : IDisposable
             try { _winrt = new WinRtEngine(); }
             catch { _winrt = null; }
             return _winrt;
+        }
+    }
+
+    private SupertonicEngine? Supertonic
+    {
+        get
+        {
+            if (_supersonicTried) return _supertonic;
+            _supersonicTried = true;
+            try { _supertonic = new SupertonicEngine(); }
+            catch { _supertonic = null; }
+            return _supertonic;
         }
     }
 
@@ -481,11 +566,17 @@ public sealed class SpeechManager : IDisposable
 
         _active = name.ToLowerInvariant() switch
         {
-            "winrt" when WinRt?.Available == true => WinRt,
-            _                                      => _sapi5,
+            "winrt"      when WinRt?.Available      == true => WinRt,
+            "supertonic" when Supertonic?.Available  == true => Supertonic,
+            _                                                 => _sapi5,
         };
 
         AttachEvents(_active);
+
+        // Eagerly load Supertonic's ONNX models on a background thread so the
+        // first F5 / Read All doesn't stall for several seconds.
+        if (_active is SupertonicEngine st)
+            _ = st.PreloadAsync();
     }
 
     private void AttachEvents(ISpeechEngine eng)
@@ -514,9 +605,27 @@ public sealed class SpeechManager : IDisposable
         var all = new List<VoiceInfo>();
         try { all.AddRange(_sapi5.GetVoices()); }
         catch { }
-        try { if (WinRt?.Available == true) all.AddRange(WinRt.GetVoices()); }
+        try { if (WinRt?.Available       == true) all.AddRange(WinRt.GetVoices()); }
+        catch { }
+        try { if (Supertonic?.Available == true) all.AddRange(Supertonic.GetVoices()); }
         catch { }
         return all.AsReadOnly();
+    }
+
+    /// <summary>
+    /// Gets or sets the chunk granularity used by the SAPI 5 engine pipeline.
+    /// Setting this also propagates to the WinRT engine (advisory — WinRT
+    /// currently synthesizes the full text as one stream).
+    /// </summary>
+    public SpeechChunkGranularity ChunkGranularity
+    {
+        get => _sapi5.ChunkGranularity;
+        set
+        {
+            _sapi5.ChunkGranularity = value;
+            if (_winrt       is not null) _winrt.ChunkGranularity       = value;
+            if (_supertonic  is not null) _supertonic.ChunkGranularity  = value;
+        }
     }
 
     public void SetVoice(string name)  => _active.SetVoice(name);
@@ -546,5 +655,6 @@ public sealed class SpeechManager : IDisposable
         DetachEvents(_active);
         _sapi5.Dispose();
         _winrt?.Dispose();
+        _supertonic?.Dispose();
     }
 }

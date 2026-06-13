@@ -1,0 +1,43 @@
+<UserControl x:Class="ScanMaster.App.Views.StylesPane"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.Name="Styles pane">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Background="#F0F0F0" BorderBrush="#CCCCCC" BorderThickness="0,0,0,1">
+            <TextBlock Text="Styles" FontWeight="Bold" Margin="6,4"
+                       AutomationProperties.Name="Styles pane heading" />
+        </Border>
+
+        <!-- Filter -->
+        <DockPanel DockPanel.Dock="Top" Margin="4">
+            <TextBlock Text="Show:" VerticalAlignment="Center" Margin="0,0,4,0" />
+            <ComboBox x:Name="FilterCombo" AutomationProperties.Name="Style filter"
+                      SelectionChanged="FilterCombo_SelectionChanged">
+                <ComboBoxItem Content="Recommended" IsSelected="True" />
+                <ComboBoxItem Content="In use" />
+                <ComboBoxItem Content="In document" />
+                <ComboBoxItem Content="All" />
+            </ComboBox>
+        </DockPanel>
+
+        <CheckBox x:Name="PreviewCheck" DockPanel.Dock="Top" Margin="6,2"
+                  Content="Show preview" AutomationProperties.Name="Show preview"
+                  Click="PreviewCheck_Click" />
+
+        <!-- Buttons -->
+        <UniformGrid DockPanel.Dock="Bottom" Rows="1" Margin="4">
+            <Button x:Name="NewBtn"    Content="New…"     Margin="2" Click="NewBtn_Click"
+                    AutomationProperties.Name="New style" />
+            <Button x:Name="ModifyBtn" Content="Modify…"  Margin="2" Click="ModifyBtn_Click"
+                    AutomationProperties.Name="Modify style" />
+            <Button x:Name="DeleteBtn" Content="Delete"   Margin="2" Click="DeleteBtn_Click"
+                    AutomationProperties.Name="Delete style" />
+        </UniformGrid>
+
+        <!-- Style list -->
+        <ListBox x:Name="StyleList"
+                 AutomationProperties.Name="Styles"
+                 MouseDoubleClick="StyleList_MouseDoubleClick"
+                 KeyDown="StyleList_KeyDown" />
+    </DockPanel>
+</UserControl>

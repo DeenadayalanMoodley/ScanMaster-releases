@@ -1,0 +1,71 @@
+<Window x:Class="ScanMaster.App.Dialogs.BordersShadingDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Borders and Shading" Width="440" Height="400"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TabControl Grid.Row="1">
+            <!-- Borders tab -->
+            <TabItem Header="Borders">
+                <StackPanel Margin="8">
+                    <Label Content="Border _style:" Padding="0,0,0,2"/>
+                    <ComboBox x:Name="BorderStyleCombo" Margin="0,0,0,8">
+                        <ComboBoxItem Content="None" Tag="none" IsSelected="True"/>
+                        <ComboBoxItem Content="Box" Tag="box"/>
+                        <ComboBoxItem Content="Shadow" Tag="shadow"/>
+                    </ComboBox>
+
+                    <Label Content="Border _width:" Padding="0,0,0,2"/>
+                    <ComboBox x:Name="BorderWidthCombo" Margin="0,0,0,8">
+                        <ComboBoxItem Content="0.5 pt" Tag="0.5" IsSelected="True"/>
+                        <ComboBoxItem Content="1 pt" Tag="1"/>
+                        <ComboBoxItem Content="1.5 pt" Tag="1.5"/>
+                        <ComboBoxItem Content="2 pt" Tag="2"/>
+                        <ComboBoxItem Content="3 pt" Tag="3"/>
+                    </ComboBox>
+
+                    <Label Content="Border _colour:" Padding="0,0,0,2"/>
+                    <ComboBox x:Name="BorderColourCombo" Margin="0,0,0,8">
+                        <ComboBoxItem Content="Black" Tag="#000000" IsSelected="True"/>
+                        <ComboBoxItem Content="Dark Grey" Tag="#555555"/>
+                        <ComboBoxItem Content="Grey" Tag="#999999"/>
+                        <ComboBoxItem Content="Red" Tag="#CC0000"/>
+                        <ComboBoxItem Content="Blue" Tag="#0000CC"/>
+                    </ComboBox>
+
+                    <CheckBox x:Name="TopBorder" Content="_Top" IsChecked="True" Margin="0,4"/>
+                    <CheckBox x:Name="BottomBorder" Content="_Bottom" IsChecked="True" Margin="0,4"/>
+                    <CheckBox x:Name="LeftBorder" Content="_Left" IsChecked="True" Margin="0,4"/>
+                    <CheckBox x:Name="RightBorder" Content="_Right" IsChecked="True" Margin="0,4"/>
+                </StackPanel>
+            </TabItem>
+
+            <!-- Shading tab -->
+            <TabItem Header="Shading">
+                <StackPanel Margin="8">
+                    <Label Content="_Fill colour:" Padding="0,0,0,2"/>
+                    <ComboBox x:Name="ShadingColourCombo" Margin="0,0,0,8">
+                        <ComboBoxItem Content="No Fill" Tag="" IsSelected="True"/>
+                        <ComboBoxItem Content="Light Yellow" Tag="#FFFFCC"/>
+                        <ComboBoxItem Content="Light Blue" Tag="#CCECFF"/>
+                        <ComboBoxItem Content="Light Green" Tag="#CCFFCC"/>
+                        <ComboBoxItem Content="Light Grey" Tag="#E0E0E0"/>
+                        <ComboBoxItem Content="Light Red" Tag="#FFCCCC"/>
+                    </ComboBox>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="_OK" Width="80" Margin="0,0,6,0" IsDefault="True" Click="Ok_Click"/>
+            <Button Content="_Cancel" Width="80" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

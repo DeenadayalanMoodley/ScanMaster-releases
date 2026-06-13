@@ -1,14 +1,18 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Build a self-contained, portable ScanMaster distribution for USB deployment.
+    Build a self-contained, portable ScanMaster distribution.
 
 .DESCRIPTION
-    Produces dist\ScanMaster\ — a folder containing ScanMaster.exe and all
-    dependencies.  Copy the entire folder to a USB drive; no .NET or other
-    runtime installation is required on the target machine.
+    Publishes ScanMaster to D:\Projects\ScanMasterCS\ (the default OutputDir).
 
-    Optional tool sidecars (place in dist\ScanMaster\tools\):
+    Layout after build:
+        D:\Projects\ScanMasterCS\ScanMaster.exe   — launcher
+        D:\Projects\ScanMasterCS\app\             — WPF application + dependencies
+        D:\Projects\ScanMasterCS\tools\           — optional tool sidecars (see README)
+        D:\Projects\ScanMasterCS\speech\          — place Supertonic models here
+
+    Optional tool sidecars (place in OutputDir\tools\):
         tools\pandoc\pandoc.exe         — enables ODT/MD export via Pandoc
         tools\tesseract\tesseract.exe   — enables Tesseract OCR
         tools\tesseract\tessdata\       — Tesseract language data (e.g. eng.traineddata)
@@ -18,22 +22,25 @@
     Build configuration.  Default: Release.
 
 .PARAMETER OutputDir
-    Override the default output directory (csharp\dist\ScanMaster\).
+    Root output directory.  Default: D:\Projects\ScanMasterCS
 #>
 param(
     [string]$Configuration = "Release",
-    [string]$OutputDir     = "$PSScriptRoot\dist\ScanMaster"
+    [string]$OutputDir     = "D:\Projects\ScanMasterCS"
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$slnDir = $PSScriptRoot
-$appDir = "$slnDir\ScanMaster.App"
+$slnDir      = $PSScriptRoot
+$appDir      = "$slnDir\ScanMaster.App"
+$launcherDir = "$slnDir\ScanMaster.Launcher"
+$appOutDir   = "$OutputDir\app"
 
 Write-Host "=== ScanMaster — Self-Contained Build ===" -ForegroundColor Cyan
 Write-Host "Configuration : $Configuration"
-Write-Host "Output        : $OutputDir"
+Write-Host "Output root   : $OutputDir"
+Write-Host "App folder    : $appOutDir"
 Write-Host ""
 
 # ------------------------------------------------------------------
@@ -48,9 +55,9 @@ dotnet test "$slnDir\ScanMaster.Tests" --no-restore -c $Configuration --logger "
 if ($LASTEXITCODE -ne 0) { throw "Tests failed — aborting build." }
 
 # ------------------------------------------------------------------
-# 2. Publish self-contained
+# 2. Publish WPF app to OutputDir\app\
 # ------------------------------------------------------------------
-Write-Host "--- Publishing self-contained (win-x64) ---" -ForegroundColor Yellow
+Write-Host "--- Publishing WPF app (win-x64) to $appOutDir ---" -ForegroundColor Yellow
 dotnet publish "$appDir\ScanMaster.App.csproj" `
     -c $Configuration `
     -r win-x64 `
@@ -58,18 +65,56 @@ dotnet publish "$appDir\ScanMaster.App.csproj" `
     -p:PublishReadyToRun=true `
     -p:DebugType=none `
     -p:DebugSymbols=false `
-    -o "$OutputDir"
-if ($LASTEXITCODE -ne 0) { throw "Publish failed." }
+    -o "$appOutDir"
+if ($LASTEXITCODE -ne 0) { throw "App publish failed." }
 
 # ------------------------------------------------------------------
-# 3. Create tools/ placeholder directories
+# 3. Publish launcher to OutputDir\  (if Launcher project exists)
 # ------------------------------------------------------------------
-$toolDirs = @(
+if (Test-Path "$launcherDir\ScanMaster.Launcher.csproj") {
+    Write-Host "--- Publishing launcher to $OutputDir ---" -ForegroundColor Yellow
+    dotnet publish "$launcherDir\ScanMaster.Launcher.csproj" `
+        -c $Configuration `
+        -r win-x64 `
+        --self-contained true `
+        -p:DebugType=none `
+        -p:DebugSymbols=false `
+        -o "$OutputDir"
+    if ($LASTEXITCODE -ne 0) { throw "Launcher publish failed." }
+}
+
+# ------------------------------------------------------------------
+# 3b. Copy isolated ORT 1.20.1 native DLLs for Supertonic
+#
+#     Sdcb.PaddleInference ships its own onnxruntime.dll (v1.11) in the app
+#     root.  The Supertonic engine uses Microsoft.ML.OnnxRuntime 1.20.1 which
+#     needs the 1.20.1 native DLL.  We store it in speech\supertonic\native\
+#     so the NativeLibrary resolver in SupertonicInference.cs can find the
+#     correct version without conflicting with PaddleOCR's copy.
+# ------------------------------------------------------------------
+$ortSrc = "$env:USERPROFILE\.nuget\packages\microsoft.ml.onnxruntime\1.20.1\runtimes\win-x64\native"
+if (Test-Path "$ortSrc\onnxruntime.dll") {
+    $ortDst = "$appOutDir\speech\supertonic\native"
+    New-Item -ItemType Directory -Path $ortDst -Force | Out-Null
+    Copy-Item "$ortSrc\onnxruntime.dll"                  "$ortDst\" -Force
+    Copy-Item "$ortSrc\onnxruntime_providers_shared.dll" "$ortDst\" -Force
+    Write-Host "  ORT 1.20.1 native DLLs → $ortDst" -ForegroundColor Gray
+} else {
+    Write-Warning "ORT 1.20.1 not found in NuGet cache ($ortSrc); Supertonic engine will be unavailable."
+}
+
+# ------------------------------------------------------------------
+# 4. Create placeholder directories
+# ------------------------------------------------------------------
+$placeholders = @(
     "$OutputDir\tools\pandoc",
     "$OutputDir\tools\tesseract\tessdata",
-    "$OutputDir\tools\dictionaries\en_US"
+    "$OutputDir\tools\dictionaries\en_US",
+    "$OutputDir\speech\supertonic\onnx",
+    "$OutputDir\speech\supertonic\voice_styles",
+    "$OutputDir\speech\supertonic\native"   # ORT 1.20.1 DLLs (isolated from PaddleOCR's ORT 1.11)
 )
-foreach ($d in $toolDirs) {
+foreach ($d in $placeholders) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
@@ -95,19 +140,22 @@ tools\dictionaries\<lang>\<lang>.dic
     Download from https://github.com/LibreOffice/dictionaries
     Example: tools\dictionaries\en_US\en_US.aff
 
+speech\supertonic\onnx\
+    Supertonic neural TTS models (~415 MB).  Download via Preferences > Speech
+    in the application, or manually from https://huggingface.co/Supertone/supertonic-3
+
 ScanMaster stores all configuration in preferences.db next to ScanMaster.exe.
 No registry keys are written; the entire folder is portable.
 "@ | Set-Content "$OutputDir\tools\README.md" -Encoding UTF8
 
 # ------------------------------------------------------------------
-# 4. Summary
+# 5. Summary
 # ------------------------------------------------------------------
 Write-Host ""
 Write-Host "=== Build complete ===" -ForegroundColor Green
 Write-Host "Output: $OutputDir" -ForegroundColor Green
 Write-Host ""
-Write-Host "To distribute: copy the entire '$OutputDir' folder to a USB drive."
-Write-Host "Run ScanMaster.exe from the USB — no installation required."
+Write-Host "To run: $OutputDir\ScanMaster.exe"
 Write-Host ""
 $size = (Get-ChildItem $OutputDir -Recurse | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Distribution size: {0:F1} MB" -f $size) -ForegroundColor Cyan

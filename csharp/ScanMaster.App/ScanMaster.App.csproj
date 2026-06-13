@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.6.0</Version>
-    <AssemblyVersion>2.6.0.0</AssemblyVersion>
-    <FileVersion>2.6.0.0</FileVersion>
+    <Version>2.7.0</Version>
+    <AssemblyVersion>2.7.0.0</AssemblyVersion>
+    <FileVersion>2.7.0.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -35,8 +35,23 @@
     <Content Include="..\..\..\..\..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Sdcb.PaddleInference.runtime.win64.mkl" Version="3.3.1.70" />
-  </ItemGroup>
+  <!--
+    ONNX Runtime DLL isolation:
+    Sdcb.PaddleInference ships its own onnxruntime.dll (v1.11) in the app root.
+    Microsoft.ML.OnnxRuntime (v1.20.1, used by Supertonic) needs a different
+    native API.  We place the v1.20.1 DLL in a private sub-directory so
+    SupertonicInference's NativeLibrary resolver can load the correct version
+    without the two DLLs conflicting.
+  -->
+  <Target Name="CopyOrtNativeForSupertonic" AfterTargets="Publish">
+    <PropertyGroup>
+      <OrtNativeSrc>$(NuGetPackageRoot)microsoft.ml.onnxruntime\1.20.1\runtimes\win-x64\native\</OrtNativeSrc>
+    </PropertyGroup>
+    <MakeDir Directories="$(PublishDir)speech\supertonic\native\" />
+    <Copy SourceFiles="$(OrtNativeSrc)onnxruntime.dll;$(OrtNativeSrc)onnxruntime_providers_shared.dll"
+          DestinationFolder="$(PublishDir)speech\supertonic\native\"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OrtNativeSrc)onnxruntime.dll')" />
+  </Target>
 
 </Project>

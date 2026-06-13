@@ -101,6 +101,20 @@
                                 HorizontalAlignment="Left" Margin="0,16,0,0"
                                 Click="Test_Click"
                                 AutomationProperties.Name="Test voice"/>
+
+                        <Label Content="Chunk _granularity:"
+                               Target="{Binding ElementName=ChunkGranCombo}"
+                               Margin="0,16,0,2"/>
+                        <ComboBox x:Name="ChunkGranCombo"
+                                  AutomationProperties.Name="Chunk granularity">
+                            <ComboBoxItem Tag="4" Content="Sentence (default)"/>
+                            <ComboBoxItem Tag="1" Content="Character"/>
+                            <ComboBoxItem Tag="2" Content="Word"/>
+                            <ComboBoxItem Tag="3" Content="Line"/>
+                            <ComboBoxItem Tag="5" Content="Paragraph"/>
+                            <ComboBoxItem Tag="6" Content="Page"/>
+                            <ComboBoxItem Tag="7" Content="Section"/>
+                        </ComboBox>
                     </StackPanel>
                 </Grid>
             </TabItem>

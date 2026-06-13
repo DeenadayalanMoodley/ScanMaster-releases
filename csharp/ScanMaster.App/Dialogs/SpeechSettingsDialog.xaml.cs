@@ -15,10 +15,11 @@ public partial class SpeechSettingsDialog : Window
     private readonly PreferencesDb _db;
     private readonly SpeechManager _speech;
 
-    private string  _selectedVoice = string.Empty;
+    private string  _selectedVoice  = string.Empty;
+    private string  _selectedEngine = "sapi5";
     private int?    _currentProfileId;
 
-    // All SAPI voices; populated once in BuildVoiceTree
+    // All voice names across all engines; populated by BuildVoiceTree
     private List<string> _allVoiceNames = new();
 
     private static readonly string[] ElementNames =
@@ -64,8 +65,9 @@ public partial class SpeechSettingsDialog : Window
 
         try
         {
-            _selectedVoice = _db.GetSetting("prefs.voice") ?? string.Empty;
-            SelectVoiceInTree(_selectedVoice);
+            _selectedEngine = _db.GetSetting("prefs.speech_engine") ?? "sapi5";
+            _selectedVoice  = _db.GetSetting("prefs.voice")          ?? string.Empty;
+            SelectVoiceInTree(_selectedVoice, _selectedEngine);
 
             int savedRate = _db.GetSettingInt("prefs.speech_sapi_rate", 0);
             int savedVol  = _db.GetSettingInt("prefs.speech_volume", 100);
@@ -73,88 +75,110 @@ public partial class SpeechSettingsDialog : Window
             VolumeSlider.Value  = Math.Clamp(savedVol,   0, 100);
             RateValLabel.Text   = savedRate.ToString();
             VolumeValLabel.Text = savedVol.ToString();
+
+            int savedGran = _db.GetSettingInt("prefs.speech_chunk_granularity", 4);
+            SelectComboByTag(ChunkGranCombo, savedGran.ToString());
         }
         catch (Exception ex) { ShowError($"Restore settings: {ex}", "Speech Dialog Error"); }
     }
 
     // ── Voice tree ────────────────────────────────────────────────────────────
 
+    // Each selectable voice item uses Tag = "engineKey:voiceName" so that
+    // selection changes can recover both pieces without walking the tree.
+
     private void BuildVoiceTree()
     {
         VoiceTree.Items.Clear();
         _allVoiceNames.Clear();
 
+        // 1. SAPI5 — group by language
         try
         {
-            using var synth   = new SpeechSynthesizer();
-            var byLang        = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
+            using var synth = new SpeechSynthesizer();
+            var byLang      = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             foreach (var v in synth.GetInstalledVoices())
             {
                 if (!v.Enabled) continue;
-                var info    = v.VoiceInfo;
-                var langKey = info.Culture.Name;
-                if (!byLang.ContainsKey(langKey)) byLang[langKey] = new();
-                byLang[langKey].Add(info.Name);
+                var info = v.VoiceInfo;
+                if (!byLang.ContainsKey(info.Culture.Name)) byLang[info.Culture.Name] = new();
+                byLang[info.Culture.Name].Add(info.Name);
                 _allVoiceNames.Add(info.Name);
             }
-
-            var engineItem = new TreeViewItem
+            var engNode = MakeEngineNode("SAPI5");
+            foreach (var lang in byLang.Keys.OrderBy(k => k))
             {
-                Header     = "SAPI5",
-                FontWeight = FontWeights.SemiBold,
-                IsExpanded = true,
-            };
-
-            foreach (var langKey in byLang.Keys.OrderBy(k => k))
-            {
-                var langItem = new TreeViewItem
-                {
-                    Header     = BCP47Display(langKey),
-                    FontWeight = FontWeights.SemiBold,
-                    IsExpanded = true,
-                };
-                foreach (var name in byLang[langKey])
-                {
-                    var voiceItem = new TreeViewItem { Header = name, Tag = name };
-                    langItem.Items.Add(voiceItem);
-                }
-                engineItem.Items.Add(langItem);
+                var langNode = MakeLangNode(BCP47Display(lang));
+                foreach (var n in byLang[lang])
+                    langNode.Items.Add(new TreeViewItem { Header = n, Tag = $"sapi5:{n}" });
+                engNode.Items.Add(langNode);
             }
-
             if (!byLang.Any())
-                engineItem.Items.Add(new TreeViewItem { Header = "(no SAPI5 voices installed)" });
-
-            VoiceTree.Items.Add(engineItem);
+                engNode.Items.Add(new TreeViewItem { Header = "(no SAPI5 voices installed)" });
+            VoiceTree.Items.Add(engNode);
         }
         catch (Exception ex)
         {
-            VoiceTree.Items.Add(new TreeViewItem
-            {
-                Header = $"Error loading voices: {ex.Message}",
-            });
+            VoiceTree.Items.Add(new TreeViewItem { Header = $"SAPI5 error: {ex.Message}" });
         }
+
+        // 2. WinRT and Supertonic — sourced from SpeechManager
+        AddManagerEnginesToTree("WinRT",      "winrt");
+        AddManagerEnginesToTree("Supertonic", "supertonic");
 
         // Populate element voice combo (needs _allVoiceNames)
         RefreshElemVoiceCombo();
     }
 
-    private void SelectVoiceInTree(string name)
+    private void AddManagerEnginesToTree(string header, string engineKey)
     {
-        if (string.IsNullOrEmpty(name)) return;
-        SelectInItem(VoiceTree.Items, name);
+        try
+        {
+            var voices = _speech.GetVoices()
+                .Where(v => v.Engine.Equals(engineKey, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (voices.Count == 0) return;
+
+            var engNode = MakeEngineNode(header);
+            foreach (var g in voices.GroupBy(v => v.Language).OrderBy(g => g.Key))
+            {
+                var langNode = MakeLangNode(BCP47Display(g.Key));
+                foreach (var v in g)
+                {
+                    langNode.Items.Add(new TreeViewItem { Header = v.Name, Tag = $"{engineKey}:{v.Name}" });
+                    if (!_allVoiceNames.Contains(v.Name)) _allVoiceNames.Add(v.Name);
+                }
+                engNode.Items.Add(langNode);
+            }
+            VoiceTree.Items.Add(engNode);
+        }
+        catch { /* engine unavailable — skip silently */ }
     }
 
-    private bool SelectInItem(ItemCollection items, string name)
+    private static TreeViewItem MakeEngineNode(string header)
+        => new() { Header = header, FontWeight = FontWeights.SemiBold, IsExpanded = true };
+
+    private static TreeViewItem MakeLangNode(string header)
+        => new() { Header = header, FontWeight = FontWeights.SemiBold, IsExpanded = true };
+
+    private void SelectVoiceInTree(string name, string engine = "sapi5")
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        // Try exact engine:name match first, then any engine as fallback
+        if (!SelectInItem(VoiceTree.Items, $"{engine}:{name}"))
+            SelectInItem(VoiceTree.Items, name);
+    }
+
+    private bool SelectInItem(ItemCollection items, string match)
     {
         foreach (TreeViewItem item in items)
         {
-            if (item.Tag is string tag && tag == name)
+            if (item.Tag is string tag && (tag == match || tag.EndsWith($":{match}")))
             {
                 item.IsSelected = true;
                 return true;
             }
-            if (SelectInItem(item.Items, name)) return true;
+            if (SelectInItem(item.Items, match)) return true;
         }
         return false;
     }
@@ -163,9 +187,22 @@ public partial class SpeechSettingsDialog : Window
         RoutedPropertyChangedEventArgs<object> e)
     {
         if (e.NewValue is not TreeViewItem item) return;
-        if (item.Tag is not string voiceName)   return;
-        _selectedVoice             = voiceName;
-        SelectedVoiceLabel.Text    = voiceName;
+        if (item.Tag is not string tag)          return;
+
+        // Tag format: "engineKey:voiceName"
+        var colon = tag.IndexOf(':');
+        if (colon > 0)
+        {
+            _selectedEngine = tag[..colon];
+            _selectedVoice  = tag[(colon + 1)..];
+        }
+        else
+        {
+            // Legacy plain-name tag — assume SAPI5
+            _selectedVoice  = tag;
+            _selectedEngine = "sapi5";
+        }
+        SelectedVoiceLabel.Text = _selectedVoice;
     }
 
     // ── Sliders ───────────────────────────────────────────────────────────────
@@ -188,41 +225,49 @@ public partial class SpeechSettingsDialog : Window
 
     private async void Test_Click(object sender, RoutedEventArgs e)
     {
-        // Cancel any previous test still running.
         _testCts?.Cancel();
+        _speech.Stop();
         _testCts = new CancellationTokenSource();
-        var ct    = _testCts.Token;
-        var voice = _selectedVoice;
-        var rate  = (int)RateSlider.Value;
-        var vol   = (int)VolumeSlider.Value;
+        var ct     = _testCts.Token;
+        var voice  = _selectedVoice;
+        var engine = _selectedEngine;
+        var rate   = (int)RateSlider.Value;
+        var vol    = (int)VolumeSlider.Value;
 
         var btn = (System.Windows.Controls.Button)sender;
         btn.IsEnabled = false;
         try
         {
-            // Use a PRIVATE synthesizer created and consumed entirely on a
-            // background thread.  SelectVoice() for neural/OneCore voices can
-            // take several seconds on first use; doing it here avoids blocking
-            // the UI thread.  This synthesizer is completely independent of the
-            // shared SpeechManager used for reading — it is disposed when done.
-            await Task.Run(() =>
+            if (engine == "sapi5")
             {
-                ct.ThrowIfCancellationRequested();
-                using var synth = new SpeechSynthesizer();
-                if (!string.IsNullOrEmpty(voice))
-                    try { synth.SelectVoice(voice); } catch { }
-                synth.Rate   = Math.Clamp(rate, -10, 10);
-                synth.Volume = Math.Clamp(vol, 0, 100);
-                // Speak() is synchronous — waits for the sentence to finish, then
-                // the Task.Run thread exits and the synthesizer is disposed.
-                if (!ct.IsCancellationRequested)
-                    synth.Speak("Testing speech output. Hello from ScanMaster.");
-            }, ct);
+                // Private SAPI5 synthesizer on a background thread — independent
+                // of the shared SpeechManager so it doesn't interrupt any reading.
+                await Task.Run(() =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    using var synth = new SpeechSynthesizer();
+                    if (!string.IsNullOrEmpty(voice))
+                        try { synth.SelectVoice(voice); } catch { }
+                    synth.Rate   = Math.Clamp(rate, -10, 10);
+                    synth.Volume = Math.Clamp(vol, 0, 100);
+                    if (!ct.IsCancellationRequested)
+                        synth.Speak("Testing speech output. Hello from ScanMaster.");
+                }, ct);
+            }
+            else
+            {
+                // WinRT / Supertonic — switch engine, set voice, test, then
+                // the engine stays on the selected one for the OK handler.
+                _speech.UseEngine(engine);
+                if (!string.IsNullOrEmpty(voice)) _speech.SetVoice(voice);
+                _speech.SetSapiRate(rate);
+                _speech.SetVolume(vol);
+                await _speech.SpeakAsync("Testing speech output. Hello from ScanMaster.", ct);
+            }
         }
         catch (OperationCanceledException) { /* user cancelled — fine */ }
         catch (Exception ex)
         {
-            // Only show error if the window is still open.
             if (IsLoaded)
                 MessageBox.Show(ex.Message, "Test failed",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -236,6 +281,7 @@ public partial class SpeechSettingsDialog : Window
     protected override void OnClosed(EventArgs e)
     {
         _testCts?.Cancel();
+        _speech.Stop();
         base.OnClosed(e);
     }
 
@@ -465,8 +511,9 @@ public partial class SpeechSettingsDialog : Window
         VolumeValLabel.Text = p.Volume.ToString();
         if (!string.IsNullOrEmpty(p.Voice))
         {
-            _selectedVoice = p.Voice;
-            SelectVoiceInTree(p.Voice);
+            _selectedEngine = string.IsNullOrEmpty(p.Engine) ? "sapi5" : p.Engine;
+            _selectedVoice  = p.Voice;
+            SelectVoiceInTree(p.Voice, _selectedEngine);
             SelectedVoiceLabel.Text = p.Voice;
         }
         RefreshElemList();
@@ -489,7 +536,7 @@ public partial class SpeechSettingsDialog : Window
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        var profile = new SpeechProfile(0, name, "sapi5", _selectedVoice,
+        var profile = new SpeechProfile(0, name, _selectedEngine, _selectedVoice,
             (int)RateSlider.Value, (int)VolumeSlider.Value, true);
         try
         {
@@ -529,19 +576,34 @@ public partial class SpeechSettingsDialog : Window
 
     private void Ok_Click(object sender, RoutedEventArgs e)
     {
+        // Stop any ongoing speech first to avoid deadlocks.
+        _speech.Stop();
+
+        // Switch engine BEFORE setting voice — SetVoice applies to _active,
+        // so we need the correct engine active first.
+        _db.SetSetting("prefs.speech_engine", _selectedEngine);
+        _speech.UseEngine(_selectedEngine);
+
         if (!string.IsNullOrEmpty(_selectedVoice))
         {
             _db.SetSetting("prefs.voice", _selectedVoice);
             _speech.SetVoice(_selectedVoice);
         }
+
         int rate = (int)RateSlider.Value;
         int vol  = (int)VolumeSlider.Value;
         _db.SetSetting("prefs.speech_sapi_rate", rate);
         _db.SetSetting("prefs.speech_volume",    vol);
         _speech.SetSapiRate(rate);
         _speech.SetVolume(vol);
-        _db.SetSetting("prefs.speech_engine", "sapi5");
-        _speech.UseEngine("sapi5");
+
+        if (ChunkGranCombo.SelectedItem is ComboBoxItem granItem
+            && int.TryParse(granItem.Tag?.ToString(), out int gran))
+        {
+            _db.SetSetting("prefs.speech_chunk_granularity", gran);
+            _speech.ChunkGranularity = (ScanMaster.Core.Speech.SpeechChunkGranularity)gran;
+        }
+
         DialogResult = true;
     }
 
@@ -561,4 +623,11 @@ public partial class SpeechSettingsDialog : Window
 
     private void ShowError(string msg, string title)
         => MessageBox.Show(msg, title, MessageBoxButton.OK, MessageBoxImage.Error);
+
+    private static void SelectComboByTag(System.Windows.Controls.ComboBox combo, string tag)
+    {
+        foreach (ComboBoxItem item in combo.Items)
+            if (item.Tag?.ToString() == tag) { combo.SelectedItem = item; return; }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
 }

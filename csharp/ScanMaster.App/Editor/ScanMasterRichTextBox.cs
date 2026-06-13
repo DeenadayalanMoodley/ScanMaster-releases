@@ -45,7 +45,18 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             typeof(ScanMasterRichTextBox),
             new PropertyMetadata(string.Empty));
 
+    // Tag for character/linked style name applied to an inline Run.
+    internal static readonly DependencyProperty CharStyleNameProperty =
+        DependencyProperty.RegisterAttached(
+            "CharStyleName",
+            typeof(string),
+            typeof(ScanMasterRichTextBox),
+            new PropertyMetadata(string.Empty));
+
     private ResourceDictionary? _docStyles;
+
+    // DOM styles for the active document, used to resolve character/linked styles.
+    private Dictionary<string, Dom.Style>? _domStyles;
 
     // IHeadingLevelHost — called by ScanMasterRichTextBoxAutomationPeer
     public int GetParagraphHeadingLevel()
@@ -60,6 +71,7 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     // Tracks the last-announced heading/style so we only speak on paragraph change.
     private int    _lastHeadingLevel = -1;
     private string _lastStyleName    = string.Empty;
+    private string _lastCharStyle    = string.Empty;
 
     public ScanMasterRichTextBox()
     {
@@ -86,15 +98,20 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
         var level = (int)para.GetValue(HeadingLevelProperty);
         var style = para.GetValue(StyleNameProperty) as string ?? string.Empty;
+        var charStyle = CaretPosition?.Parent is System.Windows.Documents.Run cr
+            ? cr.GetValue(CharStyleNameProperty) as string ?? string.Empty
+            : string.Empty;
 
         ScanMaster.Core.Logging.AppLogger.Debug("Style",
-            "  level={0} style='{1}' lastLevel={2} lastStyle='{3}'",
-            level, style, _lastHeadingLevel, _lastStyleName);
+            "  level={0} style='{1}' char='{2}' lastLevel={3} lastStyle='{4}'",
+            level, style, charStyle, _lastHeadingLevel, _lastStyleName);
 
-        // Only fire when entering a paragraph with a different style/level.
-        if (level == _lastHeadingLevel && style == _lastStyleName) return;
+        // Only fire when entering a paragraph/run with a different style/level.
+        if (level == _lastHeadingLevel && style == _lastStyleName &&
+            charStyle == _lastCharStyle) return;
         _lastHeadingLevel = level;
         _lastStyleName    = style;
+        _lastCharStyle    = charStyle;
 
         string announcement;
         if (level > 0)
@@ -103,6 +120,9 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             announcement = style;
         else
             announcement = "Normal";
+
+        if (!string.IsNullOrEmpty(charStyle))
+            announcement += $", {charStyle}";
 
         ScanMaster.Core.Logging.AppLogger.Debug("Style", "  firing StyleAtCaretChanged: '{0}'", announcement);
         StyleAtCaretChanged?.Invoke(announcement);
@@ -134,6 +154,47 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     {
         _lastHeadingLevel = -1;
         _lastStyleName    = string.Empty;
+        _lastCharStyle    = string.Empty;
+    }
+
+    /// <summary>
+    /// Apply a character / linked style to the current selection (or the word at
+    /// the caret if there is no selection). Sets both the visual formatting and
+    /// the CharStyleName tag so the style round-trips through the DOM.
+    /// </summary>
+    public void ApplyCharacterStyle(string styleName)
+    {
+        if (string.IsNullOrEmpty(styleName)) return;
+        if (_domStyles?.TryGetValue(styleName, out var cs) != true) return;
+
+        var sel = Selection;
+        if (sel is null || sel.IsEmpty) return;
+
+        // Tag the range so extraction records the named style.
+        sel.ApplyPropertyValue(CharStyleNameProperty, styleName);
+
+        // Apply the style's visual character properties.
+        sel.ApplyPropertyValue(TextElement.FontWeightProperty,
+            cs.Bold == true ? FontWeights.Bold : FontWeights.Normal);
+        sel.ApplyPropertyValue(TextElement.FontStyleProperty,
+            cs.Italic == true ? FontStyles.Italic : FontStyles.Normal);
+        if (cs.Underline == true)
+            sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Underline);
+        if (cs.FontFace is not null)
+            sel.ApplyPropertyValue(TextElement.FontFamilyProperty, new FontFamily(cs.FontFace));
+        if (cs.FontSize is not null)
+            sel.ApplyPropertyValue(TextElement.FontSizeProperty, cs.FontSize.Value / 2.0);
+        if (cs.Colour is not null)
+            sel.ApplyPropertyValue(TextElement.ForegroundProperty, ParseBrush(cs.Colour));
+    }
+
+    /// <summary>Remove any character style and direct inline formatting from the
+    /// current selection (Word's "Clear Formatting" for the character level).</summary>
+    public void ClearCharacterStyle()
+    {
+        var sel = Selection;
+        if (sel is null || sel.IsEmpty) return;
+        sel.ApplyPropertyValue(CharStyleNameProperty, string.Empty);
     }
 
     private System.Windows.Style? GetParagraphStyle(string name)
@@ -147,6 +208,9 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
     public void LoadPage(Dom.Page page, Dictionary<string, Dom.Style> styles)
     {
+        // Remember the document's styles so character/linked styles resolve.
+        _domStyles = styles;
+
         // Reset paragraph tracking so the first paragraph in the new document
         // is always announced when the caret lands there.
         _lastHeadingLevel = -1;
@@ -250,24 +314,39 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         return para;
     }
 
-    private static System.Windows.Documents.Run BuildRun(Dom.Run r)
+    private System.Windows.Documents.Run BuildRun(Dom.Run r)
     {
         var wpfRun = new System.Windows.Documents.Run(r.Text);
 
-        if (r.Bold)        wpfRun.FontWeight   = FontWeights.Bold;
-        if (r.Italic)      wpfRun.FontStyle     = FontStyles.Italic;
+        // Resolve the applied character / linked style (if any). Its properties
+        // form the baseline; the run's own direct formatting overrides them.
+        Dom.Style? cs = null;
+        if (!string.IsNullOrEmpty(r.CharStyle) &&
+            _domStyles?.TryGetValue(r.CharStyle, out var found) == true)
+        {
+            cs = found;
+            wpfRun.SetValue(CharStyleNameProperty, r.CharStyle);
+        }
+
+        // Bold / italic: direct formatting OR the character style.
+        if (r.Bold   || cs?.Bold   == true) wpfRun.FontWeight = FontWeights.Bold;
+        if (r.Italic || cs?.Italic == true) wpfRun.FontStyle  = FontStyles.Italic;
         if (r.Superscript) wpfRun.BaselineAlignment = BaselineAlignment.Superscript;
         if (r.Subscript)   wpfRun.BaselineAlignment = BaselineAlignment.Subscript;
 
         var decorations = new TextDecorationCollection();
-        if (r.Underline)     decorations.Add(TextDecorations.Underline[0]);
+        if (r.Underline || cs?.Underline == true) decorations.Add(TextDecorations.Underline[0]);
         if (r.Strikethrough) decorations.Add(TextDecorations.Strikethrough[0]);
         if (decorations.Count > 0) wpfRun.TextDecorations = decorations;
 
-        if (r.FontFace is not null) wpfRun.FontFamily = new FontFamily(r.FontFace);
-        if (r.FontSize is not null) wpfRun.FontSize   = r.FontSize.Value / 2.0; // half-points → WPF points
+        // Font face / size: direct value wins, else the character style's.
+        var face = r.FontFace ?? cs?.FontFace;
+        if (face is not null) wpfRun.FontFamily = new FontFamily(face);
+        var size = r.FontSize ?? cs?.FontSize;
+        if (size is not null) wpfRun.FontSize = size.Value / 2.0; // half-points → WPF points
 
-        if (r.Colour    is not null) wpfRun.Foreground = ParseBrush(r.Colour);
+        var colour = r.Colour ?? cs?.Colour;
+        if (colour    is not null) wpfRun.Foreground = ParseBrush(colour);
         if (r.Highlight is not null) wpfRun.Background = ParseBrush(r.Highlight);
 
         return wpfRun;
@@ -385,9 +464,11 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
     private static Dom.Run ExtractRun(System.Windows.Documents.Run r)
     {
+        var charStyle = r.GetValue(CharStyleNameProperty) as string;
         return new Dom.Run
         {
             Text          = r.Text,
+            CharStyle     = string.IsNullOrEmpty(charStyle) ? null : charStyle,
             Bold          = r.FontWeight == FontWeights.Bold,
             Italic        = r.FontStyle  == FontStyles.Italic,
             Underline     = r.TextDecorations?.Contains(TextDecorations.Underline[0]) ?? false,

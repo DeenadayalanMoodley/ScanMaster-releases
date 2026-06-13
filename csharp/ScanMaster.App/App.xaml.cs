@@ -15,6 +15,10 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Prevent WPF from shutting down before the main window is shown
+        // (the splash + Dispatcher.InvokeAsync path means no window exists yet).
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
         base.OnStartup(e);
 
         // Point Sdcb.PaddleOCR model downloads to tools\paddleocr\models\ (in the tools folder)
@@ -70,6 +74,7 @@ public partial class App : Application
                 _splash.Close();
                 main.Show();
                 main.Activate();
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
                 AppLogger.Info("App", "Startup complete");
             }
             catch (Exception ex)

@@ -37,11 +37,18 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     private int  _lastWordIdx;
     private bool _speaking;
 
-    private static readonly Regex _wordRe = new(@"\b\w[\w']*\b",
+    private static readonly Regex _wordRe = new(@"\b\w[\w'']*\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public string Name      => "WinRT";
     public bool   Available => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+
+    /// <summary>
+    /// Chunk granularity — stored for API symmetry with Sapi5Engine.
+    /// WinRT synthesizes the full text in one stream so this only affects
+    /// future chunked-WinRT playback if that path is ever added.
+    /// </summary>
+    public SpeechChunkGranularity ChunkGranularity { get; set; } = SpeechChunkGranularity.Sentence;
 
     public IReadOnlyList<VoiceInfo> GetVoices()
         => SpeechSynthesizer.AllVoices
@@ -72,19 +79,34 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     {
         Stop();
         _uiContext = SynchronizationContext.Current;
-        BuildWordTimings(text);
 
+        // If the text contains SAPI 5 XML tags (inserted via Insert > SAPI menu),
+        // convert them to W3C SSML so the neural voice honours the prosody/voice.
+        if (SpeechTagHelper.ContainsSapiTags(text))
+        {
+            string lang = _synth.Voice?.Language ?? "en-US";
+            await SpeakSsmlAsync(SpeechTagHelper.ToSsml(text, lang), ct).ConfigureAwait(false);
+            return;
+        }
+
+        BuildWordTimings(text);
         var stream = await _synth.SynthesizeTextToStreamAsync(text).AsTask(ct);
         _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-
         await PlayWithTimerAsync(ct);
     }
 
     // WinRT does not support per-block voice switching via PromptBuilder.
-    // Fall back to plain text speech — styles are ignored but reading still works.
+    // If the text contains SAPI tags convert to SSML; otherwise plain text.
     public Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> _blocks,
                                   CancellationToken ct = default)
-        => SpeakAsync(fullText, ct);
+    {
+        if (SpeechTagHelper.ContainsSapiTags(fullText))
+        {
+            string lang = _synth.Voice?.Language ?? "en-US";
+            return SpeakSsmlAsync(SpeechTagHelper.ToSsml(fullText, lang), ct);
+        }
+        return SpeakAsync(fullText, ct);
+    }
 
     public async Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
     {

@@ -24,6 +24,10 @@ public record Run
 {
     public string Text          { get; init; } = string.Empty;
 
+    // Name of an applied character / linked style (see Document.Styles).
+    // Direct character formatting below overrides the style's properties.
+    public string? CharStyle    { get; init; }
+
     // Character formatting
     public bool   Bold          { get; init; }
     public bool   Italic        { get; init; }
@@ -160,6 +164,18 @@ public record Style
 {
     public string  Name        { get; init; } = "Normal";
     public string? BasedOn     { get; init; }
+
+    // Style classification (Word parity).
+    //   "paragraph" → applies to whole paragraphs (Block.Style)
+    //   "character" → applies to a run/selection (Run.CharStyle)
+    //   "linked"    → behaves as paragraph when whole paragraph selected, else character
+    public string  StyleType   { get; init; } = "paragraph";
+    // For linked styles: the name of the paired character/paragraph style.
+    public string? LinkedStyle { get; init; }
+    // Hidden styles are excluded from pickers; QuickStyle = show in gallery/recommended.
+    public bool    Hidden      { get; init; }
+    public bool    QuickStyle  { get; init; } = true;
+
     public bool?   Bold        { get; init; }
     public bool?   Italic      { get; init; }
     public bool?   Underline   { get; init; }

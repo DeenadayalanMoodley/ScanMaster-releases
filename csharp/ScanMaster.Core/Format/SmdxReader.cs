@@ -131,6 +131,10 @@ public static class SmdxReader
             {
                 Name        = name,
                 BasedOn     = se.Attribute("based-on")?.Value,
+                StyleType   = se.Attribute("style-type")?.Value ?? "paragraph",
+                LinkedStyle = se.Attribute("linked-style")?.Value,
+                Hidden      = BoolAttr(se, "hidden"),
+                QuickStyle  = se.Attribute("quick-style")?.Value != "false",
                 Bold        = NullBool(se, "bold"),
                 Italic      = NullBool(se, "italic"),
                 Underline   = NullBool(se, "underline"),
@@ -264,6 +268,7 @@ public static class SmdxReader
         return new Run
         {
             Text          = e.Value,
+            CharStyle     = e.Attribute("char-style")?.Value,
             Bold          = BoolAttr(e, "bold"),
             Italic        = BoolAttr(e, "italic"),
             Underline     = BoolAttr(e, "underline"),

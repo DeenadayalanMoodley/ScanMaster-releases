@@ -1,0 +1,59 @@
+<Window x:Class="ScanMaster.App.Dialogs.InsertObjectDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Insert Object" Width="440" Height="360"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TabControl Grid.Row="1">
+            <!-- Create from file -->
+            <TabItem Header="From File">
+                <StackPanel Margin="8">
+                    <TextBlock TextWrapping="Wrap" Margin="0,0,0,12"
+                               Text="Insert an image, text file, or other document into the current document."/>
+                    <Label Content="_File:" Padding="0,0,0,2"/>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="FilePathBox" Grid.Column="0" VerticalContentAlignment="Center"/>
+                        <Button Grid.Column="1" Content="_Browse..." Width="70" Margin="6,0,0,0" Click="Browse_Click"/>
+                    </Grid>
+                    <CheckBox x:Name="LinkCheck" Content="_Link to file (do not embed)"
+                              Margin="0,4,0,0"/>
+                </StackPanel>
+            </TabItem>
+
+            <!-- Create new -->
+            <TabItem Header="Insert Special">
+                <StackPanel Margin="8">
+                    <TextBlock TextWrapping="Wrap" Margin="0,0,0,12"
+                               Text="Insert a special element into the document."/>
+                    <ListBox x:Name="SpecialList">
+                        <ListBoxItem Content="Horizontal Rule" Tag="hr"/>
+                        <ListBoxItem Content="Date and Time" Tag="datetime"/>
+                        <ListBoxItem Content="Page Number Field" Tag="pagenum"/>
+                        <ListBoxItem Content="File Name Field" Tag="filename"/>
+                    </ListBox>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+
+        <!-- Status -->
+        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,4,0,0" TextWrapping="Wrap"/>
+
+        <!-- Buttons -->
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="_Insert" Width="80" Margin="0,0,6,0" IsDefault="True" Click="Insert_Click"/>
+            <Button Content="_Cancel" Width="80" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

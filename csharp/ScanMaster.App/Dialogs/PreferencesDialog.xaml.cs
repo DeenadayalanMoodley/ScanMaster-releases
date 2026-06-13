@@ -62,8 +62,24 @@ public partial class PreferencesDialog : Window
     private CheckBox  _scanPreview      = null!;
     private TextBox   _scanMaxAdf       = null!;
 
+    // Scanning — image processing
+    private CheckBox  _imgSplitFacing      = null!;
+    private CheckBox  _imgCorrectOrient    = null!;
+    private CheckBox  _imgDeskew           = null!;
+    private CheckBox  _imgStraightenLines  = null!;
+    private CheckBox  _imgCorrectRes       = null!;
+    private CheckBox  _imgDetectEdges      = null!;
+    private CheckBox  _imgWhitenBg         = null!;
+    private CheckBox  _imgReduceNoise      = null!;
+    private CheckBox  _imgRemoveBlur       = null!;
+    private CheckBox  _imgCorrectTrapezoid = null!;
+    private CheckBox  _imgFixInverted      = null!;
+    private CheckBox  _imgConvertBw        = null!;
+    private CheckBox  _imgRemoveColorMarks = null!;
+
     // Speech
     private ComboBox  _engineCombo      = null!;
+    private ComboBox  _chunkGranCombo   = null!;
     private ComboBox  _voiceCombo       = null!;
     private Slider    _rateSlider       = null!;
     private TextBlock _rateLabel        = null!;
@@ -429,6 +445,23 @@ public partial class PreferencesDialog : Window
         maxRow.Children.Add(_scanMaxAdf = TB("50", "Max ADF pages", 60));
         p.Children.Add(maxRow);
 
+        p.Children.Add(Sep());
+        p.Children.Add(H2("Image Processing"));
+
+        p.Children.Add(_imgSplitFacing      = CB("Split _facing pages",             "Split facing pages"));
+        p.Children.Add(_imgCorrectOrient     = CB("Correct page _orientation",       "Correct page orientation"));
+        p.Children.Add(_imgDeskew            = CB("_Deskew images",                  "Deskew images"));
+        p.Children.Add(_imgStraightenLines   = CB("Straighten _text lines",          "Straighten text lines"));
+        p.Children.Add(_imgCorrectRes        = CB("Correct image _resolution",       "Correct image resolution"));
+        p.Children.Add(_imgDetectEdges       = CB("Detect page _edges",              "Detect page edges"));
+        p.Children.Add(_imgWhitenBg          = CB("_Whiten background",              "Whiten background"));
+        p.Children.Add(_imgReduceNoise       = CB("Reduce ISO _noise",               "Reduce ISO noise"));
+        p.Children.Add(_imgRemoveBlur        = CB("Remove _motion blur",             "Remove motion blur"));
+        p.Children.Add(_imgCorrectTrapezoid  = CB("Correct tra_pezoid distortions",  "Correct trapezoid distortions"));
+        p.Children.Add(_imgFixInverted       = CB("Fix _inverted colors",            "Fix inverted colors"));
+        p.Children.Add(_imgConvertBw         = CB("Convert to _black and white",     "Convert to black and white"));
+        p.Children.Add(_imgRemoveColorMarks  = CB("Remove _color marks",             "Remove color marks"));
+
         return p;
     }
 
@@ -450,11 +483,29 @@ public partial class PreferencesDialog : Window
         p.Children.Add(H("Speech"));
 
         p.Children.Add(L("Speech _engine:"));
-        _engineCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        _engineCombo = new ComboBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
         AutomationProperties.SetName(_engineCombo, "Speech engine");
-        _engineCombo.Items.Add(new ComboBoxItem { Content = "SAPI5 (System voices)", Tag = "sapi5" });
-        _engineCombo.Items.Add(new ComboBoxItem { Content = "WinRT (Neural voices)",  Tag = "winrt" });
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "SAPI5 (System voices)",       Tag = "sapi5" });
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "WinRT (Neural voices)",        Tag = "winrt" });
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "Supertonic (On-device neural)",Tag = "supertonic" });
+        _engineCombo.SelectionChanged += EngineCombo_SelectionChanged;
         p.Children.Add(_engineCombo);
+
+        p.Children.Add(L("Chunk _granularity:"));
+        _chunkGranCombo = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_chunkGranCombo, "Chunk granularity");
+        foreach (var (label, tag) in new[]
+        {
+            ("Sentence (default)", "4"),
+            ("Character",          "1"),
+            ("Word",               "2"),
+            ("Line",               "3"),
+            ("Paragraph",          "5"),
+            ("Page",               "6"),
+            ("Section",            "7"),
+        })
+            _chunkGranCombo.Items.Add(new ComboBoxItem { Content = label, Tag = tag });
+        p.Children.Add(_chunkGranCombo);
 
         p.Children.Add(L("_Voice:"));
         _voiceCombo = new ComboBox { Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
@@ -504,6 +555,42 @@ public partial class PreferencesDialog : Window
         p.Children.Add(_trackInsertion = CB("_Track insertion pointer with speech", "Track insertion pointer"));
 
         return p;
+    }
+
+    private void EngineCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (GetComboTag(_engineCombo) != "supertonic") return;
+        if (ScanMaster.Core.Speech.SupertonicEngine.ModelsPresent()) return;
+
+        // Models not yet downloaded — prompt the user
+        var result = MessageBox.Show(
+            "Supertonic requires downloading ~415 MB of neural model files from Hugging Face.\n\n" +
+            "Once downloaded they are stored in the speech\\supertonic folder beside the application.\n\n" +
+            "Download now?",
+            "Supertonic Models Required",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (result != MessageBoxResult.Yes)
+        {
+            // Revert selection to SAPI5
+            SelectComboByTag(_engineCombo, "sapi5");
+            return;
+        }
+
+        var dlg = new SupertonicDownloadDialog { Owner = this };
+        dlg.ShowDialog();
+
+        if (!dlg.DownloadSucceeded)
+        {
+            // Download failed or cancelled — revert
+            SelectComboByTag(_engineCombo, "sapi5");
+        }
+        else
+        {
+            // Refresh voice list now that models are present
+            PopulateVoices();
+        }
     }
 
     private StackPanel BuildKeyboardPage()
@@ -616,8 +703,25 @@ public partial class PreferencesDialog : Window
         _scanPreview.IsChecked    = _db.GetSettingBool("prefs.scan_preview",    true);
         _scanMaxAdf.Text          = _db.GetSettingInt("prefs.scan_max_adf_pages", 50).ToString();
 
+        // Scanning — image processing
+        _imgSplitFacing.IsChecked      = _db.GetSettingBool("prefs.scan_split_facing",      false);
+        _imgCorrectOrient.IsChecked    = _db.GetSettingBool("prefs.scan_correct_orient",    false);
+        _imgDeskew.IsChecked           = _db.GetSettingBool("prefs.scan_deskew",            false);
+        _imgStraightenLines.IsChecked  = _db.GetSettingBool("prefs.scan_straighten_lines",  false);
+        _imgCorrectRes.IsChecked       = _db.GetSettingBool("prefs.scan_correct_res",       false);
+        _imgDetectEdges.IsChecked      = _db.GetSettingBool("prefs.scan_detect_edges",      false);
+        _imgWhitenBg.IsChecked         = _db.GetSettingBool("prefs.scan_whiten_bg",         false);
+        _imgReduceNoise.IsChecked      = _db.GetSettingBool("prefs.scan_reduce_noise",      false);
+        _imgRemoveBlur.IsChecked       = _db.GetSettingBool("prefs.scan_remove_blur",       false);
+        _imgCorrectTrapezoid.IsChecked = _db.GetSettingBool("prefs.scan_correct_trapezoid", false);
+        _imgFixInverted.IsChecked      = _db.GetSettingBool("prefs.scan_fix_inverted",      false);
+        _imgConvertBw.IsChecked        = _db.GetSettingBool("prefs.scan_convert_bw",        false);
+        _imgRemoveColorMarks.IsChecked = _db.GetSettingBool("prefs.scan_remove_color_marks",false);
+
         // Speech
         SelectComboByTag(_engineCombo, _db.GetSetting("prefs.speech_engine") ?? "sapi5");
+        SelectComboByTag(_chunkGranCombo,
+            _db.GetSettingInt("prefs.speech_chunk_granularity", 4).ToString());
         PopulateVoices();
         _rateSlider.Value   = _db.GetSettingInt("prefs.speech_rate",   200);
         _volumeSlider.Value = _db.GetSettingInt("prefs.speech_volume", 100);
@@ -693,7 +797,23 @@ public partial class PreferencesDialog : Window
         _db.SetSetting("prefs.scan_preview",     _scanPreview.IsChecked    == true);
         if (int.TryParse(_scanMaxAdf.Text, out var maxAdf)) _db.SetSetting("prefs.scan_max_adf_pages", maxAdf);
 
-        // Speech
+        // Scanning — image processing
+        _db.SetSetting("prefs.scan_split_facing",       _imgSplitFacing.IsChecked      == true);
+        _db.SetSetting("prefs.scan_correct_orient",     _imgCorrectOrient.IsChecked    == true);
+        _db.SetSetting("prefs.scan_deskew",             _imgDeskew.IsChecked           == true);
+        _db.SetSetting("prefs.scan_straighten_lines",   _imgStraightenLines.IsChecked  == true);
+        _db.SetSetting("prefs.scan_correct_res",        _imgCorrectRes.IsChecked       == true);
+        _db.SetSetting("prefs.scan_detect_edges",       _imgDetectEdges.IsChecked      == true);
+        _db.SetSetting("prefs.scan_whiten_bg",          _imgWhitenBg.IsChecked         == true);
+        _db.SetSetting("prefs.scan_reduce_noise",       _imgReduceNoise.IsChecked      == true);
+        _db.SetSetting("prefs.scan_remove_blur",        _imgRemoveBlur.IsChecked       == true);
+        _db.SetSetting("prefs.scan_correct_trapezoid",  _imgCorrectTrapezoid.IsChecked == true);
+        _db.SetSetting("prefs.scan_fix_inverted",       _imgFixInverted.IsChecked      == true);
+        _db.SetSetting("prefs.scan_convert_bw",         _imgConvertBw.IsChecked        == true);
+        _db.SetSetting("prefs.scan_remove_color_marks", _imgRemoveColorMarks.IsChecked == true);
+
+        // Speech — stop any ongoing speech before switching engine to avoid deadlocks
+        _speech.Stop();
         var engine = GetComboTag(_engineCombo) ?? "sapi5";
         _db.SetSetting("prefs.speech_engine", engine);
         _speech.UseEngine(engine);
@@ -713,6 +833,12 @@ public partial class PreferencesDialog : Window
         _db.SetSetting("prefs.speech_highlight_paragraph",          _hlParagraph.IsChecked == true);
         _db.SetSetting("prefs.speech_highlight_paragraph_colour",   _hlParagraphColour.Text.Trim());
         _db.SetSetting("prefs.speech_track_insertion",              _trackInsertion.IsChecked == true);
+
+        if (GetComboTag(_chunkGranCombo) is string gs && int.TryParse(gs, out int gran))
+        {
+            _db.SetSetting("prefs.speech_chunk_granularity", gran);
+            _speech.ChunkGranularity = (ScanMaster.Core.Speech.SpeechChunkGranularity)gran;
+        }
 
         // Autocorrect
         _db.SetSetting("prefs.autocorrect_enabled",       _acEnabled.IsChecked      == true);

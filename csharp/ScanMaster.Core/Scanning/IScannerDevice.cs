@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace ScanMaster.Core.Scanning;
 
-public enum ScannerProtocol { WiaDefault, Wia1, Wia2, Twain }
+public enum ScannerProtocol { WiaDefault, Wia1, Wia2, Twain, Escl }
 
 public interface IScannerDevice
 {
@@ -98,6 +98,10 @@ public static class ScannerManager
             case ScannerProtocol.Twain:
                 devices.AddRange(TwainScanner.GetDevices());
                 break;
+
+            case ScannerProtocol.Escl:
+                devices.AddRange(EsclScanner.GetDevices());
+                break;
         }
         return devices.AsReadOnly();
     }
@@ -107,6 +111,7 @@ public static class ScannerManager
         "wia1"  => ScannerProtocol.Wia1,
         "wia2"  => ScannerProtocol.Wia2,
         "twain" => ScannerProtocol.Twain,
+        "escl"  => ScannerProtocol.Escl,
         _       => ScannerProtocol.WiaDefault,
     };
 }

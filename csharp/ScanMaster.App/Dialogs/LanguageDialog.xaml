@@ -1,0 +1,40 @@
+<Window x:Class="ScanMaster.App.Dialogs.LanguageDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Set Language" Width="380" Height="340"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        ShowInTaskbar="False">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="Set the proofing language for the selected text."
+                   TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+        <Label Grid.Row="1" Content="_Filter:" Padding="0,0,0,2"/>
+
+        <Grid Grid.Row="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <TextBox x:Name="FilterBox" Grid.Row="0" Margin="0,0,0,4"
+                     TextChanged="FilterBox_TextChanged"/>
+            <ListBox x:Name="LanguageList" Grid.Row="1"/>
+        </Grid>
+
+        <CheckBox x:Name="DoNotCheck" Grid.Row="3"
+                  Content="_Do not check spelling or grammar"
+                  Margin="0,8,0,0"/>
+
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="_OK" Width="80" Margin="0,0,6,0" IsDefault="True" Click="Ok_Click"/>
+            <Button Content="_Cancel" Width="80" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

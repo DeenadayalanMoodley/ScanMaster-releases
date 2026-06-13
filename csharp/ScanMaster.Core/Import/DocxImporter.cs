@@ -159,6 +159,7 @@ public class DocxImporter : IImporter
         return new DomRun
         {
             Text          = text,
+            CharStyle     = rPr?.RunStyle?.Val?.Value,
             Bold          = bold,
             Italic        = italic,
             Underline     = underline,
@@ -211,6 +212,15 @@ public class DocxImporter : IImporter
         var map = new Dictionary<string, DomStyle>(StringComparer.OrdinalIgnoreCase);
         if (stylesEl is null) return map;
 
+        // First pass: map style id → friendly name so w:link references resolve.
+        var idToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var style in stylesEl.Elements<DocumentFormat.OpenXml.Wordprocessing.Style>())
+        {
+            var sid  = style.StyleId?.Value;
+            var snm  = style.StyleName?.Val?.Value;
+            if (sid is not null && snm is not null) idToName[sid] = snm;
+        }
+
         foreach (var style in stylesEl.Elements<DocumentFormat.OpenXml.Wordprocessing.Style>())
         {
             var id   = style.StyleId?.Value;
@@ -220,9 +230,18 @@ public class DocxImporter : IImporter
             var rPr  = style.StyleRunProperties;
             var pPr  = style.StyleParagraphProperties;
 
+            var styleType = style.Type?.Value is { } tv && tv == StyleValues.Character
+                ? "character" : "paragraph";
+            var linkVal = style.LinkedStyle?.Val?.Value;
+            string? linkedName = linkVal is not null && idToName.TryGetValue(linkVal, out var ln) ? ln : null;
+            // A paragraph style with a w:link is a linked style in Word's UI.
+            if (linkedName is not null && styleType == "paragraph") styleType = "linked";
+
             map[name] = new DomStyle
             {
-                Name      = name,
+                Name        = name,
+                StyleType   = styleType,
+                LinkedStyle = linkedName,
                 Bold      = rPr?.Bold     is not null ? true : null,
                 Italic    = rPr?.Italic   is not null ? true : null,
                 FontFace  = rPr?.RunFonts?.Ascii?.Value,

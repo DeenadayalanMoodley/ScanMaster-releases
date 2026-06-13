@@ -1,0 +1,548 @@
+// Supertonic on-device neural TTS engine.
+//
+// Design — chunked pipeline for low-latency playback:
+//   1. Text is split into sentence-sized chunks (reusing SAPI5's text splitter
+//      and Supertonic's internal chunker for long sentences).
+//   2. Chunk 0 is synthesized on a background thread.
+//   3. As soon as chunk 0's WAV is ready, playback starts immediately.
+//   4. While chunk 0 plays, chunk 1 is pre-synthesized in the background.
+//   5. When chunk 0 finishes, chunk 1's WAV is already waiting — it plays
+//      with no gap.  Chunk 2 starts synthesizing, and so on.
+//
+//   This gives sub-second time-to-first-audio for short opening sentences,
+//   and eliminates the old "synthesize everything, then play" bottleneck.
+//
+//   Word-boundary events use ACTUAL audio duration from each chunk's synthesis
+//   result rather than estimated character rate, so highlights track correctly.
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using ScanMaster.Core.Logging;
+using Windows.Media.Core;
+using Windows.Media.Playback;
+using Windows.Storage.Streams;
+
+namespace ScanMaster.Core.Speech;
+
+public sealed class SupertonicEngine : ISpeechEngine, IDisposable
+{
+    // ── Model paths ───────────────────────────────────────────────────────────
+
+    /// <summary>Root directory for Supertonic assets: &lt;AppDir&gt;\speech\supertonic\</summary>
+    public static string ModelsRoot =>
+        Path.Combine(AppContext.BaseDirectory, "speech", "supertonic");
+
+    private static string OnnxDir   => Path.Combine(ModelsRoot, "onnx");
+    private static string StylesDir => Path.Combine(ModelsRoot, "voice_styles");
+
+    // ── State ─────────────────────────────────────────────────────────────────
+
+    private SupertonicTextToSpeech? _tts;
+    private SupertonicStyle?        _style;
+    private string  _voiceName = "M1";
+    private float   _speed     = 1.05f;
+    private double  _volume    = 1.0;
+
+    /// <summary>BCP-47 language code passed to Supertonic (default "en").</summary>
+    public string Language { get; set; } = "en";
+
+    // ── Playback (WinRT MediaPlayer — same pattern as WinRtEngine) ────────────
+
+    private readonly MediaPlayer _player = new();
+    private SynchronizationContext? _uiContext;
+    private volatile bool _speaking;
+    private CancellationTokenSource? _pipelineCts;
+
+    // ── Word-boundary tracking ───────────────────────────────────────────────
+
+    private Timer? _pollTimer;
+    private List<(TimeSpan time, int offset, int len, string word)> _wordTimings = [];
+    private int _lastWordIdx;
+
+    private static readonly Regex _wordRe = new(@"\b\w[\w'']*\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex _sentenceEndRe = new(@"(?<=[.!?])\s+|(?<=[.!?])$",
+        RegexOptions.Compiled);
+
+    // ── Serialise concurrent synthesis calls ──────────────────────────────────
+
+    private readonly SemaphoreSlim _synthLock = new(1, 1);
+
+    // ── ISpeechEngine ─────────────────────────────────────────────────────────
+
+    public string Name      => "Supertonic";
+
+    /// <summary>
+    /// True when both the ONNX model files and the isolated ORT 1.20.1 native DLL
+    /// are present.
+    /// </summary>
+    public bool Available => ModelsPresent() && OrtNativeDllPresent();
+
+    private static string NativeDir =>
+        Path.Combine(AppContext.BaseDirectory, "speech", "supertonic", "native");
+
+    private static bool OrtNativeDllPresent() =>
+        File.Exists(Path.Combine(NativeDir, "onnxruntime.dll"));
+
+    public SpeechChunkGranularity ChunkGranularity { get; set; } = SpeechChunkGranularity.Sentence;
+
+    public event Action<int, int, string>? WordBoundary;
+    public event Action<int, int>?         SentenceBoundary;
+    public event Action<string>?           BookmarkReached;
+    public event Action?                   SpeakCompleted;
+
+    // ── Availability check ────────────────────────────────────────────────────
+
+    public static bool ModelsPresent() =>
+        File.Exists(Path.Combine(OnnxDir, "duration_predictor.onnx")) &&
+        File.Exists(Path.Combine(OnnxDir, "text_encoder.onnx"))        &&
+        File.Exists(Path.Combine(OnnxDir, "vector_estimator.onnx"))    &&
+        File.Exists(Path.Combine(OnnxDir, "vocoder.onnx"))             &&
+        File.Exists(Path.Combine(OnnxDir, "tts.json"))                 &&
+        File.Exists(Path.Combine(OnnxDir, "unicode_indexer.json"));
+
+    // ── Voice management ──────────────────────────────────────────────────────
+
+    public IReadOnlyList<VoiceInfo> GetVoices()
+    {
+        if (!Directory.Exists(StylesDir)) return Array.Empty<VoiceInfo>();
+        return Directory.EnumerateFiles(StylesDir, "*.json")
+            .OrderBy(p => p)
+            .Select(p =>
+            {
+                var n = Path.GetFileNameWithoutExtension(p);
+                var g = n.StartsWith("F", StringComparison.OrdinalIgnoreCase) ? "Female" : "Male";
+                return new VoiceInfo(n, Language, g, "Supertonic");
+            })
+            .ToList()
+            .AsReadOnly();
+    }
+
+    public void SetVoice(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        name = name.Split(' ')[0].Trim();
+        _voiceName = name;
+        _style     = null;   // reload on next synthesis
+    }
+
+    public void SetRate(int wpm)
+        => _speed = Math.Clamp(wpm / 200.0f * 1.05f, 0.5f, 3.0f);
+
+    /// <summary>
+    /// Loads the ONNX models and voice style on a background thread so the
+    /// first <see cref="SpeakAsync"/> call doesn't block.  Safe to call
+    /// multiple times — subsequent calls are no-ops.
+    /// </summary>
+    public Task PreloadAsync()
+    {
+        if (_tts is not null && _style is not null) return Task.CompletedTask;
+        return Task.Run(() => EnsureTtsLoaded());
+    }
+
+    public void SetVolume(int percent)
+    {
+        _volume = Math.Clamp(percent / 100.0, 0.0, 1.0);
+        _player.Volume = _volume;
+    }
+
+    // ── Speech — chunked pipeline ────────────────────────────────────────────
+
+    public async Task SpeakAsync(string text, CancellationToken ct = default)
+    {
+        Stop();
+        _uiContext = SynchronizationContext.Current;
+
+        // Strip SAPI / SSML tags — Supertonic doesn't understand them
+        if (SpeechTagHelper.ContainsSapiTags(text))
+            text = Regex.Replace(text, @"<[^>]+>", " ");
+        text = text.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        // Neural TTS models produce garbled prosody with ALL CAPS text.
+        // Normalise to sentence case while preserving the original offsets
+        // (word boundary events use the original text's offsets via the
+        // highlighter's pointer map, so we only normalise for synthesis).
+        text = NormaliseCaps(text);
+
+        _cumulativePlaybackTime = TimeSpan.Zero;
+
+        AppLogger.Debug("Supertonic", "SpeakAsync lang={0} speed={1:F2} voice={2} textLen={3}",
+            Language, _speed, _voiceName, text.Length);
+        AppLogger.Debug("Supertonic", "First 200 chars: {0}",
+            text.Length > 200 ? text[..200] : text);
+
+        // Split into sentence-level chunks for the pipeline.
+        var textChunks = SplitForPipeline(text);
+        if (textChunks.Count == 0) return;
+
+        AppLogger.Debug("Supertonic", "Split into {0} chunks", textChunks.Count);
+
+        _pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pct = _pipelineCts.Token;
+
+        // Build word timings for all chunks — offsets are global within the
+        // full text.  Actual timing will be set per-chunk as synthesis completes.
+        BuildWordTimingsFromChunks(text, textChunks);
+
+        await _synthLock.WaitAsync(pct);
+        try
+        {
+            _speaking = true;
+
+            var wavQueue = new ConcurrentQueue<(float[] wav, int sampleRate, int chunkIdx)>();
+
+            // Producer: load models (if needed) + synthesize chunks on background thread.
+            int totalChunks = textChunks.Count;
+            var producerTask = Task.Run(() =>
+            {
+                EnsureTtsLoaded();
+                for (int i = 0; i < totalChunks; i++)
+                {
+                    pct.ThrowIfCancellationRequested();
+                    var (w, dur) = _tts!.CallChunk(textChunks[i].text, Language, _style!, 8, _speed);
+                    // Update word timings for this chunk with actual duration
+                    UpdateChunkTimings(i, dur, textChunks);
+                    wavQueue.Enqueue((w, _tts.SampleRate, i));
+                }
+            }, pct);
+
+            // Consumer: play chunks sequentially as they become available.
+            _lastWordIdx = 0;
+            int playedChunks = 0;
+
+            while (playedChunks < totalChunks)
+            {
+                pct.ThrowIfCancellationRequested();
+
+                // Wait for the next chunk to be synthesized.
+                (float[] wav, int sampleRate, int chunkIdx) item;
+                while (!wavQueue.TryDequeue(out item))
+                {
+                    pct.ThrowIfCancellationRequested();
+                    await Task.Delay(10, pct);
+                }
+
+                // Play this chunk and wait for it to finish.
+                await PlayWavChunkAsync(item.wav, item.sampleRate, pct);
+                // Advance the cumulative time so the next chunk's word
+                // timings align with the poll timer's position calculation.
+                if (item.chunkIdx < _chunkTimings.Count)
+                    _cumulativePlaybackTime += TimeSpan.FromSeconds(
+                        _chunkTimings[item.chunkIdx].ActualDuration);
+                playedChunks++;
+            }
+
+            // Make sure producer completed cleanly
+            await producerTask;
+        }
+        catch (OperationCanceledException) { /* stopped by user */ }
+        finally
+        {
+            _synthLock.Release();
+            StopTimer();
+            _speaking = false;
+            FireOnUiThread(() => SpeakCompleted?.Invoke());
+        }
+    }
+
+    public Task SpeakStyledAsync(string fullText,
+                                  IReadOnlyList<StyledTextBlock> _blocks,
+                                  CancellationToken ct = default)
+        => SpeakAsync(fullText, ct);
+
+    public async Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
+    {
+        var plain = Regex.Replace(ssml, @"<[^>]+>", " ").Trim();
+        await SpeakAsync(plain, ct);
+    }
+
+    public void Stop()
+    {
+        _pipelineCts?.Cancel();
+        StopTimer();
+        _player.Pause();
+        _speaking = false;
+    }
+
+    public void Pause()  => _player.Pause();
+    public void Resume() => _player.Play();
+
+    public void Dispose()
+    {
+        Stop();
+        _synthLock.Dispose();
+        _player.Dispose();
+        _tts?.Dispose();
+    }
+
+    // ── Text splitting for pipeline ──────────────────────────────────────────
+
+    /// <summary>
+    /// Splits the full text into pipeline-friendly chunks at line breaks AND
+    /// sentence boundaries, then further splits any chunk that exceeds
+    /// Supertonic's internal max length.  Returns (text, globalOffset) pairs.
+    ///
+    /// Splitting on newlines is critical for content like tables of contents
+    /// where each line is a separate item with no sentence-ending punctuation.
+    /// Without this, the entire block is fed as one chunk — the model produces
+    /// garbled prosody and the user waits for the full synthesis before hearing
+    /// anything.
+    /// </summary>
+    private List<(string text, int offset)> SplitForPipeline(string text)
+    {
+        var result = new List<(string, int)>();
+
+        // Collect ALL break positions: newlines, sentence endings, paragraph breaks.
+        var breaks = new SortedSet<int> { 0 };
+
+        // Split on every newline — each line becomes at most one chunk.
+        for (int i = 0; i < text.Length; i++)
+            if (text[i] == '\n') breaks.Add(i + 1);
+
+        // Also split at sentence-ending punctuation followed by whitespace.
+        foreach (Match m in _sentenceEndRe.Matches(text))
+            breaks.Add(m.Index + m.Length);
+
+        breaks.Add(text.Length);
+
+        var pts = breaks.ToList();
+        int maxLen = (Language == "ko" || Language == "ja") ? 120 : 300;
+
+        for (int i = 0; i < pts.Count - 1; i++)
+        {
+            int start = pts[i];
+            int end   = pts[i + 1];
+            var chunk = text[start..end].Trim();
+            if (string.IsNullOrWhiteSpace(chunk)) continue;
+
+            // If still too long for Supertonic, let the internal chunker
+            // split it further.
+            if (chunk.Length > maxLen)
+            {
+                var subChunks = SupertonicHelper.ChunkText(chunk, maxLen);
+                int subOff = 0;
+                foreach (var sc in subChunks)
+                {
+                    int idx = chunk.IndexOf(sc, subOff, StringComparison.Ordinal);
+                    if (idx < 0) idx = subOff;
+                    result.Add((sc, start + idx));
+                    subOff = idx + sc.Length;
+                }
+            }
+            else
+            {
+                result.Add((chunk, start));
+            }
+        }
+
+        return result;
+    }
+
+    // ── Lazy model loading ────────────────────────────────────────────────────
+
+    private void EnsureTtsLoaded()
+    {
+        if (_tts is null)
+        {
+            if (!ModelsPresent())
+                throw new InvalidOperationException(
+                    "Supertonic models not found. Download them via Preferences > Speech.");
+
+            if (!OrtNativeDllPresent())
+                throw new InvalidOperationException(
+                    $"ONNX Runtime 1.20.1 native DLL not found in {NativeDir}. " +
+                    "Re-run the build to restore it.");
+
+            try
+            {
+                _tts = SupertonicInference.Load(OnnxDir);
+            }
+            catch (TypeInitializationException ex)
+            {
+                var inner = ex.InnerException ?? ex;
+                throw new InvalidOperationException(
+                    $"ONNX Runtime failed to initialise: {inner.Message}", ex);
+            }
+        }
+
+        if (_style is null)
+        {
+            var stylePath = Path.Combine(StylesDir, $"{_voiceName}.json");
+            if (!File.Exists(stylePath))
+                stylePath = Path.Combine(StylesDir, "M1.json");
+            _style = SupertonicInference.LoadStyle(stylePath);
+        }
+    }
+
+    // ── Audio playback — plays a single chunk's WAV ──────────────────────────
+
+    private async Task PlayWavChunkAsync(float[] wav, int sampleRate, CancellationToken ct)
+    {
+        using var mem = new MemoryStream();
+        SupertonicHelper.WriteWav(mem, wav, sampleRate);
+        mem.Position = 0;
+
+        var iras = new InMemoryRandomAccessStream();
+        await mem.CopyToAsync(iras.AsStreamForWrite(), ct);
+        iras.Seek(0);
+
+        _player.Volume = _volume;
+        _player.Source = MediaSource.CreateFromStream(iras, "audio/wav");
+
+        var tcs = new TaskCompletionSource<bool>();
+        void OnEnded(MediaPlayer s, object a) => tcs.TrySetResult(true);
+        _player.MediaEnded += OnEnded;
+
+        using var reg = ct.Register(() => { _player.Pause(); tcs.TrySetCanceled(); });
+
+        StartTimer();
+        _player.Play();
+
+        try   { await tcs.Task; }
+        finally
+        {
+            _player.MediaEnded -= OnEnded;
+            StopTimer();
+        }
+    }
+
+    // ── Word-boundary tracking with actual synthesis duration ─────────────────
+
+    // Store per-chunk metadata for timing calculation.
+    private readonly List<ChunkTimingInfo> _chunkTimings = [];
+    private TimeSpan _cumulativePlaybackTime;
+
+    private sealed class ChunkTimingInfo
+    {
+        public int GlobalOffset;   // char offset in full text
+        public int TextLength;
+        public float ActualDuration; // seconds, from synthesis
+        public List<(int relOffset, int len, string word)> Words = [];
+    }
+
+    private void BuildWordTimingsFromChunks(string fullText, List<(string text, int offset)> chunks)
+    {
+        _wordTimings = [];
+        _chunkTimings.Clear();
+        _cumulativePlaybackTime = TimeSpan.Zero;
+
+        foreach (var (text, offset) in chunks)
+        {
+            var info = new ChunkTimingInfo
+            {
+                GlobalOffset = offset,
+                TextLength   = text.Length,
+                ActualDuration = 0, // will be set when synthesis completes
+            };
+            foreach (Match m in _wordRe.Matches(text))
+                info.Words.Add((m.Index, m.Length, m.Value));
+            _chunkTimings.Add(info);
+        }
+    }
+
+    /// <summary>
+    /// Called from the producer thread after each chunk is synthesized.
+    /// Updates the word timings with actual duration data so the poll timer
+    /// fires events at the correct times.
+    /// </summary>
+    private void UpdateChunkTimings(int chunkIdx, float actualDuration,
+                                     List<(string text, int offset)> chunks)
+    {
+        if (chunkIdx >= _chunkTimings.Count) return;
+        var info = _chunkTimings[chunkIdx];
+        info.ActualDuration = actualDuration;
+
+        // Compute cumulative start time for this chunk.
+        TimeSpan chunkStart = TimeSpan.Zero;
+        for (int i = 0; i < chunkIdx; i++)
+            chunkStart += TimeSpan.FromSeconds(_chunkTimings[i].ActualDuration);
+
+        // Distribute word timings linearly across the chunk's actual duration.
+        int totalChars = Math.Max(1, info.Words.Sum(w => w.len));
+        double charsProcessed = 0;
+
+        foreach (var (relOff, len, word) in info.Words)
+        {
+            var wordTime = chunkStart + TimeSpan.FromSeconds(
+                info.ActualDuration * (charsProcessed / totalChars));
+            lock (_wordTimings)
+            {
+                _wordTimings.Add((wordTime, info.GlobalOffset + relOff, len, word));
+            }
+            charsProcessed += len;
+        }
+
+        // Sort to handle out-of-order additions (shouldn't happen in practice
+        // since producer is sequential, but defensive).
+        lock (_wordTimings)
+        {
+            _wordTimings.Sort((a, b) => a.time.CompareTo(b.time));
+        }
+    }
+
+    private void StartTimer()
+        => _pollTimer = new Timer(PollTick, null,
+            TimeSpan.FromMilliseconds(50),
+            TimeSpan.FromMilliseconds(50));
+
+    private void StopTimer() { _pollTimer?.Dispose(); _pollTimer = null; }
+
+    private void PollTick(object? _)
+    {
+        if (!_speaking) return;
+        try
+        {
+            var pos = _cumulativePlaybackTime + _player.PlaybackSession.Position;
+            lock (_wordTimings)
+            {
+                while (_lastWordIdx < _wordTimings.Count &&
+                       _wordTimings[_lastWordIdx].time <= pos)
+                {
+                    var (_, off, len, word) = _wordTimings[_lastWordIdx];
+                    int o = off, l = len; string w = word;
+                    FireOnUiThread(() => WordBoundary?.Invoke(o, l, w));
+                    _lastWordIdx++;
+                }
+            }
+        }
+        catch { /* playback session can be invalid during stop */ }
+    }
+
+    // ── Text normalisation ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// Converts ALL-CAPS words to title case so the neural TTS model produces
+    /// natural English prosody instead of garbled output.  Short words (≤2 chars)
+    /// like "AI", "IT", "US" are left uppercase — they're likely acronyms.
+    /// Mixed-case words ("iPhone", "McCoy") are left untouched.
+    /// </summary>
+    private static string NormaliseCaps(string text)
+    {
+        return _wordRe.Replace(text, m =>
+        {
+            var w = m.Value;
+            // Skip short words (likely acronyms) and already mixed-case words
+            if (w.Length <= 2) return w;
+            if (w != w.ToUpperInvariant()) return w; // already mixed case
+            // Convert "MACHINE" → "Machine"
+            return char.ToUpper(w[0]) + w[1..].ToLowerInvariant();
+        });
+    }
+
+    // ── Helper ────────────────────────────────────────────────────────────────
+
+    private void FireOnUiThread(Action action)
+    {
+        var ctx = _uiContext;
+        if (ctx is null) { action(); return; }
+        ctx.Post(_ => action(), null);
+    }
+}
