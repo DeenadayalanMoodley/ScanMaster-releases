@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.10.1] — 2026-06-13
+
+### Fixed
+
+- **Bundled help was stale in published builds.** The csproj copied the help files from an
+  obsolete worktree path (`..\..\..\..\..\help`) that no longer exists since the project moved to
+  the repo root, so the in-app Help still showed the old Python/wxPython text. Corrected the path to
+  `..\help`, so the current help ships with the app.
+
+### Changed
+
+- **Rewrote the help as simple, task-based, step-by-step guides** (Getting Started, Writing and
+  Formatting, Scanning and OCR, Working with Pages, Reading Aloud and Moving Around). Plain language,
+  keyboard-first, with the AutoCorrect manager and per-style speech profiles documented.
+
+---
+
 ## [2.10.0] — 2026-06-13
 
 ### Added

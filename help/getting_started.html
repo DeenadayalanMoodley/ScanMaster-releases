@@ -4,53 +4,77 @@
 <meta charset="UTF-8">
 <title>Getting Started — Scan Master Help</title>
 <style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
 h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
+a { color: #2c5aa0; }
+ol, ul { margin-top: 0.3em; }
+li { margin: 0.35em 0; }
 kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
+footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
 </style>
 </head>
 <body>
 <h1>Getting Started</h1>
+<p>This guide takes you from opening Scan Master to saving your first document.</p>
 
-<h2>System Requirements</h2>
+<h2>1. Open Scan Master</h2>
+<ol>
+  <li>Double-click <strong>ScanMaster.exe</strong>, or choose Scan Master from the Start menu.</li>
+  <li>The app opens with one empty document, ready for you to type.</li>
+</ol>
+<div class="tip">Scan Master needs nothing else installed — it runs on its own. Your settings are saved
+in a file called <code>scan_master.db</code> next to the program, so you can copy the whole folder to
+another computer and keep your settings.</div>
+
+<h2>2. Learn the screen</h2>
+<p>From top to bottom, the window has:</p>
 <ul>
-  <li>Windows 10 or Windows 11 (64-bit)</li>
-  <li>No separate runtime to install — Scan Master ships as a self-contained .NET 8 application</li>
-  <li>WIA scanning and SAPI speech are built in (no extra packages needed)</li>
-  <li>Optional: Tesseract OCR (bundled in <code>tools\tesseract\</code>); Pandoc in <code>tools\</code> for DOC import</li>
+  <li><strong>Menus</strong> (File, Edit, View, Insert, Format, Tools, Scan, Speech, Help). Open them with the mouse, or press <kbd>Alt</kbd> then the underlined letter.</li>
+  <li><strong>Toolbar</strong> with buttons for common actions.</li>
+  <li><strong>Editor</strong> — the large area where you type.</li>
+  <li><strong>Status bar</strong> at the bottom, showing the page number, the current style, and your position.</li>
+</ul>
+<p>Press <kbd>F6</kbd> to jump between these areas. Press it again to keep moving; add <kbd>Shift</kbd>
+to go backwards.</p>
+
+<h2>3. Type your first words</h2>
+<ol>
+  <li>Make sure the editor has focus (press <kbd>F6</kbd> until you are in the editor, or click in it).</li>
+  <li>Start typing. Use <kbd>Enter</kbd> to start a new paragraph.</li>
+  <li>To make a title, type the line, then apply a heading — see <a href="formatting.html">Writing and Formatting</a>.</li>
+</ol>
+
+<h2>4. Save your document</h2>
+<ol>
+  <li>Press <kbd>Ctrl+S</kbd>.</li>
+  <li>The first time, a Save dialog appears. Type a file name and press <kbd>Enter</kbd>.</li>
+  <li>Scan Master saves in its own <strong>.smdx</strong> format, which keeps all your formatting.</li>
+</ol>
+<div class="tip">A star (<strong>*</strong>) in the tab title means you have unsaved changes. Press
+<kbd>Ctrl+S</kbd> to save them.</div>
+
+<h2>5. Open, create, and switch documents</h2>
+<ul>
+  <li><kbd>Ctrl+N</kbd> — new blank document (opens a new tab).</li>
+  <li><kbd>Ctrl+O</kbd> — open a file from your computer.</li>
+  <li><kbd>Ctrl+S</kbd> — save. <kbd>Ctrl+Shift+S</kbd> — save as a new name or a different format.</li>
+  <li><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd> — move to the next / previous open tab.</li>
+  <li><kbd>Ctrl+W</kbd> — close the current tab.</li>
+</ul>
+<p>Scan Master can open many file types, including Word (.docx), EPUB, HTML, plain text, RTF, Markdown,
+and PDF. Use <strong>File &rsaquo; Save As</strong> to save to those formats too.</p>
+
+<h2>6. Get help any time</h2>
+<ul>
+  <li><kbd>F1</kbd> — open this help.</li>
+  <li><strong>Help &rsaquo; Quick Start</strong> — return to this page.</li>
+  <li><strong>Help &rsaquo; Keyboard Shortcuts</strong> — see every shortcut.</li>
 </ul>
 
-<h2>First Launch</h2>
-<p>Launch <code>ScanMaster.exe</code>. Scan Master opens with one blank document tab ready for typing.</p>
+<p><strong>Next:</strong> <a href="formatting.html">Writing and Formatting</a>.</p>
 
-<h2>Opening and Saving Documents</h2>
-<p>Scan Master's native format is <em>.smdx</em> — a ZIP archive containing an XML document model
-(<code>document.xml</code>) plus an <code>images/</code> folder. The legacy <em>.smf</em> format is still
-read and written.</p>
-<p>Import: SMDX, SMF, DOCX, EPUB, HTML, plain text, RTF, Markdown, ODT, DOC (via Pandoc), PDF, CHM, and ZIP
-archives. Export (File &rsaquo; Save As): SMDX, EPUB, DOCX, ODT, HTML, RTF, Markdown, plain text, and PDF.</p>
-<ul>
-  <li><kbd>Ctrl+N</kbd> — new blank document (new tab)</li>
-  <li><kbd>Ctrl+O</kbd> — open a document file</li>
-  <li><kbd>Ctrl+S</kbd> — save the current document</li>
-  <li><kbd>Ctrl+Shift+S</kbd> — save as a different file or format</li>
-  <li><kbd>Ctrl+W</kbd> — close the current tab</li>
-</ul>
-
-<h2>Multi-Tab Workflow</h2>
-<p>Each open document appears as a tab at the top of the editing area.
-Switch tabs with <kbd>Ctrl+Tab</kbd> (next) and <kbd>Ctrl+Shift+Tab</kbd> (previous).
-A <em>*</em> in the tab title indicates unsaved changes.</p>
-
-<h2>Importing Scanned Documents</h2>
-<p>Go to <strong>Scan &rsaquo; Scan Document</strong> (<kbd>Ctrl+Shift+Q</kbd>) to acquire pages from a
-WIA-compatible scanner, or <strong>Scan &rsaquo; Scan with Camera</strong> (<kbd>Ctrl+Shift+C</kbd>) to
-capture from a webcam. Scanned images are run through OCR automatically and the
-recognised text is placed in the editor.</p>
-
-<footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
-  &copy; 2026 Deenadayalan Moodley. All rights reserved.
-</footer>
+<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
 </body>
 </html>

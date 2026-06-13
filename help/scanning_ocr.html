@@ -4,71 +4,63 @@
 <meta charset="UTF-8">
 <title>Scanning and OCR — Scan Master Help</title>
 <style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
 h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
+a { color: #2c5aa0; }
+ol, ul { margin-top: 0.3em; }
+li { margin: 0.35em 0; }
 kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-table { border-collapse: collapse; width: 100%; }
-td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
-th { background: #f0f0f0; }
+.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
+footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
 </style>
 </head>
 <body>
 <h1>Scanning and OCR</h1>
+<p>Scanning takes a picture of a paper page. <strong>OCR</strong> (Optical Character Recognition) then
+turns that picture into text you can edit and have read aloud.</p>
 
-<h2>Scanning from a WIA Scanner</h2>
-<p>Open the scan dialog with <strong>Scan &rsaquo; Scan Document</strong> or <kbd>Ctrl+Shift+Q</kbd>.
-Select your scanner from the Device dropdown, then choose settings:</p>
-<table>
-  <tr><th>Setting</th><th>Options</th><th>Notes</th></tr>
-  <tr><td>DPI</td><td>75, 150, 300, 600</td><td>300 DPI recommended for OCR</td></tr>
-  <tr><td>Colour mode</td><td>Colour, Grayscale, Black &amp; White</td><td>Grayscale is fastest for text</td></tr>
-  <tr><td>Scan mode</td><td>Single Page, Multi-Page (ADF), Manual Multi-Page</td><td>See below</td></tr>
-  <tr><td>OCR engine</td><td>Tesseract, Windows OCR, PaddleOCR</td><td>Tesseract is default</td></tr>
-  <tr><td>Output</td><td>Image + Text, Text only, Image only</td><td></td></tr>
-  <tr><td>Destination</td><td>Current document, New document</td><td></td></tr>
-</table>
-
-<h2>Scan Modes</h2>
-<dl>
-  <dt><strong>Single Page</strong></dt>
-  <dd>Scans one sheet and immediately inserts it as a new page.</dd>
-  <dt><strong>Multi-Page (ADF)</strong></dt>
-  <dd>Feeds all sheets from the Automatic Document Feeder; each sheet becomes a separate page. Click <em>Done</em> when complete.</dd>
-  <dt><strong>Manual Multi-Page</strong></dt>
-  <dd>Scans one sheet at a time from a flatbed. After each scan, click <em>Scan Next Page</em> to scan another, or <em>Done</em> to finish and insert all pages.</dd>
-</dl>
-
-<h2>Capturing from a Camera</h2>
-<p>Open <strong>Scan &rsaquo; Scan with Camera</strong> or press <kbd>Ctrl+Shift+C</kbd>.
-A live preview appears. Select the camera from the dropdown, then click <strong>Capture</strong>.
-The captured image is run through OCR and inserted as a new page.</p>
-
-<h2>OCR Engines</h2>
-<dl>
-  <dt><strong>Tesseract</strong></dt>
-  <dd>Scan Master looks for <code>tools\tesseract\tesseract.exe</code> first, then the system PATH. Supports 100+ languages via language packs (manage them on the OCR tab in Preferences).</dd>
-  <dt><strong>Windows OCR</strong></dt>
-  <dd>The built-in Windows recognition engine — no installation required; uses the language packs installed in Windows.</dd>
-  <dt><strong>PaddleOCR</strong></dt>
-  <dd>Optional engine with better accuracy on some Asian scripts and handwriting. Its models download on first use; no Python installation is required.</dd>
-</dl>
-
-<h2>Image Preprocessing</h2>
-<p>Before OCR, Scan Master automatically:</p>
+<h2>Scan a paper document</h2>
 <ol>
-  <li>Converts the image to grayscale</li>
-  <li>Binarizes it using Otsu&rsquo;s method (optimal threshold per image)</li>
+  <li>Turn on your scanner and load the page.</li>
+  <li>Choose <strong>Scan &rsaquo; Scan Document</strong> (<kbd>Ctrl+Shift+Q</kbd>).</li>
+  <li>Pick your scanner from the <strong>Device</strong> list.</li>
+  <li>Choose your settings (the defaults are fine for most text):
+    <ul>
+      <li><strong>DPI</strong>: 300 is recommended for OCR.</li>
+      <li><strong>Colour</strong>: Grayscale is fastest for plain text.</li>
+      <li><strong>Scan mode</strong>: Single Page, Multi-Page from a feeder (ADF), or Manual Multi-Page from a flatbed.</li>
+      <li><strong>Output</strong>: Text only, Image only, or both.</li>
+    </ul>
+  </li>
+  <li>Click <strong>Scan</strong>. The page is scanned, read by OCR, and added to your document as text.</li>
 </ol>
-<p>This improves recognition accuracy on most scanned documents.</p>
+<div class="tip">For several pages from a flatbed, choose <strong>Manual Multi-Page</strong>: after each
+sheet click <strong>Scan Next Page</strong>, and <strong>Done</strong> when finished.</div>
 
-<h2>Importing PDF Files</h2>
-<p>Use <strong>File &rsaquo; Open</strong> and select a PDF. For text-based PDFs Scan Master extracts the
-embedded text directly; for scanned/image PDFs it can render each page and run OCR. Choose the handling
-in the PDF import dialog when prompted.</p>
+<h2>Capture from a camera</h2>
+<ol>
+  <li>Choose <strong>Scan &rsaquo; Scan with Camera</strong> (<kbd>Ctrl+Shift+C</kbd>).</li>
+  <li>Pick your camera and aim it at the page.</li>
+  <li>Click <strong>Capture</strong>, then <strong>Insert</strong>. The image is read by OCR and added as a new page.</li>
+</ol>
 
-<footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
-  &copy; 2026 Deenadayalan Moodley. All rights reserved.
-</footer>
+<h2>Choosing the OCR engine</h2>
+<p>You can pick which engine reads your scans in <strong>Tools &rsaquo; Preferences &rsaquo; OCR</strong>:</p>
+<ul>
+  <li><strong>Tesseract</strong> (default) — supports 100+ languages; manage language packs on the OCR tab.</li>
+  <li><strong>Windows OCR</strong> — built into Windows; uses the languages installed in Windows.</li>
+  <li><strong>PaddleOCR</strong> — optional; stronger on some Asian scripts and handwriting. Its models download the first time you use it.</li>
+</ul>
+
+<h2>Open a PDF</h2>
+<ol>
+  <li>Choose <strong>File &rsaquo; Open</strong> and select the PDF.</li>
+  <li>If the PDF already contains text, Scan Master extracts it. If it is a scanned/picture PDF, choose to run OCR when prompted.</li>
+</ol>
+
+<p><strong>Next:</strong> <a href="page_management.html">Working with Pages</a>.</p>
+
+<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
 </body>
 </html>

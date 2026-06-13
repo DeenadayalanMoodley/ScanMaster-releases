@@ -2,77 +2,87 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Speech and Navigation — Scan Master Help</title>
+<title>Reading Aloud and Moving Around — Scan Master Help</title>
 <style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
 h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
+a { color: #2c5aa0; }
+ol, ul { margin-top: 0.3em; }
+li { margin: 0.35em 0; }
 kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
-table { border-collapse: collapse; width: 100%; margin-bottom: 12px; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; }
 td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
 th { background: #f0f0f0; }
+.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
+footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
 </style>
 </head>
 <body>
-<h1>Speech and Navigation</h1>
+<h1>Reading Aloud and Moving Around</h1>
+<p>Scan Master can read your document out loud, and it lets you move quickly between the parts of the
+window using just the keyboard.</p>
 
-<h2>Text-to-Speech</h2>
-<p>Scan Master uses the Windows Speech API (SAPI 5) for text-to-speech. SAPI is built
-into Windows; no additional software is required. The voices available depend on
-the language packs installed on your system.</p>
-
-<h2>Speech Commands</h2>
+<h2>Read the document aloud</h2>
+<ol>
+  <li>Put the cursor where you want reading to begin.</li>
+  <li>Press <kbd>Ctrl+F5</kbd> to read the whole document, or <kbd>F5</kbd> to read from the cursor to the end.</li>
+  <li>Press <kbd>Escape</kbd> to stop, or <kbd>Ctrl+Space</kbd> to pause and resume.</li>
+</ol>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
-  <tr><td>Read entire document</td><td><kbd>Ctrl+F5</kbd></td></tr>
-  <tr><td>Read from cursor to end</td><td><kbd>F5</kbd></td></tr>
-  <tr><td>Stop speech</td><td><kbd>Escape</kbd></td></tr>
-  <tr><td>Pause / Resume</td><td><kbd>Ctrl+Space</kbd></td></tr>
-  <tr><td>Read current character</td><td>Speech &rsaquo; Read Character</td></tr>
-  <tr><td>Read current word</td><td>Speech &rsaquo; Read Word</td></tr>
-  <tr><td>Read current line</td><td>Speech &rsaquo; Read Line</td></tr>
-  <tr><td>Read current sentence</td><td>Speech &rsaquo; Read Sentence</td></tr>
-  <tr><td>Read current paragraph</td><td>Speech &rsaquo; Read Paragraph</td></tr>
-  <tr><td>Speech settings</td><td><kbd>Ctrl+Shift+Alt+S</kbd></td></tr>
+  <tr><td>Read the whole document</td><td><kbd>Ctrl+F5</kbd></td></tr>
+  <tr><td>Read from the cursor onward</td><td><kbd>F5</kbd></td></tr>
+  <tr><td>Stop</td><td><kbd>Escape</kbd></td></tr>
+  <tr><td>Pause / resume</td><td><kbd>Ctrl+Space</kbd></td></tr>
+  <tr><td>Open speech settings</td><td><kbd>Ctrl+Shift+Alt+S</kbd></td></tr>
 </table>
+<p>The Speech menu also has commands to read the current character, word, line, sentence, or paragraph.</p>
 
-<h2>Choosing a Voice</h2>
-<p>Open <strong>Speech &rsaquo; Speech Settings…</strong> to open the voice selector.
-Voices are organised in a tree: Engine &rarr; Language &rarr; Voice name.
-Select a voice, then adjust rate (−10 to +10) and volume (0–100) with the sliders.
-Click <em>Test</em> to hear the current settings. Click <em>OK</em> to apply.</p>
+<h2>Choose a voice, speed, and volume</h2>
+<ol>
+  <li>Open <strong>Speech &rsaquo; Speech Settings</strong>.</li>
+  <li>In the voice tree, open an engine and language, then choose a voice. Scan Master supports the built-in
+      Windows voices (SAPI 5), newer neural voices (WinRT), and the on-device Supertonic voices.</li>
+  <li>Set the <strong>Rate</strong> (speed) and <strong>Volume</strong> with the sliders, and use
+      <strong>Test</strong> to hear them.</li>
+  <li>Click <strong>OK</strong> to apply.</li>
+</ol>
 
-<h2>Speech Profiles</h2>
-<p>Save named profiles (e.g. "Fast English", "Slow Afrikaans") via the
-<em>Save Profile</em> button in the Speech Settings dialog. The active profile
-is stored in the database and restored on next launch.</p>
+<h2>Make a speech profile for each style</h2>
+<p>You can have Scan Master speak headings differently from body text — for example a slower, lower voice
+for Heading 1.</p>
+<ol>
+  <li>Open <strong>Speech &rsaquo; Speech Settings</strong> and go to the <strong>Document Elements</strong> section.</li>
+  <li>The element list now shows <em>every style in your current document</em> (Normal, Heading 1–6, Quote,
+      Code, and any custom styles you have).</li>
+  <li>Choose a style, set its voice, rate, volume, and pitch, then click <strong>Save Element Style</strong>.</li>
+  <li>Repeat for any other styles. When the document is read aloud, each style uses its own settings.</li>
+</ol>
+<div class="tip">You can also save named overall profiles (for example &ldquo;Fast English&rdquo;) and switch
+between them. The active profile is remembered the next time you start.</div>
 
-<h2>Pronunciation Dictionary</h2>
-<p>In Speech Settings, open the <em>Pronunciation</em> tab to add custom pronunciations.
-For example, add <em>Scan Master</em> → <em>Ark Skan</em> to correct how the application name
-is spoken. Rules are stored at four scopes (from most general to most specific):
-Global, Engine, Language, Voice.</p>
+<h2>Fix how a word is pronounced</h2>
+<ol>
+  <li>In Speech Settings, open the <strong>Pronunciation</strong> tab.</li>
+  <li>Add the word and how it should sound (for example pronounce a name phonetically).</li>
+  <li>Choose how widely the rule applies: everywhere, or only for one engine, language, or voice.</li>
+</ol>
 
-<h2>Panel Navigation (F6)</h2>
-<p>Scan Master uses a focus cycle that works well with screen readers:</p>
+<h2>Move around the window (F6)</h2>
 <ul>
-  <li><kbd>F6</kbd> &mdash; move focus forward through panels</li>
-  <li><kbd>Shift+F6</kbd> &mdash; move focus backward</li>
+  <li><kbd>F6</kbd> — move forward through the main areas; <kbd>Shift+F6</kbd> — move backward.</li>
+  <li>The order is Editor → Status bar → Standard toolbar → Formatting toolbar → back to the Editor.</li>
+  <li>In a toolbar, use <kbd>Left</kbd>/<kbd>Right</kbd> to move between buttons, <kbd>Enter</kbd> or
+      <kbd>Space</kbd> to press one, and <kbd>Escape</kbd> to return to the editor.</li>
 </ul>
-<p>The cycle is: <strong>Editor &rarr; Status Bar &rarr; Standard Toolbar &rarr; Formatting Toolbar &rarr; Editor</strong>.</p>
-<p>Within a toolbar, use the <kbd>Left</kbd> and <kbd>Right</kbd> arrow keys to move between
-buttons. Press <kbd>Enter</kbd> or <kbd>Space</kbd> to activate, and <kbd>Escape</kbd> to
-return focus to the editor.</p>
 
-<h2>Screen Reader Compatibility</h2>
-<p>Scan Master is designed to work with Narrator (built into Windows), NVDA, and JAWS.
-The editor is a WPF rich-text control implementing the UI Automation Text Pattern 2.0,
-so screen readers can navigate character by character, track the caret, and report
-heading levels. All dialogs are WPF controls with proper labels, and the status bar
-fields announce page number, style, and caret position.</p>
+<h2>Works with your screen reader</h2>
+<p>Scan Master works with Narrator, NVDA, and JAWS. The editor reports headings, lets the screen reader
+move character by character, and follows the cursor, so you always know where you are.</p>
 
-<footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
-  &copy; 2026 Deenadayalan Moodley. All rights reserved.
-</footer>
+<p><strong>Next:</strong> <a href="preferences.html">Settings</a>.</p>
+
+<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
 </body>
 </html>

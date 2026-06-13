@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.10.0</Version>
-    <AssemblyVersion>2.10.0.0</AssemblyVersion>
-    <FileVersion>2.10.0.0</FileVersion>
+    <Version>2.10.1</Version>
+    <AssemblyVersion>2.10.1.0</AssemblyVersion>
+    <FileVersion>2.10.1.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -30,9 +30,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Copy bundled help HTML files to output directory.
-         Path: ScanMaster.App → csharp → worktree → worktrees → .claude → repo root → help -->
-    <Content Include="..\..\..\..\..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Copy bundled help files to the output directory's help\ folder.
+         The project lives at the repo root, so help\ is one level up from ScanMaster.App. -->
+    <Content Include="..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--

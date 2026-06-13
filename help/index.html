@@ -4,42 +4,50 @@
 <meta charset="UTF-8">
 <title>Scan Master Help</title>
 <style>
-body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; }
+body { font-family: Arial, sans-serif; margin: 24px; line-height: 1.6; color: #222; max-width: 820px; }
 h1 { color: #2c5aa0; }
-h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+h2 { color: #444; border-bottom: 1px solid #ccc; padding-bottom: 4px; margin-top: 1.4em; }
 a { color: #2c5aa0; }
-ul { margin-top: 0; }
+ul, ol { margin-top: 0.3em; }
+li { margin: 0.25em 0; }
+kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px 5px; font-size: 0.9em; }
+.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
+footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color: #666; font-size: 0.85em; text-align: center; }
 </style>
 </head>
 <body>
 <h1>Welcome to Scan Master</h1>
-<p>Scan Master is an accessible scanning and rich-text word processor designed for Windows.
-It combines document scanning (WIA scanners and cameras), OCR, full rich-text editing,
-and SAPI text-to-speech into a single keyboard-driven application.</p>
+<p>Scan Master is an accessible word processor and document scanner for Windows. You can type and
+format documents, scan paper pages, turn pictures of text into editable text (this is called OCR),
+and have your document read aloud. Everything works with the keyboard and with screen readers such
+as Narrator, NVDA, and JAWS.</p>
 
-<h2>Help Topics</h2>
+<p>This help is written as simple, step-by-step guides. Pick a topic below.</p>
+
+<h2>Step-by-step guides</h2>
+<ol>
+  <li><a href="getting_started.html">Getting Started</a> — open the app, learn the screen, create and save your first document.</li>
+  <li><a href="formatting.html">Writing and Formatting</a> — type, apply headings and styles, make lists and tables, add links, and use AutoCorrect.</li>
+  <li><a href="scanning_ocr.html">Scanning and OCR</a> — scan paper or capture from a camera and turn it into text.</li>
+  <li><a href="page_management.html">Working with Pages</a> — move between pages, and add, reorder, or delete them.</li>
+  <li><a href="speech_navigation.html">Reading Aloud and Moving Around</a> — listen to your document and move between parts of the window.</li>
+  <li><a href="preferences.html">Settings</a> — change how Scan Master looks and behaves.</li>
+  <li><a href="keyboard_manager.html">Custom Keyboard Shortcuts</a> — change any shortcut to one you prefer.</li>
+  <li><a href="keyboard_shortcuts.html">Keyboard Shortcuts List</a> — the full reference of default shortcuts.</li>
+</ol>
+
+<h2>The five things to remember</h2>
 <ul>
-  <li><a href="getting_started.html">Getting Started</a> &mdash; installation, first launch, and basic usage</li>
-  <li><a href="scanning_ocr.html">Scanning and OCR</a> &mdash; scanning pages from a scanner or camera</li>
-  <li><a href="page_management.html">Page Management</a> &mdash; inserting, deleting, moving, and reordering pages</li>
-  <li><a href="formatting.html">Rich Text Formatting</a> &mdash; fonts, paragraphs, styles, tables, and more</li>
-  <li><a href="speech_navigation.html">Speech and Navigation</a> &mdash; SAPI text-to-speech and panel navigation</li>
-  <li><a href="keyboard_manager.html">Keyboard Manager and Profiles</a> &mdash; customising keyboard shortcuts</li>
-  <li><a href="preferences.html">Preferences Reference</a> &mdash; all settings explained</li>
-  <li><a href="keyboard_shortcuts.html">Keyboard Shortcuts Reference</a> &mdash; complete shortcut list</li>
+  <li>Press <kbd>F1</kbd> at any time to open this help.</li>
+  <li>Press <kbd>F6</kbd> to move between the main areas (editor, toolbar, status bar).</li>
+  <li>Press <kbd>Ctrl+F5</kbd> to have Scan Master read the whole document aloud.</li>
+  <li>Press <kbd>Escape</kbd> to stop reading.</li>
+  <li>Press <kbd>Ctrl+S</kbd> often to save your work.</li>
 </ul>
 
-<h2>Quick Tips</h2>
-<ul>
-  <li>Press <strong>F1</strong> at any time to open this help.</li>
-  <li>Press <strong>F6</strong> to move focus between panels (editor, toolbar, status bar).</li>
-  <li>Press <strong>Ctrl+F5</strong> to have SAPI read the entire document aloud.</li>
-  <li>Press <strong>Escape</strong> to stop speech immediately.</li>
-  <li>Press <strong>F7</strong> to run the interactive spell checker.</li>
-</ul>
+<div class="tip"><strong>New here?</strong> Start with <a href="getting_started.html">Getting Started</a>.
+It walks you through everything you need for your first document.</div>
 
-<footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
-  &copy; 2026 Deenadayalan Moodley. All rights reserved.
-</footer>
+<footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
 </body>
 </html>
