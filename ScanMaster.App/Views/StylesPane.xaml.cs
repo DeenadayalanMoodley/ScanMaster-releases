@@ -37,6 +37,13 @@ public partial class StylesPane : UserControl
     public void Refresh(Document? dom)
     {
         _dom = dom;
+
+        // FilterCombo's initial IsSelected="True" raises SelectionChanged while
+        // the XAML is still loading — before StyleList/PreviewCheck are created.
+        // Skip until the pane is fully built; the host calls Refresh again with a
+        // document once it is.
+        if (StyleList is null || FilterCombo is null || PreviewCheck is null) return;
+
         var selected = (StyleList.SelectedItem as ListBoxItem)?.Tag as string;
         StyleList.Items.Clear();
         if (dom is null) return;

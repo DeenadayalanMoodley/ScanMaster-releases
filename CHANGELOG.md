@@ -5,6 +5,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.8.1] — 2026-06-13
+
+### Fixed
+
+- **Startup crash in the Styles pane.** `FilterCombo`'s initial `IsSelected="True"`
+  raised `SelectionChanged` during XAML load — before `StyleList` existed — so
+  `StylesPane.Refresh` dereferenced a null control and threw `NullReferenceException`,
+  aborting application startup. `Refresh` now no-ops until the pane is fully built.
+
+---
+
 ## [2.8.0] — 2026-06-13
 
 ### Added — Real footnotes, equations, language preferences
