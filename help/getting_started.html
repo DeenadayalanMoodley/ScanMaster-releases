@@ -15,20 +15,21 @@ kbd { background: #eee; border: 1px solid #bbb; border-radius: 3px; padding: 1px
 
 <h2>System Requirements</h2>
 <ul>
-  <li>Windows 10 or later (64-bit)</li>
-  <li>Python 3.10+ with wxPython 4.2+</li>
-  <li>Optional: Tesseract OCR (bundled in <code>tools\tesseract\</code>)</li>
-  <li>Optional: pywin32 for WIA scanning and SAPI speech</li>
+  <li>Windows 10 or Windows 11 (64-bit)</li>
+  <li>No separate runtime to install — Scan Master ships as a self-contained .NET 8 application</li>
+  <li>WIA scanning and SAPI speech are built in (no extra packages needed)</li>
+  <li>Optional: Tesseract OCR (bundled in <code>tools\tesseract\</code>); Pandoc in <code>tools\</code> for DOC import</li>
 </ul>
 
 <h2>First Launch</h2>
-<p>Run <code>python main.py</code> from the Scan Master directory, or launch the packaged
-executable. Scan Master opens with one blank document tab ready for typing.</p>
+<p>Launch <code>ScanMaster.exe</code>. Scan Master opens with one blank document tab ready for typing.</p>
 
 <h2>Opening and Saving Documents</h2>
-<p>Scan Master uses the <em>.smf</em> format (a ZIP archive) as its native format.
-You can also open and save RTF, plain text, and — with Pandoc installed —
-DOCX, ODT, HTML, and PDF files.</p>
+<p>Scan Master's native format is <em>.smdx</em> — a ZIP archive containing an XML document model
+(<code>document.xml</code>) plus an <code>images/</code> folder. The legacy <em>.smf</em> format is still
+read and written.</p>
+<p>Import: SMDX, SMF, DOCX, EPUB, HTML, plain text, RTF, Markdown, ODT, DOC (via Pandoc), PDF, CHM, and ZIP
+archives. Export (File &rsaquo; Save As): SMDX, EPUB, DOCX, ODT, HTML, RTF, Markdown, plain text, and PDF.</p>
 <ul>
   <li><kbd>Ctrl+N</kbd> — new blank document (new tab)</li>
   <li><kbd>Ctrl+O</kbd> — open a document file</li>

@@ -5,6 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.10.0] — 2026-06-13
+
+### Added
+
+- **AutoCorrect management dialog.** A new accessible "Manage AutoCorrect" dialog (rule list +
+  Replace/With fields + Add/Update/Delete) replaces the old read-only message box. Reachable from
+  Tools ▸ Autocorrect, a "Manage entries…" button on Preferences ▸ Autocorrect, and the editor's
+  context menu. Edits apply to the running editor immediately.
+- **Editor context menu** (right-click and Shift+F10 / Apps key): Cut, Copy, Paste, Select All,
+  "Add selection to AutoCorrect…", "AutoCorrect Options…", and the SAPI Tags submenu.
+- **Speech profiles per style.** The Speech Settings ▸ Document Elements list now auto-populates from
+  the active document's styles (built-in and custom), so a speech profile can be created for each
+  style. Falls back to the built-in element list when no document is open.
+
+### Fixed
+
+- The Preferences ▸ Autocorrect "Enable autocorrect" checkbox had no effect: the runtime read
+  `prefs.autocorrect` while Preferences wrote `prefs.autocorrect_enabled`. Aligned to
+  `prefs.autocorrect_enabled`.
+
+### Changed
+
+- Help files updated from the original Python/wxPython descriptions to the current C# .NET 8 WPF app
+  (native `.smdx` format, `scan_master.db`, WPF FlowDocument / UIA Text Pattern 2.0, .NET regex,
+  Tesseract/Windows OCR/PaddleOCR, correct import/export lists).
+
+---
+
 ## [2.9.1] — 2026-06-13
 
 ### Security

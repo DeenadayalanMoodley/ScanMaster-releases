@@ -22,6 +22,7 @@ public partial class SpeechSettingsDialog : Window
     // All voice names across all engines; populated by BuildVoiceTree
     private List<string> _allVoiceNames = new();
 
+    // Fallback element list, used only when no document styles are supplied.
     private static readonly string[] ElementNames =
     {
         "Normal", "Heading 1", "Heading 2", "Heading 3",
@@ -29,10 +30,23 @@ public partial class SpeechSettingsDialog : Window
         "Quote", "Code", "Header", "Footer", "Caption",
     };
 
-    public SpeechSettingsDialog(PreferencesDb db, SpeechManager speech)
+    // Preferred ordering for known built-in styles; any remaining styles follow alphabetically.
+    private static readonly string[] PreferredOrder =
+    {
+        "Normal", "Heading 1", "Heading 2", "Heading 3",
+        "Heading 4", "Heading 5", "Heading 6",
+        "Quote", "Code", "Header", "Footer", "Caption",
+    };
+
+    // Names of the active document's styles, so each can get its own speech profile.
+    private readonly IReadOnlyCollection<string>? _styleNames;
+
+    public SpeechSettingsDialog(PreferencesDb db, SpeechManager speech,
+        IEnumerable<string>? styleNames = null)
     {
         _db     = db;
         _speech = speech;
+        _styleNames = styleNames?.ToList();
         InitializeComponent();
         Loaded += OnLoaded;
     }
@@ -354,9 +368,28 @@ public partial class SpeechSettingsDialog : Window
     private void PopulateElemCombo()
     {
         ElemCombo.Items.Clear();
-        foreach (var name in ElementNames)
+        foreach (var name in ElementNamesForCombo())
             ElemCombo.Items.Add(name);
-        ElemCombo.SelectedIndex = 0;
+        if (ElemCombo.Items.Count > 0) ElemCombo.SelectedIndex = 0;
+    }
+
+    // The styles a speech profile can target: the active document's styles when
+    // available (preferred order first, then any remaining ones alphabetically),
+    // otherwise the static fallback list.
+    private IEnumerable<string> ElementNamesForCombo()
+    {
+        if (_styleNames is null || _styleNames.Count == 0)
+            return ElementNames;
+
+        var remaining = new List<string>(_styleNames);
+        var ordered   = new List<string>();
+        foreach (var pref in PreferredOrder)
+        {
+            var match = remaining.FirstOrDefault(s => string.Equals(s, pref, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) { ordered.Add(match); remaining.Remove(match); }
+        }
+        ordered.AddRange(remaining.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+        return ordered;
     }
 
     private void RefreshElemVoiceCombo()

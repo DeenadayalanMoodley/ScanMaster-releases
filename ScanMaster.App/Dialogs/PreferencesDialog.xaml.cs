@@ -638,6 +638,19 @@ public partial class PreferencesDialog : Window
         p.Children.Add(_acEnabled      = CB("Enable _autocorrect",                "Enable autocorrect"));
         p.Children.Add(_acOnSpace      = CB("Autocorrect on _space",               "Autocorrect on space"));
         p.Children.Add(_acSentenceCase = CB("Auto _sentence case after full stop", "Auto sentence case"));
+
+        var manageBtn = new Button
+        {
+            Content             = "_Manage entries…",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Padding             = new Thickness(8, 2, 8, 2),
+            Margin              = new Thickness(0, 10, 0, 0),
+        };
+        AutomationProperties.SetName(manageBtn, "Manage autocorrect entries");
+        manageBtn.Click += (_, _) =>
+            new AutocorrectDialog(_db, new ScanMaster.App.Input.AutocorrectManager(_db)) { Owner = this }
+                .ShowDialog();
+        p.Children.Add(manageBtn);
         return p;
     }
 

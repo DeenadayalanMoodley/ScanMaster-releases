@@ -17,7 +17,7 @@ dd { margin-left: 20px; }
 <h1>Preferences Reference</h1>
 <p>Open Preferences with <strong>Tools &rsaquo; Preferences…</strong> (<kbd>Ctrl+,</kbd>).
 Settings are organised into tabs on the left. All changes are saved to
-<code>preferences.db</code> in the application directory and take effect immediately
+<code>scan_master.db</code> in the application directory and take effect immediately
 unless noted.</p>
 
 <h2>General</h2>
@@ -31,7 +31,7 @@ unless noted.</p>
 <h2>Appearance</h2>
 <dl>
   <dt>Editor font</dt>
-  <dd>The default font face and size for the editing area (does not change existing RTF content).</dd>
+  <dd>The default font face and size for the editing area (does not change existing document content).</dd>
   <dt>Default zoom</dt>
   <dd>The zoom percentage applied when opening a new document (75–250%).</dd>
   <dt>Show standard toolbar</dt>
@@ -93,8 +93,10 @@ unless noted.</p>
 <dl>
   <dt>Enable autocorrect</dt>
   <dd>Master switch. When off, no trigger substitutions are applied.</dd>
-  <dt>Edit rules…</dt>
-  <dd>Opens the Autocorrect dialog where you can add, edit, and delete rules.</dd>
+  <dt>Manage entries…</dt>
+  <dd>Opens the Manage AutoCorrect dialog where you can add, edit, and delete replacement rules.
+  The same dialog is available from Tools &rsaquo; Autocorrect and from the editor's right-click /
+  <kbd>Shift+F10</kbd> context menu.</dd>
 </dl>
 
 <h2>AI</h2>
@@ -114,7 +116,7 @@ unless noted.</p>
   <dt>Tesseract executable path</dt>
   <dd>Override the default Tesseract path. Leave blank to use <code>tools\tesseract\tesseract.exe</code>.</dd>
   <dt>Database file location</dt>
-  <dd>Shows the current path to <code>preferences.db</code>. Read-only.</dd>
+  <dd>Shows the current path to <code>scan_master.db</code>. Read-only.</dd>
 </dl>
 
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">

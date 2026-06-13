@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -1043,6 +1044,7 @@ public partial class MainWindow : Window
         view.Editor.TextChanged      += Editor_TextChanged;
         view.Editor.KeyDown          += Editor_KeyDown;
         view.Editor.PreviewKeyDown   += Editor_SpeechNavKeyDown;
+        view.Editor.ContextMenu       = BuildEditorContextMenu(view.Editor);
 
         // Announce paragraph style changes via the status bar's live region.
         // StatusStyle is at Window level where NVDA reliably monitors live regions.
@@ -1585,21 +1587,71 @@ public partial class MainWindow : Window
         dlg.Show();
     }
 
-    private void ShowAutocorrect()
+    private void ShowAutocorrect(string? initialTrigger = null)
     {
-        _autocorrect.ReloadRules(_prefs);
-        var rules = _autocorrect.Rules;
-        var lines = string.Join("\n", rules.Select(kv => $"{kv.Key} → {kv.Value}"));
-        MessageBox.Show(
-            string.IsNullOrEmpty(lines)
-                ? "No autocorrect rules configured.\nAdd rules to the autocorrect table in scan_master.db."
-                : $"Active rules:\n{lines}",
-            "Autocorrect", MessageBoxButton.OK, MessageBoxImage.Information);
+        var dlg = new Dialogs.AutocorrectDialog(_prefs, _autocorrect, initialTrigger) { Owner = this };
+        dlg.ShowDialog();
+    }
+
+    // Builds a fresh context menu for an editor: standard edit commands, AutoCorrect
+    // entries, and the SAPI Tags submenu. A new instance is required per editor — a
+    // single ContextMenu can't be shared across multiple tab editors. Opens on
+    // right-click and on Shift+F10 / the Apps key (WPF handles both for ContextMenu).
+    private System.Windows.Controls.ContextMenu BuildEditorContextMenu(ScanMasterRichTextBox editor)
+    {
+        var menu = new System.Windows.Controls.ContextMenu();
+        AutomationProperties.SetName(menu, "Editor context menu");
+
+        MenuItem Cmd(string header, ICommand command, string name)
+        {
+            var mi = new MenuItem { Header = header, Command = command, CommandTarget = editor };
+            AutomationProperties.SetName(mi, name);
+            return mi;
+        }
+        MenuItem Action(string header, RoutedEventHandler onClick, string name)
+        {
+            var mi = new MenuItem { Header = header };
+            mi.Click += onClick;
+            AutomationProperties.SetName(mi, name);
+            return mi;
+        }
+
+        menu.Items.Add(Cmd("Cu_t",        ApplicationCommands.Cut,       "Cut"));
+        menu.Items.Add(Cmd("_Copy",       ApplicationCommands.Copy,      "Copy"));
+        menu.Items.Add(Cmd("_Paste",      ApplicationCommands.Paste,     "Paste"));
+        menu.Items.Add(Cmd("Select _All", ApplicationCommands.SelectAll, "Select all"));
+        menu.Items.Add(new Separator());
+
+        var addSel = Action("_Add selection to AutoCorrect…",
+            (_, _) => ShowAutocorrect(editor.Selection?.Text?.Trim() is { Length: > 0 } s ? s : null),
+            "Add selection to AutoCorrect");
+        menu.Items.Add(addSel);
+        menu.Items.Add(Action("AutoCorrect _Options…", (_, _) => ShowAutocorrect(), "AutoCorrect options"));
+        menu.Items.Add(new Separator());
+
+        var sapi = new MenuItem { Header = "S_API Tags" };
+        AutomationProperties.SetName(sapi, "SAPI tags submenu");
+        sapi.Items.Add(Action("_Voice…",     SapiVoice_Click,    "Insert SAPI voice tag"));
+        sapi.Items.Add(Action("_Rate…",      SapiRate_Click,     "Insert SAPI rate tag"));
+        sapi.Items.Add(Action("V_olume…",    SapiVolume_Click,   "Insert SAPI volume tag"));
+        sapi.Items.Add(Action("_Pitch…",     SapiPitch_Click,    "Insert SAPI pitch tag"));
+        sapi.Items.Add(Action("_Silence…",   SapiSilence_Click,  "Insert SAPI silence tag"));
+        sapi.Items.Add(Action("_Emphasis…",  SapiEmphasis_Click, "Insert SAPI emphasis tag"));
+        sapi.Items.Add(Action("Spell _Out…", SapiSpell_Click,    "Insert SAPI spell-out tag"));
+        menu.Items.Add(sapi);
+
+        // Enable "Add selection" only when there is a selection at open time.
+        menu.Opened += (_, _) =>
+            addSel.IsEnabled = editor.Selection?.IsEmpty == false;
+
+        return menu;
     }
 
     private void ShowSpeechSettings()
     {
-        var dlg = new SpeechSettingsDialog(_prefs, _speech) { Owner = this };
+        // Pass the active document's style names so a speech profile can be made per style.
+        var styleNames = ActiveModel?.Dom.Styles.Keys;
+        var dlg = new SpeechSettingsDialog(_prefs, _speech, styleNames) { Owner = this };
         dlg.ShowDialog();
     }
 
@@ -3603,7 +3655,7 @@ public partial class MainWindow : Window
 
     private void Editor_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
-        if (_prefs.GetSettingBool("prefs.autocorrect", true) && sender is ScanMasterRichTextBox rtb)
+        if (_prefs.GetSettingBool("prefs.autocorrect_enabled", true) && sender is ScanMasterRichTextBox rtb)
             _autocorrect.CheckAndApply(rtb, e);
     }
 

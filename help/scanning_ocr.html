@@ -24,7 +24,7 @@ Select your scanner from the Device dropdown, then choose settings:</p>
   <tr><td>DPI</td><td>75, 150, 300, 600</td><td>300 DPI recommended for OCR</td></tr>
   <tr><td>Colour mode</td><td>Colour, Grayscale, Black &amp; White</td><td>Grayscale is fastest for text</td></tr>
   <tr><td>Scan mode</td><td>Single Page, Multi-Page (ADF), Manual Multi-Page</td><td>See below</td></tr>
-  <tr><td>OCR engine</td><td>Tesseract, PaddleOCR</td><td>Tesseract is default</td></tr>
+  <tr><td>OCR engine</td><td>Tesseract, Windows OCR, PaddleOCR</td><td>Tesseract is default</td></tr>
   <tr><td>Output</td><td>Image + Text, Text only, Image only</td><td></td></tr>
   <tr><td>Destination</td><td>Current document, New document</td><td></td></tr>
 </table>
@@ -47,9 +47,11 @@ The captured image is run through OCR and inserted as a new page.</p>
 <h2>OCR Engines</h2>
 <dl>
   <dt><strong>Tesseract</strong></dt>
-  <dd>Scan Master looks for <code>tools\tesseract\tesseract.exe</code> first, then the system PATH. Supports 100+ languages via language packs.</dd>
+  <dd>Scan Master looks for <code>tools\tesseract\tesseract.exe</code> first, then the system PATH. Supports 100+ languages via language packs (manage them on the OCR tab in Preferences).</dd>
+  <dt><strong>Windows OCR</strong></dt>
+  <dd>The built-in Windows recognition engine — no installation required; uses the language packs installed in Windows.</dd>
   <dt><strong>PaddleOCR</strong></dt>
-  <dd>Install via <code>pip install paddleocr paddlepaddle</code>. Better accuracy on some Asian scripts and handwriting.</dd>
+  <dd>Optional engine with better accuracy on some Asian scripts and handwriting. Its models download on first use; no Python installation is required.</dd>
 </dl>
 
 <h2>Image Preprocessing</h2>
@@ -61,9 +63,9 @@ The captured image is run through OCR and inserted as a new page.</p>
 <p>This improves recognition accuracy on most scanned documents.</p>
 
 <h2>Importing PDF Files</h2>
-<p>Use <strong>File &rsaquo; Open</strong> and select a PDF. Scan Master uses PyMuPDF to render
-each page as an image and extracts embedded text. If PyMuPDF is unavailable,
-Pandoc is tried as a fallback for text-based PDFs.</p>
+<p>Use <strong>File &rsaquo; Open</strong> and select a PDF. For text-based PDFs Scan Master extracts the
+embedded text directly; for scanned/image PDFs it can render each page and run OCR. Choose the handling
+in the PDF import dialog when prompted.</p>
 
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
   &copy; 2026 Deenadayalan Moodley. All rights reserved.
