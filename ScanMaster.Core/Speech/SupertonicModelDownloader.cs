@@ -30,7 +30,8 @@ public static class SupertonicModelDownloader
     // Known-good SHA-256 hashes, keyed by repoPath. Populate as hashes are
     // pinned; entries present here are enforced as a hard requirement. Files not
     // listed fall back to the server-advertised (LFS ETag) hash — see
-    // DownloadVerifier.
+    // DownloadVerifier. Generate the entries with scripts/pin-supertonic-hashes.ps1
+    // (reads the authoritative LFS oid from the Hugging Face API, no full download).
     private static readonly Dictionary<string, string> ExpectedSha256 =
         new(StringComparer.OrdinalIgnoreCase)
     {

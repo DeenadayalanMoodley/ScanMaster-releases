@@ -16,6 +16,16 @@
                 ValueChanged="PageSlider_ValueChanged"
                 Margin="4,2,4,2" />
 
+        <!-- Footnotes / endnotes for the document. Read-only, screen-reader
+             navigable; hidden when the document has no notes. -->
+        <GroupBox x:Name="NotesPanel" DockPanel.Dock="Bottom" Header="Notes"
+                  Margin="4,2,4,2" Visibility="Collapsed"
+                  AutomationProperties.Name="Footnotes and endnotes">
+            <ListBox x:Name="NotesList" MaxHeight="140"
+                     AutomationProperties.Name="Notes list"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+        </GroupBox>
+
         <!-- Content area: image panel + splitter + editor -->
         <Grid x:Name="DocGrid">
             <Grid.ColumnDefinitions>

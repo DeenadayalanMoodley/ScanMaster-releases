@@ -1834,6 +1834,7 @@ public partial class MainWindow : Window
         editor.CaretPosition = marker.ElementEnd;
 
         model.MarkDirty();
+        ActiveView?.RefreshNotesPanel();
         UpdateTitle();
     }
 

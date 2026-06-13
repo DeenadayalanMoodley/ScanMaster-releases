@@ -237,6 +237,7 @@ public partial class DocumentView : UserControl
             var page = _model.Dom.Pages[_currentPageIndex];
             DocEditor.LoadPage(page, _model.Dom.Styles, _model.Dom.Notes);
             LoadPageImage(page);
+            RefreshNotesPanel();
         }
         finally
         {
@@ -318,6 +319,7 @@ public partial class DocumentView : UserControl
         if (firstTextPos is not null)
             DocEditor.CaretPosition = firstTextPos;
 
+        RefreshNotesPanel();
         FocusEditor();
     }
 
@@ -511,6 +513,44 @@ public partial class DocumentView : UserControl
         // a duplicate speech announcement of the heading text.
         if (!DocEditor.IsKeyboardFocusWithin)
             FocusEditor();
+    }
+
+    // -----------------------------------------------------------------
+    // Notes panel (footnotes / endnotes)
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Rebuilds the read-only Notes pane from the document's footnotes and
+    /// endnotes. Reads <see cref="Document.Notes"/> directly so it stays correct
+    /// without flushing the live editor. Call after a note is inserted or the
+    /// page changes. Hides the pane when there are no notes.
+    /// </summary>
+    public void RefreshNotesPanel()
+    {
+        NotesList.Items.Clear();
+        var notes = _model.Dom.Notes;
+        if (notes is null || notes.Count == 0)
+        {
+            NotesPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        int footnoteNo = 0, endnoteNo = 0;
+        foreach (var note in notes)
+        {
+            var label = note.Kind == "endnote"
+                ? $"Endnote {++endnoteNo}: {note.Text}"
+                : $"Footnote {++footnoteNo}: {note.Text}";
+
+            var item = new ListBoxItem
+            {
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
+            System.Windows.Automation.AutomationProperties.SetName(item, label);
+            NotesList.Items.Add(item);
+        }
+        NotesPanel.Visibility = Visibility.Visible;
     }
 
     // -----------------------------------------------------------------

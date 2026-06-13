@@ -5,6 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.9.0] — 2026-06-13
+
+### Added
+
+- **Notes pane.** Footnotes and endnotes are now displayed in a read-only,
+  screen-reader-navigable "Notes" pane below the editor (numbered per kind),
+  completing the in-app footnote experience. The pane refreshes on page change
+  and when a note is inserted, and hides when the document has no notes.
+
+### Changed
+
+- Download integrity: added `scripts/pin-supertonic-hashes.ps1`, a maintainer
+  helper that reads the authoritative SHA-256 (LFS oid) for the Supertonic model
+  files from the Hugging Face API — without downloading them — and emits the
+  `ExpectedSha256` block to paste into `SupertonicModelDownloader`. This makes
+  hard hash-pinning a one-command step.
+
+---
+
 ## [2.8.1] — 2026-06-13
 
 ### Fixed
