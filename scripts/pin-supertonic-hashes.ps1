@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$api = "https://huggingface.co/api/models/$Repo/tree/$Ref?recursive=true"
+$api = "https://huggingface.co/api/models/$Repo/tree/$Ref" + "?recursive=true"
 Write-Host "Querying $api ..." -ForegroundColor Cyan
 
 $entries = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "ScanMaster-pin" }

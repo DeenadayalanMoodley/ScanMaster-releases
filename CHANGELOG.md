@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.9.1] — 2026-06-13
+
+### Security
+
+- Pinned authoritative SHA-256 hashes for the four Supertonic ONNX model binaries
+  (`duration_predictor`, `text_encoder`, `vector_estimator`, `vocoder`), sourced
+  from the Hugging Face LFS oids. Downloads of these files are now hard-verified
+  against the pinned hashes and rejected on mismatch.
+
+### Fixed
+
+- `scripts/pin-supertonic-hashes.ps1` query URL: the `?recursive=true` suffix was
+  parsed as part of the `$Ref` variable; concatenated it explicitly so the script
+  runs.
+
+---
+
 ## [2.9.0] — 2026-06-13
 
 ### Added
