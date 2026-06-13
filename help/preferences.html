@@ -22,8 +22,6 @@ unless noted.</p>
 
 <h2>General</h2>
 <dl>
-  <dt>Default document language</dt>
-  <dd>The BCP47 language tag used for spell checking and SAPI voice selection in new documents.</dd>
   <dt>Restore last session on startup</dt>
   <dd>Re-opens the documents that were open when Scan Master was last closed.</dd>
   <dt>Maximum recent files</dt>
@@ -44,12 +42,14 @@ unless noted.</p>
 
 <h2>Languages</h2>
 <dl>
-  <dt>Installed languages</dt>
-  <dd>Lists all languages in the database. Use <em>Install Dictionary</em> to download the
-  Hunspell spell-check dictionary for a language, and <em>Remove</em> to uninstall it.</dd>
-  <dt>Tesseract language packs</dt>
-  <dd>Shows which OCR language data files are present in <code>tools\tesseract\tessdata\</code>.</dd>
+  <dt>Default document language</dt>
+  <dd>The BCP47 language tag applied to new documents (used for spell checking and SAPI
+  voice selection).</dd>
+  <dt>Default writing direction</dt>
+  <dd>Left-to-right, right-to-left, or automatic detection, applied to new documents.</dd>
 </dl>
+<p>Spell-check language is on the <em>Spelling</em> tab and OCR language packs are on the
+<em>OCR</em> tab. The application interface is currently English only.</p>
 
 <h2>Spelling</h2>
 <dl>

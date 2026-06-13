@@ -28,7 +28,10 @@ public partial class PreferencesDialog : Window
     private TextBox   _linesBox      = null!;
     private CheckBox  _autosaveCheck = null!;
     private TextBox   _autosaveMin   = null!;
+
+    // Languages
     private ComboBox  _docLangCombo  = null!;
+    private ComboBox  _docDirCombo   = null!;
 
     // Appearance
     private RadioButton _themeLight = null!, _themeDark = null!, _themeSystem = null!;
@@ -180,12 +183,6 @@ public partial class PreferencesDialog : Window
         row.Children.Add(_autosaveMin   = TB("5", "Autosave interval minutes", 50));
         row.Children.Add(new TextBlock { Text = " min", VerticalAlignment = VerticalAlignment.Center });
         p.Children.Add(row);
-        p.Children.Add(L("Default document _language:"));
-        _docLangCombo = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_docLangCombo, "Default document language");
-        foreach (var (tag, name) in DocLanguages())
-            _docLangCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
-        p.Children.Add(_docLangCombo);
         return p;
     }
 
@@ -214,11 +211,34 @@ public partial class PreferencesDialog : Window
     {
         var p = Page();
         p.Children.Add(H("Languages"));
+
+        // Default document (content / proofing) language applied to new documents.
+        p.Children.Add(L("Default document _language:"));
+        _docLangCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_docLangCombo, "Default document language");
+        foreach (var (tag, name) in DocLanguages())
+            _docLangCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_docLangCombo);
+
+        // Default writing direction applied to new documents.
+        p.Children.Add(L("Default writing _direction:"));
+        _docDirCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_docDirCombo, "Default writing direction");
+        foreach (var (tag, name) in new[]
+        {
+            ("ltr",  "Left-to-right"),
+            ("rtl",  "Right-to-left"),
+            ("auto", "Automatic (detect per paragraph)"),
+        })
+            _docDirCombo.Items.Add(new ComboBoxItem { Content = name, Tag = tag });
+        p.Children.Add(_docDirCombo);
+
         p.Children.Add(new TextBlock
         {
-            Text = "Language management is not yet implemented.\n" +
-                   "Spell-check language can be set on the Spelling tab.",
-            TextWrapping = TextWrapping.Wrap, Margin = Gap,
+            Text = "Spell-check language is on the Spelling tab; OCR languages are on the OCR tab.\n" +
+                   "The application interface is currently English only.",
+            TextWrapping = TextWrapping.Wrap, Foreground = Brushes.Gray,
+            FontStyle = FontStyles.Italic, Margin = new Thickness(0, 12, 0, 0),
         });
         return p;
     }
@@ -666,7 +686,10 @@ public partial class PreferencesDialog : Window
         _linesBox.Text   = _db.GetSettingInt("prefs.lines_per_page",   50).ToString();
         _autosaveCheck.IsChecked = _db.GetSettingBool("prefs.autosave",  false);
         _autosaveMin.Text        = _db.GetSettingInt("prefs.autosave_interval", 5).ToString();
+
+        // Languages
         SelectComboByTag(_docLangCombo, _db.GetSetting("prefs.default_doc_lang") ?? "en");
+        SelectComboByTag(_docDirCombo,  _db.GetSetting("prefs.default_direction") ?? "ltr");
 
         // Appearance
         SetRadio(_db.GetSetting("prefs.theme") ?? "system", _themeLight, _themeDark, _themeSystem);
@@ -762,7 +785,10 @@ public partial class PreferencesDialog : Window
         if (int.TryParse(_linesBox.Text, out var l) && l > 0)                  _db.SetSetting("prefs.lines_per_page",  l);
         _db.SetSetting("prefs.autosave", _autosaveCheck.IsChecked == true);
         if (int.TryParse(_autosaveMin.Text, out var am)) _db.SetSetting("prefs.autosave_interval", am);
-        _db.SetSetting("prefs.default_doc_lang", GetComboTag(_docLangCombo) ?? "en");
+
+        // Languages
+        _db.SetSetting("prefs.default_doc_lang",  GetComboTag(_docLangCombo) ?? "en");
+        _db.SetSetting("prefs.default_direction", GetComboTag(_docDirCombo)  ?? "ltr");
 
         // Appearance
         _db.SetSetting("prefs.theme",         GetRadio(_themeLight, "light", _themeDark, "dark", _themeSystem, "system"));

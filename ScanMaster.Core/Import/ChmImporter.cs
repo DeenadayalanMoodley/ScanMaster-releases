@@ -311,15 +311,25 @@ public class ChmImporter : IImporter
         var rel = href.Replace('/', Path.DirectorySeparatorChar)
                       .TrimStart(Path.DirectorySeparatorChar);
 
-        // Direct relative path
-        var direct = Path.Combine(tempDir, rel);
-        if (File.Exists(direct)) return direct;
+        // Direct relative path — guard against Zip-Slip ('..' segments that would
+        // resolve outside tempDir into the rest of the filesystem).
+        var direct = Path.GetFullPath(Path.Combine(tempDir, rel));
+        if (IsUnder(tempDir, direct) && File.Exists(direct)) return direct;
 
         // Search by filename only (some CHMs use absolute paths in hrefs)
         var fileName = Path.GetFileName(rel);
         var found    = Directory.GetFiles(tempDir, fileName, SearchOption.AllDirectories)
                                 .FirstOrDefault();
         return found;
+    }
+
+    // True when fullPath is the root directory or lives inside it. Used to reject
+    // archive hrefs that try to escape the extraction directory via '..'.
+    private static bool IsUnder(string root, string fullPath)
+    {
+        var rootFull = Path.GetFullPath(root)
+                           .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return fullPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase);
     }
 
     // -------------------------------------------------------------------------

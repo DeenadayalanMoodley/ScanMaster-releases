@@ -13,6 +13,7 @@ using ScanMaster.Core.Dom;
 using DomDocument = ScanMaster.Core.Dom.Document;
 using DomBlock    = ScanMaster.Core.Dom.Block;
 using DomRun      = ScanMaster.Core.Dom.Run;
+using DomNote     = ScanMaster.Core.Dom.Note;
 using DomStyle    = ScanMaster.Core.Dom.Style;
 using OxPara   = DocumentFormat.OpenXml.Wordprocessing.Paragraph;
 using OxRun    = DocumentFormat.OpenXml.Wordprocessing.Run;
@@ -23,6 +24,12 @@ namespace ScanMaster.Core.Export;
 
 public class DocxExporter : IExporter
 {
+    // note id → 1-based OOXML id, populated per export. Footnotes and endnotes
+    // live in separate parts, so each has its own id space.
+    private readonly Dictionary<string, int> _footnoteIds = new();
+    private readonly Dictionary<string, int> _endnoteIds  = new();
+    private Dictionary<string, DomNote> _notesById = new();
+
     public void Export(DomDocument doc, string path, ExportOptions? options = null)
     {
         using var pkg = WordprocessingDocument.Create(path, WordprocessingDocumentType.Document);
@@ -31,6 +38,10 @@ public class DocxExporter : IExporter
         var mainPart = pkg.AddMainDocumentPart();
         mainPart.Document = new DocumentFormat.OpenXml.Wordprocessing.Document();
         var body = mainPart.Document.AppendChild(new Body());
+
+        // Assign OOXML ids to footnotes/endnotes before emitting the body so
+        // in-text reference runs can resolve them.
+        AssignNoteIds(doc.Notes);
 
         // Styles
         AddStyles(pkg, doc.Styles);
@@ -55,7 +66,84 @@ public class DocxExporter : IExporter
         if (!(body.LastChild is OxPara))
             body.AppendChild(new OxPara());
 
+        // Footnote / endnote parts (only if any are referenced).
+        AddNotesParts(pkg);
+
         mainPart.Document.Save();
+    }
+
+    // -----------------------------------------------------------------
+    // Footnotes / endnotes
+    // -----------------------------------------------------------------
+
+    private void AssignNoteIds(List<DomNote> notes)
+    {
+        _notesById = notes.ToDictionary(n => n.Id, n => n);
+        int fn = 1, en = 1;
+        foreach (var n in notes)
+        {
+            if (n.Kind == "endnote") _endnoteIds[n.Id]  = en++;
+            else                     _footnoteIds[n.Id] = fn++;
+        }
+    }
+
+    private void AddNotesParts(WordprocessingDocument pkg)
+    {
+        var mainPart = pkg.MainDocumentPart!;
+
+        if (_footnoteIds.Count > 0)
+        {
+            var part = mainPart.AddNewPart<FootnotesPart>();
+            var footnotes = new Footnotes();
+            // OOXML requires the separator/continuation-separator special notes.
+            footnotes.Append(new Footnote(
+                new OxPara(new OxRun(new SeparatorMark())))
+                { Type = FootnoteEndnoteValues.Separator, Id = -1 });
+            footnotes.Append(new Footnote(
+                new OxPara(new OxRun(new ContinuationSeparatorMark())))
+                { Type = FootnoteEndnoteValues.ContinuationSeparator, Id = 0 });
+
+            foreach (var (noteId, oxId) in _footnoteIds.OrderBy(kv => kv.Value))
+                footnotes.Append(new Footnote(BuildNoteParagraph(_notesById[noteId], isFootnote: true)) { Id = oxId });
+
+            part.Footnotes = footnotes;
+            part.Footnotes.Save();
+        }
+
+        if (_endnoteIds.Count > 0)
+        {
+            var part = mainPart.AddNewPart<EndnotesPart>();
+            var endnotes = new Endnotes();
+            endnotes.Append(new Endnote(
+                new OxPara(new OxRun(new SeparatorMark())))
+                { Type = FootnoteEndnoteValues.Separator, Id = -1 });
+            endnotes.Append(new Endnote(
+                new OxPara(new OxRun(new ContinuationSeparatorMark())))
+                { Type = FootnoteEndnoteValues.ContinuationSeparator, Id = 0 });
+
+            foreach (var (noteId, oxId) in _endnoteIds.OrderBy(kv => kv.Value))
+                endnotes.Append(new Endnote(BuildNoteParagraph(_notesById[noteId], isFootnote: false)) { Id = oxId });
+
+            part.Endnotes = endnotes;
+            part.Endnotes.Save();
+        }
+    }
+
+    // The note body paragraph: opens with the auto-numbered reference mark,
+    // then the note text runs.
+    private OxPara BuildNoteParagraph(DomNote note, bool isFootnote)
+    {
+        var para   = new OxPara();
+        var markRun = new OxRun(
+            new RunProperties(new RunStyle { Val = isFootnote ? "FootnoteReference" : "EndnoteReference" }));
+        markRun.AppendChild(isFootnote
+            ? (OpenXmlElement)new FootnoteReferenceMark()
+            : new EndnoteReferenceMark());
+        para.AppendChild(markRun);
+        para.AppendChild(new OxRun(new Text(" ") { Space = SpaceProcessingModeValues.Preserve }));
+        foreach (var r in note.Runs)
+            para.AppendChild(MakeRun(r));
+        return para;
     }
 
     // -----------------------------------------------------------------
@@ -125,7 +213,7 @@ public class DocxExporter : IExporter
     // Block conversion
     // -----------------------------------------------------------------
 
-    private static void AppendBlock(Body body, DomBlock block,
+    private void AppendBlock(Body body, DomBlock block,
         WordprocessingDocument pkg, Dictionary<string, byte[]> imageData)
     {
         switch (block.BlockKind)
@@ -160,7 +248,7 @@ public class DocxExporter : IExporter
         }
     }
 
-    private static OxPara MakeParagraph(DomBlock block)
+    private OxPara MakeParagraph(DomBlock block)
     {
         var para = new OxPara();
         var pPr  = new ParagraphProperties();
@@ -215,7 +303,7 @@ public class DocxExporter : IExporter
         return para;
     }
 
-    private static OxPara MakeListParagraph(DomBlock block)
+    private OxPara MakeListParagraph(DomBlock block)
     {
         var para = new OxPara();
         var pPr  = new ParagraphProperties();
@@ -233,8 +321,25 @@ public class DocxExporter : IExporter
         return para;
     }
 
-    private static OxRun MakeRun(DomRun r)
+    private OxRun MakeRun(DomRun r)
     {
+        // Footnote / endnote in-text marker → OOXML auto-numbered reference.
+        if (!string.IsNullOrEmpty(r.NoteRef))
+        {
+            if (_footnoteIds.TryGetValue(r.NoteRef, out var fnId))
+            {
+                var refRun = new OxRun(new RunProperties(new RunStyle { Val = "FootnoteReference" }));
+                refRun.AppendChild(new FootnoteReference { Id = fnId });
+                return refRun;
+            }
+            if (_endnoteIds.TryGetValue(r.NoteRef, out var enId))
+            {
+                var refRun = new OxRun(new RunProperties(new RunStyle { Val = "EndnoteReference" }));
+                refRun.AppendChild(new EndnoteReference { Id = enId });
+                return refRun;
+            }
+        }
+
         var run = new OxRun();
         var rPr = new RunProperties();
 
@@ -261,7 +366,7 @@ public class DocxExporter : IExporter
         return run;
     }
 
-    private static OxTable MakeTable(DomBlock block,
+    private OxTable MakeTable(DomBlock block,
         WordprocessingDocument pkg, Dictionary<string, byte[]> imageData)
     {
         var table  = new OxTable();

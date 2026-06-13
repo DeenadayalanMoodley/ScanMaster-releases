@@ -16,8 +16,10 @@
 
         <!-- Server URL -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
-            <Label Content="_Server:" Padding="0,0,6,0" VerticalAlignment="Center"/>
+            <Label Content="_Server:" Padding="0,0,6,0" VerticalAlignment="Center"
+                   Target="{Binding ElementName=ServerBox}"/>
             <TextBox x:Name="ServerBox" Width="300" Text="https://api.languagetool.org/v2/check"
+                     AutomationProperties.Name="LanguageTool server URL"
                      VerticalContentAlignment="Center"/>
             <Button Content="Ch_eck" Width="60" Margin="8,0,0,0" Click="Check_Click"/>
         </StackPanel>
@@ -25,12 +27,14 @@
         <!-- Text being checked -->
         <GroupBox Grid.Row="1" Header="Text" Margin="0,0,0,4">
             <TextBox x:Name="TextPreview" Height="80" IsReadOnly="True"
+                     AutomationProperties.Name="Text being checked"
                      TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
         </GroupBox>
 
         <!-- Results list -->
         <GroupBox Grid.Row="2" Header="Issues">
-            <ListView x:Name="IssueList" SelectionChanged="IssueList_SelectionChanged">
+            <ListView x:Name="IssueList" SelectionChanged="IssueList_SelectionChanged"
+                      AutomationProperties.Name="Grammar issues">
                 <ListView.View>
                     <GridView>
                         <GridViewColumn Header="Issue" Width="220"

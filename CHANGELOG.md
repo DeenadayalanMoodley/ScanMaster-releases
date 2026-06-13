@@ -5,6 +5,40 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.8.0] — 2026-06-13
+
+### Added — Real footnotes, equations, language preferences
+
+- **Footnotes and endnotes are now real document objects.** A `Note` model
+  (`Document.Notes` + `Run.NoteRef`) replaces the previous placeholder that inserted
+  literal `[Footnote: …]` text. In-text markers render as accessible superscript
+  references (screen readers announce "Footnote N: …"), notes round-trip through the
+  `.smdx` format, and they export as native OOXML footnotes/endnotes in DOCX.
+- **Insert ▸ Equation** inserts a real plain-text / LaTeX expression (screen-reader
+  friendly and round-tripped) instead of silently reusing the symbol picker.
+- **Preferences ▸ Languages** is now functional: default document language and default
+  writing direction, both persisted and applied to new documents.
+
+### Security
+
+- eSCL: untrusted (self-signed) TLS certificates are accepted only for private /
+  link-local / `.local` hosts; TLS 1.0/1.1 dropped in favour of TLS 1.2+.
+- Downloaded models and OCR language packs are integrity-checked (pinned SHA-256 when
+  available, server-advertised LFS hash otherwise) and truncation is rejected.
+- CHM import guards against Zip-Slip path traversal.
+- Document hyperlinks open only `http`/`https`/`mailto` directly; other schemes prompt
+  for confirmation.
+- Pandoc subprocess invocations use `ArgumentList` (robust argument quoting).
+
+### Accessibility
+
+- Field labels / UIA names added to the AI Assistant, Grammar, Comments, Clips, Camera,
+  Insert Object, Styles, Borders & Shading, OCR Language Manager, and Input dialogs.
+- The Symbol picker grid is keyboard-navigable (arrow keys + Enter).
+- Page sidebar thumbnails have accessible names.
+
+---
+
 ## [2.4.0] — 2026-05-25
 
 ### Added — EPUB DOM Import, Word-Cursor Tracking, Speech Follows Focus, Empty-Tab Replacement

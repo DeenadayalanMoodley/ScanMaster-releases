@@ -443,7 +443,8 @@
                             <DataTemplate>
                                 <StackPanel Margin="2">
                                     <Image Source="{Binding Thumbnail}" Width="120" Height="160"
-                                           Stretch="Uniform" />
+                                           Stretch="Uniform"
+                                           AutomationProperties.Name="{Binding Label, StringFormat='{}{0} thumbnail'}" />
                                     <TextBlock Text="{Binding Label}" TextAlignment="Center" FontSize="10" />
                                 </StackPanel>
                             </DataTemplate>

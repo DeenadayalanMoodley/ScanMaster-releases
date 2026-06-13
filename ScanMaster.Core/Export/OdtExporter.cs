@@ -46,13 +46,21 @@ public class OdtExporter : IExporter
 
     private static void RunPandoc(string pandoc, string input, string output, string format)
     {
-        var psi = new ProcessStartInfo(pandoc,
-            $"\"{input}\" -f html -t {format} -o \"{output}\"")
+        var psi = new ProcessStartInfo(pandoc)
         {
             UseShellExecute       = false,
             RedirectStandardError = true,
             CreateNoWindow        = true,
         };
+        // ArgumentList quotes each argument independently — robust against odd
+        // characters in the temp file paths.
+        psi.ArgumentList.Add(input);
+        psi.ArgumentList.Add("-f");
+        psi.ArgumentList.Add("html");
+        psi.ArgumentList.Add("-t");
+        psi.ArgumentList.Add(format);
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add(output);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start Pandoc");

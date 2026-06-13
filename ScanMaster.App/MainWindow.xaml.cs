@@ -31,6 +31,7 @@ using ScanMaster.App.Speech;
 using DomBlock = ScanMaster.Core.Dom.Block;
 using DomPage  = ScanMaster.Core.Dom.Page;
 using DomRun   = ScanMaster.Core.Dom.Run;
+using DomNote  = ScanMaster.Core.Dom.Note;
 
 namespace ScanMaster.App;
 
@@ -278,7 +279,7 @@ public partial class MainWindow : Window
         InsertSymbolCommand     = Cmd(_ => ShowSymbolDialog());
         InsertSpecialCharCommand= Cmd(_ => ShowSymbolDialog());
         InsertHyperlinkCommand  = Cmd(_ => InsertHyperlink());
-        InsertEquationCommand   = Cmd(_ => ShowSymbolDialog());  // reuses symbol picker
+        InsertEquationCommand   = Cmd(_ => InsertEquation());
         InsertObjectCommand     = Cmd(_ => ShowInsertObject());
         InsertFootnoteCommand   = Cmd(_ => InsertNote("Footnote"));
         InsertEndnoteCommand    = Cmd(_ => InsertNote("Endnote"));
@@ -524,6 +525,16 @@ public partial class MainWindow : Window
     private void NewDocument()
     {
         var model = new DocumentModel();
+
+        // Apply the configured default document language / writing direction.
+        var lang = _prefs.GetSetting("prefs.default_doc_lang") ?? "en";
+        var dir  = _prefs.GetSetting("prefs.default_direction") ?? "ltr";
+        model.ReplaceDocument(model.Dom with
+        {
+            Metadata = model.Dom.Metadata with { Lang = lang },
+            Pages    = model.Dom.Pages.Select(pg => pg with { Lang = lang, Direction = dir }).ToList(),
+        });
+
         AddTab(model);
     }
 
@@ -1793,10 +1804,62 @@ public partial class MainWindow : Window
     private void InsertNote(string kind)
     {
         var editor = ActiveEditor;
-        if (editor is null) return;
+        var model  = ActiveModel;
+        if (editor is null || model is null) return;
         var dlg = new Dialogs.InputDialog($"Enter {kind} text:", $"Insert {kind}", "");
         if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
-        editor.CaretPosition.InsertTextInRun($"[{kind}: {dlg.Value}]");
+
+        var kindKey = kind.ToLowerInvariant();              // "footnote" | "endnote"
+        var id      = $"note-{Guid.NewGuid():N}";
+        var number  = model.Dom.Notes.Count(n => n.Kind == kindKey) + 1;
+        var text    = dlg.Value.Trim();
+
+        // Record the note as a real DOM object (navigable + exportable).
+        model.Dom.Notes.Add(new DomNote
+        {
+            Id   = id,
+            Kind = kindKey,
+            Runs = new List<DomRun> { new() { Text = text } },
+        });
+
+        // Insert the in-text marker: a superscript run carrying the note id,
+        // an accessible name and a tooltip with the note text.
+        var marker = new System.Windows.Documents.Run(number.ToString(), editor.CaretPosition)
+        {
+            BaselineAlignment = BaselineAlignment.Superscript,
+            ToolTip           = text,
+        };
+        marker.SetValue(Editor.ScanMasterRichTextBox.NoteRefProperty, id);
+        System.Windows.Automation.AutomationProperties.SetName(marker, $"{kind} {number}: {text}");
+        editor.CaretPosition = marker.ElementEnd;
+
+        model.MarkDirty();
+        UpdateTitle();
+    }
+
+    // Inserts a mathematical expression as readable text. Rather than a visual
+    // equation editor (which a screen reader cannot voice), the user types a
+    // plain-text / LaTeX-style expression that NVDA/JAWS read verbatim — and it
+    // round-trips and exports as ordinary text. The marker carries an accessible
+    // "Equation: ..." name so it is announced as an equation, not loose text.
+    private void InsertEquation()
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var dlg = new Dialogs.InputDialog(
+            "Enter equation (plain text or LaTeX, e.g. x^2 + y^2 = z^2):",
+            "Insert Equation", "");
+        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
+
+        var expr = dlg.Value.Trim();
+        var run  = new System.Windows.Documents.Run(expr, editor.CaretPosition)
+        {
+            FontFamily = new System.Windows.Media.FontFamily("Cambria Math, Times New Roman"),
+            ToolTip    = $"Equation: {expr}",
+        };
+        System.Windows.Automation.AutomationProperties.SetName(run, $"Equation: {expr}");
+        editor.CaretPosition = run.ElementEnd;
+        ActiveModel?.MarkDirty();
     }
 
     private void ShowHeaderFooter()
@@ -2830,14 +2893,41 @@ public partial class MainWindow : Window
         {
             NavigateUri = Uri.TryCreate(uri, UriKind.Absolute, out var u) ? u : null,
         };
-        hyperlink.RequestNavigate += (_, e2) =>
-            System.Diagnostics.Process.Start(
-                new System.Diagnostics.ProcessStartInfo(e2.Uri.AbsoluteUri)
-                    { UseShellExecute = true });
+        hyperlink.RequestNavigate += (_, e2) => LaunchUriSafely(e2.Uri);
 
         var container = ActiveEditor.CaretPosition;
         if (container?.Paragraph is Paragraph para)
             para.Inlines.Add(hyperlink);
+    }
+
+    // Opens a document-controlled URL via the shell, but only for known-safe
+    // schemes. Other schemes (file:, javascript:, custom protocol handlers, …)
+    // are confirmed with the user first, since launching them with
+    // UseShellExecute can run arbitrary local handlers.
+    private void LaunchUriSafely(Uri uri)
+    {
+        if (uri is null) return;
+        var scheme = uri.Scheme.ToLowerInvariant();
+        var allowed = scheme is "http" or "https" or "mailto";
+        if (!allowed)
+        {
+            var ok = MessageBox.Show(
+                $"This link uses the '{scheme}' scheme, which can run programs or open " +
+                $"local files on your computer:\n\n{uri.AbsoluteUri}\n\nOpen it anyway?",
+                "Open Link", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (ok != MessageBoxResult.Yes) return;
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not open the link:\n{ex.Message}", "Open Link",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void InsertTableOfContents()

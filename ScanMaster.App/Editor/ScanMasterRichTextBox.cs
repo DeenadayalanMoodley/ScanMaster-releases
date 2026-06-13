@@ -53,10 +53,21 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             typeof(ScanMasterRichTextBox),
             new PropertyMetadata(string.Empty));
 
+    // Tag for the footnote/endnote id a superscript marker run references.
+    internal static readonly DependencyProperty NoteRefProperty =
+        DependencyProperty.RegisterAttached(
+            "NoteRef",
+            typeof(string),
+            typeof(ScanMasterRichTextBox),
+            new PropertyMetadata(string.Empty));
+
     private ResourceDictionary? _docStyles;
 
     // DOM styles for the active document, used to resolve character/linked styles.
     private Dictionary<string, Dom.Style>? _domStyles;
+
+    // Note id → note text, so marker runs can carry an accessible name/tooltip.
+    private Dictionary<string, Dom.Note>? _domNotes;
 
     // IHeadingLevelHost — called by ScanMasterRichTextBoxAutomationPeer
     public int GetParagraphHeadingLevel()
@@ -206,10 +217,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     // Load a Page DOM into the editor
     // -----------------------------------------------------------------
 
-    public void LoadPage(Dom.Page page, Dictionary<string, Dom.Style> styles)
+    public void LoadPage(Dom.Page page, Dictionary<string, Dom.Style> styles,
+        IEnumerable<Dom.Note>? notes = null)
     {
         // Remember the document's styles so character/linked styles resolve.
         _domStyles = styles;
+
+        // Index notes by id so footnote/endnote markers get an accessible name.
+        _domNotes = notes?.ToDictionary(n => n.Id, n => n);
 
         // Reset paragraph tracking so the first paragraph in the new document
         // is always announced when the caret lands there.
@@ -349,6 +364,22 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         if (colour    is not null) wpfRun.Foreground = ParseBrush(colour);
         if (r.Highlight is not null) wpfRun.Background = ParseBrush(r.Highlight);
 
+        // Footnote / endnote marker: superscript, tagged with its note id, and
+        // given an accessible name + tooltip carrying the note text so screen
+        // readers can announce it and survive round-trip / export.
+        if (!string.IsNullOrEmpty(r.NoteRef))
+        {
+            wpfRun.SetValue(NoteRefProperty, r.NoteRef);
+            wpfRun.BaselineAlignment = BaselineAlignment.Superscript;
+            if (_domNotes?.TryGetValue(r.NoteRef, out var note) == true)
+            {
+                var kind  = note.Kind == "endnote" ? "Endnote" : "Footnote";
+                var label = $"{kind} {r.Text}: {note.Text}";
+                AutomationProperties.SetName(wpfRun, label);
+                wpfRun.ToolTip = note.Text;
+            }
+        }
+
         return wpfRun;
     }
 
@@ -465,10 +496,12 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     private static Dom.Run ExtractRun(System.Windows.Documents.Run r)
     {
         var charStyle = r.GetValue(CharStyleNameProperty) as string;
+        var noteRef   = r.GetValue(NoteRefProperty) as string;
         return new Dom.Run
         {
             Text          = r.Text,
             CharStyle     = string.IsNullOrEmpty(charStyle) ? null : charStyle,
+            NoteRef       = string.IsNullOrEmpty(noteRef) ? null : noteRef,
             Bold          = r.FontWeight == FontWeights.Bold,
             Italic        = r.FontStyle  == FontStyles.Italic,
             Underline     = r.TextDecorations?.Contains(TextDecorations.Underline[0]) ?? false,

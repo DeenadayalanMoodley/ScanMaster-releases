@@ -69,11 +69,28 @@ The text is embedded in the RTF and appears when the document is exported.</p>
 <h2>Footnotes and Endnotes</h2>
 <p>Insert a footnote at the cursor with <strong>Insert &rsaquo; Footnote…</strong>
 (<kbd>Ctrl+Alt+F</kbd>) or an endnote with <strong>Insert &rsaquo; Endnote…</strong>
-(<kbd>Ctrl+Alt+E</kbd>). Enter the note text in the dialog; it is embedded in the RTF.</p>
+(<kbd>Ctrl+Alt+E</kbd>). Enter the note text in the dialog. A superscript reference
+marker is placed at the cursor; screen readers announce it as &ldquo;Footnote <em>N</em>:
+<em>note text</em>&rdquo; and the text is shown as a tooltip. Notes are stored as real
+objects in the <code>.smdx</code> document and are exported as native footnotes and
+endnotes when you save as DOCX.</p>
+
+<h2>Equations</h2>
+<p>Insert a mathematical expression with <strong>Insert &rsaquo; Equation…</strong>.
+Type the equation as plain text or LaTeX (for example <code>x^2 + y^2 = z^2</code>).
+The expression is inserted as readable text that screen readers voice verbatim and
+that round-trips through save and export.</p>
+
+<h2>Symbols</h2>
+<p>Insert a special character with <strong>Insert &rsaquo; Symbol…</strong>. Choose a
+font, then use the <strong>arrow keys</strong> to move through the symbol grid and
+press <kbd>Enter</kbd> (or double-click) to insert the highlighted symbol.</p>
 
 <h2>Hyperlinks</h2>
 <p>Select text and press <kbd>Ctrl+K</kbd> to insert a hyperlink. Enter the URL in the
-dialog. Hyperlinks are stored in the RTF and are clickable in compatible viewers.</p>
+dialog. For your safety, clicking a link opens <code>http</code>, <code>https</code>,
+and <code>mailto</code> addresses directly; any other scheme (such as <code>file:</code>)
+asks for confirmation first.</p>
 
 <h2>Find and Replace</h2>
 <p>Open Find with <kbd>Ctrl+F</kbd> or Find &amp; Replace with <kbd>Ctrl+H</kbd>.

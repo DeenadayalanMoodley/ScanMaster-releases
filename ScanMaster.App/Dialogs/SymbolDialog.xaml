@@ -21,8 +21,18 @@
                       AutomationProperties.Name="Symbol font" />
         </DockPanel>
 
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <WrapPanel x:Name="SymbolPanel" AutomationProperties.Name="Symbol grid" />
-        </ScrollViewer>
+        <!-- ListBox gives native arrow-key (2-D) navigation across the symbol
+             grid; Enter inserts via the default Insert button. -->
+        <ListBox x:Name="SymbolList" AutomationProperties.Name="Symbol grid"
+                 SelectionChanged="SymbolList_SelectionChanged"
+                 MouseDoubleClick="SymbolList_DoubleClick"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto">
+            <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel />
+                </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+        </ListBox>
     </DockPanel>
 </Window>

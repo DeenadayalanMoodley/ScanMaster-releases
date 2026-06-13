@@ -15,15 +15,18 @@
 
         <!-- Camera selection -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
-            <Label Content="_Camera:" Padding="0,0,6,0" VerticalAlignment="Center"/>
-            <ComboBox x:Name="CameraCombo" Width="250" SelectionChanged="Camera_SelectionChanged"/>
+            <Label Content="_Camera:" Padding="0,0,6,0" VerticalAlignment="Center"
+                   Target="{Binding ElementName=CameraCombo}"/>
+            <ComboBox x:Name="CameraCombo" Width="250" SelectionChanged="Camera_SelectionChanged"
+                      AutomationProperties.Name="Camera device"/>
             <Button Content="_Refresh" Width="60" Margin="8,0,0,0" Click="Refresh_Click"/>
         </StackPanel>
 
         <!-- Preview area -->
         <Border Grid.Row="1" BorderBrush="#CCCCCC" BorderThickness="1" Background="#222222">
             <Grid>
-                <Image x:Name="PreviewImage" Stretch="Uniform"/>
+                <Image x:Name="PreviewImage" Stretch="Uniform"
+                       AutomationProperties.Name="Camera preview"/>
                 <TextBlock x:Name="PlaceholderText" Text="No camera preview"
                            HorizontalAlignment="Center" VerticalAlignment="Center"
                            Foreground="#888888" FontSize="16"/>

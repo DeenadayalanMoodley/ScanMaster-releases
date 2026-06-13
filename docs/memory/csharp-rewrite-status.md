@@ -132,3 +132,21 @@ Phase 5 — Platform stubs:
 - GrammarCommand: requires LanguageTool server (future)
 
 **How to apply:** When continuing the rewrite, check this file to know where to pick up. The C# project is in the `awesome-dhawan-518d36` worktree, NOT the `beautiful-benz-ec7fbc` worktree.
+
+---
+
+**Update 2026-06-13 — repo cleanup + release v2.8.0:**
+- Python implementation deleted; C# solution promoted to repo ROOT on `main` (`ScanMaster.sln` at top level).
+  No more `csharp/` subdir.
+- Audit backlog implemented (release v2.8.0):
+  - Footnotes/endnotes are now REAL: `Note` record + `Document.Notes` + `Run.NoteRef` (DomModel.cs);
+    SMDX read/write; editor superscript marker with UIA name+tooltip; DOCX → OOXML FootnotesPart/EndnotesPart.
+  - Insert Equation inserts a real plain-text/LaTeX expression (no longer reuses symbol picker).
+  - Preferences→Languages tab: default document language + writing direction, persisted and applied in NewDocument().
+  - Security: eSCL cert-accept scoped to private/link-local/.local + TLS1.2+; downloads SHA-256/truncation-verified
+    via `ScanMaster.Core/Net/DownloadVerifier.cs`; CHM Zip-Slip guard; hyperlink scheme allow-list; Pandoc ArgumentList.
+  - Accessibility: dialog field labels/UIA names (AiAssistant, Grammar, Comments, Clips, Camera, InsertObject,
+    Styles, BordersShading, OcrLanguageManager, Input); SymbolDialog grid → keyboard-navigable ListBox; sidebar
+    thumbnail names.
+- 20/20 tests pass. Version bumped 2.7.0 → 2.8.0; tagged `v2.8.0`.
+- Future work: footnote WYSIWYG note-pane in the page editor; populate pinned download-hash table.

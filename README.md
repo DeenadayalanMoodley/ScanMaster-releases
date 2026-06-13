@@ -68,6 +68,12 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - No registry writes; all configuration in `scan_master.db` next to the executable
 - Clips stored in `clips.json` next to the executable
 
+### Security
+- eSCL accepts self-signed scanner certificates only on private / link-local / `.local` hosts, over TLS 1.2+
+- Downloaded neural models and OCR language packs are integrity-checked (SHA-256) and reject truncated transfers
+- CHM import is guarded against Zip-Slip path traversal
+- Document hyperlinks open `http`/`https`/`mailto` directly and prompt before any other URI scheme
+
 ---
 
 ## Requirements

@@ -7,6 +7,7 @@
     <StackPanel Margin="12">
         <TextBlock x:Name="PromptLabel" TextWrapping="Wrap" Margin="0,0,0,6"/>
         <TextBox   x:Name="InputBox"    MinWidth="280" Margin="0,0,0,12"
+                   AutomationProperties.LabeledBy="{Binding ElementName=PromptLabel}"
                    KeyDown="InputBox_KeyDown"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="_OK"     Width="70" Margin="0,0,6,0"

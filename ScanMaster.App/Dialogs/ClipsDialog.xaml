@@ -22,14 +22,18 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <Label Content="_Search:" Padding="0,0,6,0" VerticalAlignment="Center"/>
-            <TextBox x:Name="SearchBox" Grid.Column="1" TextChanged="SearchBox_TextChanged"/>
+            <Label Content="_Search:" Padding="0,0,6,0" VerticalAlignment="Center"
+                   Target="{Binding ElementName=SearchBox}"/>
+            <TextBox x:Name="SearchBox" Grid.Column="1" TextChanged="SearchBox_TextChanged"
+                     AutomationProperties.Name="Search clips"/>
         </Grid>
 
         <!-- Clip list -->
         <DockPanel Grid.Row="1" Grid.Column="0" Margin="0,0,8,0">
-            <Label DockPanel.Dock="Top" Content="C_lips:" Padding="0,0,0,2"/>
-            <ListBox x:Name="ClipList" SelectionChanged="ClipList_SelectionChanged"/>
+            <Label DockPanel.Dock="Top" Content="C_lips:" Padding="0,0,0,2"
+                   Target="{Binding ElementName=ClipList}"/>
+            <ListBox x:Name="ClipList" SelectionChanged="ClipList_SelectionChanged"
+                     AutomationProperties.Name="Clips"/>
         </DockPanel>
 
         <!-- Clip editor -->
@@ -41,18 +45,20 @@
             </Grid.RowDefinitions>
 
             <StackPanel Grid.Row="0" Margin="0,0,0,6">
-                <Label Content="_Name:" Padding="0,0,0,2"/>
-                <TextBox x:Name="NameBox"/>
+                <Label Content="_Name:" Padding="0,0,0,2" Target="{Binding ElementName=NameBox}"/>
+                <TextBox x:Name="NameBox" AutomationProperties.Name="Clip name"/>
             </StackPanel>
 
             <StackPanel Grid.Row="1" Margin="0,0,0,6">
-                <Label Content="Ca_tegory:" Padding="0,0,0,2"/>
-                <ComboBox x:Name="CategoryCombo" IsEditable="True"/>
+                <Label Content="Ca_tegory:" Padding="0,0,0,2" Target="{Binding ElementName=CategoryCombo}"/>
+                <ComboBox x:Name="CategoryCombo" IsEditable="True" AutomationProperties.Name="Clip category"/>
             </StackPanel>
 
             <DockPanel Grid.Row="2">
-                <Label DockPanel.Dock="Top" Content="C_ontent:" Padding="0,0,0,2"/>
+                <Label DockPanel.Dock="Top" Content="C_ontent:" Padding="0,0,0,2"
+                       Target="{Binding ElementName=ContentBox}"/>
                 <TextBox x:Name="ContentBox" AcceptsReturn="True" TextWrapping="Wrap"
+                         AutomationProperties.Name="Clip content"
                          VerticalScrollBarVisibility="Auto"/>
             </DockPanel>
         </Grid>

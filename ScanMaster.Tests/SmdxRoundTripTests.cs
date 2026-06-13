@@ -161,6 +161,56 @@ public class SmdxRoundTripTests
     }
 
     [Fact]
+    public void RoundTrip_FootnotesAndEndnotes_Preserved()
+    {
+        var doc = new Document
+        {
+            Notes = new()
+            {
+                new Note { Id = "n1", Kind = "footnote", Runs = new() { new Run { Text = "A footnote." } } },
+                new Note { Id = "n2", Kind = "endnote",  Runs = new() { new Run { Text = "An endnote." } } },
+            },
+            Pages = new()
+            {
+                new Page
+                {
+                    Number = 1,
+                    Blocks = new()
+                    {
+                        new Block
+                        {
+                            BlockKind = BlockType.Paragraph,
+                            Style     = "Normal",
+                            Runs      = new()
+                            {
+                                new Run { Text = "Body" },
+                                new Run { Text = "1", Superscript = true, NoteRef = "n1" },
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        using var ms = new MemoryStream();
+        SmdxWriter.WriteStream(doc, ms);
+        ms.Position = 0;
+        var reloaded = SmdxReader.ReadStream(ms);
+
+        Assert.Equal(2, reloaded.Notes.Count);
+        var fn = reloaded.Notes[0];
+        Assert.Equal("n1", fn.Id);
+        Assert.Equal("footnote", fn.Kind);
+        Assert.Equal("A footnote.", fn.Text);
+        Assert.Equal("endnote", reloaded.Notes[1].Kind);
+
+        // The in-text marker run keeps its note reference and superscript.
+        var marker = reloaded.Pages[0].Blocks[0].Runs[1];
+        Assert.Equal("n1", marker.NoteRef);
+        Assert.True(marker.Superscript);
+    }
+
+    [Fact]
     public void Read_OldFileWithoutNewAttributes_DefaultsApplied()
     {
         // A minimal SMDX-less document: write a normal one, ensure defaults hold.

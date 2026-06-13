@@ -75,13 +75,32 @@ public static class SmdxReader
         foreach (var pe in root.Elements(_ns + "page"))
             pages.Add(ParsePage(pe));
 
+        var notes = ParseNotes(root.Element(_ns + "notes"));
+
         return new Document
         {
             Metadata   = meta,
             PageLayout = layout,
             Styles     = styles,
             Pages      = pages,
+            Notes      = notes,
         };
+    }
+
+    private static List<Note> ParseNotes(XElement? container)
+    {
+        var notes = new List<Note>();
+        if (container is null) return notes;
+        foreach (var ne in container.Elements(_ns + "note"))
+        {
+            notes.Add(new Note
+            {
+                Id   = ne.Attribute("id")?.Value   ?? string.Empty,
+                Kind = ne.Attribute("kind")?.Value ?? "footnote",
+                Runs = ParseRuns(ne),
+            });
+        }
+        return notes;
     }
 
     private static DocumentMetadata ParseMetadata(XElement? e)
@@ -269,6 +288,7 @@ public static class SmdxReader
         {
             Text          = e.Value,
             CharStyle     = e.Attribute("char-style")?.Value,
+            NoteRef       = e.Attribute("note-ref")?.Value,
             Bold          = BoolAttr(e, "bold"),
             Italic        = BoolAttr(e, "italic"),
             Underline     = BoolAttr(e, "underline"),

@@ -19,15 +19,18 @@
 
         <!-- Tessdata path -->
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
-            <Label Content="_Path:" Padding="0,0,6,0" VerticalAlignment="Center"/>
+            <Label Content="_Path:" Padding="0,0,6,0" VerticalAlignment="Center"
+                   Target="{Binding ElementName=TessdataPath}"/>
             <TextBox x:Name="TessdataPath" Width="340" IsReadOnly="True"
+                     AutomationProperties.Name="Tessdata path"
                      VerticalContentAlignment="Center"/>
             <Button Content="_Open Folder" Width="90" Margin="6,0,0,0" Click="OpenFolder_Click"/>
         </StackPanel>
 
         <!-- Installed languages -->
         <GroupBox Grid.Row="2" Header="Installed Languages">
-            <ListView x:Name="LanguageList" SelectionChanged="LanguageList_SelectionChanged">
+            <ListView x:Name="LanguageList" SelectionChanged="LanguageList_SelectionChanged"
+                      AutomationProperties.Name="Installed languages">
                 <ListView.View>
                     <GridView>
                         <GridViewColumn Header="Language Code" Width="120"

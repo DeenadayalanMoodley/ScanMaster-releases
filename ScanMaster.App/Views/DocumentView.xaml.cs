@@ -235,7 +235,7 @@ public partial class DocumentView : UserControl
             if (_continuous)   { LoadContinuousView(); return; }
             if (_model.Dom.Pages.Count == 0) return;
             var page = _model.Dom.Pages[_currentPageIndex];
-            DocEditor.LoadPage(page, _model.Dom.Styles);
+            DocEditor.LoadPage(page, _model.Dom.Styles, _model.Dom.Notes);
             LoadPageImage(page);
         }
         finally

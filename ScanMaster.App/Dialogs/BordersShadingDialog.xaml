@@ -15,15 +15,15 @@
             <!-- Borders tab -->
             <TabItem Header="Borders">
                 <StackPanel Margin="8">
-                    <Label Content="Border _style:" Padding="0,0,0,2"/>
-                    <ComboBox x:Name="BorderStyleCombo" Margin="0,0,0,8">
+                    <Label Content="Border _style:" Padding="0,0,0,2" Target="{Binding ElementName=BorderStyleCombo}"/>
+                    <ComboBox x:Name="BorderStyleCombo" Margin="0,0,0,8" AutomationProperties.Name="Border style">
                         <ComboBoxItem Content="None" Tag="none" IsSelected="True"/>
                         <ComboBoxItem Content="Box" Tag="box"/>
                         <ComboBoxItem Content="Shadow" Tag="shadow"/>
                     </ComboBox>
 
-                    <Label Content="Border _width:" Padding="0,0,0,2"/>
-                    <ComboBox x:Name="BorderWidthCombo" Margin="0,0,0,8">
+                    <Label Content="Border _width:" Padding="0,0,0,2" Target="{Binding ElementName=BorderWidthCombo}"/>
+                    <ComboBox x:Name="BorderWidthCombo" Margin="0,0,0,8" AutomationProperties.Name="Border width">
                         <ComboBoxItem Content="0.5 pt" Tag="0.5" IsSelected="True"/>
                         <ComboBoxItem Content="1 pt" Tag="1"/>
                         <ComboBoxItem Content="1.5 pt" Tag="1.5"/>
@@ -31,8 +31,8 @@
                         <ComboBoxItem Content="3 pt" Tag="3"/>
                     </ComboBox>
 
-                    <Label Content="Border _colour:" Padding="0,0,0,2"/>
-                    <ComboBox x:Name="BorderColourCombo" Margin="0,0,0,8">
+                    <Label Content="Border _colour:" Padding="0,0,0,2" Target="{Binding ElementName=BorderColourCombo}"/>
+                    <ComboBox x:Name="BorderColourCombo" Margin="0,0,0,8" AutomationProperties.Name="Border colour">
                         <ComboBoxItem Content="Black" Tag="#000000" IsSelected="True"/>
                         <ComboBoxItem Content="Dark Grey" Tag="#555555"/>
                         <ComboBoxItem Content="Grey" Tag="#999999"/>
@@ -50,8 +50,8 @@
             <!-- Shading tab -->
             <TabItem Header="Shading">
                 <StackPanel Margin="8">
-                    <Label Content="_Fill colour:" Padding="0,0,0,2"/>
-                    <ComboBox x:Name="ShadingColourCombo" Margin="0,0,0,8">
+                    <Label Content="_Fill colour:" Padding="0,0,0,2" Target="{Binding ElementName=ShadingColourCombo}"/>
+                    <ComboBox x:Name="ShadingColourCombo" Margin="0,0,0,8" AutomationProperties.Name="Fill colour">
                         <ComboBoxItem Content="No Fill" Tag="" IsSelected="True"/>
                         <ComboBoxItem Content="Light Yellow" Tag="#FFFFCC"/>
                         <ComboBoxItem Content="Light Blue" Tag="#CCECFF"/>

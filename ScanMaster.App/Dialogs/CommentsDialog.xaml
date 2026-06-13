@@ -14,6 +14,7 @@
 
         <!-- Comment list -->
         <ListView x:Name="CommentListView" Grid.Row="0"
+                  AutomationProperties.Name="Comments"
                   SelectionChanged="CommentList_SelectionChanged">
             <ListView.View>
                 <GridView>
@@ -34,6 +35,7 @@
         <!-- Edit area -->
         <GroupBox Grid.Row="1" Header="Comment text" Margin="0,8,0,0">
             <TextBox x:Name="CommentTextBox" Height="60" TextWrapping="Wrap"
+                     AutomationProperties.Name="Comment text"
                      AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
         </GroupBox>
 

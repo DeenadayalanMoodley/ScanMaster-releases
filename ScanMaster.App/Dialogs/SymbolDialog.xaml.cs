@@ -39,7 +39,7 @@ public partial class SymbolDialog : Window
 
     private void BuildGrid()
     {
-        SymbolPanel.Children.Clear();
+        SymbolList.Items.Clear();
 
         // Show Latin, General Punctuation, Mathematical, Arrows, Dingbats, and emoji blocks
         var ranges = new (int start, int end)[]
@@ -63,7 +63,7 @@ public partial class SymbolDialog : Window
                 if (!IsPrintable(cp)) continue;
                 var ch = char.ConvertFromUtf32(cp);
 
-                var btn = new Button
+                var item = new ListBoxItem
                 {
                     Content             = ch,
                     FontFamily          = font,
@@ -72,24 +72,31 @@ public partial class SymbolDialog : Window
                     Height              = 32,
                     Padding             = new Thickness(0),
                     Margin              = new Thickness(1),
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    VerticalContentAlignment   = VerticalAlignment.Center,
                     ToolTip             = $"U+{cp:X4} {GetCharName(cp)}",
                     Tag                 = ch,
-                    // AutomationProperties.Name set below
                 };
-                System.Windows.Automation.AutomationProperties.SetName(btn, $"U+{cp:X4}");
-                btn.Click += Symbol_Click;
-                SymbolPanel.Children.Add(btn);
+                var name = GetCharName(cp);
+                System.Windows.Automation.AutomationProperties.SetName(item,
+                    string.IsNullOrEmpty(name) ? $"U+{cp:X4}" : $"U+{cp:X4} {name}");
+                SymbolList.Items.Add(item);
             }
         }
     }
 
-    private void Symbol_Click(object sender, RoutedEventArgs e)
+    private void SymbolList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is Button btn && btn.Tag is string ch)
+        if (SymbolList.SelectedItem is ListBoxItem { Tag: string ch })
         {
             SelectedChar = ch;
             CharInfo.Text = $"U+{char.ConvertToUtf32(ch, 0):X4}  {ch}";
         }
+    }
+
+    private void SymbolList_DoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(SelectedChar)) DialogResult = true;
     }
 
     private void Insert_Click(object sender, RoutedEventArgs e)

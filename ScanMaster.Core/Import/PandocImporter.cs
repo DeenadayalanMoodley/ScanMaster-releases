@@ -44,13 +44,20 @@ public class PandocImporter : IImporter
     private static void RunPandoc(string inputPath, string outputPath)
     {
         var pandoc = FindPandoc();
-        var psi    = new ProcessStartInfo(pandoc,
-            $"\"{inputPath}\" -t html5 --no-highlight -o \"{outputPath}\"")
+        var psi    = new ProcessStartInfo(pandoc)
         {
             UseShellExecute        = false,
             RedirectStandardError  = true,
             CreateNoWindow         = true,
         };
+        // ArgumentList quotes each argument independently, so paths containing
+        // spaces, quotes, or other shell-significant characters are passed safely.
+        psi.ArgumentList.Add(inputPath);
+        psi.ArgumentList.Add("-t");
+        psi.ArgumentList.Add("html5");
+        psi.ArgumentList.Add("--no-highlight");
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add(outputPath);
 
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start Pandoc");

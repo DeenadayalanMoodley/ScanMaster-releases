@@ -27,6 +27,16 @@ public static class SupertonicModelDownloader
     private const string BaseUrl =
         "https://huggingface.co/Supertone/supertonic-3/resolve/main/";
 
+    // Known-good SHA-256 hashes, keyed by repoPath. Populate as hashes are
+    // pinned; entries present here are enforced as a hard requirement. Files not
+    // listed fall back to the server-advertised (LFS ETag) hash — see
+    // DownloadVerifier.
+    private static readonly Dictionary<string, string> ExpectedSha256 =
+        new(StringComparer.OrdinalIgnoreCase)
+    {
+        // ["onnx/vocoder.onnx"] = "<sha256>",
+    };
+
     // Files relative to the repo root → (local subdirectory, filename)
     private static readonly (string repoPath, string localSubDir, string fileName)[] Files =
     [
@@ -88,7 +98,8 @@ public static class SupertonicModelDownloader
             var url = BaseUrl + repoPath;
             progress?.Report(new(fileName, i + 1, total, 0, (double)i / total * 100));
 
-            await DownloadFileAsync(http, url, localPath,
+            ExpectedSha256.TryGetValue(repoPath, out var pinned);
+            await DownloadFileAsync(http, url, localPath, pinned, $"Supertonic {fileName}",
                 pct => progress?.Report(new(fileName, i + 1, total,
                     pct, (i + pct / 100.0) / total * 100)),
                 ct);
@@ -96,26 +107,44 @@ public static class SupertonicModelDownloader
     }
 
     private static async Task DownloadFileAsync(
-        HttpClient http, string url, string destPath,
+        HttpClient http, string url, string destPath, string? pinnedSha256, string label,
         Action<double> onFilePct, CancellationToken ct)
     {
         var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
 
+        // Download to a temp path first so a failed integrity check never leaves a
+        // partially-written or tampered file where the engine would load it.
+        var tmpPath = destPath + ".tmp";
         long? totalBytes = response.Content.Headers.ContentLength;
-        using var src   = await response.Content.ReadAsStreamAsync(ct);
-        using var dst   = File.Create(destPath);
-
-        var buffer  = new byte[81920];
         long written = 0;
-        int  read;
-        while ((read = await src.ReadAsync(buffer, ct)) > 0)
+        using (var src = await response.Content.ReadAsStreamAsync(ct))
+        using (var dst = File.Create(tmpPath))
         {
-            await dst.WriteAsync(buffer.AsMemory(0, read), ct);
-            written += read;
-            if (totalBytes > 0)
-                onFilePct(written * 100.0 / totalBytes.Value);
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await src.ReadAsync(buffer, ct)) > 0)
+            {
+                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+                written += read;
+                if (totalBytes > 0)
+                    onFilePct(written * 100.0 / totalBytes.Value);
+            }
         }
+
+        // Reject truncated downloads outright.
+        if (totalBytes is > 0 && written != totalBytes.Value)
+        {
+            try { File.Delete(tmpPath); } catch { /* best-effort */ }
+            throw new IOException(
+                $"Incomplete download for {label}: expected {totalBytes} bytes, got {written}.");
+        }
+
+        var serverSha = Net.DownloadVerifier.ServerAdvertisedSha256(response.Headers);
+        Net.DownloadVerifier.Verify(tmpPath, pinnedSha256, serverSha, label);
+
+        if (File.Exists(destPath)) File.Delete(destPath);
+        File.Move(tmpPath, destPath);
         onFilePct(100);
     }
 }

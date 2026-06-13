@@ -17,34 +17,35 @@
 
         <!-- Style list -->
         <DockPanel Grid.Column="0" Grid.Row="0" Margin="0,0,8,0">
-            <Label DockPanel.Dock="Top" Content="_Styles:" Padding="0,0,0,2"/>
+            <Label DockPanel.Dock="Top" Content="_Styles:" Padding="0,0,0,2" Target="{Binding ElementName=StyleList}"/>
             <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,6,0,0">
                 <Button Content="_New" Width="50" Margin="0,0,4,0" Click="New_Click"/>
                 <Button x:Name="DeleteBtn" Content="_Delete" Width="50" Click="Delete_Click"/>
             </StackPanel>
-            <ListBox x:Name="StyleList" SelectionChanged="StyleList_SelectionChanged"/>
+            <ListBox x:Name="StyleList" SelectionChanged="StyleList_SelectionChanged"
+                     AutomationProperties.Name="Styles"/>
         </DockPanel>
 
         <!-- Style editor -->
         <ScrollViewer Grid.Column="1" Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="EditorPanel">
-                <Label Content="Style _name:" Padding="0,0,0,2"/>
-                <TextBox x:Name="StyleNameBox" Margin="0,0,0,8"/>
+                <Label Content="Style _name:" Padding="0,0,0,2" Target="{Binding ElementName=StyleNameBox}"/>
+                <TextBox x:Name="StyleNameBox" Margin="0,0,0,8" AutomationProperties.Name="Style name"/>
 
-                <Label Content="_Based on:" Padding="0,0,0,2"/>
-                <ComboBox x:Name="BasedOnCombo" Margin="0,0,0,8"/>
+                <Label Content="_Based on:" Padding="0,0,0,2" Target="{Binding ElementName=BasedOnCombo}"/>
+                <ComboBox x:Name="BasedOnCombo" Margin="0,0,0,8" AutomationProperties.Name="Based on style"/>
 
-                <Label Content="_Font:" Padding="0,0,0,2"/>
-                <ComboBox x:Name="FontCombo" IsEditable="True" Margin="0,0,0,8"/>
+                <Label Content="_Font:" Padding="0,0,0,2" Target="{Binding ElementName=FontCombo}"/>
+                <ComboBox x:Name="FontCombo" IsEditable="True" Margin="0,0,0,8" AutomationProperties.Name="Font"/>
 
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                     <StackPanel Margin="0,0,12,0">
-                        <Label Content="_Size (pt):" Padding="0,0,0,2"/>
-                        <TextBox x:Name="SizeBox" Width="60"/>
+                        <Label Content="_Size (pt):" Padding="0,0,0,2" Target="{Binding ElementName=SizeBox}"/>
+                        <TextBox x:Name="SizeBox" Width="60" AutomationProperties.Name="Font size in points"/>
                     </StackPanel>
                     <StackPanel>
-                        <Label Content="_Colour:" Padding="0,0,0,2"/>
-                        <TextBox x:Name="ColourBox" Width="80"/>
+                        <Label Content="_Colour:" Padding="0,0,0,2" Target="{Binding ElementName=ColourBox}"/>
+                        <TextBox x:Name="ColourBox" Width="80" AutomationProperties.Name="Colour"/>
                     </StackPanel>
                 </StackPanel>
 
@@ -52,8 +53,8 @@
                 <CheckBox x:Name="ItalicCheck" Content="_Italic" Margin="0,4"/>
                 <CheckBox x:Name="UnderlineCheck" Content="_Underline" Margin="0,4"/>
 
-                <Label Content="_Alignment:" Padding="0,8,0,2"/>
-                <ComboBox x:Name="AlignCombo" Margin="0,0,0,8">
+                <Label Content="_Alignment:" Padding="0,8,0,2" Target="{Binding ElementName=AlignCombo}"/>
+                <ComboBox x:Name="AlignCombo" Margin="0,0,0,8" AutomationProperties.Name="Alignment">
                     <ComboBoxItem Content="(inherited)" Tag=""/>
                     <ComboBoxItem Content="Left" Tag="left"/>
                     <ComboBoxItem Content="Center" Tag="center"/>
@@ -63,12 +64,12 @@
 
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                     <StackPanel Margin="0,0,12,0">
-                        <Label Content="Space _before (twips):" Padding="0,0,0,2"/>
-                        <TextBox x:Name="SpaceBeforeBox" Width="80"/>
+                        <Label Content="Space _before (twips):" Padding="0,0,0,2" Target="{Binding ElementName=SpaceBeforeBox}"/>
+                        <TextBox x:Name="SpaceBeforeBox" Width="80" AutomationProperties.Name="Space before in twips"/>
                     </StackPanel>
                     <StackPanel>
-                        <Label Content="Space _after (twips):" Padding="0,0,0,2"/>
-                        <TextBox x:Name="SpaceAfterBox" Width="80"/>
+                        <Label Content="Space _after (twips):" Padding="0,0,0,2" Target="{Binding ElementName=SpaceAfterBox}"/>
+                        <TextBox x:Name="SpaceAfterBox" Width="80" AutomationProperties.Name="Space after in twips"/>
                     </StackPanel>
                 </StackPanel>
 

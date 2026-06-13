@@ -18,13 +18,14 @@
                 <StackPanel Margin="8">
                     <TextBlock TextWrapping="Wrap" Margin="0,0,0,12"
                                Text="Insert an image, text file, or other document into the current document."/>
-                    <Label Content="_File:" Padding="0,0,0,2"/>
+                    <Label Content="_File:" Padding="0,0,0,2" Target="{Binding ElementName=FilePathBox}"/>
                     <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="FilePathBox" Grid.Column="0" VerticalContentAlignment="Center"/>
+                        <TextBox x:Name="FilePathBox" Grid.Column="0" VerticalContentAlignment="Center"
+                                 AutomationProperties.Name="File path"/>
                         <Button Grid.Column="1" Content="_Browse..." Width="70" Margin="6,0,0,0" Click="Browse_Click"/>
                     </Grid>
                     <CheckBox x:Name="LinkCheck" Content="_Link to file (do not embed)"
@@ -37,7 +38,7 @@
                 <StackPanel Margin="8">
                     <TextBlock TextWrapping="Wrap" Margin="0,0,0,12"
                                Text="Insert a special element into the document."/>
-                    <ListBox x:Name="SpecialList">
+                    <ListBox x:Name="SpecialList" AutomationProperties.Name="Special elements">
                         <ListBoxItem Content="Horizontal Rule" Tag="hr"/>
                         <ListBoxItem Content="Date and Time" Tag="datetime"/>
                         <ListBoxItem Content="Page Number Field" Tag="pagenum"/>

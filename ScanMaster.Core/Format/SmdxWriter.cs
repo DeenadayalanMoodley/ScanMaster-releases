@@ -64,7 +64,24 @@ public static class SmdxWriter
         foreach (var page in doc.Pages)
             root.Add(BuildPage(page));
 
+        if (doc.Notes.Count > 0)
+            root.Add(BuildNotes(doc.Notes));
+
         return root;
+    }
+
+    private static XElement BuildNotes(List<Note> notes)
+    {
+        var e = new XElement(_ns + "notes");
+        foreach (var n in notes)
+        {
+            var ne = new XElement(_ns + "note",
+                Attr("id",   n.Id),
+                Attr("kind", n.Kind));
+            foreach (var run in n.Runs) ne.Add(BuildRun(run));
+            e.Add(ne);
+        }
+        return e;
     }
 
     private static XElement BuildMetadata(DocumentMetadata m)
@@ -222,6 +239,7 @@ public static class SmdxWriter
     {
         var e = new XElement(_ns + "run");
         if (r.CharStyle  is not null) e.Add(Attr("char-style", r.CharStyle));
+        if (r.NoteRef    is not null) e.Add(Attr("note-ref",   r.NoteRef));
         if (r.Bold)          e.Add(Attr("bold",          "true"));
         if (r.Italic)        e.Add(Attr("italic",        "true"));
         if (r.Underline)     e.Add(Attr("underline",     "true"));

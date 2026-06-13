@@ -4,7 +4,8 @@
         Title="AI Assistant" Width="540" Height="500"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         MinWidth="400" MinHeight="360"
-        ShowInTaskbar="False">
+        ShowInTaskbar="False"
+        AutomationProperties.Name="AI Assistant">
     <Grid Margin="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -26,11 +27,15 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <Label Grid.Row="0" Grid.Column="0" Content="_Endpoint:" Padding="0,0,6,0" VerticalAlignment="Center"/>
+                <Label Grid.Row="0" Grid.Column="0" Content="_Endpoint:" Padding="0,0,6,0" VerticalAlignment="Center"
+                       Target="{Binding ElementName=EndpointBox}"/>
                 <TextBox x:Name="EndpointBox" Grid.Row="0" Grid.Column="1" Margin="0,0,0,4"
+                         AutomationProperties.Name="API endpoint"
                          Text="https://api.openai.com/v1/chat/completions"/>
-                <Label Grid.Row="1" Grid.Column="0" Content="API _Key:" Padding="0,0,6,0" VerticalAlignment="Center"/>
-                <PasswordBox x:Name="ApiKeyBox" Grid.Row="1" Grid.Column="1"/>
+                <Label Grid.Row="1" Grid.Column="0" Content="API _Key:" Padding="0,0,6,0" VerticalAlignment="Center"
+                       Target="{Binding ElementName=ApiKeyBox}"/>
+                <PasswordBox x:Name="ApiKeyBox" Grid.Row="1" Grid.Column="1"
+                             AutomationProperties.Name="API key"/>
             </Grid>
         </GroupBox>
 
@@ -48,14 +53,17 @@
 
         <!-- Custom prompt -->
         <DockPanel Grid.Row="2" Margin="0,0,0,4">
-            <Label DockPanel.Dock="Left" Content="_Prompt:" Padding="0,0,6,0" VerticalAlignment="Center"/>
+            <Label DockPanel.Dock="Left" Content="_Prompt:" Padding="0,0,6,0" VerticalAlignment="Center"
+                   Target="{Binding ElementName=PromptBox}"/>
             <Button DockPanel.Dock="Right" Content="_Send" Width="60" Margin="6,0,0,0" Click="Send_Click"/>
-            <TextBox x:Name="PromptBox" AcceptsReturn="False" VerticalContentAlignment="Center"/>
+            <TextBox x:Name="PromptBox" AcceptsReturn="False" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="Prompt"/>
         </DockPanel>
 
         <!-- Response -->
         <GroupBox Grid.Row="3" Header="Response">
             <TextBox x:Name="ResponseBox" IsReadOnly="True" TextWrapping="Wrap"
+                     AutomationProperties.Name="AI response"
                      AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
         </GroupBox>
 

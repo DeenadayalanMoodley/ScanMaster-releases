@@ -48,16 +48,46 @@ public class EsclScanner : IScannerDevice
     {
         var handler = new HttpClientHandler
         {
-            ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
-            // Allow older TLS versions for budget scanners
+            // Scanners use self-signed certs, so we can't require a valid chain.
+            // But only accept an untrusted cert when the target is on the local
+            // network (private / link-local / loopback or an mDNS .local host) —
+            // never for a public host, where a bad cert means a real MITM.
+            ServerCertificateCustomValidationCallback = (request, _, _, errors) =>
+            {
+                if (errors == SslPolicyErrors.None) return true;
+                return IsLocalHost(request?.RequestUri?.Host);
+            },
+            // TLS 1.2+ only — 1.0/1.1 have known weaknesses.
             SslProtocols = System.Security.Authentication.SslProtocols.Tls12
-                         | System.Security.Authentication.SslProtocols.Tls11
-                         | System.Security.Authentication.SslProtocols.Tls,
+                         | System.Security.Authentication.SslProtocols.Tls13,
         };
         return new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(30),
         };
+    }
+
+    // True when the host is on the local network: a private/link-local/loopback
+    // IP literal, or an mDNS ".local" hostname (both typical for LAN scanners).
+    private static bool IsLocalHost(string? host)
+    {
+        if (string.IsNullOrEmpty(host)) return false;
+        if (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!System.Net.IPAddress.TryParse(host, out var ip)) return false;
+
+        if (System.Net.IPAddress.IsLoopback(ip)) return true;
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] == 10                                   // 10.0.0.0/8
+                || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)    // 172.16.0.0/12
+                || (b[0] == 192 && b[1] == 168)                 // 192.168.0.0/16
+                || (b[0] == 169 && b[1] == 254);                // 169.254.0.0/16 link-local
+        }
+        // IPv6 link-local (fe80::/10) and unique-local (fc00::/7).
+        return ip.IsIPv6LinkLocal
+            || (ip.GetAddressBytes()[0] & 0xFE) == 0xFC;
     }
 
     // Plain HTTP client for scanners that don't support TLS

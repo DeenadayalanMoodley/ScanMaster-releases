@@ -303,6 +303,18 @@ public class LanguagePackManager
 
         await file.FlushAsync(ct);
         file.Close();
+
+        // Reject truncated downloads, then verify integrity (server-advertised
+        // LFS hash when present) before promoting the temp file into tessdata.
+        if (total > 0 && received != total)
+        {
+            try { File.Delete(tmpPath); } catch { /* best-effort */ }
+            throw new IOException(
+                $"Incomplete download for {langCode}.traineddata: expected {total} bytes, got {received}.");
+        }
+        var serverSha = Net.DownloadVerifier.ServerAdvertisedSha256(response.Headers);
+        Net.DownloadVerifier.Verify(tmpPath, pinnedSha256: null, serverSha, $"{langCode}.traineddata");
+
         if (File.Exists(destPath)) File.Delete(destPath);
         File.Move(tmpPath, destPath);
         progress?.Report(1.0);

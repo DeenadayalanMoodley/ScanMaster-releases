@@ -40,6 +40,11 @@ public record Run
     public string? Colour       { get; init; }   // "#RRGGBB"
     public string? Highlight    { get; init; }   // "#RRGGBB"
 
+    // Footnote / endnote reference. When set, this run is the in-text marker
+    // (rendered superscript) that points at the Note with this Id in
+    // Document.Notes. The run's Text is the visible marker (e.g. "1").
+    public string? NoteRef   { get; init; }
+
     // Locale / bidi
     public string? Lang      { get; init; }      // BCP-47
     public string? Direction { get; init; }      // "ltr" | "rtl" | "auto"
@@ -118,6 +123,21 @@ public record Block
 
     // Inline content
     public List<Run> Runs { get; init; } = new();
+}
+
+// ---------------------------------------------------------------------------
+// Note — a footnote or endnote. The in-text marker is a Run whose NoteRef
+// equals this Note's Id; the note body is held here as inline runs so it is
+// a real, navigable, exportable object (not literal "[Footnote: ...]" text).
+// ---------------------------------------------------------------------------
+public record Note
+{
+    public string    Id   { get; init; } = string.Empty;
+    public string    Kind { get; init; } = "footnote"; // "footnote" | "endnote"
+    public List<Run> Runs { get; init; } = new();
+
+    /// <summary>Concatenated plain text of the note's runs.</summary>
+    public string Text => string.Concat(Runs.ConvertAll(r => r.Text));
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +254,9 @@ public record Document
     public Dictionary<string, Style> Styles           { get; init; } = BuiltinStyles.CreateDefault();
     public List<Page>                Pages            { get; init; } = new();
     public Dictionary<string, byte[]> ImageData       { get; init; } = new();
+
+    /// <summary>Footnotes and endnotes, referenced from runs via Run.NoteRef.</summary>
+    public List<Note>                Notes            { get; init; } = new();
 
     /// <summary>
     /// Explicit table of contents supplied by the importer (EPUB, CHM).
