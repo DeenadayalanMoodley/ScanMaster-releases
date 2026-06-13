@@ -1,17 +1,12 @@
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-*.egg-info/
-dist/
-build/
-*.egg
+# .NET build output
+bin/
+obj/
+*.user
+.vs/
 
-# Virtual environment
-.venv/
-venv/
-env/
+# Publish / distribution output
+publish/
+dist/
 
 # IDE / editor
 .vscode/
@@ -23,13 +18,13 @@ env/
 Thumbs.db
 .DS_Store
 
-# ArcScan runtime data
+# Runtime data
 preferences.db
 preferences.db-shm
 preferences.db-wal
 *.log
 
-# Binary tool bundles (too large for git; see build.py)
+# Binary tool bundles (too large for git; downloaded at runtime)
 tools/
 
 # Local IDE / Claude config
