@@ -83,10 +83,25 @@ public class HtmlImporter : IImporter
                 break;
 
             case "p":
+                // A paragraph may wrap one or more images (common in EPUB) — emit
+                // those as image blocks first, then the paragraph's text (if any).
+                foreach (var imgEl in el.Descendants().Where(IsImg))
+                    blocks.Add(MakeImageBlock(imgEl));
                 var runs = new List<Run>();
                 CollectRuns(el, runs, false, false, false);
                 if (runs.Count > 0)
                     blocks.Add(new Block { BlockKind = BlockType.Paragraph, Style = "Normal", Runs = runs });
+                break;
+
+            case "img":
+                blocks.Add(MakeImageBlock(el));
+                break;
+
+            case "figcaption":
+                var capRuns = new List<Run>();
+                CollectRuns(el, capRuns, false, false, false);
+                if (capRuns.Count > 0)
+                    blocks.Add(new Block { BlockKind = BlockType.Paragraph, Style = "Normal", Runs = capRuns });
                 break;
 
             case "blockquote":
@@ -140,6 +155,24 @@ public class HtmlImporter : IImporter
                 ParseChildren(el, blocks);
                 break;
         }
+    }
+
+    private static bool IsImg(XElement e)
+        => e.Name.LocalName.Equals("img", StringComparison.OrdinalIgnoreCase);
+
+    // Builds an image block from an <img> element. ImagePath holds the raw src
+    // (resolved to embedded image data later by the EPUB/HTML importer); ImageAlt
+    // holds the alt text so the editor can render an accessible caption.
+    private static Block MakeImageBlock(XElement imgEl)
+    {
+        string Attr(string name) => imgEl.Attributes()
+            .FirstOrDefault(a => a.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value ?? "";
+        return new Block
+        {
+            BlockKind = BlockType.Image,
+            ImagePath = Attr("src"),
+            ImageAlt  = Attr("alt"),
+        };
     }
 
     private static void CollectRuns(XElement el, List<Run> runs, bool bold, bool italic, bool underline)

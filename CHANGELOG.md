@@ -5,6 +5,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.3] — 2026-06-15
+
+### Fixed
+
+- **Images in EPUB (and HTML) books were dropped on import.** The HTML/EPUB importer ignored `<img>`
+  tags entirely, so images never reached the document — a screen reader had nothing to announce. The
+  importer now turns `<img>` into image blocks (with alt text), including images wrapped in paragraphs
+  and figures. The EPUB importer extracts embedded image bytes into the document's image store and
+  resolves each `<img src>` to them, so images display and their captions are announced (see 2.11.2).
+
+---
+
 ## [2.11.2] — 2026-06-15
 
 ### Fixed

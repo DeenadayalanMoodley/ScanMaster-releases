@@ -34,6 +34,23 @@ public class EpubImporter : IImporter
         // skip them — they duplicate headings from the actual content.
         var navHrefs = GetNavDocumentHrefs(book);
 
+        // Extract embedded images into the document's image store. Keyed by the
+        // EPUB content key (unique within the book); also indexed by basename so an
+        // <img src="../images/x.jpg"> in any chapter resolves regardless of its
+        // relative path.
+        var imageData  = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var byBasename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var imgFile in book.Content.Images.Local)
+            {
+                if (imgFile.Content is not { Length: > 0 }) continue;
+                imageData[imgFile.Key] = imgFile.Content;
+                byBasename[Path.GetFileName(imgFile.Key)] = imgFile.Key;
+            }
+        }
+        catch { /* non-critical — images just won't render */ }
+
         var pages      = new List<DomPage>();
         var spineItems = book.ReadingOrder;
         int total      = spineItems.Count;
@@ -62,6 +79,16 @@ public class EpubImporter : IImporter
 
             if (pageBlocks.Count == 0) continue;   // skip blank spine items
 
+            // Point each image block at the embedded image data (by basename), so
+            // the editor can render it and screen readers announce its caption.
+            for (int j = 0; j < pageBlocks.Count; j++)
+            {
+                if (pageBlocks[j].BlockKind != BlockType.Image) continue;
+                var resolved = ResolveImageKey(pageBlocks[j].ImagePath, byBasename);
+                if (resolved is not null)
+                    pageBlocks[j] = pageBlocks[j] with { ImagePath = resolved };
+            }
+
             // Section break between spine items (rendered as a page break in continuous view).
             // Added after content so the last section doesn't get a trailing break.
             if (pages.Count > 0)
@@ -87,8 +114,19 @@ public class EpubImporter : IImporter
         {
             Metadata        = new DocumentMetadata { Title = title, Author = author },
             Pages           = pages,
+            ImageData       = imageData,
             TableOfContents = toc.Count > 0 ? toc : null,
         };
+    }
+
+    // Maps an <img src> (possibly a relative path with query/fragment) to an
+    // embedded image key by matching on basename. Returns null if no match.
+    private static string? ResolveImageKey(string? src, Dictionary<string, string> byBasename)
+    {
+        if (string.IsNullOrEmpty(src)) return null;
+        var clean    = src.Split('#')[0].Split('?')[0];
+        var basename = Path.GetFileName(clean);
+        return byBasename.TryGetValue(basename, out var key) ? key : null;
     }
 
     // -------------------------------------------------------------------------
