@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.1] — 2026-06-14
+
+### Fixed
+
+- **Images in a document did not show up in the editor.** Image blocks were rendered as empty
+  placeholders because the editor never set the image source and the document's embedded image data
+  was never passed to it. The editor now resolves each image block's bytes from the document's image
+  store (falling back to a file path) and displays it, in both paged and continuous views, with the
+  alt text exposed to screen readers.
+- **Images were dropped when saving the edited page.** The FlowDocument→DOM extraction ignored image
+  containers, so an image on the current page vanished on save. Image blocks now round-trip verbatim.
+- **Inserted images did not persist.** Insert ▸ Image now stores the picked image in the document's
+  image store under a stable key and inserts it at the caret, so it survives save/reload and round-trips
+  through the DOM.
+
+---
+
 ## [2.11.0] — 2026-06-14
 
 ### Added

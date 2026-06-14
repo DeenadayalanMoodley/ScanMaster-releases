@@ -1155,6 +1155,10 @@ public partial class MainWindow : Window
 
     private void InsertImage()
     {
+        var model  = ActiveModel;
+        var editor = ActiveEditor;
+        if (model is null || editor is null) return;
+
         var dlg = new OpenFileDialog
         {
             Title  = "Insert Image",
@@ -1162,14 +1166,61 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() != true) return;
 
-        var img = new System.Windows.Controls.Image();
-        var src = new System.Windows.Media.Imaging.BitmapImage(new Uri(dlg.FileName));
-        img.Source = src;
-        img.MaxWidth = 600;
-        img.Stretch = System.Windows.Media.Stretch.Uniform;
+        byte[] bytes;
+        try { bytes = File.ReadAllBytes(dlg.FileName); }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not read the image:\n{ex.Message}", "Insert Image",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
 
-        var container = new BlockUIContainer(img);
-        ActiveEditor?.Document?.Blocks?.Add(container);
+        // Decode once for display and to capture the natural size.
+        var src = new System.Windows.Media.Imaging.BitmapImage();
+        src.BeginInit();
+        src.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+        src.StreamSource = new MemoryStream(bytes);
+        src.EndInit();
+        src.Freeze();
+
+        // Register the bytes in the document's image store under a stable key, so
+        // the image resolves on reload and round-trips through the DOM.
+        var ext = Path.GetExtension(dlg.FileName);
+        if (string.IsNullOrEmpty(ext)) ext = ".png";
+        var key = $"images/img_{DateTime.UtcNow:yyyyMMddHHmmssfff}{ext}";
+        var imageData = new Dictionary<string, byte[]>(model.Dom.ImageData) { [key] = bytes };
+        model.ReplaceDocument(model.Dom with { ImageData = imageData });
+        model.MarkDirty();
+
+        var alt = Path.GetFileNameWithoutExtension(dlg.FileName);
+        var domBlock = new DomBlock
+        {
+            BlockKind   = ScanMaster.Core.Dom.BlockType.Image,
+            ImagePath   = key,
+            ImageAlt    = alt,
+            ImageWidth  = src.PixelWidth,
+            ImageHeight = src.PixelHeight,
+        };
+
+        var img = new System.Windows.Controls.Image
+        {
+            Source   = src,
+            MaxWidth  = 600,
+            MaxHeight = 600,
+            Stretch  = System.Windows.Media.Stretch.Uniform,
+        };
+        AutomationProperties.SetName(img, alt);
+
+        // Tag with the DOM block so ScanMasterRichTextBox.ExtractBlock preserves it.
+        var container = new BlockUIContainer(img) { Tag = domBlock };
+
+        // Insert after the caret's current block when possible; else append.
+        var caretBlock = editor.CaretPosition?.Paragraph as System.Windows.Documents.Block
+                         ?? editor.CaretPosition?.Parent as System.Windows.Documents.Block;
+        if (caretBlock is not null && editor.Document.Blocks.Contains(caretBlock))
+            editor.Document.Blocks.InsertAfter(caretBlock, container);
+        else
+            editor.Document.Blocks.Add(container);
     }
 
     private void InsertTable()

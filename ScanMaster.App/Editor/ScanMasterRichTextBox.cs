@@ -69,6 +69,9 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     // Note id → note text, so marker runs can carry an accessible name/tooltip.
     private Dictionary<string, Dom.Note>? _domNotes;
 
+    // Image key (Block.ImagePath) → raw image bytes, so image blocks can render.
+    private Dictionary<string, byte[]>? _domImages;
+
     // IHeadingLevelHost — called by ScanMasterRichTextBoxAutomationPeer
     public int GetParagraphHeadingLevel()
         => CaretPosition?.Paragraph is { } p
@@ -218,13 +221,17 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     // -----------------------------------------------------------------
 
     public void LoadPage(Dom.Page page, Dictionary<string, Dom.Style> styles,
-        IEnumerable<Dom.Note>? notes = null)
+        IEnumerable<Dom.Note>? notes = null,
+        Dictionary<string, byte[]>? imageData = null)
     {
         // Remember the document's styles so character/linked styles resolve.
         _domStyles = styles;
 
         // Index notes by id so footnote/endnote markers get an accessible name.
         _domNotes = notes?.ToDictionary(n => n.Id, n => n);
+
+        // Image data, so image blocks (Block.ImagePath) can resolve their bytes.
+        _domImages = imageData;
 
         // Reset paragraph tracking so the first paragraph in the new document
         // is always announced when the caret lands there.
@@ -433,8 +440,47 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             MaxWidth  = b.ImageWidth  ?? 400,
             MaxHeight = b.ImageHeight ?? 300,
         };
+
+        var source = ResolveImageSource(b.ImagePath);
+        if (source is not null) img.Source = source;
+
         AutomationProperties.SetName(img, b.ImageAlt ?? string.Empty);
-        return new BlockUIContainer(img);
+
+        // Keep the original DOM block so the image round-trips on extraction/save
+        // (image editing isn't supported, so preserving it verbatim is correct).
+        return new BlockUIContainer(img) { Tag = b };
+    }
+
+    /// <summary>Resolves an image block's source: first from the document's embedded
+    /// image data (keyed by <see cref="Dom.Block.ImagePath"/>), then from a file path
+    /// on disk as a fallback. Returns null if it cannot be loaded.</summary>
+    private ImageSource? ResolveImageSource(string? imagePath)
+    {
+        if (string.IsNullOrEmpty(imagePath)) return null;
+        try
+        {
+            if (_domImages?.TryGetValue(imagePath, out var bytes) == true && bytes.Length > 0)
+                return DecodeImage(bytes);
+
+            if (System.IO.File.Exists(imagePath))
+                return DecodeImage(System.IO.File.ReadAllBytes(imagePath));
+        }
+        catch
+        {
+            // Unreadable/corrupt image — fall through to a blank placeholder.
+        }
+        return null;
+    }
+
+    private static System.Windows.Media.Imaging.BitmapImage DecodeImage(byte[] bytes)
+    {
+        var bmp = new System.Windows.Media.Imaging.BitmapImage();
+        bmp.BeginInit();
+        bmp.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+        bmp.StreamSource = new System.IO.MemoryStream(bytes);
+        bmp.EndInit();
+        bmp.Freeze();   // cross-thread safe + immutable
+        return bmp;
     }
 
     private static Paragraph BuildPageBreak()
@@ -462,6 +508,10 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
                 break;
             case Table t:
                 target.Add(ExtractTable(t));
+                break;
+            case System.Windows.Documents.BlockUIContainer bc when bc.Tag is Dom.Block ib:
+                // Image block built by BuildImageBlock — preserve it verbatim.
+                target.Add(ib);
                 break;
         }
     }

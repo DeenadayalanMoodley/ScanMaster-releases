@@ -235,7 +235,7 @@ public partial class DocumentView : UserControl
             if (_continuous)   { LoadContinuousView(); return; }
             if (_model.Dom.Pages.Count == 0) return;
             var page = _model.Dom.Pages[_currentPageIndex];
-            DocEditor.LoadPage(page, _model.Dom.Styles, _model.Dom.Notes);
+            DocEditor.LoadPage(page, _model.Dom.Styles, _model.Dom.Notes, _model.Dom.ImageData);
             LoadPageImage(page);
             RefreshNotesPanel();
         }
@@ -427,6 +427,20 @@ public partial class DocumentView : UserControl
                 }
                 return para;
             }
+            case BlockType.Image:
+            {
+                var src = ResolveImageSource(b.ImagePath);
+                if (src is null) return null;
+                var img = new System.Windows.Controls.Image
+                {
+                    Source    = src,
+                    Stretch   = Stretch.Uniform,
+                    MaxWidth  = b.ImageWidth  ?? 400,
+                    MaxHeight = b.ImageHeight ?? 300,
+                };
+                System.Windows.Automation.AutomationProperties.SetName(img, b.ImageAlt ?? string.Empty);
+                return new System.Windows.Documents.BlockUIContainer(img);
+            }
             case BlockType.Break when b.BreakType == "page":
             {
                 // Form feed character (ASCII 12) as the page-break marker.
@@ -435,6 +449,34 @@ public partial class DocumentView : UserControl
 
             default:
                 return null;
+        }
+    }
+
+    /// <summary>Resolves an image block's source from the document's embedded image
+    /// data (keyed by Block.ImagePath), falling back to a file path on disk.</summary>
+    private System.Windows.Media.ImageSource? ResolveImageSource(string? imagePath)
+    {
+        if (string.IsNullOrEmpty(imagePath)) return null;
+        try
+        {
+            byte[]? bytes = null;
+            if (_model.Dom.ImageData?.TryGetValue(imagePath, out var b) == true && b.Length > 0)
+                bytes = b;
+            else if (System.IO.File.Exists(imagePath))
+                bytes = System.IO.File.ReadAllBytes(imagePath);
+            if (bytes is null) return null;
+
+            var bmp = new System.Windows.Media.Imaging.BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bmp.StreamSource = new System.IO.MemoryStream(bytes);
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;   // unreadable/corrupt image
         }
     }
 
