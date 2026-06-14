@@ -189,6 +189,8 @@ public partial class MainWindow : Window
     public ICommand SpeechPitchResetCommand { get; }
     public ICommand SpeechPitchSetCommand   { get; }
     public ICommand SpeechSettingsCommand   { get; }
+    public ICommand SaveAsAudioCommand      { get; }
+    public ICommand BatchAudioCommand       { get; }
     // Scan
     public ICommand ScanCommand             { get; }
     public ICommand ScanOnlyCommand         { get; }
@@ -357,6 +359,8 @@ public partial class MainWindow : Window
         SpeechPitchResetCommand = Cmd(_ => ResetSpeechPitch());
         SpeechPitchSetCommand   = Cmd(_ => SetAbsoluteSpeechPitch());
         SpeechSettingsCommand   = Cmd(_ => ShowSpeechSettings());
+        SaveAsAudioCommand      = Cmd(_ => SaveAsAudio());
+        BatchAudioCommand       = Cmd(_ => BatchConvertAudio());
         // Scan
         ScanCommand             = Cmd(_ => ScanDocument());
         ScanOnlyCommand         = Cmd(_ => ScanWithMode("scan_only"));
@@ -455,9 +459,15 @@ public partial class MainWindow : Window
         NewDocument();
     }
 
+    // Report the window's client area (not the full window rect) as the UIA
+    // bounding rectangle so NVDA+End's bottom-left hit-test lands on the status
+    // bar. See Controls/MainWindowAutomationPeer.cs.
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer()
+        => new ScanMaster.App.Controls.MainWindowAutomationPeer(this);
+
     private string ComposeStatusText()
         => string.Join(", ", new[]
-            { StatusPage.Text, StatusStyle.Text, StatusWords.Text, StatusFile.Text }
+            { StatusPage.Text, StatusStyle.Text, StatusWords.Text, StatusSpeech.Text, StatusFile.Text }
             .Where(t => !string.IsNullOrWhiteSpace(t)));
 
     private void UpdateStatusBarName()
@@ -1655,6 +1665,92 @@ public partial class MainWindow : Window
         dlg.ShowDialog();
     }
 
+    // -----------------------------------------------------------------
+    // Audio export
+    // -----------------------------------------------------------------
+
+    private void SaveAsAudio()
+    {
+        var model = ActiveModel;
+        if (model is null) return;
+
+        // Flush the current page into the DOM so the export sees the latest edits.
+        if (ActiveView is { } v)
+        {
+            var page  = v.Editor.ExtractPage(v.CurrentPageIndex + 1);
+            var pages = new List<DomPage>(model.Dom.Pages) { [v.CurrentPageIndex] = page };
+            model.ReplaceDocument(model.Dom with { Pages = pages });
+        }
+
+        var dlg = new AudioExportDialog(_speech, _prefs) { Owner = this };
+        if (dlg.ShowDialog() != true || dlg.Result is null) return;
+        var opt = dlg.Result;
+
+        string baseName = string.IsNullOrWhiteSpace(model.Title) ? "audiobook" : model.Title;
+
+        // Choose the output location.
+        if (opt.SplitMode == ScanMaster.Core.Audio.AudioSplitMode.SeparateFilesByHeading)
+        {
+            var folder = new OpenFolderDialog { Title = "Choose output folder for chapter files" };
+            if (folder.ShowDialog(this) != true) return;
+            opt = opt with { OutputDirectory = folder.FolderName, BaseName = baseName };
+        }
+        else
+        {
+            var ext = ScanMaster.Core.Audio.AudioFormatInfo.Extension(opt.Format);
+            var save = new SaveFileDialog
+            {
+                Title      = "Save as Audio",
+                FileName   = baseName + ext,
+                DefaultExt = ext,
+                Filter     = $"{opt.Format} audio (*{ext})|*{ext}|All files (*.*)|*.*",
+            };
+            if (save.ShowDialog(this) != true) return;
+            opt = opt with { OutputPath = save.FileName, BaseName = baseName };
+        }
+
+        RunAudioExport(model.Dom, opt);
+    }
+
+    private async void RunAudioExport(ScanMaster.Core.Dom.Document doc,
+        ScanMaster.Core.Audio.AudioExportOptions opt)
+    {
+        var resolver = AudioExportSupport.BuildResolver(opt, _prefs);
+        var cts = new CancellationTokenSource();
+        StatusFile.Text = "Exporting audio…";
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                var exporter = new ScanMaster.Core.Audio.AudioExporter();
+                var progress = new Progress<ScanMaster.Core.Audio.AudioExportProgress>(p =>
+                    Dispatcher.Invoke(() =>
+                        StatusFile.Text = $"Audio: {p.Stage} ({p.Current}/{p.Total})"));
+                exporter.Export(doc, opt, resolver, progress, cts.Token);
+            }, cts.Token);
+
+            StatusFile.Text = "Audio export complete.";
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Audio", "Export failed: {0}", ex.Message);
+            StatusFile.Text = "Audio export failed.";
+            MessageBox.Show(this, $"Audio export failed:\n{ex.Message}", "Audio Export",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+
+    private void BatchConvertAudio()
+    {
+        var dlg = new BatchAudioDialog(_speech, _prefs) { Owner = this };
+        dlg.ShowDialog();
+    }
+
     private void PrintDocument()
     {
         var model = ActiveModel;
@@ -2351,6 +2447,8 @@ public partial class MainWindow : Window
         ["speech.read_paragraph"]= SpeakParagraphCommand,
         ["speech.read_page"]     = SpeakPageCommand,
         ["speech.settings"]      = SpeechSettingsCommand,
+        ["speech.save_as_audio"] = SaveAsAudioCommand,
+        ["speech.batch_audio"]   = BatchAudioCommand,
         ["scan.scan"]            = ScanCommand,
         ["scan.camera"]          = CameraCommand,
         ["scan.ocr_page"]        = OcrPageCommand,

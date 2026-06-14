@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.0] — 2026-06-14
+
+### Added
+
+- **Save book as audio.** A new **Speech ▸ Save as Audio…** dialog exports the current document to
+  MP3, M4A, M4B, FLAC, WAV, or OGG. Output can be split into separate files by a chosen heading level,
+  written as a single file with embedded chapter markers (one per heading — verified for M4B/M4A/MP3),
+  or a single continuous file. Voices come from either the active per-style speech profile or a single
+  engine/voice/rate chosen in the dialog. All three engines (SAPI 5, WinRT, Supertonic) render offline.
+- **Batch convert to audio.** **Speech ▸ Batch Convert to Audio…** queues a list of books (any
+  importable format — SMDX, DOCX, EPUB, PDF, HTML, TXT, RTF, MD, ODT, DOC, CHM), applies one set of
+  audio settings to all of them, and shows per-file progress. Cancellable.
+- **Bundled ffmpeg.** Audio encoding and chapter-marker muxing use ffmpeg. Fetch it with
+  `scripts/download-ffmpeg.ps1` into `tools/ffmpeg/`; the release build copies it alongside the app.
+  WAV export works without ffmpeg.
+
+### Fixed
+
+- **NVDA could not read the status bar with "report status bar" (NVDA+End).** NVDA hit-tests the
+  foreground window's bottom-left pixel and walks up for a status-bar role; that pixel fell inside the
+  window's invisible resize border, so it never reached the bar. The main window now reports its client
+  area as its UI Automation bounding rectangle (no visual change), so NVDA+End reads the status bar. The
+  composed status text now also includes the speech state.
+
+---
+
 ## [2.10.1] — 2026-06-13
 
 ### Fixed

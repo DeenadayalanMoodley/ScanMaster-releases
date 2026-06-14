@@ -62,6 +62,34 @@ for Heading 1.</p>
 <div class="tip">You can also save named overall profiles (for example &ldquo;Fast English&rdquo;) and switch
 between them. The active profile is remembered the next time you start.</div>
 
+<h2>Save your book as audio</h2>
+<p>You can turn the open document into an audio file (an audiobook) and listen to it later on any
+player or phone.</p>
+<ol>
+  <li>Open <strong>Speech &rsaquo; Save as Audio…</strong>.</li>
+  <li>Choose the <strong>Format</strong> — MP3, M4A, M4B (audiobook), FLAC, WAV, or OGG.</li>
+  <li>Choose how it is split:
+    <ul>
+      <li><strong>Separate files, split by heading level</strong> — one audio file per chapter. Pick the
+          heading level that marks a new chapter.</li>
+      <li><strong>Single file with chapter markers</strong> — one file you can jump through chapter by
+          chapter (best as M4B).</li>
+      <li><strong>Single file, no chapters</strong> — one continuous recording.</li>
+    </ul>
+  </li>
+  <li>Choose the voice: tick <strong>Use active per-style speech profile</strong> to read headings and
+      body text with the voices you set up above, or untick it and pick a single engine, voice, rate,
+      and volume for the whole book.</li>
+  <li>Click <strong>OK</strong>, then choose where to save. The document is then converted in the
+      background; the status bar shows progress.</li>
+</ol>
+<div class="tip">To convert several books at once, use <strong>Speech &rsaquo; Batch Convert to
+Audio…</strong>: add the book files, pick an output folder and the same audio settings, then click
+<strong>Convert</strong>.</div>
+<p>Audio export uses a helper program called <strong>ffmpeg</strong> for every format except WAV. If it
+is missing, only WAV will work; ask whoever installed Scan Master to add it (it ships in
+<code>tools\ffmpeg\</code>).</p>
+
 <h2>Fix how a word is pronounced</h2>
 <ol>
   <li>In Speech Settings, open the <strong>Pronunciation</strong> tab.</li>

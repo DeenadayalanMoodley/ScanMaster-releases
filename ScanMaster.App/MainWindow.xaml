@@ -313,6 +313,11 @@
                     <MenuItem Header="Spell _Out…" Click="SapiSpell_Click"   AutomationProperties.Name="Insert SAPI spell-out tag"/>
                 </MenuItem>
                 <Separator />
+                <MenuItem Header="Save as A_udio…"          Command="{Binding SaveAsAudioCommand}"
+                          AutomationProperties.Name="Save document as audio" />
+                <MenuItem Header="_Batch Convert to Audio…" Command="{Binding BatchAudioCommand}"
+                          AutomationProperties.Name="Batch convert books to audio" />
+                <Separator />
                 <MenuItem Header="Speech Se_ttings…" Command="{Binding SpeechSettingsCommand}" />
             </MenuItem>
 

@@ -41,8 +41,11 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - WinRT OneCore TTS -- access to modern neural voices (Aria, Jenny, Guy) on Windows 10+
 - Speech Rate, Volume, and Pitch submenus (with absolute-set dialogs)
 - SSML tag insertion (prosody, voice, emphasis, break, phoneme, say-as, lang, mark)
+- Supertonic on-device neural TTS (ONNX) -- private, offline neural voices
 - Element-based speech styling -- assign a distinct voice/rate/volume/pitch per document style
 - Pronunciation dictionary (global, engine, language, and voice scopes)
+- **Save book as audio** -- export the current document to MP3, M4A, M4B, FLAC, WAV, or OGG; split into separate files by heading level or one file with embedded chapter markers; uses per-style profiles or a single chosen voice
+- **Batch convert to audio** -- queue many books (any importable format) and convert them all with one set of audio settings
 
 ### Tools
 - Spell checker with Hunspell dictionaries
@@ -101,6 +104,7 @@ Place optional binaries in `tools/` to enable features without a system-wide ins
 | Tesseract | `tools/tesseract/tesseract.exe` | OCR |
 | Tesseract Languages | `tools/tesseract/tessdata/*.traineddata` | OCR language packs |
 | Pandoc | `tools/pandoc.exe` | DOC/ODT import via Pandoc |
+| ffmpeg | `tools/ffmpeg/ffmpeg.exe` | Audio export (MP3/M4A/M4B/FLAC/OGG); run `scripts/download-ffmpeg.ps1` |
 | TWAIN DSM | `twaindsm.dll` (next to exe) | TWAIN scanner support |
 
 ---
@@ -116,7 +120,8 @@ csharp/
     Export/                 Format exporters (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, ODT)
     Scanning/               Scanner backends (WIA, eSCL, TWAIN)
     Ocr/                    OCR engines (Windows OCR, Tesseract, PaddleOCR)
-    Speech/                 TTS engines (SAPI5, WinRT)
+    Speech/                 TTS engines (SAPI5, WinRT, Supertonic)
+    Audio/                  Audio export (renderers, chapter planner, ffmpeg encoder)
     Clips/                  Reusable text snippets store
     Preferences/            SQLite preferences database
     Spelling/               Hunspell spell checker

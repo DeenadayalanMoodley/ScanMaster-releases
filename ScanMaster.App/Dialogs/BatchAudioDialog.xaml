@@ -1,0 +1,62 @@
+<Window x:Class="ScanMaster.App.Dialogs.BatchAudioDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:dlg="clr-namespace:ScanMaster.App.Dialogs"
+        Title="Batch Convert to Audio" Width="640" Height="640"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        MinWidth="600" MinHeight="560"
+        ShowInTaskbar="False" AutomationProperties.Name="Batch Convert to Audio dialog">
+    <DockPanel Margin="10">
+
+        <!-- Bottom: progress + actions -->
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <TextBlock x:Name="StatusText" Margin="0,0,0,4" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.Name="Conversion status"/>
+            <ProgressBar x:Name="Progress" Height="18" Minimum="0" Maximum="100"
+                         AutomationProperties.Name="Conversion progress"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                <Button x:Name="ConvertButton" Content="Con_vert" Width="90" Margin="0,0,6,0"
+                        Click="Convert_Click" IsDefault="True"
+                        AutomationProperties.Name="Convert"/>
+                <Button x:Name="CloseButton" Content="C_lose" Width="90" IsCancel="True"
+                        Click="Close_Click" AutomationProperties.Name="Close"/>
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Files -->
+        <GroupBox DockPanel.Dock="Top" Header="Books to convert" Height="170"
+                  AutomationProperties.Name="Books to convert">
+            <DockPanel Margin="4">
+                <StackPanel DockPanel.Dock="Right" Margin="6,0,0,0">
+                    <Button Content="_Add…" Width="80" Margin="0,0,0,4"
+                            Click="Add_Click" AutomationProperties.Name="Add files"/>
+                    <Button Content="_Remove" Width="80" Click="Remove_Click"
+                            AutomationProperties.Name="Remove selected"/>
+                </StackPanel>
+                <ListBox x:Name="FileList" SelectionMode="Extended"
+                         AutomationProperties.Name="Selected book files"/>
+            </DockPanel>
+        </GroupBox>
+
+        <!-- Output folder -->
+        <Grid DockPanel.Dock="Top" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Label Grid.Column="0" Content="Output _folder:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=OutputBox}"/>
+            <TextBox Grid.Column="1" x:Name="OutputBox" Margin="4,0,6,0"
+                     AutomationProperties.Name="Output folder"/>
+            <Button Grid.Column="2" Content="_Browse…" Click="Browse_Click"
+                    AutomationProperties.Name="Browse for output folder"/>
+        </Grid>
+
+        <!-- Options -->
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
+            <dlg:AudioOptionsPanel x:Name="Options"/>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

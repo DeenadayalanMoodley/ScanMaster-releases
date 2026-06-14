@@ -1,0 +1,97 @@
+<UserControl x:Class="ScanMaster.App.Dialogs.AudioOptionsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.Name="Audio export options">
+    <StackPanel>
+        <!-- Format + bitrate -->
+        <Grid Margin="0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="160"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Label Grid.Column="0" Content="_Format:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=FormatCombo}"/>
+            <ComboBox Grid.Column="1" x:Name="FormatCombo" Margin="4,0,16,0"
+                      SelectionChanged="FormatCombo_SelectionChanged"
+                      AutomationProperties.Name="Audio format"/>
+            <Label Grid.Column="2" Content="_Bitrate:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=BitrateCombo}"/>
+            <ComboBox Grid.Column="3" x:Name="BitrateCombo" Margin="4,0,0,0"
+                      HorizontalAlignment="Left" Width="100"
+                      AutomationProperties.Name="Bitrate"/>
+        </Grid>
+
+        <!-- Split mode -->
+        <GroupBox Header="Output structure" Margin="0,4"
+                  AutomationProperties.Name="Output structure">
+            <StackPanel Margin="4">
+                <RadioButton x:Name="SplitSeparate" GroupName="Split"
+                             Content="Separate files, split by _heading level"
+                             Checked="Split_Changed"
+                             AutomationProperties.Name="Separate files split by heading level"/>
+                <RadioButton x:Name="SplitChapters" GroupName="Split" IsChecked="True"
+                             Content="Single file with _chapter markers"
+                             Checked="Split_Changed" Margin="0,4,0,0"
+                             AutomationProperties.Name="Single file with chapter markers"/>
+                <RadioButton x:Name="SplitSingle" GroupName="Split"
+                             Content="Single file, _no chapters"
+                             Checked="Split_Changed" Margin="0,4,0,0"
+                             AutomationProperties.Name="Single file no chapters"/>
+                <StackPanel Orientation="Horizontal" Margin="20,6,0,0">
+                    <Label Content="Heading _level:" VerticalAlignment="Center"
+                           Target="{Binding ElementName=LevelCombo}"/>
+                    <ComboBox x:Name="LevelCombo" Width="70" Margin="4,0,0,0"
+                              AutomationProperties.Name="Heading level"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- Voice -->
+        <GroupBox Header="Voice" Margin="0,4" AutomationProperties.Name="Voice">
+            <StackPanel Margin="4">
+                <CheckBox x:Name="PerStyleCheck" Content="Use active _per-style speech profile"
+                          Checked="PerStyle_Changed" Unchecked="PerStyle_Changed"
+                          AutomationProperties.Name="Use active per-style speech profile"/>
+                <Grid Margin="0,6,0,0" x:Name="SingleVoiceGrid">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <Label Grid.Row="0" Grid.Column="0" Content="_Engine:" VerticalAlignment="Center"
+                           Target="{Binding ElementName=EngineCombo}"/>
+                    <ComboBox Grid.Row="0" Grid.Column="1" x:Name="EngineCombo" Margin="4,0,16,0"
+                              SelectionChanged="EngineCombo_SelectionChanged"
+                              AutomationProperties.Name="Speech engine"/>
+                    <Label Grid.Row="0" Grid.Column="2" Content="_Voice:" VerticalAlignment="Center"
+                           Target="{Binding ElementName=VoiceCombo}"/>
+                    <ComboBox Grid.Row="0" Grid.Column="3" x:Name="VoiceCombo" Margin="4,0,0,0"
+                              AutomationProperties.Name="Voice"/>
+
+                    <Label Grid.Row="1" Grid.Column="0" Content="_Rate (wpm):" VerticalAlignment="Center"
+                           Margin="0,6,0,0" Target="{Binding ElementName=RateBox}"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="RateBox" Text="200" Margin="4,6,16,0"
+                             HorizontalAlignment="Left" Width="80"
+                             AutomationProperties.Name="Rate words per minute"/>
+                    <Label Grid.Row="1" Grid.Column="2" Content="V_olume (%):" VerticalAlignment="Center"
+                           Margin="0,6,0,0" Target="{Binding ElementName=VolumeBox}"/>
+                    <TextBox Grid.Row="1" Grid.Column="3" x:Name="VolumeBox" Text="100" Margin="4,6,0,0"
+                             HorizontalAlignment="Left" Width="80"
+                             AutomationProperties.Name="Volume percent"/>
+                </Grid>
+            </StackPanel>
+        </GroupBox>
+
+        <TextBlock x:Name="FfmpegWarning" Foreground="#B00020" TextWrapping="Wrap"
+                   Margin="0,4" Visibility="Collapsed"
+                   AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+</UserControl>
