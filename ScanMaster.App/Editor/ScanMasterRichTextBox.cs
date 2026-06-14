@@ -106,21 +106,26 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     private void OnSelectionChanged(object sender, RoutedEventArgs e)
     {
         var para = CaretPosition?.Paragraph;
-        ScanMaster.Core.Logging.AppLogger.Debug("Style",
-            "SelectionChanged para={0}", para is null ? "null" : "found");
         if (para is null) return;
-
-        var level = (int)para.GetValue(HeadingLevelProperty);
-        var style = para.GetValue(StyleNameProperty) as string ?? string.Empty;
         var charStyle = CaretPosition?.Parent is System.Windows.Documents.Run cr
             ? cr.GetValue(CharStyleNameProperty) as string ?? string.Empty
             : string.Empty;
+        MaybeAnnounceStyle(para, charStyle);
+    }
 
-        ScanMaster.Core.Logging.AppLogger.Debug("Style",
-            "  level={0} style='{1}' char='{2}' lastLevel={3} lastStyle='{4}'",
-            level, style, charStyle, _lastHeadingLevel, _lastStyleName);
+    /// <summary>
+    /// Announces the paragraph's style/heading when it differs from the last one.
+    /// Word announces the role BEFORE the text; to approximate that we also call this
+    /// from the navigation key handler BEFORE the caret moves (see OnPreviewKeyDown),
+    /// so the style utterance is queued ahead of NVDA's reading of the new line. The
+    /// dedup against the last-announced values prevents the post-move SelectionChanged
+    /// from repeating it.
+    /// </summary>
+    private void MaybeAnnounceStyle(Paragraph para, string charStyle)
+    {
+        var level = (int)para.GetValue(HeadingLevelProperty);
+        var style = para.GetValue(StyleNameProperty) as string ?? string.Empty;
 
-        // Only fire when entering a paragraph/run with a different style/level.
         if (level == _lastHeadingLevel && style == _lastStyleName &&
             charStyle == _lastCharStyle) return;
         _lastHeadingLevel = level;
@@ -138,8 +143,21 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         if (!string.IsNullOrEmpty(charStyle))
             announcement += $", {charStyle}";
 
-        ScanMaster.Core.Logging.AppLogger.Debug("Style", "  firing StyleAtCaretChanged: '{0}'", announcement);
         StyleAtCaretChanged?.Invoke(announcement);
+    }
+
+    // The paragraph the caret will land in for a vertical navigation key, so the
+    // style can be announced before the move (Word-style: role before text).
+    private Paragraph? PredictDestinationParagraph(System.Windows.Input.Key key)
+    {
+        var caret = CaretPosition;
+        if (caret is null) return null;
+        return key switch
+        {
+            System.Windows.Input.Key.Down => caret.GetLineStartPosition(1)?.Paragraph,
+            System.Windows.Input.Key.Up   => caret.GetLineStartPosition(-1)?.Paragraph,
+            _                              => null,
+        };
     }
 
     // PreviewKeyDown tunnels from Window → this control, so it fires before
@@ -153,6 +171,16 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             e.Handled = true; // prevent focus-navigation
             return;
         }
+
+        // Word-style: announce the destination paragraph's style/heading BEFORE the
+        // caret moves, so the role is spoken ahead of NVDA reading the new line.
+        // The post-move SelectionChanged dedups against the just-announced values.
+        if (e.Key is System.Windows.Input.Key.Up or System.Windows.Input.Key.Down)
+        {
+            var dest = PredictDestinationParagraph(e.Key);
+            if (dest is not null) MaybeAnnounceStyle(dest, string.Empty);
+        }
+
         base.OnPreviewKeyDown(e);
     }
 
@@ -436,13 +464,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         => CreateImageBlock(b, ResolveImageSource(b.ImagePath));
 
     /// <summary>
-    /// Builds an accessible image block: the picture itself plus a visible text
-    /// caption ("Image: &lt;alt&gt;").  A bare WPF image (BlockUIContainer /
-    /// InlineUIContainer) is not reliably surfaced through the RichTextBox text that
-    /// screen readers read, so without the caption a blind user cannot tell an image
-    /// is present.  The caption is real text in the flow, so NVDA/Narrator/JAWS
-    /// announce it during normal reading.  The paragraph is tagged with the source
-    /// DOM block so it round-trips verbatim on extraction/save.
+    /// Builds an accessible image block the way Microsoft Word does: the picture is an
+    /// <see cref="InlineUIContainer"/> (an inline embedded object — Word's "in line with
+    /// text") whose child <see cref="System.Windows.Controls.Image"/> carries the alt
+    /// text as its UIA Name and the default <c>ControlType.Image</c>.  A screen reader
+    /// reaches it through the RichTextBox text provider's GetChildren and announces it as
+    /// a graphic with that name — no visible caption.  When the source gives no alt text
+    /// we still name it "image" so an unlabelled picture is never silent.  The paragraph
+    /// is tagged with the source DOM block so it round-trips verbatim on extraction/save.
     /// </summary>
     public static Paragraph CreateImageBlock(Dom.Block b, ImageSource? source)
     {
@@ -454,14 +483,11 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         };
         if (source is not null) img.Source = source;
 
-        var desc    = string.IsNullOrWhiteSpace(b.ImageAlt) ? null : b.ImageAlt!.Trim();
-        var caption = desc is null ? "Image" : $"Image: {desc}";
-        AutomationProperties.SetName(img, caption);
+        var alt = string.IsNullOrWhiteSpace(b.ImageAlt) ? "image" : b.ImageAlt!.Trim();
+        AutomationProperties.SetName(img, alt);
 
         var para = new Paragraph { Tag = b };
         para.Inlines.Add(new InlineUIContainer(img));
-        para.Inlines.Add(new LineBreak());
-        para.Inlines.Add(new System.Windows.Documents.Run(caption));
         return para;
     }
 

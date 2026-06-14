@@ -5,6 +5,26 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.4] — 2026-06-15
+
+### Fixed
+
+- **Screen readers now announce images the way Microsoft Word does.** Images are rendered as inline
+  UIA embedded objects (`ControlType.Image` with the alt text as the accessible name) — the exact
+  mechanism Word uses and that NVDA/Narrator/JAWS query via the text provider's `GetChildren`. There
+  is no visible caption; unlabelled images announce as "image". Confirmed at the UIA layer (the data
+  the screen reader actually consumes), not just WPF's editor-side text. Earlier attempts placed the
+  image alone on a silent line with a separate visible caption, which screen readers did not reach.
+
+### Changed
+
+- **Paragraph style/heading is announced before the line text on Up/Down navigation** (Word order:
+  "heading level 1" then the text). The style is now spoken as the caret leaves toward the
+  destination paragraph, ahead of the screen reader's reading of the new line, instead of trailing
+  it via the status-bar live region.
+
+---
+
 ## [2.11.3] — 2026-06-15
 
 ### Fixed
