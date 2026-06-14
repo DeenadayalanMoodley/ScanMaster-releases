@@ -5,6 +5,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.2] — 2026-06-15
+
+### Fixed
+
+- **Screen readers did not announce images.** Images displayed for sighted users but a bare WPF image
+  is not surfaced through the RichTextBox text that NVDA/Narrator/JAWS read, so a blind user could not
+  tell an image was present. Image blocks now render the picture together with a visible text caption
+  ("Image: &lt;description&gt;", or "Image" when there is no alt text), which is real text in the
+  document flow and is therefore announced during normal reading. Applied to the paged view, the
+  continuous view, and Insert ▸ Image; image blocks still round-trip verbatim on save.
+
+---
+
 ## [2.11.1] — 2026-06-14
 
 ### Fixed

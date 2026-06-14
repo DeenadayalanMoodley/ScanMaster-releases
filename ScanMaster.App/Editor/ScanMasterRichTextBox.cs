@@ -432,23 +432,37 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         return table;
     }
 
-    private BlockUIContainer BuildImageBlock(Dom.Block b)
+    private System.Windows.Documents.Block BuildImageBlock(Dom.Block b)
+        => CreateImageBlock(b, ResolveImageSource(b.ImagePath));
+
+    /// <summary>
+    /// Builds an accessible image block: the picture itself plus a visible text
+    /// caption ("Image: &lt;alt&gt;").  A bare WPF image (BlockUIContainer /
+    /// InlineUIContainer) is not reliably surfaced through the RichTextBox text that
+    /// screen readers read, so without the caption a blind user cannot tell an image
+    /// is present.  The caption is real text in the flow, so NVDA/Narrator/JAWS
+    /// announce it during normal reading.  The paragraph is tagged with the source
+    /// DOM block so it round-trips verbatim on extraction/save.
+    /// </summary>
+    public static Paragraph CreateImageBlock(Dom.Block b, ImageSource? source)
     {
         var img = new System.Windows.Controls.Image
         {
-            Stretch = Stretch.Uniform,
-            MaxWidth  = b.ImageWidth  ?? 400,
-            MaxHeight = b.ImageHeight ?? 300,
+            Stretch   = Stretch.Uniform,
+            MaxWidth  = Math.Min(b.ImageWidth  ?? 400, 800),
+            MaxHeight = Math.Min(b.ImageHeight ?? 300, 800),
         };
-
-        var source = ResolveImageSource(b.ImagePath);
         if (source is not null) img.Source = source;
 
-        AutomationProperties.SetName(img, b.ImageAlt ?? string.Empty);
+        var desc    = string.IsNullOrWhiteSpace(b.ImageAlt) ? null : b.ImageAlt!.Trim();
+        var caption = desc is null ? "Image" : $"Image: {desc}";
+        AutomationProperties.SetName(img, caption);
 
-        // Keep the original DOM block so the image round-trips on extraction/save
-        // (image editing isn't supported, so preserving it verbatim is correct).
-        return new BlockUIContainer(img) { Tag = b };
+        var para = new Paragraph { Tag = b };
+        para.Inlines.Add(new InlineUIContainer(img));
+        para.Inlines.Add(new LineBreak());
+        para.Inlines.Add(new System.Windows.Documents.Run(caption));
+        return para;
     }
 
     /// <summary>Resolves an image block's source: first from the document's embedded
@@ -498,6 +512,10 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     {
         switch (fb)
         {
+            case Paragraph ip when ip.Tag is Dom.Block imgBlk && imgBlk.BlockKind == Dom.BlockType.Image:
+                // Image block built by CreateImageBlock — preserve it verbatim.
+                target.Add(imgBlk);
+                break;
             case Paragraph p:
                 target.Add(ExtractParagraph(p));
                 break;

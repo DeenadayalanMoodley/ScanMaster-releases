@@ -428,19 +428,9 @@ public partial class DocumentView : UserControl
                 return para;
             }
             case BlockType.Image:
-            {
-                var src = ResolveImageSource(b.ImagePath);
-                if (src is null) return null;
-                var img = new System.Windows.Controls.Image
-                {
-                    Source    = src,
-                    Stretch   = Stretch.Uniform,
-                    MaxWidth  = b.ImageWidth  ?? 400,
-                    MaxHeight = b.ImageHeight ?? 300,
-                };
-                System.Windows.Automation.AutomationProperties.SetName(img, b.ImageAlt ?? string.Empty);
-                return new System.Windows.Documents.BlockUIContainer(img);
-            }
+                // Render via the shared helper so images carry a screen-reader-
+                // announced caption (even when the bytes can't be loaded).
+                return ScanMasterRichTextBox.CreateImageBlock(b, ResolveImageSource(b.ImagePath));
             case BlockType.Break when b.BreakType == "page":
             {
                 // Form feed character (ASCII 12) as the page-break marker.

@@ -1202,17 +1202,9 @@ public partial class MainWindow : Window
             ImageHeight = src.PixelHeight,
         };
 
-        var img = new System.Windows.Controls.Image
-        {
-            Source   = src,
-            MaxWidth  = 600,
-            MaxHeight = 600,
-            Stretch  = System.Windows.Media.Stretch.Uniform,
-        };
-        AutomationProperties.SetName(img, alt);
-
-        // Tag with the DOM block so ScanMasterRichTextBox.ExtractBlock preserves it.
-        var container = new BlockUIContainer(img) { Tag = domBlock };
+        // Build the accessible image block (image + screen-reader caption), tagged
+        // with the DOM block so ScanMasterRichTextBox.ExtractBlock preserves it.
+        var container = ScanMaster.App.Editor.ScanMasterRichTextBox.CreateImageBlock(domBlock, src);
 
         // Insert after the caret's current block when possible; else append.
         var caretBlock = editor.CaretPosition?.Paragraph as System.Windows.Documents.Block
