@@ -4,7 +4,7 @@
     Builds the complete ScanMaster portable distribution.
 
 .DESCRIPTION
-    Produces the following layout under csharp\dist\ScanMaster\:
+    Produces the following layout under dist\ScanMaster\:
 
         ScanMaster\
         ├── ScanMaster.exe          <- native AOT launcher (no .NET required)
@@ -25,20 +25,19 @@
     Prerequisites:
       - .NET 8 SDK
       - Visual Studio C++ build tools  (required for NativeAOT launcher)
-      - Source tools in csharp\tools-src\  OR  tools already present in dist
+      - Source tools in tools-src\  OR  tools\ already present at the repo root
 
-    Run from the csharp\ directory:
+    Run from the repo root:
         .\build-release.ps1
 #>
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$CSharpDir  = $PSScriptRoot
-$DistDir    = Join-Path $CSharpDir "dist\ScanMaster"
-$AppDir     = Join-Path $DistDir   "app"
-$ToolsDir   = Join-Path $DistDir   "tools"
-$RepoRoot   = Split-Path $CSharpDir -Parent   # one level up from csharp\
+$RepoRoot   = $PSScriptRoot                   # the repo root (this script lives here)
+$DistDir    = Join-Path $RepoRoot "dist\ScanMaster"
+$AppDir     = Join-Path $DistDir  "app"
+$ToolsDir   = Join-Path $DistDir  "tools"
 
 Write-Host ""
 Write-Host "=== ScanMaster release build ===" -ForegroundColor Cyan
@@ -49,8 +48,10 @@ Write-Host ""
 # 1. Publish the main application into dist\ScanMaster\app\
 # ---------------------------------------------------------------------------
 Write-Host "--- [1/4] Publishing application to app\ ---" -ForegroundColor Yellow
-dotnet publish "$CSharpDir\ScanMaster.App\ScanMaster.App.csproj" `
+if (Test-Path $AppDir) { Remove-Item $AppDir -Recurse -Force }
+dotnet publish "$RepoRoot\ScanMaster.App\ScanMaster.App.csproj" `
     -p:PublishProfile=SelfContained `
+    -o "$AppDir" `
     --nologo
 if ($LASTEXITCODE -ne 0) { throw "Application publish failed." }
 
@@ -59,8 +60,9 @@ if ($LASTEXITCODE -ne 0) { throw "Application publish failed." }
 # ---------------------------------------------------------------------------
 Write-Host ""
 Write-Host "--- [2/4] Publishing native launcher to root ---" -ForegroundColor Yellow
-dotnet publish "$CSharpDir\ScanMaster.Launcher\ScanMaster.Launcher.csproj" `
+dotnet publish "$RepoRoot\ScanMaster.Launcher\ScanMaster.Launcher.csproj" `
     -p:PublishProfile=NativeAot `
+    -o "$DistDir" `
     --nologo
 if ($LASTEXITCODE -ne 0) { throw "Launcher publish failed." }
 
@@ -87,8 +89,8 @@ if (Test-Path $HelpSrc) {
 Write-Host ""
 Write-Host "--- [4/4] Scaffolding tools\ ---" -ForegroundColor Yellow
 
-# Prefer csharp\tools-src\ first, then repo-root\tools\
-$ToolsSrc = Join-Path $CSharpDir "tools-src"
+# Prefer tools-src\ first, then tools\ (both at the repo root)
+$ToolsSrc = Join-Path $RepoRoot "tools-src"
 if (-not (Test-Path $ToolsSrc)) {
     $ToolsSrc = Join-Path $RepoRoot "tools"
 }
