@@ -5,6 +5,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.6] — 2026-06-15
+
+### Fixed
+
+- **Page-navigation crash with images.** Navigating pages (Alt+PageDown) on a page containing an
+  image threw `InvalidOperationException` in WPF's undo serialization (`XamlWriter`). The custom
+  image type is now public and the image block's metadata is stored as serializable attached
+  properties instead of stashing the DOM block (with its generic `List<Run>`) in `Tag`. Verified by
+  serializing the document directly.
+- **Continuous view never actually activated.** The View ▸ Continuous menu defaulted to checked but
+  the view defaulted to paged, and nothing synced them, so books always opened paged and the first
+  toggle did nothing. The view now defaults to continuous and syncs to the menu when a document opens.
+- **Headings announced twice in continuous view.** Empty navigable paragraphs at page boundaries (a
+  gray separator paragraph and form-feed page-break paragraphs) made the screen reader's UIA line
+  walk overrun into the next line, so the following heading was read twice. Page boundaries now use a
+  top border on the page's first paragraph; form-feed page breaks and empty/whitespace-only
+  paragraphs are skipped in continuous view. Verified at the UIA line level (the heading now
+  enumerates once).
+
+### Added
+
+- **Line and column indicator** in the status bar, updated as the caret moves (and included in the
+  NVDA+End status read). The column counts visible characters, excluding the invisible screen-reader
+  style labels.
+- **Version number and copyright** in Help ▸ About (e.g. "Version 2.11.6", "Copyright © 2026
+  Deenadayalan Moodley. All rights reserved.").
+
+---
+
 ## [2.11.5] — 2026-06-15
 
 ### Fixed

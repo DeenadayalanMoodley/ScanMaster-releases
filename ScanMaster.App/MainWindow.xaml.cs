@@ -441,7 +441,7 @@ public partial class MainWindow : Window
             .FromProperty(System.Windows.Controls.TextBlock.TextProperty,
                           typeof(System.Windows.Controls.TextBlock));
         foreach (var tb in new[]
-            { StatusPage, StatusStyle, StatusWords, StatusSpeech, StatusFile })
+            { StatusPage, StatusLineCol, StatusStyle, StatusWords, StatusSpeech, StatusFile })
         {
             var captured = tb;
             textProp.AddValueChanged(captured, (_, _) => UpdateStatusBarName());
@@ -467,7 +467,7 @@ public partial class MainWindow : Window
 
     private string ComposeStatusText()
         => string.Join(", ", new[]
-            { StatusPage.Text, StatusStyle.Text, StatusWords.Text, StatusSpeech.Text, StatusFile.Text }
+            { StatusPage.Text, StatusLineCol.Text, StatusStyle.Text, StatusWords.Text, StatusSpeech.Text, StatusFile.Text }
             .Where(t => !string.IsNullOrWhiteSpace(t)));
 
     private void UpdateStatusBarName()
@@ -1050,6 +1050,10 @@ public partial class MainWindow : Window
     private void AddTab(DocumentModel model)
     {
         var view = new DocumentView(model);
+        // Keep the view's paged/continuous mode in sync with the View ▸ Continuous menu
+        // (the view defaults to continuous; this also covers the case where the user
+        // turned it off before opening another document).
+        view.SetContinuous(MenuContinuous.IsChecked);
         view.Editor.SelectionChanged += Editor_SelectionChanged;
         view.Editor.TextChanged      += Editor_TextChanged;
         view.Editor.KeyDown          += Editor_KeyDown;
@@ -2656,9 +2660,13 @@ public partial class MainWindow : Window
 
     private void ShowAbout()
     {
+        var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        string version = ver is null ? "" : $"{ver.Major}.{ver.Minor}.{ver.Build}";
         MessageBox.Show(
-            "ScanMaster\nAccessible word processor for Windows\n\n" +
-            "C# / WPF / .NET 8",
+            $"ScanMaster\nVersion {version}\n\n" +
+            "Accessible word processor for Windows\n" +
+            "C# / WPF / .NET 8\n\n" +
+            "Copyright © 2026 Deenadayalan Moodley.\nAll rights reserved.",
             "About ScanMaster", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
@@ -2805,10 +2813,45 @@ public partial class MainWindow : Window
 
     private void Editor_SelectionChanged(object sender, RoutedEventArgs e)
     {
+        UpdateLineColumn();
         var para = ActiveEditor?.CaretPosition?.Paragraph;
         if (para is null) return;
         var styleName = para.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
         UpdateStyleCombo(styleName);
+    }
+
+    /// <summary>Updates the status bar's line/column indicator from the caret. The
+    /// column counts visible characters from the line start, excluding the invisible
+    /// screen-reader style labels so it matches what the user sees.</summary>
+    private void UpdateLineColumn()
+    {
+        if (ActiveEditor is not { } ed || ed.CaretPosition is not { } caret)
+            return;
+
+        // Visual line number from the document start.
+        var firstLine = caret.GetLineStartPosition(-int.MaxValue, out int moved);
+        int line = firstLine is null ? 1 : 1 - moved;
+
+        // Column: visible characters on the current line up to the caret.
+        var lineStart = caret.GetLineStartPosition(0) ?? ed.Document.ContentStart;
+        int col = 1;
+        var p = lineStart;
+        while (p is not null && p.CompareTo(caret) < 0)
+        {
+            if (p.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+            {
+                bool isLabel = (p.Parent as System.Windows.Documents.Run)?.Tag as string
+                               == ScanMasterRichTextBox.ImageAltRunTag;
+                var next = p.GetNextContextPosition(LogicalDirection.Forward) ?? caret;
+                if (next.CompareTo(caret) > 0) next = caret;
+                if (!isLabel)
+                    col += new System.Windows.Documents.TextRange(p, next).Text.Length;
+                p = next;
+            }
+            else p = p.GetNextContextPosition(LogicalDirection.Forward);
+        }
+
+        StatusLineCol.Text = $"Line {line}, Col {col}";
     }
 
     private void Editor_TextChanged(object sender, TextChangedEventArgs e)

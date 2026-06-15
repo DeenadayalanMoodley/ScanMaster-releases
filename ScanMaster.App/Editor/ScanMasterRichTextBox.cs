@@ -61,6 +61,27 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             typeof(ScanMasterRichTextBox),
             new PropertyMetadata(string.Empty));
 
+    // Image-block metadata stored on the image Paragraph as SERIALIZABLE primitives.
+    // We must not stash the Dom.Block itself (in Tag or otherwise): WPF's undo /
+    // clipboard machinery serialises document content with XamlWriter, which throws on
+    // a generic type like List<Run>. These primitives let ExtractBlock rebuild the
+    // image block while surviving serialization. Width/Height use -1 to mean "unset".
+    internal static readonly DependencyProperty IsImageBlockProperty =
+        DependencyProperty.RegisterAttached("IsImageBlock", typeof(bool),
+            typeof(ScanMasterRichTextBox), new PropertyMetadata(false));
+    internal static readonly DependencyProperty ImagePathProperty =
+        DependencyProperty.RegisterAttached("ImagePath", typeof(string),
+            typeof(ScanMasterRichTextBox), new PropertyMetadata((string?)null));
+    internal static readonly DependencyProperty ImageAltProperty =
+        DependencyProperty.RegisterAttached("ImageAlt", typeof(string),
+            typeof(ScanMasterRichTextBox), new PropertyMetadata((string?)null));
+    internal static readonly DependencyProperty ImageWidthProperty =
+        DependencyProperty.RegisterAttached("ImageWidth", typeof(int),
+            typeof(ScanMasterRichTextBox), new PropertyMetadata(-1));
+    internal static readonly DependencyProperty ImageHeightProperty =
+        DependencyProperty.RegisterAttached("ImageHeight", typeof(int),
+            typeof(ScanMasterRichTextBox), new PropertyMetadata(-1));
+
     private ResourceDictionary? _docStyles;
 
     // DOM styles for the active document, used to resolve character/linked styles.
@@ -545,7 +566,15 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         var alt = string.IsNullOrWhiteSpace(b.ImageAlt) ? "image" : b.ImageAlt!.Trim();
         AutomationProperties.SetName(img, alt);
 
-        var para = new Paragraph { Tag = b };
+        // Store the image block's metadata as serializable attached properties (NOT the
+        // Dom.Block itself — see the attached-property declarations) so the block can be
+        // rebuilt on extraction without breaking WPF's XamlWriter-based undo/clipboard.
+        var para = new Paragraph();
+        para.SetValue(IsImageBlockProperty, true);
+        para.SetValue(ImagePathProperty, b.ImagePath);
+        para.SetValue(ImageAltProperty,  b.ImageAlt);
+        para.SetValue(ImageWidthProperty,  b.ImageWidth  ?? -1);
+        para.SetValue(ImageHeightProperty, b.ImageHeight ?? -1);
         para.Inlines.Add(new InlineUIContainer(img));
 
         // Screen-reader description. WPF's RichTextBox UIA text provider does not
@@ -564,27 +593,6 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     /// <summary>Marks the invisible alt-text run inside an image paragraph so that
     /// <see cref="ExtractBlock"/> never round-trips it as document text.</summary>
     internal const string ImageAltRunTag = "__imageAlt__";
-
-    /// <summary>
-    /// An <see cref="System.Windows.Controls.Image"/> that always reports itself as
-    /// enabled to UI Automation. Embedded UIElements inside an editable RichTextBox
-    /// have their UIA <c>IsEnabled</c> coerced to <c>false</c>, which makes NVDA
-    /// announce the graphic as "unavailable" and drop its accessible name (the alt
-    /// text). Forcing <see cref="ImageAutomationPeer.IsEnabledCore"/> to true makes
-    /// NVDA read the alt text the way Microsoft Word does.
-    /// </summary>
-    private sealed class AccessibleImage : System.Windows.Controls.Image
-    {
-        protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer()
-            => new AlwaysEnabledImagePeer(this);
-
-        private sealed class AlwaysEnabledImagePeer
-            : System.Windows.Automation.Peers.ImageAutomationPeer
-        {
-            public AlwaysEnabledImagePeer(System.Windows.Controls.Image owner) : base(owner) { }
-            protected override bool IsEnabledCore() => true;
-        }
-    }
 
     /// <summary>Resolves an image block's source: first from the document's embedded
     /// image data (keyed by <see cref="Dom.Block.ImagePath"/>), then from a file path
@@ -633,9 +641,19 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     {
         switch (fb)
         {
-            case Paragraph ip when ip.Tag is Dom.Block imgBlk && imgBlk.BlockKind == Dom.BlockType.Image:
-                // Image block built by CreateImageBlock — preserve it verbatim.
-                target.Add(imgBlk);
+            case Paragraph ip when (bool)ip.GetValue(IsImageBlockProperty):
+                // Image block built by CreateImageBlock — rebuilt from its serializable
+                // attached properties (the Dom.Block is not stored on the element).
+                var iw = (int)ip.GetValue(ImageWidthProperty);
+                var ih = (int)ip.GetValue(ImageHeightProperty);
+                target.Add(new Dom.Block
+                {
+                    BlockKind   = Dom.BlockType.Image,
+                    ImagePath   = ip.GetValue(ImagePathProperty) as string,
+                    ImageAlt    = ip.GetValue(ImageAltProperty) as string,
+                    ImageWidth  = iw < 0 ? null : iw,
+                    ImageHeight = ih < 0 ? null : ih,
+                });
                 break;
             case Paragraph p:
                 target.Add(ExtractParagraph(p));
@@ -747,5 +765,26 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             return $"#{c.R:X2}{c.G:X2}{c.B:X2}";
         }
         return null;
+    }
+}
+
+/// <summary>
+/// An <see cref="System.Windows.Controls.Image"/> that always reports itself as enabled to UI
+/// Automation. Embedded UIElements inside an editable RichTextBox have their UIA <c>IsEnabled</c>
+/// coerced to <c>false</c>, which makes NVDA announce the graphic as "unavailable" and drop its
+/// accessible name. Forcing the peer's <c>IsEnabledCore</c> to true makes NVDA read it as a normal
+/// graphic. This type is public (top-level) because WPF's undo/clipboard machinery serialises
+/// document content with <see cref="System.Windows.Markup.XamlWriter"/>, which refuses non-public
+/// types — a private nested class crashes on page navigation (TextContainer clear → undo unit).
+/// </summary>
+public sealed class AccessibleImage : System.Windows.Controls.Image
+{
+    protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer()
+        => new AlwaysEnabledImagePeer(this);
+
+    private sealed class AlwaysEnabledImagePeer : System.Windows.Automation.Peers.ImageAutomationPeer
+    {
+        public AlwaysEnabledImagePeer(System.Windows.Controls.Image owner) : base(owner) { }
+        protected override bool IsEnabledCore() => true;
     }
 }

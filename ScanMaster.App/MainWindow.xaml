@@ -495,8 +495,16 @@
                 </StatusBarItem>
                 <Separator />
                 <StatusBarItem>
+                    <TextBlock x:Name="StatusLineCol" Text="Line 1, Col 1" />
+                </StatusBarItem>
+                <Separator />
+                <StatusBarItem>
+                    <!-- LiveSetting is Off: the spoken heading/style now leads the line
+                         via an invisible label in the editor (Word order). A live region
+                         here would re-announce the style AFTER the caret line is read.
+                         The value is still reported on demand by NVDA+End. -->
                     <TextBlock x:Name="StatusStyle" Text="Normal"
-                               AutomationProperties.LiveSetting="Assertive" />
+                               AutomationProperties.LiveSetting="Off" />
                 </StatusBarItem>
                 <Separator />
                 <StatusBarItem>

@@ -10,6 +10,8 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 
 ### Document Editing
 - WPF FlowDocument editor with full UIA Text Pattern 2.0 support for Narrator, NVDA, and JAWS
+- Microsoft Word-style screen-reader experience: inline images announce as a graphic with their description (no visible caption), and a paragraph's heading level / style is announced *before* its text
+- Continuous (flowing) or paged document views; live line and column position in the status bar
 - Complete character and paragraph formatting (bold, italic, underline, strikethrough, font, colour, alignment, indentation, spacing, bullets, numbered lists, superscript, subscript)
 - Named styles (Normal, Heading 1-6, Quote, Code) plus user-creatable custom styles via Styles Manager
 - Tables, footnotes, endnotes, hyperlinks, inline images, symbols, tab stops

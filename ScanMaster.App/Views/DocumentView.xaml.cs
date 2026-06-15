@@ -20,7 +20,9 @@ public partial class DocumentView : UserControl
     private int           _currentPageIndex = 0;
     private bool          _showImage;
     private bool          _showText  = true;
-    private bool          _continuous = false;
+    // Default to continuous to match the View ▸ Continuous menu (IsChecked="True").
+    // AddTab also syncs this to the live menu state when a document opens.
+    private bool          _continuous = true;
 
     /// <summary>
     /// True while the view is programmatically loading page content into the
@@ -257,20 +259,16 @@ public partial class DocumentView : UserControl
         if (_contBufferEnd - _contBufferStart >= ContPageBuffer) return; // buffer full — load on demand
 
         var fd = DocEditor.Document;
-        if (fd.Blocks.Count > 0)
-        {
-            fd.Blocks.Add(new Paragraph
-            {
-                Background = Brushes.Gray,
-                Margin     = new Thickness(0, 8, 0, 8),
-                Padding    = new Thickness(0, 2, 0, 2),
-            });
-        }
+        bool pageBoundary = fd.Blocks.Count > 0;
+        bool firstOfPage  = true;
         foreach (var block in page.Blocks)
         {
             var para = BuildFlowParagraph(block);
-            if (para is not null)
-                fd.Blocks.Add(para);
+            if (para is null) continue;
+            if (pageBoundary && firstOfPage)
+                ApplyPageBoundary(para);
+            firstOfPage = false;
+            fd.Blocks.Add(para);
         }
         _contBufferEnd++;
     }
@@ -331,23 +329,35 @@ public partial class DocumentView : UserControl
         int  total   = _model.Dom.Pages.Count;
         for (int i = from; i < to && i < total; i++)
         {
-            if (needSep)
-            {
-                fd.Blocks.Add(new Paragraph
-                {
-                    Background = Brushes.Gray,
-                    Margin     = new Thickness(0, 8, 0, 8),
-                    Padding    = new Thickness(0, 2, 0, 2),
-                });
-            }
+            bool pageBoundary = needSep;
             needSep = true;
 
+            bool firstOfPage = true;
             foreach (var block in _model.Dom.Pages[i].Blocks)
             {
                 var para = BuildFlowParagraph(block);
-                if (para is not null) fd.Blocks.Add(para);
+                if (para is null) continue;
+                // Mark the page boundary with a top border on the page's first block
+                // rather than an empty separator paragraph. An empty navigable paragraph
+                // makes the screen reader read the following heading twice (UIA
+                // enumerates the empty line and the heading line as overlapping units).
+                if (pageBoundary && firstOfPage)
+                    ApplyPageBoundary(para);
+                firstOfPage = false;
+                fd.Blocks.Add(para);
             }
         }
+    }
+
+    // Visually marks a page boundary on the first block of a page (a top rule),
+    // instead of inserting an empty separator paragraph that a screen reader would
+    // stop on and that makes the following heading announce twice.
+    private static void ApplyPageBoundary(System.Windows.Documents.Block block)
+    {
+        block.BorderBrush     = Brushes.Gray;
+        block.BorderThickness = new Thickness(0, 1, 0, 0);
+        block.Padding         = new Thickness(block.Padding.Left, 10, block.Padding.Right, block.Padding.Bottom);
+        block.Margin          = new Thickness(block.Margin.Left, 10, block.Margin.Right, block.Margin.Bottom);
     }
 
     // Loads the next buffer chunk and appends it to the FlowDocument.
@@ -388,6 +398,14 @@ public partial class DocumentView : UserControl
 
     private System.Windows.Documents.Block? BuildFlowParagraph(Core.Dom.Block b)
     {
+        // Skip empty/whitespace-only text paragraphs in continuous view. An empty
+        // navigable paragraph makes the screen reader's UIA line walk overrun into the
+        // next paragraph, so the following line (often a heading) is announced twice.
+        // Inter-paragraph spacing comes from paragraph styles/margins, not blank lines.
+        if (b.BlockKind is BlockType.Paragraph or BlockType.Quote or BlockType.Code &&
+            b.Runs.All(r => string.IsNullOrWhiteSpace(r.Text)))
+            return null;
+
         // Mirror ScanMasterRichTextBox.LoadPage but inline here for continuous view.
         switch (b.BlockKind)
         {
@@ -437,10 +455,11 @@ public partial class DocumentView : UserControl
                 // announced caption (even when the bytes can't be loaded).
                 return ScanMasterRichTextBox.CreateImageBlock(b, ResolveImageSource(b.ImagePath));
             case BlockType.Break when b.BreakType == "page":
-            {
-                // Form feed character (ASCII 12) as the page-break marker.
-                return new Paragraph(new System.Windows.Documents.Run("\f"));
-            }
+                // In continuous view a form-feed page-break paragraph is redundant
+                // (page boundaries are shown by the top border on each page's first
+                // block) and, being an empty navigable line, it makes the screen
+                // reader announce the following heading twice. Skip it.
+                return null;
 
             default:
                 return null;
