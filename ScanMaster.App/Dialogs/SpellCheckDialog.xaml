@@ -31,7 +31,8 @@
 
         <!-- Status -->
         <TextBlock Grid.Row="4" Grid.Column="0" x:Name="StatusLabel" Text="Checking…"
-                   Margin="0,8,0,0" AutomationProperties.Name="Status" />
+                   Margin="0,8,0,0" AutomationProperties.Name="Status"
+                   AutomationProperties.LiveSetting="Assertive" />
 
         <!-- Buttons -->
         <StackPanel Grid.Row="0" Grid.Column="1" Grid.RowSpan="5">

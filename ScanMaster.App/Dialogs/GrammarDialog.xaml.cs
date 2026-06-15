@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using ScanMaster.App.Editor;
 using ScanMaster.Core.Logging;
 
 namespace ScanMaster.App.Dialogs;
@@ -17,17 +18,23 @@ public partial class GrammarDialog : Window
 {
     private readonly string _text;
     private readonly string _lang;
+    private readonly ScanMasterRichTextBox? _editor;
+    private readonly DocumentTextMap? _map;
     private readonly List<GrammarIssue> _issues = new();
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
     /// <summary>Returns applied corrections as (offset, length, replacement) tuples.</summary>
     public List<(int Offset, int Length, string Replacement)> AppliedFixes { get; } = new();
 
-    public GrammarDialog(string text, string lang = "en-US")
+    public GrammarDialog(string text, string lang = "en-US", string? serverUrl = null,
+        ScanMasterRichTextBox? editor = null, DocumentTextMap? map = null)
     {
         InitializeComponent();
-        _text = text;
-        _lang = lang;
+        _text   = text;
+        _lang   = lang;
+        _editor = editor;
+        _map    = map;
+        if (!string.IsNullOrWhiteSpace(serverUrl)) ServerBox.Text = serverUrl;
         TextPreview.Text = text.Length > 2000 ? text[..2000] + "..." : text;
     }
 
@@ -150,6 +157,17 @@ public partial class GrammarDialog : Window
     private void IssueList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         ApplyBtn.IsEnabled = IssueList.SelectedItem is not null;
+
+        // Move the editor selection to the issue so it's visible and the fix lands there.
+        if (IssueList.SelectedItem is GrammarIssue issue && _editor is not null && _map is not null)
+        {
+            var range = _map.Span(issue.Offset, issue.Length);
+            if (range is not null)
+            {
+                _editor.Selection.Select(range.Start, range.End);
+                range.Start.Paragraph?.BringIntoView();
+            }
+        }
     }
 
     private void Apply_Click(object sender, RoutedEventArgs e)

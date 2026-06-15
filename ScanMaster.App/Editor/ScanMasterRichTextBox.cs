@@ -328,6 +328,54 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         var firstTextPos = fd.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
         if (firstTextPos is not null)
             CaretPosition = firstTextPos;
+
+        // Re-apply live spell check to the freshly built document.
+        ApplyLiveSpellCheck();
+    }
+
+    // -----------------------------------------------------------------
+    // Live spell check (WPF native; exposes UIA spelling errors that NVDA reads)
+    // -----------------------------------------------------------------
+
+    private bool   _liveSpell;
+    private string _liveSpellLang = "en-US";
+
+    /// <summary>Turns the editor's built-in (Word-style) spell check on/off and sets
+    /// the language. WPF's native checker draws the red squiggle AND exposes a UIA
+    /// spelling-error annotation that NVDA announces — a custom adorner would not.</summary>
+    public void SetLiveSpellCheck(bool enabled, string bcp47Lang)
+    {
+        _liveSpell = enabled;
+        if (!string.IsNullOrWhiteSpace(bcp47Lang)) _liveSpellLang = bcp47Lang;
+        ApplyLiveSpellCheck();
+    }
+
+    private void ApplyLiveSpellCheck()
+    {
+        var enable = _liveSpell;
+        if (enable)
+        {
+            // Perf guard: skip very large documents (e.g. whole-book continuous view)
+            // where checking the entire FlowDocument would be costly.
+            try
+            {
+                if (Document.ContentStart.GetOffsetToPosition(Document.ContentEnd) > 600_000)
+                    enable = false;
+            }
+            catch { /* layout not ready — leave as requested */ }
+        }
+
+        SpellCheck.IsEnabled = enable;
+        if (enable)
+        {
+            try
+            {
+                var xl = System.Windows.Markup.XmlLanguage.GetLanguage(_liveSpellLang);
+                Language          = xl;
+                Document.Language = xl;
+            }
+            catch { /* unknown language tag — leave default */ }
+        }
     }
 
     // -----------------------------------------------------------------

@@ -33,7 +33,7 @@ public partial class SpellCheckDialog : Window
     {
         if (!_checker.Available)
         {
-            StatusLabel.Text = "Spell check dictionary not installed. Place .aff/.dic files in tools/dictionaries/en_US/.";
+            StatusLabel.Text = $"Spell-check dictionary for '{_checker.Language}' is not installed.";
             SuggestionList.Items.Clear();
             return;
         }
@@ -81,6 +81,10 @@ public partial class SpellCheckDialog : Window
                             ChangeToBox.Text = (string)SuggestionList.Items[0];
                         }
                         StatusLabel.Text = $"Misspelled: '{clean}'";
+                        // Move keyboard focus so a screen-reader user can act immediately:
+                        // the suggestion list if there are suggestions, else the word box.
+                        if (SuggestionList.Items.Count > 0) SuggestionList.Focus();
+                        else UnknownBox.Focus();
                         return;
                     }
                 }

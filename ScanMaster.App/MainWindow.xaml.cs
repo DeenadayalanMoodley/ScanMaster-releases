@@ -48,7 +48,9 @@ public partial class MainWindow : Window
     private readonly SpeechManager      _speech       = new();
     private readonly PreferencesDb      _prefs        = new();
     private readonly SpeechHighlighter  _highlighter  = new();
-    private readonly SpellChecker       _spellChecker = new();
+    private SpellChecker                _spellChecker = null!; // built from prefs in ctor
+    private readonly ScanMaster.Core.Spelling.DefinitionService _definitions = new();
+    private readonly ScanMaster.Core.Grammar.LanguageToolServer  _ltServer    = new();
     private readonly AutocorrectManager _autocorrect  = new();
     private readonly CommentStore       _commentStore = new();
     private ClipStore?                  _clipStore;
@@ -402,6 +404,9 @@ public partial class MainWindow : Window
 
         ZoomCombo.SelectedIndex = 2; // 100%
         MenuViewText.IsChecked = true;
+
+        // Build the spell checker from the saved language (default English).
+        ReloadSpellChecker();
 
         // Apply saved speech settings
         _speechRate   = _prefs.GetSettingInt("prefs.speech_rate",   200);
@@ -1076,6 +1081,11 @@ public partial class MainWindow : Window
         view.Editor.Focus();
         UpdateTitle();
         RefreshPageSidebar();
+
+        // Apply the as-you-type spell-check setting to the new editor.
+        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", true);
+        var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
+        view.Editor.SetLiveSpellCheck(on, bcp47);
     }
 
     private void CloseActiveTab()
@@ -1297,6 +1307,10 @@ public partial class MainWindow : Window
             AppLogger.MinLevel = _prefs.GetSettingBool("prefs.debug_logging", false)
                 ? AppLogger.Level.Debug
                 : AppLogger.Level.Info;
+
+            // Spell-check language / as-you-type may have changed.
+            ReloadSpellChecker();
+            ApplyLiveSpellCheckToAllEditors();
 
             // Rebuild keyboard profile if changed
             var profileId = _prefs.GetActiveProfileId();
@@ -1634,8 +1648,37 @@ public partial class MainWindow : Window
     private void ShowSpellCheck()
     {
         if (ActiveEditor is null) return;
+        if (!_spellChecker.Available)
+        {
+            MessageBox.Show(
+                $"Spell-check dictionary for '{_spellChecker.Language}' was not found.\n\n" +
+                $"Expected under:\n{SpellChecker.DefaultDictionaryRoot}\\{_spellChecker.Language}\\\n\n" +
+                "Install the matching .aff/.dic files, or choose a different spell-check language " +
+                "in Preferences ▸ Spelling.",
+                "Spell Check", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker) { Owner = this };
         dlg.Show();
+    }
+
+    /// <summary>(Re)builds the spell checker from the saved spell-check language
+    /// (prefs.spell_lang, default "en"). Called at startup and after Preferences change.</summary>
+    private void ReloadSpellChecker()
+    {
+        var lang = _prefs.GetSetting("prefs.spell_lang") ?? "en";
+        _spellChecker = new SpellChecker(lang);
+    }
+
+    /// <summary>Applies the live (as-you-type) spell-check setting + language to every
+    /// open editor. Driven by prefs.spell_as_you_type and prefs.spell_lang.</summary>
+    private void ApplyLiveSpellCheckToAllEditors()
+    {
+        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", true);
+        var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
+        foreach (var obj in DocumentTabs.Items)
+            if (obj is TabItem { Content: DocumentView dv })
+                dv.Editor.SetLiveSpellCheck(on, bcp47);
     }
 
     private void ShowAutocorrect(string? initialTrigger = null)
@@ -1695,7 +1738,71 @@ public partial class MainWindow : Window
         menu.Opened += (_, _) =>
             addSel.IsEnabled = editor.Selection?.IsEmpty == false;
 
+        // Inject Word-style spelling suggestions (with offline meanings) at the top
+        // each time the menu opens over a misspelled word.
+        editor.ContextMenuOpening += (_, args) => InjectSpellingSuggestions(editor, menu, args);
+
         return menu;
+    }
+
+    private const string SpellDynamicTag = "__spellDynamic__";
+
+    /// <summary>Rebuilds the dynamic spelling section of an editor's context menu based
+    /// on the misspelled word at the right-click point (or the caret for the Apps key).
+    /// Uses WPF's native spelling error (so it matches the on-screen squiggle) and shows
+    /// an offline WordNet meaning beside each alternative.</summary>
+    private void InjectSpellingSuggestions(ScanMasterRichTextBox editor,
+        System.Windows.Controls.ContextMenu menu, ContextMenuEventArgs args)
+    {
+        // Remove any spelling items added on a previous open.
+        for (int i = menu.Items.Count - 1; i >= 0; i--)
+            if (menu.Items[i] is FrameworkElement fe && (fe.Tag as string) == SpellDynamicTag)
+                menu.Items.RemoveAt(i);
+
+        // Resolve the target text position: mouse point for right-click, caret for keyboard.
+        TextPointer? pos = null;
+        if (args.CursorLeft >= 0 && args.CursorTop >= 0)
+            pos = editor.GetPositionFromPoint(new Point(args.CursorLeft, args.CursorTop), true);
+        pos ??= editor.CaretPosition;
+        if (pos is null) return;
+
+        var error = editor.GetSpellingError(pos)
+                    ?? (pos.GetNextContextPosition(LogicalDirection.Backward) is { } p2
+                        ? editor.GetSpellingError(p2) : null);
+        if (error is null) return;
+
+        int insert = 0;
+        var suggestions = error.Suggestions.ToList();
+        if (suggestions.Count == 0)
+        {
+            var none = new MenuItem { Header = "(No spelling suggestions)", IsEnabled = false, Tag = SpellDynamicTag };
+            AutomationProperties.SetName(none, "No spelling suggestions");
+            menu.Items.Insert(insert++, none);
+        }
+        else
+        {
+            foreach (var s in suggestions)
+            {
+                var meaning = _definitions.ShortMeaning(s);
+                var mi = new MenuItem
+                {
+                    Header = meaning is null ? s : $"{s}  —  {meaning}",
+                    Tag    = SpellDynamicTag,
+                };
+                AutomationProperties.SetName(mi, meaning is null ? s : $"{s}, {meaning}");
+                var choice = s;
+                mi.Click += (_, _) => error.Correct(choice);
+                menu.Items.Insert(insert++, mi);
+            }
+        }
+
+        var ignoreAll = new MenuItem { Header = "_Ignore All", Command = EditingCommands.IgnoreSpellingError,
+                                       CommandTarget = editor, Tag = SpellDynamicTag };
+        AutomationProperties.SetName(ignoreAll, "Ignore all");
+        menu.Items.Insert(insert++, ignoreAll);
+
+        var sep = new Separator { Tag = SpellDynamicTag };
+        menu.Items.Insert(insert, sep);
     }
 
     private void ShowSpeechSettings()
@@ -3981,14 +4088,17 @@ public partial class MainWindow : Window
     // Grammar Check
     // -----------------------------------------------------------------
 
-    private void ShowGrammarCheck()
+    private async void ShowGrammarCheck()
     {
         var editor = ActiveEditor;
         if (editor is null) return;
 
-        var text = editor.Selection.IsEmpty
-            ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
-            : editor.Selection.Text;
+        // Build a single map of the text to check so the request and the
+        // offset-back-to-pointer mapping use the same routine (skipping
+        // invisible image-label runs so they don't shift offsets).
+        var map = ScanMaster.App.Editor.DocumentTextMap.Build(
+            editor.Document, ScanMasterRichTextBox.ImageAltRunTag);
+        var text = editor.Selection.IsEmpty ? map.Text : editor.Selection.Text;
 
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -3996,35 +4106,55 @@ public partial class MainWindow : Window
             return;
         }
 
-        var serverUrl = _prefs.GetSetting("prefs.grammar_server") ?? "https://api.languagetool.org/v2/check";
-        var dlg = new GrammarDialog(text) { Owner = this };
+        var port = _prefs.GetSettingInt("prefs.lt_port", 8081);
+        var lang = ScanMaster.Core.Lang.LangTags.ToLanguageToolCode(
+            _prefs.GetSetting("prefs.spell_lang") ?? "en");
+
+        StatusFile.Text = "Starting grammar engine...";
+        var started = await _ltServer.EnsureStartedAsync(port);
+        var serverUrl = started
+            ? _ltServer.Url
+            : (_prefs.GetSetting("prefs.grammar_server") ?? "https://api.languagetool.org/v2/check");
+        StatusFile.Text = started ? "Grammar engine ready." : "Grammar engine offline — using fallback.";
+
+        var dlg = new GrammarDialog(
+            text, lang, serverUrl,
+            editor: editor.Selection.IsEmpty ? editor : null,
+            map: editor.Selection.IsEmpty ? map : null)
+        { Owner = this };
 
         if (dlg.ShowDialog() == true && dlg.AppliedFixes.Count > 0)
         {
-            // Apply fixes in reverse offset order to preserve positions
-            var fullText = editor.Selection.IsEmpty
-                ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
-                : editor.Selection.Text;
-
-            var result = fullText;
-            foreach (var (offset, length, replacement) in dlg.AppliedFixes.OrderByDescending(f => f.Offset))
-            {
-                if (offset >= 0 && offset + length <= result.Length)
-                    result = result[..offset] + replacement + result[(offset + length)..];
-            }
-
             if (editor.Selection.IsEmpty)
             {
-                // Replace all document text — simple approach for full-document check
-                new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text = result;
+                // Apply each fix to its mapped TextRange in reverse order so
+                // earlier offsets remain valid as later edits change run text.
+                foreach (var (offset, length, replacement) in
+                         dlg.AppliedFixes.OrderByDescending(f => f.Offset))
+                {
+                    var range = map.Span(offset, length);
+                    if (range is not null) range.Text = replacement;
+                }
             }
             else
             {
+                var result = editor.Selection.Text;
+                foreach (var (offset, length, replacement) in dlg.AppliedFixes.OrderByDescending(f => f.Offset))
+                {
+                    if (offset >= 0 && offset + length <= result.Length)
+                        result = result[..offset] + replacement + result[(offset + length)..];
+                }
                 editor.Selection.Text = result;
             }
 
             StatusFile.Text = $"Applied {dlg.AppliedFixes.Count} grammar fix(es).";
         }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        try { _ltServer.Shutdown(); } catch { /* best effort */ }
+        base.OnClosed(e);
     }
 
     // -----------------------------------------------------------------

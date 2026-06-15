@@ -50,7 +50,7 @@
 
         <!-- Status -->
         <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,4,0,0"
-                   TextWrapping="Wrap"/>
+                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
 
         <!-- Buttons -->
         <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">

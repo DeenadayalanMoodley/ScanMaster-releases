@@ -5,6 +5,50 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.7] — 2026-06-15
+
+### Added — Word/LibreOffice-style proofing (offline)
+
+- **Spell-as-you-type squiggle.** WPF's native UIA spelling-error annotation is now enabled per
+  editor (`SpellCheck.IsEnabled` + `Document.Language`), so misspelled words show the red squiggle
+  and NVDA reads them as "misspelled" via UIA Annotation 60003. Off for documents over 600,000
+  characters to keep continuous view responsive. Gated by **Preferences ▸ Spell as you type**
+  (now default-on).
+- **Context-menu suggestions with offline meanings.** Right-click or Apps-key on a misspelled
+  word shows the native `GetSpellingError` suggestions, each annotated "word — meaning" from a
+  bundled WordNet 3.1 database. `AutomationProperties.Name` is "word, meaning" so NVDA reads
+  both. Includes **Ignore All** (`EditingCommands.IgnoreSpellingError`) and **Add to
+  Dictionary** (writes through `SpellChecker.AddWord`).
+- **Bundled LanguageTool grammar engine.** Tools ▸ Grammar Check now launches the same engine
+  LibreOffice uses, served locally by a bundled Temurin 17 JRE — no internet required. The
+  Grammar dialog focuses each issue in the document (live region announces status), and the
+  server is reused across calls and killed on app exit.
+- **Per-paragraph offset map.** `DocumentTextMap` is the single routine that both extracts the
+  plain text sent to LanguageTool and maps issue offsets back to selectable ranges, skipping
+  the invisible image-label runs so they never shift offsets. Applying a fix mutates the mapped
+  `TextRange` (preserving formatting) instead of replacing the whole document.
+
+### Fixed
+
+- **Spell Check dialog showed nothing.** `SpellChecker` hardcoded `en_US` and resolved dictionaries
+  from `AppContext.BaseDirectory`, which is the `app\` subfolder in the portable dist — so it
+  always reported "not available". Now reads `prefs.spell_lang` and resolves under
+  `AppPaths.HomeDirectory\tools\dictionaries`, trying hyphen / underscore / base-subtag folder
+  names. The dialog now focuses the suggestion list (or the unknown-word box) after each
+  misspelling so NVDA reads it.
+- **Grammar dialog couldn't move focus to issues.** Selecting an issue now selects the matching
+  range in the editor and brings it into view.
+
+### Tooling
+
+- New `tools-src\fetch-tools.ps1` downloads the Hunspell dictionaries (17 locales), WordNet 3.1,
+  LanguageTool stable, and Temurin 17 JRE into `tools\` (gitignored). `build-release.ps1` mirrors
+  the new `dictionaries`, `wordnet`, `languagetool`, and `jre` folders into the dist. Debug F5
+  copies `dictionaries` and `wordnet` into the output `tools\` so proofing works without running
+  the release script.
+
+---
+
 ## [2.11.6] — 2026-06-15
 
 ### Fixed

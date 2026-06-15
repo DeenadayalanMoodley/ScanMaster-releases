@@ -97,7 +97,8 @@ if (-not (Test-Path $ToolsSrc)) {
 
 if (Test-Path $ToolsSrc) {
     # Sync tesseract\, pandoc\, paddleocr\ and ffmpeg\ sub-folders
-    foreach ($sub in @("tesseract", "pandoc", "paddleocr", "ffmpeg")) {
+    foreach ($sub in @("tesseract", "pandoc", "paddleocr", "ffmpeg",
+                       "dictionaries", "wordnet", "languagetool", "jre")) {
         $src = Join-Path $ToolsSrc $sub
         $dst = Join-Path $ToolsDir $sub
         if (Test-Path $src) {

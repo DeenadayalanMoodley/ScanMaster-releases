@@ -24,8 +24,9 @@ preferences.db-shm
 preferences.db-wal
 *.log
 
-# Binary tool bundles (too large for git; downloaded at runtime)
+# Binary tool bundles (too large for git; downloaded via tools-src\fetch-tools.ps1)
 tools/
+tools-src/cache/
 
 # Local IDE / Claude config
 .claude/

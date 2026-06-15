@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.11.6</Version>
-    <AssemblyVersion>2.11.6.0</AssemblyVersion>
-    <FileVersion>2.11.6.0</FileVersion>
+    <Version>2.11.7</Version>
+    <AssemblyVersion>2.11.7.0</AssemblyVersion>
+    <FileVersion>2.11.7.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -33,6 +33,20 @@
     <!-- Copy bundled help files to the output directory's help\ folder.
          The project lives at the repo root, so help\ is one level up from ScanMaster.App. -->
     <Content Include="..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+
+    <!-- Debug/F5: copy bundled Hunspell dictionaries and WordNet into the
+         output tools\ folder so SpellChecker/DefinitionService can resolve
+         them without running build-release.ps1. The big bundles (jre,
+         languagetool) are loaded from ..\..\tools at debug time so they
+         don't bloat each Debug build. -->
+    <Content Include="..\tools\dictionaries\**\*"
+             Link="tools\dictionaries\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('..\tools\dictionaries')" />
+    <Content Include="..\tools\wordnet\**\*"
+             Link="tools\wordnet\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('..\tools\wordnet')" />
   </ItemGroup>
 
   <!--

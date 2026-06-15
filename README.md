@@ -50,8 +50,8 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - **Batch convert to audio** -- queue many books (any importable format) and convert them all with one set of audio settings
 
 ### Tools
-- Spell checker with Hunspell dictionaries
-- Grammar checker -- LanguageTool API integration with built-in fallback checks
+- Spell checker with Hunspell dictionaries -- 17 locales bundled, dialog + Word-style red squiggle (UIA spelling-error annotation NVDA reads as "misspelled"), right-click / Apps-key context menu shows suggestions paired with offline WordNet meanings ("word -- meaning")
+- Grammar checker -- bundled LanguageTool server with bundled Temurin 17 JRE (offline, no internet), the same engine LibreOffice uses; selecting an issue moves focus to its span in the document, falls back to public LanguageTool / built-in checks if the local server can't start
 - AI Assistant -- OpenAI-compatible API with quick actions (summarise, simplify, formalise, expand, translate)
 - Clips -- reusable text snippets with categories and search, persistent JSON storage
 - Autocorrect with configurable rules
@@ -107,7 +107,13 @@ Place optional binaries in `tools/` to enable features without a system-wide ins
 | Tesseract Languages | `tools/tesseract/tessdata/*.traineddata` | OCR language packs |
 | Pandoc | `tools/pandoc.exe` | DOC/ODT import via Pandoc |
 | ffmpeg | `tools/ffmpeg/ffmpeg.exe` | Audio export (MP3/M4A/M4B/FLAC/OGG); run `scripts/download-ffmpeg.ps1` |
+| Hunspell dictionaries | `tools/dictionaries/<lang>/<stem>.aff` + `.dic` | Spell check |
+| WordNet 3.1 | `tools/wordnet/dict/` | Offline meanings in spell-suggestion menu |
+| LanguageTool | `tools/languagetool/languagetool-server.jar` | Offline grammar engine |
+| Temurin 17 JRE | `tools/jre/bin/java.exe` | Runs the LanguageTool server |
 | TWAIN DSM | `twaindsm.dll` (next to exe) | TWAIN scanner support |
+
+Run `tools-src/fetch-tools.ps1` to download dictionaries, WordNet, LanguageTool, and the JRE into `tools/` (gitignored, ~500 MB).
 
 ---
 

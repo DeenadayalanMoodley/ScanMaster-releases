@@ -21,18 +21,49 @@ public sealed class SpellChecker : IDisposable
     public bool Available => _wordList is not null;
     public string Language => _lang;
 
-    public SpellChecker(string lang = "en_US", string? dictDir = null)
+    public SpellChecker(string lang = "en", string? dictDir = null)
     {
-        _lang   = lang;
-        dictDir ??= Path.Combine(AppContext.BaseDirectory, "tools", "dictionaries");
-        var affPath = Path.Combine(dictDir, lang, $"{lang}.aff");
-        var dicPath = Path.Combine(dictDir, lang, $"{lang}.dic");
+        _lang = lang;
+        // Resolve relative to the portable HOME directory (parent of app\ in the
+        // dist, or the build folder in dev) — NOT AppContext.BaseDirectory, which is
+        // the app\ subfolder in the release layout and would miss tools\.
+        dictDir ??= Path.Combine(AppPaths.HomeDirectory, "tools", "dictionaries");
 
-        if (File.Exists(affPath) && File.Exists(dicPath))
+        var (affPath, dicPath) = ResolveFiles(dictDir, lang);
+        if (affPath is not null && dicPath is not null)
         {
             try { _wordList = WordList.CreateFromFiles(dicPath, affPath); }
             catch { /* malformed dictionary — degrade gracefully */ }
         }
+    }
+
+    /// <summary>The directory probed for dictionaries (for diagnostics/messages).</summary>
+    public static string DefaultDictionaryRoot
+        => Path.Combine(AppPaths.HomeDirectory, "tools", "dictionaries");
+
+    // Finds a <folder>/<stem>.aff + .dic pair for the language tag, tolerating both
+    // hyphen and underscore forms and falling back to the base subtag. Folder name and
+    // file stem are assumed equal (e.g. en-US/en-US.aff, en_US/en_US.aff, en/en.aff).
+    private static (string? aff, string? dic) ResolveFiles(string dictDir, string lang)
+    {
+        foreach (var name in CandidateNames(lang))
+        {
+            var folder = Path.Combine(dictDir, name);
+            var aff    = Path.Combine(folder, name + ".aff");
+            var dic    = Path.Combine(folder, name + ".dic");
+            if (File.Exists(aff) && File.Exists(dic)) return (aff, dic);
+        }
+        return (null, null);
+    }
+
+    private static IEnumerable<string> CandidateNames(string lang)
+    {
+        if (string.IsNullOrWhiteSpace(lang)) yield break;
+        yield return lang;                            // en-US
+        if (lang.Contains('-')) yield return lang.Replace('-', '_'); // en_US
+        if (lang.Contains('_')) yield return lang.Replace('_', '-'); // en-US (from en_US)
+        var cut = lang.IndexOfAny(new[] { '-', '_' });
+        if (cut > 0) yield return lang[..cut];        // en
     }
 
     /// <summary>True if the word is spelled correctly.</summary>

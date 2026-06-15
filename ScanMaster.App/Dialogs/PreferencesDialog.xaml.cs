@@ -712,7 +712,7 @@ public partial class PreferencesDialog : Window
 
         // Spelling
         SelectComboByTag(_spellLangCombo, _db.GetSetting("prefs.spell_lang") ?? "en");
-        _spellAsYouType.IsChecked = _db.GetSettingBool("prefs.spell_as_you_type", false);
+        _spellAsYouType.IsChecked = _db.GetSettingBool("prefs.spell_as_you_type", true);
 
         // Grammar
         _grammarEnabled.IsChecked = _db.GetSettingBool("prefs.grammar_enabled", false);
