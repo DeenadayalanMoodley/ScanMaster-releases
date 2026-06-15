@@ -89,24 +89,40 @@ if (Test-Path $HelpSrc) {
 Write-Host ""
 Write-Host "--- [4/4] Scaffolding tools\ ---" -ForegroundColor Yellow
 
-# Prefer tools-src\ first, then tools\ (both at the repo root)
-$ToolsSrc = Join-Path $RepoRoot "tools-src"
-if (-not (Test-Path $ToolsSrc)) {
-    $ToolsSrc = Join-Path $RepoRoot "tools"
-}
+# Look in tools\ (populated by tools-src\fetch-tools.ps1) and tools-src\ — the
+# first folder that has the subdir wins, so a manually-staged tools-src\ can
+# override a fetched tools\.
+$ToolsRootCandidates = @(
+    (Join-Path $RepoRoot "tools-src"),
+    (Join-Path $RepoRoot "tools")
+) | Where-Object { Test-Path $_ }
 
-if (Test-Path $ToolsSrc) {
-    # Sync tesseract\, pandoc\, paddleocr\ and ffmpeg\ sub-folders
+if ($ToolsRootCandidates.Count -gt 0) {
+    # pandoc.exe historically lives at tools\pandoc.exe (file, not folder).
+    foreach ($root in $ToolsRootCandidates) {
+        $pandocFile = Join-Path $root 'pandoc.exe'
+        if (Test-Path $pandocFile) {
+            $dstPandoc = Join-Path $ToolsDir 'pandoc.exe'
+            Copy-Item $pandocFile $dstPandoc -Force
+            Write-Host "  Copied tools\pandoc.exe"
+            break
+        }
+    }
+
     foreach ($sub in @("tesseract", "pandoc", "paddleocr", "ffmpeg",
                        "dictionaries", "wordnet", "languagetool", "jre")) {
-        $src = Join-Path $ToolsSrc $sub
+        $src = $null
+        foreach ($root in $ToolsRootCandidates) {
+            $candidate = Join-Path $root $sub
+            if (Test-Path $candidate) { $src = $candidate; break }
+        }
         $dst = Join-Path $ToolsDir $sub
-        if (Test-Path $src) {
+        if ($null -ne $src) {
             if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
             Copy-Item $src $dst -Recurse
-            Write-Host "  Copied tools\$sub"
+            Write-Host "  Copied tools\$sub (from $(Split-Path -Leaf (Split-Path -Parent $src)))"
         } else {
-            Write-Host "  (tools\$sub not found in source — skipping)" -ForegroundColor DarkGray
+            Write-Host "  (tools\$sub not found in source - skipping)" -ForegroundColor DarkGray
         }
     }
 } else {
