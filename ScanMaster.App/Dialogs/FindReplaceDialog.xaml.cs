@@ -145,6 +145,15 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
         var pos = start;
         while (pos != null && pos.CompareTo(end) < 0)
         {
+            // Skip screen-reader-only labels (invisible heading/style prefixes) so
+            // searches never match the hidden "Heading level N." / style text.
+            if (pos.Parent is System.Windows.Documents.Run lbl &&
+                (lbl.Tag as string) == Editor.ScanMasterRichTextBox.ImageAltRunTag)
+            {
+                pos = pos.GetNextContextPosition(LogicalDirection.Forward);
+                continue;
+            }
+
             if (pos.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
             {
                 var run   = pos.GetTextInRun(LogicalDirection.Forward);

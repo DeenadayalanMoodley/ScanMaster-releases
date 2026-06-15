@@ -97,6 +97,57 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
         // Announce heading / style changes to NVDA as the caret moves.
         SelectionChanged += OnSelectionChanged;
+
+        // Strip invisible screen-reader labels (heading/style prefixes, image alt
+        // text) from copied text so they never leak into the clipboard.
+        DataObject.AddCopyingHandler(this, OnDataObjectCopying);
+    }
+
+    /// <summary>Rebuilds the copied plain text from the selection, skipping the
+    /// invisible screen-reader label runs so the hidden "Heading level N." / style /
+    /// alt-text prefixes never reach the clipboard. (RTF copy still includes them;
+    /// paste-as-plain-text and most editors use the sanitized text.)</summary>
+    private void OnDataObjectCopying(object sender, DataObjectCopyingEventArgs e)
+    {
+        var sel = Selection;
+        if (sel is null || sel.IsEmpty) return;
+
+        var sb = new System.Text.StringBuilder();
+        bool sawLabel = false;
+        var pos = sel.Start;
+        while (pos is not null && pos.CompareTo(sel.End) < 0)
+        {
+            if (pos.Parent is System.Windows.Documents.Run r && (r.Tag as string) == ImageAltRunTag)
+            {
+                sawLabel = true;
+                pos = pos.GetNextContextPosition(LogicalDirection.Forward);
+                continue;
+            }
+            if (pos.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+            {
+                var end  = pos.GetNextContextPosition(LogicalDirection.Forward) ?? sel.End;
+                if (end.CompareTo(sel.End) > 0) end = sel.End;
+                sb.Append(new TextRange(pos, end).Text);
+                pos = end;
+            }
+            else if (pos.GetPointerContext(LogicalDirection.Forward) is
+                     TextPointerContext.ElementStart or TextPointerContext.ElementEnd)
+            {
+                // Paragraph boundaries become newlines.
+                if (pos.Parent is Paragraph) sb.Append("\r\n");
+                pos = pos.GetNextContextPosition(LogicalDirection.Forward);
+            }
+            else pos = pos.GetNextContextPosition(LogicalDirection.Forward);
+        }
+
+        // Only override the clipboard text when a label was actually present.
+        if (!sawLabel) return;
+        var text = sb.ToString();
+        if (e.DataObject is DataObject data)
+        {
+            data.SetData(DataFormats.UnicodeText, text);
+            data.SetData(DataFormats.Text, text);
+        }
     }
 
     // Raised when the caret moves into a paragraph with a different style.
@@ -114,12 +165,11 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     }
 
     /// <summary>
-    /// Announces the paragraph's style/heading when it differs from the last one.
-    /// Word announces the role BEFORE the text; to approximate that we also call this
-    /// from the navigation key handler BEFORE the caret moves (see OnPreviewKeyDown),
-    /// so the style utterance is queued ahead of NVDA's reading of the new line. The
-    /// dedup against the last-announced values prevents the post-move SelectionChanged
-    /// from repeating it.
+    /// Updates the visual style indicator (status bar) when the caret enters a
+    /// paragraph with a different style/heading. The SPOKEN heading/style order is
+    /// handled separately by the invisible leading label in each paragraph (see
+    /// <see cref="MakeStyleLabelRun"/>), which NVDA reads before the text; this only
+    /// drives the on-screen indicator, so it is not announced via a live region.
     /// </summary>
     private void MaybeAnnounceStyle(Paragraph para, string charStyle)
     {
@@ -146,20 +196,6 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         StyleAtCaretChanged?.Invoke(announcement);
     }
 
-    // The paragraph the caret will land in for a vertical navigation key, so the
-    // style can be announced before the move (Word-style: role before text).
-    private Paragraph? PredictDestinationParagraph(System.Windows.Input.Key key)
-    {
-        var caret = CaretPosition;
-        if (caret is null) return null;
-        return key switch
-        {
-            System.Windows.Input.Key.Down => caret.GetLineStartPosition(1)?.Paragraph,
-            System.Windows.Input.Key.Up   => caret.GetLineStartPosition(-1)?.Paragraph,
-            _                              => null,
-        };
-    }
-
     // PreviewKeyDown tunnels from Window → this control, so it fires before
     // any parent's (TabControl, Window) key handling.
     protected override void OnPreviewKeyDown(System.Windows.Input.KeyEventArgs e)
@@ -170,15 +206,6 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
             CaretPosition.InsertTextInRun("\t");
             e.Handled = true; // prevent focus-navigation
             return;
-        }
-
-        // Word-style: announce the destination paragraph's style/heading BEFORE the
-        // caret moves, so the role is spoken ahead of NVDA reading the new line.
-        // The post-move SelectionChanged dedups against the just-announced values.
-        if (e.Key is System.Windows.Input.Key.Up or System.Windows.Input.Key.Down)
-        {
-            var dest = PredictDestinationParagraph(e.Key);
-            if (dest is not null) MaybeAnnounceStyle(dest, string.Empty);
         }
 
         base.OnPreviewKeyDown(e);
@@ -357,12 +384,43 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         if (b.SpaceBefore > 0) para.Margin = new Thickness(para.Margin.Left, TwipsToWpf(b.SpaceBefore), para.Margin.Right, para.Margin.Bottom);
         if (b.SpaceAfter  > 0) para.Margin = new Thickness(para.Margin.Left, para.Margin.Top, para.Margin.Right, TwipsToWpf(b.SpaceAfter));
 
+        // Screen-reader style/heading label, read BEFORE the visible text (Word
+        // order). WPF's RichTextBox cannot expose per-line UIA StyleId attributes,
+        // and live-region announcements are always drained AFTER NVDA reads the new
+        // line, so the only way to make the role lead the line is to embed it as an
+        // invisible leading run that NVDA reads first.
+        var srLabel = StyleLabelFor(b);
+        if (srLabel is not null)
+            para.Inlines.Add(MakeStyleLabelRun(srLabel));
+
         // Add inline runs
         foreach (var run in b.Runs)
             para.Inlines.Add(BuildRun(run));
 
         return para;
     }
+
+    /// <summary>Returns the screen-reader label spoken before a paragraph's text
+    /// (Word-style role-before-text), or null for plain Normal body paragraphs which
+    /// Word reads without any style prefix.</summary>
+    internal static string? StyleLabelFor(Dom.Block b)
+        => b.BlockKind == Dom.BlockType.Heading
+            ? $"Heading level {b.Level}. "
+            : (!string.IsNullOrEmpty(b.Style) &&
+               !b.Style.Equals("Normal", StringComparison.OrdinalIgnoreCase)
+                  ? $"{b.Style}. "
+                  : null);
+
+    /// <summary>Builds an invisible (transparent, ~zero-width) run carrying a
+    /// screen-reader-only style/heading label. Tagged so <see cref="ExtractParagraph"/>
+    /// never round-trips it as document text.</summary>
+    internal static System.Windows.Documents.Run MakeStyleLabelRun(string text)
+        => new(text)
+        {
+            Foreground = System.Windows.Media.Brushes.Transparent,
+            FontSize   = 1,
+            Tag        = ImageAltRunTag,
+        };
 
     private System.Windows.Documents.Run BuildRun(Dom.Run r)
     {
@@ -475,11 +533,12 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     /// </summary>
     public static Paragraph CreateImageBlock(Dom.Block b, ImageSource? source)
     {
-        var img = new System.Windows.Controls.Image
+        var img = new AccessibleImage
         {
             Stretch   = Stretch.Uniform,
             MaxWidth  = Math.Min(b.ImageWidth  ?? 400, 800),
             MaxHeight = Math.Min(b.ImageHeight ?? 300, 800),
+            Focusable = false,
         };
         if (source is not null) img.Source = source;
 
@@ -488,7 +547,43 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
         var para = new Paragraph { Tag = b };
         para.Inlines.Add(new InlineUIContainer(img));
+
+        // Screen-reader description. WPF's RichTextBox UIA text provider does not
+        // resolve an inline embedded object's accessible name back to the screen
+        // reader (range navigation returns the document and cached reads fail), so
+        // NVDA only ever hears the role ("graphic") for the image element. To give
+        // the Word-style experience — the image announced WITH its description — we
+        // place the alt text as a real, in-flow run that NVDA reads in order, but
+        // render it invisibly (transparent) so there is no visible caption. The run
+        // is tagged so extraction ignores it (the description already lives on the
+        // DOM block's ImageAlt).
+        para.Inlines.Add(MakeStyleLabelRun(alt));
         return para;
+    }
+
+    /// <summary>Marks the invisible alt-text run inside an image paragraph so that
+    /// <see cref="ExtractBlock"/> never round-trips it as document text.</summary>
+    internal const string ImageAltRunTag = "__imageAlt__";
+
+    /// <summary>
+    /// An <see cref="System.Windows.Controls.Image"/> that always reports itself as
+    /// enabled to UI Automation. Embedded UIElements inside an editable RichTextBox
+    /// have their UIA <c>IsEnabled</c> coerced to <c>false</c>, which makes NVDA
+    /// announce the graphic as "unavailable" and drop its accessible name (the alt
+    /// text). Forcing <see cref="ImageAutomationPeer.IsEnabledCore"/> to true makes
+    /// NVDA read the alt text the way Microsoft Word does.
+    /// </summary>
+    private sealed class AccessibleImage : System.Windows.Controls.Image
+    {
+        protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer()
+            => new AlwaysEnabledImagePeer(this);
+
+        private sealed class AlwaysEnabledImagePeer
+            : System.Windows.Automation.Peers.ImageAutomationPeer
+        {
+            public AlwaysEnabledImagePeer(System.Windows.Controls.Image owner) : base(owner) { }
+            protected override bool IsEnabledCore() => true;
+        }
     }
 
     /// <summary>Resolves an image block's source: first from the document's embedded
@@ -568,7 +663,9 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         var runs = new List<Dom.Run>();
         foreach (var inline in p.Inlines)
         {
-            if (inline is System.Windows.Documents.Run r) runs.Add(ExtractRun(r));
+            // Skip screen-reader-only labels (invisible heading/style prefixes).
+            if (inline is System.Windows.Documents.Run r && (r.Tag as string) != ImageAltRunTag)
+                runs.Add(ExtractRun(r));
         }
 
         return new Dom.Block

@@ -5,6 +5,36 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.5] — 2026-06-15
+
+### Fixed
+
+- **Images now actually speak their description in NVDA** (2.11.4's approach was verified against a
+  live NVDA debug log and did *not* work). Two real WPF limitations were found and fixed:
+  1. Embedded `UIElement`s in an editable RichTextBox are coerced to UIA `IsEnabled = false`, so NVDA
+     announced the picture as "graphic, unavailable" and dropped its name. A custom image automation
+     peer now forces `IsEnabled = true`.
+  2. WPF's RichTextBox text provider does not resolve an inline embedded object's accessible name back
+     to the screen reader (range navigation returns the document and cached property reads fail), so
+     NVDA only ever heard the role "graphic". The alt text is now also placed as an invisible
+     (transparent) in-flow run that NVDA reads in order — so arrowing onto an image speaks
+     "graphic, <description>" with no visible caption. Unlabelled images still announce as "image".
+
+- **Paragraph style/heading is now spoken BEFORE the line text** (true Word order, e.g. "heading
+  level 2, Section Two"). 2.11.4 tried to do this with a status-bar live region fired on Up/Down, but
+  live-region announcements are always drained *after* NVDA reads the new caret line, so the style
+  kept trailing the text. Headings and named paragraph styles now carry an invisible leading label
+  that NVDA reads first; plain "Normal" body text is no longer announced at all (matching Word). The
+  on-screen status-bar style indicator is unchanged and still reported by NVDA+End on demand.
+
+### Notes
+
+- The invisible screen-reader labels are excluded from save/round-trip, from Find/Replace, and from
+  copied plain text. (Copied *rich* text / RTF may still include the label text.)
+- Verified end-to-end against a live NVDA debug log, not just WPF's editor-side text.
+
+---
+
 ## [2.11.4] — 2026-06-15
 
 ### Fixed

@@ -418,6 +418,11 @@ public partial class DocumentView : UserControl
                     _         => TextAlignment.Left,
                 };
 
+                // Screen-reader heading/style label, read before the text (Word order).
+                var srLabel = ScanMasterRichTextBox.StyleLabelFor(b);
+                if (srLabel is not null)
+                    para.Inlines.Add(ScanMasterRichTextBox.MakeStyleLabelRun(srLabel));
+
                 foreach (var run in b.Runs)
                 {
                     var wr = new System.Windows.Documents.Run(run.Text);

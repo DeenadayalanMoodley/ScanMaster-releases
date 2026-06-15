@@ -1056,20 +1056,14 @@ public partial class MainWindow : Window
         view.Editor.PreviewKeyDown   += Editor_SpeechNavKeyDown;
         view.Editor.ContextMenu       = BuildEditorContextMenu(view.Editor);
 
-        // Announce paragraph style changes via the status bar's live region.
-        // StatusStyle is at Window level where NVDA reliably monitors live regions.
-        bool styleToggle = false;
-        view.StyleAtCaretChanged += announcement =>
-        {
-            // Text must differ from the previous value to trigger the live event.
-            styleToggle = !styleToggle;
-            var text = styleToggle ? announcement : announcement + "​";
-            StatusStyle.Text = text;
-
-            var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(StatusStyle)
-                       ?? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(StatusStyle);
-            peer?.RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
-        };
+        // Update the status bar's style indicator for sighted users. The spoken
+        // announcement is NOT driven from a live region here: live-region changes are
+        // always drained AFTER NVDA reads the new caret line, so the style would
+        // trail the text. Instead, the editor embeds an invisible leading label in
+        // each heading/styled paragraph (see ScanMasterRichTextBox.MakeStyleLabelRun),
+        // which NVDA reads BEFORE the line text — the Word-style order. NVDA+End still
+        // reports this style on demand via the status bar's composed name.
+        view.StyleAtCaretChanged += announcement => StatusStyle.Text = announcement;
 
         var header = new TabItemHeader(model);
         var item   = new TabItem { Header = header, Content = view };
