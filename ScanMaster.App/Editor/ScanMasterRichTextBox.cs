@@ -355,24 +355,29 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         var enable = _liveSpell;
         if (enable)
         {
-            // Perf guard: skip very large documents (e.g. whole-book continuous view)
-            // where checking the entire FlowDocument would be costly.
+            // Perf guard: WPF's native checker drags well below the old 600k cap;
+            // 50k chars (~10 pages) is the practical limit before typing lags.
             try
             {
-                if (Document.ContentStart.GetOffsetToPosition(Document.ContentEnd) > 600_000)
+                if (Document.ContentStart.GetOffsetToPosition(Document.ContentEnd) > 50_000)
                     enable = false;
             }
             catch { /* layout not ready — leave as requested */ }
         }
 
-        SpellCheck.IsEnabled = enable;
+        // Skip no-op re-applies: every assignment to SpellCheck.IsEnabled and
+        // Document.Language triggers a layout/check pass, so LoadPage and the
+        // post-Preferences fan-out would otherwise stall the UI for nothing.
+        if (SpellCheck.IsEnabled != enable)
+            SpellCheck.IsEnabled = enable;
+
         if (enable)
         {
             try
             {
                 var xl = System.Windows.Markup.XmlLanguage.GetLanguage(_liveSpellLang);
-                Language          = xl;
-                Document.Language = xl;
+                if (!Equals(Language, xl))          Language          = xl;
+                if (!Equals(Document.Language, xl)) Document.Language = xl;
             }
             catch { /* unknown language tag — leave default */ }
         }
@@ -435,8 +440,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         var wpfStyle = GetParagraphStyle(styleName) ?? GetParagraphStyle("Normal");
         if (wpfStyle is not null) para.Style = wpfStyle;
 
-        // Store metadata for AutomationPeer and round-trip
-        para.SetValue(StyleNameProperty, b.Style);
+        // Store metadata for AutomationPeer, per-style speech profile lookup, and
+        // round-trip. For headings we store the synthesised "Heading N" so the name
+        // matches what SpeechSettingsDialog offers (sourced from Dom.Styles.Keys);
+        // ExtractParagraph maps it back to the DOM-default Style on save.
+        para.SetValue(StyleNameProperty,
+            b.BlockKind == Dom.BlockType.Heading
+                ? $"Heading {b.Level}"
+                : (string.IsNullOrEmpty(b.Style) ? "Normal" : b.Style));
         if (b.BlockKind == Dom.BlockType.Heading)
             para.SetValue(HeadingLevelProperty, b.Level);
 
@@ -453,15 +464,6 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         if (b.SpaceBefore > 0) para.Margin = new Thickness(para.Margin.Left, TwipsToWpf(b.SpaceBefore), para.Margin.Right, para.Margin.Bottom);
         if (b.SpaceAfter  > 0) para.Margin = new Thickness(para.Margin.Left, para.Margin.Top, para.Margin.Right, TwipsToWpf(b.SpaceAfter));
 
-        // Screen-reader style/heading label, read BEFORE the visible text (Word
-        // order). WPF's RichTextBox cannot expose per-line UIA StyleId attributes,
-        // and live-region announcements are always drained AFTER NVDA reads the new
-        // line, so the only way to make the role lead the line is to embed it as an
-        // invisible leading run that NVDA reads first.
-        var srLabel = StyleLabelFor(b);
-        if (srLabel is not null)
-            para.Inlines.Add(MakeStyleLabelRun(srLabel));
-
         // Add inline runs
         foreach (var run in b.Runs)
             para.Inlines.Add(BuildRun(run));
@@ -469,19 +471,9 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         return para;
     }
 
-    /// <summary>Returns the screen-reader label spoken before a paragraph's text
-    /// (Word-style role-before-text), or null for plain Normal body paragraphs which
-    /// Word reads without any style prefix.</summary>
-    internal static string? StyleLabelFor(Dom.Block b)
-        => b.BlockKind == Dom.BlockType.Heading
-            ? $"Heading level {b.Level}. "
-            : (!string.IsNullOrEmpty(b.Style) &&
-               !b.Style.Equals("Normal", StringComparison.OrdinalIgnoreCase)
-                  ? $"{b.Style}. "
-                  : null);
-
     /// <summary>Builds an invisible (transparent, ~zero-width) run carrying a
-    /// screen-reader-only style/heading label. Tagged so <see cref="ExtractParagraph"/>
+    /// screen-reader-only label (currently used for image alt text in
+    /// <see cref="BuildImageBlock"/>). Tagged so <see cref="ExtractParagraph"/>
     /// never round-trips it as document text.</summary>
     internal static System.Windows.Documents.Run MakeStyleLabelRun(string text)
         => new(text)
@@ -737,7 +729,10 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         return new Dom.Block
         {
             BlockKind = headingLevel > 0 ? Dom.BlockType.Heading : Dom.BlockType.Paragraph,
-            Style     = styleName,
+            // For heading paragraphs the StyleNameProperty carries the synthesised
+            // "Heading N" (used for per-style speech profile lookup) — keep it out
+            // of the DOM, where the heading nature lives in BlockKind+Level.
+            Style     = headingLevel > 0 ? "Normal" : styleName,
             Level     = headingLevel > 0 ? headingLevel : 1,
             Alignment = p.TextAlignment switch
             {

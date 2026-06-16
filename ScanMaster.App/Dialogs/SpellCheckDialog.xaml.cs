@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using ScanMaster.Core.Speech;
 using ScanMaster.Core.Spelling;
 
 namespace ScanMaster.App.Dialogs;
@@ -10,19 +13,27 @@ namespace ScanMaster.App.Dialogs;
 public partial class SpellCheckDialog : Window
 {
     private readonly System.Windows.Controls.RichTextBox _editor;
-    private readonly SpellChecker _checker;
-    private readonly HashSet<string> _ignored = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SpellChecker  _checker;
+    private readonly SpeechManager? _speech;
+    private readonly HashSet<string>            _ignored   = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _changeAll = new(StringComparer.OrdinalIgnoreCase);
 
     private TextPointer? _searchFrom;
     private TextRange?   _currentMatch;
+    private CancellationTokenSource? _speakCts;
 
-    public SpellCheckDialog(System.Windows.Controls.RichTextBox editor, SpellChecker checker)
+    public SpellCheckDialog(System.Windows.Controls.RichTextBox editor, SpellChecker checker,
+        SpeechManager? speech = null)
     {
         _editor  = editor;
         _checker = checker;
+        _speech  = speech;
         InitializeComponent();
-        Loaded += (_, _) => { _searchFrom = _editor.Document.ContentStart; FindNext(); };
+        Loaded += (_, _) =>
+        {
+            _searchFrom = _editor.Document.ContentStart;
+            FindNext();
+        };
     }
 
     // -----------------------------------------------------------------
@@ -44,7 +55,7 @@ public partial class SpellCheckDialog : Window
         {
             if (pos.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
             {
-                var text = pos.GetTextInRun(LogicalDirection.Forward);
+                var text  = pos.GetTextInRun(LogicalDirection.Forward);
                 var words = SplitWords(text);
 
                 foreach (var (word, offset) in words)
@@ -70,8 +81,10 @@ public partial class SpellCheckDialog : Window
                         matchStart.Paragraph?.BringIntoView();
                         _searchFrom    = matchEnd;
 
-                        UnknownBox.Text = clean;
+                        UnknownBox.Text  = clean;
                         ChangeToBox.Text = clean;
+                        ContextBox.Text  = ExtractParagraphText(matchStart);
+
                         SuggestionList.Items.Clear();
                         foreach (var s in _checker.Suggest(clean))
                             SuggestionList.Items.Add(s);
@@ -81,10 +94,11 @@ public partial class SpellCheckDialog : Window
                             ChangeToBox.Text = (string)SuggestionList.Items[0];
                         }
                         StatusLabel.Text = $"Misspelled: '{clean}'";
-                        // Move keyboard focus so a screen-reader user can act immediately:
-                        // the suggestion list if there are suggestions, else the word box.
-                        if (SuggestionList.Items.Count > 0) SuggestionList.Focus();
-                        else UnknownBox.Focus();
+
+                        // Focus the unknown word so the user can arrow-read it
+                        // character by character before moving on.
+                        UnknownBox.Focus();
+                        UnknownBox.SelectAll();
                         return;
                     }
                 }
@@ -94,9 +108,23 @@ public partial class SpellCheckDialog : Window
             pos = next;
         }
 
-        StatusLabel.Text = "Spelling check complete.";
-        UnknownBox.Text  = string.Empty;
+        StatusLabel.Text  = "Spelling check complete.";
+        UnknownBox.Text   = string.Empty;
+        ContextBox.Text   = string.Empty;
         SuggestionList.Items.Clear();
+    }
+
+    /// <summary>Returns the full text of the paragraph containing <paramref name="pos"/>,
+    /// for the Context box (and the "Speak context" button). Falls back to a wider
+    /// window around <paramref name="pos"/> when there is no enclosing paragraph.</summary>
+    private static string ExtractParagraphText(TextPointer pos)
+    {
+        if (pos.Paragraph is Paragraph p)
+            return new TextRange(p.ContentStart, p.ContentEnd).Text.Trim();
+
+        var start = pos.GetPositionAtOffset(-200, LogicalDirection.Backward) ?? pos.DocumentStart;
+        var end   = pos.GetPositionAtOffset( 200, LogicalDirection.Forward)  ?? pos.DocumentEnd;
+        return new TextRange(start, end).Text.Trim();
     }
 
     private void ReplaceAt(TextPointer runStart, int offset, int length, string replacement)
@@ -105,6 +133,42 @@ public partial class SpellCheckDialog : Window
         var end   = start?.GetPositionAtOffset(length);
         if (start is not null && end is not null)
             new TextRange(start, end).Text = replacement;
+    }
+
+    // -----------------------------------------------------------------
+    // Speech buttons — use the configured engine; screen reader keeps
+    // working in parallel (the buttons are an addition, not a replacement).
+    // -----------------------------------------------------------------
+
+    private void Pronounce_Click(object sender, RoutedEventArgs e)
+        => Speak(UnknownBox.Text);
+
+    private void SpellOut_Click(object sender, RoutedEventArgs e)
+    {
+        var word = UnknownBox.Text;
+        if (string.IsNullOrEmpty(word)) return;
+        var sb = new StringBuilder(word.Length * 2);
+        foreach (var ch in word)
+        {
+            if (char.IsLetter(ch))
+                sb.Append(char.ToUpperInvariant(ch)).Append(", ");
+            else if (!char.IsWhiteSpace(ch))
+                sb.Append(ch).Append(", ");
+        }
+        Speak(sb.ToString().TrimEnd(',', ' '));
+    }
+
+    private void SpeakContext_Click(object sender, RoutedEventArgs e)
+        => Speak(ContextBox.Text);
+
+    private void Speak(string text)
+    {
+        if (_speech is null || string.IsNullOrWhiteSpace(text)) return;
+        _speakCts?.Cancel();
+        _speech.Stop();
+        _speakCts = new CancellationTokenSource();
+        var ct = _speakCts.Token;
+        _ = _speech.SpeakAsync(text, ct);
     }
 
     // -----------------------------------------------------------------
@@ -137,6 +201,13 @@ public partial class SpellCheckDialog : Window
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _speakCts?.Cancel();
+        _speech?.Stop();
+        base.OnClosed(e);
+    }
 
     // -----------------------------------------------------------------
     // Word splitter

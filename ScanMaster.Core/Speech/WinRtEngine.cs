@@ -89,23 +89,104 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
             return;
         }
 
-        BuildWordTimings(text);
-        var stream = await _synth.SynthesizeTextToStreamAsync(text).AsTask(ct);
-        _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-        await PlayWithTimerAsync(ct);
+        await SpeakSegmentAsync(text, globalOffset: 0, ct).ConfigureAwait(false);
     }
 
-    // WinRT does not support per-block voice switching via PromptBuilder.
-    // If the text contains SAPI tags convert to SSML; otherwise plain text.
-    public Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> _blocks,
-                                  CancellationToken ct = default)
+    /// <summary>Synthesizes and plays a single text segment without an entry Stop(),
+    /// emitting WordBoundary events offset by <paramref name="globalOffset"/> so
+    /// highlights track correctly across segments.</summary>
+    private async Task SpeakSegmentAsync(string text, int globalOffset, CancellationToken ct)
     {
+        if (string.IsNullOrEmpty(text)) return;
+        BuildWordTimings(text, globalOffset);
+        var stream = await _synth.SynthesizeTextToStreamAsync(text).AsTask(ct);
+        _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+        await PlayWithTimerAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Per-block playback: splits fullText at every StyledTextBlock
+    /// boundary and applies the block's VoiceOverride / SapiRate to that segment.
+    /// SAPI tags in fullText still take the SSML path (tags would break splitting).</summary>
+    public async Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> blocks,
+                                        CancellationToken ct = default)
+    {
+        Stop();
+        if (string.IsNullOrEmpty(fullText)) return;
+
         if (SpeechTagHelper.ContainsSapiTags(fullText))
         {
             string lang = _synth.Voice?.Language ?? "en-US";
-            return SpeakSsmlAsync(SpeechTagHelper.ToSsml(fullText, lang), ct);
+            await SpeakSsmlAsync(SpeechTagHelper.ToSsml(fullText, lang), ct).ConfigureAwait(false);
+            return;
         }
-        return SpeakAsync(fullText, ct);
+
+        // Fast path: no overrides → plain SpeakAsync.
+        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
+        {
+            await SpeakAsync(fullText, ct).ConfigureAwait(false);
+            return;
+        }
+
+        _uiContext = SynchronizationContext.Current;
+
+        // Remember the default voice/rate so per-segment overrides can be restored.
+        var defaultVoice = _synth.Voice;
+        var defaultRate  = _rate;
+
+        // Build segments at every block boundary; gaps fall back to the defaults.
+        var segments = BuildSegments(fullText, blocks);
+
+        try
+        {
+            foreach (var seg in segments)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (seg.VoiceOverride is not null) SetVoice(seg.VoiceOverride);
+                else                                _synth.Voice = defaultVoice;
+                if (seg.SapiRate is not null)
+                    SetRate(SapiRateToWpm(seg.SapiRate.Value));
+                else
+                {
+                    _rate = defaultRate;
+                    _synth.Options.SpeakingRate = _rate;
+                }
+                await SpeakSegmentAsync(seg.Text, seg.GlobalOffset, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _synth.Voice = defaultVoice;
+            _rate = defaultRate;
+            _synth.Options.SpeakingRate = _rate;
+        }
+    }
+
+    private static int SapiRateToWpm(int sapiRate)
+        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
+
+    private readonly record struct StyledSegment(string Text, int GlobalOffset,
+                                                  string? VoiceOverride, int? SapiRate);
+
+    private static List<StyledSegment> BuildSegments(string fullText,
+        IReadOnlyList<StyledTextBlock> blocks)
+    {
+        var sorted = blocks.OrderBy(b => b.StartOffset).ToList();
+        var result = new List<StyledSegment>();
+        int cursor = 0;
+        foreach (var b in sorted)
+        {
+            int start = Math.Clamp(b.StartOffset, 0, fullText.Length);
+            int end   = Math.Clamp(b.EndOffset,   0, fullText.Length);
+            if (start > cursor)
+                result.Add(new StyledSegment(fullText[cursor..start], cursor, null, null));
+            if (end > start)
+                result.Add(new StyledSegment(fullText[start..end], start,
+                    b.VoiceOverride, b.SapiRate));
+            cursor = Math.Max(cursor, end);
+        }
+        if (cursor < fullText.Length)
+            result.Add(new StyledSegment(fullText[cursor..], cursor, null, null));
+        return result;
     }
 
     public async Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
@@ -135,7 +216,7 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
 
     // ── Timing estimation ─────────────────────────────────────────────────────
 
-    private void BuildWordTimings(string text)
+    private void BuildWordTimings(string text, int globalOffset = 0)
     {
         _wordTimings = new List<(TimeSpan, int, int, string)>();
         // Estimate ~3 chars / word at average 150 wpm base → chars/sec
@@ -146,7 +227,7 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
         foreach (Match m in _wordRe.Matches(text))
         {
             var span = TimeSpan.FromSeconds(elapsed);
-            _wordTimings.Add((span, m.Index, m.Length, m.Value));
+            _wordTimings.Add((span, m.Index + globalOffset, m.Length, m.Value));
             elapsed += m.Length / charsPerSec;
         }
     }

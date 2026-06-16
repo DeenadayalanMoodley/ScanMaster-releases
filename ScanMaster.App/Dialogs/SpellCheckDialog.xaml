@@ -1,48 +1,69 @@
 <Window x:Class="ScanMaster.App.Dialogs.SpellCheckDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Spelling" Width="460" Height="300"
-        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Title="Spelling" Width="640" Height="520"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         ShowInTaskbar="False" AutomationProperties.Name="Spelling dialog">
     <Grid Margin="12">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="130"/>
+        </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="120"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="24"/>
+            <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Unknown word -->
-        <Label Grid.Row="0" Grid.Column="0" Content="Not in dictionary:" />
-        <TextBox Grid.Row="1" Grid.Column="0" x:Name="UnknownBox" IsReadOnly="True" Margin="0,0,8,8"
-                 AutomationProperties.Name="Misspelled word" />
+        <Label Grid.Row="0" Grid.Column="0" Content="_Not in dictionary:" Target="{Binding ElementName=UnknownBox}" />
+        <TextBox Grid.Row="1" Grid.Column="0" x:Name="UnknownBox" IsReadOnly="True"
+                 IsReadOnlyCaretVisible="True" Margin="0,0,8,6"
+                 AutomationProperties.Name="Misspelled word, arrow keys read character by character" />
+
+        <!-- Context (full paragraph the word lives in) -->
+        <Label Grid.Row="2" Grid.Column="0" Content="C_ontext:" Target="{Binding ElementName=ContextBox}" />
+        <TextBox Grid.Row="3" Grid.Column="0" x:Name="ContextBox" IsReadOnly="True"
+                 IsReadOnlyCaretVisible="True"
+                 TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                 Margin="0,0,8,6"
+                 AutomationProperties.Name="Context paragraph, arrow keys read line and word" />
 
         <!-- Change to -->
-        <Label Grid.Row="2" Grid.Column="0" Content="Change _to:" Target="{Binding ElementName=ChangeToBox}" />
-        <TextBox Grid.Row="3" Grid.Column="0" x:Name="ChangeToBox" Margin="0,0,8,0" VerticalAlignment="Top"
-                 AutomationProperties.Name="Change to" Height="24" />
+        <Label Grid.Row="4" Grid.Column="0" Content="Change _to:" Target="{Binding ElementName=ChangeToBox}" />
+        <TextBox Grid.Row="5" Grid.Column="0" x:Name="ChangeToBox" Margin="0,0,8,6"
+                 AutomationProperties.Name="Change to" />
 
         <!-- Suggestions list -->
-        <ListBox Grid.Row="3" Grid.Column="0" x:Name="SuggestionList" Margin="0,28,8,0"
+        <Label Grid.Row="6" Grid.Column="0" Content="_Suggestions:" Target="{Binding ElementName=SuggestionList}"
+               VerticalAlignment="Top" Margin="0,0,0,0"/>
+        <ListBox Grid.Row="6" Grid.Column="0" x:Name="SuggestionList" Margin="0,24,8,6"
                  AutomationProperties.Name="Suggestions"
                  SelectionChanged="SuggestionList_SelectionChanged" />
 
         <!-- Status -->
-        <TextBlock Grid.Row="4" Grid.Column="0" x:Name="StatusLabel" Text="Checking…"
-                   Margin="0,8,0,0" AutomationProperties.Name="Status"
+        <TextBlock Grid.Row="7" Grid.Column="0" x:Name="StatusLabel" Text="Checking..."
+                   Margin="0,8,8,0" AutomationProperties.Name="Status"
                    AutomationProperties.LiveSetting="Assertive" />
 
         <!-- Buttons -->
-        <StackPanel Grid.Row="0" Grid.Column="1" Grid.RowSpan="5">
-            <Button Content="_Ignore"       Margin="0,0,0,6" Click="Ignore_Click"      AutomationProperties.Name="Ignore" />
-            <Button Content="Ignore A_ll"   Margin="0,0,0,6" Click="IgnoreAll_Click"   AutomationProperties.Name="Ignore all" />
-            <Button Content="_Change"       Margin="0,0,0,6" Click="Change_Click"      AutomationProperties.Name="Change" IsDefault="True" />
-            <Button Content="Chan_ge All"   Margin="0,0,0,6" Click="ChangeAll_Click"   AutomationProperties.Name="Change all" />
-            <Button Content="A_dd word"     Margin="0,0,0,6" Click="Add_Click"         AutomationProperties.Name="Add to dictionary" />
+        <StackPanel Grid.Row="0" Grid.Column="1" Grid.RowSpan="8">
+            <Button Content="_Pronounce"     Margin="0,0,0,6" Click="Pronounce_Click"   AutomationProperties.Name="Pronounce misspelled word" />
+            <Button Content="Spell _out"     Margin="0,0,0,6" Click="SpellOut_Click"    AutomationProperties.Name="Spell out misspelled word letter by letter" />
+            <Button Content="Speak conte_xt" Margin="0,0,0,10" Click="SpeakContext_Click" AutomationProperties.Name="Speak the context paragraph" />
+            <Separator Margin="0,0,0,6"/>
+            <Button Content="_Ignore"        Margin="0,0,0,6" Click="Ignore_Click"      AutomationProperties.Name="Ignore" />
+            <Button Content="Ignore A_ll"    Margin="0,0,0,6" Click="IgnoreAll_Click"   AutomationProperties.Name="Ignore all" />
+            <Button Content="_Change"        Margin="0,0,0,6" Click="Change_Click"      AutomationProperties.Name="Change" IsDefault="True" />
+            <Button Content="Chan_ge All"    Margin="0,0,0,6" Click="ChangeAll_Click"   AutomationProperties.Name="Change all" />
+            <Button Content="A_dd word"      Margin="0,0,0,6" Click="Add_Click"         AutomationProperties.Name="Add to dictionary" />
             <Separator Margin="0,4" />
-            <Button Content="Cl_ose"        Margin="0,0,0,6" Click="Close_Click" IsCancel="True" AutomationProperties.Name="Close" />
+            <Button Content="Cl_ose"         Margin="0,0,0,6" Click="Close_Click" IsCancel="True" AutomationProperties.Name="Close" />
         </StackPanel>
     </Grid>
 </Window>

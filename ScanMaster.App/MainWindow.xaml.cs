@@ -1083,7 +1083,7 @@ public partial class MainWindow : Window
         RefreshPageSidebar();
 
         // Apply the as-you-type spell-check setting to the new editor.
-        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", true);
+        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
         var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
         view.Editor.SetLiveSpellCheck(on, bcp47);
     }
@@ -1658,7 +1658,7 @@ public partial class MainWindow : Window
                 "Spell Check", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker) { Owner = this };
+        var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker, _speech) { Owner = this };
         dlg.Show();
     }
 
@@ -1674,7 +1674,7 @@ public partial class MainWindow : Window
     /// open editor. Driven by prefs.spell_as_you_type and prefs.spell_lang.</summary>
     private void ApplyLiveSpellCheckToAllEditors()
     {
-        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", true);
+        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
         var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
         foreach (var obj in DocumentTabs.Items)
             if (obj is TabItem { Content: DocumentView dv })

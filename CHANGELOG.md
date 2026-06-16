@@ -5,6 +5,48 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.11.8] — 2026-06-16
+
+### Fixed — responsiveness and broken speech profiles
+
+- **App no longer sluggish.** WPF native spell-check (`SpellCheck.IsEnabled`) was being
+  enabled on every editor for documents up to 600,000 characters, and re-applied on every
+  page load and Preferences save. The threshold is now 50,000 chars and the re-apply skips
+  no-op assignments to `SpellCheck.IsEnabled` / `Document.Language` so layout doesn't churn.
+  `prefs.spell_as_you_type` now defaults to **off** — turn it on from Preferences ▸ Spelling
+  when you want squiggles.
+- **Per-style speech profiles work again.** `BuildParagraph` was storing the raw DOM
+  `Block.Style` (always `"Normal"` for headings) into the paragraph's `StyleNameProperty`,
+  so a profile entry for `"Heading 1"` never matched. Now stores the synthesised
+  `"Heading N"` for heading blocks; `ExtractParagraph` strips it on save so the DOM
+  round-trip is unchanged.
+- **WinRT + Supertonic neural engines now honour per-style profiles too.**
+  `SpeakStyledAsync` was a stub on both engines, so per-style voice/rate only fired on
+  SAPI5. Both now split text at block boundaries and apply each block's voice/rate before
+  speaking. (Word-boundary highlight offsets are local to each segment.)
+- **Spell-check dictionary resolution.** When `prefs.spell_lang` is the bare base subtag
+  (e.g. `en`), the resolver now picks any installed regional folder (`en-GB`, `en-US`,
+  etc.). Also tolerates the LibreOffice mix where the folder is `en-GB/` but the files
+  inside are `en_GB.aff`/`en_GB.dic` — tries both stem forms and any `*.aff`/`*.dic` pair.
+- **Removed v2.11.5's invisible per-paragraph style-label run.** Every paragraph carried
+  an extra transparent FontSize=1 `Run` to lead-in the role for NVDA; this roughly doubled
+  the inline count and compounded the spell-check cost. The AutomationPeer heading level
+  and the existing style-at-caret live region already announce style/role.
+
+### Improved — accessible Spell Check dialog
+
+- The Misspelled-word and new **Context** boxes have `IsReadOnlyCaretVisible="True"` so
+  arrow keys move the caret and screen readers narrate character / word / line.
+- Initial focus is on the misspelled word (was the suggestion list), so the user can
+  immediately arrow-read it before deciding.
+- New **Context** box shows the full paragraph the misspelled word lives in.
+- New buttons that use the configured speech engine **in addition** to the screen reader:
+  - **Pronounce** — speaks the misspelled word.
+  - **Spell out** — speaks it letter by letter.
+  - **Speak context** — speaks the whole context paragraph.
+
+---
+
 ## [2.11.7] — 2026-06-15
 
 ### Added — Word/LibreOffice-style proofing (offline)

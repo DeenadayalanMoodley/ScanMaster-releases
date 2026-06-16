@@ -253,10 +253,81 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         }
     }
 
-    public Task SpeakStyledAsync(string fullText,
-                                  IReadOnlyList<StyledTextBlock> _blocks,
+    /// <summary>Per-block playback: splits fullText at every block boundary and
+    /// applies the block's VoiceOverride / SapiRate to that segment. Each segment
+    /// re-enters the chunked pipeline via SpeakAsync; word-boundary offsets within
+    /// a segment are local to the segment.</summary>
+    public async Task SpeakStyledAsync(string fullText,
+                                  IReadOnlyList<StyledTextBlock> blocks,
                                   CancellationToken ct = default)
-        => SpeakAsync(fullText, ct);
+    {
+        if (string.IsNullOrEmpty(fullText)) return;
+
+        // Fast path: no overrides → plain SpeakAsync (preserves global word timings).
+        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
+        {
+            await SpeakAsync(fullText, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var defaultVoice = _voiceName;
+        var defaultSpeed = _speed;
+        var segments = BuildSegments(fullText, blocks);
+        try
+        {
+            foreach (var seg in segments)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (seg.VoiceOverride is not null) SetVoice(seg.VoiceOverride);
+                else if (_voiceName != defaultVoice)
+                {
+                    _voiceName = defaultVoice;
+                    _style     = null;
+                }
+                _speed = seg.SapiRate is not null
+                    ? Math.Clamp(SapiRateToWpm(seg.SapiRate.Value) / 200.0f * 1.05f, 0.5f, 3.0f)
+                    : defaultSpeed;
+                await SpeakAsync(seg.Text, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (_voiceName != defaultVoice)
+            {
+                _voiceName = defaultVoice;
+                _style     = null;
+            }
+            _speed = defaultSpeed;
+        }
+    }
+
+    private static int SapiRateToWpm(int sapiRate)
+        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
+
+    private readonly record struct StyledSegment(string Text, int GlobalOffset,
+                                                  string? VoiceOverride, int? SapiRate);
+
+    private static List<StyledSegment> BuildSegments(string fullText,
+        IReadOnlyList<StyledTextBlock> blocks)
+    {
+        var sorted = blocks.OrderBy(b => b.StartOffset).ToList();
+        var result = new List<StyledSegment>();
+        int cursor = 0;
+        foreach (var b in sorted)
+        {
+            int start = Math.Clamp(b.StartOffset, 0, fullText.Length);
+            int end   = Math.Clamp(b.EndOffset,   0, fullText.Length);
+            if (start > cursor)
+                result.Add(new StyledSegment(fullText[cursor..start], cursor, null, null));
+            if (end > start)
+                result.Add(new StyledSegment(fullText[start..end], start,
+                    b.VoiceOverride, b.SapiRate));
+            cursor = Math.Max(cursor, end);
+        }
+        if (cursor < fullText.Length)
+            result.Add(new StyledSegment(fullText[cursor..], cursor, null, null));
+        return result;
+    }
 
     public async Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
     {

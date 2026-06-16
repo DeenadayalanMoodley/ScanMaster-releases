@@ -44,26 +44,53 @@ public sealed class SpellChecker : IDisposable
     // Finds a <folder>/<stem>.aff + .dic pair for the language tag, tolerating both
     // hyphen and underscore forms and falling back to the base subtag. Folder name and
     // file stem are assumed equal (e.g. en-US/en-US.aff, en_US/en_US.aff, en/en.aff).
+    // When a base-subtag request ("en") has no bare folder, picks the first installed
+    // regional variant ("en-US", "en-GB", …) so the default prefs.spell_lang="en" works.
     private static (string? aff, string? dic) ResolveFiles(string dictDir, string lang)
     {
-        foreach (var name in CandidateNames(lang))
+        foreach (var name in CandidateNames(dictDir, lang))
         {
             var folder = Path.Combine(dictDir, name);
-            var aff    = Path.Combine(folder, name + ".aff");
-            var dic    = Path.Combine(folder, name + ".dic");
-            if (File.Exists(aff) && File.Exists(dic)) return (aff, dic);
+            if (!Directory.Exists(folder)) continue;
+            // LibreOffice ships en-GB/en_GB.aff (folder hyphen, file underscore),
+            // so try both stem forms; fall back to any .aff/.dic pair in the folder.
+            foreach (var stem in new[] { name, name.Replace('-', '_'), name.Replace('_', '-') }.Distinct())
+            {
+                var aff = Path.Combine(folder, stem + ".aff");
+                var dic = Path.Combine(folder, stem + ".dic");
+                if (File.Exists(aff) && File.Exists(dic)) return (aff, dic);
+            }
+            var anyAff = Directory.EnumerateFiles(folder, "*.aff").FirstOrDefault();
+            if (anyAff is not null)
+            {
+                var anyDic = Path.ChangeExtension(anyAff, ".dic");
+                if (File.Exists(anyDic)) return (anyAff, anyDic);
+            }
         }
         return (null, null);
     }
 
-    private static IEnumerable<string> CandidateNames(string lang)
+    private static IEnumerable<string> CandidateNames(string dictDir, string lang)
     {
         if (string.IsNullOrWhiteSpace(lang)) yield break;
-        yield return lang;                            // en-US
+        yield return lang;                                           // en-US
         if (lang.Contains('-')) yield return lang.Replace('-', '_'); // en_US
         if (lang.Contains('_')) yield return lang.Replace('_', '-'); // en-US (from en_US)
         var cut = lang.IndexOfAny(new[] { '-', '_' });
-        if (cut > 0) yield return lang[..cut];        // en
+        var baseTag = cut > 0 ? lang[..cut] : lang;
+        if (cut > 0) yield return baseTag;                           // en
+
+        // Regional fallback: pick any installed <baseTag>-* / <baseTag>_* folder.
+        if (Directory.Exists(dictDir))
+        {
+            var prefixes = new[] { baseTag + "-", baseTag + "_" };
+            foreach (var dir in Directory.EnumerateDirectories(dictDir).OrderBy(p => p))
+            {
+                var n = Path.GetFileName(dir);
+                if (prefixes.Any(p => n.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
+                    yield return n;
+            }
+        }
     }
 
     /// <summary>True if the word is spelled correctly.</summary>
