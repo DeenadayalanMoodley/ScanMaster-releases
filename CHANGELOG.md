@@ -19,6 +19,9 @@ Dates use ISO 8601 (YYYY-MM-DD).
 - **AI checkbox visibility in PDF import** — Moved the three AI checkboxes (Proofread, Preserve 
   Layout, Describe Images) out of the collapsed OCR engine panel into their own always-visible 
   section. Checkboxes are now shown in all PDF import dialogs.
+- **OCR engine panel visibility with Auto method** — When "Automatic" import method is selected, 
+  the OCR engine panel is now shown (since the app may decide to use OCR at runtime). Previously 
+  it was only shown when OCR was explicitly selected.
 
 ---
 
