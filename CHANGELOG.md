@@ -16,6 +16,9 @@ Dates use ISO 8601 (YYYY-MM-DD).
 - **PDF import dialog crash** — Added defensive null checks in `PdfImportDialog` constructor 
   and helper methods to ensure the dialog can initialize even if XAML controls fail to load. 
   Prevents `NullReferenceException` when dialog is opened.
+- **AI checkbox visibility in PDF import** — Moved the three AI checkboxes (Proofread, Preserve 
+  Layout, Describe Images) out of the collapsed OCR engine panel into their own always-visible 
+  section. Checkboxes are now shown in all PDF import dialogs.
 
 ---
 
