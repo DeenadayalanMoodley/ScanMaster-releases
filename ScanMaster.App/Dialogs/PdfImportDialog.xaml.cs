@@ -60,9 +60,9 @@ public partial class PdfImportDialog : Window
         UpdateOcrPanel();
         Loaded += (_, _) =>
         {
+            // Focus on a visible control; can't focus on hidden OcrEngineCombo
             if (RbText.IsChecked == true) RbText.Focus();
-            else if (RbOcr.IsChecked == true) OcrEngineCombo.Focus();
-            else RbAuto.Focus();
+            else RbOcr.Focus();
         };
     }
 
