@@ -5,6 +5,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.12.2] — 2026-06-18
+
+### Fixed
+
+- **PDF import regression** — v2.12.1 broke PDF imports by passing a generic "ocr" method 
+  instead of the specific engine key. Fixed by wiring `OcrEngine` through `ImportOptions` and 
+  using it in `BuildOcrEngine()`. Cloud OCR engines now work in PDF import. Added optional 
+  `PreferencesDb` to `ImportOptions` for cloud-engine credential access.
+
+---
+
 ## [2.12.1] — 2026-06-18
 
 ### Added — completion of the v2.12 plan

@@ -104,9 +104,12 @@ public class ScannedPdfImporter : IImporter
 
         var ocrEngine = BuildOcrEngine(method, options);
         if (ocrEngine is null && method != "text")
+        {
+            var engineName = method == "ocr" ? options.OcrEngine : method;
             throw new InvalidOperationException(
-                $"OCR engine '{method}' is not available. " +
+                $"OCR engine '{engineName}' is not available. " +
                 $"Install a language pack (Windows OCR) or Tesseract in tools\\tesseract\\.");
+        }
 
         for (uint i = 0; i < total; i++)
         {
@@ -351,12 +354,17 @@ public class ScannedPdfImporter : IImporter
     {
         try
         {
-            return method switch
+            // If method is "ocr", use the engine from options; otherwise use method as the engine key
+            var engineKey = method == "ocr" ? opts.OcrEngine : method;
+
+            // For cloud OCR engines, pass PreferencesDb to GetEngine
+            if (opts.PreferencesDb is not null &&
+                engineKey is "mistral-ocr" or "mathpix" or "datalab" or "doctly" or "tensorlake")
             {
-                "tesseract" => OcrDispatcher.GetEngine("tesseract"),
-                "paddle"    => OcrDispatcher.GetEngine("paddle"),
-                _           => OcrDispatcher.GetEngine("windows"),
-            };
+                return OcrDispatcher.GetEngine(engineKey, opts.PreferencesDb);
+            }
+
+            return OcrDispatcher.GetEngine(engineKey);
         }
         catch { return null; }
     }

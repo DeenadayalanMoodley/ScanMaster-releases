@@ -660,9 +660,11 @@ public partial class MainWindow : Window
 
         var opts = new ScanMaster.Core.Import.ImportOptions
         {
-            PdfMethod  = importDlg.Method,
-            OcrLang    = importDlg.OcrLanguage,
-            Dpi        = importDlg.Dpi,
+            PdfMethod     = importDlg.Method,
+            OcrEngine     = importDlg.OcrEngine,
+            OcrLang       = importDlg.OcrLanguage,
+            Dpi           = importDlg.Dpi,
+            PreferencesDb = _prefs,
         };
 
         // Text extraction is fast — no progress dialog needed.
