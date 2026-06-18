@@ -653,7 +653,9 @@ public partial class MainWindow : Window
 
         // Pass whether a document is open so the dialog can enable/disable Append
         bool hasActiveDoc = ActiveModel is not null;
-        var importDlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc) { Owner = this };
+        var proofreader = new ScanMaster.Core.Ai.OcrProofreader(_prefs);
+        var importDlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc,
+            _prefs, proofreader) { Owner = this };
         if (importDlg.ShowDialog() != true) return;
 
         var opts = new ScanMaster.Core.Import.ImportOptions
@@ -753,6 +755,22 @@ public partial class MainWindow : Window
 
         var result = progressDlg.ImportedDocument!;
 
+        // Apply AI proofreading post-import if enabled
+        if ((importDlg.AiProofread || importDlg.AiPreserveLayout || importDlg.AiDescribeImages)
+            && proofreader is not null)
+        {
+            StatusFile.Text = "Applying AI post-processing…";
+            try
+            {
+                result = ApplyAiProofreadingToDocument(result, importDlg, proofreader, progressDlg.Cts.Token);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Import", "AI post-processing failed: {0}", ex.Message);
+                // Continue with unprocessed result
+            }
+        }
+
         if (appendMode && appendTarget is not null)
         {
             // Flush unsaved edits before modifying the DOM.
@@ -766,6 +784,89 @@ public partial class MainWindow : Window
         {
             OpenNewPdfTab(result, path);
         }
+    }
+
+    /// <summary>Applies AI proofreading to an imported PDF document.</summary>
+    private Document ApplyAiProofreadingToDocument(
+        Document dom, Dialogs.PdfImportDialog dlg, ScanMaster.Core.Ai.OcrProofreader proofreader,
+        CancellationToken ct)
+    {
+        if (proofreader is null) return dom;
+
+        var ocrLang = dlg.OcrLanguage;
+        var newPages = new List<DomPage>();
+
+        foreach (var page in dom.Pages)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // Reconstruct the original OCR text from blocks
+            var plainText = string.Join("\n", page.Blocks
+                .Select(b => string.Join(" ", b.Runs.Select(r => r.Text))));
+
+            // Get the page image if available
+            byte[]? pageImage = null;
+            if (page.ImagePath is not null && dom.ImageData.TryGetValue(page.ImagePath, out var bytes))
+                pageImage = bytes;
+
+            // Build payload and proofread
+            var payload = new ScanMaster.Core.Ai.OcrPagePayload(
+                Text: plainText,
+                Markdown: null,
+                PageImage: pageImage);
+
+            var opts = new ScanMaster.Core.Ai.ProofreadOptions(
+                FixErrors: dlg.AiProofread,
+                PreserveLayout: dlg.AiPreserveLayout,
+                DescribeImages: dlg.AiDescribeImages,
+                Language: ocrLang);
+
+            ScanMaster.Core.Ai.ProofreadResult result;
+            try
+            {
+                result = proofreader.ProofreadAsync(payload, opts, ct).Result;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Import", "Proofread page failed: {0}", ex.Message);
+                // Continue with unprocessed page
+                newPages.Add(page);
+                continue;
+            }
+
+            // Rebuild the page with proofreaded content and image alt
+            var blocks = new List<DomBlock>();
+            if (dlg.AiPreserveLayout && result.Markdown is not null)
+            {
+                // Route through Markdown importer
+                blocks.AddRange(ScanMaster.Core.Import.MarkdownImporter.ParseToBlocks(result.Markdown));
+            }
+            else if (!string.IsNullOrEmpty(result.Text))
+            {
+                // Plain text: one paragraph per line
+                foreach (var line in result.Text.Split('\n'))
+                {
+                    blocks.Add(new DomBlock
+                    {
+                        Runs = new List<DomRun>
+                        {
+                            new DomRun { Text = line.TrimEnd() }
+                        }
+                    });
+                }
+            }
+
+            var newPage = page with
+            {
+                Blocks   = blocks,
+                ImageAlt = result.ImageAlts is { Count: > 0 }
+                    ? string.Join(" ", result.ImageAlts).Trim()
+                    : null,
+            };
+            newPages.Add(newPage);
+        }
+
+        return dom with { Pages = newPages };
     }
 
     // Loads a fully-imported PDF document into a new tab and focuses the editor.

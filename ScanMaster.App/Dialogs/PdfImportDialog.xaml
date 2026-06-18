@@ -25,53 +25,80 @@
                              Content="_Text extraction (fast, for searchable PDFs)"
                              GroupName="ImportMethod" Margin="0,4,0,0"
                              Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
-                <RadioButton x:Name="RbWindowsOcr"
-                             Content="_Windows OCR (built-in, no install needed)"
-                             GroupName="ImportMethod" Margin="0,4,0,0"
-                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
-                <RadioButton x:Name="RbTesseract"
-                             Content="T_esseract OCR (requires tools\tesseract\)"
-                             GroupName="ImportMethod" Margin="0,4,0,0"
-                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
-                <RadioButton x:Name="RbPaddle"
-                             Content="_PaddleOCR (requires tools\paddleocr\)"
+                <RadioButton x:Name="RbOcr"
+                             Content="_OCR (recognize text in images)"
                              GroupName="ImportMethod" Margin="0,4,0,0"
                              Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
             </StackPanel>
         </GroupBox>
 
-        <!-- OCR options — enabled only when an OCR engine is selected -->
-        <Grid x:Name="OcrOptionsPanel" Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="90" />
-            </Grid.ColumnDefinitions>
+        <!-- OCR engine selection — shown only when OCR method is selected -->
+        <GroupBox x:Name="OcrEnginePanel" Header="OCR _engine and options" Margin="0,0,0,10"
+                  Visibility="Collapsed">
+            <StackPanel Margin="8,4,8,8">
+                <Label Content="OCR _engine:" Padding="0,0,0,2" />
+                <ComboBox x:Name="OcrEngineCombo" Margin="0,0,0,8"
+                          SelectionChanged="OcrEngine_Changed"
+                          AutomationProperties.Name="OCR engine">
+                    <ComboBoxItem Content="Windows OCR (built-in)" Tag="windows" IsSelected="True" />
+                    <ComboBoxItem Content="Tesseract" Tag="tesseract" />
+                    <ComboBoxItem Content="PaddleOCR" Tag="paddle" />
+                    <ComboBoxItem Content="Mistral OCR (cloud)" Tag="mistral-ocr" />
+                    <ComboBoxItem Content="Mathpix (cloud)" Tag="mathpix" />
+                    <ComboBoxItem Content="Datalab Marker (cloud — coming soon)" Tag="datalab" />
+                    <ComboBoxItem Content="Doctly.ai (cloud — coming soon)" Tag="doctly" />
+                    <ComboBoxItem Content="Tensorlake (cloud — coming soon)" Tag="tensorlake" />
+                </ComboBox>
 
-            <Label Grid.Column="0" x:Name="LangLabel"
-                   Content="OCR _language:" Target="{Binding ElementName=LangCombo}"
-                   VerticalAlignment="Center" />
-            <ComboBox Grid.Column="2" x:Name="LangCombo"
-                      AutomationProperties.Name="OCR language"
-                      IsEditable="False" />
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="90" />
+                    </Grid.ColumnDefinitions>
 
-            <Label Grid.Column="4" Content="Render _DPI:" Target="{Binding ElementName=DpiCombo}"
-                   VerticalAlignment="Center" />
-            <ComboBox Grid.Column="6" x:Name="DpiCombo"
-                      AutomationProperties.Name="Render DPI">
-                <ComboBoxItem Content="75"  />
-                <ComboBoxItem Content="100" />
-                <ComboBoxItem Content="150" />
-                <ComboBoxItem Content="200" />
-                <ComboBoxItem Content="300" IsSelected="True" />
-                <ComboBoxItem Content="400" />
-                <ComboBoxItem Content="600" />
-            </ComboBox>
-        </Grid>
+                    <Label Grid.Column="0" x:Name="LangLabel"
+                           Content="OCR _language:" Target="{Binding ElementName=LangCombo}"
+                           VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="2" x:Name="LangCombo"
+                              AutomationProperties.Name="OCR language"
+                              IsEditable="False" />
+
+                    <Label Grid.Column="4" Content="Render _DPI:" Target="{Binding ElementName=DpiCombo}"
+                           VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="6" x:Name="DpiCombo"
+                              AutomationProperties.Name="Render DPI">
+                        <ComboBoxItem Content="75"  />
+                        <ComboBoxItem Content="100" />
+                        <ComboBoxItem Content="150" />
+                        <ComboBoxItem Content="200" />
+                        <ComboBoxItem Content="300" IsSelected="True" />
+                        <ComboBoxItem Content="400" />
+                        <ComboBoxItem Content="600" />
+                    </ComboBox>
+                </Grid>
+
+                <!-- AI post-OCR options -->
+                <TextBlock Text="AI assistance" FontWeight="SemiBold" Margin="0,4,0,4" />
+                <CheckBox x:Name="AiProofreadCheck" Content="_Proofread with AI"
+                          Margin="0,0,0,2"
+                          AutomationProperties.Name="Proofread OCR text with AI" />
+                <CheckBox x:Name="AiLayoutCheck" Content="Preserve exact _layout"
+                          Margin="0,0,0,2"
+                          AutomationProperties.Name="Preserve exact layout when proofreading" />
+                <CheckBox x:Name="AiDescribeCheck" Content="_Describe embedded images"
+                          Margin="0,0,0,2"
+                          AutomationProperties.Name="Describe embedded images with AI" />
+                <TextBlock x:Name="AiHint"
+                           Text="Configure providers in Preferences → AI."
+                           FontStyle="Italic" FontSize="11" Foreground="#888888"
+                           TextWrapping="Wrap" Margin="0,3,0,0" />
+            </StackPanel>
+        </GroupBox>
 
         <!-- Destination — same tab-group treatment -->
         <GroupBox Header="Place pages _in" Margin="0,0,0,14">

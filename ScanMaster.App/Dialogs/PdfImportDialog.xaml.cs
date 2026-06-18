@@ -1,24 +1,37 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using ScanMaster.Core.Ai;
 using ScanMaster.Core.Import;
 using ScanMaster.Core.Logging;
 using ScanMaster.Core.Ocr;
+using ScanMaster.Core.Preferences;
 
 namespace ScanMaster.App.Dialogs;
 
 public partial class PdfImportDialog : Window
 {
     // Results exposed after ShowDialog() == true
-    public string Method         { get; private set; } = "auto";
-    public string OcrLanguage    { get; private set; } = "en";
-    public int    Dpi            { get; private set; } = 300;
-    public bool   AppendToCurrent { get; private set; }
+    public string Method             { get; private set; } = "auto";
+    public string OcrEngine          { get; private set; } = "windows";
+    public string OcrLanguage        { get; private set; } = "en";
+    public int    Dpi                { get; private set; } = 300;
+    public bool   AppendToCurrent    { get; private set; }
+    public bool   AiProofread        { get; private set; }
+    public bool   AiPreserveLayout   { get; private set; }
+    public bool   AiDescribeImages   { get; private set; }
 
-    public PdfImportDialog(int totalPages, int textPages, bool hasActiveDocument = false)
+    private readonly PreferencesDb? _prefs;
+    private readonly OcrProofreader? _proofreader;
+
+    public PdfImportDialog(int totalPages, int textPages, bool hasActiveDocument = false,
+        PreferencesDb? prefs = null, OcrProofreader? proofreader = null)
     {
+        _prefs       = prefs;
+        _proofreader = proofreader;
         InitializeComponent();
 
         int imagePgs = totalPages - textPages;
@@ -31,7 +44,7 @@ public partial class PdfImportDialog : Window
         if (textPages == totalPages)
             RbText.IsChecked = true;
         else if (textPages == 0)
-            RbWindowsOcr.IsChecked = true;
+            RbOcr.IsChecked = true;
         else
             RbAuto.IsChecked = true;
 
@@ -43,10 +56,14 @@ public partial class PdfImportDialog : Window
         }
 
         PopulateLangs();
+        ApplyAiDefaults();
         UpdateOcrPanel();
-        Loaded += (_, _) => (RbText.IsChecked == true ? RbText
-                           : RbWindowsOcr.IsChecked == true ? RbWindowsOcr
-                           : RbAuto).Focus();
+        Loaded += (_, _) =>
+        {
+            if (RbText.IsChecked == true) RbText.Focus();
+            else if (RbOcr.IsChecked == true) OcrEngineCombo.Focus();
+            else RbAuto.Focus();
+        };
     }
 
     // -----------------------------------------------------------------
@@ -55,23 +72,15 @@ public partial class PdfImportDialog : Window
 
     private void PopulateLangs()
     {
-        var engine = RbWindowsOcr.IsChecked == true ? "windows"
-                   : RbTesseract.IsChecked  == true ? "tesseract"
-                   : RbPaddle.IsChecked     == true ? "paddle"
-                   :                                   "windows";
+        var engine = (OcrEngineCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "windows";
 
         LangCombo.Items.Clear();
 
-        if (RbWindowsOcr.IsChecked == true || RbTesseract.IsChecked == true || RbPaddle.IsChecked == true)
+        if (engine is "windows" or "tesseract" or "paddle")
         {
             try
             {
                 var mgr = new LanguagePackManager();
-
-                // For Windows OCR: show ALL known languages (installed + available).
-                // The installed-only filter relies on exact BCP-47 tag matching which
-                // can miss some packs (e.g. "en" vs "en-US"). Showing all lets the
-                // user pick the right language; Windows will report if it isn't present.
                 var packs = engine == "windows"
                     ? mgr.GetWindowsPacks()
                     : mgr.GetInstalledPacks(engine);
@@ -79,8 +88,6 @@ public partial class PdfImportDialog : Window
                 foreach (var p in packs)
                     LangCombo.Items.Add(new ComboBoxItem
                     {
-                        // DisplayName for Tesseract is plain "English" (not "English (eng)")
-                        // so we always append the code here for clarity.
                         Content = $"{p.DisplayName} ({p.Code})",
                         Tag     = p.Code,
                     });
@@ -94,8 +101,7 @@ public partial class PdfImportDialog : Window
             }
         }
 
-        // Fallback: combo still empty (no engine selected, or scan of pack dir failed).
-        // Use a minimal common set so the combo is never blank.
+        // Fallback: combo still empty. Use a minimal common set.
         if (LangCombo.Items.Count == 0)
         {
             foreach (var (code, name) in new (string, string)[] {
@@ -108,7 +114,7 @@ public partial class PdfImportDialog : Window
             }
         }
 
-        // Select English (by any of its common codes); fall back to first item.
+        // Select English; fall back to first item.
         int enIdx = -1;
         for (int i = 0; i < LangCombo.Items.Count; i++)
         {
@@ -126,24 +132,45 @@ public partial class PdfImportDialog : Window
     }
 
     // -----------------------------------------------------------------
+    // AI defaults
+    // -----------------------------------------------------------------
+
+    private void ApplyAiDefaults()
+    {
+        if (_prefs is null) return;
+        bool aiOn = _prefs.GetSettingBool("prefs.ai_enabled", false);
+        AiProofreadCheck.IsChecked = aiOn && _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
+        AiLayoutCheck.IsChecked    = aiOn && _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
+        AiDescribeCheck.IsChecked  = aiOn && _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
+        AiProofreadCheck.IsEnabled = aiOn;
+        AiLayoutCheck.IsEnabled    = aiOn;
+        AiDescribeCheck.IsEnabled  = aiOn;
+        AiHint.Text = aiOn
+            ? "AI assistance uses your configured provider in Preferences → AI."
+            : "Enable AI in Preferences → AI to use these options.";
+    }
+
+    // -----------------------------------------------------------------
     // Show/hide OCR options panel
     // -----------------------------------------------------------------
 
     private void OcrMethod_Checked(object sender, RoutedEventArgs e)
     {
         UpdateOcrPanel();
-        PopulateLangs(); // refresh languages for the newly selected engine
+        PopulateLangs();
     }
 
     private void OcrMethod_Unchecked(object sender, RoutedEventArgs e) => UpdateOcrPanel();
 
+    private void OcrEngine_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        PopulateLangs();
+    }
+
     private void UpdateOcrPanel()
     {
-        bool ocrActive = RbWindowsOcr.IsChecked == true
-                      || RbTesseract.IsChecked   == true
-                      || RbPaddle.IsChecked      == true;
-        OcrOptionsPanel.IsEnabled = ocrActive;
-        OcrOptionsPanel.Opacity   = ocrActive ? 1.0 : 0.4;
+        bool ocrActive = RbOcr.IsChecked == true;
+        OcrEnginePanel.Visibility = ocrActive ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // -----------------------------------------------------------------
@@ -152,11 +179,11 @@ public partial class PdfImportDialog : Window
 
     private void Import_Click(object sender, RoutedEventArgs e)
     {
-        Method = RbText.IsChecked      == true ? "text"
-               : RbWindowsOcr.IsChecked== true ? "windows"
-               : RbTesseract.IsChecked == true ? "tesseract"
-               : RbPaddle.IsChecked    == true ? "paddle"
-               :                                  "auto";
+        Method = RbText.IsChecked == true ? "text"
+               : RbOcr.IsChecked == true ? "ocr"
+               :                            "auto";
+
+        OcrEngine = (OcrEngineCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "windows";
 
         OcrLanguage = (LangCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString()
                    ?? (LangCombo.SelectedItem as ComboBoxItem)?.Content?.ToString()
@@ -167,6 +194,10 @@ public partial class PdfImportDialog : Window
               ? d : 300;
 
         AppendToCurrent = RbAppend.IsChecked == true;
+        AiProofread     = AiProofreadCheck.IsChecked == true;
+        AiPreserveLayout= AiLayoutCheck.IsChecked    == true;
+        AiDescribeImages= AiDescribeCheck.IsChecked  == true;
+
         DialogResult    = true;
     }
 }
