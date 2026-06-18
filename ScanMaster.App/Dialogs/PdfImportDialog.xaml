@@ -81,22 +81,27 @@
                         <ComboBoxItem Content="600" />
                     </ComboBox>
                 </Grid>
+            </StackPanel>
+        </GroupBox>
 
-                <!-- AI post-OCR options -->
-                <TextBlock Text="AI assistance" FontWeight="SemiBold" Margin="0,4,0,4" />
+        <!-- AI post-OCR options — always visible but disabled when AI is off in Preferences -->
+        <GroupBox Header="AI assistance" Margin="0,0,0,10">
+            <StackPanel Margin="8,4,8,8"
+                        KeyboardNavigation.TabNavigation="Once"
+                        KeyboardNavigation.DirectionalNavigation="Contained">
                 <CheckBox x:Name="AiProofreadCheck" Content="_Proofread with AI"
-                          Margin="0,0,0,2"
+                          Margin="0,4,0,2"
                           AutomationProperties.Name="Proofread OCR text with AI" />
                 <CheckBox x:Name="AiLayoutCheck" Content="Preserve exact _layout"
-                          Margin="0,0,0,2"
+                          Margin="0,4,0,2"
                           AutomationProperties.Name="Preserve exact layout when proofreading" />
                 <CheckBox x:Name="AiDescribeCheck" Content="_Describe embedded images"
-                          Margin="0,0,0,2"
+                          Margin="0,4,0,2"
                           AutomationProperties.Name="Describe embedded images with AI" />
                 <TextBlock x:Name="AiHint"
                            Text="Configure providers in Preferences → AI."
                            FontStyle="Italic" FontSize="11" Foreground="#888888"
-                           TextWrapping="Wrap" Margin="0,3,0,0" />
+                           TextWrapping="Wrap" Margin="0,6,0,0" />
             </StackPanel>
         </GroupBox>
 
