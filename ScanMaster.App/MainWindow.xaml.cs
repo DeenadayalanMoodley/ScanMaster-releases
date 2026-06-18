@@ -653,10 +653,23 @@ public partial class MainWindow : Window
 
         // Pass whether a document is open so the dialog can enable/disable Append
         bool hasActiveDoc = ActiveModel is not null;
-        var proofreader = new ScanMaster.Core.Ai.OcrProofreader(_prefs);
-        var importDlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc,
-            _prefs, proofreader) { Owner = this };
-        if (importDlg.ShowDialog() != true) return;
+        ScanMaster.Core.Ai.OcrProofreader proofreader;
+        Dialogs.PdfImportDialog importDlg;
+
+        try
+        {
+            proofreader = new ScanMaster.Core.Ai.OcrProofreader(_prefs);
+            importDlg = new Dialogs.PdfImportDialog(totalPages, textPages, hasActiveDoc,
+                _prefs, proofreader) { Owner = this };
+            if (importDlg.ShowDialog() != true) return;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Import", ex, "PDF import dialog failed: {0}", ex.Message);
+            MessageBox.Show($"PDF import dialog error:\n{ex.Message}", "Error",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
 
         var opts = new ScanMaster.Core.Import.ImportOptions
         {
