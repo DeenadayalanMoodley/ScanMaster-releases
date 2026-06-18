@@ -13,6 +13,9 @@ Dates use ISO 8601 (YYYY-MM-DD).
   instead of the specific engine key. Fixed by wiring `OcrEngine` through `ImportOptions` and 
   using it in `BuildOcrEngine()`. Cloud OCR engines now work in PDF import. Added optional 
   `PreferencesDb` to `ImportOptions` for cloud-engine credential access.
+- **PDF import dialog crash** — Added defensive null checks in `PdfImportDialog` constructor 
+  and helper methods to ensure the dialog can initialize even if XAML controls fail to load. 
+  Prevents `NullReferenceException` when dialog is opened.
 
 ---
 
