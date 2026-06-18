@@ -51,13 +51,9 @@ public partial class CameraCaptureDialog : Window
     private void ApplyAiDefaults()
     {
         if (_prefs is null) return;
-        bool aiOn = _prefs.GetSettingBool("prefs.ai_enabled", false);
-        AiProofreadCheck.IsChecked = aiOn && _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
-        AiLayoutCheck.IsChecked    = aiOn && _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
-        AiDescribeCheck.IsChecked  = aiOn && _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
-        AiProofreadCheck.IsEnabled = aiOn;
-        AiLayoutCheck.IsEnabled    = aiOn;
-        AiDescribeCheck.IsEnabled  = aiOn;
+        AiProofreadCheck.IsChecked = _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
+        AiLayoutCheck.IsChecked    = _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
+        AiDescribeCheck.IsChecked  = _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
         OcrCheck.IsChecked = AiProofreadCheck.IsChecked == true || AiDescribeCheck.IsChecked == true;
     }
 

@@ -75,15 +75,12 @@ public partial class ScanDialog : Window
     {
         if (_prefs is null) return;
         bool aiOn = _prefs.GetSettingBool("prefs.ai_enabled", false);
-        AiProofreadCheck.IsChecked = aiOn && _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
-        AiLayoutCheck.IsChecked    = aiOn && _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
-        AiDescribeCheck.IsChecked  = aiOn && _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
-        AiProofreadCheck.IsEnabled = aiOn;
-        AiLayoutCheck.IsEnabled    = aiOn;
-        AiDescribeCheck.IsEnabled  = aiOn;
+        AiProofreadCheck.IsChecked = _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
+        AiLayoutCheck.IsChecked    = _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
+        AiDescribeCheck.IsChecked  = _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
         AiHint.Text = aiOn
             ? "AI assistance uses your configured provider in Preferences → AI."
-            : "Enable AI in Preferences → AI to use these options.";
+            : "Configure an AI provider in Preferences → AI to use these options.";
     }
 
     private void ApplyDefaults(ScanDefaults? d)
