@@ -192,8 +192,10 @@ public partial class PdfImportDialog : Window
 
     private void UpdateOcrPanel()
     {
-        if (RbOcr == null || OcrEnginePanel == null) return;
-        bool ocrActive = RbOcr.IsChecked == true;
+        if (RbOcr == null || RbAuto == null || OcrEnginePanel == null) return;
+        // Show OCR engine panel when either OCR or Auto is selected
+        // (Auto may decide to use OCR at runtime, so user needs to configure which engine to use)
+        bool ocrActive = (RbOcr.IsChecked == true) || (RbAuto.IsChecked == true);
         OcrEnginePanel.Visibility = ocrActive ? Visibility.Visible : Visibility.Collapsed;
     }
 
