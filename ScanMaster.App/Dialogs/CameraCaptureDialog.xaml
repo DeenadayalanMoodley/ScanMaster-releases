@@ -11,6 +11,7 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Camera selection -->
@@ -33,12 +34,27 @@
             </Grid>
         </Border>
 
+        <!-- AI options -->
+        <StackPanel Grid.Row="2" Margin="0,8,0,0">
+            <CheckBox x:Name="OcrCheck" Content="_OCR captured image"
+                      AutomationProperties.Name="Run OCR on the captured image"/>
+            <CheckBox x:Name="AiProofreadCheck" Content="_Proofread with AI"
+                      AutomationProperties.Name="Proofread OCR text with AI"
+                      Margin="0,2,0,0"/>
+            <CheckBox x:Name="AiLayoutCheck" Content="Preserve exact _layout"
+                      AutomationProperties.Name="Preserve exact layout when proofreading"
+                      Margin="0,2,0,0"/>
+            <CheckBox x:Name="AiDescribeCheck" Content="_Describe embedded images"
+                      AutomationProperties.Name="Describe the captured image with AI"
+                      Margin="0,2,0,0"/>
+        </StackPanel>
+
         <!-- Status -->
-        <TextBlock x:Name="StatusText" Grid.Row="2" Text="Select a camera and click Capture."
+        <TextBlock x:Name="StatusText" Grid.Row="3" Text="Select a camera and click Capture."
                    Margin="0,8,0,0" TextWrapping="Wrap"/>
 
         <!-- Buttons -->
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
             <Button x:Name="CaptureBtn" Content="Ca_pture" Width="80" Margin="0,0,6,0"
                     Click="Capture_Click" IsEnabled="False"/>
             <Button x:Name="InsertBtn" Content="_Insert" Width="80" Margin="0,0,6,0"

@@ -1,23 +1,24 @@
-// AI Assistant — sends text to an OpenAI-compatible chat completions endpoint.
-// Users can configure the endpoint (OpenAI, local LLM, Azure OpenAI, etc.)
-// and use quick actions or custom prompts.
+// AI Assistant — sends text to the configured AI provider for the quick actions
+// (Summarise / Simplify / Formalise / Fix Grammar / Expand / Translate) or a
+// free-form custom prompt. Provider, model, and key are picked up from the
+// Preferences ▸ AI tab via the IAiProvider abstraction so all six providers
+// (OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Ollama) work uniformly.
 
 using System;
-using System.Net.Http;
-using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using ScanMaster.Core.Ai;
 using ScanMaster.Core.Logging;
+using ScanMaster.Core.Preferences;
 
 namespace ScanMaster.App.Dialogs;
 
 public partial class AiAssistantDialog : Window
 {
     private readonly string _selectedText;
+    private readonly PreferencesDb _prefs;
     private CancellationTokenSource? _cts;
-    private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(120) };
 
     /// <summary>The AI response text, ready to insert or replace.</summary>
     public string? ResultText { get; private set; }
@@ -25,15 +26,27 @@ public partial class AiAssistantDialog : Window
     /// <summary>True = replace selection; false = insert at cursor.</summary>
     public bool ReplaceMode { get; private set; }
 
-    public AiAssistantDialog(string selectedText, string? savedEndpoint = null, string? savedApiKey = null)
+    public AiAssistantDialog(string selectedText, PreferencesDb prefs)
     {
-        InitializeComponent();
         _selectedText = selectedText;
+        _prefs        = prefs;
+        InitializeComponent();
+        Loaded += (_, _) =>
+        {
+            UpdateProviderInfo();
+            PromptBox.Focus();
+        };
+    }
 
-        if (!string.IsNullOrEmpty(savedEndpoint)) EndpointBox.Text = savedEndpoint;
-        if (!string.IsNullOrEmpty(savedApiKey))    ApiKeyBox.Password = savedApiKey;
-
-        Loaded += (_, _) => PromptBox.Focus();
+    private void UpdateProviderInfo()
+    {
+        var providerKey = _prefs.GetSetting("prefs.ai_provider") ?? AiProviderKeys.OpenAi;
+        var provider    = AiProviderRegistry.Get(providerKey);
+        var model       = _prefs.GetSetting("prefs.ai_model") ?? "(no model selected)";
+        if (provider is null)
+            ProviderInfo.Text = "Provider not configured. Open Preferences ▸ AI to set one up.";
+        else
+            ProviderInfo.Text = $"Provider: {provider.DisplayName}    Model: {model}";
     }
 
     private void QuickAction_Click(object sender, RoutedEventArgs e)
@@ -59,18 +72,40 @@ public partial class AiAssistantDialog : Window
 
     private async Task SendRequestAsync(string systemPrompt)
     {
-        var endpoint = EndpointBox.Text.Trim();
-        var apiKey   = ApiKeyBox.Password.Trim();
-
-        if (string.IsNullOrEmpty(endpoint))
+        if (!_prefs.GetSettingBool("prefs.ai_enabled", false))
         {
-            StatusText.Text = "Please enter an API endpoint URL.";
+            StatusText.Text = "AI is disabled. Enable it in Preferences ▸ AI.";
             return;
         }
-
         if (string.IsNullOrEmpty(_selectedText))
         {
             StatusText.Text = "No text selected. Select text in the document first.";
+            return;
+        }
+
+        var providerKey = _prefs.GetSetting("prefs.ai_provider") ?? AiProviderKeys.OpenAi;
+        var provider    = AiProviderRegistry.Get(providerKey);
+        if (provider is null)
+        {
+            StatusText.Text = $"Provider '{providerKey}' not recognised. Open Preferences ▸ AI.";
+            return;
+        }
+
+        var cfg = new AiProviderConfig(
+            ApiKey: _prefs.GetSetting($"prefs.ai_api_key_{providerKey}"),
+            BaseUrl: providerKey == AiProviderKeys.Ollama
+                ? (_prefs.GetSetting("prefs.ai_ollama_host") ?? "http://localhost:11434")
+                : null,
+            Model: _prefs.GetSetting("prefs.ai_model") ?? "");
+
+        if (provider.RequiresApiKey && string.IsNullOrWhiteSpace(cfg.ApiKey))
+        {
+            StatusText.Text = $"{provider.DisplayName} API key not configured.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(cfg.Model))
+        {
+            StatusText.Text = "No model selected. Open Preferences ▸ AI and click Refresh models.";
             return;
         }
 
@@ -78,60 +113,24 @@ public partial class AiAssistantDialog : Window
         _cts = new CancellationTokenSource();
 
         ResponseBox.Text = "";
-        StatusText.Text = "Sending request...";
+        StatusText.Text  = "Sending request...";
         ReplaceBtn.IsEnabled = false;
         InsertBtn.IsEnabled  = false;
 
         try
         {
-            var requestBody = new
-            {
-                model = "gpt-3.5-turbo",
-                messages = new[]
-                {
-                    new { role = "system", content = "You are a helpful writing assistant. Respond only with the processed text, no explanations." },
-                    new { role = "user", content = $"{systemPrompt}\n\n{_selectedText}" },
-                },
-                max_tokens = 2048,
-                temperature = 0.3,
-            };
+            var req = new AiCompletionRequest(
+                SystemPrompt: "You are a helpful writing assistant. Respond only with the processed text, no explanations.",
+                UserPrompt:   $"{systemPrompt}\n\n{_selectedText}",
+                Temperature:  0.3,
+                MaxTokens:    2048);
+            var reply = await provider.CompleteAsync(req, cfg, _cts.Token).ConfigureAwait(true);
 
-            var json = JsonSerializer.Serialize(requestBody);
-            var content = new StringContent(json, Encoding.UTF8, "application/json");
-
-            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-            request.Content = content;
-            if (!string.IsNullOrEmpty(apiKey))
-                request.Headers.Add("Authorization", $"Bearer {apiKey}");
-
-            var resp = await _http.SendAsync(request, _cts.Token);
-            var respJson = await resp.Content.ReadAsStringAsync(_cts.Token);
-
-            if (!resp.IsSuccessStatusCode)
-            {
-                StatusText.Text = $"API error: HTTP {(int)resp.StatusCode}. {respJson[..Math.Min(200, respJson.Length)]}";
-                return;
-            }
-
-            using var doc = JsonDocument.Parse(respJson);
-            var choices = doc.RootElement.GetProperty("choices");
-            var message = choices[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-
-            ResponseBox.Text = message;
-            ResultText = message;
+            ResponseBox.Text     = reply;
+            ResultText           = reply;
             ReplaceBtn.IsEnabled = true;
             InsertBtn.IsEnabled  = true;
-
-            // Token usage
-            if (doc.RootElement.TryGetProperty("usage", out var usage))
-            {
-                var total = usage.GetProperty("total_tokens").GetInt32();
-                StatusText.Text = $"Response received. Tokens used: {total}.";
-            }
-            else
-            {
-                StatusText.Text = "Response received.";
-            }
+            StatusText.Text      = $"Response received from {provider.DisplayName}.";
         }
         catch (TaskCanceledException)
         {

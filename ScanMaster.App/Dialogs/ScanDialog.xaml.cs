@@ -8,8 +8,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using ScanMaster.Core.Ai;
 using ScanMaster.Core.Logging;
 using ScanMaster.Core.Ocr;
+using ScanMaster.Core.Preferences;
 using ScanMaster.Core.Scanning;
 
 namespace ScanMaster.App.Dialogs;
@@ -34,10 +36,26 @@ public partial class ScanDialog : Window
     public bool   NewDocument    { get; private set; }
     public string OperationType  { get; private set; } = "scan-ocr"; // scan|scan-ocr|ocr
 
+    // AI flags + Markdown/alt-text outputs (read by MainWindow after dialog OK).
+    public bool AiProofread       => AiProofreadCheck?.IsChecked == true;
+    public bool AiPreserveLayout  => AiLayoutCheck?.IsChecked    == true;
+    public bool AiDescribeImages  => AiDescribeCheck?.IsChecked  == true;
+    public IReadOnlyList<string?> PageMarkdowns => _pageMarkdowns.AsReadOnly();
+    public IReadOnlyList<IReadOnlyList<string>?> PageImageAlts => _pageImageAlts.AsReadOnly();
+    private readonly List<string?> _pageMarkdowns = new();
+    private readonly List<IReadOnlyList<string>?> _pageImageAlts = new();
+
+    private readonly PreferencesDb? _prefs;
+    private readonly OcrProofreader? _proofreader;
+
     // ── Constructor ───────────────────────────────────────────────────────────
 
-    public ScanDialog(ScanDefaults? defaults = null)
+    public ScanDialog(ScanDefaults? defaults = null,
+        PreferencesDb? prefs = null,
+        OcrProofreader? proofreader = null)
     {
+        _prefs       = prefs;
+        _proofreader = proofreader;
         InitializeComponent();
         Loaded += (_, _) => OnLoaded(defaults);
         Closed += (_, _) => Cleanup();
@@ -47,9 +65,25 @@ public partial class ScanDialog : Window
     {
         PopulateOcrLanguages(SelectedOcrEngine());
         ApplyDefaults(defaults);
+        ApplyAiDefaults();
         SyncOperationVisibility();
         await RefreshDevicesAsync();
         OperationCombo.Focus();
+    }
+
+    private void ApplyAiDefaults()
+    {
+        if (_prefs is null) return;
+        bool aiOn = _prefs.GetSettingBool("prefs.ai_enabled", false);
+        AiProofreadCheck.IsChecked = aiOn && _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
+        AiLayoutCheck.IsChecked    = aiOn && _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
+        AiDescribeCheck.IsChecked  = aiOn && _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
+        AiProofreadCheck.IsEnabled = aiOn;
+        AiLayoutCheck.IsEnabled    = aiOn;
+        AiDescribeCheck.IsEnabled  = aiOn;
+        AiHint.Text = aiOn
+            ? "AI assistance uses your configured provider in Preferences → AI."
+            : "Enable AI in Preferences → AI to use these options.";
     }
 
     private void ApplyDefaults(ScanDefaults? d)
@@ -486,16 +520,61 @@ public partial class ScanDialog : Window
 
     private async Task<ScannedPage> OcrPageAsync(byte[] bytes, ScanOptions opts)
     {
-        if (!IsScanAndOcr()) return new ScannedPage(bytes);
+        if (!IsScanAndOcr())
+        {
+            _pageMarkdowns.Add(null);
+            _pageImageAlts.Add(null);
+            return new ScannedPage(bytes);
+        }
         try
         {
-            var engine   = OcrDispatcher.GetEngine(SelectedOcrEngine());
+            var engine = _prefs is not null
+                ? OcrDispatcher.GetEngine(SelectedOcrEngine(), _prefs)
+                : OcrDispatcher.GetEngine(SelectedOcrEngine());
             var language = SelectedOcrLanguage();
             if (string.IsNullOrEmpty(language)) language = "en";
+
             var result = await engine.RecognizeAsync(bytes, language);
-            return new ScannedPage(bytes, result.Text);
+            var text     = result.Text;
+            string?  markdown = null;
+            IReadOnlyList<string>? alts = null;
+
+            // Cloud OCR engines that emit Markdown (Mistral OCR) pass it through
+            // here as the page text — preserve it so layout-aware insertion can
+            // route through MarkdownImporter.
+            if (engine.Name == "Mistral OCR") markdown = text;
+
+            if (_proofreader is not null && (AiProofread || AiPreserveLayout || AiDescribeImages))
+            {
+                var prevStatus = StatusLabel.Text;
+                StatusLabel.Text = AiDescribeImages ? "Calling AI… (proofread + image descriptions)" : "Calling AI proofread…";
+                try
+                {
+                    var payload = new OcrPagePayload(text, markdown, PageImage: bytes);
+                    var options = new ProofreadOptions(
+                        FixErrors:      AiProofread,
+                        PreserveLayout: AiPreserveLayout,
+                        DescribeImages: AiDescribeImages,
+                        Language:       language);
+                    var r = await _proofreader.ProofreadAsync(payload, options);
+                    text     = r.Text;
+                    markdown = r.Markdown ?? markdown;
+                    alts     = r.ImageAlts;
+                }
+                catch (Exception ex) { AppLogger.Warn("AI", "Proofread failed: {0}", ex.Message); }
+                finally { StatusLabel.Text = prevStatus; }
+            }
+
+            _pageMarkdowns.Add(markdown);
+            _pageImageAlts.Add(alts);
+            return new ScannedPage(bytes, text);
         }
-        catch { return new ScannedPage(bytes); }
+        catch
+        {
+            _pageMarkdowns.Add(null);
+            _pageImageAlts.Add(null);
+            return new ScannedPage(bytes);
+        }
     }
 
     // ── UI helpers ────────────────────────────────────────────────────────────

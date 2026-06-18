@@ -5,6 +5,57 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.12.0] — 2026-06-18
+
+### Added — AI-assisted OCR proofreading (multi-provider)
+
+- **Six LLM providers** abstracted behind a new `IAiProvider` interface and registered
+  in `AiProviderRegistry`: OpenAI, Anthropic Claude, Google Gemini, Mistral AI,
+  OpenRouter, and local Ollama. Each provider implements model-list discovery and
+  chat completion with provider-specific wire formats (OpenAI shape, Anthropic
+  Messages, Gemini `generateContent`, Ollama `/api/chat`). All six can also
+  carry image inputs for vision-capable models.
+- **Preferences ▸ AI tab overhaul.** Provider dropdown grew to all six entries.
+  The Model field is now an editable ComboBox with a **Refresh models** button
+  that calls the active provider's `ListModelsAsync` and populates the list with
+  what your API key actually unlocks. API keys are stored per provider
+  (`prefs.ai_api_key_<provider>`) so switching providers preserves each one.
+  Three new defaults — "Run AI proofread after OCR by default", "Preserve exact
+  layout when proofreading", "Describe embedded images" — and an Advanced
+  expander with custom prompt overrides.
+- **Three post-OCR checkboxes on Scan and Camera dialogs**, each independent:
+  - **Proofread with AI** — fix OCR errors (letter swaps, joined/split words,
+    broken hyphenation across lines).
+  - **Preserve exact layout** — keep headings, lists, tables, indentation,
+    columns intact (uses the OCR engine's Markdown when available).
+  - **Describe embedded images** — generate accessible alt-text for figures
+    via a vision-capable LLM.
+- **Camera Capture dialog now does OCR.** New "OCR captured image" checkbox
+  feeds the captured frame through the configured OCR engine, then optionally
+  through the AI pipeline. When OCR text is produced it is inserted as text
+  paragraphs; with Describe-images on and OCR off, the image is inserted with
+  an AI-generated alt-text on the `BlockUIContainer`.
+- **Cloud OCR engines** added to the OCR engine list (Scan dialog, Preferences):
+  - **Mistral OCR** (`mistral-ocr-latest`) — fully wired, returns Markdown.
+  - **Mathpix** — fully wired, great for math/LaTeX.
+  - **Datalab Marker / Doctly.ai / Tensorlake** — credential fields and engine
+    entries are in place; per-engine HTTP bodies will be filled in once each
+    integration's request shape is pinned. The engine reports `Available=true`
+    once credentials are entered, and a clear "not yet wired" error surfaces
+    if invoked. This is the scaffold for a follow-up release.
+- **AiAssistantDialog migrated** to the new provider layer. Its old hardcoded
+  OpenAI endpoint and model are gone; the dialog now resolves provider, model,
+  and credentials from Preferences ▸ AI, so it works with all six providers and
+  inherits the same Refresh-models flow.
+
+### Graceful degradation
+
+- All AI calls catch and log exceptions instead of throwing into the OCR loop.
+  When the proofread call fails (network, bad key, wrong model), the raw OCR
+  text is inserted unchanged.
+
+---
+
 ## [2.11.8] — 2026-06-16
 
 ### Fixed — responsiveness and broken speech profiles

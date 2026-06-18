@@ -160,6 +160,11 @@
                                 <ComboBoxItem Content="Windows OCR (built-in)" Tag="windows" IsSelected="True" />
                                 <ComboBoxItem Content="Tesseract" Tag="tesseract" />
                                 <ComboBoxItem Content="PaddleOCR (if installed)" Tag="paddle" />
+                                <ComboBoxItem Content="Mistral OCR (cloud)" Tag="mistral-ocr" />
+                                <ComboBoxItem Content="Mathpix (cloud)" Tag="mathpix" />
+                                <ComboBoxItem Content="Datalab Marker (cloud — coming soon)" Tag="datalab" />
+                                <ComboBoxItem Content="Doctly.ai (cloud — coming soon)" Tag="doctly" />
+                                <ComboBoxItem Content="Tensorlake (cloud — coming soon)" Tag="tensorlake" />
                             </ComboBox>
                             <Label Content="OCR _Language:" Padding="0,0,0,2" />
                             <ComboBox x:Name="OcrLangCombo" IsEditable="True" Width="200"
@@ -170,6 +175,23 @@
                                        FontStyle="Italic" FontSize="11" Foreground="#888888"
                                        TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed"
                                        AutomationProperties.Name="Language packs hint" />
+
+                            <!-- AI post-OCR options -->
+                            <Separator Margin="0,8,0,4" />
+                            <TextBlock Text="AI assistance" FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <CheckBox x:Name="AiProofreadCheck" Content="_Proofread with AI"
+                                      Margin="0,0,0,2"
+                                      AutomationProperties.Name="Proofread OCR text with AI" />
+                            <CheckBox x:Name="AiLayoutCheck" Content="Preserve exact _layout"
+                                      Margin="0,0,0,2"
+                                      AutomationProperties.Name="Preserve exact layout when proofreading" />
+                            <CheckBox x:Name="AiDescribeCheck" Content="_Describe embedded images"
+                                      Margin="0,0,0,2"
+                                      AutomationProperties.Name="Describe embedded images with AI" />
+                            <TextBlock x:Name="AiHint"
+                                       Text="Configure providers in Preferences → AI."
+                                       FontStyle="Italic" FontSize="11" Foreground="#888888"
+                                       TextWrapping="Wrap" Margin="0,3,0,0" />
                         </StackPanel>
                     </GroupBox>
 

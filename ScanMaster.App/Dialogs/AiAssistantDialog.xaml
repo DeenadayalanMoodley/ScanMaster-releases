@@ -16,28 +16,12 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- API configuration -->
-        <GroupBox Grid.Row="0" Header="API Settings" Margin="0,0,0,8">
-            <Grid Margin="4">
-                <Grid.RowDefinitions>
-                    <RowDefinition/>
-                    <RowDefinition/>
-                </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <Label Grid.Row="0" Grid.Column="0" Content="_Endpoint:" Padding="0,0,6,0" VerticalAlignment="Center"
-                       Target="{Binding ElementName=EndpointBox}"/>
-                <TextBox x:Name="EndpointBox" Grid.Row="0" Grid.Column="1" Margin="0,0,0,4"
-                         AutomationProperties.Name="API endpoint"
-                         Text="https://api.openai.com/v1/chat/completions"/>
-                <Label Grid.Row="1" Grid.Column="0" Content="API _Key:" Padding="0,0,6,0" VerticalAlignment="Center"
-                       Target="{Binding ElementName=ApiKeyBox}"/>
-                <PasswordBox x:Name="ApiKeyBox" Grid.Row="1" Grid.Column="1"
-                             AutomationProperties.Name="API key"/>
-            </Grid>
-        </GroupBox>
+        <!-- Provider info (configured in Preferences ▸ AI) -->
+        <Border Grid.Row="0" Margin="0,0,0,8" Padding="6" BorderBrush="#CCCCCC" BorderThickness="1">
+            <TextBlock x:Name="ProviderInfo" TextWrapping="Wrap"
+                       AutomationProperties.Name="Active AI provider"
+                       Text="Provider: (configure in Preferences ▸ AI)"/>
+        </Border>
 
         <!-- Quick actions -->
         <GroupBox Grid.Row="1" Header="Quick Actions" Margin="0,0,0,8">

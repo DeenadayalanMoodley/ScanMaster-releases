@@ -1344,7 +1344,7 @@ public partial class MainWindow : Window
             OcrLang:     _prefs.GetSetting("prefs.scan_ocr_lang")    ?? "en"
         );
 
-        var dlg = new ScanDialog(defaults) { Owner = this };
+        var dlg = new ScanDialog(defaults, _prefs, new ScanMaster.Core.Ai.OcrProofreader(_prefs)) { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
         if (dlg.OperationType == "ocr")
@@ -1358,13 +1358,15 @@ public partial class MainWindow : Window
         if (dlg.NewDocument)
         {
             NewDocument();
-            foreach (var p in dlg.ScannedPages)
-                InsertScannedPage(p.ImageBytes, p.OcrText, "end");
+            for (int i = 0; i < dlg.ScannedPages.Count; i++)
+                InsertScannedPage(dlg.ScannedPages[i].ImageBytes,
+                    dlg.PageMarkdowns[i] ?? dlg.ScannedPages[i].OcrText, "end");
         }
         else
         {
-            foreach (var p in dlg.ScannedPages)
-                InsertScannedPage(p.ImageBytes, p.OcrText, dlg.InsertPosition);
+            for (int i = 0; i < dlg.ScannedPages.Count; i++)
+                InsertScannedPage(dlg.ScannedPages[i].ImageBytes,
+                    dlg.PageMarkdowns[i] ?? dlg.ScannedPages[i].OcrText, dlg.InsertPosition);
         }
     }
 
@@ -4066,22 +4068,35 @@ public partial class MainWindow : Window
         var editor = ActiveEditor;
         if (editor is null) return;
 
-        var dlg = new CameraCaptureDialog { Owner = this };
-        if (dlg.ShowDialog() == true && dlg.CapturedImage is { } imageBytes)
-        {
-            // Save to temp file and insert as image
-            var tempPath = Path.Combine(Path.GetTempPath(), $"scanmaster_cam_{DateTime.Now:yyyyMMddHHmmss}.jpg");
-            File.WriteAllBytes(tempPath, imageBytes);
+        var dlg = new CameraCaptureDialog(_prefs, new ScanMaster.Core.Ai.OcrProofreader(_prefs)) { Owner = this };
+        if (dlg.ShowDialog() != true || dlg.CapturedImage is not { } imageBytes) return;
 
-            var img = new System.Windows.Controls.Image
-            {
-                Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(tempPath)),
-                MaxWidth = 600,
-                Stretch = System.Windows.Media.Stretch.Uniform,
-            };
-            editor.Document?.Blocks?.Add(new BlockUIContainer(img));
-            StatusFile.Text = "Camera image inserted.";
+        // If OCR produced text, insert it as paragraphs (preserving line breaks).
+        // Markdown takes precedence over plain text when present.
+        var text = dlg.OcrMarkdown ?? dlg.OcrText;
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            InsertScannedPage(imageBytes, text, "after");
+            StatusFile.Text = "Camera image inserted with OCR text.";
+            return;
         }
+
+        // Otherwise fall back to inserting the raw image.
+        var tempPath = Path.Combine(Path.GetTempPath(), $"scanmaster_cam_{DateTime.Now:yyyyMMddHHmmss}.jpg");
+        File.WriteAllBytes(tempPath, imageBytes);
+
+        var img = new System.Windows.Controls.Image
+        {
+            Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(tempPath)),
+            MaxWidth = 600,
+            Stretch = System.Windows.Media.Stretch.Uniform,
+        };
+        if (!string.IsNullOrWhiteSpace(dlg.WholeImageAlt))
+            System.Windows.Automation.AutomationProperties.SetName(img, dlg.WholeImageAlt);
+        editor.Document?.Blocks?.Add(new BlockUIContainer(img));
+        StatusFile.Text = string.IsNullOrEmpty(dlg.WholeImageAlt)
+            ? "Camera image inserted."
+            : "Camera image inserted with AI alt-text.";
     }
 
     // -----------------------------------------------------------------
@@ -4170,10 +4185,7 @@ public partial class MainWindow : Window
             ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
             : editor.Selection.Text;
 
-        var endpoint = _prefs.GetSetting("prefs.ai_endpoint");
-        var apiKey   = _prefs.GetSetting("prefs.ai_apikey");
-
-        var dlg = new AiAssistantDialog(text, endpoint, apiKey) { Owner = this };
+        var dlg = new AiAssistantDialog(text, _prefs) { Owner = this };
         if (dlg.ShowDialog() == true && dlg.ResultText is not null)
         {
             if (dlg.ReplaceMode && !editor.Selection.IsEmpty)

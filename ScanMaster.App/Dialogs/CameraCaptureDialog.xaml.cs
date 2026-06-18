@@ -8,7 +8,10 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using ScanMaster.Core.Ai;
 using ScanMaster.Core.Logging;
+using ScanMaster.Core.Ocr;
+using ScanMaster.Core.Preferences;
 
 namespace ScanMaster.App.Dialogs;
 
@@ -18,14 +21,44 @@ public partial class CameraCaptureDialog : Window
     private Windows.Media.Capture.LowLagPhotoCapture? _photoCapture;
     private byte[]? _capturedImageBytes;
     private bool _previewing;
+    private readonly PreferencesDb? _prefs;
+    private readonly OcrProofreader? _proofreader;
 
     /// <summary>The captured image bytes (JPEG), or null if cancelled.</summary>
     public byte[]? CapturedImage => _capturedImageBytes;
 
-    public CameraCaptureDialog()
+    /// <summary>OCR text (post-proofread when enabled). Null when OCR was off.</summary>
+    public string? OcrText { get; private set; }
+
+    /// <summary>OCR Markdown (cloud engines + layout-preserve). Null otherwise.</summary>
+    public string? OcrMarkdown { get; private set; }
+
+    /// <summary>AI-generated alt-text for the captured frame (Describe-images on).</summary>
+    public string? WholeImageAlt { get; private set; }
+
+    public CameraCaptureDialog(PreferencesDb? prefs = null, OcrProofreader? proofreader = null)
     {
+        _prefs       = prefs;
+        _proofreader = proofreader;
         InitializeComponent();
-        Loaded += async (_, _) => await EnumerateCamerasAsync();
+        Loaded += async (_, _) =>
+        {
+            ApplyAiDefaults();
+            await EnumerateCamerasAsync();
+        };
+    }
+
+    private void ApplyAiDefaults()
+    {
+        if (_prefs is null) return;
+        bool aiOn = _prefs.GetSettingBool("prefs.ai_enabled", false);
+        AiProofreadCheck.IsChecked = aiOn && _prefs.GetSettingBool("prefs.ai_proofread_ocr_default", false);
+        AiLayoutCheck.IsChecked    = aiOn && _prefs.GetSettingBool("prefs.ai_preserve_layout_default", false);
+        AiDescribeCheck.IsChecked  = aiOn && _prefs.GetSettingBool("prefs.ai_describe_images_default", false);
+        AiProofreadCheck.IsEnabled = aiOn;
+        AiLayoutCheck.IsEnabled    = aiOn;
+        AiDescribeCheck.IsEnabled  = aiOn;
+        OcrCheck.IsChecked = AiProofreadCheck.IsChecked == true || AiDescribeCheck.IsChecked == true;
     }
 
     private async Task EnumerateCamerasAsync()
@@ -180,10 +213,78 @@ public partial class CameraCaptureDialog : Window
         }
     }
 
-    private void Insert_Click(object sender, RoutedEventArgs e)
+    private async void Insert_Click(object sender, RoutedEventArgs e)
     {
-        if (_capturedImageBytes is not null)
+        if (_capturedImageBytes is null) return;
+
+        bool wantOcr      = OcrCheck.IsChecked == true;
+        bool wantProof    = AiProofreadCheck.IsChecked == true;
+        bool wantLayout   = AiLayoutCheck.IsChecked    == true;
+        bool wantDescribe = AiDescribeCheck.IsChecked  == true;
+
+        if (!wantOcr && !wantProof && !wantLayout && !wantDescribe)
+        {
             DialogResult = true;
+            return;
+        }
+
+        InsertBtn.IsEnabled = false;
+        CaptureBtn.IsEnabled = false;
+
+        // ── OCR step ─────────────────────────────────────────────────────────
+        try
+        {
+            if (wantOcr && _prefs is not null)
+            {
+                StatusText.Text = "Running OCR…";
+                var enginePref = _prefs.GetSetting("prefs.scan_ocr_engine")
+                              ?? _prefs.GetSetting("prefs.ocr_engine")
+                              ?? "windows";
+                var lang = _prefs.GetSetting("prefs.scan_ocr_lang")
+                        ?? _prefs.GetSetting("prefs.ocr_lang")
+                        ?? "en";
+                var engine = OcrDispatcher.GetEngine(enginePref, _prefs);
+                var result = await engine.RecognizeAsync(_capturedImageBytes, lang);
+                OcrText = result.Text;
+                if (engine.Name == "Mistral OCR") OcrMarkdown = result.Text;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Camera", "OCR failed: {0}", ex.Message);
+            StatusText.Text = $"OCR failed: {ex.Message}";
+            InsertBtn.IsEnabled = true; CaptureBtn.IsEnabled = true;
+            return;
+        }
+
+        // ── AI proofread / describe step ────────────────────────────────────
+        try
+        {
+            if (_proofreader is not null && (wantProof || wantLayout || wantDescribe))
+            {
+                StatusText.Text = wantDescribe ? "Calling AI (proofread + describe)…" : "Calling AI proofread…";
+                var payload = new OcrPagePayload(
+                    Text:     OcrText ?? string.Empty,
+                    Markdown: OcrMarkdown,
+                    PageImage: _capturedImageBytes);
+                var opt = new ProofreadOptions(
+                    FixErrors:      wantProof,
+                    PreserveLayout: wantLayout,
+                    DescribeImages: wantDescribe,
+                    Language:       _prefs?.GetSetting("prefs.scan_ocr_lang") ?? "en");
+                var r = await _proofreader.ProofreadAsync(payload, opt);
+                if (wantProof)   OcrText     = r.Text;
+                if (wantLayout)  OcrMarkdown = r.Markdown ?? OcrMarkdown;
+                if (wantDescribe && r.ImageAlts is { Count: > 0 })
+                    WholeImageAlt = r.ImageAlts[0];
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Camera", "AI step failed: {0}", ex.Message);
+        }
+
+        DialogResult = true;
     }
 
     private async Task StopPreviewAsync()

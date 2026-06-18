@@ -107,11 +107,28 @@ public partial class PreferencesDialog : Window
     private CheckBox  _acSentenceCase   = null!;
 
     // AI
-    private CheckBox  _aiEnabled        = null!;
-    private ComboBox  _aiProvider       = null!;
-    private PasswordBox _aiApiKey       = null!;
-    private TextBox   _aiModel          = null!;
-    private TextBox   _aiOllamaHost     = null!;
+    private CheckBox    _aiEnabled            = null!;
+    private ComboBox    _aiProvider           = null!;
+    private PasswordBox _aiApiKey             = null!;
+    private ComboBox    _aiModel              = null!;
+    private TextBox     _aiOllamaHost         = null!;
+    private StackPanel  _aiOllamaRow          = null!;
+    private Button      _aiRefreshModels      = null!;
+    private TextBlock   _aiRefreshStatus      = null!;
+    private CheckBox    _aiProofreadDefault   = null!;
+    private CheckBox    _aiPreserveLayoutDef  = null!;
+    private CheckBox    _aiDescribeImagesDef  = null!;
+    private TextBox     _aiPromptProofread    = null!;
+    private TextBox     _aiPromptLayout       = null!;
+    private TextBox     _aiPromptImageAlt     = null!;
+
+    // OCR (cloud engine credentials)
+    private PasswordBox _ocrMistralKey        = null!;
+    private TextBox     _ocrMathpixAppId      = null!;
+    private PasswordBox _ocrMathpixAppKey     = null!;
+    private PasswordBox _ocrDatalabKey        = null!;
+    private PasswordBox _ocrDoctlyKey         = null!;
+    private PasswordBox _ocrTensorlakeKey     = null!;
 
     // Advanced
     private TextBox   _maxRecentBox     = null!;
@@ -274,23 +291,27 @@ public partial class PreferencesDialog : Window
         var p = Page();
         p.Children.Add(H("OCR"));
 
-        // ── Engine — ListBox (all 3 options always visible, arrow-key navigation) ──
+        // ── Engine — ListBox (local + cloud engines). Arrow-key navigation. ──
         p.Children.Add(L("Default OCR _engine:"));
         _ocrEngineList = new ListBox
         {
-            Width                 = 260,
+            Width                 = 320,
             HorizontalAlignment   = HorizontalAlignment.Left,
             Margin                = Gap,
             SelectionMode         = SelectionMode.Single,
-            // Height sized to show all 3 items without a scrollbar.
-            Height                = 76,
+            Height                = 168,   // ~8 items
         };
         AutomationProperties.SetName(_ocrEngineList, "Default OCR engine");
         foreach (var (t, n) in new[]
         {
-            ("windows",   "Windows OCR (built-in)"),
-            ("tesseract", "Tesseract"),
-            ("paddle",    "PaddleOCR"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyWindows,    "Windows OCR (built-in)"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyTesseract,  "Tesseract"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyPaddle,     "PaddleOCR"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyMistral,    "Mistral OCR (cloud)"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyMathpix,    "Mathpix (cloud)"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyDatalab,    "Datalab Marker (cloud — coming soon)"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyDoctly,     "Doctly.ai (cloud — coming soon)"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyTensorlake, "Tensorlake (cloud — coming soon)"),
         })
         {
             _ocrEngineList.Items.Add(new ListBoxItem
@@ -303,6 +324,68 @@ public partial class PreferencesDialog : Window
         _ocrEngineList.SelectionChanged += (_, _) =>
             RefreshOcrLangList(_ocrEngineList, _ocrLangList);
         p.Children.Add(_ocrEngineList);
+
+        // Cloud engine credentials — collapsed expanders so the page stays compact.
+        var cloudHeader = new TextBlock
+        {
+            Text = "Cloud OCR credentials",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 12, 0, 4),
+        };
+        p.Children.Add(cloudHeader);
+
+        // Mistral OCR
+        var mistralEx = new Expander { Header = "Mistral OCR", Margin = new Thickness(0, 0, 0, 4) };
+        var mistralPanel = new StackPanel { Margin = new Thickness(4) };
+        mistralPanel.Children.Add(L("API _key:"));
+        _ocrMistralKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrMistralKey, "Mistral OCR API key");
+        mistralPanel.Children.Add(_ocrMistralKey);
+        mistralEx.Content = mistralPanel;
+        p.Children.Add(mistralEx);
+
+        // Mathpix
+        var mathpixEx = new Expander { Header = "Mathpix", Margin = new Thickness(0, 0, 0, 4) };
+        var mathpixPanel = new StackPanel { Margin = new Thickness(4) };
+        mathpixPanel.Children.Add(L("App _ID:"));
+        _ocrMathpixAppId = TB("", "Mathpix App ID", 360);
+        mathpixPanel.Children.Add(_ocrMathpixAppId);
+        mathpixPanel.Children.Add(L("App key:"));
+        _ocrMathpixAppKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrMathpixAppKey, "Mathpix App Key");
+        mathpixPanel.Children.Add(_ocrMathpixAppKey);
+        mathpixEx.Content = mathpixPanel;
+        p.Children.Add(mathpixEx);
+
+        // Datalab
+        var datalabEx = new Expander { Header = "Datalab Marker", Margin = new Thickness(0, 0, 0, 4) };
+        var datalabPanel = new StackPanel { Margin = new Thickness(4) };
+        datalabPanel.Children.Add(L("API key:"));
+        _ocrDatalabKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrDatalabKey, "Datalab API key");
+        datalabPanel.Children.Add(_ocrDatalabKey);
+        datalabEx.Content = datalabPanel;
+        p.Children.Add(datalabEx);
+
+        // Doctly
+        var doctlyEx = new Expander { Header = "Doctly.ai", Margin = new Thickness(0, 0, 0, 4) };
+        var doctlyPanel = new StackPanel { Margin = new Thickness(4) };
+        doctlyPanel.Children.Add(L("API key:"));
+        _ocrDoctlyKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrDoctlyKey, "Doctly API key");
+        doctlyPanel.Children.Add(_ocrDoctlyKey);
+        doctlyEx.Content = doctlyPanel;
+        p.Children.Add(doctlyEx);
+
+        // Tensorlake
+        var tensorEx = new Expander { Header = "Tensorlake", Margin = new Thickness(0, 0, 0, 4) };
+        var tensorPanel = new StackPanel { Margin = new Thickness(4) };
+        tensorPanel.Children.Add(L("API key:"));
+        _ocrTensorlakeKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrTensorlakeKey, "Tensorlake API key");
+        tensorPanel.Children.Add(_ocrTensorlakeKey);
+        tensorEx.Content = tensorPanel;
+        p.Children.Add(tensorEx);
 
         // ── Language — scrollable ListBox (shows installed packs for selected engine) ─
         p.Children.Add(L("Default OCR _language:"));
@@ -659,21 +742,173 @@ public partial class PreferencesDialog : Window
         var p = Page();
         p.Children.Add(H("AI"));
         p.Children.Add(_aiEnabled = CB("Enable AI _features", "Enable AI features"));
+
+        // Provider
         p.Children.Add(L("_Provider:"));
-        _aiProvider = new ComboBox { Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        _aiProvider = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
         AutomationProperties.SetName(_aiProvider, "AI provider");
-        foreach (var t in new[] { "openai","anthropic","ollama" })
-            _aiProvider.Items.Add(new ComboBoxItem { Content = t.ToUpperInvariant()[0] + t[1..], Tag = t });
+        foreach (var prov in ScanMaster.Core.Ai.AiProviderRegistry.All)
+            _aiProvider.Items.Add(new ComboBoxItem { Content = prov.DisplayName, Tag = prov.Key });
+        _aiProvider.SelectionChanged += (_, _) => OnAiProviderChanged();
         p.Children.Add(_aiProvider);
+
+        // API key
         p.Children.Add(L("API _key:"));
-        _aiApiKey = new PasswordBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        _aiApiKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
         AutomationProperties.SetName(_aiApiKey, "API key");
+        // Save the previous provider's key on change so per-provider storage round-trips.
+        _aiApiKey.LostFocus += (_, _) => StashCurrentProviderKey();
         p.Children.Add(_aiApiKey);
+
+        // Ollama host (only visible when Ollama selected)
+        _aiOllamaRow = new StackPanel { Orientation = Orientation.Vertical };
+        _aiOllamaRow.Children.Add(L("Ollama _host:"));
+        _aiOllamaRow.Children.Add(_aiOllamaHost = TB("http://localhost:11434", "Ollama host URL", 360));
+        p.Children.Add(_aiOllamaRow);
+
+        // Model — editable ComboBox so the user can type a custom model name.
         p.Children.Add(L("_Model:"));
-        p.Children.Add(_aiModel = TB("", "AI model name", 200));
-        p.Children.Add(L("Ollama _host:"));
-        p.Children.Add(_aiOllamaHost = TB("http://localhost:11434", "Ollama host URL", 300));
+        var modelRow = Row();
+        _aiModel = new ComboBox
+        {
+            Width = 280,
+            IsEditable = true,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        AutomationProperties.SetName(_aiModel, "AI model");
+        modelRow.Children.Add(_aiModel);
+        _aiRefreshModels = new Button { Content = "_Refresh models", Width = 120 };
+        AutomationProperties.SetName(_aiRefreshModels, "Refresh the list of available models");
+        _aiRefreshModels.Click += async (_, _) => await RefreshAiModelsAsync();
+        modelRow.Children.Add(_aiRefreshModels);
+        p.Children.Add(modelRow);
+        _aiRefreshStatus = new TextBlock
+        {
+            Margin = new Thickness(0, 0, 0, 8),
+            Foreground = Brushes.Gray,
+            FontStyle = FontStyles.Italic,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        AutomationProperties.SetName(_aiRefreshStatus, "Model list status");
+        AutomationProperties.SetLiveSetting(_aiRefreshStatus, AutomationLiveSetting.Polite);
+        p.Children.Add(_aiRefreshStatus);
+
+        // Post-OCR defaults
+        p.Children.Add(H2("Post-OCR defaults"));
+        p.Children.Add(_aiProofreadDefault  = CB("Run AI _proofread after OCR by default",
+            "Run AI proofread after OCR by default"));
+        p.Children.Add(_aiPreserveLayoutDef = CB("Preserve exact _layout when proofreading",
+            "Preserve exact layout when proofreading"));
+        p.Children.Add(_aiDescribeImagesDef = CB("_Describe embedded images",
+            "Describe embedded images with AI"));
+
+        // Advanced (collapsed) — custom prompts
+        var advExpander = new Expander
+        {
+            Header = "Advanced — custom prompts",
+            Margin = new Thickness(0, 8, 0, 0),
+            IsExpanded = false,
+        };
+        AutomationProperties.SetName(advExpander, "Advanced custom prompts");
+        var advPanel = new StackPanel { Margin = new Thickness(4, 4, 4, 4) };
+        advPanel.Children.Add(L("Proofread prompt:"));
+        advPanel.Children.Add(_aiPromptProofread = MultiTB("Proofread prompt override"));
+        advPanel.Children.Add(L("Layout-preserving extra:"));
+        advPanel.Children.Add(_aiPromptLayout    = MultiTB("Layout-preserving prompt override"));
+        advPanel.Children.Add(L("Image alt-text prompt:"));
+        advPanel.Children.Add(_aiPromptImageAlt  = MultiTB("Image alt-text prompt override"));
+        advExpander.Content = advPanel;
+        p.Children.Add(advExpander);
+
         return p;
+    }
+
+    private static TextBox MultiTB(string name)
+    {
+        var tb = new TextBox
+        {
+            AcceptsReturn = true,
+            TextWrapping  = TextWrapping.Wrap,
+            Height        = 60,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Margin = Gap,
+        };
+        AutomationProperties.SetName(tb, name);
+        return tb;
+    }
+
+    private string _aiCurrentProviderForKey = string.Empty;
+
+    private void OnAiProviderChanged()
+    {
+        // Stash whatever's in the key box under the previously selected provider.
+        StashCurrentProviderKey();
+
+        var key = GetComboTag(_aiProvider) ?? ScanMaster.Core.Ai.AiProviderKeys.OpenAi;
+        _aiCurrentProviderForKey = key;
+
+        // Hydrate the API-key field from the per-provider stored key.
+        _aiApiKey.Password = _db.GetSetting($"prefs.ai_api_key_{key}") ?? string.Empty;
+
+        // Show/hide Ollama host row.
+        var provider = ScanMaster.Core.Ai.AiProviderRegistry.Get(key);
+        _aiOllamaRow.Visibility = provider?.RequiresBaseUrl == true ? Visibility.Visible : Visibility.Collapsed;
+
+        // Clear model list (user must Refresh to populate for the new provider).
+        _aiModel.Items.Clear();
+        _aiModel.Text = _db.GetSetting("prefs.ai_model") ?? string.Empty;
+        _aiRefreshStatus.Text = "Click Refresh to fetch this provider's models.";
+    }
+
+    private void StashCurrentProviderKey()
+    {
+        if (string.IsNullOrEmpty(_aiCurrentProviderForKey)) return;
+        _db.SetSetting($"prefs.ai_api_key_{_aiCurrentProviderForKey}", _aiApiKey.Password);
+    }
+
+    private async System.Threading.Tasks.Task RefreshAiModelsAsync()
+    {
+        var key = GetComboTag(_aiProvider) ?? ScanMaster.Core.Ai.AiProviderKeys.OpenAi;
+        var provider = ScanMaster.Core.Ai.AiProviderRegistry.Get(key);
+        if (provider is null)
+        {
+            _aiRefreshStatus.Text = "Unknown provider.";
+            return;
+        }
+        if (provider.RequiresApiKey && string.IsNullOrWhiteSpace(_aiApiKey.Password))
+        {
+            _aiRefreshStatus.Text = "Enter an API key first.";
+            return;
+        }
+
+        var cfg = new ScanMaster.Core.Ai.AiProviderConfig(
+            ApiKey: _aiApiKey.Password,
+            BaseUrl: provider.RequiresBaseUrl ? _aiOllamaHost.Text.Trim() : null,
+            Model: _aiModel.Text.Trim());
+
+        _aiRefreshModels.IsEnabled = false;
+        _aiRefreshStatus.Text = $"Fetching models from {provider.DisplayName}…";
+        try
+        {
+            var models = await provider.ListModelsAsync(cfg).ConfigureAwait(true);
+            var keepText = _aiModel.Text;
+            _aiModel.Items.Clear();
+            foreach (var m in models)
+                _aiModel.Items.Add(m);
+            _aiModel.Text = string.IsNullOrEmpty(keepText) && models.Count > 0 ? models[0] : keepText;
+            _aiRefreshStatus.Text = $"Loaded {models.Count} model(s) at {DateTime.Now:HH:mm:ss}.";
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("AI", "Refresh models failed: {0}", ex.Message);
+            _aiRefreshStatus.Text = $"Failed: {ex.Message}";
+        }
+        finally
+        {
+            _aiRefreshModels.IsEnabled = true;
+        }
     }
 
     private StackPanel BuildAdvancedPage()
@@ -779,10 +1014,35 @@ public partial class PreferencesDialog : Window
 
         // AI
         _aiEnabled.IsChecked    = _db.GetSettingBool("prefs.ai_enabled", false);
-        SelectComboByTag(_aiProvider, _db.GetSetting("prefs.ai_provider") ?? "openai");
-        _aiApiKey.Password      = _db.GetSetting("prefs.ai_api_key")      ?? string.Empty;
-        _aiModel.Text           = _db.GetSetting("prefs.ai_model")         ?? string.Empty;
+        var savedProv = _db.GetSetting("prefs.ai_provider") ?? ScanMaster.Core.Ai.AiProviderKeys.OpenAi;
+        SelectComboByTag(_aiProvider, savedProv);
+        _aiCurrentProviderForKey = savedProv;
+        // Hydrate API key: per-provider first, then legacy fallback (migrated below in SaveSettings).
+        _aiApiKey.Password      = _db.GetSetting($"prefs.ai_api_key_{savedProv}")
+                                  ?? _db.GetSetting("prefs.ai_api_key")
+                                  ?? string.Empty;
         _aiOllamaHost.Text      = _db.GetSetting("prefs.ai_ollama_host")   ?? "http://localhost:11434";
+        _aiModel.Items.Clear();
+        var savedModel = _db.GetSetting("prefs.ai_model") ?? string.Empty;
+        if (!string.IsNullOrEmpty(savedModel)) _aiModel.Items.Add(savedModel);
+        _aiModel.Text = savedModel;
+        var provider = ScanMaster.Core.Ai.AiProviderRegistry.Get(savedProv);
+        _aiOllamaRow.Visibility = provider?.RequiresBaseUrl == true ? Visibility.Visible : Visibility.Collapsed;
+        _aiRefreshStatus.Text = "Click Refresh to fetch this provider's models.";
+        _aiProofreadDefault.IsChecked   = _db.GetSettingBool("prefs.ai_proofread_ocr_default",     false);
+        _aiPreserveLayoutDef.IsChecked  = _db.GetSettingBool("prefs.ai_preserve_layout_default",   false);
+        _aiDescribeImagesDef.IsChecked  = _db.GetSettingBool("prefs.ai_describe_images_default",   false);
+        _aiPromptProofread.Text = _db.GetSetting("prefs.ai_proofread_prompt") ?? string.Empty;
+        _aiPromptLayout.Text    = _db.GetSetting("prefs.ai_layout_prompt")    ?? string.Empty;
+        _aiPromptImageAlt.Text  = _db.GetSetting("prefs.ai_image_alt_prompt") ?? string.Empty;
+
+        // OCR — cloud engine credentials
+        _ocrMistralKey.Password    = _db.GetSetting("prefs.ocr_mistral_apikey")    ?? string.Empty;
+        _ocrMathpixAppId.Text      = _db.GetSetting("prefs.ocr_mathpix_appid")     ?? string.Empty;
+        _ocrMathpixAppKey.Password = _db.GetSetting("prefs.ocr_mathpix_appkey")    ?? string.Empty;
+        _ocrDatalabKey.Password    = _db.GetSetting("prefs.ocr_datalab_apikey")    ?? string.Empty;
+        _ocrDoctlyKey.Password     = _db.GetSetting("prefs.ocr_doctly_apikey")     ?? string.Empty;
+        _ocrTensorlakeKey.Password = _db.GetSetting("prefs.ocr_tensorlake_apikey") ?? string.Empty;
 
         // Advanced
         _maxRecentBox.Text         = _db.GetSettingInt("prefs.max_recent_files", 10).ToString();
@@ -885,11 +1145,28 @@ public partial class PreferencesDialog : Window
         _db.SetSetting("prefs.autocorrect_sentence_case", _acSentenceCase.IsChecked == true);
 
         // AI
+        var providerKey = GetComboTag(_aiProvider) ?? ScanMaster.Core.Ai.AiProviderKeys.OpenAi;
         _db.SetSetting("prefs.ai_enabled",      _aiEnabled.IsChecked == true);
-        _db.SetSetting("prefs.ai_provider",     GetComboTag(_aiProvider) ?? "openai");
-        _db.SetSetting("prefs.ai_api_key",      _aiApiKey.Password);
+        _db.SetSetting("prefs.ai_provider",     providerKey);
+        // Per-provider API key — the active provider's box is saved here; other
+        // providers' keys were stashed by OnAiProviderChanged when the user switched.
+        _db.SetSetting($"prefs.ai_api_key_{providerKey}", _aiApiKey.Password);
         _db.SetSetting("prefs.ai_model",        _aiModel.Text.Trim());
         _db.SetSetting("prefs.ai_ollama_host",  _aiOllamaHost.Text.Trim());
+        _db.SetSetting("prefs.ai_proofread_ocr_default",   _aiProofreadDefault.IsChecked   == true);
+        _db.SetSetting("prefs.ai_preserve_layout_default", _aiPreserveLayoutDef.IsChecked  == true);
+        _db.SetSetting("prefs.ai_describe_images_default", _aiDescribeImagesDef.IsChecked  == true);
+        _db.SetSetting("prefs.ai_proofread_prompt", _aiPromptProofread.Text.Trim());
+        _db.SetSetting("prefs.ai_layout_prompt",    _aiPromptLayout.Text.Trim());
+        _db.SetSetting("prefs.ai_image_alt_prompt", _aiPromptImageAlt.Text.Trim());
+
+        // OCR — cloud engine credentials
+        _db.SetSetting("prefs.ocr_mistral_apikey",    _ocrMistralKey.Password);
+        _db.SetSetting("prefs.ocr_mathpix_appid",     _ocrMathpixAppId.Text.Trim());
+        _db.SetSetting("prefs.ocr_mathpix_appkey",    _ocrMathpixAppKey.Password);
+        _db.SetSetting("prefs.ocr_datalab_apikey",    _ocrDatalabKey.Password);
+        _db.SetSetting("prefs.ocr_doctly_apikey",     _ocrDoctlyKey.Password);
+        _db.SetSetting("prefs.ocr_tensorlake_apikey", _ocrTensorlakeKey.Password);
 
         // Advanced
         if (int.TryParse(_maxRecentBox.Text, out var mr)) _db.SetSetting("prefs.max_recent_files", mr);

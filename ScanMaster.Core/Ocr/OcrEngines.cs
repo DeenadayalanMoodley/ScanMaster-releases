@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Threading;
@@ -74,28 +75,70 @@ public class PaddleOcrEngine : IOcrEngine
 }
 
 // -------------------------------------------------------------------------
-// OCR dispatcher
+// OCR dispatcher — knows about both local engines (Windows / Tesseract /
+// PaddleOCR) and cloud engines (Mistral OCR / Mathpix / Datalab / Doctly /
+// Tensorlake). Cloud engines need PreferencesDb to read their credentials,
+// so the prefs-aware overload returns those too.
 // -------------------------------------------------------------------------
 public static class OcrDispatcher
 {
-    private static readonly IOcrEngine[] _engines =
+    public const string KeyWindows    = "windows";
+    public const string KeyTesseract  = "tesseract";
+    public const string KeyPaddle     = "paddle";
+    public const string KeyMistral    = "mistral-ocr";
+    public const string KeyMathpix    = "mathpix";
+    public const string KeyDatalab    = "datalab";
+    public const string KeyDoctly     = "doctly";
+    public const string KeyTensorlake = "tensorlake";
+
+    private static readonly IOcrEngine[] _localEngines =
     {
         new WindowsOcrEngine(),
         new TesseractOcrEngine(),
         new PaddleOcrEngine(),
     };
 
+    /// <summary>Local engines only (no prefs needed). Kept for back-compat.</summary>
     public static IOcrEngine GetEngine(string preference = "windows")
-    {
-        var preferred = preference.ToLowerInvariant() switch
-        {
-            "tesseract" => (IOcrEngine)new TesseractOcrEngine(),
-            "paddle"    => new PaddleOcrEngine(),
-            _           => new WindowsOcrEngine(),
-        };
-        if (preferred.Available) return preferred;
+        => GetEngineCore(preference, prefs: null);
 
-        foreach (var eng in _engines)
+    /// <summary>Returns the requested engine, including cloud engines that need
+    /// credentials from <paramref name="prefs"/>. Falls back to the first
+    /// available local engine if the requested one is not available.</summary>
+    public static IOcrEngine GetEngine(string preference, Preferences.PreferencesDb prefs)
+        => GetEngineCore(preference, prefs);
+
+    /// <summary>All engines (local + cloud) for UI enumeration.</summary>
+    public static IReadOnlyList<IOcrEngine> AllEngines(Preferences.PreferencesDb? prefs)
+    {
+        var list = new List<IOcrEngine>(_localEngines);
+        if (prefs is not null)
+        {
+            list.Add(new Cloud.MistralOcrEngine(prefs));
+            list.Add(new Cloud.MathpixOcrEngine(prefs));
+            list.Add(new Cloud.DatalabOcrEngine(prefs));
+            list.Add(new Cloud.DoctlyOcrEngine(prefs));
+            list.Add(new Cloud.TensorlakeOcrEngine(prefs));
+        }
+        return list;
+    }
+
+    private static IOcrEngine GetEngineCore(string preference, Preferences.PreferencesDb? prefs)
+    {
+        IOcrEngine? preferred = preference.ToLowerInvariant() switch
+        {
+            KeyTesseract  => new TesseractOcrEngine(),
+            KeyPaddle     => new PaddleOcrEngine(),
+            KeyMistral    => prefs is null ? null : new Cloud.MistralOcrEngine(prefs),
+            KeyMathpix    => prefs is null ? null : new Cloud.MathpixOcrEngine(prefs),
+            KeyDatalab    => prefs is null ? null : new Cloud.DatalabOcrEngine(prefs),
+            KeyDoctly     => prefs is null ? null : new Cloud.DoctlyOcrEngine(prefs),
+            KeyTensorlake => prefs is null ? null : new Cloud.TensorlakeOcrEngine(prefs),
+            _             => new WindowsOcrEngine(),
+        };
+        if (preferred is { Available: true }) return preferred;
+
+        foreach (var eng in _localEngines)
             if (eng.Available) return eng;
 
         throw new InvalidOperationException("No OCR engine is available.");
