@@ -59,6 +59,14 @@ public partial class PdfProgressDialog : Window
         RefreshTimeLabels(current, total);
     }
 
+    public void ReportPhase(string phase, int current, int total)
+    {
+        PageLabel.Text = $"{phase} {current} / {total}";
+        ProgressBar.Maximum = total > 0 ? total : 1;
+        ProgressBar.Value = current;
+        RefreshTimeLabels(current, total);
+    }
+
     // Called from MainWindow via Dispatcher.Invoke when the import finishes successfully.
     public void Complete(Document doc)
     {

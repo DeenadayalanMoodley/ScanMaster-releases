@@ -725,11 +725,14 @@ public partial class MainWindow : Window
         var appendTarget     = appendMode ? ActiveModel : null;
         var appendTargetView = appendMode ? ActiveView  : null;
 
+        bool wantAi = (importDlg.AiProofread || importDlg.AiPreserveLayout || importDlg.AiDescribeImages)
+                      && proofreader is not null;
+
         // Assign OnLoaded so the OCR task starts only after the dialog is fully
         // rendered and the modal loop is running. Starting Task.Run before ShowDialog()
         // causes a race: Complete() can call DialogResult=true before the window is
         // shown, which throws InvalidOperationException on some page counts.
-        progressDlg.OnLoaded = () => _ = Task.Run(() =>
+        progressDlg.OnLoaded = () => _ = Task.Run(async () =>
         {
             try
             {
@@ -741,7 +744,14 @@ public partial class MainWindow : Window
                     onPage:   null,
                     ct:       progressDlg.Cts.Token);
 
-                // Hand the completed document back to the UI thread to load.
+                // AI post-processing runs inside the same background task so
+                // the progress dialog stays open with per-page feedback.
+                if (wantAi)
+                {
+                    dom = await ApplyAiPostProcessingAsync(dom, importDlg, proofreader!,
+                        progressDlg, progressDlg.Cts.Token);
+                }
+
                 Dispatcher.Invoke(() => progressDlg.Complete(dom));
             }
             catch (OperationCanceledException)
@@ -770,22 +780,6 @@ public partial class MainWindow : Window
 
         var result = progressDlg.ImportedDocument!;
 
-        // Apply AI proofreading post-import if enabled
-        if ((importDlg.AiProofread || importDlg.AiPreserveLayout || importDlg.AiDescribeImages)
-            && proofreader is not null)
-        {
-            StatusFile.Text = "Applying AI post-processing…";
-            try
-            {
-                result = ApplyAiProofreadingToDocument(result, importDlg, proofreader, progressDlg.Cts.Token);
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("Import", "AI post-processing failed: {0}", ex.Message);
-                // Continue with unprocessed result
-            }
-        }
-
         if (appendMode && appendTarget is not null)
         {
             // Flush unsaved edits before modifying the DOM.
@@ -801,30 +795,32 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Applies AI proofreading to an imported PDF document.</summary>
-    private Document ApplyAiProofreadingToDocument(
-        Document dom, Dialogs.PdfImportDialog dlg, ScanMaster.Core.Ai.OcrProofreader proofreader,
-        CancellationToken ct)
+    /// <summary>Applies AI post-processing (proofread / layout / describe) to an
+    /// imported PDF document.  Runs on a background thread and reports per-page
+    /// progress through the progress dialog so the UI stays responsive.</summary>
+    private async Task<Document> ApplyAiPostProcessingAsync(
+        Document dom, Dialogs.PdfImportDialog dlg,
+        ScanMaster.Core.Ai.OcrProofreader proofreader,
+        Dialogs.PdfProgressDialog progressDlg, CancellationToken ct)
     {
-        if (proofreader is null) return dom;
+        var ocrLang  = dlg.OcrLanguage;
+        int total    = dom.Pages.Count;
+        var newPages = new List<DomPage>(total);
 
-        var ocrLang = dlg.OcrLanguage;
-        var newPages = new List<DomPage>();
-
-        foreach (var page in dom.Pages)
+        for (int i = 0; i < total; i++)
         {
             ct.ThrowIfCancellationRequested();
+            var page = dom.Pages[i];
+            int pageNum = i + 1;
 
             // Reconstruct the original OCR text from blocks
             var plainText = string.Join("\n", page.Blocks
                 .Select(b => string.Join(" ", b.Runs.Select(r => r.Text))));
 
-            // Get the page image if available
             byte[]? pageImage = null;
             if (page.ImagePath is not null && dom.ImageData.TryGetValue(page.ImagePath, out var bytes))
                 pageImage = bytes;
 
-            // Build payload and proofread
             var payload = new ScanMaster.Core.Ai.OcrPagePayload(
                 Text: plainText,
                 Markdown: null,
@@ -836,29 +832,32 @@ public partial class MainWindow : Window
                 DescribeImages: dlg.AiDescribeImages,
                 Language: ocrLang);
 
+            // Report which phase we're in
+            string phase = dlg.AiProofread ? "Proofreading page"
+                         : dlg.AiPreserveLayout ? "Processing layout page"
+                         : "Describing images page";
+            Dispatcher.Invoke(() => progressDlg.ReportPhase(phase, pageNum, total));
+
             ScanMaster.Core.Ai.ProofreadResult result;
             try
             {
-                result = proofreader.ProofreadAsync(payload, opts, ct).Result;
+                result = await proofreader.ProofreadAsync(payload, opts, ct);
             }
             catch (Exception ex)
             {
-                AppLogger.Warn("Import", "Proofread page failed: {0}", ex.Message);
-                // Continue with unprocessed page
+                AppLogger.Warn("Import", "AI processing page {0} failed: {1}", pageNum, ex.Message);
                 newPages.Add(page);
                 continue;
             }
 
-            // Rebuild the page with proofreaded content and image alt
+            // Rebuild the page with processed content and image alt
             var blocks = new List<DomBlock>();
             if (dlg.AiPreserveLayout && result.Markdown is not null)
             {
-                // Route through Markdown importer
                 blocks.AddRange(ScanMaster.Core.Import.MarkdownImporter.ParseToBlocks(result.Markdown));
             }
             else if (!string.IsNullOrEmpty(result.Text))
             {
-                // Plain text: one paragraph per line
                 foreach (var line in result.Text.Split('\n'))
                 {
                     blocks.Add(new DomBlock
