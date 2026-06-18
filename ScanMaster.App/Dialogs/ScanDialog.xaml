@@ -175,18 +175,20 @@
                                        FontStyle="Italic" FontSize="11" Foreground="#888888"
                                        TextWrapping="Wrap" Margin="0,3,0,0" Visibility="Collapsed"
                                        AutomationProperties.Name="Language packs hint" />
+                        </StackPanel>
+                    </GroupBox>
 
-                            <!-- AI post-OCR options -->
-                            <Separator Margin="0,8,0,4" />
-                            <TextBlock Text="AI assistance" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <!-- AI assistance — always visible; disabled when AI is off -->
+                    <GroupBox x:Name="AiGroup" Header="AI assistance" Margin="0,0,0,8">
+                        <StackPanel Margin="4">
                             <CheckBox x:Name="AiProofreadCheck" Content="_Proofread with AI"
-                                      Margin="0,0,0,2"
+                                      Margin="0,2,0,2"
                                       AutomationProperties.Name="Proofread OCR text with AI" />
                             <CheckBox x:Name="AiLayoutCheck" Content="Preserve exact _layout"
-                                      Margin="0,0,0,2"
+                                      Margin="0,2,0,2"
                                       AutomationProperties.Name="Preserve exact layout when proofreading" />
                             <CheckBox x:Name="AiDescribeCheck" Content="_Describe embedded images"
-                                      Margin="0,0,0,2"
+                                      Margin="0,2,0,2"
                                       AutomationProperties.Name="Describe embedded images with AI" />
                             <TextBlock x:Name="AiHint"
                                        Text="Configure providers in Preferences → AI."

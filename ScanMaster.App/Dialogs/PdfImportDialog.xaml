@@ -11,46 +11,51 @@
                    FontWeight="SemiBold"
                    AutomationProperties.LiveSetting="Assertive" />
 
-        <!-- Import method — TabNavigation="Once" makes the whole group one tab stop;
-             arrow keys then select within it (standard Windows radio button behaviour) -->
+        <!-- Import method — one radio button per engine so the user never
+             has to navigate a separate combo box.  Arrow keys cycle within
+             the group (standard Windows radio-button behaviour). -->
         <GroupBox Header="Import _method" Margin="0,0,0,10">
             <StackPanel Margin="8,4,8,8"
                         KeyboardNavigation.TabNavigation="Once"
                         KeyboardNavigation.DirectionalNavigation="Contained">
                 <RadioButton x:Name="RbAuto"
                              Content="_Automatic (detect text vs image)"
-                             GroupName="ImportMethod" Margin="0,4,0,0"
-                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
                 <RadioButton x:Name="RbText"
-                             Content="_Text extraction (fast, for searchable PDFs)"
-                             GroupName="ImportMethod" Margin="0,4,0,0"
-                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
-                <RadioButton x:Name="RbOcr"
-                             Content="_OCR (recognize text in images)"
-                             GroupName="ImportMethod" Margin="0,4,0,0"
-                             Checked="OcrMethod_Checked" Unchecked="OcrMethod_Unchecked" />
+                             Content="E_xtract text (fast, for searchable PDFs)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbWindows"
+                             Content="_Windows OCR (built-in)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbTesseract"
+                             Content="_Tesseract"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbPaddle"
+                             Content="_PaddleOCR"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbMistralOcr"
+                             Content="_Mistral OCR (cloud)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbMathpix"
+                             Content="Math_pix (cloud)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbDatalab"
+                             Content="_Datalab Marker (cloud)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbDoctly"
+                             Content="D_octly.ai (cloud)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
+                <RadioButton x:Name="RbTensorlake"
+                             Content="Tensor_lake (cloud)"
+                             GroupName="ImportMethod" Margin="0,4,0,0" />
             </StackPanel>
         </GroupBox>
 
-        <!-- OCR engine selection — shown only when OCR method is selected -->
-        <GroupBox x:Name="OcrEnginePanel" Header="OCR _engine and options" Margin="0,0,0,10"
+        <!-- OCR options — shown when an OCR engine is selected -->
+        <GroupBox x:Name="OcrOptionsPanel" Header="OCR _options" Margin="0,0,0,10"
                   Visibility="Collapsed">
             <StackPanel Margin="8,4,8,8">
-                <Label Content="OCR _engine:" Padding="0,0,0,2" />
-                <ComboBox x:Name="OcrEngineCombo" Margin="0,0,0,8"
-                          SelectionChanged="OcrEngine_Changed"
-                          AutomationProperties.Name="OCR engine">
-                    <ComboBoxItem Content="Windows OCR (built-in)" Tag="windows" IsSelected="True" />
-                    <ComboBoxItem Content="Tesseract" Tag="tesseract" />
-                    <ComboBoxItem Content="PaddleOCR" Tag="paddle" />
-                    <ComboBoxItem Content="Mistral OCR (cloud)" Tag="mistral-ocr" />
-                    <ComboBoxItem Content="Mathpix (cloud)" Tag="mathpix" />
-                    <ComboBoxItem Content="Datalab Marker (cloud — coming soon)" Tag="datalab" />
-                    <ComboBoxItem Content="Doctly.ai (cloud — coming soon)" Tag="doctly" />
-                    <ComboBoxItem Content="Tensorlake (cloud — coming soon)" Tag="tensorlake" />
-                </ComboBox>
-
-                <Grid Margin="0,0,0,8">
+                <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="8" />
@@ -61,7 +66,7 @@
                         <ColumnDefinition Width="90" />
                     </Grid.ColumnDefinitions>
 
-                    <Label Grid.Column="0" x:Name="LangLabel"
+                    <Label Grid.Column="0"
                            Content="OCR _language:" Target="{Binding ElementName=LangCombo}"
                            VerticalAlignment="Center" />
                     <ComboBox Grid.Column="2" x:Name="LangCombo"
@@ -84,11 +89,9 @@
             </StackPanel>
         </GroupBox>
 
-        <!-- AI post-OCR options — always visible but disabled when AI is off in Preferences -->
-        <GroupBox Header="AI assistance" Margin="0,0,0,10">
-            <StackPanel Margin="8,4,8,8"
-                        KeyboardNavigation.TabNavigation="Once"
-                        KeyboardNavigation.DirectionalNavigation="Contained">
+        <!-- AI assistance — always visible; disabled when AI is off in Preferences -->
+        <GroupBox Header="AI _assistance" Margin="0,0,0,10">
+            <StackPanel Margin="8,4,8,8">
                 <CheckBox x:Name="AiProofreadCheck" Content="_Proofread with AI"
                           Margin="0,4,0,2"
                           AutomationProperties.Name="Proofread OCR text with AI" />
@@ -105,7 +108,7 @@
             </StackPanel>
         </GroupBox>
 
-        <!-- Destination — same tab-group treatment -->
+        <!-- Destination -->
         <GroupBox Header="Place pages _in" Margin="0,0,0,14">
             <StackPanel Margin="8,4,8,8"
                         KeyboardNavigation.TabNavigation="Once"
