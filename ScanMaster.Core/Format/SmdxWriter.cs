@@ -153,6 +153,7 @@ public static class SmdxWriter
         if (p.NumberStart is not null) e.Add(Attr("number-start", p.NumberStart.Value));
         if (p.Layout      is not null) e.Add(BuildPageLayout(p.Layout, "page-layout"));
         if (p.ImagePath   is not null) e.Add(Attr("image-path", p.ImagePath));
+        if (p.ImageAlt    is not null) e.Add(Attr("image-alt",  p.ImageAlt));
         if (p.Lang        is not null) e.Add(Attr("lang",       p.Lang));
         if (p.Direction   is not null) e.Add(Attr("direction",  p.Direction));
 

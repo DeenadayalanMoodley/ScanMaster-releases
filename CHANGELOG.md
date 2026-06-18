@@ -5,6 +5,37 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.12.1] — 2026-06-18
+
+### Added — completion of the v2.12 plan
+
+- **Markdown → DOM round-trip.** When the proofreader (or a Markdown-emitting cloud OCR
+  engine) returns Markdown, `InsertScannedPage` now routes through `MarkdownImporter`
+  so headings, lists, tables, and emphasis become real DOM blocks instead of one
+  paragraph per line. `MarkdownImporter.ParseToBlocks(md)` is the new shared helper.
+- **Image alt-text on scanned pages.** AI-generated descriptions are attached to the
+  inserted page's new `Page.ImageAlt` field, which round-trips through SMDX via the
+  `image-alt` attribute. NVDA reads it on the image panel via `AutomationProperties.Name`.
+- **Cloud OCR engines fully wired**:
+  - **Datalab Marker** — multipart submit + poll loop against `/api/v1/marker`, returns
+    Markdown.
+  - **Doctly.ai** — multipart submit + poll loop against `/api/v1/documents/`, handles
+    inline `markdown`, `output.markdown`, and `download_url` response shapes.
+  - **Tensorlake** — multipart submit; supports synchronous responses and the
+    `/documents/{id}` job-status poll fallback.
+  - A shared `CloudOcrJob` helper centralises multipart + polling.
+- **Vision-not-supported warning** — Preferences ▸ AI shows an inline note when
+  *Describe embedded images* is on, telling the user whether the active provider
+  supports vision and (when it does) reminding them to pick a vision-capable model.
+
+### Notes
+
+- The three new cloud engine wire formats are best-effort approximations of public
+  docs. They are explicitly marked in code with a "verify against current docs"
+  comment; each provider may need a small body-shape tweak once tested live.
+
+---
+
 ## [2.12.0] — 2026-06-18
 
 ### Added — AI-assisted OCR proofreading (multi-provider)

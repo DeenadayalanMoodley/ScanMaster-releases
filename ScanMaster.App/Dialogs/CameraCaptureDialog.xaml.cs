@@ -246,7 +246,8 @@ public partial class CameraCaptureDialog : Window
                 var engine = OcrDispatcher.GetEngine(enginePref, _prefs);
                 var result = await engine.RecognizeAsync(_capturedImageBytes, lang);
                 OcrText = result.Text;
-                if (engine.Name == "Mistral OCR") OcrMarkdown = result.Text;
+                if (engine.Name is "Mistral OCR" or "Datalab (Marker)" or "Doctly.ai" or "Tensorlake")
+                    OcrMarkdown = result.Text;
             }
         }
         catch (Exception ex)

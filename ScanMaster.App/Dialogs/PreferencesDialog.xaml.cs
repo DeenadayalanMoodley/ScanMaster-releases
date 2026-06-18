@@ -118,6 +118,7 @@ public partial class PreferencesDialog : Window
     private CheckBox    _aiProofreadDefault   = null!;
     private CheckBox    _aiPreserveLayoutDef  = null!;
     private CheckBox    _aiDescribeImagesDef  = null!;
+    private TextBlock   _aiVisionWarning      = null!;
     private TextBox     _aiPromptProofread    = null!;
     private TextBox     _aiPromptLayout       = null!;
     private TextBox     _aiPromptImageAlt     = null!;
@@ -802,6 +803,19 @@ public partial class PreferencesDialog : Window
             "Preserve exact layout when proofreading"));
         p.Children.Add(_aiDescribeImagesDef = CB("_Describe embedded images",
             "Describe embedded images with AI"));
+        _aiVisionWarning = new TextBlock
+        {
+            Foreground = Brushes.DarkOrange,
+            FontStyle  = FontStyles.Italic,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8),
+            Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetName(_aiVisionWarning, "Vision capability warning");
+        AutomationProperties.SetLiveSetting(_aiVisionWarning, AutomationLiveSetting.Polite);
+        p.Children.Add(_aiVisionWarning);
+        _aiDescribeImagesDef.Checked   += (_, _) => UpdateVisionWarning();
+        _aiDescribeImagesDef.Unchecked += (_, _) => UpdateVisionWarning();
 
         // Advanced (collapsed) — custom prompts
         var advExpander = new Expander
@@ -841,6 +855,29 @@ public partial class PreferencesDialog : Window
 
     private string _aiCurrentProviderForKey = string.Empty;
 
+    private void UpdateVisionWarning()
+    {
+        if (_aiVisionWarning is null || _aiDescribeImagesDef is null || _aiProvider is null) return;
+        if (_aiDescribeImagesDef.IsChecked != true)
+        {
+            _aiVisionWarning.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var key = GetComboTag(_aiProvider);
+        var provider = key is null ? null : ScanMaster.Core.Ai.AiProviderRegistry.Get(key);
+        if (provider is null || !provider.SupportsVision)
+        {
+            _aiVisionWarning.Text = "The selected provider does not advertise vision support — " +
+                "Describe-images calls may fail unless you choose a vision-capable model.";
+            _aiVisionWarning.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _aiVisionWarning.Text = $"{provider.DisplayName} supports vision — pick a vision-capable model in the list above.";
+            _aiVisionWarning.Visibility = Visibility.Visible;
+        }
+    }
+
     private void OnAiProviderChanged()
     {
         // Stash whatever's in the key box under the previously selected provider.
@@ -860,6 +897,7 @@ public partial class PreferencesDialog : Window
         _aiModel.Items.Clear();
         _aiModel.Text = _db.GetSetting("prefs.ai_model") ?? string.Empty;
         _aiRefreshStatus.Text = "Click Refresh to fetch this provider's models.";
+        UpdateVisionWarning();
     }
 
     private void StashCurrentProviderKey()
@@ -1035,6 +1073,7 @@ public partial class PreferencesDialog : Window
         _aiPromptProofread.Text = _db.GetSetting("prefs.ai_proofread_prompt") ?? string.Empty;
         _aiPromptLayout.Text    = _db.GetSetting("prefs.ai_layout_prompt")    ?? string.Empty;
         _aiPromptImageAlt.Text  = _db.GetSetting("prefs.ai_image_alt_prompt") ?? string.Empty;
+        UpdateVisionWarning();
 
         // OCR — cloud engine credentials
         _ocrMistralKey.Password    = _db.GetSetting("prefs.ocr_mistral_apikey")    ?? string.Empty;

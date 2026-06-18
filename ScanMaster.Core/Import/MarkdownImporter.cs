@@ -19,4 +19,22 @@ public class MarkdownImporter : IImporter
         var html = Markdown.ToHtml(md, _pipeline);
         return HtmlImporter.ImportHtml(html, Path.GetFileNameWithoutExtension(path));
     }
+
+    /// <summary>Parses a Markdown string into a flat list of <see cref="Block"/> records
+    /// for embedding into an existing page (e.g. an OCR'd scan with layout-preserve on).
+    /// Returns an empty list on parse failure — never throws.</summary>
+    public static System.Collections.Generic.List<Block> ParseToBlocks(string md)
+    {
+        if (string.IsNullOrWhiteSpace(md)) return new System.Collections.Generic.List<Block>();
+        try
+        {
+            var html = Markdown.ToHtml(md, _pipeline);
+            var doc  = HtmlImporter.ImportHtml(html);
+            var blocks = new System.Collections.Generic.List<Block>();
+            foreach (var p in doc.Pages)
+                blocks.AddRange(p.Blocks);
+            return blocks;
+        }
+        catch { return new System.Collections.Generic.List<Block>(); }
+    }
 }

@@ -1355,18 +1355,17 @@ public partial class MainWindow : Window
 
         if (dlg.ScannedPages.Count == 0) return;
 
-        if (dlg.NewDocument)
+        if (dlg.NewDocument) NewDocument();
+
+        for (int i = 0; i < dlg.ScannedPages.Count; i++)
         {
-            NewDocument();
-            for (int i = 0; i < dlg.ScannedPages.Count; i++)
-                InsertScannedPage(dlg.ScannedPages[i].ImageBytes,
-                    dlg.PageMarkdowns[i] ?? dlg.ScannedPages[i].OcrText, "end");
-        }
-        else
-        {
-            for (int i = 0; i < dlg.ScannedPages.Count; i++)
-                InsertScannedPage(dlg.ScannedPages[i].ImageBytes,
-                    dlg.PageMarkdowns[i] ?? dlg.ScannedPages[i].OcrText, dlg.InsertPosition);
+            var md   = dlg.PageMarkdowns[i];
+            var alt  = dlg.PageImageAlts[i] is { Count: > 0 } alts ? string.Join(" ", alts).Trim() : null;
+            var text = md ?? dlg.ScannedPages[i].OcrText;
+            var pos  = dlg.NewDocument ? "end" : dlg.InsertPosition;
+            InsertScannedPage(dlg.ScannedPages[i].ImageBytes, text, pos,
+                isMarkdown: md is not null,
+                imageAlt:   alt);
         }
     }
 
@@ -1416,7 +1415,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void InsertScannedPage(byte[] imageBytes, string ocrText = "", string position = "end")
+    private void InsertScannedPage(byte[] imageBytes, string ocrText = "", string position = "end",
+        bool isMarkdown = false, string? imageAlt = null)
     {
         var model = ActiveModel;
         if (model is null) return;
@@ -1424,9 +1424,15 @@ public partial class MainWindow : Window
         var imgKey    = $"images/scan_{DateTime.UtcNow:yyyyMMddHHmmss}.png";
         var imageData = new Dictionary<string, byte[]>(model.Dom.ImageData) { [imgKey] = imageBytes };
 
-        // Build page content from OCR text if available
+        // Build page content. When Markdown is provided (layout-preserve mode), route
+        // through MarkdownImporter so headings/lists/tables become real DOM blocks.
+        // Otherwise fall back to one paragraph per line.
         var blocks = new List<DomBlock>();
-        if (!string.IsNullOrWhiteSpace(ocrText))
+        if (isMarkdown && !string.IsNullOrWhiteSpace(ocrText))
+        {
+            blocks.AddRange(ScanMaster.Core.Import.MarkdownImporter.ParseToBlocks(ocrText));
+        }
+        else if (!string.IsNullOrWhiteSpace(ocrText))
         {
             foreach (var line in ocrText.Split('\n'))
             {
@@ -1441,6 +1447,7 @@ public partial class MainWindow : Window
         {
             Number    = model.Dom.Pages.Count + 1,
             ImagePath = imgKey,
+            ImageAlt  = string.IsNullOrWhiteSpace(imageAlt) ? null : imageAlt,
             Blocks    = blocks,
         };
 
@@ -4071,12 +4078,14 @@ public partial class MainWindow : Window
         var dlg = new CameraCaptureDialog(_prefs, new ScanMaster.Core.Ai.OcrProofreader(_prefs)) { Owner = this };
         if (dlg.ShowDialog() != true || dlg.CapturedImage is not { } imageBytes) return;
 
-        // If OCR produced text, insert it as paragraphs (preserving line breaks).
-        // Markdown takes precedence over plain text when present.
+        // If OCR produced text, insert it as a scanned page (preserving Markdown
+        // structure when present). The captured frame's AI alt-text rides along.
         var text = dlg.OcrMarkdown ?? dlg.OcrText;
         if (!string.IsNullOrWhiteSpace(text))
         {
-            InsertScannedPage(imageBytes, text, "after");
+            InsertScannedPage(imageBytes, text, "after",
+                isMarkdown: dlg.OcrMarkdown is not null,
+                imageAlt:   dlg.WholeImageAlt);
             StatusFile.Text = "Camera image inserted with OCR text.";
             return;
         }

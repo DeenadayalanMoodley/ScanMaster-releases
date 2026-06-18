@@ -617,6 +617,11 @@ public partial class DocumentView : UserControl
             return;
         }
         PageImage.Source = LoadBitmapFromBytes(bytes);
+        // Page-level alt-text (AI-generated). NVDA reads it as the image's name.
+        if (!string.IsNullOrWhiteSpace(page.ImageAlt))
+            System.Windows.Automation.AutomationProperties.SetName(PageImage, page.ImageAlt);
+        else
+            System.Windows.Automation.AutomationProperties.SetName(PageImage, "Scanned page image");
     }
 
     // -----------------------------------------------------------------

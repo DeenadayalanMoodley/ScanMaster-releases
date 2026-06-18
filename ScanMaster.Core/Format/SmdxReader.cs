@@ -181,6 +181,7 @@ public static class SmdxReader
             NumberStart  = NullInt(e, "number-start"),
             Layout       = ParsePageLayout(e.Element(_ns + "page-layout")),
             ImagePath    = e.Attribute("image-path")?.Value,
+            ImageAlt     = e.Attribute("image-alt")?.Value,
             Lang         = e.Attribute("lang")?.Value,
             Direction    = e.Attribute("direction")?.Value,
             Header       = ParseBlocks(e.Element(_ns + "header")),

@@ -539,10 +539,11 @@ public partial class ScanDialog : Window
             string?  markdown = null;
             IReadOnlyList<string>? alts = null;
 
-            // Cloud OCR engines that emit Markdown (Mistral OCR) pass it through
-            // here as the page text — preserve it so layout-aware insertion can
-            // route through MarkdownImporter.
-            if (engine.Name == "Mistral OCR") markdown = text;
+            // Cloud OCR engines that emit Markdown (Mistral OCR, Datalab, Doctly,
+            // Tensorlake) pass it through here as the page text — preserve it so
+            // layout-aware insertion can route through MarkdownImporter.
+            if (engine.Name is "Mistral OCR" or "Datalab (Marker)" or "Doctly.ai" or "Tensorlake")
+                markdown = text;
 
             if (_proofreader is not null && (AiProofread || AiPreserveLayout || AiDescribeImages))
             {

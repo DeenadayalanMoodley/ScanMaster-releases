@@ -169,6 +169,7 @@ public record Page
     public int?         NumberStart  { get; init; }
     public PageLayout?  Layout       { get; init; }
     public string?      ImagePath    { get; init; }
+    public string?      ImageAlt     { get; init; }   // Page-level alt-text (AI-generated)
     public string?      Lang         { get; init; }
     public string?      Direction    { get; init; }
 
