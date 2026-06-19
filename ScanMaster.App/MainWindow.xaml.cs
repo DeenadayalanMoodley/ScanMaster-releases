@@ -740,7 +740,7 @@ public partial class MainWindow : Window
                 var dom = importer.Import(
                     path, opts,
                     progress: (cur, tot) =>
-                        Dispatcher.Invoke(() => progressDlg.Report(cur, tot)),
+                        Dispatcher.InvokeAsync(() => progressDlg.Report(cur, tot)),
                     onPage:   null,
                     ct:       progressDlg.Cts.Token);
 
@@ -752,7 +752,7 @@ public partial class MainWindow : Window
                         progressDlg, progressDlg.Cts.Token);
                 }
 
-                Dispatcher.Invoke(() => progressDlg.Complete(dom));
+                Dispatcher.InvokeAsync(() => progressDlg.Complete(dom));
             }
             catch (OperationCanceledException)
             {
@@ -761,7 +761,7 @@ public partial class MainWindow : Window
             catch (Exception ex)
             {
                 AppLogger.Error("Import", ex, "PDF import failed: {0}", path);
-                Dispatcher.Invoke(() =>
+                Dispatcher.InvokeAsync(() =>
                 {
                     if (!progressDlg.Cts.IsCancellationRequested)
                         progressDlg.Close();
@@ -836,7 +836,7 @@ public partial class MainWindow : Window
             string phase = dlg.AiProofread ? "Proofreading page"
                          : dlg.AiPreserveLayout ? "Processing layout page"
                          : "Describing images page";
-            Dispatcher.Invoke(() => progressDlg.ReportPhase(phase, pageNum, total));
+            Dispatcher.InvokeAsync(() => progressDlg.ReportPhase(phase, pageNum, total));
 
             ScanMaster.Core.Ai.ProofreadResult result;
             try
