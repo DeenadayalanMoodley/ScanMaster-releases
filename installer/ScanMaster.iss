@@ -467,7 +467,7 @@ Source: "{#DistDir}\tools\dictionaries\de-DE\*"; DestDir: "{app}\tools\dictionar
 Source: "{#DistDir}\tools\dictionaries\fr-FR\*"; DestDir: "{app}\tools\dictionaries\fr-FR"; Components: dictionaries\fr; Flags: ignoreversion
 Source: "{#DistDir}\tools\dictionaries\es-ES\*"; DestDir: "{app}\tools\dictionaries\es-ES"; Components: dictionaries\es; Flags: ignoreversion
 Source: "{#DistDir}\tools\dictionaries\it-IT\*"; DestDir: "{app}\tools\dictionaries\it-IT"; Components: dictionaries\it; Flags: ignoreversion
-Source: "{#DistDir}\tools\dictionaries\pt-BR\*"; DestDir: "{app}\tools\dictionaries\pt-BR"; Components: dictionaries\pt; Flags: ignoreversion
+Source: "{#DistDir}\tools\dictionaries\pt-BR\*"; DestDir: "{app}\tools\dictionaries\pt-BR"; Components: dictionaries\pt; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#DistDir}\tools\dictionaries\pt-PT\*"; DestDir: "{app}\tools\dictionaries\pt-PT"; Components: dictionaries\pt; Flags: ignoreversion
 Source: "{#DistDir}\tools\dictionaries\nl-NL\*"; DestDir: "{app}\tools\dictionaries\nl-NL"; Components: dictionaries\nl; Flags: ignoreversion
 Source: "{#DistDir}\tools\dictionaries\ru-RU\*"; DestDir: "{app}\tools\dictionaries\ru-RU"; Components: dictionaries\ru; Flags: ignoreversion
