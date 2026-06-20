@@ -239,55 +239,6 @@ Name: "languagetool\engine"; Description: "LanguageTool server"; Types: full; Fl
 Name: "languagetool\jre"; Description: "Bundled Java Runtime (Temurin 17)"; Types: full; Flags: fixed
 
 ; ===================================================================
-; Custom wizard page: System vs Portable install
-; ===================================================================
-[Code]
-var
-  InstallModePage: TInputOptionWizardPage;
-  IsPortable: Boolean;
-
-procedure InitializeWizard;
-begin
-  InstallModePage := CreateInputOptionPage(wpSelectDir,
-    'Installation Mode',
-    'Choose how to install ScanMaster.',
-    'Select whether to install ScanMaster as a system application or as a portable application.',
-    True, False);
-  InstallModePage.Add('System installation - creates Start Menu shortcuts, file associations, and uninstaller');
-  InstallModePage.Add('Portable installation - no shortcuts, no registry entries, no uninstaller; runs from any folder');
-  InstallModePage.SelectedValueIndex := 0;
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if CurPageID = InstallModePage.ID then
-  begin
-    IsPortable := (InstallModePage.SelectedValueIndex = 1);
-  end;
-end;
-
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := False;
-  if (PageID = wpSelectProgramGroup) and IsPortable then
-    Result := True;
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if (CurStep = ssPostInstall) and IsPortable then
-  begin
-    SaveStringToFile(ExpandConstant('{app}\portable.marker'), 'portable', False);
-  end;
-end;
-
-function CreateUninstallRegKey: Boolean;
-begin
-  Result := not IsPortable;
-end;
-
-; ===================================================================
 ; Tasks - optional shortcuts and associations
 ; ===================================================================
 [Tasks]
@@ -516,3 +467,52 @@ Root: HKCR; Subkey: "ScanMaster.LegacyDocument\shell\open\command"; ValueType: s
 ; ===================================================================
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+; ===================================================================
+; Custom wizard page: System vs Portable install
+; ===================================================================
+[Code]
+var
+  InstallModePage: TInputOptionWizardPage;
+  IsPortable: Boolean;
+
+procedure InitializeWizard;
+begin
+  InstallModePage := CreateInputOptionPage(wpSelectDir,
+    'Installation Mode',
+    'Choose how to install ScanMaster.',
+    'Select whether to install ScanMaster as a system application or as a portable application.',
+    True, False);
+  InstallModePage.Add('System installation - creates Start Menu shortcuts, file associations, and uninstaller');
+  InstallModePage.Add('Portable installation - no shortcuts, no registry entries, no uninstaller; runs from any folder');
+  InstallModePage.SelectedValueIndex := 0;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = InstallModePage.ID then
+  begin
+    IsPortable := (InstallModePage.SelectedValueIndex = 1);
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if (PageID = wpSelectProgramGroup) and IsPortable then
+    Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and IsPortable then
+  begin
+    SaveStringToFile(ExpandConstant('{app}\portable.marker'), 'portable', False);
+  end;
+end;
+
+function CreateUninstallRegKey: Boolean;
+begin
+  Result := not IsPortable;
+end;
