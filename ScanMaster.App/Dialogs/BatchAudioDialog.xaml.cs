@@ -22,6 +22,7 @@ public partial class BatchAudioDialog : Window
     public BatchAudioDialog(SpeechManager speech, PreferencesDb prefs)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "audio_export");
         _prefs = prefs;
         Options.Initialize(speech, prefs);
     }

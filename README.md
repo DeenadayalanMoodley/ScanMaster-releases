@@ -49,6 +49,11 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - **Save book as audio** -- export the current document to MP3, M4A, M4B, FLAC, WAV, or OGG; split into separate files by heading level or one file with embedded chapter markers; uses per-style profiles or a single chosen voice
 - **Batch convert to audio** -- queue many books (any importable format) and convert them all with one set of audio settings
 
+### Built-in Help
+- 53-topic help system with TreeView navigation, full-text search, and FlowDocument content
+- Context-sensitive F1 in every dialog — press F1 to jump to the relevant topic
+- All help content is built into the application; no browser or internet required
+
 ### Tools
 - Spell checker with Hunspell dictionaries -- 17 locales bundled, dialog + Word-style red squiggle (UIA spelling-error annotation NVDA reads as "misspelled"), right-click / Apps-key context menu shows suggestions paired with offline WordNet meanings ("word -- meaning")
 - Grammar checker -- bundled LanguageTool server with bundled Temurin 17 JRE (offline, no internet), the same engine LibreOffice uses; selecting an issue moves focus to its span in the document, falls back to public LanguageTool / built-in checks if the local server can't start
@@ -68,8 +73,9 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - User-assignable key bindings, stored in SQLite profiles
 - Conflict detection, profile management, per-profile activation
 
-### Portability
-- Framework-dependent publish to a single folder
+### Installation & Portability
+- **Inno Setup installer** — installs ScanMaster as a system application or portable app, with optional components (Supertonic TTS, Tesseract OCR, PaddleOCR, language packs, Pandoc, ffmpeg, dictionaries, WordNet, LanguageTool + JRE)
+- Self-contained .NET 8 publish — no .NET runtime install required
 - No registry writes; all configuration in `scan_master.db` next to the executable
 - Clips stored in `clips.json` next to the executable
 
@@ -90,9 +96,25 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 
 ## Building
 
+### Release build (recommended)
+
+```powershell
+.\build-release.ps1
 ```
-cd csharp/ScanMaster.App
-dotnet publish -c Release -o <output-dir> --self-contained false
+
+This produces the full distribution layout under `dist\ScanMaster\` with a native launcher, the self-contained app in `app\`, and all tools.
+
+### Development build
+
+```powershell
+dotnet build ScanMaster.sln
+```
+
+### Installer
+
+```powershell
+# Requires Inno Setup 6 (iscc.exe on PATH)
+iscc installer\ScanMaster.iss
 ```
 
 ---
@@ -120,28 +142,53 @@ Run `tools-src/fetch-tools.ps1` to download dictionaries, WordNet, LanguageTool,
 ## Project Structure
 
 ```
-csharp/
-  ScanMaster.sln
-  ScanMaster.Core/          Core library (DOM, import/export, scanning, OCR, speech, preferences)
-    Dom/                    Document object model (Document/Page/Block/Run/Style/Comment)
-    Import/                 Format importers (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, CHM, etc.)
-    Export/                 Format exporters (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, ODT)
-    Scanning/               Scanner backends (WIA, eSCL, TWAIN)
-    Ocr/                    OCR engines (Windows OCR, Tesseract, PaddleOCR)
-    Speech/                 TTS engines (SAPI5, WinRT, Supertonic)
-    Audio/                  Audio export (renderers, chapter planner, ffmpeg encoder)
-    Clips/                  Reusable text snippets store
-    Preferences/            SQLite preferences database
-    Spelling/               Hunspell spell checker
-    Logging/                Application logger
-  ScanMaster.App/           WPF application
-    MainWindow.xaml/.cs     Main window with menus, toolbar, status bar, multi-tab
-    Views/                  DocumentView, OutlinePanel
-    Editor/                 ScanMasterRichTextBox (FlowDocument editor)
-    Dialogs/                All dialog windows (30+ dialogs)
-    Themes/                 DocumentStyles.xaml (named WPF styles for WYSIWYG)
-  ScanMaster.Accessibility/ Custom AutomationPeer for heading level announcement
-  ScanMaster.Tests/         xUnit tests
+ScanMaster.sln
+ScanMaster.Core/            Core library (DOM, import/export, scanning, OCR, speech, preferences)
+  Dom/                      Document object model (Document/Page/Block/Run/Style/Comment)
+  Import/                   Format importers (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, CHM, etc.)
+  Export/                   Format exporters (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, ODT)
+  Scanning/                 Scanner backends (WIA, eSCL, TWAIN)
+  Ocr/                      OCR engines (Windows OCR, Tesseract, PaddleOCR, cloud engines)
+  Ai/                       AI providers (OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Ollama)
+  Speech/                   TTS engines (SAPI5, WinRT, Supertonic)
+  Audio/                    Audio export (renderers, chapter planner, ffmpeg encoder)
+  Clips/                    Reusable text snippets store
+  Preferences/              SQLite preferences database
+  Spelling/                 Hunspell spell checker
+  Logging/                  Application logger
+ScanMaster.App/             WPF application
+  MainWindow.xaml/.cs       Main window with menus, toolbar, status bar, multi-tab
+  Views/                    DocumentView, OutlinePanel
+  Editor/                   ScanMasterRichTextBox (FlowDocument editor)
+  Dialogs/                  All dialog windows (30+ dialogs, including HelpDialog)
+  Themes/                   DocumentStyles.xaml (named WPF styles for WYSIWYG)
+ScanMaster.Accessibility/   Custom AutomationPeer for heading level announcement
+ScanMaster.Launcher/        Native launcher exe for the distribution root
+ScanMaster.Tests/           xUnit tests
+installer/                  Inno Setup installer script
+```
+
+---
+
+## Installer
+
+An Inno Setup installer script is included at `installer/ScanMaster.iss`. It supports:
+
+- **System installation** to Program Files with Start Menu shortcuts, file associations, and uninstaller
+- **Portable installation** to any folder with no registry writes or shortcuts
+- **Optional components** via checkboxes:
+  - Supertonic Neural TTS (offline neural voices, ~394 MB)
+  - Tesseract OCR Engine with English language pack (~228 MB)
+  - ffmpeg for audio export (~195 MB)
+  - Pandoc for DOC/ODT import
+  - Spell check dictionaries (17 locales, ~37 MB)
+  - WordNet offline definitions (~53 MB)
+  - LanguageTool + JRE for offline grammar checking (~511 MB)
+
+Build the installer with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```powershell
+iscc installer\ScanMaster.iss
 ```
 
 ---

@@ -24,6 +24,7 @@ public partial class KeyboardManagerDialog : Window
         _db = db;
         _km = km;
         InitializeComponent();
+        HelpDialog.BindF1(this, "keyboard_shortcuts");
         Loaded += OnLoaded;
     }
 

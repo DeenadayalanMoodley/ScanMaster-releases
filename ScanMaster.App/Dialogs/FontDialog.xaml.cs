@@ -21,6 +21,7 @@ public partial class FontDialog : Window
     public FontDialog(System.Windows.Documents.Run? currentRun = null)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "formatting");
 
         // Populate font list from system fonts
         foreach (var ff in Fonts.SystemFontFamilies)

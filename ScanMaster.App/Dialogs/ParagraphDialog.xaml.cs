@@ -16,6 +16,7 @@ public partial class ParagraphDialog : Window
     public ParagraphDialog(Paragraph? current = null)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "formatting");
         if (current is null) return;
 
         switch (current.TextAlignment)

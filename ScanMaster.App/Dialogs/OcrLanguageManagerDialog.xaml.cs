@@ -14,6 +14,7 @@ public partial class OcrLanguageManagerDialog : Window
     public OcrLanguageManagerDialog(string baseDir)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "ocr_languages");
 
         _tessdataDir = Path.Combine(baseDir, "tools", "tesseract", "tessdata");
         TessdataPath.Text = _tessdataDir;

@@ -41,6 +41,7 @@ public partial class CameraCaptureDialog : Window
         _prefs       = prefs;
         _proofreader = proofreader;
         InitializeComponent();
+        HelpDialog.BindF1(this, "camera_capture");
         Loaded += async (_, _) =>
         {
             ApplyAiDefaults();

@@ -25,6 +25,7 @@ public partial class AutocorrectDialog : Window
         _db      = db;
         _manager = manager;
         InitializeComponent();
+        HelpDialog.BindF1(this, "autocorrect");
         RefreshList();
 
         if (!string.IsNullOrWhiteSpace(initialTrigger))

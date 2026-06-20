@@ -30,6 +30,7 @@ public partial class GrammarDialog : Window
         ScanMasterRichTextBox? editor = null, DocumentTextMap? map = null)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "grammar_check");
         _text   = text;
         _lang   = lang;
         _editor = editor;

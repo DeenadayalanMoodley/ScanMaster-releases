@@ -15,6 +15,7 @@ public partial class CommentsDialog : Window
     public CommentsDialog(CommentStore store)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "comments");
         _store = store;
         RefreshList();
     }

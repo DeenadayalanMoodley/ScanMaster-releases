@@ -12,6 +12,7 @@ public partial class HeaderFooterDialog : Window
     public HeaderFooterDialog(Page currentPage)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "headers_footers");
         // Load current header/footer plain text
         HeaderBox.Text = BlocksToText(currentPage.Header);
         FooterBox.Text = BlocksToText(currentPage.Footer);

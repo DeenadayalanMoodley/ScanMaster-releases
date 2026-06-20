@@ -18,6 +18,7 @@ public partial class BordersShadingDialog : Window
     public BordersShadingDialog()
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "formatting");
     }
 
     /// <summary>Initialise from the current paragraph's formatting.</summary>

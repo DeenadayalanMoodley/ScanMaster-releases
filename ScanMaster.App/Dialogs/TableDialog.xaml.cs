@@ -7,7 +7,7 @@ public partial class TableDialog : Window
     public int Rows { get; private set; } = 3;
     public int Cols { get; private set; } = 3;
 
-    public TableDialog() => InitializeComponent();
+    public TableDialog() { InitializeComponent(); HelpDialog.BindF1(this, "tables"); }
 
     private void Ok_Click(object sender, RoutedEventArgs e)
     {

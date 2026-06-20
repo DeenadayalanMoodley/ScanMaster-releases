@@ -33,6 +33,7 @@ public partial class PdfImportDialog : Window
         _proofreader = proofreader;
 
         InitializeComponent();
+        HelpDialog.BindF1(this, "pdf_import");
 
         _methodMap = new[]
         {
@@ -48,10 +49,23 @@ public partial class PdfImportDialog : Window
             (RbTensorlake, "ocr",   "tensorlake"),
         };
 
-        foreach (var (rb, _, _) in _methodMap)
+        // Disable cloud OCR engines that don't have API keys configured.
+        // Local engines (Windows OCR, Tesseract, PaddleOCR) are always available.
+        string[] cloudEngines = { "mistral-ocr", "mathpix", "datalab", "doctly", "tensorlake" };
+        foreach (var (rb, method, engine) in _methodMap)
         {
             rb.Checked   += Method_Changed;
             rb.Unchecked += Method_Changed;
+
+            if (method != "ocr" || !cloudEngines.Contains(engine))
+                continue;
+
+            var ocrEng = OcrDispatcher.GetEngineInstance(engine, prefs);
+            if (ocrEng is null || !ocrEng.Available)
+            {
+                rb.IsEnabled = false;
+                rb.Content += " (not configured)";
+            }
         }
 
         int imagePgs = totalPages - textPages;

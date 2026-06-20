@@ -9,6 +9,7 @@ public partial class WordCountDialog : Window
     public WordCountDialog(Document doc)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "text_editing");
 
         int pages  = doc.Pages.Count;
         int words  = 0, charsNoSp = 0, charsSp = 0, paras = 0;

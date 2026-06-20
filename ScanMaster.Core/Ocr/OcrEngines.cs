@@ -123,6 +123,24 @@ public static class OcrDispatcher
         return list;
     }
 
+    /// <summary>Creates an engine instance by key without fallback. Returns null
+    /// if the key is unknown or prefs is null for a cloud engine.</summary>
+    public static IOcrEngine? GetEngineInstance(string key, Preferences.PreferencesDb? prefs)
+    {
+        return key.ToLowerInvariant() switch
+        {
+            KeyWindows    => new WindowsOcrEngine(),
+            KeyTesseract  => new TesseractOcrEngine(),
+            KeyPaddle     => new PaddleOcrEngine(),
+            KeyMistral    => prefs is not null ? new Cloud.MistralOcrEngine(prefs) : null,
+            KeyMathpix    => prefs is not null ? new Cloud.MathpixOcrEngine(prefs) : null,
+            KeyDatalab    => prefs is not null ? new Cloud.DatalabOcrEngine(prefs) : null,
+            KeyDoctly     => prefs is not null ? new Cloud.DoctlyOcrEngine(prefs) : null,
+            KeyTensorlake => prefs is not null ? new Cloud.TensorlakeOcrEngine(prefs) : null,
+            _             => null,
+        };
+    }
+
     private static IOcrEngine GetEngineCore(string preference, Preferences.PreferencesDb? prefs)
     {
         IOcrEngine? preferred = preference.ToLowerInvariant() switch

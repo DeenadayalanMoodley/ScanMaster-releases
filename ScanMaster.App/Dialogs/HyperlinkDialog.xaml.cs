@@ -10,6 +10,7 @@ public partial class HyperlinkDialog : Window
     public HyperlinkDialog(string selectedText = "")
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "text_editing");
         TextBox2.Text = selectedText;
     }
 

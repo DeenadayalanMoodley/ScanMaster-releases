@@ -9,7 +9,7 @@ public partial class BulletsNumberingDialog : Window
     public bool?   IsOrdered   { get; private set; }
     public TextMarkerStyle MarkerStyle { get; private set; } = TextMarkerStyle.Disc;
 
-    public BulletsNumberingDialog() => InitializeComponent();
+    public BulletsNumberingDialog() { InitializeComponent(); HelpDialog.BindF1(this, "lists"); }
 
     private void Ok_Click(object sender, RoutedEventArgs e)
     {

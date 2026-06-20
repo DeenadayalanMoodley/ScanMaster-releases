@@ -37,6 +37,7 @@ public partial class SapiTagDialog : Window
     {
         _tagType = tagType;
         InitializeComponent();
+        HelpDialog.BindF1(this, "sapi_tags");
         Title = $"Insert SAPI {TagLabel(tagType)} Tag";
 
         // Silence has no text content — hide/disable that section.

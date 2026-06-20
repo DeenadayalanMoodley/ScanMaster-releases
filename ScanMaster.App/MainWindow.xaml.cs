@@ -394,9 +394,9 @@ public partial class MainWindow : Window
         CommentPrevCommand      = Cmd(_ => NavigateComment(forward: false));
         CommentListCommand      = Cmd(_ => ShowCommentsManager());
         // Help
-        HelpCommand             = Cmd(_ => ShowHelp());
-        QuickStartCommand       = Cmd(_ => ShowHelpPage("getting_started.html"));
-        KeyboardHelpCommand     = Cmd(_ => ShowHelpPage("keyboard_shortcuts.html"));
+        HelpCommand             = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this));
+        QuickStartCommand       = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this, "getting_started"));
+        KeyboardHelpCommand     = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this, "keyboard_shortcuts"));
         AboutCommand            = Cmd(_ => ShowAbout());
 
         DataContext = this;
@@ -680,43 +680,6 @@ public partial class MainWindow : Window
             PreferencesDb = _prefs,
         };
 
-        // Text extraction is fast — no progress dialog needed.
-        if (importDlg.Method == "text")
-        {
-            StatusFile.Text = $"Importing {System.IO.Path.GetFileName(path)}…";
-            Task.Run(() =>
-            {
-                try
-                {
-                    var dom = new ScanMaster.Core.Import.PdfImporter().Import(path, opts,
-                        (cur, tot) => Dispatcher.InvokeAsync(() =>
-                            StatusFile.Text = $"Importing page {cur} of {tot}…"));
-                    Dispatcher.Invoke(() =>
-                    {
-                        if (importDlg.AppendToCurrent && ActiveModel is not null)
-                            AppendPdfToCurrentDocument(dom, path);
-                        else
-                            OpenNewPdfTab(dom, path);
-                    });
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Error("Import", ex, "PDF import failed: {0}", path);
-                    Dispatcher.Invoke(() =>
-                    {
-                        StatusFile.Text = "Ready";
-                        MessageBox.Show($"PDF import failed:\n{ex.Message}",
-                            "Import Error", MessageBoxButton.OK, MessageBoxImage.Error);
-                    });
-                }
-            });
-            return;
-        }
-
-        // OCR path: show a dedicated progress dialog so the user can see per-page
-        // progress, elapsed time, and estimated remaining time.  The import runs
-        // entirely on a background thread; only after all pages are recognised is
-        // the document loaded into the editor.
         var fileName    = System.IO.Path.GetFileName(path);
         var progressDlg = new Dialogs.PdfProgressDialog(fileName, totalPages) { Owner = this };
         var appendMode  = importDlg.AppendToCurrent && ActiveModel is not null;
@@ -727,8 +690,10 @@ public partial class MainWindow : Window
 
         bool wantAi = (importDlg.AiProofread || importDlg.AiPreserveLayout || importDlg.AiDescribeImages)
                       && proofreader is not null;
+        bool isTextExtract = importDlg.Method == "text";
+        progressDlg.PhaseLabel = isTextExtract ? "Extracting page" : "Recognising page";
 
-        // Assign OnLoaded so the OCR task starts only after the dialog is fully
+        // Assign OnLoaded so the import task starts only after the dialog is fully
         // rendered and the modal loop is running. Starting Task.Run before ShowDialog()
         // causes a race: Complete() can call DialogResult=true before the window is
         // shown, which throws InvalidOperationException on some page counts.
@@ -736,13 +701,24 @@ public partial class MainWindow : Window
         {
             try
             {
-                var importer = new ScanMaster.Core.Import.ScannedPdfImporter();
-                var dom = importer.Import(
-                    path, opts,
-                    progress: (cur, tot) =>
-                        Dispatcher.InvokeAsync(() => progressDlg.Report(cur, tot)),
-                    onPage:   null,
-                    ct:       progressDlg.Cts.Token);
+                Document dom;
+                if (isTextExtract)
+                {
+                    dom = new ScanMaster.Core.Import.PdfImporter().Import(
+                        path, opts,
+                        progress: (cur, tot) =>
+                            Dispatcher.InvokeAsync(() => progressDlg.Report(cur, tot)));
+                }
+                else
+                {
+                    var importer = new ScanMaster.Core.Import.ScannedPdfImporter();
+                    dom = importer.Import(
+                        path, opts,
+                        progress: (cur, tot) =>
+                            Dispatcher.InvokeAsync(() => progressDlg.Report(cur, tot)),
+                        onPage:   null,
+                        ct:       progressDlg.Cts.Token);
+                }
 
                 // AI post-processing runs inside the same background task so
                 // the progress dialog stays open with per-page feedback.
@@ -852,9 +828,9 @@ public partial class MainWindow : Window
 
             // Rebuild the page with processed content and image alt
             var blocks = new List<DomBlock>();
-            if (dlg.AiPreserveLayout && result.Markdown is not null)
+            if (result.StructuredBlocks is { Count: > 0 })
             {
-                blocks.AddRange(ScanMaster.Core.Import.MarkdownImporter.ParseToBlocks(result.Markdown));
+                blocks.AddRange(result.StructuredBlocks);
             }
             else if (!string.IsNullOrEmpty(result.Text))
             {
@@ -2041,22 +2017,7 @@ public partial class MainWindow : Window
     // Help system
     // -----------------------------------------------------------------
 
-    private void ShowHelp() => ShowHelpPage("index.html");
-
-    private void ShowHelpPage(string page)
-    {
-        var helpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "help", page);
-        if (!System.IO.File.Exists(helpPath))
-            helpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "help", "index.html");
-        if (System.IO.File.Exists(helpPath))
-            System.Diagnostics.Process.Start(
-                new System.Diagnostics.ProcessStartInfo(helpPath) { UseShellExecute = true });
-        else
-            MessageBox.Show(
-                "Help files not found.\n\nPlace the 'help' folder next to ScanMaster.exe.\n" +
-                $"Expected: {System.IO.Path.Combine(AppContext.BaseDirectory, "help", "index.html")}",
-                "Help", MessageBoxButton.OK, MessageBoxImage.Information);
-    }
+    // Help is now provided by the built-in HelpDialog (F1 / Help menu).
 
     // -----------------------------------------------------------------
     // View — toolbar / statusbar toggles

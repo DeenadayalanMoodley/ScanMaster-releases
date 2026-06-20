@@ -24,6 +24,7 @@ public partial class PrintPreviewDialog : Window
         _title  = title;
         _styles = styles;
         InitializeComponent();
+        HelpDialog.BindF1(this, "saving_documents");
         Loaded  += OnLoaded;
         Closed  += OnClosed;
     }

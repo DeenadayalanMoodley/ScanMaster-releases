@@ -5,6 +5,38 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.0] — 2026-06-20
+
+### Added
+
+- **Built-in help system** — comprehensive WPF help viewer with 53 topics across 13
+  categories, accessible TreeView navigation, full-text search with match counting,
+  and FlowDocument content display. All help content is built into the application —
+  no external browser or internet connection required.
+- **Context-sensitive F1** — press F1 in any of the 27+ dialogs to jump directly to
+  the relevant help topic. Each dialog is wired via `HelpDialog.BindF1()` with a
+  `RelayHelpCommand` that opens or navigates the singleton help window.
+- **Help menu integration** — Help, Quick Start Guide, and Keyboard Shortcuts menu
+  items now open the built-in help viewer instead of launching a browser.
+
+### Fixed
+
+- **Voice selection with hacked OneCore voices** — self-contained publish now correctly
+  places the RID-specific System.Speech.dll (1.4 MB) in the app directory instead of
+  the 308 KB platform-agnostic stub. The stub did not properly bridge `SelectVoice`
+  to the COM `ISpVoice` token for OneCore voices registered under SAPI5 via registry
+  hacks. Voices like Microsoft Clara Online and Microsoft Natasha Online now work.
+- **Supertonic not appearing in speech profiles** — ONNX model files and voice styles
+  were not being copied to the correct `app\speech\supertonic\` directory during the
+  build-release process. Fixed by using the proper `build-release.ps1` workflow which
+  publishes to the `app\` subdirectory.
+- **Stale dist folder cleanup** — removed 37 orphaned DLLs and 4 stale directories
+  from the distribution root left over from previous ad-hoc publishes.
+- **PDF import dialog** — improved AI post-processing progress reporting with per-page
+  status updates and deadlock prevention via `InvokeAsync`.
+
+---
+
 ## [2.12.2] — 2026-06-18
 
 ### Fixed

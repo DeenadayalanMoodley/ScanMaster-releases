@@ -14,6 +14,7 @@ public partial class SymbolDialog : Window
     public SymbolDialog()
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "text_editing");
         Loaded += OnLoaded;
     }
 

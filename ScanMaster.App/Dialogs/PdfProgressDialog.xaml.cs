@@ -2,6 +2,8 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Threading;
 using ScanMaster.Core.Dom;
 
@@ -12,6 +14,7 @@ public partial class PdfProgressDialog : Window
     private readonly int _total;
     private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
     private readonly DispatcherTimer _timer;
+    private int _lastAnnouncedPage;
 
     // Exposed so MainWindow can cancel the background import.
     public CancellationTokenSource Cts { get; } = new();
@@ -24,6 +27,8 @@ public partial class PdfProgressDialog : Window
     // a race where Complete() sets DialogResult=true before ShowDialog() opens.
     public Action? OnLoaded { get; set; }
 
+    public string PhaseLabel { get; set; } = "Recognising page";
+
     public PdfProgressDialog(string fileName, int totalPages)
     {
         InitializeComponent();
@@ -31,13 +36,10 @@ public partial class PdfProgressDialog : Window
         FileNameLabel.Text  = fileName;
         ProgressBar.Maximum = totalPages > 0 ? totalPages : 1;
 
-        // Set all labels immediately so they're visible from the first render frame.
-        PageLabel.Text    = $"Recognising page 0 / {totalPages}";
+        PageLabel.Text    = $"Preparing page 0 / {totalPages}";
         ElapsedLabel.Text = "Elapsed: 0:00";
         EtaLabel.Text     = "Remaining: calculating…";
 
-        // Loaded fires after the window is rendered and the modal loop has started —
-        // safe to kick off the background task here.
         Loaded += (_, _) =>
         {
             CancelBtn.Focus();
@@ -45,18 +47,22 @@ public partial class PdfProgressDialog : Window
             OnLoaded?.Invoke();
         };
 
-        // Tick every second to keep elapsed / ETA current while OCR is running.
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _timer.Tick += (_, _) => RefreshTimeLabels(ProgressBar.Value, _total);
+        _timer.Tick += (_, _) =>
+        {
+            RefreshTimeLabels(ProgressBar.Value, _total);
+            UpdateAccessibleNames();
+        };
         _timer.Start();
     }
 
-    // Called from MainWindow via Dispatcher.InvokeAsync after each OCR page completes.
     public void Report(int current, int total)
     {
-        PageLabel.Text = $"Recognising page {current} / {total}";
+        PageLabel.Text = $"{PhaseLabel} {current} / {total}";
         ProgressBar.Value = current;
         RefreshTimeLabels(current, total);
+        UpdateAccessibleNames();
+        AnnounceProgress(current, total);
     }
 
     public void ReportPhase(string phase, int current, int total)
@@ -64,21 +70,26 @@ public partial class PdfProgressDialog : Window
         PageLabel.Text = $"{phase} {current} / {total}";
         ProgressBar.Maximum = total > 0 ? total : 1;
         ProgressBar.Value = current;
+        _lastAnnouncedPage = 0;
         RefreshTimeLabels(current, total);
+        UpdateAccessibleNames();
+        AnnounceProgress(current, total);
     }
 
-    // Called from MainWindow via Dispatcher.Invoke when the import finishes successfully.
     public void Complete(Document doc)
     {
         if (Cts.IsCancellationRequested)
-            return; // user cancelled just before the last page finished
+            return;
 
         _timer.Stop();
         ImportedDocument = doc;
-        PageLabel.Text = $"Done — {doc.Pages.Count} page{(doc.Pages.Count == 1 ? "" : "s")} recognised.";
+        var text = $"Done — {doc.Pages.Count} page{(doc.Pages.Count == 1 ? "" : "s")} imported.";
+        PageLabel.Text = text;
         ProgressBar.Value = _total;
         ElapsedLabel.Text = $"Elapsed: {FormatTime(_stopwatch.Elapsed)}";
         EtaLabel.Text = "Complete";
+        UpdateAccessibleNames();
+        RaiseLiveRegion(PageLabel);
         DialogResult = true;
     }
 
@@ -96,6 +107,32 @@ public partial class PdfProgressDialog : Window
     }
 
     // ------------------------------------------------------------------
+
+    private void UpdateAccessibleNames()
+    {
+        AutomationProperties.SetName(PageLabel, PageLabel.Text);
+        AutomationProperties.SetName(ElapsedLabel, ElapsedLabel.Text);
+        AutomationProperties.SetName(EtaLabel, EtaLabel.Text);
+    }
+
+    private void AnnounceProgress(int current, int total)
+    {
+        // Announce every 10 pages (or every page for small documents) so
+        // NVDA isn't overwhelmed with speech on large PDFs.
+        int interval = total <= 20 ? 1 : 10;
+        if (current == 1 || current == total || current - _lastAnnouncedPage >= interval)
+        {
+            _lastAnnouncedPage = current;
+            RaiseLiveRegion(PageLabel);
+        }
+    }
+
+    private static void RaiseLiveRegion(UIElement element)
+    {
+        var peer = UIElementAutomationPeer.FromElement(element)
+                ?? UIElementAutomationPeer.CreatePeerForElement(element);
+        peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
 
     private void RefreshTimeLabels(double current, int total)
     {

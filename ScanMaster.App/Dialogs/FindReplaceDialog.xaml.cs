@@ -54,6 +54,7 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
         CloseCommand      = new RelayCommand(_ => Close());
 
         InitializeComponent();
+        HelpDialog.BindF1(this, "find_replace");
         FindBox.Focus();
     }
 

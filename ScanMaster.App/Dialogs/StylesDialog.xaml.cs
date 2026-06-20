@@ -24,6 +24,7 @@ public partial class StylesDialog : Window
     public StylesDialog(Dictionary<string, DomStyle> styles, string? selectStyle = null)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "styles");
 
         // Deep copy so edits don't affect original until Apply/OK
         _styles = new Dictionary<string, DomStyle>(StringComparer.OrdinalIgnoreCase);

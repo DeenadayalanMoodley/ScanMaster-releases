@@ -147,6 +147,7 @@ public partial class PreferencesDialog : Window
         _db     = db;
         _speech = speech;
         InitializeComponent();
+        HelpDialog.BindF1(this, "preferences");
         BuildPages();
         LoadSettings();
         CategoryList.SelectedIndex = 0;

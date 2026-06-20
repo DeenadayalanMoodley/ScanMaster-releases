@@ -11,6 +11,7 @@ public partial class ManageBookmarksDialog : Window
     public ManageBookmarksDialog(IEnumerable<(string Name, int Page)> bookmarks)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "bookmarks");
         _bookmarks = new List<(string Name, int Page)>(bookmarks);
         Rebuild();
     }

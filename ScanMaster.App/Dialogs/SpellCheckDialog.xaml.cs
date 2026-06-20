@@ -29,6 +29,7 @@ public partial class SpellCheckDialog : Window
         _checker = checker;
         _speech  = speech;
         InitializeComponent();
+        HelpDialog.BindF1(this, "spell_check");
         Loaded += (_, _) =>
         {
             _searchFrom = _editor.Document.ContentStart;

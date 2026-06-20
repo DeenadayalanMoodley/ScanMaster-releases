@@ -21,6 +21,7 @@ public partial class ClipsDialog : Window
     public ClipsDialog(ClipStore store)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "clips");
         _store = store;
         RefreshCategories();
         RefreshList(null);

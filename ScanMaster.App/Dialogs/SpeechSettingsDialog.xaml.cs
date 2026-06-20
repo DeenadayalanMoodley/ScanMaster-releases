@@ -48,6 +48,7 @@ public partial class SpeechSettingsDialog : Window
         _speech = speech;
         _styleNames = styleNames?.ToList();
         InitializeComponent();
+        HelpDialog.BindF1(this, "speech_settings");
         Loaded += OnLoaded;
     }
 

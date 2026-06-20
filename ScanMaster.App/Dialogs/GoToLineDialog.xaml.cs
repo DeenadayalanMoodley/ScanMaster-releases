@@ -10,6 +10,7 @@ public partial class GoToLineDialog : Window
     public GoToLineDialog()
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "page_navigation");
     }
 
     private void LineBox_PreviewTextInput(object sender, TextCompositionEventArgs e)

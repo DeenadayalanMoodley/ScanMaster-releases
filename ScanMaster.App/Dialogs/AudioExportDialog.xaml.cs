@@ -14,6 +14,7 @@ public partial class AudioExportDialog : Window
     public AudioExportDialog(SpeechManager speech, PreferencesDb prefs)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "audio_export");
         Options.Initialize(speech, prefs);
     }
 

@@ -29,8 +29,7 @@
             <!-- Page counter — live region: NVDA/JAWS reads each update automatically -->
             <TextBlock x:Name="PageLabel" Text="Preparing…"
                        FontSize="13" Margin="0,0,0,8"
-                       AutomationProperties.LiveSetting="Polite"
-                       AutomationProperties.Name="Page progress" />
+                       AutomationProperties.LiveSetting="Polite" />
 
             <!-- Progress bar -->
             <ProgressBar x:Name="ProgressBar" Height="20" Minimum="0" Maximum="1"
@@ -44,12 +43,10 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" x:Name="ElapsedLabel" Text="Elapsed: 0:00"
-                           AutomationProperties.LiveSetting="Off"
-                           AutomationProperties.Name="Elapsed time" />
+                           AutomationProperties.LiveSetting="Polite" />
                 <TextBlock Grid.Column="1" x:Name="EtaLabel" Text="Remaining: calculating…"
                            HorizontalAlignment="Right"
-                           AutomationProperties.LiveSetting="Off"
-                           AutomationProperties.Name="Estimated time remaining" />
+                           AutomationProperties.LiveSetting="Polite" />
             </Grid>
 
         </StackPanel>

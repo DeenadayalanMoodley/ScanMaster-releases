@@ -31,6 +31,7 @@ public partial class AiAssistantDialog : Window
         _selectedText = selectedText;
         _prefs        = prefs;
         InitializeComponent();
+        HelpDialog.BindF1(this, "ai_assistant");
         Loaded += (_, _) =>
         {
             UpdateProviderInfo();

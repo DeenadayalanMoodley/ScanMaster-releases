@@ -57,6 +57,7 @@ public partial class ScanDialog : Window
         _prefs       = prefs;
         _proofreader = proofreader;
         InitializeComponent();
+        HelpDialog.BindF1(this, "scan_document");
         Loaded += (_, _) => OnLoaded(defaults);
         Closed += (_, _) => Cleanup();
     }

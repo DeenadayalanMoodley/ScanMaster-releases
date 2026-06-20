@@ -15,6 +15,7 @@ public partial class PageReorderDialog : Window
     public PageReorderDialog(IReadOnlyList<DomPage> pages)
     {
         InitializeComponent();
+        HelpDialog.BindF1(this, "page_management");
         _order = Enumerable.Range(0, pages.Count).ToList();
         RefreshList(pages);
     }
