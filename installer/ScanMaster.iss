@@ -84,27 +84,130 @@ Name: "tesseract"; Description: "Tesseract OCR Engine"; Types: full standard
 ; Tesseract language packs - grouped by region
 ; European - Western
 Name: "tesseract\eng"; Description: "English"; Types: full standard; Flags: fixed
-Name: "tesseract\deu"; Description: "German (deu)"; Types: fullName: "tesseract\fra"; Description: "French (fra)"; Types: fullName: "tesseract\spa"; Description: "Spanish (spa)"; Types: fullName: "tesseract\por"; Description: "Portuguese (por)"; Types: fullName: "tesseract\ita"; Description: "Italian (ita)"; Types: fullName: "tesseract\nld"; Description: "Dutch (nld)"; Types: fullName: "tesseract\cat"; Description: "Catalan (cat)"; Types: fullName: "tesseract\glg"; Description: "Galician (glg)"; Types: fullName: "tesseract\eus"; Description: "Basque (eus)"; Types: fullName: "tesseract\oci"; Description: "Occitan (oci)"; Types: fullName: "tesseract\bre"; Description: "Breton (bre)"; Types: fullName: "tesseract\cos"; Description: "Corsican (cos)"; Types: fullName: "tesseract\fry"; Description: "Western Frisian (fry)"; Types: fullName: "tesseract\ltz"; Description: "Luxembourgish (ltz)"; Types: full
+Name: "tesseract\deu"; Description: "German (deu)"; Types: full
+Name: "tesseract\fra"; Description: "French (fra)"; Types: full
+Name: "tesseract\spa"; Description: "Spanish (spa)"; Types: full
+Name: "tesseract\por"; Description: "Portuguese (por)"; Types: full
+Name: "tesseract\ita"; Description: "Italian (ita)"; Types: full
+Name: "tesseract\nld"; Description: "Dutch (nld)"; Types: full
+Name: "tesseract\cat"; Description: "Catalan (cat)"; Types: full
+Name: "tesseract\glg"; Description: "Galician (glg)"; Types: full
+Name: "tesseract\eus"; Description: "Basque (eus)"; Types: full
+Name: "tesseract\oci"; Description: "Occitan (oci)"; Types: full
+Name: "tesseract\bre"; Description: "Breton (bre)"; Types: full
+Name: "tesseract\cos"; Description: "Corsican (cos)"; Types: full
+Name: "tesseract\fry"; Description: "Western Frisian (fry)"; Types: full
+Name: "tesseract\ltz"; Description: "Luxembourgish (ltz)"; Types: full
 ; European - Northern
-Name: "tesseract\dan"; Description: "Danish (dan)"; Types: fullName: "tesseract\nor"; Description: "Norwegian (nor)"; Types: fullName: "tesseract\swe"; Description: "Swedish (swe)"; Types: fullName: "tesseract\fin"; Description: "Finnish (fin)"; Types: fullName: "tesseract\isl"; Description: "Icelandic (isl)"; Types: fullName: "tesseract\fao"; Description: "Faroese (fao)"; Types: full
+Name: "tesseract\dan"; Description: "Danish (dan)"; Types: full
+Name: "tesseract\nor"; Description: "Norwegian (nor)"; Types: full
+Name: "tesseract\swe"; Description: "Swedish (swe)"; Types: full
+Name: "tesseract\fin"; Description: "Finnish (fin)"; Types: full
+Name: "tesseract\isl"; Description: "Icelandic (isl)"; Types: full
+Name: "tesseract\fao"; Description: "Faroese (fao)"; Types: full
 ; European - Eastern
-Name: "tesseract\pol"; Description: "Polish (pol)"; Types: fullName: "tesseract\ces"; Description: "Czech (ces)"; Types: fullName: "tesseract\slk"; Description: "Slovak (slk)"; Types: fullName: "tesseract\hun"; Description: "Hungarian (hun)"; Types: fullName: "tesseract\ron"; Description: "Romanian (ron)"; Types: fullName: "tesseract\bul"; Description: "Bulgarian (bul)"; Types: fullName: "tesseract\srp"; Description: "Serbian (srp)"; Types: fullName: "tesseract\srp_latn"; Description: "Serbian Latin (srp_latn)"; Types: fullName: "tesseract\hrv"; Description: "Croatian (hrv)"; Types: fullName: "tesseract\slv"; Description: "Slovenian (slv)"; Types: fullName: "tesseract\bos"; Description: "Bosnian (bos)"; Types: fullName: "tesseract\sqi"; Description: "Albanian (sqi)"; Types: fullName: "tesseract\mkd"; Description: "Macedonian (mkd)"; Types: fullName: "tesseract\mlt"; Description: "Maltese (mlt)"; Types: fullName: "tesseract\lit"; Description: "Lithuanian (lit)"; Types: fullName: "tesseract\lav"; Description: "Latvian (lav)"; Types: fullName: "tesseract\est"; Description: "Estonian (est)"; Types: fullName: "tesseract\bel"; Description: "Belarusian (bel)"; Types: fullName: "tesseract\ukr"; Description: "Ukrainian (ukr)"; Types: fullName: "tesseract\rus"; Description: "Russian (rus)"; Types: full
+Name: "tesseract\pol"; Description: "Polish (pol)"; Types: full
+Name: "tesseract\ces"; Description: "Czech (ces)"; Types: full
+Name: "tesseract\slk"; Description: "Slovak (slk)"; Types: full
+Name: "tesseract\hun"; Description: "Hungarian (hun)"; Types: full
+Name: "tesseract\ron"; Description: "Romanian (ron)"; Types: full
+Name: "tesseract\bul"; Description: "Bulgarian (bul)"; Types: full
+Name: "tesseract\srp"; Description: "Serbian (srp)"; Types: full
+Name: "tesseract\srp_latn"; Description: "Serbian Latin (srp_latn)"; Types: full
+Name: "tesseract\hrv"; Description: "Croatian (hrv)"; Types: full
+Name: "tesseract\slv"; Description: "Slovenian (slv)"; Types: full
+Name: "tesseract\bos"; Description: "Bosnian (bos)"; Types: full
+Name: "tesseract\sqi"; Description: "Albanian (sqi)"; Types: full
+Name: "tesseract\mkd"; Description: "Macedonian (mkd)"; Types: full
+Name: "tesseract\mlt"; Description: "Maltese (mlt)"; Types: full
+Name: "tesseract\lit"; Description: "Lithuanian (lit)"; Types: full
+Name: "tesseract\lav"; Description: "Latvian (lav)"; Types: full
+Name: "tesseract\est"; Description: "Estonian (est)"; Types: full
+Name: "tesseract\bel"; Description: "Belarusian (bel)"; Types: full
+Name: "tesseract\ukr"; Description: "Ukrainian (ukr)"; Types: full
+Name: "tesseract\rus"; Description: "Russian (rus)"; Types: full
 ; European - Other
-Name: "tesseract\ell"; Description: "Greek (ell)"; Types: fullName: "tesseract\gle"; Description: "Irish (gle)"; Types: fullName: "tesseract\gla"; Description: "Scottish Gaelic (gla)"; Types: fullName: "tesseract\cym"; Description: "Welsh (cym)"; Types: fullName: "tesseract\lat"; Description: "Latin (lat)"; Types: fullName: "tesseract\epo"; Description: "Esperanto (epo)"; Types: fullName: "tesseract\enm"; Description: "English Middle (enm)"; Types: fullName: "tesseract\frm"; Description: "French Middle (frm)"; Types: fullName: "tesseract\frk"; Description: "Frankish (frk)"; Types: fullName: "tesseract\grc"; Description: "Ancient Greek (grc)"; Types: fullName: "tesseract\ita_old"; Description: "Italian Old (ita_old)"; Types: fullName: "tesseract\spa_old"; Description: "Spanish Old (spa_old)"; Types: full
+Name: "tesseract\ell"; Description: "Greek (ell)"; Types: full
+Name: "tesseract\gle"; Description: "Irish (gle)"; Types: full
+Name: "tesseract\gla"; Description: "Scottish Gaelic (gla)"; Types: full
+Name: "tesseract\cym"; Description: "Welsh (cym)"; Types: full
+Name: "tesseract\lat"; Description: "Latin (lat)"; Types: full
+Name: "tesseract\epo"; Description: "Esperanto (epo)"; Types: full
+Name: "tesseract\enm"; Description: "English Middle (enm)"; Types: full
+Name: "tesseract\frm"; Description: "French Middle (frm)"; Types: full
+Name: "tesseract\frk"; Description: "Frankish (frk)"; Types: full
+Name: "tesseract\grc"; Description: "Ancient Greek (grc)"; Types: full
+Name: "tesseract\ita_old"; Description: "Italian Old (ita_old)"; Types: full
+Name: "tesseract\spa_old"; Description: "Spanish Old (spa_old)"; Types: full
 ; Caucasus / Central Asia / Turkey
-Name: "tesseract\tur"; Description: "Turkish (tur)"; Types: fullName: "tesseract\aze"; Description: "Azerbaijani (aze)"; Types: fullName: "tesseract\kat"; Description: "Georgian (kat)"; Types: fullName: "tesseract\hye"; Description: "Armenian (hye)"; Types: fullName: "tesseract\kaz"; Description: "Kazakh (kaz)"; Types: fullName: "tesseract\kir"; Description: "Kyrgyz (kir)"; Types: fullName: "tesseract\uzb"; Description: "Uzbek (uzb)"; Types: fullName: "tesseract\tgk"; Description: "Tajik (tgk)"; Types: fullName: "tesseract\tat"; Description: "Tatar (tat)"; Types: fullName: "tesseract\mon"; Description: "Mongolian (mon)"; Types: full
+Name: "tesseract\tur"; Description: "Turkish (tur)"; Types: full
+Name: "tesseract\aze"; Description: "Azerbaijani (aze)"; Types: full
+Name: "tesseract\kat"; Description: "Georgian (kat)"; Types: full
+Name: "tesseract\hye"; Description: "Armenian (hye)"; Types: full
+Name: "tesseract\kaz"; Description: "Kazakh (kaz)"; Types: full
+Name: "tesseract\kir"; Description: "Kyrgyz (kir)"; Types: full
+Name: "tesseract\uzb"; Description: "Uzbek (uzb)"; Types: full
+Name: "tesseract\tgk"; Description: "Tajik (tgk)"; Types: full
+Name: "tesseract\tat"; Description: "Tatar (tat)"; Types: full
+Name: "tesseract\mon"; Description: "Mongolian (mon)"; Types: full
 ; Middle East / Arabic script
-Name: "tesseract\ara"; Description: "Arabic (ara)"; Types: fullName: "tesseract\heb"; Description: "Hebrew (heb)"; Types: fullName: "tesseract\fas"; Description: "Persian (fas)"; Types: fullName: "tesseract\urd"; Description: "Urdu (urd)"; Types: fullName: "tesseract\pus"; Description: "Pashto (pus)"; Types: fullName: "tesseract\div"; Description: "Dhivehi (div)"; Types: fullName: "tesseract\syr"; Description: "Syriac (syr)"; Types: fullName: "tesseract\kmr"; Description: "Kurdish Kurmanji (kmr)"; Types: fullName: "tesseract\snd"; Description: "Sindhi (snd)"; Types: fullName: "tesseract\uig"; Description: "Uyghur (uig)"; Types: full
+Name: "tesseract\ara"; Description: "Arabic (ara)"; Types: full
+Name: "tesseract\heb"; Description: "Hebrew (heb)"; Types: full
+Name: "tesseract\fas"; Description: "Persian (fas)"; Types: full
+Name: "tesseract\urd"; Description: "Urdu (urd)"; Types: full
+Name: "tesseract\pus"; Description: "Pashto (pus)"; Types: full
+Name: "tesseract\div"; Description: "Dhivehi (div)"; Types: full
+Name: "tesseract\syr"; Description: "Syriac (syr)"; Types: full
+Name: "tesseract\kmr"; Description: "Kurdish Kurmanji (kmr)"; Types: full
+Name: "tesseract\snd"; Description: "Sindhi (snd)"; Types: full
+Name: "tesseract\uig"; Description: "Uyghur (uig)"; Types: full
 ; South Asia
-Name: "tesseract\hin"; Description: "Hindi (hin)"; Types: fullName: "tesseract\ben"; Description: "Bengali (ben)"; Types: fullName: "tesseract\guj"; Description: "Gujarati (guj)"; Types: fullName: "tesseract\pan"; Description: "Punjabi (pan)"; Types: fullName: "tesseract\tam"; Description: "Tamil (tam)"; Types: fullName: "tesseract\tel"; Description: "Telugu (tel)"; Types: fullName: "tesseract\kan"; Description: "Kannada (kan)"; Types: fullName: "tesseract\mal"; Description: "Malayalam (mal)"; Types: fullName: "tesseract\ori"; Description: "Odia (ori)"; Types: fullName: "tesseract\mar"; Description: "Marathi (mar)"; Types: fullName: "tesseract\nep"; Description: "Nepali (nep)"; Types: fullName: "tesseract\sin"; Description: "Sinhala (sin)"; Types: fullName: "tesseract\asm"; Description: "Assamese (asm)"; Types: fullName: "tesseract\san"; Description: "Sanskrit (san)"; Types: fullName: "tesseract\bod"; Description: "Tibetan (bod)"; Types: fullName: "tesseract\dzo"; Description: "Dzongkha (dzo)"; Types: full
+Name: "tesseract\hin"; Description: "Hindi (hin)"; Types: full
+Name: "tesseract\ben"; Description: "Bengali (ben)"; Types: full
+Name: "tesseract\guj"; Description: "Gujarati (guj)"; Types: full
+Name: "tesseract\pan"; Description: "Punjabi (pan)"; Types: full
+Name: "tesseract\tam"; Description: "Tamil (tam)"; Types: full
+Name: "tesseract\tel"; Description: "Telugu (tel)"; Types: full
+Name: "tesseract\kan"; Description: "Kannada (kan)"; Types: full
+Name: "tesseract\mal"; Description: "Malayalam (mal)"; Types: full
+Name: "tesseract\ori"; Description: "Odia (ori)"; Types: full
+Name: "tesseract\mar"; Description: "Marathi (mar)"; Types: full
+Name: "tesseract\nep"; Description: "Nepali (nep)"; Types: full
+Name: "tesseract\sin"; Description: "Sinhala (sin)"; Types: full
+Name: "tesseract\asm"; Description: "Assamese (asm)"; Types: full
+Name: "tesseract\san"; Description: "Sanskrit (san)"; Types: full
+Name: "tesseract\bod"; Description: "Tibetan (bod)"; Types: full
+Name: "tesseract\dzo"; Description: "Dzongkha (dzo)"; Types: full
 ; East Asia
-Name: "tesseract\chi_sim"; Description: "Chinese Simplified (chi_sim)"; Types: fullName: "tesseract\chi_tra"; Description: "Chinese Traditional (chi_tra)"; Types: fullName: "tesseract\jpn"; Description: "Japanese (jpn)"; Types: fullName: "tesseract\kor"; Description: "Korean (kor)"; Types: full
+Name: "tesseract\chi_sim"; Description: "Chinese Simplified (chi_sim)"; Types: full
+Name: "tesseract\chi_tra"; Description: "Chinese Traditional (chi_tra)"; Types: full
+Name: "tesseract\jpn"; Description: "Japanese (jpn)"; Types: full
+Name: "tesseract\kor"; Description: "Korean (kor)"; Types: full
 ; Southeast Asia
-Name: "tesseract\tha"; Description: "Thai (tha)"; Types: fullName: "tesseract\vie"; Description: "Vietnamese (vie)"; Types: fullName: "tesseract\mya"; Description: "Burmese (mya)"; Types: fullName: "tesseract\khm"; Description: "Khmer (khm)"; Types: fullName: "tesseract\lao"; Description: "Lao (lao)"; Types: fullName: "tesseract\ind"; Description: "Indonesian (ind)"; Types: fullName: "tesseract\msa"; Description: "Malay (msa)"; Types: fullName: "tesseract\fil"; Description: "Filipino (fil)"; Types: fullName: "tesseract\jav"; Description: "Javanese (jav)"; Types: fullName: "tesseract\sun"; Description: "Sundanese (sun)"; Types: fullName: "tesseract\ceb"; Description: "Cebuano (ceb)"; Types: full
+Name: "tesseract\tha"; Description: "Thai (tha)"; Types: full
+Name: "tesseract\vie"; Description: "Vietnamese (vie)"; Types: full
+Name: "tesseract\mya"; Description: "Burmese (mya)"; Types: full
+Name: "tesseract\khm"; Description: "Khmer (khm)"; Types: full
+Name: "tesseract\lao"; Description: "Lao (lao)"; Types: full
+Name: "tesseract\ind"; Description: "Indonesian (ind)"; Types: full
+Name: "tesseract\msa"; Description: "Malay (msa)"; Types: full
+Name: "tesseract\fil"; Description: "Filipino (fil)"; Types: full
+Name: "tesseract\jav"; Description: "Javanese (jav)"; Types: full
+Name: "tesseract\sun"; Description: "Sundanese (sun)"; Types: full
+Name: "tesseract\ceb"; Description: "Cebuano (ceb)"; Types: full
 ; Africa
-Name: "tesseract\afr"; Description: "Afrikaans (afr)"; Types: fullName: "tesseract\amh"; Description: "Amharic (amh)"; Types: fullName: "tesseract\swa"; Description: "Swahili (swa)"; Types: fullName: "tesseract\yor"; Description: "Yoruba (yor)"; Types: fullName: "tesseract\tir"; Description: "Tigrinya (tir)"; Types: fullName: "tesseract\hat"; Description: "Haitian Creole (hat)"; Types: full
+Name: "tesseract\afr"; Description: "Afrikaans (afr)"; Types: full
+Name: "tesseract\amh"; Description: "Amharic (amh)"; Types: full
+Name: "tesseract\swa"; Description: "Swahili (swa)"; Types: full
+Name: "tesseract\yor"; Description: "Yoruba (yor)"; Types: full
+Name: "tesseract\tir"; Description: "Tigrinya (tir)"; Types: full
+Name: "tesseract\hat"; Description: "Haitian Creole (hat)"; Types: full
 ; Pacific / Other
-Name: "tesseract\mri"; Description: "Maori (mri)"; Types: fullName: "tesseract\ton"; Description: "Tonga (ton)"; Types: fullName: "tesseract\iku"; Description: "Inuktitut (iku)"; Types: fullName: "tesseract\chr"; Description: "Cherokee (chr)"; Types: fullName: "tesseract\yid"; Description: "Yiddish (yid)"; Types: full
+Name: "tesseract\mri"; Description: "Maori (mri)"; Types: full
+Name: "tesseract\ton"; Description: "Tonga (ton)"; Types: full
+Name: "tesseract\iku"; Description: "Inuktitut (iku)"; Types: full
+Name: "tesseract\chr"; Description: "Cherokee (chr)"; Types: full
+Name: "tesseract\yid"; Description: "Yiddish (yid)"; Types: full
 ; -- ffmpeg for audio export ------------------------------------------------
 Name: "ffmpeg"; Description: "ffmpeg - audio export to MP3, M4A, M4B, FLAC, OGG (~195 MB)"; Types: full
 
