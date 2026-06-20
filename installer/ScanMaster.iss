@@ -1,5 +1,5 @@
 ; ScanMaster Inno Setup Installer Script
-; Requires Inno Setup 6.2+
+; Requires Inno Setup 7+
 ;
 ; Build:  iscc installer\ScanMaster.iss
 ; Input:  dist\ScanMaster\  (produced by build-release.ps1)
@@ -49,8 +49,6 @@ VersionInfoProductVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Setup
 VersionInfoProductName={#MyAppName}
-WizardImageFile=compiler:WizModernImage-IS.bmp
-WizardSmallImageFile=compiler:WizModernSmallImage-IS.bmp
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
