@@ -178,7 +178,8 @@ An Inno Setup installer script is included at `installer/ScanMaster.iss`. It sup
 - **Portable installation** to any folder with no registry writes or shortcuts
 - **Optional components** via checkboxes:
   - Supertonic Neural TTS (offline neural voices, ~394 MB)
-  - Tesseract OCR Engine with English language pack (~228 MB)
+  - PaddleOCR engine (models download on first use)
+  - Tesseract OCR Engine with 100+ language packs (grouped by region)
   - ffmpeg for audio export (~195 MB)
   - Pandoc for DOC/ODT import
   - Spell check dictionaries (17 locales, ~37 MB)
