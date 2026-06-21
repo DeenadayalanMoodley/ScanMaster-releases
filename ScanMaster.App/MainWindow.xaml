@@ -317,6 +317,11 @@
                     <MenuItem Header="Rate (_Absolute)…"   Click="SapiRateAbs_Click"   AutomationProperties.Name="Insert SAPI absolute rate tag"/>
                     <MenuItem Header="Pitch (Absolu_te)…"  Click="SapiPitchAbs_Click"  AutomationProperties.Name="Insert SAPI absolute pitch tag"/>
                     <MenuItem Header="Vo_lume (Relative)…" Click="SapiVolumeRel_Click" AutomationProperties.Name="Insert SAPI relative volume tag"/>
+                    <Separator />
+                    <MenuItem Header="Find _Next Quoted Text"     InputGestureText="Alt+Q"       Click="FindNextQuoted_Click"
+                              AutomationProperties.Name="Find next quoted text and select it" />
+                    <MenuItem Header="Find Pre_vious Quoted Text" InputGestureText="Alt+Shift+Q" Click="FindPrevQuoted_Click"
+                              AutomationProperties.Name="Find previous quoted text and select it" />
                 </MenuItem>
                 <Separator />
                 <MenuItem Header="Save as A_udio…"          Command="{Binding SaveAsAudioCommand}"

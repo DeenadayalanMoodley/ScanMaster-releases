@@ -5,6 +5,44 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.5] — 2026-06-21
+
+### Fixed
+
+- **SAPI tags spoken as text during Read All.** The styled-speech path
+  (`SpeakStyledAsync`) bypassed the SAPI-tag detector. `Read All` / `Read
+  from Cursor` now route through `SpeakAsync` (which converts SAPI 5 XML
+  to SSML) whenever the text contains any `<voice|rate|volume|pitch|
+  silence|emph|spell>` tag.
+- **Undo/redo did nothing in opened documents.** Programmatic document
+  loading (`fd.Blocks.Clear()` + `RenderPageRange`) was populating the
+  WPF undo stack with every page load and every scroll extension. The
+  three load/extend sites in `DocumentView` now toggle
+  `IsUndoEnabled = false` around the mutation, leaving the user's undo
+  stack empty until they actually edit.
+- **Menu shortcut text still blank for many items.** `SyncMenuShortcuts`
+  ran in the constructor before WPF resolved `{Binding NewDocumentCommand}`
+  etc., so `mi.Command` was null and no shortcut was attached. It now
+  runs after `Loaded`. Additionally it no longer blanks out
+  `InputGestureText` from XAML for features with no KM chord.
+
+### Added
+
+- **Speech ▸ SAPI Tags ▸ Find Next / Previous Quoted Text** —
+  navigates to and selects the next/previous quoted passage (handles
+  ASCII `"…"`, curly `“…”`, French `«…»`, single curly
+  `‘…’`). Useful for assigning a per-character voice in
+  dialogues. Default chords `Alt+Q` / `Alt+Shift+Q`.
+
+### Pending
+
+- Combined Find / Find-and-Replace / Go-to tabbed dialog (Word-style)
+  with selectable navigation type — page, bookmark, comment,
+  footnote, endnote, headings 1–6, headers, footers — that retargets
+  Next/Previous Page commands. Deferred to a follow-up release.
+
+---
+
 ## [2.13.4] — 2026-06-21
 
 ### Fixed

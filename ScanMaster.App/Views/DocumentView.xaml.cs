@@ -295,21 +295,27 @@ public partial class DocumentView : UserControl
         if (_contBufferEnd - _contBufferStart >= MaxBufferedPages) return; // buffer full — load on demand
 
         var fd = DocEditor.Document;
-        bool pageBoundary = fd.Blocks.Count > 0;
-        bool firstOfPage  = true;
-        int  perPage      = 0;
-        foreach (var block in page.Blocks)
+        bool prevUndo = DocEditor.IsUndoEnabled;
+        DocEditor.IsUndoEnabled = false;
+        try
         {
-            var para = BuildFlowParagraph(block);
-            if (para is null) continue;
-            if (pageBoundary && firstOfPage)
-                ApplyPageBoundary(para);
-            firstOfPage = false;
-            fd.Blocks.Add(para);
-            perPage++;
+            bool pageBoundary = fd.Blocks.Count > 0;
+            bool firstOfPage  = true;
+            int  perPage      = 0;
+            foreach (var block in page.Blocks)
+            {
+                var para = BuildFlowParagraph(block);
+                if (para is null) continue;
+                if (pageBoundary && firstOfPage)
+                    ApplyPageBoundary(para);
+                firstOfPage = false;
+                fd.Blocks.Add(para);
+                perPage++;
+            }
+            _pageFdBlockCounts.Add(perPage);
+            _contBufferEnd++;
         }
-        _pageFdBlockCounts.Add(perPage);
-        _contBufferEnd++;
+        finally { DocEditor.IsUndoEnabled = prevUndo; }
     }
 
     public void SaveCurrentPage()
@@ -340,20 +346,27 @@ public partial class DocumentView : UserControl
         // Replacing DocEditor.Document invalidates NVDA's ITextProvider reference,
         // causing the screen reader to lose caret tracking after the first switch.
         var fd = DocEditor.Document;
-        fd.Blocks.Clear();
-        _pageFdBlockCounts.Clear();
-        fd.FontFamily = new FontFamily("Times New Roman");
-        fd.FontSize   = 12;
+        // Disable undo during the programmatic document load so the user's undo stack
+        // starts empty (otherwise Ctrl+Z would walk back through every Block insertion).
+        bool prevUndo = DocEditor.IsUndoEnabled;
+        DocEditor.IsUndoEnabled = false;
+        try
+        {
+            fd.Blocks.Clear();
+            _pageFdBlockCounts.Clear();
+            fd.FontFamily = new FontFamily("Times New Roman");
+            fd.FontSize   = 12;
 
-        int totalPages = _model.Dom.Pages.Count;
-        // Decide how many pages fit under the block cap starting from page 0.
-        int initialEnd = DecideWindowEnd(0, totalPages);
-        Core.Logging.AppLogger.Info("Render", "LoadContinuousView: {0} total pages, rendering first {1}",
-            totalPages, initialEnd);
-        _contBufferStart = 0;
-        _contBufferEnd   = 0;
-        RenderPageRange(fd, 0, initialEnd, addLeadingSeparator: false);
-        _contBufferEnd   = initialEnd;
+            int totalPages = _model.Dom.Pages.Count;
+            int initialEnd = DecideWindowEnd(0, totalPages);
+            Core.Logging.AppLogger.Info("Render", "LoadContinuousView: {0} total pages, rendering first {1}",
+                totalPages, initialEnd);
+            _contBufferStart = 0;
+            _contBufferEnd   = 0;
+            RenderPageRange(fd, 0, initialEnd, addLeadingSeparator: false);
+            _contBufferEnd   = initialEnd;
+        }
+        finally { DocEditor.IsUndoEnabled = prevUndo; }
 
         var firstTextPos = fd.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
         if (firstTextPos is not null)
@@ -481,12 +494,18 @@ public partial class DocumentView : UserControl
             pageIndex, newStart, newEnd);
         DocEditor.ResetStyleTracking();
         var fd = DocEditor.Document;
-        fd.Blocks.Clear();
-        _pageFdBlockCounts.Clear();
-        _contBufferStart = newStart;
-        _contBufferEnd   = newStart;
-        RenderPageRange(fd, newStart, newEnd, addLeadingSeparator: false);
-        _contBufferEnd   = newEnd;
+        bool prevUndo = DocEditor.IsUndoEnabled;
+        DocEditor.IsUndoEnabled = false;
+        try
+        {
+            fd.Blocks.Clear();
+            _pageFdBlockCounts.Clear();
+            _contBufferStart = newStart;
+            _contBufferEnd   = newStart;
+            RenderPageRange(fd, newStart, newEnd, addLeadingSeparator: false);
+            _contBufferEnd   = newEnd;
+        }
+        finally { DocEditor.IsUndoEnabled = prevUndo; }
 
         UpdateSlider();
     }

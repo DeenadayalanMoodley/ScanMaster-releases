@@ -34,3 +34,7 @@ tools-src/cache/
 # Inno Setup build output (large installer .exe files)
 installer/Output/
 
+
+# Temporary publish output from manual dotnet publish
+publish-tmp/
+

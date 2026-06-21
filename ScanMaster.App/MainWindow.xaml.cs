@@ -2740,6 +2740,83 @@ public partial class MainWindow : Window
     private void SapiPitchAbs_Click (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.PitchAbs);
     private void SapiVolumeRel_Click(object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.VolumeRel);
 
+    // Find next/previous quoted text in the editor and select it.
+    // Handles ", ', curly quotes ("...""...""..."), and «». Selecting the
+    // quoted text lets the user assign a per-character voice via the Styles
+    // pane or SAPI voice tag.
+    private void FindNextQuoted_Click(object s, RoutedEventArgs e) => FindQuoted(forward: true);
+    private void FindPrevQuoted_Click(object s, RoutedEventArgs e) => FindQuoted(forward: false);
+
+    private static readonly System.Text.RegularExpressions.Regex QuotedRx =
+        new System.Text.RegularExpressions.Regex(
+            @"[\u201c\u201d][^\u201c\u201d
+]+[\u201c\u201d]|\u00ab[^\u00bb
+]+\u00bb|""[^""
+]+""|[\u2018\u2019][^\u2018\u2019
+]+[\u2018\u2019]",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private void FindQuoted(bool forward)
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var doc = editor.Document;
+        var fullRange = new System.Windows.Documents.TextRange(doc.ContentStart, doc.ContentEnd);
+        var text = fullRange.Text;
+        if (string.IsNullOrEmpty(text)) return;
+
+        // Map caret to text-offset by counting characters before caret position.
+        var caretRange = new System.Windows.Documents.TextRange(doc.ContentStart, editor.CaretPosition ?? doc.ContentStart);
+        int caretOffset = caretRange.Text.Length;
+
+        var matches = QuotedRx.Matches(text);
+        System.Text.RegularExpressions.Match? target = null;
+        if (forward)
+        {
+            foreach (System.Text.RegularExpressions.Match m in matches)
+                if (m.Index >= caretOffset) { target = m; break; }
+        }
+        else
+        {
+            foreach (System.Text.RegularExpressions.Match m in matches)
+                if (m.Index + m.Length < caretOffset) target = m; else break;
+        }
+        if (target is null)
+        {
+            StatusFile.Text = forward ? "No more quoted text." : "No earlier quoted text.";
+            return;
+        }
+
+        // Convert match offsets back to TextPointers by walking from ContentStart.
+        var start = OffsetToPointer(doc.ContentStart, target.Index);
+        var end   = OffsetToPointer(doc.ContentStart, target.Index + target.Length);
+        if (start is null || end is null) return;
+        editor.Selection.Select(start, end);
+        editor.Focus();
+        start.Paragraph?.BringIntoView();
+        StatusFile.Text = $"Quoted: {target.Value}";
+    }
+
+    private static System.Windows.Documents.TextPointer? OffsetToPointer(
+        System.Windows.Documents.TextPointer start, int targetOffset)
+    {
+        int counted = 0;
+        var pos = start;
+        while (pos is not null)
+        {
+            if (pos.GetPointerContext(System.Windows.Documents.LogicalDirection.Forward)
+                == System.Windows.Documents.TextPointerContext.Text)
+            {
+                var run = pos.GetTextInRun(System.Windows.Documents.LogicalDirection.Forward);
+                if (counted + run.Length >= targetOffset)
+                    return pos.GetPositionAtOffset(targetOffset - counted, System.Windows.Documents.LogicalDirection.Forward);
+                counted += run.Length;
+            }
+            pos = pos.GetNextContextPosition(System.Windows.Documents.LogicalDirection.Forward);
+        }
+        return null;
+    }
+
     private void InsertSapiTag(Dialogs.SapiTagType tagType)
     {
         var editor = ActiveEditor;
@@ -2883,7 +2960,10 @@ public partial class MainWindow : Window
         // All other features are dispatched via PreviewKeyDown (see
         // MainWindow_PreviewKeyDown), so no InputBindings needed for them.
 
-        SyncMenuShortcuts();
+        if (IsLoaded)
+            SyncMenuShortcuts();
+        else
+            Loaded += (_, _) => SyncMenuShortcuts();
     }
 
     // ----------------------------------------------------------------
@@ -2936,7 +3016,11 @@ public partial class MainWindow : Window
 
         if (feature is null) return;
         var chord = _keyboard.GetChord(feature);
-        mi.InputGestureText = ChordToDisplay(chord);
+        // Do not blank out the static InputGestureText (set in XAML) when no
+        // chord is bound; many menu items have no default chord, and clearing
+        // their gesture would hide useful info for ones we DID set in XAML.
+        if (!string.IsNullOrEmpty(chord))
+            mi.InputGestureText = ChordToDisplay(chord);
     }
 
     private static string ChordToDisplay(string chord)
@@ -4162,7 +4246,13 @@ public partial class MainWindow : Window
 
         AttachHighlighter(editor, startPos);
         _speechState = SpeechState.Speaking;
-        FireAndForget(_speech.SpeakStyledAsync(fullText, styledBlocks));
+        // If the text contains SAPI 5 XML tags (inserted via the SAPI Tags menu),
+        // route through plain SpeakAsync so the SAPI->SSML converter runs and the
+        // tags drive prosody/voice changes instead of being spoken literally.
+        if (ScanMaster.Core.Speech.SpeechTagHelper_Public.ContainsSapiTags(fullText))
+            FireAndForget(_speech.SpeakAsync(fullText));
+        else
+            FireAndForget(_speech.SpeakStyledAsync(fullText, styledBlocks));
     }
 
     /// <summary>

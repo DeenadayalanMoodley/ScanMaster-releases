@@ -19,6 +19,11 @@ using System.Text.RegularExpressions;
 
 namespace ScanMaster.Core.Speech;
 
+public static class SpeechTagHelper_Public
+{
+    public static bool ContainsSapiTags(string text) => SpeechTagHelper.ContainsSapiTags(text);
+}
+
 internal static class SpeechTagHelper
 {
     // Matches any SAPI 5 opening tag, self-closing tag, or closing tag.
