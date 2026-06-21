@@ -202,6 +202,9 @@
                 </MenuItem>
                 <Separator />
                 <MenuItem Header="St_yles" AutomationProperties.Name="Styles submenu">
+                    <MenuItem Header="_Apply Style…" InputGestureText="Ctrl+Shift+S" Command="{Binding ApplyStyleFocusCommand}"
+                              AutomationProperties.Name="Apply style — focus the style picker" />
+                    <Separator />
                     <MenuItem Header="N_ormal"     InputGestureText="Ctrl+Alt+0" Command="{Binding ApplyHeadingCommand}" CommandParameter="0" />
                     <MenuItem Header="Heading _1"  InputGestureText="Ctrl+Alt+1" Command="{Binding ApplyHeadingCommand}" CommandParameter="1" />
                     <MenuItem Header="Heading _2"  InputGestureText="Ctrl+Alt+2" Command="{Binding ApplyHeadingCommand}" CommandParameter="2" />
@@ -310,6 +313,10 @@
                     <MenuItem Header="_Silence…"  Click="SapiSilence_Click"  AutomationProperties.Name="Insert SAPI silence tag"/>
                     <MenuItem Header="_Emphasis…" Click="SapiEmphasis_Click" AutomationProperties.Name="Insert SAPI emphasis tag"/>
                     <MenuItem Header="Spell _Out…" Click="SapiSpell_Click"   AutomationProperties.Name="Insert SAPI spell-out tag"/>
+                    <Separator />
+                    <MenuItem Header="Rate (_Absolute)…"   Click="SapiRateAbs_Click"   AutomationProperties.Name="Insert SAPI absolute rate tag"/>
+                    <MenuItem Header="Pitch (Absolu_te)…"  Click="SapiPitchAbs_Click"  AutomationProperties.Name="Insert SAPI absolute pitch tag"/>
+                    <MenuItem Header="Vo_lume (Relative)…" Click="SapiVolumeRel_Click" AutomationProperties.Name="Insert SAPI relative volume tag"/>
                 </MenuItem>
                 <Separator />
                 <MenuItem Header="Save as A_udio…"          Command="{Binding SaveAsAudioCommand}"

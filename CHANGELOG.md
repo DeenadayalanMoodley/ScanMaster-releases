@@ -5,6 +5,37 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.3] — 2026-06-21
+
+### Fixed
+
+- **NVDA repeats status bar** — `NVDA+End` was reading the composed status
+  twice (once as the bar's UIA Name, then again from each child item). The
+  composed-Name path is removed; NVDA now reads each child once.
+- **SAPI tags rendered as text** — `Speech ▸ SAPI Tags` markers (e.g.
+  `<rate speed="5">…</rate>`) were spoken literally because the SAPI 5
+  XML was passed to `SpeakSsmlAsync` (which accepts only SSML). SAPI tags
+  are now converted to SSML before synthesis.
+- **Apply-Style picker shortcut** — `Ctrl+Shift+S` now focuses the toolbar's
+  Apply-Styles combo. A new `Format ▸ Styles ▸ Apply Style…` menu entry
+  exposes it; the combo itself was never removed.
+
+### Added
+
+- **Format ▸ Styles ▸ Apply Style…** (`Ctrl+Shift+S`) — moves focus to the
+  toolbar's style combo and opens its dropdown.
+- **Editor context menu ▸ Styles submenu** — right-clicking in the document
+  now offers a Styles submenu listing every defined style for one-click apply.
+- **Relative / absolute SAPI tag variants** — `Speech ▸ SAPI Tags` and the
+  editor context menu now offer **Rate (Absolute)**, **Pitch (Absolute)**, and
+  **Volume (Relative)** alongside the existing relative rate/pitch and
+  absolute volume tags. New attributes: `absspeed`, `absmiddle`, `relativeLevel`.
+- **Keyboard Manager** now lists every menu-driven feature (60+ new entries
+  across View, Edit, Insert, Format, Pages, Speech, Scan, Tools). Items that
+  shipped without a default chord can now be assigned a shortcut.
+
+---
+
 ## [2.13.2] — 2026-06-21
 
 ### Changed

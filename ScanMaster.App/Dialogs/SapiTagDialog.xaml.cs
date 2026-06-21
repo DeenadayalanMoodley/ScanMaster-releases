@@ -19,7 +19,7 @@ using ScanMaster.Core.Logging;
 
 namespace ScanMaster.App.Dialogs;
 
-public enum SapiTagType { Voice, Rate, Volume, Pitch, Silence, Emphasis, Spell }
+public enum SapiTagType { Voice, Rate, Volume, Pitch, Silence, Emphasis, Spell, RateAbs, PitchAbs, VolumeRel }
 
 public partial class SapiTagDialog : Window
 {
@@ -139,6 +139,21 @@ public partial class SapiTagDialog : Window
                     Margin = new Thickness(0, 2, 0, 0),
                 });
                 break;
+
+            case SapiTagType.RateAbs:
+                ParamGroup.Header = "Rate (absolute speed)";
+                BuildSlider(-10, 10, 0, "Absolute speed: {0}", tick: 1);
+                break;
+
+            case SapiTagType.PitchAbs:
+                ParamGroup.Header = "Pitch (absolute)";
+                BuildSlider(-10, 10, 0, "Absolute pitch: {0}", tick: 1);
+                break;
+
+            case SapiTagType.VolumeRel:
+                ParamGroup.Header = "Volume (relative, -100..+100)";
+                BuildSlider(-100, 100, 0, "Relative level: {0}", tick: 10);
+                break;
         }
     }
 
@@ -203,6 +218,18 @@ public partial class SapiTagDialog : Window
             case SapiTagType.Spell:
                 return $"<spell>{text}</spell>";
 
+            case SapiTagType.RateAbs:
+                var aspeed = _slider is not null ? (int)_slider.Value : 0;
+                return $"<rate absspeed=\"{aspeed}\">{text}</rate>";
+
+            case SapiTagType.PitchAbs:
+                var apitch = _slider is not null ? (int)_slider.Value : 0;
+                return $"<pitch absmiddle=\"{apitch}\">{text}</pitch>";
+
+            case SapiTagType.VolumeRel:
+                var rvol = _slider is not null ? (int)_slider.Value : 0;
+                return $"<volume relativeLevel=\"{rvol}\">{text}</volume>";
+
             default:
                 return text;
         }
@@ -242,6 +269,9 @@ public partial class SapiTagDialog : Window
         SapiTagType.Silence  => "Silence",
         SapiTagType.Emphasis => "Emphasis",
         SapiTagType.Spell    => "Spell Out",
+        SapiTagType.RateAbs  => "Rate (Absolute)",
+        SapiTagType.PitchAbs => "Pitch (Absolute)",
+        SapiTagType.VolumeRel => "Volume (Relative)",
         _                    => t.ToString(),
     };
 }

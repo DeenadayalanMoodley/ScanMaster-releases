@@ -106,7 +106,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         // Chunking is skipped in this path — splitting mid-tag would break the XML.
         if (SpeechTagHelper.ContainsSapiTags(text))
         {
-            await SpeakSsmlAsync(SpeechTagHelper.ToSapiSpeak(text), ct).ConfigureAwait(false);
+            await SpeakSsmlAsync(SpeechTagHelper.ToSsml(text), ct).ConfigureAwait(false);
             return;
         }
 

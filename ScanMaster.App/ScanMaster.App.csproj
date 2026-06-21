@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.13.2</Version>
-    <AssemblyVersion>2.13.2.0</AssemblyVersion>
-    <FileVersion>2.13.2.0</FileVersion>
+    <Version>2.13.3</Version>
+    <AssemblyVersion>2.13.3.0</AssemblyVersion>
+    <FileVersion>2.13.3.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->

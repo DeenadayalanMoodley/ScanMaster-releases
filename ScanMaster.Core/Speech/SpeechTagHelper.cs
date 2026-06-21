@@ -28,9 +28,9 @@ internal static class SpeechTagHelper
 
     // Per-tag attribute patterns.
     private static readonly Regex _nameRe   = new(@"Name=([^;"">\r\n]+)",   RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex _speedRe  = new(@"speed=""?(-?\d+)""?",   RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex _levelRe  = new(@"level=""?(\d+)""?",     RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex _middleRe = new(@"middle=""?(-?\d+)""?",  RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex _speedRe  = new(@"(?:abs)?speed=""?(-?\d+)""?",        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex _levelRe  = new(@"(?:relative)?[Ll]evel=""?(-?\d+)""?", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex _middleRe = new(@"(?:abs)?middle=""?(-?\d+)""?",       RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex _msecRe   = new(@"msec=""?(\d+)""?",      RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public static bool ContainsSapiTags(string text) => _tagRe.IsMatch(text);
@@ -119,7 +119,9 @@ internal static class SpeechTagHelper
         }
         if (inner.StartsWith("volume"))
         {
-            int lvl = Math.Clamp(ParseInt(_levelRe, sapiTag, 100), 0, 100);
+            int raw = ParseInt(_levelRe, sapiTag, 100);
+            // SAPI relativeLevel is -100..+100 around current; map to 0..100 for SSML.
+            int lvl = raw < 0 ? Math.Clamp(100 + raw, 0, 100) : Math.Clamp(raw, 0, 100);
             return $"<prosody volume=\"{lvl}%\">";
         }
         if (inner.StartsWith("pitch"))

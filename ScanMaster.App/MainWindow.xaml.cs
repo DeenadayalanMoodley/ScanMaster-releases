@@ -440,21 +440,10 @@ public partial class MainWindow : Window
         foreach (var p in _prefs.GetRecentFiles())
             AddRecentFile(p);
 
-        // Keep the StatusBar's UIA Name in sync with all status text fields so
-        // NVDA+End (read status bar) always reads the full current status.
-        var textProp = System.ComponentModel.DependencyPropertyDescriptor
-            .FromProperty(System.Windows.Controls.TextBlock.TextProperty,
-                          typeof(System.Windows.Controls.TextBlock));
-        foreach (var tb in new[]
-            { StatusPage, StatusLineCol, StatusStyle, StatusWords, StatusSpeech, StatusFile })
-        {
-            var captured = tb;
-            textProp.AddValueChanged(captured, (_, _) => UpdateStatusBarName());
-        }
-        // The custom StatusBar peer reads this to expose the live status text as
-        // its UIA Name (so NVDA+End reads the current status).
-        MainStatusBar.StatusTextProvider = ComposeStatusText;
-        UpdateStatusBarName();
+        // NVDA's "report status bar" walks the status bar's children for text.
+        // We deliberately do NOT also expose a composed Name on the bar itself;
+        // doing so caused NVDA+End to read the full status TWICE (once from the
+        // Name, then again from each child item).
 
         // Styles task pane wiring.
         StylesPaneCtrl.ApplyStyleRequested  += name => { ApplyNamedStyle(name); ActiveEditor?.Focus(); };
@@ -474,11 +463,6 @@ public partial class MainWindow : Window
         => string.Join(", ", new[]
             { StatusPage.Text, StatusLineCol.Text, StatusStyle.Text, StatusWords.Text, StatusSpeech.Text, StatusFile.Text }
             .Where(t => !string.IsNullOrWhiteSpace(t)));
-
-    private void UpdateStatusBarName()
-    {
-        System.Windows.Automation.AutomationProperties.SetName(MainStatusBar, ComposeStatusText());
-    }
 
     /// <summary>Speak the composed status text — an in-app fallback for NVDA+End
     /// that works regardless of the screen reader's status-bar heuristics.</summary>
@@ -1849,6 +1833,28 @@ public partial class MainWindow : Window
         menu.Items.Add(Action("AutoCorrect _Options…", (_, _) => ShowAutocorrect(), "AutoCorrect options"));
         menu.Items.Add(new Separator());
 
+        // Styles submenu - lists all available styles for quick apply.
+        var stylesSub = new MenuItem { Header = "St_yles" };
+        AutomationProperties.SetName(stylesSub, "Styles submenu");
+        stylesSub.SubmenuOpened += (_, _) =>
+        {
+            stylesSub.Items.Clear();
+            var model = ActiveModel;
+            if (model is null) return;
+            foreach (var st in model.Dom.Styles.OrderBy(s => s.Key))
+            {
+                var name = st.Key;
+                var mi = new MenuItem { Header = name };
+                AutomationProperties.SetName(mi, "Apply style " + name);
+                mi.Click += (_, _) => { ApplyNamedStyle(name); editor.Focus(); };
+                stylesSub.Items.Add(mi);
+            }
+            if (stylesSub.Items.Count == 0)
+                stylesSub.Items.Add(new MenuItem { Header = "(No styles)", IsEnabled = false });
+        };
+        menu.Items.Add(stylesSub);
+        menu.Items.Add(new Separator());
+
         var sapi = new MenuItem { Header = "S_API Tags" };
         AutomationProperties.SetName(sapi, "SAPI tags submenu");
         sapi.Items.Add(Action("_Voice…",     SapiVoice_Click,    "Insert SAPI voice tag"));
@@ -1858,6 +1864,10 @@ public partial class MainWindow : Window
         sapi.Items.Add(Action("_Silence…",   SapiSilence_Click,  "Insert SAPI silence tag"));
         sapi.Items.Add(Action("_Emphasis…",  SapiEmphasis_Click, "Insert SAPI emphasis tag"));
         sapi.Items.Add(Action("Spell _Out…", SapiSpell_Click,    "Insert SAPI spell-out tag"));
+        sapi.Items.Add(new Separator());
+        sapi.Items.Add(Action("Rate (_Absolute)…",   SapiRateAbs_Click,   "Insert SAPI absolute rate tag"));
+        sapi.Items.Add(Action("Pitch (Absolu_te)…",  SapiPitchAbs_Click,  "Insert SAPI absolute pitch tag"));
+        sapi.Items.Add(Action("Vo_lume (Relative)…", SapiVolumeRel_Click, "Insert SAPI relative volume tag"));
         menu.Items.Add(sapi);
 
         // Enable "Add selection" only when there is a selection at open time.
@@ -2615,6 +2625,9 @@ public partial class MainWindow : Window
     private void SapiSilence_Click (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Silence);
     private void SapiEmphasis_Click(object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Emphasis);
     private void SapiSpell_Click   (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Spell);
+    private void SapiRateAbs_Click  (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.RateAbs);
+    private void SapiPitchAbs_Click (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.PitchAbs);
+    private void SapiVolumeRel_Click(object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.VolumeRel);
 
     private void InsertSapiTag(Dialogs.SapiTagType tagType)
     {
