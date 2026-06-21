@@ -57,6 +57,7 @@ public partial class MainWindow : Window
     private KeyboardManager?            _keyboard;
     private CancellationTokenSource?    _speechCts;
     private FindReplaceDialog?          _findDlg;
+    private string _navigationTarget = "Page";
     private int _speechRate   = 200;
     private int _speechVolume = 100;
     private int _speechPitch  = 0;
@@ -321,8 +322,8 @@ public partial class MainWindow : Window
         MovePageDownCommand     = Cmd(_ => PageMove(+1));
         ReorderPagesCommand     = Cmd(_ => PageReorder());
         FirstPageCommand        = Cmd(_ => GoToPage(0));
-        PrevPageCommand         = Cmd(_ => GoToPage(ActiveView?.CurrentPageIndex - 1 ?? 0));
-        NextPageCommand         = Cmd(_ => GoToPage(ActiveView?.CurrentPageIndex + 1 ?? 0));
+        PrevPageCommand         = Cmd(_ => NavigateBy(_navigationTarget, -1));
+        NextPageCommand         = Cmd(_ => NavigateBy(_navigationTarget, +1));
         LastPageCommand         = Cmd(_ => GoToPage((ActiveModel?.Dom.Pages.Count ?? 1) - 1));
         SetPageMarkerCommand    = Cmd(_ => SetPageMarker());
         // Speech
@@ -1341,13 +1342,81 @@ public partial class MainWindow : Window
     // Find / Replace
     // -----------------------------------------------------------------
 
-    private void ShowFindReplace(bool replaceMode)
+    private void NavigateBy(string target, int direction)
+    {
+        switch (target?.ToLowerInvariant())
+        {
+            case "bookmark":
+                BookmarkNavigate(direction); break;
+            case "comment":
+                if (direction > 0) CommentNextCommand.Execute(null);
+                else                CommentPrevCommand.Execute(null);
+                break;
+            case "heading 1": case "heading 2": case "heading 3":
+            case "heading 4": case "heading 5": case "heading 6":
+                NavigateByHeadingLevel(int.Parse(target.Substring(8)), direction); break;
+            case "page":
+            default:
+                GoToPage((ActiveView?.CurrentPageIndex ?? 0) + direction); break;
+        }
+    }
+
+    private void NavigateByHeadingLevel(int level, int direction)
+    {
+        var editor = ActiveEditor;
+        if (editor is null) return;
+        var caret = editor.CaretPosition;
+        if (caret is null) return;
+        var doc = editor.Document;
+        var blocks = doc.Blocks.OfType<Paragraph>().ToList();
+        var hits = blocks.Where(p =>
+        {
+            var n = p.GetValue(Editor.ScanMasterRichTextBox.StyleNameProperty) as string;
+            return n != null && n.Equals("Heading " + level, StringComparison.OrdinalIgnoreCase);
+        }).ToList();
+        if (hits.Count == 0) { StatusFile.Text = "No Heading " + level + " in document."; return; }
+        Paragraph? target = null;
+        if (direction > 0)
+        {
+            foreach (var p in hits)
+                if (p.ContentStart.CompareTo(caret) > 0) { target = p; break; }
+        }
+        else
+        {
+            foreach (var p in hits)
+                if (p.ContentEnd.CompareTo(caret) < 0) target = p; else break;
+        }
+        if (target is null) { StatusFile.Text = "No more Heading " + level + "."; return; }
+        editor.CaretPosition = target.ContentStart;
+        target.BringIntoView();
+        editor.Focus();
+    }
+
+    private void GoToNamedTarget(string type, string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) { NavigateBy(type, +1); return; }
+        switch (type?.ToLowerInvariant())
+        {
+            case "page":
+                if (int.TryParse(value.Trim(), out var n))
+                    GoToPage(Math.Max(0, n - 1));
+                break;
+            default:
+                NavigateBy(type, +1); break;
+        }
+    }
+
+        private void ShowFindReplace(bool replaceMode)
     {
         if (ActiveEditor is null) return;
 
         if (_findDlg is null || !_findDlg.IsVisible)
         {
             _findDlg = new FindReplaceDialog(ActiveEditor, replaceMode) { Owner = this };
+            _findDlg.NavTypeChanged = t => { _navigationTarget = t; StatusFile.Text = "Browsing by: " + t; };
+            _findDlg.GoToTarget    = GoToNamedTarget;
+            _findDlg.GoToNext      = t => NavigateBy(t, +1);
+            _findDlg.GoToPrev      = t => NavigateBy(t, -1);
             _findDlg.Show();
         }
         else

@@ -49,11 +49,24 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
         get => _isReplaceMode;
         set { _isReplaceMode = value; OnPropertyChanged(); }
     }
+    private string _navValueText = string.Empty;
+    public string NavValueText { get => _navValueText; set { _navValueText = value; OnPropertyChanged(); } }
+
+    // Navigation target type selected on the Go To tab. The dialog reports it to
+    // MainWindow via callbacks so Ctrl+PgDn / Ctrl+PgUp move by the chosen type.
+    public string NavType { get; set; } = "Page";
+    public Action<string>?         NavTypeChanged { get; set; }
+    public Action<string, string>? GoToTarget     { get; set; }
+    public Action<string>?         GoToNext       { get; set; }
+    public Action<string>?         GoToPrev       { get; set; }
 
     public ICommand FindNextCommand    { get; }
     public ICommand ReplaceCommand     { get; }
     public ICommand ReplaceAllCommand  { get; }
     public ICommand CloseCommand       { get; }
+    public ICommand GoToCommand        { get; }
+    public ICommand GoToNextCommand    { get; }
+    public ICommand GoToPrevCommand    { get; }
 
     private TextPointer? _lastMatchEnd;
 
@@ -67,12 +80,20 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
         ReplaceCommand    = new RelayCommand(_ => Replace());
         ReplaceAllCommand = new RelayCommand(_ => ReplaceAll());
         CloseCommand      = new RelayCommand(_ => Close());
+        GoToCommand       = new RelayCommand(_ => GoToTarget?.Invoke(NavType, NavValueText));
+        GoToNextCommand   = new RelayCommand(_ => GoToNext?.Invoke(NavType));
+        GoToPrevCommand   = new RelayCommand(_ => GoToPrev?.Invoke(NavType));
 
         InitializeComponent();
+        // Set initial tab to match the replaceMode flag.
+        if (MainTabs != null)
+            MainTabs.SelectedIndex = replaceMode ? (int)DialogTab.Replace : (int)DialogTab.Find;
         Title = replaceMode ? "Find and Replace" : "Find";
         AutomationProperties.SetName(this, Title + " dialog");
         HelpDialog.BindF1(this, "find_replace");
         FindBox.Focus();
+        if (NavTypeList != null && NavTypeList.Items.Count > 0)
+            NavTypeList.SelectedIndex = 0;
     }
 
     public void SetReplaceMode(bool replace)
@@ -259,6 +280,40 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
     // -----------------------------------------------------------------
     // INotifyPropertyChanged
     // -----------------------------------------------------------------
+
+    public enum DialogTab { Find = 0, Replace = 1, GoTo = 2 }
+
+    public void SelectTab(DialogTab tab)
+    {
+        if (MainTabs != null) MainTabs.SelectedIndex = (int)tab;
+        IsReplaceMode = (tab == DialogTab.Replace);
+        Title = tab switch { DialogTab.Replace => "Find and Replace", DialogTab.GoTo => "Go To", _ => "Find" };
+        AutomationProperties.SetName(this, Title + " dialog");
+    }
+
+    private void MainTabs_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (e.Source != MainTabs) return;
+        SelectTab((DialogTab)MainTabs.SelectedIndex);
+    }
+
+    private void NavTypeList_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (NavTypeList.SelectedItem is System.Windows.Controls.ListBoxItem item && item.Content is string s)
+        {
+            NavType = s;
+            NavTypeChanged?.Invoke(s);
+        }
+    }
+
+    private void NavValueBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Return)
+        {
+            GoToTarget?.Invoke(NavType, NavValueText);
+            e.Handled = true;
+        }
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null)

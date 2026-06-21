@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.6] — 2026-06-21
+
+### Added
+
+- **Combined Find / Find-and-Replace / Go-To tabbed dialog (Word-style).**
+  `Ctrl+F` opens the dialog on the Find tab, `Ctrl+H` on the Replace tab.
+  Switching tabs updates the dialog title and accessible name.
+- **Go To tab** with a list of navigation targets: Page, Bookmark, Comment,
+  Footnote, Endnote, Heading 1–6, Header, Footer. Picking a target retargets
+  the **Next Page / Previous Page** commands (`Ctrl+PgDn` / `Ctrl+PgUp`)
+  so they move by that type — e.g. select “Bookmark” and `Ctrl+PgDn` jumps
+  to the next bookmark instead of the next page. The status bar shows
+  “Browsing by: <type>” after each selection.
+- **Go To** also exposes its own Previous / Next / Go To buttons inside the
+  dialog. Entering a page number or bookmark name in the value box and
+  pressing Enter (or clicking Go To) jumps directly there.
+
+### Notes
+
+- Page / Bookmark / Comment / Heading 1–6 navigation is fully wired.
+  Footnote, Endnote, Header, and Footer navigation are listed but report
+  “not yet implemented” — the underlying DOM iteration will land in a
+  follow-up release.
+
+---
+
 ## [2.13.5] — 2026-06-21
 
 ### Fixed
