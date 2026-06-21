@@ -1834,24 +1834,72 @@ public partial class MainWindow : Window
         menu.Items.Add(Action("AutoCorrect _Options…", (_, _) => ShowAutocorrect(), "AutoCorrect options"));
         menu.Items.Add(new Separator());
 
-        // Styles submenu - lists all available styles for quick apply.
+        // Styles submenu - lists every style in the active document.
+        // We capture the editor selection on menu open so it survives the
+        // right-click + menu navigation; we restore the captured range
+        // before applying the style.
         var stylesSub = new MenuItem { Header = "St_yles" };
         AutomationProperties.SetName(stylesSub, "Styles submenu");
+        // WPF needs at least one item for the submenu indicator to show and for
+        // SubmenuOpened to fire reliably.
+        stylesSub.Items.Add(new MenuItem { Header = "(Loading…)", IsEnabled = false });
+
+        // Captured at ContextMenuOpening time, well before any caret motion
+        // a sub-menu click could cause.
+        TextPointer? selStart = null;
+        TextPointer? selEnd = null;
+        editor.ContextMenuOpening += (_, _) =>
+        {
+            try
+            {
+                if (editor.Selection is { IsEmpty: false } sel)
+                {
+                    selStart = sel.Start;
+                    selEnd   = sel.End;
+                }
+                else { selStart = selEnd = editor.CaretPosition; }
+            }
+            catch { selStart = selEnd = null; }
+        };
+
         stylesSub.SubmenuOpened += (_, _) =>
         {
             stylesSub.Items.Clear();
             var model = ActiveModel;
-            if (model is null) return;
-            foreach (var st in model.Dom.Styles.OrderBy(s => s.Key))
+            if (model is null) { stylesSub.Items.Add(new MenuItem { Header = "(No document)", IsEnabled = false }); return; }
+            var names = model.Dom.Styles.Keys
+                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (names.Count == 0)
             {
-                var name = st.Key;
+                stylesSub.Items.Add(new MenuItem { Header = "(No styles)", IsEnabled = false });
+                return;
+            }
+            foreach (var name in names)
+            {
+                var captured = name;
                 var mi = new MenuItem { Header = name };
                 AutomationProperties.SetName(mi, "Apply style " + name);
-                mi.Click += (_, _) => { ApplyNamedStyle(name); editor.Focus(); };
+                if (_keyboard is not null)
+                    mi.InputGestureText = ChordToDisplay(_keyboard.GetChord("style." + name));
+                mi.Click += (_, _) =>
+                {
+                    // Defer until after the menu has fully closed and focus has
+                    // returned to the editor.
+                    editor.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try
+                        {
+                            editor.Focus();
+                            if (selStart is not null && selEnd is not null)
+                                editor.Selection.Select(selStart, selEnd);
+                        }
+                        catch { }
+                        ApplyNamedStyle(captured);
+                    }), System.Windows.Threading.DispatcherPriority.Input);
+                };
                 stylesSub.Items.Add(mi);
             }
-            if (stylesSub.Items.Count == 0)
-                stylesSub.Items.Add(new MenuItem { Header = "(No styles)", IsEnabled = false });
         };
         menu.Items.Add(stylesSub);
         menu.Items.Add(new Separator());
