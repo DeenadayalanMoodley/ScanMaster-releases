@@ -1347,11 +1347,12 @@ public partial class MainWindow : Window
 
         if (_findDlg is null || !_findDlg.IsVisible)
         {
-            _findDlg = new FindReplaceDialog(ActiveEditor) { Owner = this };
+            _findDlg = new FindReplaceDialog(ActiveEditor, replaceMode) { Owner = this };
             _findDlg.Show();
         }
         else
         {
+            _findDlg.SetReplaceMode(replaceMode);
             _findDlg.Activate();
         }
     }
