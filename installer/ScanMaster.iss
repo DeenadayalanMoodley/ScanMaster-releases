@@ -250,13 +250,16 @@ end;
 
 procedure InitializeWizard;
 begin
-  InstallModePage := CreateInputOptionPage(wpSelectDir,
+  // Place the Installation Mode page BEFORE the directory page (wpSelectDir)
+  // so the user picks system vs portable first, and the directory page can
+  // suggest an appropriate default based on that choice.
+  InstallModePage := CreateInputOptionPage(wpLicense,
     'Installation Mode',
     'Choose how to install ScanMaster.',
-    'Select whether to install ScanMaster as a system application or as a portable application.',
+    'Select whether to install ScanMaster as a system application or as a portable application. The next page will let you choose the install folder.',
     True, False);
-  InstallModePage.Add('System installation - creates Start Menu shortcuts, file associations, and uninstaller');
-  InstallModePage.Add('Portable installation - no shortcuts, no registry entries, no uninstaller; runs from any folder');
+  InstallModePage.Add('System installation - installs to Program Files; creates Start Menu shortcuts, file associations, and an uninstaller (requires administrator privileges)');
+  InstallModePage.Add('Portable installation - installs to any folder you choose (e.g. a USB drive); no shortcuts, no registry entries, no uninstaller; runs from the install folder');
   InstallModePage.SelectedValueIndex := 0;
 end;
 
@@ -266,6 +269,31 @@ begin
   if CurPageID = InstallModePage.ID then
   begin
     PortableMode := (InstallModePage.SelectedValueIndex = 1);
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  // When the user arrives at the directory page, swap the default install
+  // folder based on the installation mode they just picked. Program Files
+  // for system installs; their Documents folder for portable (a safer
+  // writeable default than Program Files, and easy to point at a USB drive).
+  if CurPageID = wpSelectDir then
+  begin
+    if PortableMode then
+    begin
+      WizardForm.DirEdit.Text := ExpandConstant('{userdocs}\{#MyAppName}');
+      WizardForm.PageNameLabel.Caption := 'Select Portable Install Folder';
+      WizardForm.PageDescriptionLabel.Caption :=
+        'Choose where to install the portable copy of ScanMaster. Pick any folder you have write access to, including a USB drive.';
+    end
+    else
+    begin
+      WizardForm.DirEdit.Text := ExpandConstant('{autopf}\{#MyAppName}');
+      WizardForm.PageNameLabel.Caption := 'Select System Install Folder';
+      WizardForm.PageDescriptionLabel.Caption :=
+        'Choose where to install ScanMaster. The default is Program Files.';
+    end;
   end;
 end;
 
