@@ -5,6 +5,42 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.2] — 2026-06-21
+
+### Changed
+
+- **Word Count** removed from the Edit menu (was a duplicate); now lives only
+  under Tools.
+- **Format ▸ Styles submenu** — Heading 1–6, Normal, and the Styles… dialog
+  are now grouped under Format ▸ Styles instead of being scattered across
+  the Format menu.
+- **Default keyboard shortcuts updated** for clarity and reach:
+  - Headings 1–6: `Ctrl+Alt+1` … `Ctrl+Alt+6` (was `Ctrl+1` … `Ctrl+6`)
+  - Normal style: `Ctrl+Alt+0` (was `Ctrl+0`)
+  - Save As: `F12` (was `Ctrl+Shift+S`)
+  - Next / Previous page: `Ctrl+PgDn` / `Ctrl+PgUp` (was `Alt+PgDn` / `Alt+PgUp`)
+  - First / Last page: `Alt+PgUp` / `Alt+PgDn` (was `Ctrl+Home` / `Ctrl+End`)
+  - Read from cursor: `F2` (was `F5`)
+  - Read all (from beginning): `Ctrl+F2` (was `Ctrl+F5`)
+  - Pause / Resume speech: `F3` (was `Ctrl+Pause`)
+  - Stop speech: `F4` (was `Escape`; `Escape` still works as a secondary)
+- The bookmark shortcut `Ctrl+F2` was removed because the chord is now Read All;
+  bookmarks remain reachable via the Insert menu (remap in Keyboard Manager if
+  you want a new chord).
+
+### Fixed
+
+- **Installer always shows the Destination Folder page**, even when a previous
+  install is detected. `UsePreviousAppDir=yes` combined with Inno Setup's default
+  `DisableDirPage=auto` had been silently skipping the folder page so users had
+  no chance to redirect the install.
+- **Installer page order**: Installation Mode (system vs portable) now appears
+  *before* the folder page, and the folder page suggests an appropriate default
+  per mode (Program Files for system installs; the user's Documents folder for
+  portable, which is easy to retarget to a USB drive).
+
+---
+
 ## [2.13.1] — 2026-06-21
 
 ### Fixed

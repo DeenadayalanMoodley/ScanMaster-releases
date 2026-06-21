@@ -26,9 +26,7 @@
         <KeyBinding Key="OemPlus"  Modifiers="Ctrl" Command="{Binding ZoomInCommand}"        />
         <KeyBinding Key="OemMinus" Modifiers="Ctrl" Command="{Binding ZoomOutCommand}"       />
         <KeyBinding Key="D0"       Modifiers="Ctrl" Command="{Binding ZoomResetCommand}"     />
-        <!-- Speech -->
-        <KeyBinding Key="F5"  Modifiers="Ctrl"  Command="{Binding SpeakAllCommand}"          />
-        <KeyBinding Key="F5"                    Command="{Binding SpeakSelectionCommand}"    />
+        <!-- Speech (F2/Ctrl+F2/F3/F4 wired via KeyboardManager) -->
         <KeyBinding Key="Space" Modifiers="Ctrl" Command="{Binding SpeechPauseCommand}"      />
         <KeyBinding Key="Escape"                Command="{Binding SpeakStopCommand}"         />
         <KeyBinding Key="OemCloseBrackets" Modifiers="Ctrl"     Command="{Binding SpeechRateUpCommand}"    />
@@ -44,8 +42,7 @@
         <KeyBinding Key="Q" Modifiers="Ctrl+Shift" Command="{Binding ScanCommand}"           />
         <KeyBinding Key="C" Modifiers="Ctrl+Shift" Command="{Binding CameraCommand}"         />
         <!-- Bookmarks -->
-        <KeyBinding Key="F2" Modifiers="Ctrl"  Command="{Binding NextBookmarkCommand}"       />
-        <KeyBinding Key="F2" Modifiers="Shift" Command="{Binding PrevBookmarkCommand}"       />
+        <!-- Bookmarks: Ctrl+F2 removed (conflicts with Read All); use menu or remap via Keyboard Manager -->
         <!-- Help -->
         <KeyBinding Key="F1" Command="{Binding HelpCommand}"                                 />
         <!-- Pane navigation (standard Windows convention) -->
@@ -64,7 +61,7 @@
                 <MenuItem Header="_Close Tab"        InputGestureText="Ctrl+W"       Command="{Binding CloseTabCommand}"    />
                 <Separator />
                 <MenuItem Header="_Save"             InputGestureText="Ctrl+S"       Command="{Binding SaveCommand}"        />
-                <MenuItem Header="Save _As…"         InputGestureText="Ctrl+Shift+S" Command="{Binding SaveAsCommand}"     />
+                <MenuItem Header="Save _As…"         InputGestureText="F12"        Command="{Binding SaveAsCommand}"     />
                 <MenuItem Header="_Export As…"                                        Command="{Binding ExportAsCommand}"   />
                 <Separator />
                 <MenuItem Header="Page Set_up…"                                       Command="{Binding PageSetupCommand}"  />
@@ -104,8 +101,6 @@
                 <MenuItem Header="Find and _Replace…" InputGestureText="Ctrl+H"       Command="{Binding ReplaceCommand}"    />
                 <MenuItem Header="_Go to Page…"       InputGestureText="Ctrl+G"       Command="{Binding GoToPageCommand}"   />
                 <MenuItem Header="Go to _Line…"                                        Command="{Binding GoToLineCommand}"   />
-                <Separator />
-                <MenuItem Header="_Word Count…"                                        Command="{Binding WordCountCommand}"  />
             </MenuItem>
 
             <!-- VIEW  T B P / C / X I H / Z O N / E / A / D R -->
@@ -171,8 +166,8 @@
                 <MenuItem Header="_Bookmark">
                     <!-- I N P M -->
                     <MenuItem Header="_Insert Bookmark…"  Command="{Binding InsertBookmarkCommand}"                              />
-                    <MenuItem Header="_Next Bookmark"     InputGestureText="Ctrl+F2"  Command="{Binding NextBookmarkCommand}"    />
-                    <MenuItem Header="_Previous Bookmark" InputGestureText="Shift+F2" Command="{Binding PrevBookmarkCommand}"   />
+                    <MenuItem Header="_Next Bookmark"                                  Command="{Binding NextBookmarkCommand}"    />
+                    <MenuItem Header="_Previous Bookmark"                              Command="{Binding PrevBookmarkCommand}"   />
                     <MenuItem Header="_Manage Bookmarks…" Command="{Binding ManageBookmarksCommand}"                             />
                 </MenuItem>
             </MenuItem>
@@ -194,7 +189,6 @@
                 <MenuItem Header="Bu_llets and Numbering…" Command="{Binding BulletsNumberingCommand}"  />
                 <MenuItem Header="Borders and Sha_ding…"   Command="{Binding BordersShadingCommand}"    />
                 <Separator />
-                <MenuItem Header="St_yles…"                Command="{Binding StylesDialogCommand}"      />
                 <MenuItem Header="_Tabs…"                  Command="{Binding TabsDialogCommand}"        />
                 <MenuItem Header="Lan_guage…"              Command="{Binding LanguageCommand}"          />
                 <Separator />
@@ -207,21 +201,25 @@
                     <MenuItem Header="t_Oggle Case"  Tag="toggle"   InputGestureText="Shift+F3" Click="ChangeCase_Click" />
                 </MenuItem>
                 <Separator />
-                <MenuItem Header="Heading _1"  InputGestureText="Ctrl+1" Command="{Binding ApplyHeadingCommand}" CommandParameter="1" />
-                <MenuItem Header="Heading _2"  InputGestureText="Ctrl+2" Command="{Binding ApplyHeadingCommand}" CommandParameter="2" />
-                <MenuItem Header="Heading _3"  InputGestureText="Ctrl+3" Command="{Binding ApplyHeadingCommand}" CommandParameter="3" />
-                <MenuItem Header="Heading _4"                             Command="{Binding ApplyHeadingCommand}" CommandParameter="4" />
-                <MenuItem Header="Heading _5"                             Command="{Binding ApplyHeadingCommand}" CommandParameter="5" />
-                <MenuItem Header="Heading _6"                             Command="{Binding ApplyHeadingCommand}" CommandParameter="6" />
-                <MenuItem Header="N_ormal"     InputGestureText="Ctrl+0" Command="{Binding ApplyHeadingCommand}" CommandParameter="0" />
+                <MenuItem Header="St_yles" AutomationProperties.Name="Styles submenu">
+                    <MenuItem Header="N_ormal"     InputGestureText="Ctrl+Alt+0" Command="{Binding ApplyHeadingCommand}" CommandParameter="0" />
+                    <MenuItem Header="Heading _1"  InputGestureText="Ctrl+Alt+1" Command="{Binding ApplyHeadingCommand}" CommandParameter="1" />
+                    <MenuItem Header="Heading _2"  InputGestureText="Ctrl+Alt+2" Command="{Binding ApplyHeadingCommand}" CommandParameter="2" />
+                    <MenuItem Header="Heading _3"  InputGestureText="Ctrl+Alt+3" Command="{Binding ApplyHeadingCommand}" CommandParameter="3" />
+                    <MenuItem Header="Heading _4"  InputGestureText="Ctrl+Alt+4" Command="{Binding ApplyHeadingCommand}" CommandParameter="4" />
+                    <MenuItem Header="Heading _5"  InputGestureText="Ctrl+Alt+5" Command="{Binding ApplyHeadingCommand}" CommandParameter="5" />
+                    <MenuItem Header="Heading _6"  InputGestureText="Ctrl+Alt+6" Command="{Binding ApplyHeadingCommand}" CommandParameter="6" />
+                    <Separator />
+                    <MenuItem Header="_Styles…"    Command="{Binding StylesDialogCommand}" />
+                </MenuItem>
             </MenuItem>
 
             <!-- PAGES  N P F L G / M / I B C D / U O R -->
             <MenuItem Header="_Pages" AutomationProperties.Name="Pages menu">
                 <MenuItem Header="_Next Page"      InputGestureText="Ctrl+PgDn"      Command="{Binding NextPageCommand}"      />
                 <MenuItem Header="_Previous Page"  InputGestureText="Ctrl+PgUp"      Command="{Binding PrevPageCommand}"      />
-                <MenuItem Header="_First Page"                                         Command="{Binding FirstPageCommand}"    />
-                <MenuItem Header="_Last Page"                                          Command="{Binding LastPageCommand}"     />
+                <MenuItem Header="_First Page"     InputGestureText="Alt+PgUp"        Command="{Binding FirstPageCommand}"    />
+                <MenuItem Header="_Last Page"      InputGestureText="Alt+PgDn"        Command="{Binding LastPageCommand}"     />
                 <MenuItem Header="_Go to Page…"    InputGestureText="Ctrl+G"          Command="{Binding GoToPageCommand}"     />
                 <Separator />
                 <MenuItem Header="Set Page _Marker" InputGestureText="Ctrl+M"         Command="{Binding SetPageMarkerCommand}" />
@@ -238,9 +236,10 @@
 
             <!-- SPEECH  R C S P / N / A V I / E -->
             <MenuItem Header="Spee_ch" AutomationProperties.Name="Speech menu">
-                <MenuItem Header="_Read All"         InputGestureText="Ctrl+F5"    Command="{Binding SpeakAllCommand}"       />
-                <MenuItem Header="Read from _Cursor" InputGestureText="F5"         Command="{Binding SpeakSelectionCommand}" />
-                <MenuItem Header="_Stop"             InputGestureText="Escape"     Command="{Binding SpeakStopCommand}"      />
+                <MenuItem Header="_Read All"         InputGestureText="Ctrl+F2"    Command="{Binding SpeakAllCommand}"       />
+                <MenuItem Header="Read from _Cursor" InputGestureText="F2"         Command="{Binding SpeakSelectionCommand}" />
+                <MenuItem Header="_Pause / Resume"   InputGestureText="F3"         Command="{Binding SpeechPauseCommand}"    />
+                <MenuItem Header="_Stop"             InputGestureText="F4"         Command="{Binding SpeakStopCommand}"      />
                 <MenuItem Header="_Pause / Resume"   InputGestureText="Ctrl+Space" Command="{Binding SpeechPauseCommand}"    />
                 <Separator />
                 <MenuItem Header="_Navigate">
