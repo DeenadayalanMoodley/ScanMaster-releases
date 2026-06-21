@@ -41,6 +41,11 @@ UninstallDisplayIcon={app}\app\ScanMaster.exe
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 UsePreviousAppDir=yes
+; Always show the Select-Destination-Folder page, even when a previous install
+; is detected. Without this, Inno's auto mode silently reuses the previous
+; install dir and the user sees the dir page skipped after the install-mode
+; page, which is confusing.
+DisableDirPage=no
 CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0
