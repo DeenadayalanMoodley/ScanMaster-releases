@@ -40,6 +40,25 @@ public partial class DocumentView : UserControl
     private const int     ContPageBuffer   = 50; // pages per chunk
     private const int     ContExtendAt     = 10; // extend forward when within this many pages of the loaded edge
 
+    // Cap initial render size by block count, not page count, because WPF's
+    // FlowDocument layout is roughly quadratic in block count and dense dictionary
+    // pages can hold 150+ blocks each. Past ~1000 blocks the editor's first layout
+    // pass starts to take seconds; past ~3000 it freezes for tens of seconds.
+    private const int     MaxBufferedBlocks = 800;
+    private const int     MaxBufferedPages  = 30;
+    // Documents with more than this many DOM pages — OR this many total blocks —
+    // auto-open in single-page mode instead of continuous. Continuous mode fights
+    // WPF's FlowDocument layout for dense docs no matter how clever the
+    // virtualization. Dictionaries with 10 000+ blocks fail this test even when
+    // the page count is modest.
+    private const int     HugeDocPageThreshold  = 200;
+    private const int     HugeDocBlockThreshold = 5000;
+
+    // Per loaded DOM page (in order from _contBufferStart), the number of FlowDocument
+    // Blocks that page contributed. BuildFlowParagraph may skip empty paragraphs and
+    // certain break blocks, so DOM block count ≠ FD block count.
+    private readonly List<int> _pageFdBlockCounts = new();
+
     public DocumentModel Model            => _model;
     public ScanMasterRichTextBox Editor   => DocEditor;
     public int CurrentPageIndex           => _currentPageIndex;
@@ -51,6 +70,12 @@ public partial class DocumentView : UserControl
 
     public void SetContinuous(bool continuous)
     {
+        // Refuse continuous mode for huge documents — WPF FlowDocument layout
+        // can't handle thousands of blocks responsively. LoadCurrentPage applies
+        // the same auto-downgrade for consistency.
+        if (continuous && IsHugeDoc(_model.Dom))
+            continuous = false;
+
         if (_continuous == continuous) return;
         _continuous = continuous;
         LoadCurrentPage();
@@ -234,6 +259,17 @@ public partial class DocumentView : UserControl
         IsLoadingPage = true;
         try
         {
+            // Auto-switch to single-page mode for huge docs. WPF's FlowDocument
+            // can't keep up with continuous mode past a few thousand blocks total,
+            // and dictionaries / huge EPUBs blow past that on the first scroll.
+            if (_continuous && IsHugeDoc(_model.Dom))
+            {
+                Core.Logging.AppLogger.Info("Render",
+                    "Auto-disabling continuous mode for huge doc ({0} pages, >{1} pages or >{2} blocks)",
+                    _model.Dom.Pages.Count, HugeDocPageThreshold, HugeDocBlockThreshold);
+                _continuous = false;
+            }
+
             if (_continuous)   { LoadContinuousView(); return; }
             if (_model.Dom.Pages.Count == 0) return;
             var page = _model.Dom.Pages[_currentPageIndex];
@@ -256,11 +292,12 @@ public partial class DocumentView : UserControl
     {
         if (!_continuous) return;
         // _contBufferStart is always 0 during streaming OCR (called right after import).
-        if (_contBufferEnd - _contBufferStart >= ContPageBuffer) return; // buffer full — load on demand
+        if (_contBufferEnd - _contBufferStart >= MaxBufferedPages) return; // buffer full — load on demand
 
         var fd = DocEditor.Document;
         bool pageBoundary = fd.Blocks.Count > 0;
         bool firstOfPage  = true;
+        int  perPage      = 0;
         foreach (var block in page.Blocks)
         {
             var para = BuildFlowParagraph(block);
@@ -269,7 +306,9 @@ public partial class DocumentView : UserControl
                 ApplyPageBoundary(para);
             firstOfPage = false;
             fd.Blocks.Add(para);
+            perPage++;
         }
+        _pageFdBlockCounts.Add(perPage);
         _contBufferEnd++;
     }
 
@@ -294,7 +333,7 @@ public partial class DocumentView : UserControl
 
     private void LoadContinuousView()
     {
-        // Reset style tracking so the first paragraph is always announced afresh.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         DocEditor.ResetStyleTracking();
 
         // Reuse the existing FlowDocument object rather than replacing it.
@@ -302,52 +341,95 @@ public partial class DocumentView : UserControl
         // causing the screen reader to lose caret tracking after the first switch.
         var fd = DocEditor.Document;
         fd.Blocks.Clear();
+        _pageFdBlockCounts.Clear();
         fd.FontFamily = new FontFamily("Times New Roman");
         fd.FontSize   = 12;
 
-        // Only render the first buffer-chunk.  Remaining pages are appended on
-        // demand as the user navigates toward the loaded edge.
-        int initialEnd = Math.Min(ContPageBuffer, _model.Dom.Pages.Count);
-        RenderPageRange(fd, 0, initialEnd, addLeadingSeparator: false);
+        int totalPages = _model.Dom.Pages.Count;
+        // Decide how many pages fit under the block cap starting from page 0.
+        int initialEnd = DecideWindowEnd(0, totalPages);
+        Core.Logging.AppLogger.Info("Render", "LoadContinuousView: {0} total pages, rendering first {1}",
+            totalPages, initialEnd);
         _contBufferStart = 0;
+        _contBufferEnd   = 0;
+        RenderPageRange(fd, 0, initialEnd, addLeadingSeparator: false);
         _contBufferEnd   = initialEnd;
 
-        // Place caret at first real text position so NVDA reads from there.
         var firstTextPos = fd.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
         if (firstTextPos is not null)
             DocEditor.CaretPosition = firstTextPos;
 
         RefreshNotesPanel();
         FocusEditor();
+        Core.Logging.AppLogger.Info("Render", "LoadContinuousView complete in {0}ms", sw.ElapsedMilliseconds);
+    }
+
+    // Returns true if the document is large enough that WPF FlowDocument continuous
+    // mode would freeze. Checks page count first (cheap); falls back to a block-count
+    // scan that short-circuits as soon as the threshold is crossed.
+    private static bool IsHugeDoc(Core.Dom.Document dom)
+    {
+        if (dom.Pages.Count > HugeDocPageThreshold) return true;
+        int blocks = 0;
+        for (int i = 0; i < dom.Pages.Count; i++)
+        {
+            blocks += dom.Pages[i].Blocks.Count;
+            if (blocks > HugeDocBlockThreshold) return true;
+        }
+        return false;
+    }
+
+    // Returns the exclusive upper page index such that pages [from..end) fit under
+    // both MaxBufferedBlocks and MaxBufferedPages. Always returns at least from+1
+    // so the buffer is non-empty.
+    private int DecideWindowEnd(int from, int totalPages)
+    {
+        if (from >= totalPages) return Math.Min(from + 1, totalPages);
+        int end = from;
+        int blocks = 0;
+        for (; end < totalPages && end - from < MaxBufferedPages; end++)
+        {
+            int pageBlocks = _model.Dom.Pages[end].Blocks.Count;
+            if (end > from && blocks + pageBlocks > MaxBufferedBlocks) break;
+            blocks += pageBlocks;
+        }
+        return Math.Max(from + 1, end);
     }
 
     // Appends pages [from, to) to an existing FlowDocument.
     // addLeadingSeparator=true when appending to a non-empty document.
+    // Appends pages [from..to) at the end of the FlowDocument and records
+    // per-page FD block counts in _pageFdBlockCounts so we can trim accurately later.
     private void RenderPageRange(FlowDocument fd, int from, int to, bool addLeadingSeparator)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         bool needSep = addLeadingSeparator;
         int  total   = _model.Dom.Pages.Count;
+        int  blockCount = 0;
         for (int i = from; i < to && i < total; i++)
         {
             bool pageBoundary = needSep;
             needSep = true;
 
             bool firstOfPage = true;
+            int  perPage     = 0;
             foreach (var block in _model.Dom.Pages[i].Blocks)
             {
                 var para = BuildFlowParagraph(block);
                 if (para is null) continue;
-                // Mark the page boundary with a top border on the page's first block
-                // rather than an empty separator paragraph. An empty navigable paragraph
-                // makes the screen reader read the following heading twice (UIA
-                // enumerates the empty line and the heading line as overlapping units).
                 if (pageBoundary && firstOfPage)
                     ApplyPageBoundary(para);
                 firstOfPage = false;
                 fd.Blocks.Add(para);
+                perPage++;
             }
+            _pageFdBlockCounts.Add(perPage);
+            blockCount += perPage;
         }
+        Core.Logging.AppLogger.Info("Render", "RenderPageRange [{0}..{1}) — {2} blocks in {3}ms",
+            from, to, blockCount, sw.ElapsedMilliseconds);
     }
+
 
     // Visually marks a page boundary on the first block of a page (a top rule),
     // instead of inserting an empty separator paragraph that a screen reader would
@@ -361,36 +443,49 @@ public partial class DocumentView : UserControl
     }
 
     // Loads the next buffer chunk and appends it to the FlowDocument.
+    // Appends one chunk of pages forward. Used by NavigateToPage when the user
+    // moves the caret close to the loaded edge. We don't auto-trim — for huge
+    // docs we auto-select single-page mode in SetContinuous instead.
     private void ExtendContinuousBuffer()
     {
-        int total  = _model.Dom.Pages.Count;
+        int total = _model.Dom.Pages.Count;
         if (_contBufferEnd >= total) return;
 
-        int newEnd = Math.Min(_contBufferEnd + ContPageBuffer, total);
+        int chunkSize = Math.Min(5, total - _contBufferEnd);
+        int newEnd    = _contBufferEnd + chunkSize;
+        Core.Logging.AppLogger.Debug("Render", "ExtendContinuousBuffer: appending pages [{0}..{1})",
+            _contBufferEnd, newEnd);
         RenderPageRange(DocEditor.Document, _contBufferEnd, newEnd, addLeadingSeparator: true);
         _contBufferEnd = newEnd;
 
         UpdateSlider();
     }
 
-    // Discards the current buffer and loads a fresh ContPageBuffer-page window that
-    // includes pageIndex.  Used for large jumps so only 50 pages are ever rendered
-    // synchronously, regardless of how far the user jumped.
+    // Discards the current buffer and loads a fresh small window centred on pageIndex.
+    // Used for large jumps so only a bounded number of pages are rendered synchronously
+    // regardless of how far the user jumped. Rebuilding into an empty FlowDocument is
+    // dramatically faster than incremental append/remove on a populated one.
     private void ReloadBufferAtPage(int pageIndex)
     {
-        int total    = _model.Dom.Pages.Count;
-        // Start ContExtendAt pages before the target so there is context behind the caret.
-        int newStart = Math.Max(0, pageIndex - ContExtendAt);
-        int newEnd   = Math.Min(newStart + ContPageBuffer, total);
-        // If we hit the document end, shift the window left to keep it full.
-        if (newEnd == total)
-            newStart = Math.Max(0, newEnd - ContPageBuffer);
+        int total = _model.Dom.Pages.Count;
+        if (total == 0) return;
+        pageIndex = Math.Clamp(pageIndex, 0, total - 1);
 
+        // Window starts a few pages before the target (for back-context) and grows
+        // forward under the block cap.
+        int leadBefore = Math.Min(3, pageIndex);
+        int newStart   = pageIndex - leadBefore;
+        int newEnd     = DecideWindowEnd(newStart, total);
+
+        Core.Logging.AppLogger.Info("Render", "ReloadBufferAtPage({0}): rendering [{1}..{2})",
+            pageIndex, newStart, newEnd);
         DocEditor.ResetStyleTracking();
         var fd = DocEditor.Document;
         fd.Blocks.Clear();
-        RenderPageRange(fd, newStart, newEnd, addLeadingSeparator: false);
+        _pageFdBlockCounts.Clear();
         _contBufferStart = newStart;
+        _contBufferEnd   = newStart;
+        RenderPageRange(fd, newStart, newEnd, addLeadingSeparator: false);
         _contBufferEnd   = newEnd;
 
         UpdateSlider();

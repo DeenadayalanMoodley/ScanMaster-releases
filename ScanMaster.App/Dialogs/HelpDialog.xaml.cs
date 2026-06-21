@@ -1553,6 +1553,7 @@ public partial class HelpDialog : Window
         doc.Blocks.Add(SubheadingParagraph("ScanMaster is slow or unresponsive"));
         doc.Blocks.Add(MakeBulletList(
             "If working with a large document (many pages or large images), give ScanMaster time to process. Large documents require more memory.",
+            "Documents with more than 200 pages or 5,000 blocks (typical for dictionaries and large EPUBs) open in single-page mode automatically — continuous mode would stall WPF's text layout. Use View ▸ Continuous to override per document.",
             "Close other applications to free up system resources.",
             "If the application becomes unresponsive during OCR or AI processing, wait for the operation to complete. Progress is shown in the progress dialog.",
             "Try saving your document, closing it, and reopening it."

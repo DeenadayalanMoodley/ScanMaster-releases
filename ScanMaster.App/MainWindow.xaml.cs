@@ -587,6 +587,7 @@ public partial class MainWindow : Window
 
     private async Task OpenFileAsync(string path)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         AppLogger.Info("Import", "Opening file: {0}", path);
         var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
 
@@ -602,12 +603,15 @@ public partial class MainWindow : Window
             var dom = await Task.Run(
                 () => ScanMaster.Core.Import.ImportDispatcher.ImportFile(path));
 
+            AppLogger.Info("Import", "Import complete in {0}ms — {1} page(s), building view…",
+                sw.ElapsedMilliseconds, dom.Pages.Count);
+
             var model = new DocumentModel(dom, path);
             AddTab(model);
             AddRecentFile(path);
             MaybeShowNavigationPanel(dom);
-            AppLogger.Info("Import", "Opened {0} — {1} page(s)",
-                System.IO.Path.GetFileName(path), dom.Pages.Count);
+            AppLogger.Info("Import", "Opened {0} — {1} page(s) in {2}ms total",
+                System.IO.Path.GetFileName(path), dom.Pages.Count, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
@@ -628,16 +632,30 @@ public partial class MainWindow : Window
     /// </summary>
     private void MaybeShowNavigationPanel(Document dom)
     {
-        bool hasStructure = dom.TableOfContents is { Count: > 0 }
-            || dom.Pages.Any(p => p.Blocks.Any(b => b.BlockKind == BlockType.Heading));
+        // Cheap heuristic: if there's no explicit TOC we'd otherwise scan all blocks
+        // for a heading. Cap the scan at a few thousand blocks so opening a huge
+        // headingless doc doesn't stall on this short-circuit lookup itself.
+        bool hasStructure = dom.TableOfContents is { Count: > 0 } || HasAnyHeading(dom, scanLimit: 5000);
 
         if (!hasStructure) return;
-        if (MenuOutline.IsChecked) return;   // already visible
+        if (MenuOutline.IsChecked) return;
 
         MenuOutline.IsChecked = true;
         MainGrid.ColumnDefinitions[4].Width = new GridLength(220);
         OutlineSplitter.IsEnabled = true;
         RefreshOutlinePanel();
+    }
+
+    private static bool HasAnyHeading(Document dom, int scanLimit)
+    {
+        int seen = 0;
+        for (int pi = 0; pi < dom.Pages.Count; pi++)
+            foreach (var b in dom.Pages[pi].Blocks)
+            {
+                if (b.BlockKind == BlockType.Heading) return true;
+                if (++seen >= scanLimit) return false;
+            }
+        return false;
     }
 
     private void OpenPdf(string path)
@@ -1146,9 +1164,6 @@ public partial class MainWindow : Window
     private void AddTab(DocumentModel model)
     {
         var view = new DocumentView(model);
-        // Keep the view's paged/continuous mode in sync with the View ▸ Continuous menu
-        // (the view defaults to continuous; this also covers the case where the user
-        // turned it off before opening another document).
         view.SetContinuous(MenuContinuous.IsChecked);
         view.Editor.SelectionChanged += Editor_SelectionChanged;
         view.Editor.TextChanged      += Editor_TextChanged;
@@ -1156,13 +1171,6 @@ public partial class MainWindow : Window
         view.Editor.PreviewKeyDown   += Editor_SpeechNavKeyDown;
         view.Editor.ContextMenu       = BuildEditorContextMenu(view.Editor);
 
-        // Update the status bar's style indicator for sighted users. The spoken
-        // announcement is NOT driven from a live region here: live-region changes are
-        // always drained AFTER NVDA reads the new caret line, so the style would
-        // trail the text. Instead, the editor embeds an invisible leading label in
-        // each heading/styled paragraph (see ScanMasterRichTextBox.MakeStyleLabelRun),
-        // which NVDA reads BEFORE the line text — the Word-style order. NVDA+End still
-        // reports this style on demand via the status bar's composed name.
         view.StyleAtCaretChanged += announcement => StatusStyle.Text = announcement;
 
         var header = new TabItemHeader(model);
@@ -1173,7 +1181,6 @@ public partial class MainWindow : Window
         UpdateTitle();
         RefreshPageSidebar();
 
-        // Apply the as-you-type spell-check setting to the new editor.
         var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
         var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
         view.Editor.SetLiveSpellCheck(on, bcp47);
@@ -1368,17 +1375,36 @@ public partial class MainWindow : Window
     // Word count
     // -----------------------------------------------------------------
 
-    private void ShowWordCount()
+    private async void ShowWordCount()
     {
         var model = ActiveModel;
         if (model is null) return;
+
+        var prevStatus = StatusFile.Text;
+        StatusFile.Text = "Counting words…";
+        try
+        {
+            var dom = model.Dom;
+            int words = await Task.Run(() => CountWords(dom));
+            MessageBox.Show($"Words: {words:N0}", "Word Count",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally
+        {
+            StatusFile.Text = prevStatus;
+        }
+    }
+
+    private static readonly char[] _wordSeparators = { ' ', '\t', '\n', '\r' };
+    private static int CountWords(Core.Dom.Document dom)
+    {
         int words = 0;
-        foreach (var page in model.Dom.Pages)
-            foreach (var block in page.Blocks)
+        for (int pi = 0; pi < dom.Pages.Count; pi++)
+            foreach (var block in dom.Pages[pi].Blocks)
                 foreach (var run in block.Runs)
-                    words += run.Text.Split(new[] { ' ', '\t', '\n', '\r' },
+                    words += run.Text.Split(_wordSeparators,
                         StringSplitOptions.RemoveEmptyEntries).Length;
-        MessageBox.Show($"Words: {words}", "Word Count", MessageBoxButton.OK, MessageBoxImage.Information);
+        return words;
     }
 
     // -----------------------------------------------------------------

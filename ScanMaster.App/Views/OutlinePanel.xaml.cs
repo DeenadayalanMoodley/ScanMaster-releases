@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Automation;
 using System.Windows.Media;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Logging;
 
 namespace ScanMaster.App.Views;
 
@@ -14,7 +17,9 @@ namespace ScanMaster.App.Views;
 /// Navigation panel showing the document's table of contents.
 /// Uses an explicit <see cref="TocEntry"/> tree when the importer provides one
 /// (EPUB, CHM); falls back to scanning heading blocks in all pages otherwise
-/// (DOCX, HTML, plain text, etc.).
+/// (DOCX, HTML, plain text, etc.). The scan + nesting runs on a background
+/// thread so opening a huge document never freezes the UI — the tree fills in
+/// when the scan finishes.
 /// </summary>
 public partial class OutlinePanel : UserControl
 {
@@ -23,11 +28,11 @@ public partial class OutlinePanel : UserControl
     private readonly Dictionary<TreeViewItem, (int PageIndex, string? HeadingText)> _navMap = new();
     private DocumentView? _docView;
 
-    public OutlinePanel() => InitializeComponent();
+    // Cancels any in-flight background scan when the user switches documents
+    // or the panel is refreshed for another reason.
+    private CancellationTokenSource? _refreshCts;
 
-    // -----------------------------------------------------------------
-    // Public API
-    // -----------------------------------------------------------------
+    public OutlinePanel() => InitializeComponent();
 
     /// <summary>The TreeView element — used by MainWindow F6 pane cycling.</summary>
     public System.Windows.Controls.TreeView NavigationTree => OutlineTree;
@@ -40,6 +45,8 @@ public partial class OutlinePanel : UserControl
 
     public void Refresh(Document? dom)
     {
+        // Cancel any prior in-flight scan — its results would target the wrong doc.
+        _refreshCts?.Cancel();
         OutlineTree.Items.Clear();
         _navMap.Clear();
 
@@ -49,50 +56,95 @@ public partial class OutlinePanel : UserControl
             return;
         }
 
-        // Use the importer-supplied TOC when available (EPUB, CHM).
-        // Fall back to scanning heading blocks for all other formats.
-        List<TreeViewItem> roots;
-        if (dom.TableOfContents is { Count: > 0 })
-            roots = BuildTocTree(dom.TableOfContents);
-        else
-            roots = BuildTree(dom);
+        // Show a placeholder immediately so the user sees the panel is alive.
+        OutlineTree.Items.Add(new TreeViewItem
+        {
+            Header     = "Calculating…",
+            IsEnabled  = false,
+            Foreground = Brushes.Gray,
+        });
 
-        if (roots.Count == 0) { OutlineTree.Items.Add(MakeEmpty()); return; }
+        _refreshCts = new CancellationTokenSource();
+        var ct      = _refreshCts.Token;
+        var snap    = dom;
+        var sw      = System.Diagnostics.Stopwatch.StartNew();
 
-        foreach (var item in roots)
-            OutlineTree.Items.Add(item);
+        Task.Run(() => CollectHeadings(snap, ct), ct)
+            .ContinueWith(t =>
+            {
+                if (ct.IsCancellationRequested) return;
+                if (t.IsFaulted)
+                {
+                    AppLogger.Warn("Outline", t.Exception!, "Background scan failed");
+                    OutlineTree.Items.Clear();
+                    OutlineTree.Items.Add(MakeEmpty());
+                    return;
+                }
+                var roots = t.Result;
+                AppLogger.Info("Outline", "Scan complete in {0}ms ({1} root{2})",
+                    sw.ElapsedMilliseconds, roots.Count, roots.Count == 1 ? "" : "s");
+                OutlineTree.Items.Clear();
+                if (roots.Count == 0) { OutlineTree.Items.Add(MakeEmpty()); return; }
+                foreach (var root in roots)
+                    OutlineTree.Items.Add(BuildTreeViewItem(root));
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnRanToCompletion,
+            TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     // -----------------------------------------------------------------
-    // Tree construction from an explicit TocEntry list (EPUB / CHM)
+    // Background scan (pure data — no UI objects touched)
     // -----------------------------------------------------------------
 
-    private List<TreeViewItem> BuildTocTree(IReadOnlyList<TocEntry> entries)
+    // Plain-data record used by the background scan. UI objects (TreeViewItem)
+    // can only be created on the dispatcher thread, so the scan produces this
+    // intermediate tree and the UI continuation converts it.
+    private sealed class HeadingNode
     {
-        var result = new List<TreeViewItem>();
-        foreach (var entry in entries)
+        public string  Title       = "";
+        public int     Level;
+        public int     PageIndex;
+        public string? HeadingText;
+        public List<HeadingNode>? Children;
+    }
+
+    private static List<HeadingNode> CollectHeadings(Document dom, CancellationToken ct)
+    {
+        if (dom.TableOfContents is { Count: > 0 })
+            return TocToNodes(dom.TableOfContents, ct);
+        return ScanHeadings(dom, ct);
+    }
+
+    private static List<HeadingNode> TocToNodes(IReadOnlyList<TocEntry> entries, CancellationToken ct)
+    {
+        var result = new List<HeadingNode>(entries.Count);
+        foreach (var e in entries)
         {
-            var item = MakeItem(entry.Title, entry.Level, entry.PageIndex, entry.HeadingText);
-            if (entry.Children is { Count: > 0 })
-                foreach (var child in BuildTocTree(entry.Children))
-                    item.Items.Add(child);
-            result.Add(item);
+            ct.ThrowIfCancellationRequested();
+            result.Add(new HeadingNode
+            {
+                Title       = e.Title,
+                Level       = e.Level,
+                PageIndex   = e.PageIndex,
+                HeadingText = e.HeadingText,
+                Children    = e.Children is { Count: > 0 } ? TocToNodes(e.Children, ct) : null,
+            });
         }
         return result;
     }
 
-    // -----------------------------------------------------------------
-    // Tree construction by scanning heading blocks (fallback)
-    // -----------------------------------------------------------------
-
-    private List<TreeViewItem> BuildTree(Document dom)
+    private static List<HeadingNode> ScanHeadings(Document dom, CancellationToken ct)
     {
-        var roots    = new List<TreeViewItem>();
-        var stack    = new List<TreeViewItem>();
+        var roots    = new List<HeadingNode>();
+        var stack    = new List<HeadingNode>();
         var lvlStack = new List<int>();
 
         for (int pi = 0; pi < dom.Pages.Count; pi++)
         {
+            // Cheap cancellation check every 32 pages — keeps the doc-switch
+            // latency low without bloating the inner loop.
+            if ((pi & 0x1F) == 0) ct.ThrowIfCancellationRequested();
             foreach (var block in dom.Pages[pi].Blocks)
             {
                 if (block.BlockKind != BlockType.Heading) continue;
@@ -100,9 +152,14 @@ public partial class OutlinePanel : UserControl
                 if (string.IsNullOrEmpty(text)) continue;
 
                 int level = Math.Clamp(block.Level, 1, 6);
-                var item  = MakeItem(text, level, pi, text);
+                var node  = new HeadingNode
+                {
+                    Title       = text,
+                    Level       = level,
+                    PageIndex   = pi,
+                    HeadingText = text,
+                };
 
-                // Pop stack until we find a parent with a strictly lower level
                 while (lvlStack.Count > 0 && lvlStack[^1] >= level)
                 {
                     stack.RemoveAt(stack.Count - 1);
@@ -110,16 +167,28 @@ public partial class OutlinePanel : UserControl
                 }
 
                 if (stack.Count == 0)
-                    roots.Add(item);
+                    roots.Add(node);
                 else
-                    stack[^1].Items.Add(item);
+                    (stack[^1].Children ??= new()).Add(node);
 
-                stack.Add(item);
+                stack.Add(node);
                 lvlStack.Add(level);
             }
         }
-
         return roots;
+    }
+
+    // -----------------------------------------------------------------
+    // UI-thread: build TreeViewItems from the scanned data
+    // -----------------------------------------------------------------
+
+    private TreeViewItem BuildTreeViewItem(HeadingNode node)
+    {
+        var item = MakeItem(node.Title, node.Level, node.PageIndex, node.HeadingText);
+        if (node.Children is { Count: > 0 })
+            foreach (var c in node.Children)
+                item.Items.Add(BuildTreeViewItem(c));
+        return item;
     }
 
     // -----------------------------------------------------------------

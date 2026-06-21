@@ -11,11 +11,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using VersOne.Epub;
 using VersOne.Epub.Schema;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Logging;
 using DomDoc  = ScanMaster.Core.Dom.Document;
 using DomPage = ScanMaster.Core.Dom.Page;
 
@@ -23,21 +25,22 @@ namespace ScanMaster.Core.Import;
 
 public class EpubImporter : IImporter
 {
+    private const int MaxBlocksPerPage = 200;
+
     public DomDoc Import(string path, ImportOptions? options = null, Action<int, int>? progress = null)
     {
+        var sw = Stopwatch.StartNew();
+        var fi = new FileInfo(path);
+        AppLogger.Info("Import", "EpubImporter: reading {0} ({1:N0} bytes)", fi.Name, fi.Length);
+
         var book = EpubReader.ReadBook(path);
+        AppLogger.Info("Import", "EpubImporter: EpubReader.ReadBook completed in {0}ms", sw.ElapsedMilliseconds);
 
         var title  = book.Title  ?? Path.GetFileNameWithoutExtension(path);
         var author = string.Join(", ", book.AuthorList ?? new List<string>());
 
-        // Build a set of file paths that are navigation documents so we can
-        // skip them — they duplicate headings from the actual content.
         var navHrefs = GetNavDocumentHrefs(book);
 
-        // Extract embedded images into the document's image store. Keyed by the
-        // EPUB content key (unique within the book); also indexed by basename so an
-        // <img src="../images/x.jpg"> in any chapter resolves regardless of its
-        // relative path.
         var imageData  = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var byBasename = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
@@ -49,14 +52,13 @@ public class EpubImporter : IImporter
                 byBasename[Path.GetFileName(imgFile.Key)] = imgFile.Key;
             }
         }
-        catch { /* non-critical — images just won't render */ }
+        catch { /* non-critical */ }
 
         var pages      = new List<DomPage>();
         var spineItems = book.ReadingOrder;
         int total      = spineItems.Count;
+        int totalBlocks = 0;
 
-        // Track which spine items produced pages so we can map TOC hrefs to
-        // page indices.  Key = NormKey(filePath), value = page index.
         var spinePageMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < total; i++)
@@ -64,7 +66,6 @@ public class EpubImporter : IImporter
             progress?.Invoke(i + 1, total);
             var item = spineItems[i];
 
-            // Skip navigation/NCX documents — they are TOC aids, not content.
             if (navHrefs.Contains(NormKey(item.FilePath)))
                 continue;
 
@@ -72,15 +73,18 @@ public class EpubImporter : IImporter
             try { xhtml = item.Content ?? string.Empty; }
             catch { xhtml = string.Empty; }
 
+            var spSw = Stopwatch.StartNew();
             var pageDoc    = HtmlImporter.ImportHtml(xhtml, title);
             var pageBlocks = pageDoc.Pages.Count > 0
                 ? pageDoc.Pages[0].Blocks
                 : new List<Block>();
 
-            if (pageBlocks.Count == 0) continue;   // skip blank spine items
+            if (pageBlocks.Count == 0) continue;
 
-            // Point each image block at the embedded image data (by basename), so
-            // the editor can render it and screen readers announce its caption.
+            AppLogger.Debug("Import", "EpubImporter: spine {0}/{1} ({2}) — {3} blocks in {4}ms",
+                i + 1, total, NormKey(item.FilePath), pageBlocks.Count, spSw.ElapsedMilliseconds);
+            totalBlocks += pageBlocks.Count;
+
             for (int j = 0; j < pageBlocks.Count; j++)
             {
                 if (pageBlocks[j].BlockKind != BlockType.Image) continue;
@@ -89,26 +93,46 @@ public class EpubImporter : IImporter
                     pageBlocks[j] = pageBlocks[j] with { ImagePath = resolved };
             }
 
-            // Section break between spine items (rendered as a page break in continuous view).
-            // Added after content so the last section doesn't get a trailing break.
             if (pages.Count > 0)
                 pages[^1].Blocks.Add(new Block { BlockKind = BlockType.Break });
 
             var pageIndex = pages.Count;
             spinePageMap[NormKey(item.FilePath)] = pageIndex;
 
-            pages.Add(new DomPage
+            if (pageBlocks.Count <= MaxBlocksPerPage)
             {
-                Number = pageIndex + 1,
-                Blocks = pageBlocks,
-            });
+                pages.Add(new DomPage
+                {
+                    Number = pageIndex + 1,
+                    Blocks = pageBlocks,
+                });
+            }
+            else
+            {
+                // Split oversized spine items into sub-pages to keep the
+                // FlowDocument renderer responsive.
+                for (int start = 0; start < pageBlocks.Count; start += MaxBlocksPerPage)
+                {
+                    int end = Math.Min(start + MaxBlocksPerPage, pageBlocks.Count);
+                    var subBlocks = pageBlocks.GetRange(start, end - start);
+                    pages.Add(new DomPage
+                    {
+                        Number = pages.Count + 1,
+                        Blocks = subBlocks,
+                    });
+                }
+                AppLogger.Info("Import", "EpubImporter: spine {0} split into {1} sub-pages ({2} blocks)",
+                    i + 1, (pageBlocks.Count + MaxBlocksPerPage - 1) / MaxBlocksPerPage, pageBlocks.Count);
+            }
         }
 
         if (pages.Count == 0)
             pages.Add(new DomPage { Number = 1 });
 
-        // Extract the native EPUB TOC for the Navigation panel
         var toc = ExtractEpubToc(book, spinePageMap);
+
+        AppLogger.Info("Import", "EpubImporter: {0} pages, {1:N0} total blocks in {2}ms",
+            pages.Count, totalBlocks, sw.ElapsedMilliseconds);
 
         return new DomDoc
         {

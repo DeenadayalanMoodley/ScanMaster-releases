@@ -176,9 +176,11 @@ public static class AppLogger
                     if (_sw is not null)
                     {
                         _sw.WriteLine(line);
-                        // Flush every 100 ms worth of messages by checking
-                        // if the queue is momentarily empty.
-                        if (_queue.Count == 0) _sw.Flush();
+                        // Flush after every line so a UI-thread freeze never strands
+                        // the most recent log entries in the StreamWriter's buffer.
+                        // Each line is small; flush cost is negligible vs the value
+                        // of seeing exactly where the app got stuck.
+                        _sw.Flush();
                     }
                     else
                     {

@@ -5,6 +5,43 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.1] — 2026-06-21
+
+### Fixed
+
+- **Huge EPUBs no longer freeze the UI** — opening a 700-page / 150 000-block
+  dictionary EPUB previously froze ScanMaster for tens of seconds on first
+  scroll. WPF's `FlowDocument` becomes slow once it holds more than a few
+  thousand blocks. ScanMaster now auto-switches to single-page mode for any
+  document with more than 200 pages or 5 000 total blocks; each page renders
+  independently into an empty editor and stays fast. Use View ▸ Continuous to
+  override the auto-downgrade.
+- **EPUB spine items split into sub-pages** — a single XHTML spine item with
+  thousands of `<p>` elements (typical for dictionaries) used to become one DOM
+  page with all those blocks. The EPUB importer now splits any spine item over
+  200 blocks into multiple sub-pages, keeping per-page render cost bounded.
+- **Plain-text dictionary files load faster** — `PlainTextImporter` now stream
+  reads instead of slurping the whole file with `File.ReadAllLines`, and
+  auto-boosts the lines-per-page from 50 to 200 for files over 10 000 lines so
+  dictionary-style word lists produce far fewer DOM pages.
+
+### Added
+
+- **Async outline panel** — the Navigation panel's heading scan now runs on a
+  background thread with a "Calculating…" placeholder, with cancellation when
+  the user switches documents. Opening a huge doc no longer blocks on outline
+  generation.
+- **Async word count** — Tools ▸ Word Count now runs the count off the UI
+  thread and shows a status-bar indicator while it works.
+- **Import & render diagnostic logging** — `EpubImporter`, `HtmlImporter`,
+  `PlainTextImporter`, and the continuous-view renderer log per-step block
+  counts and timings so future perf regressions are easy to triage.
+- **Eager log flush** — `AppLogger` now flushes after every line so a UI-thread
+  freeze never strands the most recent diagnostic entries in the writer's
+  buffer.
+
+---
+
 ## [2.13.0] — 2026-06-20
 
 ### Added

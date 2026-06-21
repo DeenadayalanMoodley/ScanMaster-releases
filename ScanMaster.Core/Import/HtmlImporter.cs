@@ -3,11 +3,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Web;
 using System.Xml.Linq;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Logging;
 
 namespace ScanMaster.Core.Import;
 
@@ -21,13 +23,12 @@ public class HtmlImporter : IImporter
 
     public static Document ImportHtml(string html, string title = "")
     {
-        // Normalize old/CHM HTML so XDocument can parse it as XML
+        var sw = Stopwatch.StartNew();
         var cleaned = NormalizeHtml(html);
         XDocument? xdoc = null;
         try { xdoc = XDocument.Parse(cleaned); }
         catch
         {
-            // Fallback: wrap in a root element
             try { xdoc = XDocument.Parse($"<html>{cleaned}</html>"); }
             catch { xdoc = null; }
         }
@@ -35,8 +36,6 @@ public class HtmlImporter : IImporter
         var blocks = new List<Block>();
         if (xdoc != null)
         {
-            // Use LocalName comparison so EPUB XHTML (xmlns="http://www.w3.org/1999/xhtml")
-            // is handled correctly — Descendants("body") would miss namespace-qualified elements.
             var body = xdoc.Descendants()
                            .FirstOrDefault(e => e.Name.LocalName == "body")
                        ?? xdoc.Root;
@@ -44,11 +43,12 @@ public class HtmlImporter : IImporter
         }
         else
         {
-            // XML parsing failed even after normalization — HTML is too malformed
-            // (unquoted attributes, bare < in text, missing end tags, etc.).
-            // Fall back to a regex-based extractor that produces readable text.
             blocks.AddRange(ExtractBlocksByRegex(cleaned));
         }
+
+        if (sw.ElapsedMilliseconds > 500 || blocks.Count > 5000)
+            AppLogger.Info("Import", "HtmlImporter: {0:N0} chars → {1:N0} blocks in {2}ms",
+                html.Length, blocks.Count, sw.ElapsedMilliseconds);
 
         return new Document
         {

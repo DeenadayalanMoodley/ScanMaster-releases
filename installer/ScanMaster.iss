@@ -3,7 +3,7 @@
 ;
 ; Build:  iscc installer\ScanMaster.iss
 ; Input:  dist\ScanMaster\  (produced by build-release.ps1)
-; Output: installer\Output\ScanMasterSetup-2.13.0.exe
+; Output: installer\Output\ScanMasterSetup-2.13.1.exe
 ;
 ; PREREQUISITE: Run installer\stage-tessdata.ps1 to download all Tesseract
 ; language packs into dist\ScanMaster\tools\tesseract\tessdata\ before
@@ -11,7 +11,7 @@
 ; with the default build-release.ps1 output.
 
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.13.0"
+#define MyAppVersion "2.13.1"
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"
