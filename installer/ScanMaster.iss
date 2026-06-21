@@ -5,10 +5,12 @@
 ; Input:  dist\ScanMaster\  (produced by build-release.ps1)
 ; Output: installer\Output\ScanMasterSetup-2.13.3.exe
 ;
-; PREREQUISITE: Run installer\stage-tessdata.ps1 to download all Tesseract
-; language packs into dist\ScanMaster\tools\tesseract\tessdata\ before
-; building the installer.  Only eng.traineddata and osd.traineddata ship
-; with the default build-release.ps1 output.
+; PREREQUISITES (run before building the installer):
+;   installer\stage-tessdata.ps1        - downloads all Tesseract language packs
+;   installer\stage-paddle-models.ps1   - downloads all PaddleOCR language models
+; Both stage into dist\ScanMaster\tools\... so the [Files] section below can
+; bundle them. Only eng.traineddata + osd.traineddata ship with the default
+; build-release.ps1 output; PaddleOCR ships no models by default.
 
 #define MyAppName "ScanMaster"
 #define MyAppVersion "2.13.3"
@@ -81,7 +83,7 @@ Name: "supertonic\models"; Description: "ONNX voice models"; Types: full; Flags:
 Name: "supertonic\styles"; Description: "Voice styles (5 female + 5 male)"; Types: full; Flags: fixed
 
 ; -- PaddleOCR (NuGet-based, models auto-download) -------------------------
-Name: "paddleocr"; Description: "PaddleOCR Engine - high-accuracy OCR (models download on first use)"; Types: full standard
+Name: "paddleocr"; Description: "PaddleOCR Engine - high-accuracy OCR (all language models bundled, ~500 MB)"; Types: full
 
 ; -- Tesseract OCR ---------------------------------------------------------
 Name: "tesseract"; Description: "Tesseract OCR Engine"; Types: full standard
