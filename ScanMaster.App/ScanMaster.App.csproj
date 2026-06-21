@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.13.3</Version>
-    <AssemblyVersion>2.13.3.0</AssemblyVersion>
-    <FileVersion>2.13.3.0</FileVersion>
+    <Version>2.13.4</Version>
+    <AssemblyVersion>2.13.4.0</AssemblyVersion>
+    <FileVersion>2.13.4.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -33,6 +33,8 @@
     <!-- Copy bundled help files to the output directory's help\ folder.
          The project lives at the repo root, so help\ is one level up from ScanMaster.App. -->
     <Content Include="..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- LICENSE shipped next to the executable so the About dialog can display it. -->
+    <Content Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\LICENSE')" />
 
     <!-- Debug/F5: copy bundled Hunspell dictionaries and WordNet into the
          output tools\ folder so SpellChecker/DefinitionService can resolve

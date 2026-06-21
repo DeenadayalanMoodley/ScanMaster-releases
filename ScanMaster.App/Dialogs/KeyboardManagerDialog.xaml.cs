@@ -13,16 +13,19 @@ public partial class KeyboardManagerDialog : Window
 {
     private readonly PreferencesDb   _db;
     private readonly KeyboardManager _km;
+    private readonly System.Collections.Generic.IReadOnlyList<FeatureDefinition> _extraFeatures;
 
     private string? _selectedFeature;
 
     // Raised when the user commits a binding change so MainWindow can reload.
     public event Action? BindingsChanged;
 
-    public KeyboardManagerDialog(PreferencesDb db, KeyboardManager km)
+    public KeyboardManagerDialog(PreferencesDb db, KeyboardManager km,
+        System.Collections.Generic.IReadOnlyList<FeatureDefinition>? extraFeatures = null)
     {
         _db = db;
         _km = km;
+        _extraFeatures = extraFeatures ?? System.Array.Empty<FeatureDefinition>();
         InitializeComponent();
         HelpDialog.BindF1(this, "keyboard_shortcuts");
         Loaded += OnLoaded;
@@ -42,7 +45,18 @@ public partial class KeyboardManagerDialog : Window
     private void BuildFeatureTree()
     {
         FeatureTree.Items.Clear();
-        foreach (var (cat, features) in FeatureRegistry.ByCategory)
+        // Merge static registry with dynamic extras (e.g. per-document styles).
+        var grouped = new System.Collections.Generic.SortedDictionary<string,
+            System.Collections.Generic.List<FeatureDefinition>>(System.StringComparer.OrdinalIgnoreCase);
+        foreach (var (c, fs) in FeatureRegistry.ByCategory)
+            grouped[c] = fs.ToList();
+        foreach (var ef in _extraFeatures)
+        {
+            if (!grouped.TryGetValue(ef.Category, out var list))
+                grouped[ef.Category] = list = new System.Collections.Generic.List<FeatureDefinition>();
+            list.Add(ef);
+        }
+        foreach (var (cat, features) in grouped)
         {
             var catItem = new TreeViewItem
             {

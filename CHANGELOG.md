@@ -5,6 +5,42 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.4] — 2026-06-21
+
+### Fixed
+
+- **Word Count** appeared under Edit in Keyboard Manager (was already
+  moved out of the Edit menu in v2.13.2). Feature renamed
+  `edit.word_count` → `tools.word_count`; now lives under the Tools
+  category in Keyboard Manager.
+- **Menu shortcut text** stayed stale when shortcuts were customised in
+  Keyboard Manager. Every `MenuItem` now has its `InputGestureText`
+  refreshed from the active `KeyboardManager` profile after init and
+  after each Keyboard Manager save.
+
+### Added
+
+- **Format ▸ Styles submenu is now dynamic** — Apply Style, Normal, and
+  Heading 1–6 stay at the top; every custom style defined in the active
+  document is auto-listed below the separator on submenu open. Each
+  entry's shortcut text reflects the chord assigned in Keyboard Manager.
+- **Editor right-click ▸ Styles** already listed every style; now any
+  chord assigned via `style.<name>` triggers the same handler from the
+  keyboard.
+- **Keyboard Manager** now contains a **Styles** category populated
+  from the active document's quick styles. Assign any chord to a style
+  the same way you assign one to a feature.
+- **Help ▸ Keyboard Shortcuts** is fully dynamic — every File / Edit /
+  Format / Navigation / Speech / Scan shortcut topic is rebuilt at
+  render time from `FeatureRegistry` + the active `KeyboardManager`.
+  Customising a chord in Keyboard Manager updates the help text on
+  the next open. Unassigned features show as `(unassigned)`.
+- **About dialog** now opens a proper window with the full MIT licence
+  text (read-only, scrollable, screen-reader friendly) instead of a
+  short `MessageBox`. `LICENSE` is shipped next to `ScanMaster.exe`.
+
+---
+
 ## [2.13.3] — 2026-06-21
 
 ### Fixed

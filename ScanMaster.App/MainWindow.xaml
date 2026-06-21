@@ -52,7 +52,7 @@
 
     <DockPanel>
         <!-- ===== Menu bar ================================================== -->
-        <Menu DockPanel.Dock="Top" AutomationProperties.Name="Menu Bar">
+        <Menu x:Name="MainMenu" DockPanel.Dock="Top" AutomationProperties.Name="Menu Bar">
 
             <!-- FILE  N O C / S A E / u v P / R / x -->
             <MenuItem Header="_File" AutomationProperties.Name="File menu">
@@ -201,7 +201,7 @@
                     <MenuItem Header="t_Oggle Case"  Tag="toggle"   InputGestureText="Shift+F3" Click="ChangeCase_Click" />
                 </MenuItem>
                 <Separator />
-                <MenuItem Header="St_yles" AutomationProperties.Name="Styles submenu">
+                <MenuItem x:Name="StylesSubmenu" Header="St_yles" AutomationProperties.Name="Styles submenu" SubmenuOpened="StylesSubmenu_Opened">
                     <MenuItem Header="_Apply Style…" InputGestureText="Ctrl+Shift+S" Command="{Binding ApplyStyleFocusCommand}"
                               AutomationProperties.Name="Apply style — focus the style picker" />
                     <Separator />

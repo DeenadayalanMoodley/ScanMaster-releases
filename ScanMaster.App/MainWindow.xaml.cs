@@ -432,6 +432,7 @@ public partial class MainWindow : Window
         // Load autocorrect rules and keyboard profile
         _autocorrect.ReloadRules(_prefs);
         _keyboard = new KeyboardManager(_prefs, _prefs.GetActiveProfileId());
+        Dialogs.HelpDialog.KeyboardManager = _keyboard;
         ApplyKeyboardBindings();
         AppLogger.Info("Keyboard", "Profile id={0} loaded with {1} binding(s)",
             _prefs.GetActiveProfileId(), _keyboard.AllBindings.Count);
@@ -2610,13 +2611,74 @@ public partial class MainWindow : Window
     private void ShowKeyboardManager()
     {
         _keyboard ??= new KeyboardManager(_prefs, _prefs.GetActiveProfileId());
-        var dlg = new Dialogs.KeyboardManagerDialog(_prefs, _keyboard) { Owner = this };
+        var styleFeatures = GetCurrentDocumentStyleFeatures();
+        var dlg = new Dialogs.KeyboardManagerDialog(_prefs, _keyboard, styleFeatures) { Owner = this };
         dlg.BindingsChanged += ApplyKeyboardBindings;
         dlg.ShowDialog();
         dlg.BindingsChanged -= ApplyKeyboardBindings;
     }
 
+    // Build dynamic FeatureDefinitions for the active document's quick styles
+    // so they appear in the Keyboard Manager tree and can be bound to keys.
+    private System.Collections.Generic.List<Input.FeatureDefinition> GetCurrentDocumentStyleFeatures()
+    {
+        var list = new System.Collections.Generic.List<Input.FeatureDefinition>();
+        var model = ActiveModel;
+        if (model is null) return list;
+        foreach (var s in model.Dom.Styles.Values
+                     .Where(s => s.QuickStyle && !s.Hidden)
+                     .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(new Input.FeatureDefinition(
+                "style." + s.Name, "", "Apply style: " + s.Name, "Styles"));
+        }
+        return list;
+    }
+
     // ── SAPI tag insertion ────────────────────────────────────────────────────
+
+    // Tag for dynamically injected style menu items so we can clear and refresh.
+    private const string DynamicStyleTag = "__styleDynamic__";
+
+    private void StylesSubmenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem submenu) return;
+        // Remove any previously injected style items.
+        for (int i = submenu.Items.Count - 1; i >= 0; i--)
+        {
+            if (submenu.Items[i] is FrameworkElement fe && (fe.Tag as string) == DynamicStyleTag)
+                submenu.Items.RemoveAt(i);
+        }
+        var model = ActiveModel;
+        if (model is null) return;
+        var styleNames = model.Dom.Styles.Values
+            .Where(s => s.QuickStyle && !s.Hidden)
+            .Select(s => s.Name)
+            .Where(n => !IsBuiltInHeadingStyle(n))
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (styleNames.Count == 0) return;
+        var sep = new Separator { Tag = DynamicStyleTag };
+        submenu.Items.Add(sep);
+        foreach (var name in styleNames)
+        {
+            var captured = name;
+            var mi = new MenuItem { Header = name, Tag = DynamicStyleTag };
+            AutomationProperties.SetName(mi, "Apply style " + name);
+            if (_keyboard is not null)
+                mi.InputGestureText = ChordToDisplay(_keyboard.GetChord("style." + name));
+            mi.Click += (_, _) => { ApplyNamedStyle(captured); ActiveEditor?.Focus(); };
+            submenu.Items.Add(mi);
+        }
+    }
+
+    private static bool IsBuiltInHeadingStyle(string name)
+    {
+        if (string.Equals(name, "Normal", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.StartsWith("Heading ", StringComparison.OrdinalIgnoreCase) && name.Length == 9 &&
+            char.IsDigit(name[8])) return true;
+        return false;
+    }
 
     private void SapiVoice_Click   (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Voice);
     private void SapiRate_Click    (object s, RoutedEventArgs e) => InsertSapiTag(Dialogs.SapiTagType.Rate);
@@ -2672,7 +2734,7 @@ public partial class MainWindow : Window
         ["edit.find"]            = FindCommand,
         ["edit.replace"]         = ReplaceCommand,
         ["edit.goto_page"]       = GoToPageCommand,
-        ["edit.word_count"]      = WordCountCommand,
+        ["tools.word_count"]     = WordCountCommand,
         ["view.zoom_in"]         = ZoomInCommand,
         ["view.zoom_out"]        = ZoomOutCommand,
         ["view.zoom_reset"]      = ZoomResetCommand,
@@ -2771,6 +2833,81 @@ public partial class MainWindow : Window
 
         // All other features are dispatched via PreviewKeyDown (see
         // MainWindow_PreviewKeyDown), so no InputBindings needed for them.
+
+        SyncMenuShortcuts();
+    }
+
+    // ----------------------------------------------------------------
+    // Push current KeyboardManager bindings into every MenuItem's
+    // InputGestureText so the menus always show the user's actual
+    // chord (including overrides from Keyboard Manager).
+    // ----------------------------------------------------------------
+    private void SyncMenuShortcuts()
+    {
+        if (_keyboard is null) return;
+        // Invert the feature -> ICommand map.
+        var cmdMap = BuildFeatureCommandMap();
+        var cmdToFeature = new Dictionary<ICommand, string>();
+        foreach (var (feat, cmd) in cmdMap)
+        {
+            if (cmd is null) continue;
+            cmdToFeature[cmd] = feat;
+        }
+        if (MainMenu is null) return;
+        foreach (var item in EnumerateMenuItems(MainMenu))
+            ApplyChordToMenuItem(item, cmdToFeature);
+    }
+
+    private static IEnumerable<MenuItem> EnumerateMenuItems(ItemsControl root)
+    {
+        foreach (var child in root.Items)
+        {
+            if (child is MenuItem mi)
+            {
+                yield return mi;
+                foreach (var sub in EnumerateMenuItems(mi)) yield return sub;
+            }
+        }
+    }
+
+    private void ApplyChordToMenuItem(MenuItem mi, Dictionary<ICommand, string> cmdToFeature)
+    {
+        if (_keyboard is null) return;
+        string? feature = null;
+
+        // Heading commands share one ICommand with a string parameter "0".."6".
+        if (mi.Command == ApplyHeadingCommand && mi.CommandParameter is string p)
+        {
+            feature = p == "0" ? "format.normal" : $"format.heading{p}";
+        }
+        else if (mi.Command is ICommand c && cmdToFeature.TryGetValue(c, out var f))
+        {
+            feature = f;
+        }
+
+        if (feature is null) return;
+        var chord = _keyboard.GetChord(feature);
+        mi.InputGestureText = ChordToDisplay(chord);
+    }
+
+    private static string ChordToDisplay(string chord)
+    {
+        if (string.IsNullOrEmpty(chord)) return string.Empty;
+        // Friendly substitutions for chord parts produced by KeyboardManager.
+        return chord
+            .Replace("OemPlus",  "=")
+            .Replace("OemMinus", "-")
+            .Replace("OemComma", ",")
+            .Replace("OemPeriod", ".")
+            .Replace("OemSlash", "/")
+            .Replace("OemSemicolon", ";")
+            .Replace("OemOpenBrackets",  "[")
+            .Replace("OemCloseBrackets", "]")
+            .Replace("PageUp",   "PgUp")
+            .Replace("PageDown", "PgDn")
+            .Replace("D0", "0").Replace("D1", "1").Replace("D2", "2")
+            .Replace("D3", "3").Replace("D4", "4").Replace("D5", "5")
+            .Replace("D6", "6").Replace("D7", "7").Replace("D8", "8").Replace("D9", "9");
     }
 
     // Handles ALL custom keyboard shortcuts via the tunnelling PreviewKeyDown
@@ -2805,6 +2942,13 @@ public partial class MainWindow : Window
         {
             cmd   = ApplyHeadingCommand;
             param = "0";
+        }
+        else if (feature.StartsWith("style.", StringComparison.OrdinalIgnoreCase))
+        {
+            var name = feature.Substring("style.".Length);
+            ApplyNamedStyle(name);
+            e.Handled = true;
+            return;
         }
         else
         {
@@ -2893,12 +3037,68 @@ public partial class MainWindow : Window
     {
         var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
         string version = ver is null ? "" : $"{ver.Major}.{ver.Minor}.{ver.Build}";
-        MessageBox.Show(
-            $"ScanMaster\nVersion {version}\n\n" +
-            "Accessible word processor for Windows\n" +
-            "C# / WPF / .NET 8\n\n" +
-            "Copyright © 2026 Deenadayalan Moodley.\nAll rights reserved.",
-            "About ScanMaster", MessageBoxButton.OK, MessageBoxImage.Information);
+
+        // Locate the bundled LICENSE file (next to ScanMaster.exe, or in repo root
+        // when running from source).
+        string licenseText = "License file not found.";
+        foreach (var candidate in new[]
+        {
+            System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "LICENSE"),
+            System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "LICENSE"),
+            System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "LICENSE"),
+        })
+        {
+            try { if (System.IO.File.Exists(candidate)) { licenseText = System.IO.File.ReadAllText(candidate); break; } }
+            catch { }
+        }
+
+        var win = new Window
+        {
+            Title = "About ScanMaster",
+            Width = 560, Height = 520,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false,
+        };
+        AutomationProperties.SetName(win, "About ScanMaster");
+
+        var root = new DockPanel { Margin = new Thickness(12) };
+
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        header.Children.Add(new TextBlock { Text = "ScanMaster", FontSize = 18, FontWeight = FontWeights.Bold });
+        header.Children.Add(new TextBlock { Text = $"Version {version}" });
+        header.Children.Add(new TextBlock { Text = "Accessible word processor for Windows. C# / WPF / .NET 8.", Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap });
+        header.Children.Add(new TextBlock { Text = "Copyright © 2026 Deenadayalan Moodley.", Margin = new Thickness(0, 4, 0, 0) });
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
+
+        var licenseLabel = new TextBlock { Text = "License (MIT):", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 4) };
+        DockPanel.SetDock(licenseLabel, Dock.Top);
+        root.Children.Add(licenseLabel);
+
+        var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var okBtn = new Button { Content = "_Close", IsDefault = true, IsCancel = true, MinWidth = 80, Padding = new Thickness(8, 2, 8, 2) };
+        AutomationProperties.SetName(okBtn, "Close About dialog");
+        okBtn.Click += (_, _) => win.Close();
+        btnPanel.Children.Add(okBtn);
+        DockPanel.SetDock(btnPanel, Dock.Bottom);
+        root.Children.Add(btnPanel);
+
+        var licenseBox = new TextBox
+        {
+            Text = licenseText,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        AutomationProperties.SetName(licenseBox, "MIT License text, read-only");
+        root.Children.Add(licenseBox);
+
+        win.Content = root;
+        win.ShowDialog();
     }
 
     // -----------------------------------------------------------------

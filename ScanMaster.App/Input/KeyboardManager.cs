@@ -43,7 +43,8 @@ public static class FeatureRegistry
         new FeatureDefinition("edit.find",            "Ctrl+F",          "Find",                   "Edit"),
         new FeatureDefinition("edit.replace",         "Ctrl+H",          "Replace",                "Edit"),
         new FeatureDefinition("edit.goto_page",       "Ctrl+G",          "Go to page",             "Edit"),
-        new FeatureDefinition("edit.word_count",      "",                "Word count",             "Edit"),
+        // Word Count lives under Tools; keep the feature name stable for any saved chords.
+        new FeatureDefinition("tools.word_count",     "",                "Word count",             "Tools"),
 
         // View
         new FeatureDefinition("view.zoom_in",         "Ctrl+OemPlus",    "Zoom in",                "View"),

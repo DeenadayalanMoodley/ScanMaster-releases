@@ -30,3 +30,7 @@ tools-src/cache/
 
 # Local IDE / Claude config
 .claude/
+
+# Inno Setup build output (large installer .exe files)
+installer/Output/
+

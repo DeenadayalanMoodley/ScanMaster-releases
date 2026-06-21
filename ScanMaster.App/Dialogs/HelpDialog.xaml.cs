@@ -1398,6 +1398,57 @@ public partial class HelpDialog : Window
         return doc;
     }
 
+    // Set by MainWindow at startup so help shortcuts can be rendered from
+    // the user's actual KeyboardManager bindings (not stale defaults).
+    public static ScanMaster.App.Input.KeyboardManager? KeyboardManager { get; set; }
+
+    private static string LookupChord(string featureName)
+    {
+        if (KeyboardManager is not null)
+        {
+            var c = KeyboardManager.GetChord(featureName);
+            if (!string.IsNullOrEmpty(c)) return FormatChord(c);
+        }
+        var def = ScanMaster.App.Input.FeatureRegistry.Find(featureName);
+        return string.IsNullOrEmpty(def?.DefaultChord) ? "(unassigned)" : FormatChord(def!.DefaultChord);
+    }
+
+    private static string FormatChord(string chord)
+    {
+        return chord
+            .Replace("OemPlus",  "=").Replace("OemMinus", "-")
+            .Replace("OemComma", ",").Replace("OemPeriod", ".")
+            .Replace("OemSlash", "/").Replace("OemSemicolon", ";")
+            .Replace("OemOpenBrackets", "[").Replace("OemCloseBrackets", "]")
+            .Replace("PageUp", "PgUp").Replace("PageDown", "PgDn")
+            .Replace("D0","0").Replace("D1","1").Replace("D2","2").Replace("D3","3")
+            .Replace("D4","4").Replace("D5","5").Replace("D6","6").Replace("D7","7")
+            .Replace("D8","8").Replace("D9","9");
+    }
+
+    // Render every feature in a category as a shortcut list using current bindings.
+    private FlowDocument BuildShortcutDoc(string title, string category)
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph(title));
+        if (KeyboardManager is null)
+            doc.Blocks.Add(BodyParagraph("Showing default shortcuts. Open Tools ▸ Keyboard Manager to customise."));
+        else
+            doc.Blocks.Add(BodyParagraph("Shortcuts reflect your current Keyboard Manager bindings."));
+        var entries = ScanMaster.App.Input.FeatureRegistry.All
+            .Where(f => string.Equals(f.Category, category, System.StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f.Description, System.StringComparer.OrdinalIgnoreCase)
+            .Select(f => (LookupChord(f.Name), f.Description + "."))
+            .ToArray();
+        if (entries.Length == 0)
+        {
+            doc.Blocks.Add(BodyParagraph("No shortcuts in this category."));
+            return doc;
+        }
+        doc.Blocks.Add(MakeShortcutList(entries));
+        return doc;
+    }
+
     private FlowDocument Content_KeyboardShortcuts()
     {
         var doc = NewDoc();
@@ -1408,133 +1459,22 @@ public partial class HelpDialog : Window
     }
 
     private FlowDocument Content_FileShortcuts()
-    {
-        var doc = NewDoc();
-        doc.Blocks.Add(TitleParagraph("File Shortcuts"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+N", "Create a new blank document."),
-            ("Ctrl+O", "Open an existing document."),
-            ("Ctrl+S", "Save the current document."),
-            ("Ctrl+Shift+S", "Save As — save with a different name or format."),
-            ("Ctrl+W", "Close the current document tab."),
-            ("Ctrl+P", "Print the current document."),
-            ("Ctrl+Tab", "Switch to the next document tab."),
-            ("Ctrl+Shift+Tab", "Switch to the previous document tab.")
-        ));
-        return doc;
-    }
+        => BuildShortcutDoc("File Shortcuts", "File");
 
     private FlowDocument Content_EditShortcuts()
-    {
-        var doc = NewDoc();
-        doc.Blocks.Add(TitleParagraph("Edit Shortcuts"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+Z", "Undo."),
-            ("Ctrl+Y", "Redo."),
-            ("Ctrl+X", "Cut selected text."),
-            ("Ctrl+C", "Copy selected text."),
-            ("Ctrl+V", "Paste from clipboard."),
-            ("Ctrl+Shift+V", "Paste as plain text."),
-            ("Ctrl+A", "Select all."),
-            ("Ctrl+F", "Open Find dialog."),
-            ("Ctrl+H", "Open Find and Replace dialog."),
-            ("Ctrl+G", "Go to page."),
-            ("Shift+F3", "Toggle case (uppercase, lowercase, title case)."),
-            ("Alt+Shift+D", "Insert date and time."),
-            ("Ctrl+K", "Insert hyperlink."),
-            ("Ctrl+Alt+M", "Insert comment.")
-        ));
-        return doc;
-    }
+        => BuildShortcutDoc("Edit Shortcuts", "Edit");
 
     private FlowDocument Content_FormatShortcuts()
-    {
-        var doc = NewDoc();
-        doc.Blocks.Add(TitleParagraph("Format Shortcuts"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+B", "Toggle bold."),
-            ("Ctrl+I", "Toggle italic."),
-            ("Ctrl+U", "Toggle underline."),
-            ("Ctrl+=", "Toggle subscript."),
-            ("Ctrl+Shift+=", "Toggle superscript."),
-            ("Ctrl+1", "Apply Heading 1 style."),
-            ("Ctrl+2", "Apply Heading 2 style."),
-            ("Ctrl+3", "Apply Heading 3 style."),
-            ("Ctrl+0", "Apply Normal style."),
-            ("Ctrl++", "Zoom in."),
-            ("Ctrl+-", "Zoom out.")
-        ));
-        return doc;
-    }
+        => BuildShortcutDoc("Format Shortcuts", "Format");
 
     private FlowDocument Content_NavigationShortcuts()
-    {
-        var doc = NewDoc();
-        doc.Blocks.Add(TitleParagraph("Navigation Shortcuts"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+Page Down", "Next page."),
-            ("Ctrl+Page Up", "Previous page."),
-            ("Ctrl+Shift+Up", "Move current page up in page order."),
-            ("Ctrl+Shift+Down", "Move current page down in page order."),
-            ("F6", "Next pane (editor, page sidebar, styles, navigation)."),
-            ("Shift+F6", "Previous pane."),
-            ("Ctrl+F2", "Next bookmark."),
-            ("Shift+F2", "Previous bookmark."),
-            ("Ctrl+G", "Go to page number."),
-            ("F1", "Open Help.")
-        ));
-        return doc;
-    }
+        => BuildShortcutDoc("Navigation Shortcuts", "Pages");
 
     private FlowDocument Content_SpeechShortcuts()
-    {
-        var doc = NewDoc();
-        doc.Blocks.Add(TitleParagraph("Speech Shortcuts"));
-
-        doc.Blocks.Add(SubheadingParagraph("Reading"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+F5", "Read All (from the beginning of the document)."),
-            ("F5", "Read from the current cursor position."),
-            ("Escape", "Stop reading."),
-            ("Ctrl+Space", "Pause or resume reading.")
-        ));
-
-        doc.Blocks.Add(SubheadingParagraph("Speech navigation"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Alt+Right", "Next character."),
-            ("Alt+Left", "Previous character."),
-            ("Ctrl+Alt+Right", "Next word."),
-            ("Ctrl+Alt+Left", "Previous word."),
-            ("Alt+Down", "Next line."),
-            ("Alt+Up", "Previous line."),
-            ("Ctrl+Shift+]", "Next sentence."),
-            ("Ctrl+Shift+[", "Previous sentence."),
-            ("Ctrl+Shift+}", "Next paragraph."),
-            ("Ctrl+Shift+{", "Previous paragraph.")
-        ));
-
-        doc.Blocks.Add(SubheadingParagraph("Speech adjustments"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+]", "Increase rate."),
-            ("Ctrl+[", "Decrease rate."),
-            ("Ctrl+Shift+]", "Increase volume."),
-            ("Ctrl+Shift+[", "Decrease volume."),
-            ("Ctrl+Alt+]", "Increase pitch."),
-            ("Ctrl+Alt+[", "Decrease pitch.")
-        ));
-        return doc;
-    }
+        => BuildShortcutDoc("Speech Shortcuts", "Speech");
 
     private FlowDocument Content_ScanShortcuts()
-    {
-        var doc = NewDoc();
-        doc.Blocks.Add(TitleParagraph("Scan Shortcuts"));
-        doc.Blocks.Add(MakeShortcutList(
-            ("Ctrl+Shift+Q", "Scan Document — opens the Scan dialog to acquire a page from your scanner."),
-            ("Ctrl+Shift+C", "Camera Capture — opens the Camera Capture dialog to photograph a document with a webcam.")
-        ));
-        return doc;
-    }
+        => BuildShortcutDoc("Scan Shortcuts", "Scan");
 
     private FlowDocument Content_Troubleshooting()
     {
