@@ -5,7 +5,27 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.3] - 2026-06-22
+## [2.14.4] - 2026-06-22
+
+### Fixed
+
+- **mDNS browse failed with 'Could not load assembly Zeroconf'** in
+  v2.14.0..v2.14.3 binaries. The bundled `dist/ScanMaster/app/Zeroconf.dll`
+  was present, but the accompanying `ScanMaster.deps.json` shipped to
+  the installer was stale (left over from v2.13.5, before the Zeroconf
+  NuGet was added). The .NET runtime uses `deps.json` to decide which
+  assemblies to load, so without `Zeroconf` listed there it refused to
+  load the DLL even though it was sitting right next to it. Refreshed
+  `deps.json` from the v2.14.4 publish output.
+
+(Code-only change; if you already installed v2.14.0..2.14.3 and don't
+want a fresh install, just drop the v2.14.4 `app\ScanMaster.deps.json`
+in over your existing one.)
+
+---
+
+## [2.14.3]
+ - 2026-06-22
 
 ### Fixed
 
