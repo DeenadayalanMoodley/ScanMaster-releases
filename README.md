@@ -31,6 +31,7 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 ### Scanning and OCR
 - WIA scanner integration -- single page, ADF multi-page, manual multi-page, timed countdown
 - eSCL (AirPrint Scan / Mopria) -- direct HTTP scanning for network scanners, HTTPS/HTTP fallback
+- **Scanner Diagnostics** (Tools menu) -- actively probes WIA, TWAIN, and eSCL backends; browses the LAN via mDNS (`_uscan._tcp`, `_uscans._tcp`, `_ipp._tcp`, `_privet._tcp`) using Zeroconf; falls back to a subnet HTTP sweep when mDNS is blocked. Saves discovered network scanners into preferences so the normal Scan dialog picks them up. Also probes document cameras / webcams via WinRT MediaCapture and reports their supported modes.
 - TWAIN support via NTwain
 - Background scanning (non-blocking; main window remains usable during scan)
 - Camera capture via Windows MediaCapture API

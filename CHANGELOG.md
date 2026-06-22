@@ -5,7 +5,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.6] - 2026-06-23
+## [2.14.7] - 2026-06-23
+
+### Documentation
+
+- **Memory + plan + README + help** brought up to date for the whole
+  v2.14 series. The Scanner Diagnostics plan now carries an Outcome
+  section enumerating the seven follow-up patches (a11y caret fixes,
+  deps.json + transitive dep packaging, RichTextBox refresh, menu
+  shortcut SubmenuOpened, etc.) and a lessons-captured pointer to the
+  new `v2-14-scanner-diagnostics` memory file. README "Scanning and
+  OCR" section now lists Scanner Diagnostics with its discovery model.
+- **No code changes vs v2.14.6** - this release re-bakes the v2.14.6
+  menu-shortcut fix into freshly stamped binaries.
+
+---
+
+## [2.14.6]
+ - 2026-06-23
 
 ### Fixed
 
