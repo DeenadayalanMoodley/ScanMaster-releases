@@ -5,7 +5,46 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.13.7] — 2026-06-21
+## [2.14.0] - 2026-06-21
+
+### Added
+
+- **Tools > Scanner Diagnostics dialog** for actively probing scanners and
+  document cameras, with raw capability reporting and a copyable log box.
+  Closes the long-standing gap where wireless / network scanners that
+  Windows had not auto-paired were invisible to ScanMaster.
+- **mDNS / Bonjour discovery** (`EsclMdnsBrowser`) - actively browses
+  `_uscan._tcp`, `_uscans._tcp`, `_ipp._tcp`, `_privet._tcp` on the LAN
+  using the new `Zeroconf` 3.6 dependency. AirPrint Scan and Mopria
+  scanners are found without needing Windows to pair them first.
+- **Subnet HTTP sweep** (`EsclSubnetProbe`) - last-resort discovery that
+  probes every IPv4 host on each active /24 RFC1918 interface for
+  `/eSCL/ScannerCapabilities` on ports 80, 443, 8080, 8443. Works when
+  mDNS is blocked by the firewall.
+- **Document-camera probe** - enumerates WinRT `VideoCapture` devices
+  and lists each one's supported resolutions and frame rates.
+- **Persistent saved-scanner list** - new `scanner_devices` table in
+  `PreferencesDb` with full CRUD. Discovered eSCL devices saved through
+  the diagnostics dialog show up in the regular Scan dialog dropdown
+  next time, even without re-running discovery.
+- **`ScannerManager.GetDevices(prefs, protocol)` overload** that merges
+  saved entries into the existing enumeration result, so the Scan dialog
+  picks them up transparently.
+- **F1 help topic `scanner_diagnostics`** explaining each probe button
+  and the discovery flow.
+- **Keyboard Manager feature `tools.scanner_diagnostics`** so users can
+  bind a chord to the new dialog.
+
+### Internal
+
+- Extracted the self-signed-cert-tolerant `HttpClientHandler` from
+  `EsclScanner` into a shared `EsclHttpFactory` so the new mDNS browser
+  and subnet probe reuse the same TLS policy.
+
+---
+
+## [2.13.7]
+ — 2026-06-21
 
 ### Fixed
 

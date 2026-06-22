@@ -44,6 +44,7 @@
     <PackageReference Include="Tesseract" Version="5.2.0" />
     <PackageReference Include="VersOne.Epub" Version="3.3.6" />
     <PackageReference Include="WeCantSpell.Hunspell" Version="7.0.1" />
+    <PackageReference Include="Zeroconf" Version="3.6.11" />
   </ItemGroup>
 
 </Project>

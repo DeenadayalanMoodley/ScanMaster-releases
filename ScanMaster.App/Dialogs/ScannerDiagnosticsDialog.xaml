@@ -1,0 +1,116 @@
+<Window x:Class="ScanMaster.App.Dialogs.ScannerDiagnosticsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Scanner Diagnostics" Width="900" Height="700"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="True"
+        AutomationProperties.Name="Scanner Diagnostics dialog">
+
+    <Window.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CloseCommand}" />
+    </Window.InputBindings>
+
+    <DockPanel Margin="8">
+        <!-- Backend status -->
+        <Border DockPanel.Dock="Top" BorderBrush="#CCC" BorderThickness="0,0,0,1" Padding="0,0,0,6" Margin="0,0,0,6">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="Backends:" FontWeight="SemiBold" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock x:Name="StatusWia"    Margin="0,0,12,0" VerticalAlignment="Center"
+                           AutomationProperties.Name="WIA backend status" />
+                <TextBlock x:Name="StatusTwain"  Margin="0,0,12,0" VerticalAlignment="Center"
+                           AutomationProperties.Name="TWAIN backend status" />
+                <TextBlock x:Name="StatusEscl"   Margin="0,0,12,0" VerticalAlignment="Center"
+                           AutomationProperties.Name="eSCL HTTP status" />
+                <TextBlock x:Name="StatusMdns"   Margin="0,0,12,0" VerticalAlignment="Center"
+                           AutomationProperties.Name="mDNS bind status" />
+                <TextBlock x:Name="StatusMedia"  Margin="0,0,12,0" VerticalAlignment="Center"
+                           AutomationProperties.Name="WinRT Media status" />
+            </StackPanel>
+        </Border>
+
+        <!-- Discovery controls -->
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+            <Button x:Name="BtnLocal"  Content="_Scan local (WIA/TWAIN/PnP)" Width="200" Margin="0,0,6,0"
+                    Click="BtnLocal_Click" AutomationProperties.Name="Scan local backends" />
+            <Button x:Name="BtnMdns"   Content="_Browse network (mDNS)"     Width="200" Margin="0,0,6,0"
+                    Click="BtnMdns_Click"  AutomationProperties.Name="Browse network via mDNS" />
+            <Button x:Name="BtnSubnet" Content="S_ubnet sweep"               Width="140" Margin="0,0,6,0"
+                    Click="BtnSubnet_Click" AutomationProperties.Name="Probe local subnet for scanners" />
+            <Button x:Name="BtnCamera" Content="Probe c_ameras"              Width="140" Margin="0,0,6,0"
+                    Click="BtnCamera_Click" AutomationProperties.Name="Probe document cameras" />
+            <Button x:Name="BtnCancel" Content="Ca_ncel"                     Width="80"  Margin="0,0,12,0"
+                    Click="BtnCancel_Click" IsEnabled="False"
+                    AutomationProperties.Name="Cancel running probe" />
+            <ProgressBar x:Name="Progress" Width="160" Height="18" IsIndeterminate="False" />
+        </StackPanel>
+
+        <!-- Close button -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button Content="Cl_ose" Width="80" IsCancel="True" Click="BtnClose_Click"
+                    AutomationProperties.Name="Close diagnostics dialog" />
+        </StackPanel>
+
+        <!-- Log controls (above the log box) -->
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,4,0,4">
+            <TextBlock Text="Diagnostic log:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <Button Content="_Copy"           Width="70" Margin="0,0,6,0" Click="BtnCopyLog_Click"
+                    AutomationProperties.Name="Copy diagnostic log to clipboard" />
+            <Button Content="Save to fi_le..." Width="100" Margin="0,0,6,0" Click="BtnSaveLog_Click"
+                    AutomationProperties.Name="Save diagnostic log to a file" />
+            <Button Content="C_lear"          Width="70" Margin="0,0,6,0" Click="BtnClearLog_Click"
+                    AutomationProperties.Name="Clear diagnostic log" />
+        </StackPanel>
+
+        <!-- Log pane at the bottom -->
+        <TextBox x:Name="LogBox" DockPanel.Dock="Bottom" Height="180"
+                 IsReadOnly="True" AcceptsReturn="True"
+                 VerticalScrollBarVisibility="Auto"
+                 HorizontalScrollBarVisibility="Auto"
+                 FontFamily="Consolas" FontSize="11"
+                 TextWrapping="NoWrap"
+                 AutomationProperties.Name="Diagnostic log, read-only" />
+
+        <!-- Main content: devices + cameras -->
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <DataGrid x:Name="DeviceGrid" Grid.Row="0" AutoGenerateColumns="False"
+                      IsReadOnly="True" SelectionMode="Single"
+                      MouseDoubleClick="DeviceGrid_DoubleClick"
+                      AutomationProperties.Name="Discovered scanners">
+                <DataGrid.ContextMenu>
+                    <ContextMenu AutomationProperties.Name="Scanner actions">
+                        <MenuItem Header="_Save to preferences"        Click="MenuSave_Click" />
+                        <MenuItem Header="_Remove from preferences"    Click="MenuRemove_Click" />
+                        <MenuItem Header="_Copy endpoint URL"          Click="MenuCopyUrl_Click" />
+                        <MenuItem Header="_Test connection"            Click="MenuTest_Click" />
+                    </ContextMenu>
+                </DataGrid.ContextMenu>
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Name"            Binding="{Binding Name}"           Width="*" />
+                    <DataGridTextColumn Header="Protocol"        Binding="{Binding Protocol}"       Width="80" />
+                    <DataGridTextColumn Header="Endpoint"        Binding="{Binding Endpoint}"       Width="2*" />
+                    <DataGridTextColumn Header="Discovered via"  Binding="{Binding DiscoveredVia}"  Width="100" />
+                    <DataGridTextColumn Header="Capabilities"    Binding="{Binding Capabilities}"   Width="2*" />
+                    <DataGridCheckBoxColumn Header="Saved"       Binding="{Binding IsSaved}"        Width="60" />
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <GridSplitter Grid.Row="1" Height="4" HorizontalAlignment="Stretch" Background="#CCC" />
+
+            <DataGrid x:Name="CameraGrid" Grid.Row="2" AutoGenerateColumns="False"
+                      IsReadOnly="True" SelectionMode="Single"
+                      AutomationProperties.Name="Discovered cameras">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Name"           Binding="{Binding Name}"       Width="*" />
+                    <DataGridTextColumn Header="Device id"      Binding="{Binding DeviceId}"   Width="2*" />
+                    <DataGridTextColumn Header="Supported modes" Binding="{Binding Modes}"     Width="2*" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Grid>
+    </DockPanel>
+</Window>

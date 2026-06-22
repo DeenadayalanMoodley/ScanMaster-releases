@@ -217,6 +217,7 @@ public partial class MainWindow : Window
     public ICommand ClipsInsertCommand      { get; }
     public ICommand ClipsManageCommand      { get; }
     public ICommand KeyboardManagerCommand  { get; }
+    public ICommand ScannerDiagnosticsCommand { get; }
     public ICommand OcrSettingsCommand      { get; }
     public ICommand PreferencesCommand      { get; }
     // Review
@@ -387,6 +388,7 @@ public partial class MainWindow : Window
         ClipsInsertCommand      = Cmd(_ => ShowClipsInsert());
         ClipsManageCommand      = Cmd(_ => ShowClipsManage());
         KeyboardManagerCommand  = Cmd(_ => ShowKeyboardManager());
+        ScannerDiagnosticsCommand = Cmd(_ => ShowScannerDiagnostics());
         OcrSettingsCommand      = Cmd(_ => ShowPreferences());
         PreferencesCommand      = Cmd(_ => ShowPreferences());
         // Review
@@ -2762,6 +2764,17 @@ public partial class MainWindow : Window
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
     }
 
+    private ScannerDiagnosticsDialog? _scanDiagDlg;
+    private void ShowScannerDiagnostics()
+    {
+        if (_scanDiagDlg is null || !_scanDiagDlg.IsVisible)
+        {
+            _scanDiagDlg = new ScannerDiagnosticsDialog(_prefs) { Owner = this };
+            _scanDiagDlg.Show();
+        }
+        else { _scanDiagDlg.Activate(); }
+    }
+
     private void ShowKeyboardManager()
     {
         _keyboard ??= new KeyboardManager(_prefs, _prefs.GetActiveProfileId());
@@ -3023,6 +3036,7 @@ public partial class MainWindow : Window
         ["tools.dictionary"]     = DictionaryLookupCommand,
         ["tools.autocorrect"]    = AutocorrectCommand,
         ["tools.keyboard_manager"]= KeyboardManagerCommand,
+        ["tools.scanner_diagnostics"] = ScannerDiagnosticsCommand,
         ["tools.preferences"]    = PreferencesCommand,
         ["tools.sort_lines"]     = SortLinesCommand,
         ["review.comment_insert"]= CommentInsertCommand,

@@ -295,6 +295,7 @@ public partial class HelpDialog : Window
             new() { Id = "scanning", Title = "Scanning and OCR", SearchTerms = new[] { "scan", "OCR", "recognize", "TWAIN" }, Content = Content_Scanning, Children = new()
             {
                 new() { Id = "scan_document", Title = "Scanning a Document", SearchTerms = new[] { "scan", "scanner", "TWAIN", "flatbed" }, Content = Content_ScanDocument },
+                new() { Id = "scanner_diagnostics", Title = "Scanner Diagnostics", SearchTerms = new[] { "scanner", "diagnostics", "mdns", "bonjour", "airprint", "mopria", "network", "wireless" }, Content = Content_ScannerDiagnostics },
                 new() { Id = "camera_capture", Title = "Camera Capture", SearchTerms = new[] { "camera", "webcam", "capture", "photo" }, Content = Content_CameraCapture },
                 new() { Id = "ocr_engines", Title = "OCR Engines", SearchTerms = new[] { "OCR", "Tesseract", "PaddleOCR", "Windows OCR", "cloud", "Mistral", "Mathpix" }, Content = Content_OcrEngines },
                 new() { Id = "ocr_languages", Title = "OCR Language Packs", SearchTerms = new[] { "language", "pack", "download", "install", "Tesseract" }, Content = Content_OcrLanguages },
@@ -1601,6 +1602,36 @@ public partial class HelpDialog : Window
         ));
         return doc;
     }
+    private FlowDocument Content_ScannerDiagnostics()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Scanner Diagnostics"));
+        doc.Blocks.Add(BodyParagraph("Open from Tools > Scanner Diagnostics. This dialog probes every scanner backend on your machine and the local network, reports their capabilities, and saves any discovered network scanner so the regular Scan dialog can use it later."));
+
+        doc.Blocks.Add(SubheadingParagraph("Why this exists"));
+        doc.Blocks.Add(BodyParagraph("The standard Scan dialog only finds scanners Windows has already paired (WIA + eSCL PnP) and any TWAIN driver you have installed. A brand-new AirPrint or Mopria scanner sitting on the same Wi-Fi will be invisible until you pair it through Windows Settings. Scanner Diagnostics talks to the network directly so it works regardless."));
+
+        doc.Blocks.Add(SubheadingParagraph("Discovery buttons"));
+        doc.Blocks.Add(MakeBulletList(
+            "Scan local: enumerates WIA, TWAIN, and any eSCL device already paired via Windows PnP.",
+            "Browse network (mDNS): sends multicast queries for _uscan._tcp, _uscans._tcp, _ipp._tcp, _privet._tcp on the LAN. This is how AirPrint and Mopria scanners advertise themselves. If Windows firewall blocks UDP 5353 the dialog reports it.",
+            "Subnet sweep: brute-force probe of every IPv4 host on each active /24 interface, hitting /eSCL/ScannerCapabilities on ports 80, 443, 8080, 8443. Slower but works when mDNS is blocked.",
+            "Probe cameras: enumerates WinRT video-capture devices (webcams, document cameras) and reports their supported resolutions and frame rates.",
+            "Cancel: stops the running probe."
+        ));
+
+        doc.Blocks.Add(SubheadingParagraph("Acting on a discovered scanner"));
+        doc.Blocks.Add(MakeBulletList(
+            "Double-click a row to test the connection and query the supported DPIs.",
+            "Right-click for Save / Remove / Copy endpoint URL / Test connection.",
+            "Saved eSCL scanners appear in the regular Scan dialog dropdown next time you open it."
+        ));
+
+        doc.Blocks.Add(SubheadingParagraph("Log pane"));
+        doc.Blocks.Add(BodyParagraph("Every probe step is logged with a timestamp. Use Copy to put the log on the clipboard, or Save to file for support. The same lines are also written to scanmaster.log under the application data folder."));
+        return doc;
+    }
+
 }
 
 public class HelpTopic
@@ -1610,4 +1641,5 @@ public class HelpTopic
     public string[] SearchTerms { get; init; } = Array.Empty<string>();
     public List<HelpTopic> Children { get; init; } = new();
     public Func<FlowDocument>? Content { get; init; }
+
 }

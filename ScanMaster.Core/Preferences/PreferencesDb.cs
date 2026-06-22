@@ -90,6 +90,16 @@ public sealed class PreferencesDb : IDisposable
                 path       TEXT PRIMARY KEY,
                 accessed   TEXT
             );
+            CREATE TABLE IF NOT EXISTS scanner_devices (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                name            TEXT NOT NULL,
+                protocol        TEXT NOT NULL,
+                endpoint        TEXT NOT NULL,
+                discovered_via  TEXT,
+                last_seen       TEXT,
+                is_favorite     INTEGER DEFAULT 0,
+                UNIQUE(protocol, endpoint)
+            );
         ");
 
         // Migrations — ADD COLUMN is idempotent via try/catch (SQLite errors if
@@ -471,5 +481,78 @@ public sealed class PreferencesDb : IDisposable
         try { Execute(sql); } catch { /* ignore — column already exists or unsupported */ }
     }
 
+    // -----------------------------------------------------------------
+    // Saved scanner devices (populated by Scanner Diagnostics tool)
+    // -----------------------------------------------------------------
+
+    public List<SavedScannerRow> GetSavedScanners()
+    {
+        var rows = new List<SavedScannerRow>();
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, protocol, endpoint, discovered_via, last_seen, is_favorite FROM scanner_devices ORDER BY is_favorite DESC, name COLLATE NOCASE";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            rows.Add(new SavedScannerRow(
+                r.GetInt32(0), r.GetString(1), r.GetString(2), r.GetString(3),
+                r.IsDBNull(4) ? null : r.GetString(4),
+                r.IsDBNull(5) ? null : r.GetString(5),
+                r.GetInt32(6) != 0));
+        }
+        return rows;
+    }
+
+    public int UpsertSavedScanner(SavedScannerRow row)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO scanner_devices (name, protocol, endpoint, discovered_via, last_seen, is_favorite)
+            VALUES ($name, $proto, $end, $via, $seen, $fav)
+            ON CONFLICT(protocol, endpoint) DO UPDATE SET
+                name = excluded.name,
+                discovered_via = COALESCE(excluded.discovered_via, scanner_devices.discovered_via),
+                last_seen = excluded.last_seen,
+                is_favorite = excluded.is_favorite;
+            SELECT id FROM scanner_devices WHERE protocol = $proto AND endpoint = $end;";
+        cmd.Parameters.AddWithValue("$name", row.Name);
+        cmd.Parameters.AddWithValue("$proto", row.Protocol);
+        cmd.Parameters.AddWithValue("$end", row.Endpoint);
+        cmd.Parameters.AddWithValue("$via", (object?)row.DiscoveredVia ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$seen", row.LastSeen ?? DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$fav", row.IsFavorite ? 1 : 0);
+        var result = cmd.ExecuteScalar();
+        return result is long l ? (int)l : Convert.ToInt32(result ?? 0);
+    }
+
+    public void DeleteSavedScanner(int id)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM scanner_devices WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void TouchSavedScanner(int id)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE scanner_devices SET last_seen = $now WHERE id = $id";
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+
     public void Dispose() => _conn.Dispose();
 }
+
+public sealed record SavedScannerRow(
+    int     Id,
+    string  Name,
+    string  Protocol,    // WIA1 | WIA2 | eSCL | TWAIN
+    string  Endpoint,    // eSCL: full base URL; WIA/TWAIN: device id
+    string? DiscoveredVia,
+    string? LastSeen,
+    bool    IsFavorite);

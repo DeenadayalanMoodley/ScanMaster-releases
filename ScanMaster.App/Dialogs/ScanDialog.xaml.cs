@@ -121,7 +121,7 @@ public partial class ScanDialog : Window
         try
         {
             AppLogger.Info("Scan", "RefreshDevices: protocol={0}", protocol);
-            var devices = await Task.Run(() => ScannerManager.GetDevices(protocol));
+            var devices = await Task.Run(() => ScannerManager.GetDevices(_prefs, protocol));
             AppLogger.Info("Scan", "RefreshDevices: got {0} device(s)", devices.Count);
             foreach (var d in devices)
             {

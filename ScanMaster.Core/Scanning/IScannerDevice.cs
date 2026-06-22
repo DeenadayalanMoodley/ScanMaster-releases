@@ -74,6 +74,32 @@ public record ScanDefaults(
 /// </summary>
 public static class ScannerManager
 {
+    /// <summary>Discover devices, optionally including saved entries from preferences.</summary>
+    public static IReadOnlyList<IScannerDevice> GetDevices(
+        ScanMaster.Core.Preferences.PreferencesDb? prefs,
+        ScannerProtocol protocol = ScannerProtocol.WiaDefault)
+    {
+        var combined = new List<IScannerDevice>();
+        combined.AddRange(GetDevices(protocol));
+        // Merge in saved eSCL entries (manual/mDNS/subnet-discovered) for the
+        // ESCL or WiaDefault filter so they show up in the Scan dialog dropdown.
+        if (prefs is not null && (protocol == ScannerProtocol.Escl || protocol == ScannerProtocol.WiaDefault))
+        {
+            try
+            {
+                foreach (var row in prefs.GetSavedScanners())
+                {
+                    if (!string.Equals(row.Protocol, "eSCL", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!Uri.TryCreate(row.Endpoint, UriKind.Absolute, out var uri)) continue;
+                    if (combined.Any(d => d.Protocol == "eSCL" && d.Name == row.Name)) continue;
+                    combined.Add(new EsclScanner(row.Name, uri));
+                }
+            }
+            catch { /* preferences read failed; surface no extras */ }
+        }
+        return combined.AsReadOnly();
+    }
+
     public static IReadOnlyList<IScannerDevice> GetDevices(
         ScannerProtocol protocol = ScannerProtocol.WiaDefault)
     {

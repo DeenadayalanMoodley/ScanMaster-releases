@@ -136,6 +136,7 @@ public static class FeatureRegistry
         new FeatureDefinition("tools.dictionary",     "",                "Dictionary lookup",      "Tools"),
         new FeatureDefinition("tools.autocorrect",    "",                "Autocorrect settings",   "Tools"),
         new FeatureDefinition("tools.keyboard_manager","Ctrl+Alt+K",     "Keyboard manager",       "Tools"),
+        new FeatureDefinition("tools.scanner_diagnostics", "", "Scanner Diagnostics", "Tools"),
         new FeatureDefinition("tools.preferences",    "",                "Preferences",            "Tools"),
         new FeatureDefinition("tools.sort_lines",     "",                "Sort lines",             "Tools"),
 

@@ -364,6 +364,9 @@
                 <MenuItem Header="Insert _Clip"        Command="{Binding ClipsInsertCommand}"      />
                 <MenuItem Header="_Manage Clips…"      Command="{Binding ClipsManageCommand}"      />
                 <Separator />
+                <MenuItem Header="Scanner _Diagnostics…" Command="{Binding ScannerDiagnosticsCommand}"
+                          AutomationProperties.Name="Scanner Diagnostics tool" />
+                <Separator />
                 <MenuItem Header="_Keyboard Manager…"  Command="{Binding KeyboardManagerCommand}"  />
                 <MenuItem Header="_Preferences…"       Command="{Binding PreferencesCommand}"      />
             </MenuItem>
