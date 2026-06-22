@@ -97,10 +97,24 @@ public partial class HelpDialog : Window
 
     private void DisplayTopic(HelpTopic topic)
     {
-        if (topic.Content is not null)
-            ContentViewer.Document = topic.Content();
-        else
-            ContentViewer.Document = MakeSimpleDoc(topic.Title, "Select a subtopic from the tree for detailed information.");
+        // Build the new FlowDocument, then transfer its Blocks into the existing
+        // RichTextBox.Document. Re-assigning Document directly does not always
+        // trigger a visual refresh when the editor is focused, so we mutate the
+        // already-mounted doc and reset the caret + scroll position.
+        var src = topic.Content is not null
+            ? topic.Content()
+            : MakeSimpleDoc(topic.Title, "Select a subtopic from the tree for detailed information.");
+        var dst = ContentViewer.Document;
+        dst.Blocks.Clear();
+        // Detach each block from src before re-parenting into dst.
+        var blocks = src.Blocks.ToList();
+        foreach (var b in blocks) src.Blocks.Remove(b);
+        foreach (var b in blocks) dst.Blocks.Add(b);
+        dst.FontFamily  = src.FontFamily;
+        dst.FontSize    = src.FontSize;
+        dst.PagePadding = src.PagePadding;
+        ContentViewer.CaretPosition = dst.ContentStart;
+        ContentViewer.ScrollToHome();
     }
 
     public void NavigateToTopic(string topicId)

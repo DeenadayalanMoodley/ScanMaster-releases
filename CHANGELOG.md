@@ -5,7 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.4] - 2026-06-22
+## [2.14.5] - 2026-06-22
+
+### Fixed
+
+- **Help window: selecting another topic in the TreeView did not refresh
+  the RichTextBox.** Re-assigning `RichTextBox.Document` is unreliable
+  when the editor is focused: WPF sometimes keeps the prior content
+  visible. Replaced the assignment with a clear-and-rebuild pattern -
+  the new topic's blocks are detached from the temporary FlowDocument
+  and re-parented into the existing mounted document, then the caret is
+  reset to `ContentStart` and the view scrolled to home so the new
+  topic is visible from the top.
+
+### Added
+
+- **About dialog: app-name-and-version textbox + Copy button.** Shows
+  `ScanMaster <version>` in a read-only Consolas TextBox with a
+  dedicated **Copy** button next to it, so users can paste the exact
+  build identifier into a bug report without having to read it
+  character-by-character. The textbox keeps the read-only caret visible
+  for screen-reader navigation.
+
+---
+
+## [2.14.4]
+ - 2026-06-22
 
 ### Fixed
 

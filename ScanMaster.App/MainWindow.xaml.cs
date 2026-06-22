@@ -3324,6 +3324,35 @@ public partial class MainWindow : Window
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
 
+        // A copyable "ScanMaster <version>" row so users can paste exact build info into a bug report.
+        var versionPanel = new DockPanel { Margin = new Thickness(0, 4, 0, 8) };
+        var versionLabel = new TextBlock { Text = "_App name & version: ", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        DockPanel.SetDock(versionLabel, Dock.Left);
+        versionPanel.Children.Add(versionLabel);
+        var copyBtn = new Button { Content = "Cop_y", MinWidth = 70, Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(8, 2, 8, 2) };
+        AutomationProperties.SetName(copyBtn, "Copy app name and version to clipboard");
+        var versionText = "ScanMaster " + version;
+        var versionBox = new TextBox
+        {
+            Text = versionText,
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = true,
+            IsTabStop = true,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+        };
+        AutomationProperties.SetName(versionBox, "App name and version, read-only");
+        versionLabel.SetValue(System.Windows.Controls.Label.TargetProperty, versionBox);
+        DockPanel.SetDock(copyBtn, Dock.Right);
+        versionPanel.Children.Add(copyBtn);
+        versionPanel.Children.Add(versionBox);
+        copyBtn.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(versionText); }
+            catch { }
+        };
+        DockPanel.SetDock(versionPanel, Dock.Top);
+        root.Children.Add(versionPanel);
+
         var licenseLabel = new TextBlock { Text = "License (MIT):", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 4) };
         DockPanel.SetDock(licenseLabel, Dock.Top);
         root.Children.Add(licenseLabel);
