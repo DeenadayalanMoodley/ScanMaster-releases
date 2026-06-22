@@ -5,7 +5,27 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.9] - 2026-06-23
+## [2.14.10] - 2026-06-23
+
+### Fixed
+
+- **Screen readers did not announce menu shortcuts.** The
+  v2.14.9 diagnostic log confirmed my menu-sync code WAS writing the
+  correct chord into `MenuItem.InputGestureText` (e.g. `set: _New
+  feature=file.new chord=Ctrl+N`). The chord text was rendered visually,
+  but NVDA / JAWS / Narrator still announced menu items without the
+  shortcut. Root cause: WPF wires `InputGestureText` to the visual menu
+  template, but it does **not** automatically propagate runtime changes
+  into the UIA `AcceleratorKey` automation property that screen readers
+  query. `SyncMenuShortcuts` now calls
+  `AutomationProperties.SetAcceleratorKey(item, displayChord)`
+  explicitly alongside `InputGestureText`, so the chord is exposed both
+  visually and to assistive tech.
+
+---
+
+## [2.14.9]
+ - 2026-06-23
 
 ### Fixed
 

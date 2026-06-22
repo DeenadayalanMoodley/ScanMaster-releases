@@ -3191,6 +3191,12 @@ public partial class MainWindow : Window
             {
                 var disp = ChordToDisplay(chord);
                 item.InputGestureText = disp;
+                // Expose via UIA AcceleratorKey so NVDA / JAWS / Narrator announce
+                // the shortcut. WPF wires InputGestureText to the visual template
+                // but does NOT always push it into AutomationProperties, especially
+                // when set after Loaded - screen readers then announce the menu
+                // item without its shortcut.
+                System.Windows.Automation.AutomationProperties.SetAcceleratorKey(item, disp);
                 applied++;
                 AppLogger.Info("MenuSync", "  set: {0} feature={1} chord={2} disp={3}", headerStr, feature, chord, disp);
             }
