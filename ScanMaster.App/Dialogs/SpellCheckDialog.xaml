@@ -20,6 +20,14 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
+        <!-- Language selector (so users can switch dialects: en-US/en-GB/en-ZA, fr, etc.) -->
+        <Label Grid.Row="0" Grid.Column="1" Content="_Language:" Target="{Binding ElementName=LangCombo}"
+               Margin="0,0,0,4" />
+        <ComboBox Grid.Row="1" Grid.Column="1" x:Name="LangCombo" Margin="0,0,0,6"
+                  DisplayMemberPath="Display" SelectedValuePath="Tag"
+                  AutomationProperties.Name="Spelling dictionary language"
+                  SelectionChanged="LangCombo_SelectionChanged" />
+
         <!-- Unknown word -->
         <Label Grid.Row="0" Grid.Column="0" Content="_Not in dictionary:" Target="{Binding ElementName=UnknownBox}" />
         <TextBox Grid.Row="1" Grid.Column="0" x:Name="UnknownBox" IsReadOnly="True"
@@ -52,7 +60,7 @@
                    AutomationProperties.LiveSetting="Assertive" />
 
         <!-- Buttons -->
-        <StackPanel Grid.Row="0" Grid.Column="1" Grid.RowSpan="8">
+        <StackPanel Grid.Row="2" Grid.Column="1" Grid.RowSpan="6">
             <Button Content="_Pronounce"     Margin="0,0,0,6" Click="Pronounce_Click"   AutomationProperties.Name="Pronounce misspelled word" />
             <Button Content="Spell _out"     Margin="0,0,0,6" Click="SpellOut_Click"    AutomationProperties.Name="Spell out misspelled word letter by letter" />
             <Button Content="Speak conte_xt" Margin="0,0,0,10" Click="SpeakContext_Click" AutomationProperties.Name="Speak the context paragraph" />

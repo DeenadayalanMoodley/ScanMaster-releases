@@ -5,7 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.7] - 2026-06-23
+## [2.14.8] - 2026-06-23
+
+### Added
+
+- **Spell-check dialect picker.** The Spelling dialog now has a
+  **Language** combo box at the top of the buttons column that lists
+  every dictionary installed in `tools/dictionaries/` (en-US, en-GB,
+  en-ZA, fr-FR, de-DE, etc.). Switching the dialect rebuilds the
+  Hunspell checker on the fly, restarts the scan from the document
+  start, and persists the chosen language to `prefs.spell_lang` so the
+  next session remembers it. Fixes the bug where the checker flagged
+  British / South African / French / etc. words as misspelled when only
+  en-US was loaded by default.
+
+### Diagnostic
+
+- **Menu-shortcut sync now logs to `scanmaster.log`.** I have been
+  unable to reproduce the missing-shortcut-text symptom locally, so
+  `SyncMenuShortcuts` now writes one line per menu item to the app log:
+  header, mapped feature, chord lookup, applied display string -- plus
+  a summary line (total / matched / applied / nullCmd). If the symptom
+  recurs, attach the log lines under category `MenuSync` and the next
+  fix can be targeted at the actual failure mode instead of guessed.
+
+---
+
+## [2.14.7]
+ - 2026-06-23
 
 ### Documentation
 

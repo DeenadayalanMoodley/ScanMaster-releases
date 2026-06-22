@@ -1877,7 +1877,7 @@ public partial class MainWindow : Window
                 "Spell Check", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker, _speech) { Owner = this };
+        var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker, _speech, _prefs) { Owner = this };
         dlg.Show();
     }
 
@@ -3101,8 +3101,7 @@ public partial class MainWindow : Window
     // ----------------------------------------------------------------
     private void SyncMenuShortcuts()
     {
-        if (_keyboard is null) return;
-        // Invert the feature -> ICommand map.
+        if (_keyboard is null) { AppLogger.Info("MenuSync", "abort: _keyboard is null"); return; }
         var cmdMap = BuildFeatureCommandMap();
         var cmdToFeature = new Dictionary<ICommand, string>();
         foreach (var (feat, cmd) in cmdMap)
@@ -3110,9 +3109,38 @@ public partial class MainWindow : Window
             if (cmd is null) continue;
             cmdToFeature[cmd] = feat;
         }
-        if (MainMenu is null) return;
+        if (MainMenu is null) { AppLogger.Info("MenuSync", "abort: MainMenu is null"); return; }
+        int total = 0, matched = 0, applied = 0, nullCmd = 0;
         foreach (var item in EnumerateMenuItems(MainMenu))
-            ApplyChordToMenuItem(item, cmdToFeature);
+        {
+            total++;
+            string headerStr = item.Header?.ToString() ?? "(no header)";
+            if (item.Command is null) { nullCmd++; continue; }
+            string? feature = null;
+            if (item.Command == ApplyHeadingCommand && item.CommandParameter is string p)
+                feature = p == "0" ? "format.normal" : $"format.heading{p}";
+            else if (cmdToFeature.TryGetValue(item.Command, out var f))
+                feature = f;
+            if (feature is null)
+            {
+                AppLogger.Info("MenuSync", "  unmapped: {0} cmd={1}", headerStr, item.Command.GetType().Name);
+                continue;
+            }
+            matched++;
+            var chord = _keyboard.GetChord(feature);
+            if (!string.IsNullOrEmpty(chord))
+            {
+                var disp = ChordToDisplay(chord);
+                item.InputGestureText = disp;
+                applied++;
+                AppLogger.Info("MenuSync", "  set: {0} feature={1} chord={2} disp={3}", headerStr, feature, chord, disp);
+            }
+            else
+            {
+                AppLogger.Info("MenuSync", "  empty chord: {0} feature={1}", headerStr, feature);
+            }
+        }
+        AppLogger.Info("MenuSync", "summary: total={0} matched={1} applied={2} nullCmd={3}", total, matched, applied, nullCmd);
     }
 
     private static IEnumerable<MenuItem> EnumerateMenuItems(ItemsControl root)

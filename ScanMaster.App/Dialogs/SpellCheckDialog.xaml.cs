@@ -7,14 +7,19 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using ScanMaster.Core.Speech;
 using ScanMaster.Core.Spelling;
+using ScanMaster.Core.Preferences;
+using System.IO;
+using System.Linq;
 
 namespace ScanMaster.App.Dialogs;
 
 public partial class SpellCheckDialog : Window
 {
     private readonly System.Windows.Controls.RichTextBox _editor;
-    private readonly SpellChecker  _checker;
+    private SpellChecker  _checker;
     private readonly SpeechManager? _speech;
+    private readonly PreferencesDb? _prefs;
+    private bool _initialPopulating;
     private readonly HashSet<string>            _ignored   = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _changeAll = new(StringComparer.OrdinalIgnoreCase);
 
@@ -23,18 +28,84 @@ public partial class SpellCheckDialog : Window
     private CancellationTokenSource? _speakCts;
 
     public SpellCheckDialog(System.Windows.Controls.RichTextBox editor, SpellChecker checker,
-        SpeechManager? speech = null)
+        SpeechManager? speech = null, PreferencesDb? prefs = null)
     {
         _editor  = editor;
         _checker = checker;
         _speech  = speech;
+        _prefs   = prefs;
         InitializeComponent();
         HelpDialog.BindF1(this, "spell_check");
         Loaded += (_, _) =>
         {
+            PopulateLanguages(checker.Language);
             _searchFrom = _editor.Document.ContentStart;
             FindNext();
         };
+    }
+
+    // Enumerate every installed dictionary under tools/dictionaries/ and add it
+    // to the LangCombo. Selecting a row rebuilds the SpellChecker with that lang
+    // and re-runs FindNext so the new dialect immediately drives the next check.
+    private sealed record LangChoice(string Tag, string Display);
+
+    private void PopulateLanguages(string currentTag)
+    {
+        _initialPopulating = true;
+        try
+        {
+            var root = SpellChecker.DefaultDictionaryRoot;
+            var choices = new List<LangChoice>();
+            if (Directory.Exists(root))
+            {
+                foreach (var dir in Directory.EnumerateDirectories(root).OrderBy(d => d))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (string.IsNullOrEmpty(name)) continue;
+                    // Only list folders that actually have a .aff + .dic pair.
+                    if (!Directory.EnumerateFiles(dir, "*.aff").Any()) continue;
+                    choices.Add(new LangChoice(name, FriendlyName(name)));
+                }
+            }
+            if (choices.Count == 0)
+                choices.Add(new LangChoice(currentTag, FriendlyName(currentTag)));
+            LangCombo.ItemsSource = choices;
+            var match = choices.FirstOrDefault(c => string.Equals(c.Tag, currentTag, StringComparison.OrdinalIgnoreCase))
+                     ?? choices.FirstOrDefault(c => c.Tag.StartsWith(currentTag.Split(new[]{'-','_'})[0], StringComparison.OrdinalIgnoreCase))
+                     ?? choices[0];
+            LangCombo.SelectedValue = match.Tag;
+        }
+        finally { _initialPopulating = false; }
+    }
+
+    private static string FriendlyName(string tag)
+    {
+        // Best-effort: ask .NET for the culture display name. If the tag is unknown
+        // (e.g. weird Hunspell folder name), fall back to the raw tag.
+        try
+        {
+            var c = System.Globalization.CultureInfo.GetCultureInfo(tag.Replace('_','-'));
+            return c.DisplayName + "  (" + tag + ")";
+        }
+        catch { return tag; }
+    }
+
+    private void LangCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initialPopulating) return;
+        if (LangCombo.SelectedValue is not string tag) return;
+        if (string.Equals(tag, _checker.Language, StringComparison.OrdinalIgnoreCase)) return;
+        // Swap the checker and persist the choice in preferences (so next launch
+        // remembers the dialect the user picked here).
+        _checker = new SpellChecker(tag);
+        _prefs?.SetSetting("prefs.spell_lang", tag);
+        // Restart the scan from the beginning of the document under the new dictionary.
+        _ignored.Clear();
+        _changeAll.Clear();
+        _searchFrom = _editor.Document.ContentStart;
+        _currentMatch = null;
+        StatusLabel.Text = "Language changed to " + tag + ". Restarting check...";
+        FindNext();
     }
 
     // -----------------------------------------------------------------
