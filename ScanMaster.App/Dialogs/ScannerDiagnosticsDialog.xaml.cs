@@ -208,6 +208,16 @@ public partial class ScannerDiagnosticsDialog : Window
         if (DeviceGrid.SelectedItem is DeviceRow row) await TestDeviceAsync(row);
     }
 
+    // Enter key runs the connection test (keyboard alternative to double-click).
+    private async void DeviceGrid_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DeviceGrid.SelectedItem is DeviceRow row)
+        {
+            e.Handled = true;
+            await TestDeviceAsync(row);
+        }
+    }
+
     private async void MenuTest_Click(object sender, RoutedEventArgs e)
     {
         if (DeviceGrid.SelectedItem is DeviceRow row) await TestDeviceAsync(row);

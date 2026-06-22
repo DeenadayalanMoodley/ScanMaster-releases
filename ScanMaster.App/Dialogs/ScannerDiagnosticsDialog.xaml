@@ -63,7 +63,7 @@
 
         <!-- Log pane at the bottom -->
         <TextBox x:Name="LogBox" DockPanel.Dock="Bottom" Height="180"
-                 IsReadOnly="True" AcceptsReturn="True"
+                 IsReadOnly="True" IsReadOnlyCaretVisible="True" AcceptsReturn="True" IsTabStop="True"
                  VerticalScrollBarVisibility="Auto"
                  HorizontalScrollBarVisibility="Auto"
                  FontFamily="Consolas" FontSize="11"
@@ -81,6 +81,7 @@
             <DataGrid x:Name="DeviceGrid" Grid.Row="0" AutoGenerateColumns="False"
                       IsReadOnly="True" SelectionMode="Single"
                       MouseDoubleClick="DeviceGrid_DoubleClick"
+                      KeyDown="DeviceGrid_KeyDown"
                       AutomationProperties.Name="Discovered scanners">
                 <DataGrid.ContextMenu>
                     <ContextMenu AutomationProperties.Name="Scanner actions">

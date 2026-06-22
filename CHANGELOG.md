@@ -5,7 +5,26 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.1] - 2026-06-22
+## [2.14.2] - 2026-06-22
+
+### Fixed
+
+- **Scanner Diagnostics: log box had no caret for screen readers.** The
+  read-only log `TextBox` was hiding its caret by default, so NVDA / JAWS
+  could not navigate the diagnostic log line-by-line. Added
+  `IsReadOnlyCaretVisible=True` + `IsTabStop=True` so the caret appears
+  on focus and standard arrow / NVDA reading keys work.
+- **Scanner Diagnostics: Enter on a row now runs the connection test.**
+  Previously only double-click triggered the test, which is inaccessible
+  for keyboard / screen-reader users. Added a `KeyDown` handler on the
+  device grid: pressing Enter on the selected row runs
+  `TestConnectionAsync` and reports the result the same way double-click
+  does.
+
+---
+
+## [2.14.1]
+ - 2026-06-22
 
 ### Fixed
 
