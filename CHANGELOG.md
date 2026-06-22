@@ -5,7 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.0] - 2026-06-21
+## [2.14.1] - 2026-06-22
+
+### Fixed
+
+- **Help window: no caret meant no screen-reader line navigation.** The
+  help content was hosted in a `FlowDocumentScrollViewer`, which has no
+  insertion point and no UIA `TextPattern` selection support. NVDA / JAWS
+  / Narrator could only read the entire window in one chunk (or use
+  object-review mode). Replaced with a read-only `RichTextBox`, which
+  carries a caret + full TextPattern, so arrow keys / NVDA reading
+  commands move through the content one character / word / line at a
+  time as expected.
+
+---
+
+## [2.14.0]
+ - 2026-06-21
 
 ### Added
 

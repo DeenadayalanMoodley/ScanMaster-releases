@@ -35,8 +35,15 @@
                   SelectedItemChanged="TopicTree_SelectedItemChanged" />
 
         <!-- Center: Content -->
-        <FlowDocumentScrollViewer x:Name="ContentViewer"
-                                  AutomationProperties.Name="Help content"
-                                  VerticalScrollBarVisibility="Auto" />
+        <!-- Use a read-only RichTextBox so the caret + UIA TextPattern let screen
+             readers (NVDA, JAWS, Narrator) navigate help content line-by-line
+             instead of forcing them to read the entire window in one chunk. -->
+        <RichTextBox x:Name="ContentViewer"
+                     IsReadOnly="True"
+                     IsDocumentEnabled="True"
+                     BorderThickness="0"
+                     VerticalScrollBarVisibility="Auto"
+                     HorizontalScrollBarVisibility="Auto"
+                     AutomationProperties.Name="Help content" />
     </DockPanel>
 </Window>
