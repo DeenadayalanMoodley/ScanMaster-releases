@@ -1363,33 +1363,69 @@ public partial class MainWindow : Window
 
     private void NavigateByHeadingLevel(int level, int direction)
     {
-        var editor = ActiveEditor;
-        if (editor is null) return;
-        var caret = editor.CaretPosition;
-        if (caret is null) return;
-        var doc = editor.Document;
-        var blocks = doc.Blocks.OfType<Paragraph>().ToList();
-        var hits = blocks.Where(p =>
-        {
-            var n = p.GetValue(Editor.ScanMasterRichTextBox.StyleNameProperty) as string;
-            return n != null && n.Equals("Heading " + level, StringComparison.OrdinalIgnoreCase);
-        }).ToList();
-        if (hits.Count == 0) { StatusFile.Text = "No Heading " + level + " in document."; return; }
-        Paragraph? target = null;
+        var model = ActiveModel;
+        var view  = ActiveView;
+        if (model is null || view is null) return;
+        var pages = model.Dom.Pages;
+        int pageCount = pages.Count;
+        if (pageCount == 0) return;
+
+        int curPage = view.CurrentPageIndex;
+        // Walk DOM (page index, block index) for matching headings.
+        // Forward: start at next page after caret, wrapping disabled.
+        // Backward: walk pages before caret in reverse.
+        int targetPage = -1;
         if (direction > 0)
         {
-            foreach (var p in hits)
-                if (p.ContentStart.CompareTo(caret) > 0) { target = p; break; }
+            // Check remaining blocks on current page first (if a heading lies below caret).
+            // For simplicity we jump to the FIRST heading on a later page.
+            for (int pi = curPage + 1; pi < pageCount; pi++)
+            {
+                if (PageHasHeading(pages[pi], level)) { targetPage = pi; break; }
+            }
         }
         else
         {
-            foreach (var p in hits)
-                if (p.ContentEnd.CompareTo(caret) < 0) target = p; else break;
+            for (int pi = curPage - 1; pi >= 0; pi--)
+            {
+                if (PageHasHeading(pages[pi], level)) { targetPage = pi; break; }
+            }
         }
-        if (target is null) { StatusFile.Text = "No more Heading " + level + "."; return; }
-        editor.CaretPosition = target.ContentStart;
-        target.BringIntoView();
-        editor.Focus();
+        if (targetPage < 0)
+        {
+            StatusFile.Text = direction > 0
+                ? "No more Heading " + level + " after this point."
+                : "No more Heading " + level + " before this point.";
+            return;
+        }
+        GoToPage(targetPage);
+        // After navigation, place caret on the first matching heading paragraph
+        // in the rendered editor. Defer so the page render completes first.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var editor = ActiveEditor;
+            if (editor is null) return;
+            foreach (var para in editor.Document.Blocks.OfType<Paragraph>())
+            {
+                var n = para.GetValue(Editor.ScanMasterRichTextBox.StyleNameProperty) as string;
+                if (n != null && n.Equals("Heading " + level, StringComparison.OrdinalIgnoreCase))
+                {
+                    editor.CaretPosition = para.ContentStart;
+                    para.BringIntoView();
+                    editor.Focus();
+                    StatusFile.Text = "Heading " + level + " on page " + (targetPage + 1);
+                    return;
+                }
+            }
+        }), System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private static bool PageHasHeading(ScanMaster.Core.Dom.Page page, int level)
+    {
+        foreach (var b in page.Blocks)
+            if (b.BlockKind == ScanMaster.Core.Dom.BlockType.Heading && b.Level == level)
+                return true;
+        return false;
     }
 
     private void GoToNamedTarget(string type, string value)

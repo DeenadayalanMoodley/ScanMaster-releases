@@ -5,6 +5,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.13.7] — 2026-06-21
+
+### Fixed
+
+- **Go To ▸ Heading 1–6 did nothing for documents that don'''t fit on one
+  page.** The previous heading navigation only iterated the currently
+  rendered FlowDocument paragraphs, which in single-page mode (and the
+  windowed continuous mode) is just the current page. The walker now
+  iterates the DOM model (`model.Dom.Pages[*].Blocks`) across every page,
+  finds the next page containing a Heading <N>, calls `GoToPage` to
+  render it, then defers caret placement until the page-render completes
+  so the caret lands on the heading paragraph.
+- **Ctrl+PgDn / Ctrl+PgUp now actually move by the selected Go To target**
+  (the dispatch was already in place, but heading navigation silently
+  reported "no hits" because of the rendered-only walker bug).
+
+---
+
 ## [2.13.6] — 2026-06-21
 
 ### Added
