@@ -3083,6 +3083,15 @@ public partial class MainWindow : Window
             SyncMenuShortcuts();
         else
             Loaded += (_, _) => SyncMenuShortcuts();
+
+        // Bindings may not have resolved at first Loaded; re-sync each time the
+        // user opens a top-level menu so the gesture text is always accurate.
+        if (MainMenu is not null)
+        {
+            foreach (var child in MainMenu.Items)
+                if (child is MenuItem topLevel)
+                    topLevel.SubmenuOpened += (_, _) => SyncMenuShortcuts();
+        }
     }
 
     // ----------------------------------------------------------------

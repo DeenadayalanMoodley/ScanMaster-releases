@@ -5,7 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.5] - 2026-06-22
+## [2.14.6] - 2026-06-23
+
+### Fixed
+
+- **Menu shortcut text still not showing next to items**, despite prior
+  attempts in v2.13.4..v2.13.5. Root cause: `SyncMenuShortcuts` ran in
+  the constructor / first `Loaded` event, but at that point WPF had not
+  yet resolved every `{Binding XxxCommand}` on the menu items, so
+  `mi.Command` was `null` for many of them and the chord lookup
+  silently skipped them. Added a `SubmenuOpened` handler on every
+  top-level menu (`File`, `Edit`, `View`, etc.) that re-runs
+  `SyncMenuShortcuts` each time the user opens that menu. By then the
+  bindings are resolved, so gestures appear immediately and stay in
+  sync with any chord the user changes in Keyboard Manager.
+
+---
+
+## [2.14.5]
+ - 2026-06-22
 
 ### Fixed
 
