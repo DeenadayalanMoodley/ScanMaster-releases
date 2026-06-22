@@ -5,7 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.2] - 2026-06-22
+## [2.14.3] - 2026-06-22
+
+### Fixed
+
+- **Help window: caret still hidden even after v2.14.1's RichTextBox
+  swap.** WPF's `RichTextBox` (inherited from `TextBoxBase`) does not
+  show a caret in read-only mode unless `IsReadOnlyCaretVisible="True"`
+  is explicitly set. The caret is what screen readers track for
+  line-by-line navigation, so without it NVDA / JAWS / Narrator still
+  could not step through help content. Added the missing property.
+- **About dialog: same problem on the MIT licence box.** The licence
+  `TextBox` was also read-only with the default `IsReadOnlyCaretVisible
+  = false`. Set `IsReadOnlyCaretVisible = true` and `IsTabStop = true`
+  so the caret appears on focus and the licence text is navigable.
+
+---
+
+## [2.14.2]
+ - 2026-06-22
 
 ### Fixed
 

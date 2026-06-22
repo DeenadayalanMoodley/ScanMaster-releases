@@ -40,6 +40,7 @@
              instead of forcing them to read the entire window in one chunk. -->
         <RichTextBox x:Name="ContentViewer"
                      IsReadOnly="True"
+                     IsReadOnlyCaretVisible="True"
                      IsDocumentEnabled="True"
                      BorderThickness="0"
                      VerticalScrollBarVisibility="Auto"

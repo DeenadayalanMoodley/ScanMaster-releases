@@ -3340,6 +3340,8 @@ public partial class MainWindow : Window
         {
             Text = licenseText,
             IsReadOnly = true,
+            IsReadOnlyCaretVisible = true,
+            IsTabStop = true,
             AcceptsReturn = true,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
