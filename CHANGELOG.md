@@ -5,7 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.8] - 2026-06-23
+## [2.14.9] - 2026-06-23
+
+### Fixed
+
+- **57 features registered in `FeatureRegistry` were not in
+  `BuildFeatureCommandMap`.** Symptom in the log: pressing Alt+F4
+  dispatched `file.exit` but `cmd=null`, so the chord did nothing
+  (Windows closed the app via its own default Alt+F4 handler, masking
+  the bug). Same fault applied to Insert > Hyperlink (Ctrl+K), Format
+  language/borders/highlight/text-color/tabs, Pages Copy/Reorder/Set-
+  Marker, Scan Only / After / Before / At-Begin / At-End / Recognize /
+  Languages, all Speech prev/next char/word/line/sentence/paragraph,
+  Speech Rate/Pitch/Volume up/down/reset, Tools > AI Assistant /
+  Insert Clip / Manage Clips, Edit > Paste Special / Go to Line / all
+  Select-* variants, Insert > Endnote / Equation / Footnote / Header
+  and Footer / Manage Bookmarks / Object / Symbol / Table of Contents.
+  This release adds all 57 mappings. Pressing any of these shortcuts
+  in Keyboard Manager now actually invokes the command, and
+  `SyncMenuShortcuts` recognises every menu item bound via a
+  `{Binding}` so it can write the chord into `InputGestureText`.
+
+(Format > Headings 1-6 and Normal style remain special-cased through
+`ApplyHeadingCommand` with a string parameter, unchanged.)
+
+---
+
+## [2.14.8]
+ - 2026-06-23
 
 ### Added
 
