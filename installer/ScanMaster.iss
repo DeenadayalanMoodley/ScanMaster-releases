@@ -342,7 +342,7 @@ Source: "{#DistDir}\*.dll"; DestDir: "{app}"; Components: core; Flags: ignorever
 
 ; --- Main application (app\) ---
 ; Excludes Supertonic ONNX/styles (handled separately as optional component)
-Source: "{#DistDir}\app\*"; DestDir: "{app}\app"; Components: core; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "speech\supertonic\onnx\*,speech\supertonic\voice_styles\*"
+Source: "{#DistDir}\app\*"; DestDir: "{app}\app"; Components: core; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "speech\supertonic\onnx\*,speech\supertonic\voice_styles\*,*.log"
 
 ; --- Help files ---
 Source: "{#DistDir}\help\*"; DestDir: "{app}\help"; Components: core\help; Flags: ignoreversion recursesubdirs createallsubdirs
