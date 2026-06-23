@@ -3,7 +3,7 @@
 ;
 ; Build:  iscc installer\ScanMaster.iss
 ; Input:  dist\ScanMaster\  (produced by build-release.ps1)
-; Output: installer\Output\ScanMasterSetup-2.14.10.exe
+; Output: installer\Output\ScanMasterSetup-2.14.11.exe
 ;
 ; PREREQUISITES (run before building the installer):
 ;   installer\stage-tessdata.ps1        - downloads all Tesseract language packs
@@ -13,7 +13,7 @@
 ; build-release.ps1 output; PaddleOCR ships no models by default.
 
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.14.10"
+#define MyAppVersion "2.14.11"
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"

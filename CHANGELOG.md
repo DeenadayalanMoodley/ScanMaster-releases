@@ -5,7 +5,27 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.14.10] - 2026-06-23
+## [2.14.11] - 2026-06-23
+
+### Fixed
+
+- **WIA scan crashed with "Scan error: COM object that has been
+  separated from its underlying RCW cannot be used".** Root cause in
+  `Wia2Scanner.TryConnect`: it ran `info.Connect()` on a throwaway STA
+  thread for timeout safety, then returned the connected `device` RCW
+  to `ScanSync` running on a different STA thread. The throwaway
+  thread exited; the RCW became orphaned; the next call (e.g.
+  `FindScanItem(device)`, `SetPropById`, `TransferPage`) raised the
+  RCW-separated error. `TryConnect` now runs `info.Connect()` inline
+  on the caller's STA thread so the RCW survives. Per-Connect timeout
+  protection is lost; the outer `RunStaAsync` wrapper still enforces a
+  hard ceiling via `options.TimeoutSeconds` so the whole operation
+  cannot hang indefinitely.
+
+---
+
+## [2.14.10]
+ - 2026-06-23
 
 ### Fixed
 

@@ -621,44 +621,39 @@ public class Wia2Scanner : IScannerDevice
     private const int ConnectTimeoutMs = 20_000; // 20 s — generous for network wake
 
     /// <summary>
-    /// Attempt info.Connect() with a hard timeout.  Returns the connected device
-    /// or null if it timed out / failed.  <paramref name="error"/> is set on failure.
+    /// Attempt info.Connect() on the CURRENT STA thread. Returns the connected device
+    /// or null if it failed. <paramref name="error"/> is set on failure.
+    ///
+    /// We MUST stay on the caller's STA thread: WIA hands back an RCW that is bound
+    /// to the apartment that created it. If we connected on a throwaway STA thread
+    /// and returned the RCW, subsequent calls from the caller's thread would throw
+    /// "COM object that has been separated from its underlying RCW cannot be used".
+    ///
+    /// Timeout protection is enforced by the OUTER RunStaAsync wrapper (the whole
+    /// scan + connect operation is bounded by options.TimeoutSeconds), so callers
+    /// still get a hard ceiling on hangs - we just lose the per-Connect granular
+    /// timeout. In exchange the device RCW survives.
     /// </summary>
     private static dynamic? TryConnect(dynamic info, int timeoutMs, out string? error)
     {
-        dynamic? result = null;
-        string?  err    = null;
-
-        var done = new ManualResetEventSlim(false);
-        var t = new Thread(() =>
+        try
         {
-            try
-            {
-                result = info.Connect();
-            }
-            catch (COMException ex)
-            {
-                err = ((uint)ex.HResult == 0x80210005)
-                    ? "offline"  // sentinel for retry logic
-                    : FriendlyError(ex);
-            }
-            catch (Exception ex) { err = ex.Message; }
-            finally { done.Set(); }
-        });
-        t.SetApartmentState(ApartmentState.STA);
-        t.IsBackground = true;
-        t.Start();
-
-        if (!done.Wait(timeoutMs))
+            var result = info.Connect();
+            error = null;
+            return result;
+        }
+        catch (COMException ex)
         {
-            AppLogger.Warn("Scan", "Connect() did not return within {0}s — scanner appears unreachable.",
-                timeoutMs / 1000);
-            error = "Scanner did not respond — it may be asleep, powered off, or unreachable on the network.";
+            error = ((uint)ex.HResult == 0x80210005)
+                ? "offline"  // sentinel for retry logic
+                : FriendlyError(ex);
             return null;
         }
-
-        error = err;
-        return result;
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return null;
+        }
     }
 
     // ── STA thread helpers ────────────────────────────────────────────────────
