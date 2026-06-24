@@ -48,12 +48,44 @@ Write-Host ""
 # 1. Publish the main application into dist\ScanMaster\app\
 # ---------------------------------------------------------------------------
 Write-Host "--- [1/4] Publishing application to app\ ---" -ForegroundColor Yellow
+
+# Preserve Supertonic ONNX models + voice styles across the app\ wipe.
+# These large assets (~380 MB) live ONLY under dist\ScanMaster\app\speech\supertonic\
+# and are NOT in the source tree (too big to git-commit). Without this dance,
+# every build wipes them and ships a Supertonic-less installer.
+$SupertonicStash = Join-Path $env:TEMP "scanmaster-supertonic-stash"
+$SupertonicSrc   = Join-Path $AppDir "speech\supertonic"
+if (Test-Path $SupertonicSrc) {
+    if (Test-Path $SupertonicStash) { Remove-Item $SupertonicStash -Recurse -Force }
+    Write-Host "  Stashing Supertonic models to $SupertonicStash"
+    Move-Item $SupertonicSrc $SupertonicStash
+}
+
 if (Test-Path $AppDir) { Remove-Item $AppDir -Recurse -Force }
 dotnet publish "$RepoRoot\ScanMaster.App\ScanMaster.App.csproj" `
     -p:PublishProfile=SelfContained `
     -o "$AppDir" `
     --nologo
 if ($LASTEXITCODE -ne 0) { throw "Application publish failed." }
+
+# Restore Supertonic if we stashed it. The Core.csproj's CopyOrtNativeForSupertonic
+# target re-creates the native\ subfolder on publish; we layer the onnx\ and
+# voice_styles\ folders back on top.
+if (Test-Path $SupertonicStash) {
+    foreach ($sub in @("onnx","voice_styles")) {
+        $from = Join-Path $SupertonicStash $sub
+        $to   = Join-Path $SupertonicSrc   $sub
+        if (Test-Path $from) {
+            New-Item -ItemType Directory -Path $to -Force | Out-Null
+            Copy-Item "$from\*" $to -Recurse -Force
+            Write-Host "  Restored speech\supertonic\$sub"
+        }
+    }
+    Remove-Item $SupertonicStash -Recurse -Force
+} else {
+    Write-Warning "Supertonic ONNX models not staged — installer will skip them."
+    Write-Warning "  Either run with a pre-built dist or stage them under dist\ScanMaster\app\speech\supertonic\"
+}
 
 # ---------------------------------------------------------------------------
 # 2. Publish the native AOT launcher to dist\ScanMaster\ (root)

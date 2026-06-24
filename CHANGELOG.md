@@ -5,6 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.6] - 2026-06-24
+
+### Fixed
+
+- **Installer was missing the Supertonic neural TTS models** (~380 MB of
+  ONNX models + voice styles). The v2.15.x installers were ~648 MB instead
+  of the expected ~1.2 GB. Root cause: `build-release.ps1` wipes
+  `dist\ScanMaster\app\` before `dotnet publish` rebuilds it — and the
+  Supertonic ONNX models live ONLY in that folder (they're too large to
+  commit to the source tree). Every build silently dropped them. The
+  installer also had `skipifsourcedoesntexist` flags on those entries from
+  an earlier debugging session, so iscc completed without complaint.
+  The build script now stashes `speech\supertonic\onnx\` and
+  `speech\supertonic\voice_styles\` to `%TEMP%` before the wipe and
+  restores them after publish, so a complete installer with all neural
+  voices is produced every build.
+
+---
+
 ## [2.15.5] - 2026-06-24
 
 ### Fixed
