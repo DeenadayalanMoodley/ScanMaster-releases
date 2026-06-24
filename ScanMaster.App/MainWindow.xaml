@@ -191,6 +191,9 @@
                 <Separator />
                 <MenuItem Header="_Tabs…"                  Command="{Binding TabsDialogCommand}"        />
                 <MenuItem Header="Lan_guage…"              Command="{Binding LanguageCommand}"          />
+                <MenuItem Header="Describe _Image with AI…"
+                          Command="{Binding DescribeImageCommand}"
+                          AutomationProperties.Name="Describe image with AI and update alt text" />
                 <Separator />
                 <MenuItem Header="Ch_ange Case">
                     <!-- U L T S O -->

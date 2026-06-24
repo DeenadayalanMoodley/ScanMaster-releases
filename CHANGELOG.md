@@ -5,6 +5,39 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.4] - 2026-06-24
+
+### Fixed
+
+- **NVDA read every line twice in the Dictionary Definitions and Examples
+  tabs.** Both tabs had `AutomationProperties.Name="Definitions"` /
+  `"Example sentences"` on the read-only TextBox AND the TabItem header
+  named the same control. NVDA announced each line via both the focused-
+  control Name path and the UIA TextPattern caret-move path. The
+  AutomationProperties.Name has been removed from both TextBoxes — the
+  TabItem header alone is now the screen-reader label, and each line is
+  announced exactly once on arrow-down / line navigation.
+
+### Added
+
+- **Describe Image with AI.** New Format > Describe Image with AI… menu
+  entry and a right-click context-menu entry (visible only when the caret
+  is on an image). Calls the configured AI vision provider (OpenAI GPT-4o,
+  Anthropic Claude, Google Gemini, etc. — anything where
+  `IAiProvider.SupportsVision == true`), gets a detailed accessibility
+  description of the image bytes, and writes that description on three
+  layers so subsequent passes read it back:
+  1. The WPF paragraph's `ImageAlt` attached property
+  2. The transparent in-flow alt run that NVDA reads in natural reading order
+  3. The underlying DOM `Block.ImageAlt` so the next save and next document
+     reload retain the new alt text.
+  Uses the same prompt key (`prefs.ai_image_alt_prompt`) as the OCR
+  proofread "describe images" flow so users can tune one prompt for both.
+  Feature key `format.describe_image` is registered in Keyboard Manager
+  with no default chord (assign one in Tools > Keyboard manager if desired).
+
+---
+
 ## [2.15.3] - 2026-06-24
 
 ### Fixed

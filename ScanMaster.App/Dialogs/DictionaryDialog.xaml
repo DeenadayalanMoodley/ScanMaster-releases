@@ -68,14 +68,16 @@
                      AutomationProperties.Name="Definitions tab">
                 <!-- Plain read-only TextBox with a visible caret so screen
                      readers can navigate character / word / line as usual.
-                     RichTextBox was unreliable across builds — the caret
-                     sometimes didn't render and definition text didn't show. -->
+                     Note: no AutomationProperties.Name here. The TabItem
+                     header ("Definitions") already names this control; adding
+                     a second Name caused NVDA to announce each line twice
+                     (once via the focused-control Name path, once via the
+                     UIA TextPattern caret-move path). -->
                 <TextBox x:Name="DefinitionsBox" IsReadOnly="True"
                          IsReadOnlyCaretVisible="True" IsTabStop="True"
                          TextWrapping="Wrap" AcceptsReturn="True"
                          VerticalScrollBarVisibility="Auto"
-                         FontFamily="Segoe UI" FontSize="14"
-                         AutomationProperties.Name="Definitions" />
+                         FontFamily="Segoe UI" FontSize="14" />
             </TabItem>
             <TabItem Header="S_ynonyms"
                      AutomationProperties.Name="Synonyms tab">
@@ -93,12 +95,13 @@
             </TabItem>
             <TabItem Header="E_xamples"
                      AutomationProperties.Name="Examples tab">
+                <!-- AutomationProperties.Name removed — same line-doubling
+                     mitigation as the Definitions box; TabItem header names it. -->
                 <TextBox x:Name="ExamplesBox" IsReadOnly="True"
                          IsReadOnlyCaretVisible="True" IsTabStop="True"
                          TextWrapping="Wrap" AcceptsReturn="True"
                          VerticalScrollBarVisibility="Auto"
-                         FontFamily="Segoe UI" FontSize="14"
-                         AutomationProperties.Name="Example sentences" />
+                         FontFamily="Segoe UI" FontSize="14" />
             </TabItem>
             <TabItem Header="_Related"
                      AutomationProperties.Name="Related words tab (broader and narrower)">

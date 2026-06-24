@@ -134,6 +134,7 @@ public static class FeatureRegistry
         new FeatureDefinition("tools.spell_check",    "F7",              "Spell check",            "Tools"),
         new FeatureDefinition("tools.grammar",        "",                "Grammar check",          "Tools"),
         new FeatureDefinition("tools.dictionary",     "Ctrl+Shift+D",    "Dictionary lookup",      "Tools"),
+        new FeatureDefinition("format.describe_image","",                "Describe image with AI", "Format"),
         new FeatureDefinition("tools.autocorrect",    "",                "Autocorrect settings",   "Tools"),
         new FeatureDefinition("tools.keyboard_manager","Ctrl+Alt+K",     "Keyboard manager",       "Tools"),
         new FeatureDefinition("tools.scanner_diagnostics", "", "Scanner Diagnostics", "Tools"),
