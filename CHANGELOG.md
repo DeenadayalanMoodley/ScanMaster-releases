@@ -5,6 +5,43 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.8] - 2026-06-24
+
+### Fixed
+
+- **Sensitive local data was stored in plaintext in user settings and clip
+  storage.** `PreferencesDb` now encrypts all values in the `settings` table at
+  rest using DPAPI (`CurrentUser`) with transparent read/write behavior.
+  Existing plaintext rows are auto-migrated to encrypted format on first read.
+  `ClipStore` now stores `clips.json` in encrypted form with the same
+  auto-migration behavior for legacy plaintext files.
+- **OCR debug artifacts wrote readable diagnostic content to disk.**
+  `ScannedPdfImporter` now writes encrypted diagnostics (`ocr_debug.log.enc` and
+  `debug_page_1.png.enc`) under `UserDataDirectory` instead of plaintext debug
+  files.
+- **Debug logs could expose document content.** High-verbosity speech logs no
+  longer emit raw text previews or literal spoken words. Diagnostic metadata
+  (lengths, offsets, errors) is preserved.
+
+### Added
+
+- **Shared encrypted artifact utility.** Added
+  `ScanMaster.Core/Net/EncryptedArtifactStore.cs` to centralize encrypted
+  text/byte writes and optional legacy-plaintext migration reads for internal
+  support artifacts.
+- **Security regression tests.** Added tests for encrypted settings persistence,
+  clip storage encryption/migration, and encrypted artifact store behavior:
+  `PreferencesDbSecurityTests`, `ClipStoreSecurityTests`, and
+  `EncryptedArtifactStoreTests`.
+
+### Internal
+
+- Bumped product version metadata to **2.15.8** across app project,
+  updater-helper project, and installer script.
+- Updated release/plan/help documentation for the 2.15.8 maintenance release.
+
+---
+
 ## [2.15.7] - 2026-06-24
 
 ### Fixed

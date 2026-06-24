@@ -176,8 +176,7 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
 
         AppLogger.Debug("Supertonic", "SpeakAsync lang={0} speed={1:F2} voice={2} textLen={3}",
             Language, _speed, _voiceName, text.Length);
-        AppLogger.Debug("Supertonic", "First 200 chars: {0}",
-            text.Length > 200 ? text[..200] : text);
+        AppLogger.Debug("Supertonic", "Input preview suppressed for privacy (len={0})", text.Length);
 
         // Split into sentence-level chunks for the pipeline.
         var textChunks = SplitForPipeline(text);

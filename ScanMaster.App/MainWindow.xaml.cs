@@ -885,7 +885,7 @@ public partial class MainWindow : Window
         var err = dom.Metadata.Description;
         StatusFile.Text = string.IsNullOrEmpty(err)
             ? $"Opened — {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}."
-            : $"Opened with warnings — {err}. See ocr_debug.log.";
+            : $"Opened with warnings — {err}. See ocr_debug.log.enc.";
 
         // Load the first page (continuous: first 50-page chunk; single-page: page 1).
         newView?.LoadCurrentPage();
@@ -936,7 +936,7 @@ public partial class MainWindow : Window
         StatusFile.Text = string.IsNullOrEmpty(err)
             ? $"Imported {dom.Pages.Count} page{(dom.Pages.Count == 1 ? "" : "s")}. " +
               $"Document now has {combined.Pages.Count} pages."
-            : $"Imported {dom.Pages.Count} pages — {err}. See ocr_debug.log.";
+                        : $"Imported {dom.Pages.Count} pages — {err}. See ocr_debug.log.enc.";
 
         Dispatcher.BeginInvoke(new Action(() =>
         {

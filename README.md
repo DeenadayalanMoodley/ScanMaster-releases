@@ -2,6 +2,8 @@
 
 **Accessible Scanning & Word Processor for Windows**
 
+Current stable version: **V2.15.8**
+
 Scan Master is a full-featured, accessible desktop word processor and document scanner. The application has been rewritten in C# (.NET 8) with WPF for true WYSIWYG editing and native UIA accessibility. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides WPF FlowDocument editing, WIA/eSCL/TWAIN scanner integration, OCR, and SAPI5/WinRT speech.
 
 ---
@@ -87,6 +89,9 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - Downloaded neural models and OCR language packs are integrity-checked (SHA-256) and reject truncated transfers
 - CHM import is guarded against Zip-Slip path traversal
 - Document hyperlinks open `http`/`https`/`mailto` directly and prompt before any other URI scheme
+- Preferences settings are encrypted at rest (DPAPI CurrentUser) with transparent legacy plaintext migration
+- Clips storage (`clips.json`) is encrypted at rest with transparent legacy plaintext migration
+- OCR debug artifacts are written as encrypted files (`ocr_debug.log.enc`, `debug_page_1.png.enc`)
 
 ---
 

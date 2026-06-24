@@ -150,3 +150,14 @@ Phase 5 — Platform stubs:
     thumbnail names.
 - 20/20 tests pass. Version bumped 2.7.0 → 2.8.0; tagged `v2.8.0`.
 - Future work: footnote WYSIWYG note-pane in the page editor; populate pinned download-hash table.
+
+---
+
+**Update 2026-06-24 — release V2.15.8:**
+- Version bump: `ScanMaster.App` and `ScanMaster.UpdateHelper` project metadata moved to 2.15.8.
+- Security hardening shipped in mainline:
+  - `PreferencesDb` settings encrypted at rest (DPAPI CurrentUser) with transparent legacy plaintext migration.
+  - `ClipStore` persistence encrypted at rest with transparent legacy plaintext migration.
+  - OCR debug artifacts written as encrypted files (`ocr_debug.log.enc`, `debug_page_1.png.enc`).
+  - Debug logging privacy tightened to avoid raw document-content snippets.
+- Added regression tests for encrypted settings/clips/artifact store; test suite passing.

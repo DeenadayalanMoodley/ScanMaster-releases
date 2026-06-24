@@ -92,7 +92,7 @@ public class SpeechHighlighter
 
     private void OnWordBoundary(int offset, int len, string word)
     {
-        AppLogger.Debug("Highlight", "WordBoundary offset={0} len={1} word={2}", offset, len, word);
+        AppLogger.Debug("Highlight", "WordBoundary offset={0} len={1}", offset, len);
         if (_editor is null) return;
         _editor.Dispatcher.InvokeAsync(() =>
         {

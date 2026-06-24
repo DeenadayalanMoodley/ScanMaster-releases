@@ -1,6 +1,16 @@
-# ScanMaster v2.15.0: Help tree focus + Release Notes dialog + Auto-updater
+# ScanMaster v2.15.x: Help tree focus + Release Notes dialog + Auto-updater
 
-Status: planning -- target release v2.15.0
+Status: implemented (v2.15.0 baseline), maintenance updates through v2.15.8 complete
+
+## Maintenance update v2.15.8 (2026-06-24)
+
+- Version bump completed: app, updater helper, installer metadata set to 2.15.8.
+- Security hardening shipped:
+  - Preferences settings encrypted at rest with DPAPI and legacy plaintext auto-migration.
+  - Clips storage encrypted at rest with legacy plaintext auto-migration.
+  - OCR debug artifacts moved to encrypted `.enc` files.
+  - Logging privacy tightened to avoid raw content snippets in debug logs.
+- Added security regression tests for encrypted settings, clips, and encrypted artifact helper.
 
 ## Context
 

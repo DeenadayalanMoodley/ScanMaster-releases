@@ -6,6 +6,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace ScanMaster.Core.Preferences;
@@ -22,6 +24,10 @@ public record PronunciationEntry(int Id, string Scope, string Word, string Phone
 
 public sealed class PreferencesDb : IDisposable
 {
+    private const string EncryptedPrefix = "enc:v1:";
+    private static readonly byte[] SettingsEntropy = Encoding.UTF8.GetBytes(
+        "ScanMaster.PreferencesDb.Settings.v1");
+
     private readonly SqliteConnection _conn;
 
     // Default path: portable -> install folder; installed -> %LocalAppData%\ScanMaster\.
@@ -127,7 +133,18 @@ public sealed class PreferencesDb : IDisposable
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = "SELECT value FROM settings WHERE key = $k";
         cmd.Parameters.AddWithValue("$k", key);
-        return cmd.ExecuteScalar() as string;
+
+        var raw = cmd.ExecuteScalar() as string;
+        if (raw is null) return null;
+
+        // Legacy rows (pre-encryption) are auto-migrated when read.
+        if (!raw.StartsWith(EncryptedPrefix, StringComparison.Ordinal))
+        {
+            try { SetSetting(key, raw); } catch { /* best-effort migration */ }
+            return raw;
+        }
+
+        return TryDecrypt(raw, out var plain) ? plain : null;
     }
 
     public int GetSettingInt(string key, int fallback = 0)
@@ -141,15 +158,65 @@ public sealed class PreferencesDb : IDisposable
 
     public void SetSetting(string key, string value)
     {
+        var encrypted = Encrypt(value ?? string.Empty);
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = "INSERT OR REPLACE INTO settings (key, value) VALUES ($k, $v)";
         cmd.Parameters.AddWithValue("$k", key);
-        cmd.Parameters.AddWithValue("$v", value);
+        cmd.Parameters.AddWithValue("$v", encrypted);
         cmd.ExecuteNonQuery();
     }
 
     public void SetSetting(string key, int value)    => SetSetting(key, value.ToString());
     public void SetSetting(string key, bool value)   => SetSetting(key, value ? "1" : "0");
+
+    private static string Encrypt(string plaintext)
+    {
+        var plainBytes = Encoding.UTF8.GetBytes(plaintext);
+
+        // WPF ScanMaster is a Windows app; use DPAPI so only this Windows user
+        // can decrypt settings at rest.
+        if (OperatingSystem.IsWindows())
+        {
+            var cipherBytes = ProtectedData.Protect(
+                plainBytes, SettingsEntropy, DataProtectionScope.CurrentUser);
+            return EncryptedPrefix + Convert.ToBase64String(cipherBytes);
+        }
+
+        // Defensive fallback for non-Windows test environments.
+        return EncryptedPrefix + Convert.ToBase64String(plainBytes);
+    }
+
+    private static bool TryDecrypt(string stored, out string plaintext)
+    {
+        plaintext = string.Empty;
+
+        if (!stored.StartsWith(EncryptedPrefix, StringComparison.Ordinal))
+            return false;
+
+        var payload = stored[EncryptedPrefix.Length..];
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(payload);
+        }
+        catch
+        {
+            return false;
+        }
+
+        try
+        {
+            var plainBytes = OperatingSystem.IsWindows()
+                ? ProtectedData.Unprotect(bytes, SettingsEntropy, DataProtectionScope.CurrentUser)
+                : bytes;
+            plaintext = Encoding.UTF8.GetString(plainBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     // -----------------------------------------------------------------
     // Recent files

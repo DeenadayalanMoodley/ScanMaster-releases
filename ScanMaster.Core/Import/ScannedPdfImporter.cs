@@ -14,12 +14,15 @@ using Windows.Data.Pdf;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Net;
 using ScanMaster.Core.Ocr;
 
 namespace ScanMaster.Core.Import;
 
 public class ScannedPdfImporter : IImporter
 {
+    private const string DebugArtifactPurpose = "ScannedPdfImporter.DebugArtifacts.v1";
+
     // ------------------------------------------------------------------
     // IImporter
     // ------------------------------------------------------------------
@@ -139,7 +142,13 @@ public class ScannedPdfImporter : IImporter
             if (i == 0)
             {
                 page1Bytes = pngBytes.Length;
-                try { File.WriteAllBytes(Path.Combine(AppPaths.UserDataDirectory, "debug_page_1.png"), pngBytes); }
+                try
+                {
+                    EncryptedArtifactStore.WriteBytes(
+                        Path.Combine(AppPaths.UserDataDirectory, "debug_page_1.png.enc"),
+                        pngBytes,
+                        DebugArtifactPurpose);
+                }
                 catch { /* non-fatal */ }
             }
 
@@ -176,7 +185,7 @@ public class ScannedPdfImporter : IImporter
             {
                 try
                 {
-                    File.WriteAllLines(Path.Combine(AppPaths.UserDataDirectory, "ocr_debug.log"), new[]
+                    var lines = new[]
                     {
                         $"Timestamp:          {DateTime.Now:O}",
                         $"PDF:                {path}",
@@ -189,7 +198,11 @@ public class ScannedPdfImporter : IImporter
                         $"First render error: {firstRenderError ?? "none"}",
                         $"First OCR error:    {firstOcrError ?? "none"}",
                         "(log written after page 1 — may not reflect later pages)",
-                    });
+                    };
+                    EncryptedArtifactStore.WriteText(
+                        Path.Combine(AppPaths.UserDataDirectory, "ocr_debug.log.enc"),
+                        string.Join(Environment.NewLine, lines) + Environment.NewLine,
+                        DebugArtifactPurpose);
                 }
                 catch { /* non-fatal */ }
             }
@@ -216,7 +229,7 @@ public class ScannedPdfImporter : IImporter
         // Always write a diagnostic log so we can inspect render and OCR results.
         try
         {
-            var logPath = Path.Combine(AppPaths.UserDataDirectory, "ocr_debug.log");
+            var logPath = Path.Combine(AppPaths.UserDataDirectory, "ocr_debug.log.enc");
             var lines   = new List<string>
             {
                 $"Timestamp:          {DateTime.Now:O}",
@@ -226,12 +239,15 @@ public class ScannedPdfImporter : IImporter
                 $"Engine:             {ocrEngine?.Name ?? "none"}",
                 $"Language:           {options.OcrLang}",
                 $"Page 1 PNG bytes:   {page1Bytes}",
-                $"  (image saved to debug_page_1.png if > 0)",
+                $"  (image saved to debug_page_1.png.enc if > 0)",
                 $"Page 1 OCR result:  {firstOcrText}",
                 $"First render error: {firstRenderError ?? "none"}",
                 $"First OCR error:    {firstOcrError ?? "none"}",
             };
-            File.WriteAllLines(logPath, lines);
+            EncryptedArtifactStore.WriteText(
+                logPath,
+                string.Join(Environment.NewLine, lines) + Environment.NewLine,
+                DebugArtifactPurpose);
         }
         catch { /* log write failure is non-fatal */ }
 

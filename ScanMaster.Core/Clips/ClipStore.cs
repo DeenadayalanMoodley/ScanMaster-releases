@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Linq;
 using System.Text.Json;
 
@@ -20,6 +22,10 @@ public record Clip
 
 public class ClipStore
 {
+    private const string EncryptedPrefix = "enc:v1:";
+    private static readonly byte[] ClipsEntropy = Encoding.UTF8.GetBytes(
+        "ScanMaster.ClipStore.File.v1");
+
     private readonly List<Clip> _clips = new();
     private readonly string _filePath;
 
@@ -72,9 +78,26 @@ public class ClipStore
         if (!File.Exists(_filePath)) return;
         try
         {
-            var json = File.ReadAllText(_filePath);
+            var stored = File.ReadAllText(_filePath);
+            var migrated = false;
+
+            string json;
+            if (stored.StartsWith(EncryptedPrefix, StringComparison.Ordinal))
+            {
+                if (!TryDecrypt(stored, out json)) return;
+            }
+            else
+            {
+                json = stored;
+                migrated = true;
+            }
+
             var list = JsonSerializer.Deserialize<List<Clip>>(json);
-            if (list is not null) _clips.AddRange(list);
+            if (list is not null)
+            {
+                _clips.AddRange(list);
+                if (migrated) Save();
+            }
         }
         catch { /* corrupt file — start fresh */ }
     }
@@ -86,8 +109,53 @@ public class ClipStore
             var dir = Path.GetDirectoryName(_filePath);
             if (dir is not null) Directory.CreateDirectory(dir);
             var json = JsonSerializer.Serialize(_clips, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(_filePath, json);
+            File.WriteAllText(_filePath, Encrypt(json));
         }
         catch { /* non-critical */ }
+    }
+
+    private static string Encrypt(string plaintext)
+    {
+        var plainBytes = Encoding.UTF8.GetBytes(plaintext);
+        if (OperatingSystem.IsWindows())
+        {
+            var cipherBytes = ProtectedData.Protect(
+                plainBytes, ClipsEntropy, DataProtectionScope.CurrentUser);
+            return EncryptedPrefix + Convert.ToBase64String(cipherBytes);
+        }
+
+        return EncryptedPrefix + Convert.ToBase64String(plainBytes);
+    }
+
+    private static bool TryDecrypt(string stored, out string plaintext)
+    {
+        plaintext = string.Empty;
+
+        if (!stored.StartsWith(EncryptedPrefix, StringComparison.Ordinal))
+            return false;
+
+        var payload = stored[EncryptedPrefix.Length..];
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(payload);
+        }
+        catch
+        {
+            return false;
+        }
+
+        try
+        {
+            var plainBytes = OperatingSystem.IsWindows()
+                ? ProtectedData.Unprotect(bytes, ClipsEntropy, DataProtectionScope.CurrentUser)
+                : bytes;
+            plaintext = Encoding.UTF8.GetString(plainBytes);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }
