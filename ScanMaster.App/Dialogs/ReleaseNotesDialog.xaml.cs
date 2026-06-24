@@ -36,6 +36,22 @@ public partial class ReleaseNotesDialog : Window
         InitializeComponent();
         HelpDialog.BindF1(this, "release_notes");
         LoadFromBestAvailable();
+
+        // Land keyboard focus inside the notes pane so the user can immediately
+        // read the changelog with arrow keys / Page Down / NVDA Say-All. Without
+        // this WPF Window.Show() leaves logical focus on the window itself and
+        // the user has to Tab around before anything reads. Dispatching at Input
+        // priority runs after window activation completes, so the focus sticks
+        // rather than losing to WPF's own activation pass.
+        Loaded += (_, __) =>
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                NotesBox.Focus();
+                System.Windows.Input.Keyboard.Focus(NotesBox);
+                NotesBox.CaretPosition = NotesBox.Document.ContentStart;
+            }), System.Windows.Threading.DispatcherPriority.Input);
+        };
     }
 
     private void LoadFromBestAvailable()

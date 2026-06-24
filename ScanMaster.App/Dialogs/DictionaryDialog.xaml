@@ -14,7 +14,16 @@
         <CommandBinding Command="ApplicationCommands.Close" Executed="Close_Executed" />
     </Window.CommandBindings>
 
-    <DockPanel Margin="8" LastChildFill="True">
+    <!--
+      Tab-order strategy: we set explicit TabIndex on every focusable control
+      so Tab walks a logical path even though DockPanel docks the action-button
+      bar visually below the TabControl. Without TabIndex, WPF would use XAML
+      declaration order and Tab from the Lookup button would jump straight to
+      the Insert/Copy/Close buttons, skipping the results tabs.
+
+      Order: Word ▸ Lookup ▸ Back ▸ result tabs ▸ Insert ▸ Copy ▸ Close.
+    -->
+    <DockPanel Margin="8" LastChildFill="True" KeyboardNavigation.TabNavigation="Local">
 
         <!-- Search row -->
         <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -28,14 +37,17 @@
             <Label Grid.Column="0" Content="_Word:" Target="{Binding ElementName=WordBox}"
                    VerticalAlignment="Center" Margin="0,0,4,0" />
             <TextBox Grid.Column="1" x:Name="WordBox" VerticalAlignment="Center"
+                     TabIndex="1"
                      AutomationProperties.Name="Word to look up"
                      KeyDown="WordBox_KeyDown" />
             <Button Grid.Column="2" x:Name="LookupButton" Content="_Lookup" Margin="6,0,0,0"
                     MinWidth="80" Padding="8,2" IsDefault="True"
+                    TabIndex="2"
                     AutomationProperties.Name="Look up word"
                     Click="LookupButton_Click" />
             <Button Grid.Column="3" x:Name="BackButton" Content="_Back" Margin="6,0,0,0"
                     MinWidth="64" Padding="8,2" IsEnabled="False"
+                    TabIndex="3"
                     AutomationProperties.Name="Back to previous word"
                     Click="BackButton_Click" />
             <TextBlock Grid.Column="4" x:Name="StatusLabel" VerticalAlignment="Center"
@@ -48,20 +60,20 @@
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right"
                     Margin="0,8,0,0">
             <Button x:Name="InsertButton" Content="_Insert into document" Margin="0,0,6,0"
-                    Padding="10,2" MinWidth="160"
+                    Padding="10,2" MinWidth="160" TabIndex="5"
                     AutomationProperties.Name="Insert selected word into document"
                     Click="InsertButton_Click" />
             <Button x:Name="CopyButton" Content="_Copy" Margin="0,0,6,0"
-                    Padding="10,2" MinWidth="80"
+                    Padding="10,2" MinWidth="80" TabIndex="6"
                     AutomationProperties.Name="Copy selected word to clipboard"
                     Click="CopyButton_Click" />
-            <Button Content="Cl_ose" Padding="10,2" MinWidth="80"
+            <Button Content="Cl_ose" Padding="10,2" MinWidth="80" TabIndex="7"
                     AutomationProperties.Name="Close"
                     IsCancel="True" Click="Close_Click" />
         </StackPanel>
 
         <!-- Tabbed results -->
-        <TabControl x:Name="ResultTabs"
+        <TabControl x:Name="ResultTabs" TabIndex="4"
                     AutomationProperties.Name="Dictionary results"
                     SelectionChanged="ResultTabs_SelectionChanged">
             <TabItem Header="_Definitions"

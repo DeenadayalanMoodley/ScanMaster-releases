@@ -5,6 +5,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.5] - 2026-06-24
+
+### Fixed
+
+- **New v2.15 dialogs didn't focus an input control when they opened.** WPF
+  `Window.Show()` leaves keyboard focus on the window itself, so screen-
+  reader users heard nothing and sighted users saw no caret or highlight
+  until they pressed Tab. The fix that every dialog needs is the same
+  three lines: hook the `Loaded` event, dispatch at `Input` priority (so
+  the focus survives WPF's window activation pass), call `Focus()` plus
+  `Keyboard.Focus()` so logical AND keyboard focus end up on the target.
+  Applied to:
+  - **Help › Release Notes** — focus lands in the notes pane.
+  - **Update available** dialog — focus lands in the release-notes pane
+    so the user can read "what's new" before deciding.
+  - **Tools › Dictionary** — focus lands in the Word search box (and
+    selects any pre-filled word so typing replaces it cleanly).
+- **Dictionary tab order rearranged.** Without explicit `TabIndex`, the
+  DockPanel layout made Tab jump from the Lookup button straight to the
+  Insert/Copy/Close buttons, skipping the results tabs. Tab now walks:
+  Word → Lookup → Back → result tabs → Insert → Copy → Close.
+
+### Internal
+
+- New `WindowFocusHelper.FocusOnLoaded(target)` extension — one-line
+  pattern any future dialog can use to schedule initial focus correctly.
+
+---
+
 ## [2.15.4] - 2026-06-24
 
 ### Fixed

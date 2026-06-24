@@ -66,9 +66,12 @@ public partial class DictionaryDialog : Window
         }
 
         // Run the initial lookup once the window has finished laying out — at
-        // that point Definitions/Examples TextBoxes are real and assignable,
-        // and the Loaded event guarantees the dispatcher has processed the
-        // initial layout pass.
+        // that point Definitions/Examples TextBoxes are real and assignable.
+        // Focus has to be dispatched at Input priority: WPF Window.Show() does
+        // not give keyboard focus to any child on its own, and calling
+        // Focus() directly from Loaded sometimes loses to the window's own
+        // activation pass. Dispatcher.BeginInvoke at Input priority runs
+        // after activation completes, so the focus actually sticks.
         Loaded += (_, __) =>
         {
             if (!string.IsNullOrWhiteSpace(_pendingInitialWord))
@@ -77,8 +80,12 @@ public partial class DictionaryDialog : Window
                 PerformLookup(_pendingInitialWord!, addToHistory: false);
                 _pendingInitialWord = null;
             }
-            WordBox.Focus();
-            WordBox.SelectAll();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                WordBox.Focus();
+                System.Windows.Input.Keyboard.Focus(WordBox);
+                WordBox.SelectAll();
+            }), System.Windows.Threading.DispatcherPriority.Input);
         };
     }
 
