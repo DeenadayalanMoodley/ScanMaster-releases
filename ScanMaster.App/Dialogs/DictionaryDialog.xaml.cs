@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using ScanMaster.Core.Spelling;
 
@@ -22,31 +22,37 @@ public partial class DictionaryDialog : Window
     private readonly WordNetLookup _lookup;
     private readonly Action<string>? _insertCallback;
     private readonly Stack<string> _history = new();
+    private string? _pendingInitialWord;
 
     public static void Show(Window owner, string? initialWord = null,
                             Action<string>? onInsert = null)
     {
         if (_instance is null || !_instance.IsLoaded)
         {
-            _instance = new DictionaryDialog(onInsert) { Owner = owner };
+            // Pass the initial word through the constructor so the lookup
+            // fires once the window's Loaded event fires — running it before
+            // the dialog is fully laid out caused the Definitions tab to
+            // sometimes appear empty.
+            _instance = new DictionaryDialog(initialWord, onInsert) { Owner = owner };
             _instance.Show();
         }
         else
         {
             _instance.Activate();
-        }
-        if (!string.IsNullOrWhiteSpace(initialWord))
-        {
-            _instance.WordBox.Text = initialWord;
-            _instance.PerformLookup(initialWord, addToHistory: false);
+            if (!string.IsNullOrWhiteSpace(initialWord))
+            {
+                _instance.WordBox.Text = initialWord;
+                _instance.PerformLookup(initialWord, addToHistory: false);
+            }
         }
     }
 
-    private DictionaryDialog(Action<string>? insertCallback)
+    private DictionaryDialog(string? initialWord, Action<string>? insertCallback)
     {
         InitializeComponent();
         _lookup = new WordNetLookup();
         _insertCallback = insertCallback;
+        _pendingInitialWord = string.IsNullOrWhiteSpace(initialWord) ? null : initialWord.Trim();
         HelpDialog.BindF1(this, "dictionary");
 
         if (!_lookup.Available)
@@ -58,7 +64,22 @@ public partial class DictionaryDialog : Window
         {
             StatusLabel.Text = "Type a word and press Enter.";
         }
-        WordBox.Focus();
+
+        // Run the initial lookup once the window has finished laying out — at
+        // that point Definitions/Examples TextBoxes are real and assignable,
+        // and the Loaded event guarantees the dispatcher has processed the
+        // initial layout pass.
+        Loaded += (_, __) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_pendingInitialWord))
+            {
+                WordBox.Text = _pendingInitialWord;
+                PerformLookup(_pendingInitialWord!, addToHistory: false);
+                _pendingInitialWord = null;
+            }
+            WordBox.Focus();
+            WordBox.SelectAll();
+        };
     }
 
     // ── Event handlers ─────────────────────────────────────────────────────
@@ -81,7 +102,7 @@ public partial class DictionaryDialog : Window
         _history.Pop(); // current
         var prev = _history.Pop();
         WordBox.Text = prev;
-        PerformLookup(prev, addToHistory: true);
+        PerformLookup(prev, addToHistory: false);
     }
 
     private void WordList_DoubleClick(object sender, MouseButtonEventArgs e)
@@ -103,15 +124,18 @@ public partial class DictionaryDialog : Window
 
     private void ResultTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        // Keep Insert disabled on the Definitions / Examples tabs since they
-        // don't have a focused "selection" we can insert. Enable on word lists.
+        // Insert / Copy only apply when the current tab is one of the word
+        // lists — there's no per-row "selection" on the Definitions / Examples
+        // text boxes. Guard against early firings before InitializeComponent
+        // has populated all named fields.
+        if (InsertButton is null || CopyButton is null) return;
         var t = ResultTabs.SelectedItem as TabItem;
         bool isList = t is not null && (
             ReferenceEquals(t.Content, SynonymsList) ||
             ReferenceEquals(t.Content, AntonymsList) ||
             ReferenceEquals(t.Content, RelatedList));
         InsertButton.IsEnabled = isList && _insertCallback is not null;
-        CopyButton.IsEnabled = isList;
+        CopyButton.IsEnabled   = isList;
     }
 
     private void InsertButton_Click(object sender, RoutedEventArgs e)
@@ -151,6 +175,7 @@ public partial class DictionaryDialog : Window
         if (entry is null || entry.Senses.Count == 0)
         {
             StatusLabel.Text = $"No entry for \"{word}\".";
+            DefinitionsBox.Text = $"No entry for \"{word}\".\r\n\r\nWordNet has no exact match. Try a different spelling, a singular form (\"book\" vs. \"books\"), or the dictionary stem.";
             return;
         }
 
@@ -164,13 +189,17 @@ public partial class DictionaryDialog : Window
         PopulateExamples(entry);
         PopulateList(RelatedList, entry.Senses.SelectMany(s => s.Hypernyms.Concat(s.Hyponyms)));
 
+        // Default to the Definitions tab so the lookup result is immediately
+        // visible — important for users who opened the dialog with a
+        // pre-selected word and expect the meaning to appear without clicks.
+        ResultTabs.SelectedIndex = 0;
         ResultTabs_SelectionChanged(this, null!);
     }
 
     private void ClearResults()
     {
-        DefinitionsBox.Document = new FlowDocument();
-        ExamplesBox.Document = new FlowDocument();
+        DefinitionsBox.Text = string.Empty;
+        ExamplesBox.Text    = string.Empty;
         SynonymsList.Items.Clear();
         AntonymsList.Items.Clear();
         RelatedList.Items.Clear();
@@ -188,46 +217,56 @@ public partial class DictionaryDialog : Window
 
     private void PopulateDefinitions(WordNetLookup.WordEntry entry)
     {
-        var doc = new FlowDocument { FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 14 };
+        var sb = new StringBuilder();
+        sb.Append(entry.Word).Append("\r\n");
+        sb.Append(new string('─', Math.Min(entry.Word.Length, 30))).Append("\r\n\r\n");
+
         int n = 1;
         foreach (var sense in entry.Senses)
         {
-            var p = new Paragraph();
             var posTag = sense.Pos switch
             {
-                WordNetLookup.Pos.Noun => "noun",
-                WordNetLookup.Pos.Verb => "verb",
+                WordNetLookup.Pos.Noun      => "noun",
+                WordNetLookup.Pos.Verb      => "verb",
                 WordNetLookup.Pos.Adjective => "adjective",
-                WordNetLookup.Pos.Adverb => "adverb",
+                WordNetLookup.Pos.Adverb    => "adverb",
                 _ => "",
             };
-            p.Inlines.Add(new Bold(new Run($"{n}. ({posTag}) ")));
-            p.Inlines.Add(new Run(sense.Definition));
-            doc.Blocks.Add(p);
+            sb.Append(n).Append(". (").Append(posTag).Append(")  ")
+              .Append(sense.Definition).Append("\r\n");
+
+            if (sense.Synonyms.Count > 0)
+            {
+                var others = sense.Synonyms
+                    .Where(s => !string.Equals(s, entry.Word, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (others.Count > 0)
+                    sb.Append("    Synonyms: ").Append(string.Join(", ", others)).Append("\r\n");
+            }
+            sb.Append("\r\n");
             n++;
         }
-        DefinitionsBox.Document = doc;
+        DefinitionsBox.Text = sb.ToString().TrimEnd();
+        DefinitionsBox.CaretIndex = 0;
+        DefinitionsBox.ScrollToHome();
     }
 
     private void PopulateExamples(WordNetLookup.WordEntry entry)
     {
-        var doc = new FlowDocument { FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 14 };
-        bool any = false;
+        var sb = new StringBuilder();
         int n = 1;
         foreach (var sense in entry.Senses)
         {
             foreach (var ex in sense.Examples)
             {
-                var p = new Paragraph();
-                p.Inlines.Add(new Bold(new Run($"{n}. ")));
-                p.Inlines.Add(new Italic(new Run(ex)));
-                doc.Blocks.Add(p);
+                sb.Append(n).Append(". \"").Append(ex).Append("\"\r\n\r\n");
                 n++;
-                any = true;
             }
         }
-        if (!any)
-            doc.Blocks.Add(new Paragraph(new Run("(no example sentences available)")));
-        ExamplesBox.Document = doc;
+        ExamplesBox.Text = sb.Length == 0
+            ? "(no example sentences available)"
+            : sb.ToString().TrimEnd();
+        ExamplesBox.CaretIndex = 0;
+        ExamplesBox.ScrollToHome();
     }
 }

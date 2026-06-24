@@ -66,11 +66,16 @@
                     SelectionChanged="ResultTabs_SelectionChanged">
             <TabItem Header="_Definitions"
                      AutomationProperties.Name="Definitions tab">
-                <RichTextBox x:Name="DefinitionsBox" IsReadOnly="True"
-                             IsReadOnlyCaretVisible="True" IsDocumentEnabled="True"
-                             IsTabStop="True" BorderThickness="0"
-                             VerticalScrollBarVisibility="Auto"
-                             AutomationProperties.Name="Definitions" />
+                <!-- Plain read-only TextBox with a visible caret so screen
+                     readers can navigate character / word / line as usual.
+                     RichTextBox was unreliable across builds — the caret
+                     sometimes didn't render and definition text didn't show. -->
+                <TextBox x:Name="DefinitionsBox" IsReadOnly="True"
+                         IsReadOnlyCaretVisible="True" IsTabStop="True"
+                         TextWrapping="Wrap" AcceptsReturn="True"
+                         VerticalScrollBarVisibility="Auto"
+                         FontFamily="Segoe UI" FontSize="14"
+                         AutomationProperties.Name="Definitions" />
             </TabItem>
             <TabItem Header="S_ynonyms"
                      AutomationProperties.Name="Synonyms tab">
@@ -88,11 +93,12 @@
             </TabItem>
             <TabItem Header="E_xamples"
                      AutomationProperties.Name="Examples tab">
-                <RichTextBox x:Name="ExamplesBox" IsReadOnly="True"
-                             IsReadOnlyCaretVisible="True" IsDocumentEnabled="True"
-                             IsTabStop="True" BorderThickness="0"
-                             VerticalScrollBarVisibility="Auto"
-                             AutomationProperties.Name="Example sentences" />
+                <TextBox x:Name="ExamplesBox" IsReadOnly="True"
+                         IsReadOnlyCaretVisible="True" IsTabStop="True"
+                         TextWrapping="Wrap" AcceptsReturn="True"
+                         VerticalScrollBarVisibility="Auto"
+                         FontFamily="Segoe UI" FontSize="14"
+                         AutomationProperties.Name="Example sentences" />
             </TabItem>
             <TabItem Header="_Related"
                      AutomationProperties.Name="Related words tab (broader and narrower)">

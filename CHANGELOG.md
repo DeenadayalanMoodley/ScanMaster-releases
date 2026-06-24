@@ -5,6 +5,27 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.3] - 2026-06-24
+
+### Fixed
+
+- **Dictionary dialog showed the word but no definitions** when opened with a
+  selected word from the editor. Two issues fixed together:
+  1. The lookup ran before the WPF window finished its initial layout pass,
+     so the RichTextBox sometimes never displayed the FlowDocument that was
+     assigned to it. The lookup now runs from the window's `Loaded` event
+     and is guaranteed to fire when the controls are real and visible.
+  2. The Definitions and Examples tabs now use plain read-only `TextBox`
+     controls (with `IsReadOnlyCaretVisible="True"`) instead of `RichTextBox`.
+     A regular TextBox renders text more reliably across builds and gives
+     screen-reader users a normal caret-driven reading experience
+     (character / word / line navigation works the way they expect).
+- **Dictionary "No entry" responses were silent.** When WordNet has no match
+  for the word, the Definitions tab now shows a brief message ("No entry for
+  X — try a different spelling…") instead of leaving the pane blank.
+
+---
+
 ## [2.15.2] - 2026-06-24
 
 ### Fixed
