@@ -434,12 +434,26 @@ internal static class SupertonicInference
     // ── Model loader ──────────────────────────────────────────────────────────
 
     /// <summary>Loads the four ONNX models and text processor from <paramref name="onnxDir"/>.</summary>
-    public static SupertonicTextToSpeech Load(string onnxDir)
+    public static SupertonicTextToSpeech Load(string onnxDir) => Load(onnxDir, onnxThreads: 0);
+
+    /// <summary>Loads the models with an explicit cap on ONNX intra-op thread count.
+    /// <paramref name="onnxThreads"/> of 0 means "use ORT's default" (one worker per
+    /// logical core). Non-zero is used by the audio-export pipeline at the low
+    /// priority levels to stop ONNX inference from monopolising every core during
+    /// long exports. Inter-op is also pinned to 1 and execution forced sequential
+    /// in that path because Supertonic chains four sessions in series anyway.</summary>
+    public static SupertonicTextToSpeech Load(string onnxDir, int onnxThreads)
     {
         // Redirect native DLL loading before the first ORT type is instantiated.
         RegisterOrtResolver();
 
         var opts = new SessionOptions();   // CPU mode only
+        if (onnxThreads > 0)
+        {
+            opts.IntraOpNumThreads = onnxThreads;
+            opts.InterOpNumThreads = 1;
+            opts.ExecutionMode     = ExecutionMode.ORT_SEQUENTIAL;
+        }
         var cfg  = LoadConfig(onnxDir);
         var (dp, enc, vec, voc) = LoadModels(onnxDir, opts);
         var proc = new SupertonicUnicodeProcessor(Path.Combine(onnxDir, "unicode_indexer.json"));

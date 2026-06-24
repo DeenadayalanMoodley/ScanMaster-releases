@@ -90,6 +90,30 @@
             </StackPanel>
         </GroupBox>
 
+        <!-- Resource priority. Throttles CPU + memory so exports don't freeze
+             the machine on long books. Default Normal preserves pre-v2.15.7
+             behaviour for users who never open this picker. -->
+        <GroupBox Header="Resource use" Margin="0,4"
+                  AutomationProperties.Name="Resource use">
+            <Grid Margin="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="200"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Label Grid.Column="0" Content="_Priority:" VerticalAlignment="Center"
+                       Target="{Binding ElementName=PriorityCombo}"/>
+                <ComboBox Grid.Column="1" x:Name="PriorityCombo" Margin="4,0,0,0"
+                          AutomationProperties.Name="Audio export CPU priority"
+                          SelectionChanged="PriorityCombo_SelectionChanged"/>
+                <TextBlock Grid.Column="2" x:Name="PriorityHint" Foreground="Gray"
+                           VerticalAlignment="Center" Margin="8,0,0,0"
+                           TextWrapping="Wrap"
+                           AutomationProperties.Name="Priority description"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </Grid>
+        </GroupBox>
+
         <TextBlock x:Name="FfmpegWarning" Foreground="#B00020" TextWrapping="Wrap"
                    Margin="0,4" Visibility="Collapsed"
                    AutomationProperties.LiveSetting="Polite"/>

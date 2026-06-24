@@ -89,10 +89,21 @@ public partial class BatchAudioDialog : Window
         int total = files.Count;
         var failures = new List<string>();
 
+        // Same priority-throttle dance the single-document export uses. Declared
+        // outside the try so the finally below can restore the original priority
+        // even if Task.Run itself throws before the inner finally runs.
+        var tuning   = PriorityTuning.Resolve(optsTemplate.Priority);
+        var proc     = System.Diagnostics.Process.GetCurrentProcess();
+        var prevProc = proc.PriorityClass;
+        try { proc.PriorityClass = tuning.ProcClass; } catch { }
+
         try
         {
             await Task.Run(() =>
             {
+                var prevThread = System.Threading.Thread.CurrentThread.Priority;
+                System.Threading.Thread.CurrentThread.Priority = tuning.ThreadPrio;
+                try {
                 var exporter = new AudioExporter();
                 for (int i = 0; i < files.Count; i++)
                 {
@@ -138,6 +149,8 @@ public partial class BatchAudioDialog : Window
                         failures.Add($"{baseName}: {ex.Message}");
                     }
                 }
+                }
+                finally { System.Threading.Thread.CurrentThread.Priority = prevThread; }
             }, ct);
 
             StatusText.Text = failures.Count == 0
@@ -153,6 +166,7 @@ public partial class BatchAudioDialog : Window
         }
         finally
         {
+            try { proc.PriorityClass = prevProc; } catch { }
             SetRunning(false);
             _cts?.Dispose();
             _cts = null;

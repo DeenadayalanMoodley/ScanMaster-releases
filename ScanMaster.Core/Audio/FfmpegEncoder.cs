@@ -14,17 +14,37 @@ namespace ScanMaster.Core.Audio;
 public sealed class FfmpegEncoder
 {
     private readonly string _ffmpeg;
+    private readonly int?   _maxThreads;
 
-    public FfmpegEncoder(string ffmpegPath) => _ffmpeg = ffmpegPath;
-
-    /// <summary>Encodes a WAV file to the target format.
-    /// <paramml name="chaptersMetadataPath"/> (optional) is an ffmetadata file with
-    /// [CHAPTER] entries to mux in for chapter-marker output.</summary>
-    public void Encode(string inputWav, string outputPath, AudioFormat format,
-        string bitrate, string? title, string? author, int? track,
-        string? chaptersMetadataPath, CancellationToken ct)
+    public FfmpegEncoder(string ffmpegPath, int? maxThreads = null)
     {
-        var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error", "-i", inputWav };
+        _ffmpeg     = ffmpegPath;
+        _maxThreads = maxThreads;
+    }
+
+    /// <summary>Encodes a WAV file (or an ffconcat demuxer list) to the target format.
+    /// <paramref name="chaptersMetadataPath"/> (optional) is an ffmetadata file with
+    /// [CHAPTER] entries to mux in for chapter-marker output. When
+    /// <paramref name="inputIsConcatList"/> is true, <paramref name="input"/> is the
+    /// path to an ffconcat list file (one <c>file '…'</c> entry per chapter WAV)
+    /// — ffmpeg streams sample-by-sample with constant memory, so a 10-hour book
+    /// never has its PCM held in RAM.</summary>
+    public void Encode(string input, string outputPath, AudioFormat format,
+        string bitrate, string? title, string? author, int? track,
+        string? chaptersMetadataPath, CancellationToken ct,
+        bool inputIsConcatList = false)
+    {
+        var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
+
+        // Thread cap applies to BOTH decode and encode workers. Place before
+        // every -i so it covers each input.
+        if (_maxThreads is { } n && n > 0)
+            args.AddRange(new[] { "-threads", n.ToString() });
+
+        if (inputIsConcatList)
+            args.AddRange(new[] { "-f", "concat", "-safe", "0", "-i", input });
+        else
+            args.AddRange(new[] { "-i", input });
 
         bool hasChapters = chaptersMetadataPath is not null;
         if (hasChapters)

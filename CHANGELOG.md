@@ -5,6 +5,59 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.7] - 2026-06-24
+
+### Fixed
+
+- **Save as Audio used multi-GB of RAM and could freeze the machine** on long
+  documents. Root cause: `AudioExporter` accumulated every chapter's PCM in a
+  `List<float[]>`, then concatenated the whole document into one more
+  `List<float>` before the intermediate WAV write. A 10-hour audiobook at
+  24 kHz mono float32 is ~3.5 GB of buffers, doubled by `AddRange` growth
+  and the final `.ToArray()` copy. The export now **streams each chapter to
+  its own temp WAV** as soon as it's synthesised and drops the buffer
+  before the next chapter starts. Peak in-memory PCM is bounded by **one
+  chapter** (typically &lt; 200 MB) regardless of book length. The single-file
+  output path uses ffmpeg's concat demuxer fed the per-chapter WAVs, so the
+  encode itself also streams sample-by-sample with constant memory.
+
+### Added
+
+- **Audio export priority picker.** New ComboBox under "Resource use" in
+  the Save-as-Audio dialog (and in Batch convert audio) with five levels:
+  **Very low / Low / Normal (default) / High / Very high**. The choice
+  controls:
+  - **Process priority** (`ProcessPriorityClass`) — Idle, BelowNormal,
+    Normal, AboveNormal, or High. RealTime is deliberately excluded.
+  - **Worker-thread priority** (`Thread.Priority`) on the export task.
+  - **ONNX intra-op thread cap** for Supertonic — 1 at Very low,
+    cores/2 at Low, ORT default (all cores) at Normal/High/Very high.
+    Inter-op is pinned to 1 and execution forced sequential at the
+    capped settings (Supertonic chains four sessions in series anyway).
+  - **ffmpeg `-threads`** — 1 at Very low, 2 at Low, default otherwise.
+  - **Inter-block yield** — 2 ms / 1 ms / 0 below Normal so the OS
+    scheduler can hand time to foreground apps.
+
+  Normal preserves pre-v2.15.7 behaviour. The choice is persisted under
+  `prefs.audio_priority` and a live hint label describes the trade-off
+  for the focused option (announced by NVDA via `LiveSetting="Polite"`).
+
+### Internal
+
+- New `PriorityTuning` record + `Resolve(AudioExportPriority)` helper in
+  `AudioExporter.cs` so the five concrete knobs always move together.
+- `SupertonicInference.Load` gains an `onnxThreads` overload threaded
+  through `AudioRendererFactory.Create(engine, onnxThreads)` →
+  `SupertonicRenderer(int)` so live playback (always 0 = ORT default)
+  remains unchanged.
+- `FfmpegEncoder` accepts an optional thread cap and a new
+  `inputIsConcatList` flag for the ffconcat-demuxer single-file path.
+- Process / worker-thread priority is restored in a `finally` block in
+  both `MainWindow.RunAudioExport` and `BatchAudioDialog`, so a crashed
+  or cancelled export can never leave the whole app stuck at Idle / High.
+
+---
+
 ## [2.15.6] - 2026-06-24
 
 ### Fixed

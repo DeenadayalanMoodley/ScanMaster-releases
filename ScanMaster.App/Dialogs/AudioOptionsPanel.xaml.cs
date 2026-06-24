@@ -15,6 +15,18 @@ public partial class AudioOptionsPanel : UserControl
 {
     private List<VoiceInfo> _voices = new();
     private SpeechProfile? _activeProfile;
+    private PreferencesDb? _prefs;
+
+    // Priority picker items — display label + the enum value + a screen-reader
+    // friendly hint. The Tag string is what we persist under prefs.audio_priority.
+    private static readonly (string Label, AudioExportPriority Value, string Hint)[] PriorityChoices =
+    {
+        ("Very low",        AudioExportPriority.VeryLow,  "Slowest export, lowest CPU and memory. Best when you need the machine to stay responsive."),
+        ("Low",             AudioExportPriority.Low,      "Throttled CPU and memory. Slightly slower export; foreground apps stay smooth."),
+        ("Normal (default)",AudioExportPriority.Normal,   "Default speed. Uses available CPU; may compete with other apps."),
+        ("High",            AudioExportPriority.High,     "Faster export. Foreground apps may slow down during synthesis."),
+        ("Very high",       AudioExportPriority.VeryHigh, "Fastest export. The whole machine may become unresponsive until it finishes."),
+    };
 
     public AudioOptionsPanel()
     {
@@ -23,6 +35,7 @@ public partial class AudioOptionsPanel : UserControl
 
     public void Initialize(SpeechManager speech, PreferencesDb prefs)
     {
+        _prefs = prefs;
         // Formats
         FormatCombo.ItemsSource = Enum.GetValues<AudioFormat>().Cast<AudioFormat>().ToList();
         FormatCombo.SelectedItem = AudioFormat.Mp3;
@@ -57,6 +70,27 @@ public partial class AudioOptionsPanel : UserControl
             PerStyleCheck.Content = $"Use active per-style speech profile (\"{_activeProfile.Name}\")";
         }
 
+        // Priority picker: populate from the static table so display text and
+        // hint stay in sync. Persisted as the enum NAME (e.g. "Low") under
+        // prefs.audio_priority — falls back to Normal for unknown or absent values.
+        PriorityCombo.Items.Clear();
+        foreach (var (label, value, _) in PriorityChoices)
+            PriorityCombo.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+        var saved = prefs.GetSetting("prefs.audio_priority");
+        var initial = AudioExportPriority.Normal;
+        if (saved is not null && Enum.TryParse<AudioExportPriority>(saved, out var parsed))
+            initial = parsed;
+        for (int i = 0; i < PriorityCombo.Items.Count; i++)
+        {
+            if (PriorityCombo.Items[i] is ComboBoxItem cbi && (AudioExportPriority)cbi.Tag == initial)
+            {
+                PriorityCombo.SelectedIndex = i;
+                break;
+            }
+        }
+        if (PriorityCombo.SelectedIndex < 0) PriorityCombo.SelectedIndex = 2; // Normal
+        UpdatePriorityHint();
+
         UpdateEnablement();
         UpdateFfmpegWarning();
     }
@@ -72,6 +106,10 @@ public partial class AudioOptionsPanel : UserControl
         SplitSeparate.IsChecked == true ? AudioSplitMode.SeparateFilesByHeading :
         SplitSingle.IsChecked   == true ? AudioSplitMode.SingleFile :
                                           AudioSplitMode.SingleFileWithChapters;
+
+    public AudioExportPriority SelectedPriority =>
+        (PriorityCombo.SelectedItem as ComboBoxItem)?.Tag is AudioExportPriority p
+            ? p : AudioExportPriority.Normal;
 
     /// <summary>Builds the options object (without output path — the caller fills it in).</summary>
     public AudioExportOptions BuildOptions()
@@ -91,6 +129,7 @@ public partial class AudioOptionsPanel : UserControl
             RateWpm            = rate,
             Volume             = volume,
             Bitrate            = BitrateCombo.SelectedItem as string ?? "128k",
+            Priority           = SelectedPriority,
         };
     }
 
@@ -119,6 +158,26 @@ public partial class AudioOptionsPanel : UserControl
     private void Split_Changed(object sender, RoutedEventArgs e) => UpdateEnablement();
 
     private void PerStyle_Changed(object sender, RoutedEventArgs e) => UpdateEnablement();
+
+    private void PriorityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdatePriorityHint();
+        // Persist immediately so the user's choice is remembered even if they
+        // cancel the dialog without clicking OK.
+        if (_prefs is not null)
+            _prefs.SetSetting("prefs.audio_priority", SelectedPriority.ToString());
+    }
+
+    private void UpdatePriorityHint()
+    {
+        if (PriorityHint is null) return;
+        var current = SelectedPriority;
+        foreach (var (_, value, hint) in PriorityChoices)
+        {
+            if (value == current) { PriorityHint.Text = hint; return; }
+        }
+        PriorityHint.Text = string.Empty;
+    }
 
     private void EngineCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {

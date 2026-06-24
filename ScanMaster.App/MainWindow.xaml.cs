@@ -2192,11 +2192,28 @@ public partial class MainWindow : Window
         {
             await Task.Run(() =>
             {
-                var exporter = new ScanMaster.Core.Audio.AudioExporter();
-                var progress = new Progress<ScanMaster.Core.Audio.AudioExportProgress>(p =>
-                    Dispatcher.Invoke(() =>
-                        StatusFile.Text = $"Audio: {p.Stage} ({p.Current}/{p.Total})"));
-                exporter.Export(doc, opt, resolver, progress, cts.Token);
+                // Throttle CPU + process scheduling per the user's selected priority
+                // level. Restoring in finally is essential — a crashed or cancelled
+                // export must not leave ScanMaster stuck at Idle / High after the fact.
+                var tuning = ScanMaster.Core.Audio.PriorityTuning.Resolve(opt.Priority);
+                var proc     = System.Diagnostics.Process.GetCurrentProcess();
+                var prevProc = proc.PriorityClass;
+                try { proc.PriorityClass = tuning.ProcClass; } catch { /* requires no special rights for typical levels */ }
+                var prevThread = System.Threading.Thread.CurrentThread.Priority;
+                System.Threading.Thread.CurrentThread.Priority = tuning.ThreadPrio;
+                try
+                {
+                    var exporter = new ScanMaster.Core.Audio.AudioExporter();
+                    var progress = new Progress<ScanMaster.Core.Audio.AudioExportProgress>(p =>
+                        Dispatcher.Invoke(() =>
+                            StatusFile.Text = $"Audio: {p.Stage} ({p.Current}/{p.Total})"));
+                    exporter.Export(doc, opt, resolver, progress, cts.Token);
+                }
+                finally
+                {
+                    try { proc.PriorityClass = prevProc; } catch { }
+                    System.Threading.Thread.CurrentThread.Priority = prevThread;
+                }
             }, cts.Token);
 
             StatusFile.Text = "Audio export complete.";

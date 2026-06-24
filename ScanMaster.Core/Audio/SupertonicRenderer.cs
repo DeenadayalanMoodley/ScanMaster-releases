@@ -24,11 +24,21 @@ public sealed class SupertonicRenderer : IAudioRenderer
     private SupertonicTextToSpeech? _tts;
     private SupertonicStyle?        _style;
     private string?                 _styleVoice;
+    private readonly int            _onnxThreads;
 
     private static readonly Regex _wordRe = new(@"\b\w[\w'’]*\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public string Engine => "supertonic";
+
+    /// <summary>Creates a renderer using the ORT default thread count (all cores).</summary>
+    public SupertonicRenderer() : this(onnxThreads: 0) { }
+
+    /// <summary>Creates a renderer with a cap on intra-op ONNX threads.
+    /// 0 = ORT default (current behaviour); a positive value pins the session to
+    /// at most that many cores, which is what the audio export uses for the
+    /// non-Normal priority levels to keep the system responsive.</summary>
+    public SupertonicRenderer(int onnxThreads) => _onnxThreads = onnxThreads;
 
     public RenderedAudio Render(string text, string? voice, int rateWpm, int volume, CancellationToken ct)
     {
@@ -61,7 +71,7 @@ public sealed class SupertonicRenderer : IAudioRenderer
             if (!Available)
                 throw new InvalidOperationException(
                     "Supertonic models or ONNX Runtime native library not found.");
-            _tts = SupertonicInference.Load(OnnxDir);
+            _tts = SupertonicInference.Load(OnnxDir, _onnxThreads);
         }
 
         var wanted = string.IsNullOrEmpty(voice) ? "M1" : voice!.Split(' ')[0].Trim();

@@ -26,10 +26,15 @@ public interface IAudioRenderer : IDisposable
 public static class AudioRendererFactory
 {
     /// <summary>Creates a renderer for the named engine, falling back to SAPI5.</summary>
-    public static IAudioRenderer Create(string engine) => engine?.ToLowerInvariant() switch
+    public static IAudioRenderer Create(string engine) => Create(engine, onnxThreads: 0);
+
+    /// <summary>Creates a renderer with a cap on intra-op ONNX threads (Supertonic
+    /// only — SAPI5 and WinRT ignore the value). 0 = ORT default. Used by the
+    /// audio export's low priority levels to throttle CPU during long renders.</summary>
+    public static IAudioRenderer Create(string engine, int onnxThreads) => engine?.ToLowerInvariant() switch
     {
         "winrt"      => new WinRtRenderer(),
-        "supertonic" => new SupertonicRenderer(),
+        "supertonic" => new SupertonicRenderer(onnxThreads),
         _            => new Sapi5Renderer(),
     };
 

@@ -6,6 +6,20 @@ namespace ScanMaster.Core.Audio;
 
 public enum AudioFormat { Mp3, M4a, M4b, Flac, Wav, Ogg }
 
+/// <summary>How aggressively audio export should consume CPU and memory.
+/// Drives process priority, worker-thread priority, the ONNX session
+/// thread count (Supertonic), the ffmpeg <c>-threads</c> cap, and an
+/// inter-block yield. Default <see cref="Normal"/> preserves pre-v2.15.7
+/// behaviour.</summary>
+public enum AudioExportPriority
+{
+    VeryLow,
+    Low,
+    Normal,
+    High,
+    VeryHigh,
+}
+
 public enum AudioSplitMode
 {
     /// <summary>One audio file per chapter (split at the chosen heading level).</summary>
@@ -67,6 +81,14 @@ public sealed record AudioExportOptions
 
     /// <summary>Base name used for separate chapter files and as metadata title.</summary>
     public string BaseName { get; init; } = "audiobook";
+
+    /// <summary>How aggressively the export should use CPU and memory.
+    /// Default <see cref="AudioExportPriority.Normal"/> matches pre-v2.15.7
+    /// behaviour — the export uses all available cores and competes equally
+    /// with the foreground UI. Lower settings throttle ONNX/ffmpeg threads,
+    /// reduce process and thread priority, and yield between blocks so the
+    /// system stays responsive at the cost of export speed.</summary>
+    public AudioExportPriority Priority { get; init; } = AudioExportPriority.Normal;
 }
 
 /// <summary>A contiguous span of the document rendered as one audio unit.</summary>
