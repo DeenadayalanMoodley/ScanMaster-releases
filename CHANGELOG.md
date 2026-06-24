@@ -5,6 +5,21 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.2] - 2026-06-24
+
+### Fixed
+
+- **Help › Release Notes froze the application.** The lightweight markdown
+  renderer's inline-styling loop deadlocked the moment it hit a stray `*`
+  outside a `**bold**` pair: `IndexOfAny(['*', '`'], i)` returned the same
+  position `i`, the loop made no progress, and the UI thread spun on a
+  hot loop forever. The same bug existed in the auto-update dialog's
+  release-notes renderer. Both `AppendInline` helpers now start the
+  next-token search at `i + 1` and emit unterminated `**` / `` ` `` runs
+  verbatim, guaranteeing strict loop progress.
+
+---
+
 ## [2.15.1] - 2026-06-24
 
 ### Fixed

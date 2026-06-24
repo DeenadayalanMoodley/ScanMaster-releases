@@ -70,31 +70,33 @@ public partial class UpdateDialog : Window
 
     private static void AppendInline(Paragraph p, string text)
     {
-        // Cheap **bold** + `code` styling, same as ReleaseNotesDialog.
+        // Same loop-progress invariant as ReleaseNotesDialog.AppendInline:
+        // start the IndexOfAny search at i+1 so a stray '*' or '`' can never
+        // freeze the dialog by returning the same position twice.
         int i = 0;
         while (i < text.Length)
         {
             if (i + 1 < text.Length && text[i] == '*' && text[i + 1] == '*')
             {
-                int end = text.IndexOf("**", i + 2);
-                if (end < 0) end = text.Length;
+                int end = text.IndexOf("**", i + 2, StringComparison.Ordinal);
+                if (end < 0) { p.Inlines.Add(new Run(text[i..])); return; }
                 p.Inlines.Add(new Bold(new Run(text[(i + 2)..end])));
-                i = (end >= text.Length) ? text.Length : end + 2;
+                i = end + 2;
                 continue;
             }
             if (text[i] == '`')
             {
                 int end = text.IndexOf('`', i + 1);
-                if (end < 0) end = text.Length;
+                if (end < 0) { p.Inlines.Add(new Run(text[i..])); return; }
                 p.Inlines.Add(new Run(text[(i + 1)..end])
                 {
                     FontFamily = new System.Windows.Media.FontFamily("Consolas, Courier New"),
                 });
-                i = (end >= text.Length) ? text.Length : end + 1;
+                i = end + 1;
                 continue;
             }
-            int next = text.IndexOfAny(new[] { '*', '`' }, i);
-            if (next < 0) { p.Inlines.Add(new Run(text[i..])); break; }
+            int next = text.IndexOfAny(new[] { '*', '`' }, i + 1);
+            if (next < 0) { p.Inlines.Add(new Run(text[i..])); return; }
             p.Inlines.Add(new Run(text[i..next]));
             i = next;
         }

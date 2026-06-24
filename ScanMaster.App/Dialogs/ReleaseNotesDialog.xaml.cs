@@ -200,30 +200,55 @@ public partial class ReleaseNotesDialog : Window
 
     private static void AppendInline(Paragraph p, string text)
     {
+        // Walk the string token-by-token. The two "rich" tokens are **bold**
+        // and `code`; everything else flows through as a plain Run. Critical
+        // invariant: every branch must advance `i` strictly, otherwise a
+        // standalone '*' (single asterisk, no closing pair) deadlocks the
+        // dialog — v2.15.1 shipped with that bug and froze on Help > Release
+        // Notes the moment the CHANGELOG contained a stray '*'.
         int i = 0;
         while (i < text.Length)
         {
+            // **bold**
             if (i + 1 < text.Length && text[i] == '*' && text[i + 1] == '*')
             {
                 int end = text.IndexOf("**", i + 2, StringComparison.Ordinal);
-                if (end < 0) end = text.Length;
+                if (end < 0)
+                {
+                    // No closing pair — emit the rest verbatim so we don't
+                    // chew the buffer with another asterisk later.
+                    p.Inlines.Add(new Run(text[i..]));
+                    return;
+                }
                 p.Inlines.Add(new Bold(new Run(text[(i + 2)..end])));
-                i = (end >= text.Length) ? text.Length : end + 2;
+                i = end + 2;
                 continue;
             }
+            // `code`
             if (text[i] == '`')
             {
                 int end = text.IndexOf('`', i + 1);
-                if (end < 0) end = text.Length;
+                if (end < 0)
+                {
+                    p.Inlines.Add(new Run(text[i..]));
+                    return;
+                }
                 p.Inlines.Add(new Run(text[(i + 1)..end])
                 {
                     FontFamily = new System.Windows.Media.FontFamily("Consolas, Courier New"),
                 });
-                i = (end >= text.Length) ? text.Length : end + 1;
+                i = end + 1;
                 continue;
             }
-            int next = text.IndexOfAny(new[] { '*', '`' }, i);
-            if (next < 0) { p.Inlines.Add(new Run(text[i..])); break; }
+            // Plain text up to the next * or ` (or end of string). When `next`
+            // equals `i` the current char is a stray special — emit it as a
+            // single-character literal Run and advance to break the cycle.
+            int next = text.IndexOfAny(new[] { '*', '`' }, i + 1);
+            if (next < 0)
+            {
+                p.Inlines.Add(new Run(text[i..]));
+                return;
+            }
             p.Inlines.Add(new Run(text[i..next]));
             i = next;
         }
