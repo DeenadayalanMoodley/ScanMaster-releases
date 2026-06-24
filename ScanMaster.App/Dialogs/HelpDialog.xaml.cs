@@ -56,6 +56,17 @@ public partial class HelpDialog : Window
         IndexTopics(_allTopics);
         PopulateTree(_allTopics, TopicTree.Items);
 
+        // When focus returns to the bare TreeView (e.g. user Shift-Tabs back from
+        // the content pane), re-focus the previously selected item instead of
+        // letting WPF default to the first visible item. Screen-reader users
+        // shouldn't have to navigate from the top of the tree every time.
+        TopicTree.GotFocus += (sender, e) =>
+        {
+            if (e.OriginalSource != TopicTree) return;
+            if (TopicTree.SelectedItem is TreeViewItem tvi)
+                tvi.Focus();
+        };
+
         if (topicId is not null && _topicIndex.ContainsKey(topicId))
             NavigateToTopic(topicId);
         else

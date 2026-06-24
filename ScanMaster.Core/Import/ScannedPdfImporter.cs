@@ -139,7 +139,7 @@ public class ScannedPdfImporter : IImporter
             if (i == 0)
             {
                 page1Bytes = pngBytes.Length;
-                try { File.WriteAllBytes(Path.Combine(AppPaths.HomeDirectory, "debug_page_1.png"), pngBytes); }
+                try { File.WriteAllBytes(Path.Combine(AppPaths.UserDataDirectory, "debug_page_1.png"), pngBytes); }
                 catch { /* non-fatal */ }
             }
 
@@ -176,7 +176,7 @@ public class ScannedPdfImporter : IImporter
             {
                 try
                 {
-                    File.WriteAllLines(Path.Combine(AppPaths.HomeDirectory, "ocr_debug.log"), new[]
+                    File.WriteAllLines(Path.Combine(AppPaths.UserDataDirectory, "ocr_debug.log"), new[]
                     {
                         $"Timestamp:          {DateTime.Now:O}",
                         $"PDF:                {path}",
@@ -216,7 +216,7 @@ public class ScannedPdfImporter : IImporter
         // Always write a diagnostic log so we can inspect render and OCR results.
         try
         {
-            var logPath = Path.Combine(AppPaths.HomeDirectory, "ocr_debug.log");
+            var logPath = Path.Combine(AppPaths.UserDataDirectory, "ocr_debug.log");
             var lines   = new List<string>
             {
                 $"Timestamp:          {DateTime.Now:O}",

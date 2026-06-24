@@ -278,8 +278,11 @@ public class LanguagePackManager
     public async Task DownloadTesseractPackAsync(string langCode,
         IProgress<double>? progress = null, CancellationToken ct = default)
     {
-        Directory.CreateDirectory(AppPaths.TessDataDirectory);
-        var destPath = Path.Combine(AppPaths.TessDataDirectory, $"{langCode}.traineddata");
+        // Write to UserDataDirectory in installed mode so we don't need UAC
+        // elevation; same as TessDataDirectory in portable mode.
+        var dest = AppPaths.WritableTessDataDirectory;
+        Directory.CreateDirectory(dest);
+        var destPath = Path.Combine(dest, $"{langCode}.traineddata");
         var tmpPath  = destPath + ".tmp";
 
         var url = $"https://github.com/tesseract-ocr/tessdata_fast/raw/main/{langCode}.traineddata";
@@ -322,12 +325,16 @@ public class LanguagePackManager
 
     private static HashSet<string> GetInstalledTesseractCodes()
     {
-        // ScanMaster is a portable application — tessdata lives exclusively at
-        // tools\tesseract\tessdata\ inside the ScanMaster folder.
+        // Bundled traineddata lives at HomeDirectory\tools\tesseract\tessdata\;
+        // user-downloaded packs live at UserDataDirectory\tessdata\ in installed
+        // mode (same folder as bundled in portable mode). Scan both.
         var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (Directory.Exists(AppPaths.TessDataDirectory))
-            foreach (var f in Directory.GetFiles(AppPaths.TessDataDirectory, "*.traineddata"))
+        foreach (var dir in new[] { AppPaths.TessDataDirectory, AppPaths.WritableTessDataDirectory })
+        {
+            if (!Directory.Exists(dir)) continue;
+            foreach (var f in Directory.GetFiles(dir, "*.traineddata"))
                 codes.Add(Path.GetFileNameWithoutExtension(f));
+        }
         return codes;
     }
 

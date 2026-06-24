@@ -5,6 +5,78 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.0] - 2026-06-24
+
+### Fixed
+
+- **Installed-mode SQLite "unable to open database file" crash.** `PreferencesDb`
+  pointed at `{install dir}\scan_master.db`, which under an Inno Setup install
+  resolves to `C:\Program Files\ScanMaster\` — a UAC-protected folder where
+  standard users cannot write. `AppPaths` now exposes `IsPortable` and a new
+  `UserDataDirectory`; installed mode redirects the prefs DB, downloaded
+  tessdata, OCR debug logs, scanmaster.log, and the release-notes cache to
+  `%LocalAppData%\ScanMaster\`. A one-time migration moves a pre-v2.15 DB
+  sitting next to the exe into the new location so upgrade users keep their
+  settings. The Inno installer creates the folder up front so first launch can
+  never hit an EPERM. Portable installs are unchanged.
+
+- **Help TreeView lost the user's place after tabbing into the content pane
+  and back.** Focus landed on the first visible TreeViewItem instead of the
+  previously selected topic, forcing screen-reader users to re-navigate from
+  the top of the tree every time. `HelpDialog` now hooks `TopicTree.GotFocus`
+  and re-focuses the selected item.
+
+- **Stop sometimes did not stop speech.** A single `Stop()` call on SAPI / WinRT
+  MediaPlayer / Supertonic could race against a buffer already handed off to
+  the audio device, so the user heard the rest of the current chunk before
+  silence. Added a three-stage `RobustSpeechStopper`: best-effort `Stop()` →
+  second `Stop()` 150 ms later → full `Reset()` (dispose+recreate the
+  underlying synth / detach the MediaPlayer source / cancel the ONNX session)
+  if the engine is still producing audio after 300 ms. Each escalation is
+  logged so future bug reports point at the right engine.
+
+### Added
+
+- **Tools › Dictionary…** (`Ctrl+Shift+D`) — full offline dictionary backed by
+  the bundled WordNet 3.x database. Shows definitions per part of speech,
+  synonyms, antonyms, example sentences, and related (broader / narrower)
+  terms for any English word. Defaults to the word at the editor caret;
+  double-click or press Enter on a synonym to look it up in-place; **Insert**
+  replaces the editor selection with the highlighted word. F1 opens the
+  dictionary help topic.
+
+- **Help › Release Notes…** — browses the project's `CHANGELOG.md` inside the
+  app. Left-pane `TreeView` lists every version (newest first); expanding a
+  version shows Fixed / Added / Internal bullets. The bundled copy ships with
+  the installer; a **Refresh from GitHub** button pulls the latest CHANGELOG
+  from `main` and caches it under `%LocalAppData%\ScanMaster\cache\`.
+
+- **Help › Check for updates…** + automatic daily check. On startup ScanMaster
+  asks `api.github.com` for the latest release (at most once every 24h, never
+  blocking startup). When a newer version is found an Update dialog shows the
+  release notes with three choices: **Update now**, **Remind me later**,
+  **Ignore this version**. *Installed mode* downloads the Inno setup exe and
+  launches it with `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`. *Portable
+  mode* downloads the zip and hands off to a new `ScanMaster.UpdateHelper.exe`
+  (single-file .NET 8 binary shipped alongside `ScanMaster.exe`) which waits
+  for the running app to exit, atomically swaps `app\`, preserves `data\`,
+  `tools\dictionaries\`, `tools\paddleocr\models\`, `portable.marker`, and
+  any `*.log` files, then re-launches ScanMaster.
+
+### Internal
+
+- New `ScanMaster.UpdateHelper` project — tiny console exe published as
+  single-file for the portable-update swap-and-restart flow.
+- `AppPaths.WritableTessDataDirectory` mirrors bundled traineddata files via
+  Win32 hard links into `%LocalAppData%\ScanMaster\tessdata\` on first access
+  in installed mode, so `TesseractOcrEngine` and the Language Pack Manager can
+  share a single user-writable tessdata path without duplicating disk usage.
+- `ISpeechEngine` gains `IsSpeaking` and `Reset()`; SAPI / WinRT / Supertonic
+  implementations track speaking state explicitly and provide a hard
+  tear-down path.
+
+---
+
 ## [2.14.11] - 2026-06-23
 
 ### Fixed

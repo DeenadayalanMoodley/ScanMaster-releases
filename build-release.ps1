@@ -67,6 +67,23 @@ dotnet publish "$RepoRoot\ScanMaster.Launcher\ScanMaster.Launcher.csproj" `
 if ($LASTEXITCODE -ne 0) { throw "Launcher publish failed." }
 
 # ---------------------------------------------------------------------------
+# 2b. Publish ScanMaster.UpdateHelper.exe to dist\ScanMaster\ (root)
+#    Single-file .NET 8 exe used by the auto-updater to swap files for the
+#    portable install. Must live next to ScanMaster.exe so RunAsync() finds it.
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- [2b/4] Publishing update helper ---" -ForegroundColor Yellow
+dotnet publish "$RepoRoot\ScanMaster.UpdateHelper\ScanMaster.UpdateHelper.csproj" `
+    -c Release `
+    -r win-x64 `
+    -o "$DistDir" `
+    -p:PublishSingleFile=true `
+    --nologo
+if ($LASTEXITCODE -ne 0) { throw "UpdateHelper publish failed." }
+# The single-file publish drops a .pdb alongside; keep the dist tidy.
+Remove-Item (Join-Path $DistDir "ScanMaster.UpdateHelper.pdb") -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------------------
 # 3. Copy help pages to dist\ScanMaster\ (root-level, alongside tools\)
 #    AppPaths.HelpDirectory resolves to HomeDirectory\help\
 # ---------------------------------------------------------------------------

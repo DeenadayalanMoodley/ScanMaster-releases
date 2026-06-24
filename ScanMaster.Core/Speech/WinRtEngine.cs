@@ -200,12 +200,29 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     public void Stop()
     {
         StopTimer();
-        _player.Pause();
+        try { _player.Pause(); } catch { }
+        // Detach the source so a buffered stream cannot resume on its own
+        // when MediaPlayer transitions out of Paused.
+        try { _player.Source = null; } catch { }
         _speaking = false;
     }
 
     public void Pause()  => _player.Pause();
     public void Resume() => _player.Play();
+
+    public bool IsSpeaking => _speaking
+        || _player.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+
+    public void Reset()
+    {
+        StopTimer();
+        try { _player.Pause(); } catch { }
+        try { _player.Source = null; } catch { }
+        // MediaPlayer occasionally keeps a buffer alive even after Source=null;
+        // resetting the position and a fresh empty source forces a flush.
+        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
+        _speaking = false;
+    }
 
     public void Dispose()
     {

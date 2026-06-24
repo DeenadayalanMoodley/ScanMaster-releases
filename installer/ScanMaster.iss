@@ -13,7 +13,7 @@
 ; build-release.ps1 output; PaddleOCR ships no models by default.
 
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.14.11"
+#define MyAppVersion "2.15.0"
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"
@@ -335,6 +335,9 @@ Name: "fileassoc_smf"; Description: "Associate .smf files with ScanMaster"; Chec
 [Files]
 ; --- Launcher + .NET runtime (dist root) ---
 Source: "{#DistDir}\ScanMaster.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
+; Auto-update helper exe (single-file publish; bundled so portable installs can
+; swap files atomically on a /Help/Check-for-updates flow).
+Source: "{#DistDir}\ScanMaster.UpdateHelper.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#DistDir}\ScanMaster.dll"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "{#DistDir}\ScanMaster.deps.json"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 Source: "{#DistDir}\ScanMaster.runtimeconfig.json"; DestDir: "{app}"; Components: core; Flags: ignoreversion
@@ -348,13 +351,13 @@ Source: "{#DistDir}\app\*"; DestDir: "{app}\app"; Components: core; Flags: ignor
 Source: "{#DistDir}\help\*"; DestDir: "{app}\help"; Components: core\help; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; --- Supertonic: native DLLs (always with supertonic) ---
-Source: "{#DistDir}\app\speech\supertonic\native\*"; DestDir: "{app}\app\speech\supertonic\native"; Components: supertonic; Flags: ignoreversion
+Source: "{#DistDir}\app\speech\supertonic\native\*"; DestDir: "{app}\app\speech\supertonic\native"; Components: supertonic; Flags: ignoreversion skipifsourcedoesntexist
 
 ; --- Supertonic: ONNX models ---
-Source: "{#DistDir}\app\speech\supertonic\onnx\*"; DestDir: "{app}\app\speech\supertonic\onnx"; Components: supertonic\models; Flags: ignoreversion
+Source: "{#DistDir}\app\speech\supertonic\onnx\*"; DestDir: "{app}\app\speech\supertonic\onnx"; Components: supertonic\models; Flags: ignoreversion skipifsourcedoesntexist
 
 ; --- Supertonic: Voice styles ---
-Source: "{#DistDir}\app\speech\supertonic\voice_styles\*"; DestDir: "{app}\app\speech\supertonic\voice_styles"; Components: supertonic\styles; Flags: ignoreversion
+Source: "{#DistDir}\app\speech\supertonic\voice_styles\*"; DestDir: "{app}\app\speech\supertonic\voice_styles"; Components: supertonic\styles; Flags: ignoreversion skipifsourcedoesntexist
 
 ; --- Tesseract OCR (engine binaries + config) ---
 Source: "{#DistDir}\tools\tesseract\tesseract.exe"; DestDir: "{app}\tools\tesseract"; Components: tesseract; Flags: ignoreversion
@@ -522,6 +525,21 @@ Source: "{#DistDir}\tools\jre\*"; DestDir: "{app}\tools\jre"; Components: langua
 
 ; --- PaddleOCR helper script ---
 Source: "{#DistDir}\tools\paddleocr\*"; DestDir: "{app}\tools\paddleocr"; Components: paddleocr; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; ===================================================================
+; Writable data folder (system install only)
+; The app stores prefs DB, logs, caches, and downloaded tessdata under
+; %LocalAppData%\ScanMaster\ when running from a UAC-protected install dir.
+; Pre-create the folder so first launch never sees an EPERM on Open().
+; ===================================================================
+[Dirs]
+Name: "{localappdata}\ScanMaster"; Flags: uninsneveruninstall; Check: not IsPortable
+
+; ===================================================================
+; Bundle the CHANGELOG so the Release Notes dialog has a baseline to read.
+; ===================================================================
+[Files]
+Source: "..\CHANGELOG.md"; DestDir: "{app}\help"; Components: core\help; Flags: ignoreversion
 
 ; ===================================================================
 ; Shortcuts (system install only)

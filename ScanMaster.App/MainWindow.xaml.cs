@@ -47,6 +47,7 @@ public partial class MainWindow : Window
     private bool _suppressZoomComboEvent;
     private readonly SpeechManager      _speech       = new();
     private readonly PreferencesDb      _prefs        = new();
+    public PreferencesDb PreferencesDb => _prefs;
     private readonly SpeechHighlighter  _highlighter  = new();
     private SpellChecker                _spellChecker = null!; // built from prefs in ctor
     private readonly ScanMaster.Core.Spelling.DefinitionService _definitions = new();
@@ -229,6 +230,8 @@ public partial class MainWindow : Window
     public ICommand HelpCommand             { get; }
     public ICommand QuickStartCommand       { get; }
     public ICommand KeyboardHelpCommand     { get; }
+    public ICommand ReleaseNotesCommand     { get; }
+    public ICommand CheckForUpdatesCommand  { get; }
     public ICommand AboutCommand            { get; }
 
     // -----------------------------------------------------------------
@@ -398,6 +401,8 @@ public partial class MainWindow : Window
         CommentListCommand      = Cmd(_ => ShowCommentsManager());
         // Help
         HelpCommand             = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this));
+        ReleaseNotesCommand     = Cmd(_ => Dialogs.ReleaseNotesDialog.Show(this));
+        CheckForUpdatesCommand  = Cmd(_ => CheckForUpdatesManual());
         QuickStartCommand       = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this, "getting_started"));
         KeyboardHelpCommand     = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this, "keyboard_shortcuts"));
         AboutCommand            = Cmd(_ => ShowAbout());
@@ -2750,10 +2755,24 @@ public partial class MainWindow : Window
     private void ShowDictionaryLookup()
     {
         var editor = ActiveEditor;
-        if (editor is null) return;
-        var word = editor.Selection.IsEmpty
-            ? GetWordAtCaret(editor.CaretPosition)
-            : editor.Selection.Text.Trim();
+        string? word = null;
+        if (editor is not null)
+        {
+            word = editor.Selection.IsEmpty
+                ? GetWordAtCaret(editor.CaretPosition)
+                : editor.Selection.Text.Trim();
+        }
+
+        // Offline WordNet first — falls back to Merriam-Webster only if the
+        // bundled WordNet folder is missing (older portable installs without
+        // the "wordnet" component).
+        var lookup = new ScanMaster.Core.Spelling.WordNetLookup();
+        if (lookup.Available)
+        {
+            DictionaryDialog.Show(this, word, onInsert: InsertWordAtCaret);
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(word))
         {
             MessageBox.Show("Place the cursor on a word or select text to look up.",
@@ -2762,6 +2781,40 @@ public partial class MainWindow : Window
         }
         var url = $"https://www.merriam-webster.com/dictionary/{Uri.EscapeDataString(word)}";
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+    }
+
+    private void InsertWordAtCaret(string word)
+    {
+        var editor = ActiveEditor;
+        if (editor is null || string.IsNullOrEmpty(word)) return;
+        // Replace the selection (or insert at caret) and re-focus so the user
+        // can keep typing without clicking back into the editor.
+        editor.Selection.Text = word;
+        editor.Focus();
+    }
+
+    private async void CheckForUpdatesManual()
+    {
+        // Manual check — bypasses the 24h throttle and the ignore-version filter.
+        Mouse.OverrideCursor = Cursors.Wait;
+        ScanMaster.Core.Updates.UpdateInfo? info = null;
+        try
+        {
+            info = await ScanMaster.Core.Updates.UpdateChecker
+                .CheckAsync(_prefs, force: true);
+        }
+        finally { Mouse.OverrideCursor = null; }
+
+        if (info is null)
+        {
+            var current = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            MessageBox.Show(this,
+                $"You are on the latest version (v{current}).",
+                "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new Dialogs.UpdateDialog(_prefs, info) { Owner = this };
+        dlg.Show();
     }
 
     private ScannerDiagnosticsDialog? _scanDiagDlg;
@@ -3045,6 +3098,8 @@ public partial class MainWindow : Window
         ["review.comment_list"]  = CommentListCommand,
         ["help.manual"]          = HelpCommand,
         ["help.keyboard"]        = KeyboardHelpCommand,
+        ["help.release_notes"]   = ReleaseNotesCommand,
+        ["help.check_for_updates"] = CheckForUpdatesCommand,
         ["help.about"]           = AboutCommand,
 
         // ----- features that were registered in FeatureRegistry but missing from this map -----
@@ -4435,7 +4490,10 @@ public partial class MainWindow : Window
     {
         _continuousReading = false;
         _speechCts?.Cancel();
-        _speech.Stop();
+        // Three-stage stop: best-effort Stop, then second Stop, then full Reset
+        // if the engine is still producing audio after 300 ms. Some SAPI / WinRT
+        // / Supertonic states ignore the first Stop call mid-prompt.
+        _ = ScanMaster.Core.Speech.RobustSpeechStopper.StopAsync(_speech.ActiveEngine);
         _highlighter.Detach();
         _speechState = SpeechState.Idle;
     }

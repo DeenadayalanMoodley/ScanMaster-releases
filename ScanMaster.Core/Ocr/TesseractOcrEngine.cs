@@ -22,7 +22,10 @@ public class TesseractOcrEngine : IOcrEngine
 
     public static IReadOnlyList<string> ListLanguages()
     {
-        var tessdata = AppPaths.TessDataDirectory;
+        // Use the writable mirror in installed mode so we see both bundled +
+        // user-downloaded packs at once. In portable mode it's the same folder
+        // as TessDataDirectory.
+        var tessdata = AppPaths.WritableTessDataDirectory;
         if (!Directory.Exists(tessdata)) return new[] { "en" };
         return Directory.GetFiles(tessdata, "*.traineddata")
             .Select(f => Path.GetFileNameWithoutExtension(f))
@@ -32,8 +35,12 @@ public class TesseractOcrEngine : IOcrEngine
 
     public TesseractOcrEngine(string? tessDataPath = null)
     {
+        // WritableTessDataDirectory mirrors bundled traineddata files into a
+        // user-writable folder on first access in installed mode; using it as
+        // the engine's data path lets newly-downloaded packs load without a
+        // UAC-elevated copy into Program Files.
         _tessDataPath = tessDataPath
-            ?? AppPaths.TessDataDirectory;
+            ?? AppPaths.WritableTessDataDirectory;
     }
 
     public Task<OcrResult> RecognizeAsync(byte[] imageBytes, string language = "en",

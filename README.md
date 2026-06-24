@@ -51,8 +51,10 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - **Batch convert to audio** -- queue many books (any importable format) and convert them all with one set of audio settings
 
 ### Built-in Help
-- 53-topic help system with TreeView navigation, full-text search, and FlowDocument content
+- Topic-tree help system with full-text search and FlowDocument content; remembers the selected node when focus returns to the tree
 - Context-sensitive F1 in every dialog — press F1 to jump to the relevant topic
+- **Release Notes** dialog (Help menu) — browse the full CHANGELOG inside the app, with a Refresh-from-GitHub button for the latest entries
+- **Check for updates** — daily background check on launch; in-app updater installs the new version (Inno Setup silent install for system installs, atomic file-swap helper for portable) and preserves all settings
 - All help content is built into the application; no browser or internet required
 
 ### Tools
@@ -61,7 +63,7 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - AI Assistant -- OpenAI-compatible API with quick actions (summarise, simplify, formalise, expand, translate)
 - Clips -- reusable text snippets with categories and search, persistent JSON storage
 - Autocorrect with configurable rules
-- Dictionary lookup (Merriam-Webster)
+- Offline dictionary (Ctrl+Shift+D) — bundled WordNet 3.x: definitions per part of speech, synonyms, antonyms, examples, broader / narrower terms; Insert replaces the editor selection. Falls back to Merriam-Webster online if WordNet is not installed.
 
 ### Accessibility Templates
 - Screen Reader -- linearises tables, adds image captions, removes decorative elements
@@ -77,7 +79,7 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 ### Installation & Portability
 - **Inno Setup installer** — installs ScanMaster as a system application or portable app, with optional components (Supertonic TTS, Tesseract OCR, PaddleOCR, language packs, Pandoc, ffmpeg, dictionaries, WordNet, LanguageTool + JRE)
 - Self-contained .NET 8 publish — no .NET runtime install required
-- No registry writes; all configuration in `scan_master.db` next to the executable
+- No registry writes; portable installs keep `scan_master.db` next to the executable, system installs store it under `%LocalAppData%\ScanMaster\` so standard users can write to it without UAC elevation
 - Clips stored in `clips.json` next to the executable
 
 ### Security

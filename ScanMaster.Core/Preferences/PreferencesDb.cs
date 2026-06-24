@@ -24,12 +24,23 @@ public sealed class PreferencesDb : IDisposable
 {
     private readonly SqliteConnection _conn;
 
-    // Default path: in the home directory (portable, no registry)
+    // Default path: portable -> install folder; installed -> %LocalAppData%\ScanMaster\.
     public static readonly string DefaultPath = AppPaths.PreferencesDbPath;
 
     public PreferencesDb(string? dbPath = null)
     {
+        // First-launch migration of any pre-v2.15 DB sitting next to the exe.
+        if (dbPath is null) AppPaths.MigrateLegacyPreferencesDb();
         dbPath ??= DefaultPath;
+        // Ensure the directory exists so SqliteConnection.Open() doesn't fail on
+        // a freshly-installed system before the cache folder has been touched.
+        try
+        {
+            var dir = Path.GetDirectoryName(dbPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        }
+        catch { /* surfaces below as a connection error if it actually matters */ }
+
         _conn = new SqliteConnection($"Data Source={dbPath}");
         _conn.Open();
         InitSchema();

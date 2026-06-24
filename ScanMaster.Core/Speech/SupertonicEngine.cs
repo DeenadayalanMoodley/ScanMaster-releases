@@ -339,12 +339,30 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     {
         _pipelineCts?.Cancel();
         StopTimer();
-        _player.Pause();
+        try { _player.Pause(); } catch { }
+        try { _player.Source = null; } catch { }
         _speaking = false;
     }
 
     public void Pause()  => _player.Pause();
     public void Resume() => _player.Play();
+
+    public bool IsSpeaking => _speaking
+        || _player.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+
+    public void Reset()
+    {
+        // Hardest stop available: cancel the synth pipeline, dispose the player
+        // (Supertonic's ONNX inference can be holding a buffer the player is
+        // about to start playing), and force-clear the speaking flag. The
+        // player is reconstructed lazily on the next SpeakAsync call.
+        try { _pipelineCts?.Cancel(); } catch { }
+        StopTimer();
+        try { _player.Pause(); } catch { }
+        try { _player.Source = null; } catch { }
+        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
+        _speaking = false;
+    }
 
     public void Dispose()
     {

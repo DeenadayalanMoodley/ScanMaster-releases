@@ -69,6 +69,18 @@ public interface ISpeechEngine
     void Pause();
     void Resume();
 
+    /// <summary>True while the engine is actively rendering or playing audio.
+    /// Used by <see cref="RobustSpeechStopper"/> to decide whether a Stop()
+    /// call actually silenced output, since some engines (SAPI, WinRT MediaPlayer)
+    /// ignore Stop while mid-prompt.</summary>
+    bool IsSpeaking { get; }
+
+    /// <summary>Tears down all native resources and discards any queued audio.
+    /// Used as the last-resort stop when Stop() does not actually halt playback
+    /// within a reasonable time window. After Reset the engine is reinitialised
+    /// lazily on the next Speak call; voice / rate / volume must be reapplied.</summary>
+    void Reset();
+
     // ── Word / sentence boundary events ──────────────────────────────────────
     // All events are raised on the UI / calling thread (marshalled via
     // Application.Current.Dispatcher where needed).

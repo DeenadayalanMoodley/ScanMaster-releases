@@ -380,11 +380,14 @@
                 <MenuItem Header="_Manage Comments…"                                  Command="{Binding CommentListCommand}"  />
             </MenuItem>
 
-            <!-- HELP  U Q K / A -->
+            <!-- HELP  U Q K / R / C / A -->
             <MenuItem Header="_Help" AutomationProperties.Name="Help menu">
                 <MenuItem Header="_User Manual"         InputGestureText="F1" Command="{Binding HelpCommand}"         />
                 <MenuItem Header="_Quick Start Guide"                          Command="{Binding QuickStartCommand}"   />
                 <MenuItem Header="_Keyboard Shortcuts…"                        Command="{Binding KeyboardHelpCommand}" />
+                <Separator />
+                <MenuItem Header="_Release Notes…"                             Command="{Binding ReleaseNotesCommand}" />
+                <MenuItem Header="_Check for updates…"                         Command="{Binding CheckForUpdatesCommand}" />
                 <Separator />
                 <MenuItem Header="_About ScanMaster…"                          Command="{Binding AboutCommand}"        />
             </MenuItem>

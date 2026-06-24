@@ -26,8 +26,8 @@ public partial class App : Application
         Settings.GlobalModelDirectory = AppPaths.PaddleModelCacheDirectory;
 
         // Start logger first — rotates scanmaster.log → scanmaster.old
-        var logDir = System.IO.Path.Combine(AppContext.BaseDirectory);
-        AppLogger.Initialize(logDir);
+        // Use UserDataDirectory so installed mode (Program Files) can still write.
+        AppLogger.Initialize(AppPaths.UserDataDirectory);
         AppLogger.MinLevel = ScanMaster.Core.Logging.AppLogger.Level.Debug;
 
         // Catch any unhandled exceptions and log them before the app dies.
@@ -76,6 +76,27 @@ public partial class App : Application
                 main.Activate();
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 AppLogger.Info("App", "Startup complete");
+
+                // Background update check (once per 24h). Never blocks startup.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var info = await ScanMaster.Core.Updates.UpdateChecker
+                            .CheckAsync(main.PreferencesDb, force: false)
+                            .ConfigureAwait(false);
+                        if (info is null) return;
+                        await Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            var dlg = new Dialogs.UpdateDialog(main.PreferencesDb, info) { Owner = main };
+                            dlg.Show();
+                        }));
+                    }
+                    catch (Exception ux)
+                    {
+                        AppLogger.Warn("App", "Background update check failed: {0}", ux.Message);
+                    }
+                });
             }
             catch (Exception ex)
             {

@@ -37,8 +37,13 @@ namespace ScanMaster.Core.Speech;
 public class Sapi5Engine : ISpeechEngine, IDisposable
 {
     // Must be created on the WPF UI thread (STA).
-    private readonly SpeechSynthesizer _synth = new();
+    // Not readonly: Reset() disposes and recreates the synth when a stuck
+    // SAPI prompt refuses to honor SpeakAsyncCancelAll.
+    private SpeechSynthesizer _synth = new();
     internal SpeechSynthesizer Synth => _synth;
+    private string? _lastVoice;
+    private int     _lastRate   = 0;
+    private int     _lastVolume = 100;
 
     public event Action<int, int, string>? WordBoundary;
     public event Action<int, int>?         SentenceBoundary;
@@ -82,7 +87,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
 
     public void SetVoice(string name)
     {
-        try { _synth.SelectVoice(name); }
+        try { _synth.SelectVoice(name); _lastVoice = name; }
         catch { }
     }
 
@@ -90,10 +95,15 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     {
         var rate = Math.Clamp((int)((wpm - 200) / 25.0), -10, 10);
         _synth.Rate = rate;
+        _lastRate = rate;
     }
 
     public void SetVolume(int percent)
-        => _synth.Volume = Math.Clamp(percent, 0, 100);
+    {
+        var v = Math.Clamp(percent, 0, 100);
+        _synth.Volume = v;
+        _lastVolume = v;
+    }
 
     // ── Speak ─────────────────────────────────────────────────────────────────
 
@@ -254,6 +264,23 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public void Pause()  => _synth.Pause();
     public void Resume() => _synth.Resume();
     public void Dispose() => _synth.Dispose();
+
+    public bool IsSpeaking => _synth.State == SynthesizerState.Speaking;
+
+    public void Reset()
+    {
+        try { _synth.SpeakAsyncCancelAll(); } catch { }
+        try { _synth.Dispose(); } catch { }
+        _synth = new SpeechSynthesizer();
+        _synth.SetOutputToDefaultAudioDevice();
+        try
+        {
+            if (_lastVoice is not null) _synth.SelectVoice(_lastVoice);
+            _synth.Rate   = _lastRate;
+            _synth.Volume = _lastVolume;
+        }
+        catch { }
+    }
 
     // ── Text chunking ─────────────────────────────────────────────────────────
 
@@ -649,6 +676,10 @@ public sealed class SpeechManager : IDisposable
     public void Stop()   => _active.Stop();
     public void Pause()  => _active.Pause();
     public void Resume() => _active.Resume();
+
+    public bool IsSpeaking => _active.IsSpeaking;
+    public void Reset()    => _active.Reset();
+    public ISpeechEngine ActiveEngine => _active;
 
     public void Dispose()
     {

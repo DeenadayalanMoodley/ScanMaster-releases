@@ -133,7 +133,7 @@ public static class FeatureRegistry
         // Tools
         new FeatureDefinition("tools.spell_check",    "F7",              "Spell check",            "Tools"),
         new FeatureDefinition("tools.grammar",        "",                "Grammar check",          "Tools"),
-        new FeatureDefinition("tools.dictionary",     "",                "Dictionary lookup",      "Tools"),
+        new FeatureDefinition("tools.dictionary",     "Ctrl+Shift+D",    "Dictionary lookup",      "Tools"),
         new FeatureDefinition("tools.autocorrect",    "",                "Autocorrect settings",   "Tools"),
         new FeatureDefinition("tools.keyboard_manager","Ctrl+Alt+K",     "Keyboard manager",       "Tools"),
         new FeatureDefinition("tools.scanner_diagnostics", "", "Scanner Diagnostics", "Tools"),
@@ -149,6 +149,8 @@ public static class FeatureRegistry
         // Help
         new FeatureDefinition("help.manual",          "F1",              "Help manual",            "Help"),
         new FeatureDefinition("help.keyboard",        "",                "Keyboard shortcuts",     "Help"),
+        new FeatureDefinition("help.release_notes",   "",                "Release notes",          "Help"),
+        new FeatureDefinition("help.check_for_updates","",               "Check for updates",      "Help"),
         new FeatureDefinition("help.about",           "",                "About",                  "Help"),
         // -- additional menu items (no default chord; assignable in Keyboard Manager) --
         new FeatureDefinition("view.toolbar.standard",   "", "Toggle Standard toolbar",   "View"),

@@ -1,0 +1,150 @@
+using System;
+using System.Windows;
+using System.Windows.Documents;
+using ScanMaster.Core.Preferences;
+using ScanMaster.Core.Updates;
+
+namespace ScanMaster.App.Dialogs;
+
+/// <summary>
+/// Shown when a newer release is available — either after the daily background
+/// check (App.xaml.cs) or in response to Help &gt; Check for updates… (manual,
+/// always-shows even if no new version exists).
+/// </summary>
+public partial class UpdateDialog : Window
+{
+    private readonly PreferencesDb _prefs;
+    private readonly UpdateInfo    _info;
+
+    public UpdateDialog(PreferencesDb prefs, UpdateInfo info)
+    {
+        _prefs = prefs;
+        _info  = info;
+        InitializeComponent();
+
+        var current = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version
+                      ?? new Version(0, 0);
+        HeaderText.Text = $"Update available: v{info.Version}   (current: v{current})";
+        RenderNotes(info.Notes);
+    }
+
+    private void RenderNotes(string markdownBody)
+    {
+        var doc = new FlowDocument
+        {
+            FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
+            FontSize   = 13,
+        };
+        if (string.IsNullOrWhiteSpace(markdownBody))
+        {
+            doc.Blocks.Add(new Paragraph(new Run(
+                "(No release notes published — visit the GitHub Releases page for details.)")));
+        }
+        else
+        {
+            // The GitHub release body is plain Markdown — render line-by-line as
+            // paragraphs / list items. We use the same lightweight renderer the
+            // ReleaseNotesDialog uses for CHANGELOG bullets.
+            foreach (var rawLine in markdownBody.Replace("\r\n", "\n").Split('\n'))
+            {
+                var line = rawLine.TrimEnd();
+                if (line.Length == 0)
+                {
+                    doc.Blocks.Add(new Paragraph { Margin = new Thickness(0, 2, 0, 2) });
+                    continue;
+                }
+                var p = new Paragraph { Margin = new Thickness(0, 1, 0, 1) };
+                if (line.StartsWith("### ")) AppendBold(p, line[4..]);
+                else if (line.StartsWith("## ")) AppendBold(p, line[3..]);
+                else if (line.StartsWith("- ") || line.StartsWith("* "))
+                    AppendInline(p, "• " + line[2..]);
+                else AppendInline(p, line);
+                doc.Blocks.Add(p);
+            }
+        }
+        NotesBox.Document = doc;
+    }
+
+    private static void AppendBold(Paragraph p, string text)
+        => p.Inlines.Add(new Bold(new Run(text)) { FontSize = 14 });
+
+    private static void AppendInline(Paragraph p, string text)
+    {
+        // Cheap **bold** + `code` styling, same as ReleaseNotesDialog.
+        int i = 0;
+        while (i < text.Length)
+        {
+            if (i + 1 < text.Length && text[i] == '*' && text[i + 1] == '*')
+            {
+                int end = text.IndexOf("**", i + 2);
+                if (end < 0) end = text.Length;
+                p.Inlines.Add(new Bold(new Run(text[(i + 2)..end])));
+                i = (end >= text.Length) ? text.Length : end + 2;
+                continue;
+            }
+            if (text[i] == '`')
+            {
+                int end = text.IndexOf('`', i + 1);
+                if (end < 0) end = text.Length;
+                p.Inlines.Add(new Run(text[(i + 1)..end])
+                {
+                    FontFamily = new System.Windows.Media.FontFamily("Consolas, Courier New"),
+                });
+                i = (end >= text.Length) ? text.Length : end + 1;
+                continue;
+            }
+            int next = text.IndexOfAny(new[] { '*', '`' }, i);
+            if (next < 0) { p.Inlines.Add(new Run(text[i..])); break; }
+            p.Inlines.Add(new Run(text[i..next]));
+            i = next;
+        }
+    }
+
+    private async void OkButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (RemindLaterRadio.IsChecked == true)
+        {
+            UpdateChecker.MarkChecked(_prefs); // resets 24h window
+            Close();
+            return;
+        }
+        if (IgnoreRadio.IsChecked == true)
+        {
+            UpdateChecker.IgnoreVersion(_prefs, _info.Version);
+            Close();
+            return;
+        }
+
+        // Update now — download + hand off.
+        OkButton.IsEnabled = false;
+        ProgressBar.Visibility = Visibility.Visible;
+        var progress = new Progress<double>(v => ProgressBar.Value = v * 100.0);
+        try
+        {
+            var ok = await UpdateInstaller.RunAsync(_info, progress);
+            if (ok)
+            {
+                // Hand-off is in flight — close the WPF app so the helper / Inno
+                // setup can swap files.
+                Application.Current.Shutdown();
+            }
+            else
+            {
+                MessageBox.Show(this,
+                    "Could not download the update. Please try again later.",
+                    "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Warning);
+                OkButton.IsEnabled = true;
+                ProgressBar.Visibility = Visibility.Collapsed;
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "ScanMaster",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            OkButton.IsEnabled = true;
+            ProgressBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void CancelButton_Click(object sender, RoutedEventArgs e) => Close();
+}
