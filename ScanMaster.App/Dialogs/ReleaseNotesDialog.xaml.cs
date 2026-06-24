@@ -1,20 +1,18 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
-using ScanMaster.Core.Help;
 using ScanMaster.Core.Updates;
 
 namespace ScanMaster.App.Dialogs;
 
 /// <summary>
-/// Browses the project's CHANGELOG.md inside the app. Bundled copy is the
-/// baseline; the Refresh button pulls the latest from GitHub for an
-/// always-up-to-date view between releases.
+/// Renders the bundled CHANGELOG.md as a scrollable markdown view inside the
+/// app. The Refresh button pulls the latest CHANGELOG from main on GitHub and
+/// re-renders. v2.15.0 shipped a TreeView version which was hard to populate
+/// reliably across portable / installed / dev paths; v2.15.1 simplifies to a
+/// straight markdown render of the full document.
 /// </summary>
 public partial class ReleaseNotesDialog : Window
 {
@@ -37,15 +35,6 @@ public partial class ReleaseNotesDialog : Window
     {
         InitializeComponent();
         HelpDialog.BindF1(this, "release_notes");
-
-        // Tree-focus retention pattern (same as HelpDialog) so screen-reader users
-        // don't lose their place when tabbing back from the notes pane.
-        VersionTree.GotFocus += (sender, e) =>
-        {
-            if (e.OriginalSource != VersionTree) return;
-            if (VersionTree.SelectedItem is TreeViewItem tvi) tvi.Focus();
-        };
-
         LoadFromBestAvailable();
     }
 
@@ -55,101 +44,26 @@ public partial class ReleaseNotesDialog : Window
         if (path is null)
         {
             SourceLabel.Text = "CHANGELOG.md not found.";
+            NotesBox.Document = new FlowDocument(new Paragraph(new Run(
+                "The bundled CHANGELOG.md could not be located. Click \"Refresh from GitHub\" "
+              + "to download the latest copy.")));
             return;
         }
         try
         {
-            var entries = ChangelogParser.ParseFile(path);
-            Populate(entries);
+            var md = File.ReadAllText(path);
+            NotesBox.Document = RenderMarkdown(md);
+            NotesBox.ScrollToHome();
             string sourceTag = string.Equals(path, ChangelogFetcher.CachedChangelogPath,
                                               StringComparison.OrdinalIgnoreCase)
                 ? $"Latest fetched ({File.GetLastWriteTime(path):yyyy-MM-dd HH:mm})"
                 : $"Bundled ({File.GetLastWriteTime(path):yyyy-MM-dd})";
-            SourceLabel.Text = $"{sourceTag} — {entries.Count} releases.";
+            SourceLabel.Text = sourceTag;
         }
         catch (Exception ex)
         {
             SourceLabel.Text = "Failed to read CHANGELOG: " + ex.Message;
         }
-    }
-
-    private void Populate(IReadOnlyList<ReleaseEntry> entries)
-    {
-        VersionTree.Items.Clear();
-        TreeViewItem? first = null;
-        foreach (var r in entries)
-        {
-            var header = string.IsNullOrEmpty(r.Date) ? $"v{r.Version}" : $"v{r.Version} — {r.Date}";
-            var tvi = new TreeViewItem { Header = header, Tag = r };
-            AutomationProperties.SetName(tvi, header);
-            foreach (var section in r.Sections)
-            {
-                var secNode = new TreeViewItem { Header = section.Heading };
-                AutomationProperties.SetName(secNode, section.Heading);
-                foreach (var bullet in section.Bullets)
-                {
-                    var label = Truncate(StripMarkdown(bullet), 80);
-                    var b = new TreeViewItem { Header = label, Tag = bullet };
-                    AutomationProperties.SetName(b, label);
-                    secNode.Items.Add(b);
-                }
-                tvi.Items.Add(secNode);
-            }
-            VersionTree.Items.Add(tvi);
-            first ??= tvi;
-        }
-        if (first is not null)
-        {
-            first.IsSelected = true;
-            first.IsExpanded = true;
-        }
-        else
-        {
-            NotesBox.Document = new FlowDocument(new Paragraph(new Run("No releases found.")));
-        }
-    }
-
-    private void VersionTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
-    {
-        // Walk up to the version-level node so any selection still shows that release.
-        var node = VersionTree.SelectedItem as TreeViewItem;
-        while (node is not null && node.Tag is not ReleaseEntry)
-            node = ItemsControl.ItemsControlFromItemContainer(node) as TreeViewItem;
-        if (node?.Tag is ReleaseEntry entry)
-            RenderRelease(entry);
-    }
-
-    private void RenderRelease(ReleaseEntry entry)
-    {
-        var doc = new FlowDocument
-        {
-            FontFamily = new System.Windows.Media.FontFamily("Segoe UI"),
-            FontSize   = 14,
-        };
-        var header = new Paragraph(new Bold(new Run(
-            string.IsNullOrEmpty(entry.Date) ? $"v{entry.Version}" : $"v{entry.Version} — {entry.Date}")))
-        {
-            FontSize = 18, Margin = new Thickness(0, 0, 0, 6),
-        };
-        doc.Blocks.Add(header);
-
-        foreach (var section in entry.Sections)
-        {
-            doc.Blocks.Add(new Paragraph(new Bold(new Run(section.Heading)))
-            {
-                FontSize = 15, Margin = new Thickness(0, 8, 0, 4),
-            });
-            var list = new List { MarkerStyle = TextMarkerStyle.Disc };
-            foreach (var bullet in section.Bullets)
-            {
-                var p = new Paragraph();
-                AppendMarkdown(p, bullet);
-                list.ListItems.Add(new ListItem(p));
-            }
-            doc.Blocks.Add(list);
-        }
-        NotesBox.Document = doc;
-        NotesBox.ScrollToHome();
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
@@ -166,17 +80,132 @@ public partial class ReleaseNotesDialog : Window
     private void Close_Executed(object sender, ExecutedRoutedEventArgs e) => Close();
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
-    // ── Inline markdown helpers (just enough for CHANGELOG bullets) ────────
+    // ── Lightweight markdown renderer ──────────────────────────────────────
+    //
+    // Handles the slice of Markdown that the project's CHANGELOG actually uses:
+    //   - ATX headings  (#, ##, ###)
+    //   - Bullet lists  (`-`, `*` at start of line, with continuation indent)
+    //   - Horizontal rules (`---`)
+    //   - Inline **bold** and `code` runs
+    //   - Blank lines as paragraph separators
 
-    private static void AppendMarkdown(Paragraph p, string text)
+    private static FlowDocument RenderMarkdown(string md)
     {
-        // Bold spans (**...**)  → Bold; backticks (`...`) → monospace.
+        var doc = new FlowDocument
+        {
+            FontFamily   = new System.Windows.Media.FontFamily("Segoe UI"),
+            FontSize     = 14,
+            PagePadding  = new Thickness(8),
+        };
+        if (string.IsNullOrWhiteSpace(md)) return doc;
+
+        var lines = md.Replace("\r\n", "\n").Split('\n');
+        System.Windows.Documents.List? currentList = null;
+        var bulletBuffer = new System.Text.StringBuilder();
+        Paragraph? currentParagraph = null;
+
+        void FlushBullet()
+        {
+            if (currentList is null || bulletBuffer.Length == 0) return;
+            var p = new Paragraph();
+            AppendInline(p, bulletBuffer.ToString().Trim());
+            currentList.ListItems.Add(new ListItem(p));
+            bulletBuffer.Clear();
+        }
+
+        void EndList()
+        {
+            FlushBullet();
+            if (currentList is not null && currentList.ListItems.Count > 0)
+                doc.Blocks.Add(currentList);
+            currentList = null;
+        }
+
+        void EndParagraph()
+        {
+            if (currentParagraph is not null && currentParagraph.Inlines.Count > 0)
+                doc.Blocks.Add(currentParagraph);
+            currentParagraph = null;
+        }
+
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.TrimEnd();
+
+            // Horizontal rule.
+            if (line.Trim() == "---")
+            {
+                EndList(); EndParagraph();
+                doc.Blocks.Add(new Paragraph(new Run(new string('─', 60)))
+                {
+                    Foreground = System.Windows.Media.Brushes.Gray,
+                    Margin     = new Thickness(0, 6, 0, 6),
+                });
+                continue;
+            }
+
+            // ATX headings.
+            int hashes = 0;
+            while (hashes < 6 && hashes < line.Length && line[hashes] == '#') hashes++;
+            if (hashes > 0 && hashes < line.Length && line[hashes] == ' ')
+            {
+                EndList(); EndParagraph();
+                var heading = new Paragraph(new Bold(new Run(line[(hashes + 1)..])))
+                {
+                    FontSize = hashes switch { 1 => 22, 2 => 18, 3 => 15, _ => 14 },
+                    Margin   = new Thickness(0, hashes <= 2 ? 12 : 6, 0, 4),
+                };
+                doc.Blocks.Add(heading);
+                continue;
+            }
+
+            // Bulleted lists.
+            if (line.Length > 1 && (line[0] == '-' || line[0] == '*') && line[1] == ' ')
+            {
+                EndParagraph();
+                FlushBullet();
+                currentList ??= new System.Windows.Documents.List
+                {
+                    MarkerStyle = TextMarkerStyle.Disc,
+                    Margin      = new Thickness(0, 4, 0, 4),
+                };
+                bulletBuffer.Append(line[2..]);
+                continue;
+            }
+
+            // Continuation line for the current bullet (indented).
+            if (currentList is not null && line.Length > 0 && char.IsWhiteSpace(line[0]))
+            {
+                if (bulletBuffer.Length > 0) bulletBuffer.Append(' ');
+                bulletBuffer.Append(line.Trim());
+                continue;
+            }
+
+            // Blank line — close any open block.
+            if (line.Length == 0)
+            {
+                EndList(); EndParagraph();
+                continue;
+            }
+
+            // Plain paragraph text.
+            currentParagraph ??= new Paragraph { Margin = new Thickness(0, 2, 0, 2) };
+            if (currentParagraph.Inlines.Count > 0) currentParagraph.Inlines.Add(new LineBreak());
+            AppendInline(currentParagraph, line);
+        }
+        EndList();
+        EndParagraph();
+        return doc;
+    }
+
+    private static void AppendInline(Paragraph p, string text)
+    {
         int i = 0;
         while (i < text.Length)
         {
             if (i + 1 < text.Length && text[i] == '*' && text[i + 1] == '*')
             {
-                int end = text.IndexOf("**", i + 2);
+                int end = text.IndexOf("**", i + 2, StringComparison.Ordinal);
                 if (end < 0) end = text.Length;
                 p.Inlines.Add(new Bold(new Run(text[(i + 2)..end])));
                 i = (end >= text.Length) ? text.Length : end + 2;
@@ -194,19 +223,9 @@ public partial class ReleaseNotesDialog : Window
                 continue;
             }
             int next = text.IndexOfAny(new[] { '*', '`' }, i);
-            if (next < 0)
-            {
-                p.Inlines.Add(new Run(text[i..]));
-                break;
-            }
+            if (next < 0) { p.Inlines.Add(new Run(text[i..])); break; }
             p.Inlines.Add(new Run(text[i..next]));
             i = next;
         }
     }
-
-    private static string StripMarkdown(string text)
-        => text.Replace("**", "").Replace("`", "");
-
-    private static string Truncate(string s, int max)
-        => s.Length <= max ? s : s[..(max - 1)] + "…";
 }

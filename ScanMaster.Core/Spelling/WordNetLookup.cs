@@ -76,13 +76,23 @@ public sealed class WordNetLookup
             var senses = new List<Sense>();
             foreach (var (pos, off) in entries)
             {
-                var s = ReadSense(pos, off);
-                if (s is not null) senses.Add(s);
+                try
+                {
+                    var s = ReadSense(pos, off);
+                    if (s is not null) senses.Add(s);
+                }
+                catch (Exception ex)
+                {
+                    // One malformed synset shouldn't lose the entire entry.
+                    ScanMaster.Core.Logging.AppLogger.Warn("WordNet",
+                        "Failed parsing {0} synset at offset {1}: {2}", pos, off, ex.Message);
+                }
             }
             return senses.Count == 0 ? null : new WordEntry(word.Trim(), senses);
         }
-        catch
+        catch (Exception ex)
         {
+            ScanMaster.Core.Logging.AppLogger.Warn("WordNet", "Lookup({0}) threw: {1}", word, ex.Message);
             return null;
         }
     }
@@ -109,7 +119,7 @@ public sealed class WordNetLookup
                 foreach (var line in File.ReadLines(path))
                 {
                     if (line.Length == 0 || line[0] == ' ') continue; // skip header
-                    var t = line.Split(' ');
+                    var t = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                     // lemma pos synset_cnt p_cnt [ptr_symbols] sense_cnt tagsense_cnt synset_offset...
                     if (t.Length < 5) continue;
                     if (!int.TryParse(t[2], out var synsetCnt) || synsetCnt < 1) continue;
@@ -141,7 +151,7 @@ public sealed class WordNetLookup
         var rawGloss = bar >= 0 ? line[(bar + 1)..].Trim() : string.Empty;
 
         // Header tokens: synset_offset lex_filenum ss_type w_cnt word lex_id [word lex_id]... p_cnt [ptr ...]
-        var t = header.Split(' ');
+        var t = header.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         int idx = 4; // after synset_offset, lex_filenum, ss_type, w_cnt
         if (t.Length < 4) return null;
         if (!int.TryParse(t[3], System.Globalization.NumberStyles.HexNumber,
@@ -235,7 +245,7 @@ public sealed class WordNetLookup
         if (string.IsNullOrEmpty(line)) return null;
         var bar = line.IndexOf('|');
         var header = bar >= 0 ? line[..bar].Trim() : line.Trim();
-        var t = header.Split(' ');
+        var t = header.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         // The first word lemma is at token index 4 (after offset, lex, ss_type, w_cnt).
         if (t.Length < 5) return null;
         return t[4].Replace('_', ' ');

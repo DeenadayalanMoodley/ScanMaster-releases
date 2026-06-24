@@ -99,6 +99,15 @@ if (Test-Path $HelpSrc) {
     Write-Host "  (no help\ directory found at $HelpSrc — skipping)" -ForegroundColor DarkGray
 }
 
+# CHANGELOG.md ships in help\ so ChangelogFetcher.GetBestAvailable resolves
+# it identically for both portable and installed layouts.
+$ChangelogSrc = Join-Path $RepoRoot "CHANGELOG.md"
+if (Test-Path $ChangelogSrc) {
+    if (-not (Test-Path $HelpDst)) { New-Item $HelpDst -ItemType Directory -Force | Out-Null }
+    Copy-Item $ChangelogSrc (Join-Path $HelpDst "CHANGELOG.md") -Force
+    Write-Host "  Copied CHANGELOG.md to $HelpDst"
+}
+
 # ---------------------------------------------------------------------------
 # 4. Copy / scaffold the tools folder
 #    Source layout: csharp\tools-src\  OR  repo root \tools\

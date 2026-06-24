@@ -28,7 +28,7 @@
                        AutomationProperties.LiveSetting="Polite" />
         </DockPanel>
 
-        <!-- Close button bar -->
+        <!-- Close button -->
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right"
                     Margin="0,8,0,0">
             <Button Content="Cl_ose" Padding="10,2" MinWidth="80"
@@ -36,15 +36,10 @@
                     Click="Close_Click" />
         </StackPanel>
 
-        <!-- Left: version tree -->
-        <TreeView x:Name="VersionTree" DockPanel.Dock="Left" Width="220" Margin="0,0,8,0"
-                  AutomationProperties.Name="Versions"
-                  SelectedItemChanged="VersionTree_SelectedItemChanged" />
-
-        <!-- Right: notes for selected version -->
+        <!-- Full CHANGELOG rendered as one scrollable read-only RichTextBox. -->
         <RichTextBox x:Name="NotesBox" IsReadOnly="True"
                      IsReadOnlyCaretVisible="True" IsDocumentEnabled="True"
-                     IsTabStop="True" BorderThickness="0"
+                     IsTabStop="True" BorderThickness="1"
                      VerticalScrollBarVisibility="Auto"
                      AutomationProperties.Name="Release notes content" />
     </DockPanel>

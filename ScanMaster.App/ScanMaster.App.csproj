@@ -14,9 +14,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.15.0</Version>
-    <AssemblyVersion>2.15.0.0</AssemblyVersion>
-    <FileVersion>2.15.0.0</FileVersion>
+    <Version>2.15.1</Version>
+    <AssemblyVersion>2.15.1.0</AssemblyVersion>
+    <FileVersion>2.15.1.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -35,6 +35,9 @@
     <Content Include="..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- LICENSE shipped next to the executable so the About dialog can display it. -->
     <Content Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\LICENSE')" />
+    <!-- CHANGELOG.md goes into help\ so ChangelogFetcher.GetBestAvailable finds it
+         identically across dev / portable / installed layouts (HelpDirectory). -->
+    <Content Include="..\CHANGELOG.md" Link="help\CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\CHANGELOG.md')" />
 
     <!-- Debug/F5: copy bundled Hunspell dictionaries and WordNet into the
          output tools\ folder so SpellChecker/DefinitionService can resolve

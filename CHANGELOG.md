@@ -5,6 +5,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.1] - 2026-06-24
+
+### Fixed
+
+- **Dictionary lookup returned "No entry" for many common words** (`computer`,
+  `system`, etc.). Root cause: WordNet `index.<pos>` lines end with **two
+  trailing spaces** before the newline, and the parser used
+  `string.Split(' ')` which produces empty trailing tokens. The
+  "last `synset_cnt` tokens are the offsets" arithmetic then picked up empty
+  strings instead of the actual offsets, so the bucket for those words
+  contained zero synsets and the dialog reported no entry. `WordNetLookup` now
+  uses `Split(..., RemoveEmptyEntries)` for both index and data files.
+
+- **Help › Release Notes showed an empty TreeView.** v2.15.0 attempted to parse
+  `CHANGELOG.md` into a structured tree of versions/sections/bullets, which
+  was fragile across dev / portable / installed paths and silently produced
+  no items when the file wasn't found at the right location. The dialog now
+  renders the full CHANGELOG.md as a scrollable markdown view in a single
+  read-only `RichTextBox` — simpler, robust, and screen-reader friendly with
+  the existing `IsReadOnlyCaretVisible` pattern. The Refresh-from-GitHub
+  button still works.
+
+- **CHANGELOG.md was not bundled in the portable zip** (it was only copied by
+  the installer). The portable build now copies the repo-root CHANGELOG.md to
+  `dist\ScanMaster\help\` and the dev `ScanMaster.App.csproj` does the same
+  via a `Content Include` so F5 / `dotnet run` finds it at the same path.
+
+---
+
 ## [2.15.0] - 2026-06-24
 
 ### Fixed
