@@ -110,6 +110,7 @@ dotnet publish "$RepoRoot\ScanMaster.UpdateHelper\ScanMaster.UpdateHelper.csproj
     -r win-x64 `
     -o "$DistDir" `
     -p:PublishSingleFile=true `
+    --self-contained true `
     --nologo
 if ($LASTEXITCODE -ne 0) { throw "UpdateHelper publish failed." }
 # The single-file publish drops a .pdb alongside; keep the dist tidy.

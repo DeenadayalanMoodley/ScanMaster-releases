@@ -161,3 +161,16 @@ Phase 5 — Platform stubs:
   - OCR debug artifacts written as encrypted files (`ocr_debug.log.enc`, `debug_page_1.png.enc`).
   - Debug logging privacy tightened to avoid raw document-content snippets.
 - Added regression tests for encrypted settings/clips/artifact store; test suite passing.
+
+---
+
+**Update 2026-06-25 — release V2.15.9:**
+- Version bump: `ScanMaster.App`, `ScanMaster.UpdateHelper`, and installer metadata moved to 2.15.9.
+- Portable updater reliability hardening:
+  - `ScanMaster.UpdateHelper` publish switched to self-contained single-file.
+  - Build scripts updated to publish helper self-contained so packaged artifacts are runtime-independent.
+- Speech reliability fixes merged:
+  - Active speech profile now persists from Speech Settings confirmation.
+  - `prefs.speech_sapi_rate` and `prefs.speech_rate` compatibility handled and synchronized.
+  - Restart speech paths now use immediate stop to avoid delayed reset races.
+- Added speech regression tests for profile activation and SAPI-rate compatibility; test suite passing.

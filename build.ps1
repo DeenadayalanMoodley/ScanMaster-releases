@@ -84,6 +84,24 @@ if (Test-Path "$launcherDir\ScanMaster.Launcher.csproj") {
 }
 
 # ------------------------------------------------------------------
+# 3a. Publish update helper to OutputDir\ (root)
+# ------------------------------------------------------------------
+$helperProj = "$slnDir\ScanMaster.UpdateHelper\ScanMaster.UpdateHelper.csproj"
+if (Test-Path $helperProj) {
+    Write-Host "--- Publishing update helper to $OutputDir ---" -ForegroundColor Yellow
+    dotnet publish $helperProj `
+        -c $Configuration `
+        -r win-x64 `
+        --self-contained true `
+        -p:PublishSingleFile=true `
+        -p:DebugType=none `
+        -p:DebugSymbols=false `
+        -o "$OutputDir"
+    if ($LASTEXITCODE -ne 0) { throw "UpdateHelper publish failed." }
+    Remove-Item (Join-Path $OutputDir "ScanMaster.UpdateHelper.pdb") -ErrorAction SilentlyContinue
+}
+
+# ------------------------------------------------------------------
 # 3b. Copy isolated ORT 1.20.1 native DLLs for Supertonic
 #
 #     Sdcb.PaddleInference ships its own onnxruntime.dll (v1.11) in the app

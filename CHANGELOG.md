@@ -5,6 +5,42 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.9] - 2026-06-25
+
+### Fixed
+
+- **Portable automatic updates could fail on systems without a machine-wide
+  .NET runtime.** `ScanMaster.UpdateHelper` is now published as a
+  self-contained single-file binary, matching the main app's deployment model.
+  This prevents helper startup failures during Help > Check for updates in
+  portable installs.
+- **Speech profile selection was not consistently honored after closing Speech
+  Settings.** Confirming Speech Settings now persists the currently selected
+  speech profile as active, so per-style speech overrides reliably use the
+  profile the user selected.
+- **Speech rate behavior was inconsistent across startup/settings paths due to
+  mixed preference keys and scales.** Compatibility handling now keeps
+  `prefs.speech_sapi_rate` and `prefs.speech_rate` aligned for SAPI usage.
+- **Intermittent speech restarts could fail after navigation/restart actions.**
+  Restart paths now use immediate stop behavior to avoid delayed reset races
+  from asynchronous robust-stop escalation.
+
+### Added
+
+- **Speech preference regression coverage.** Added
+  `SpeechPreferencesRegressionTests` to lock profile activation behavior and
+  SAPI/WPM speech-rate compatibility.
+
+### Internal
+
+- Bumped product version metadata to **2.15.9** across app project,
+  updater-helper project, installer script, and top-level docs/help version
+  references.
+- Updated build scripts so release and development packaging publish
+  `ScanMaster.UpdateHelper` self-contained.
+
+---
+
 ## [2.15.8] - 2026-06-24
 
 ### Fixed

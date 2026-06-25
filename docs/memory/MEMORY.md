@@ -1,6 +1,6 @@
 # ScanMaster Memory Index
 
-- Latest release: V2.15.8 (2026-06-24) — security hardening and encrypted-at-rest local artifacts
+- Latest release: V2.15.9 (2026-06-25) — updater reliability hardening and speech profile/rate fixes
 
 - [C# only preference](feedback-csharp-only.md) — Always work on the C# version, never the Python version
 

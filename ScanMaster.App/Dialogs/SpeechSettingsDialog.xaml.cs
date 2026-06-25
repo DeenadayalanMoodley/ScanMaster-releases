@@ -84,7 +84,11 @@ public partial class SpeechSettingsDialog : Window
             _selectedVoice  = _db.GetSetting("prefs.voice")          ?? string.Empty;
             SelectVoiceInTree(_selectedVoice, _selectedEngine);
 
-            int savedRate = _db.GetSettingInt("prefs.speech_sapi_rate", 0);
+            // Prefer explicit SAPI-scale setting; fall back to legacy WPM.
+            var sapiRateRaw = _db.GetSetting("prefs.speech_sapi_rate");
+            int savedRate = int.TryParse(sapiRateRaw, out var sr)
+                ? Math.Clamp(sr, -10, 10)
+                : WpmToSapiRate(_db.GetSettingInt("prefs.speech_rate", 200));
             int savedVol  = _db.GetSettingInt("prefs.speech_volume", 100);
             RateSlider.Value    = Math.Clamp(savedRate, -10, 10);
             VolumeSlider.Value  = Math.Clamp(savedVol,   0, 100);
@@ -585,6 +589,23 @@ public partial class SpeechSettingsDialog : Window
         catch (Exception ex) { ShowError(ex.Message, "Save Profile"); }
     }
 
+    private void PersistActiveProfileFromUi()
+    {
+        if (ProfileCombo.SelectedItem is not SpeechProfile selected) return;
+
+        var updated = new SpeechProfile(
+            selected.Id,
+            selected.Name,
+            _selectedEngine,
+            _selectedVoice,
+            (int)RateSlider.Value,
+            (int)VolumeSlider.Value,
+            true);
+
+        _db.UpsertSpeechProfile(updated);
+        _currentProfileId = selected.Id;
+    }
+
     private void SaveProfile_Click(object sender, RoutedEventArgs e)
         => SaveCurrentProfile();
 
@@ -613,6 +634,9 @@ public partial class SpeechSettingsDialog : Window
         // Stop any ongoing speech first to avoid deadlocks.
         _speech.Stop();
 
+        try { PersistActiveProfileFromUi(); }
+        catch (Exception ex) { ShowError(ex.Message, "Save Speech Profile"); return; }
+
         // Switch engine BEFORE setting voice — SetVoice applies to _active,
         // so we need the correct engine active first.
         _db.SetSetting("prefs.speech_engine", _selectedEngine);
@@ -627,6 +651,7 @@ public partial class SpeechSettingsDialog : Window
         int rate = (int)RateSlider.Value;
         int vol  = (int)VolumeSlider.Value;
         _db.SetSetting("prefs.speech_sapi_rate", rate);
+        _db.SetSetting("prefs.speech_rate", SapiRateToWpm(rate));
         _db.SetSetting("prefs.speech_volume",    vol);
         _speech.SetSapiRate(rate);
         _speech.SetVolume(vol);
@@ -663,5 +688,14 @@ public partial class SpeechSettingsDialog : Window
         foreach (ComboBoxItem item in combo.Items)
             if (item.Tag?.ToString() == tag) { combo.SelectedItem = item; return; }
         if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
+
+    private static int SapiRateToWpm(int sapiRate)
+        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
+
+    private static int WpmToSapiRate(int wpm)
+    {
+        int clamped = Math.Clamp(wpm, 50, 400);
+        return Math.Clamp((int)Math.Round((clamped - 50) / 350.0 * 20.0 - 10.0), -10, 10);
     }
 }

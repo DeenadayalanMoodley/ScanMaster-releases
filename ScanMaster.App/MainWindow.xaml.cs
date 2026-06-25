@@ -425,7 +425,17 @@ public partial class MainWindow : Window
         _speech.UseEngine(engine);
         var savedVoice = _prefs.GetSetting("prefs.voice");
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
-        _speech.SetRate(_speechRate);
+        var savedSapiRateRaw = _prefs.GetSetting("prefs.speech_sapi_rate");
+        if (engine.Equals("sapi5", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(savedSapiRateRaw, out var savedSapiRate))
+        {
+            _speech.SetSapiRate(savedSapiRate);
+            _speechRate = SapiRateToWpm(savedSapiRate);
+        }
+        else
+        {
+            _speech.SetRate(_speechRate);
+        }
         _speech.SetVolume(_speechVolume);
         var savedGran = (ScanMaster.Core.Speech.SpeechChunkGranularity)
             _prefs.GetSettingInt("prefs.speech_chunk_granularity",
@@ -2131,7 +2141,19 @@ public partial class MainWindow : Window
         // Pass the active document's style names so a speech profile can be made per style.
         var styleNames = ActiveModel?.Dom.Styles.Keys;
         var dlg = new SpeechSettingsDialog(_prefs, _speech, styleNames) { Owner = this };
-        dlg.ShowDialog();
+        if (dlg.ShowDialog() == true)
+        {
+            var engine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
+            var savedSapiRateRaw = _prefs.GetSetting("prefs.speech_sapi_rate");
+            if (engine.Equals("sapi5", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(savedSapiRateRaw, out var savedSapiRate))
+                _speechRate = SapiRateToWpm(savedSapiRate);
+            else
+                _speechRate = _prefs.GetSettingInt("prefs.speech_rate", 200);
+
+            _speechVolume = _prefs.GetSettingInt("prefs.speech_volume", 100);
+            UpdateSpeechStatus();
+        }
     }
 
     // -----------------------------------------------------------------
@@ -4182,17 +4204,34 @@ public partial class MainWindow : Window
     private void AdjustSpeechRate(int delta)
     {
         _speechRate = Math.Clamp(_speechRate + delta, 50, 400);
-        _speech.SetRate(_speechRate);
-        _prefs.SetSetting("prefs.speech_rate", _speechRate.ToString());
+        ApplyRateToSpeechAndPrefs(_speechRate);
         UpdateSpeechStatus();
     }
 
     private void ResetSpeechRate()
     {
         _speechRate = 200;
-        _speech.SetRate(_speechRate);
-        _prefs.SetSetting("prefs.speech_rate", _speechRate.ToString());
+        ApplyRateToSpeechAndPrefs(_speechRate);
         UpdateSpeechStatus();
+    }
+
+    private void ApplyRateToSpeechAndPrefs(int wpm)
+    {
+        _speech.SetRate(wpm);
+        _prefs.SetSetting("prefs.speech_rate", wpm.ToString());
+
+        var activeEngine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
+        if (activeEngine.Equals("sapi5", StringComparison.OrdinalIgnoreCase))
+            _prefs.SetSetting("prefs.speech_sapi_rate", WpmToSapiRate(wpm));
+    }
+
+    private static int SapiRateToWpm(int sapiRate)
+        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
+
+    private static int WpmToSapiRate(int wpm)
+    {
+        int clamped = Math.Clamp(wpm, 50, 400);
+        return Math.Clamp((int)Math.Round((clamped - 50) / 350.0 * 20.0 - 10.0), -10, 10);
     }
 
     private void AdjustSpeechVolume(int delta)
@@ -4314,7 +4353,7 @@ public partial class MainWindow : Window
 
         bool wasSpeaking = _speechState == SpeechState.Speaking;
         bool wasContinuous = _continuousReading;
-        if (wasSpeaking) StopSpeech();
+        if (wasSpeaking) StopSpeech(robust: false);
 
         view.SaveCurrentPage();
         view.NavigateToPage(clamped);
@@ -4527,14 +4566,22 @@ public partial class MainWindow : Window
         FireAndForget(_speech.SpeakAsync(sel));
     }
 
-    private void StopSpeech()
+    private void StopSpeech(bool robust = true)
     {
         _continuousReading = false;
         _speechCts?.Cancel();
-        // Three-stage stop: best-effort Stop, then second Stop, then full Reset
-        // if the engine is still producing audio after 300 ms. Some SAPI / WinRT
-        // / Supertonic states ignore the first Stop call mid-prompt.
-        _ = ScanMaster.Core.Speech.RobustSpeechStopper.StopAsync(_speech.ActiveEngine);
+        if (robust)
+        {
+            // Three-stage stop: best-effort Stop, then second Stop, then full Reset
+            // if the engine is still producing audio after 300 ms. Some SAPI / WinRT
+            // / Supertonic states ignore the first Stop call mid-prompt.
+            _ = ScanMaster.Core.Speech.RobustSpeechStopper.StopAsync(_speech.ActiveEngine);
+        }
+        else
+        {
+            // Restart paths should avoid delayed Reset races from async robust stop.
+            _speech.Stop();
+        }
         _highlighter.Detach();
         _speechState = SpeechState.Idle;
     }
@@ -4581,7 +4628,7 @@ public partial class MainWindow : Window
         // Preserve _continuousReading across the stop — StopSpeech clears it,
         // but we may be auto-advancing pages or restarting from a new caret.
         bool wasContinuous = _continuousReading;
-        StopSpeech();
+        StopSpeech(robust: false);
         _continuousReading = wasContinuous;
 
         var startPos = editor.CaretPosition?.GetInsertionPosition(LogicalDirection.Forward)

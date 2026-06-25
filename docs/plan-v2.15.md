@@ -1,16 +1,18 @@
 # ScanMaster v2.15.x: Help tree focus + Release Notes dialog + Auto-updater
 
-Status: implemented (v2.15.0 baseline), maintenance updates through v2.15.8 complete
+Status: implemented (v2.15.0 baseline), maintenance updates through v2.15.9 complete
 
-## Maintenance update v2.15.8 (2026-06-24)
+## Maintenance update v2.15.9 (2026-06-25)
 
-- Version bump completed: app, updater helper, installer metadata set to 2.15.8.
-- Security hardening shipped:
-  - Preferences settings encrypted at rest with DPAPI and legacy plaintext auto-migration.
-  - Clips storage encrypted at rest with legacy plaintext auto-migration.
-  - OCR debug artifacts moved to encrypted `.enc` files.
-  - Logging privacy tightened to avoid raw content snippets in debug logs.
-- Added security regression tests for encrypted settings, clips, and encrypted artifact helper.
+- Version bump completed: app, updater helper, installer metadata set to 2.15.9.
+- Auto-updater reliability hardening shipped:
+  - Portable updater helper is now published self-contained, avoiding dependency on a machine-wide .NET runtime.
+  - Build scripts now publish the updater helper self-contained so packaged artifacts are consistent.
+- Speech reliability fixes shipped:
+  - Active speech profile selection is persisted when Speech Settings is confirmed.
+  - SAPI speech-rate key compatibility fixed (`prefs.speech_sapi_rate` and `prefs.speech_rate` stay in sync).
+  - Restart speech paths now use immediate stop to avoid delayed reset races.
+- Added regression tests for speech preference/profile persistence and compatibility.
 
 ## Context
 
