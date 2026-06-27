@@ -15,6 +15,7 @@ namespace ScanMaster.Accessibility;
 public class StatusBarAutomationPeer : FrameworkElementAutomationPeer
 {
     private readonly Func<string>? _nameProvider;
+    private string _lastReported = string.Empty;
 
     public StatusBarAutomationPeer(FrameworkElement owner, Func<string>? nameProvider = null)
         : base(owner)
@@ -30,11 +31,28 @@ public class StatusBarAutomationPeer : FrameworkElementAutomationPeer
     protected override string GetNameCore()
     {
         var dynamic = _nameProvider?.Invoke();
-        if (!string.IsNullOrWhiteSpace(dynamic)) return dynamic!;
+        if (!string.IsNullOrWhiteSpace(dynamic))
+        {
+            _lastReported = dynamic!;
+            return dynamic!;
+        }
         return base.GetNameCore();
     }
 
     // Status bars are not keyboard-interactive content; report them as content
     // so review cursors and the status-bar command can still reach them.
     protected override bool IsControlElementCore() => true;
+
+    /// <summary>Notifies UIA listeners that the status text has changed so
+    /// NVDA+End / VoiceOver report-status pick up the new composed line.
+    /// Called whenever any of the underlying TextBlocks change.</summary>
+    public void RaiseStatusUpdated()
+    {
+        var current = _nameProvider?.Invoke() ?? string.Empty;
+        if (string.Equals(current, _lastReported, System.StringComparison.Ordinal)) return;
+        RaisePropertyChangedEvent(
+            System.Windows.Automation.AutomationElementIdentifiers.NameProperty,
+            _lastReported, current);
+        _lastReported = current;
+    }
 }

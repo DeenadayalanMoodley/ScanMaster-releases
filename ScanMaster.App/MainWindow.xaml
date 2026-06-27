@@ -246,7 +246,6 @@
                 <MenuItem Header="Read from _Cursor" InputGestureText="F2"         Command="{Binding SpeakSelectionCommand}" />
                 <MenuItem Header="_Pause / Resume"   InputGestureText="F3"         Command="{Binding SpeechPauseCommand}"    />
                 <MenuItem Header="_Stop"             InputGestureText="F4"         Command="{Binding SpeakStopCommand}"      />
-                <MenuItem Header="_Pause / Resume"   InputGestureText="Ctrl+Space" Command="{Binding SpeechPauseCommand}"    />
                 <Separator />
                 <MenuItem Header="_Navigate">
                     <!-- C W L S P A -->

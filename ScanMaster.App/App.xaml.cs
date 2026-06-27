@@ -110,4 +110,15 @@ public partial class App : Application
             }
         });
     }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        // Safety net: defensively reset process priority to Normal on shutdown
+        // so that if any code path left it stuck at Idle / High (a crashed
+        // audio export that skipped its ProcessPriorityScope.Dispose, an
+        // abandoned dialog, etc.), the OS won't carry that priority into any
+        // post-shutdown child processes (like the auto-updater helper exe).
+        ScanMaster.Core.Audio.ProcessPriorityScope.ForceNormal();
+        base.OnExit(e);
+    }
 }

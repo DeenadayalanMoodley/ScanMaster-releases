@@ -89,21 +89,17 @@ public partial class BatchAudioDialog : Window
         int total = files.Count;
         var failures = new List<string>();
 
-        // Same priority-throttle dance the single-document export uses. Declared
-        // outside the try so the finally below can restore the original priority
-        // even if Task.Run itself throws before the inner finally runs.
-        var tuning   = PriorityTuning.Resolve(optsTemplate.Priority);
-        var proc     = System.Diagnostics.Process.GetCurrentProcess();
-        var prevProc = proc.PriorityClass;
-        try { proc.PriorityClass = tuning.ProcClass; } catch { }
+        // Same priority throttle the single-document export uses. The IDisposable
+        // scope guarantees the original priority is restored on every exit path —
+        // including unhandled exceptions inside Task.Run, scheduling failures,
+        // and dialog-close races.
+        var tuning = PriorityTuning.Resolve(optsTemplate.Priority);
+        using var _priorityScope = ProcessPriorityScope.Apply(tuning);
 
         try
         {
             await Task.Run(() =>
             {
-                var prevThread = System.Threading.Thread.CurrentThread.Priority;
-                System.Threading.Thread.CurrentThread.Priority = tuning.ThreadPrio;
-                try {
                 var exporter = new AudioExporter();
                 for (int i = 0; i < files.Count; i++)
                 {
@@ -149,8 +145,6 @@ public partial class BatchAudioDialog : Window
                         failures.Add($"{baseName}: {ex.Message}");
                     }
                 }
-                }
-                finally { System.Threading.Thread.CurrentThread.Priority = prevThread; }
             }, ct);
 
             StatusText.Text = failures.Count == 0
@@ -166,7 +160,7 @@ public partial class BatchAudioDialog : Window
         }
         finally
         {
-            try { proc.PriorityClass = prevProc; } catch { }
+            // ProcessPriorityScope restores priority on Dispose (handled by using).
             SetRunning(false);
             _cts?.Dispose();
             _cts = null;

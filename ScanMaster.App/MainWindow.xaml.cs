@@ -57,6 +57,11 @@ public partial class MainWindow : Window
     private ClipStore?                  _clipStore;
     private KeyboardManager?            _keyboard;
     private CancellationTokenSource?    _speechCts;
+    // Tracks the most recent RobustSpeechStopper.StopAsync. Any new Speak
+    // entry-point awaits this (with a 500 ms ceiling) before building a fresh
+    // SAPI/WinRT/Supertonic pipeline, so the previous synth's stage-3 Reset()
+    // cannot dispose the engine out from under the new pipeline.
+    private Task?                       _stopTask;
     private FindReplaceDialog?          _findDlg;
     private string _navigationTarget = "Page";
     private int _speechRate   = 200;
@@ -155,6 +160,8 @@ public partial class MainWindow : Window
     public ICommand FirstPageCommand        { get; }
     public ICommand PrevPageCommand         { get; }
     public ICommand NextPageCommand         { get; }
+    public ICommand GoToNextTargetCommand   { get; }
+    public ICommand GoToPrevTargetCommand   { get; }
     public ICommand LastPageCommand         { get; }
     public ICommand SetPageMarkerCommand    { get; }
     // Speech
@@ -327,8 +334,15 @@ public partial class MainWindow : Window
         MovePageDownCommand     = Cmd(_ => PageMove(+1));
         ReorderPagesCommand     = Cmd(_ => PageReorder());
         FirstPageCommand        = Cmd(_ => GoToPage(0));
-        PrevPageCommand         = Cmd(_ => NavigateBy(_navigationTarget, -1));
-        NextPageCommand         = Cmd(_ => NavigateBy(_navigationTarget, +1));
+        // Next/Previous Page must ALWAYS move by page, regardless of any
+        // GoTo-tab Browse-By target the user picked in the Find/Replace
+        // dialog. The Browse-By behavior lives on the separate
+        // GoToNextTargetCommand / GoToPrevTargetCommand below so dialog
+        // state can never silently retarget the page-navigation chords.
+        PrevPageCommand         = Cmd(_ => GoToPage((ActiveView?.CurrentPageIndex ?? 0) - 1));
+        NextPageCommand         = Cmd(_ => GoToPage((ActiveView?.CurrentPageIndex ?? 0) + 1));
+        GoToNextTargetCommand   = Cmd(_ => NavigateBy(_navigationTarget, +1));
+        GoToPrevTargetCommand   = Cmd(_ => NavigateBy(_navigationTarget, -1));
         LastPageCommand         = Cmd(_ => GoToPage((ActiveModel?.Dom.Pages.Count ?? 1) - 1));
         SetPageMarkerCommand    = Cmd(_ => SetPageMarker());
         // Speech
@@ -414,6 +428,14 @@ public partial class MainWindow : Window
 
         ZoomCombo.SelectedIndex = 2; // 100%
         MenuViewText.IsChecked = true;
+
+        // Compose all status-bar TextBlocks into one UIA Name so NVDA+End
+        // (Report Status Bar) reads a useful single line instead of silence.
+        // The Name is recomputed on every UIA query via this delegate, and
+        // NotifyStatusChanged() below pushes a Name-property change event
+        // when any TextBlock is updated.
+        MainStatusBar.StatusTextProvider = ComposeStatusBarText;
+        HookStatusBarTextChanges();
 
         // Build the spell checker from the saved language (default English).
         ReloadSpellChecker();
@@ -1472,6 +1494,15 @@ public partial class MainWindow : Window
             _findDlg.GoToTarget    = GoToNamedTarget;
             _findDlg.GoToNext      = t => NavigateBy(t, +1);
             _findDlg.GoToPrev      = t => NavigateBy(t, -1);
+            // Reset Browse-By target when the dialog closes so the next session
+            // doesn't inherit a stale "Heading 1" / "Bookmark" / etc choice.
+            // Defence in depth: NextPage/PrevPage already ignore the field, but
+            // this keeps the StatusFile text and any future Browse-By feature
+            // from being confused by leftover state.
+            _findDlg.Closed += (_, __) =>
+            {
+                _navigationTarget = "Page";
+            };
             _findDlg.Show();
         }
         else
@@ -2214,28 +2245,18 @@ public partial class MainWindow : Window
         {
             await Task.Run(() =>
             {
-                // Throttle CPU + process scheduling per the user's selected priority
-                // level. Restoring in finally is essential — a crashed or cancelled
-                // export must not leave ScanMaster stuck at Idle / High after the fact.
+                // ProcessPriorityScope's IDisposable contract guarantees the
+                // original priority is restored on every exit path — including
+                // unhandled exceptions and scheduling failures that the older
+                // explicit try/finally could miss.
                 var tuning = ScanMaster.Core.Audio.PriorityTuning.Resolve(opt.Priority);
-                var proc     = System.Diagnostics.Process.GetCurrentProcess();
-                var prevProc = proc.PriorityClass;
-                try { proc.PriorityClass = tuning.ProcClass; } catch { /* requires no special rights for typical levels */ }
-                var prevThread = System.Threading.Thread.CurrentThread.Priority;
-                System.Threading.Thread.CurrentThread.Priority = tuning.ThreadPrio;
-                try
-                {
-                    var exporter = new ScanMaster.Core.Audio.AudioExporter();
-                    var progress = new Progress<ScanMaster.Core.Audio.AudioExportProgress>(p =>
-                        Dispatcher.Invoke(() =>
-                            StatusFile.Text = $"Audio: {p.Stage} ({p.Current}/{p.Total})"));
-                    exporter.Export(doc, opt, resolver, progress, cts.Token);
-                }
-                finally
-                {
-                    try { proc.PriorityClass = prevProc; } catch { }
-                    System.Threading.Thread.CurrentThread.Priority = prevThread;
-                }
+                using var _priorityScope = ScanMaster.Core.Audio.ProcessPriorityScope.Apply(tuning);
+
+                var exporter = new ScanMaster.Core.Audio.AudioExporter();
+                var progress = new Progress<ScanMaster.Core.Audio.AudioExportProgress>(p =>
+                    Dispatcher.Invoke(() =>
+                        StatusFile.Text = $"Audio: {p.Stage} ({p.Current}/{p.Total})"));
+                exporter.Export(doc, opt, resolver, progress, cts.Token);
             }, cts.Token);
 
             StatusFile.Text = "Audio export complete.";
@@ -4438,6 +4459,45 @@ public partial class MainWindow : Window
         _prefs.SetSetting(key, json);
     }
 
+    // -----------------------------------------------------------------
+    // Status-bar UIA wiring — composed Name for NVDA+End
+    // -----------------------------------------------------------------
+
+    private string ComposeStatusBarText()
+    {
+        // Join the visible TextBlocks with em-dashes so the result reads as a
+        // single status line. Skip blank fields so a fresh document doesn't
+        // produce "Page 1 of 1 —  —  — Normal — 0 words —  — Ready".
+        var parts = new System.Collections.Generic.List<string>(6);
+        void Add(System.Windows.Controls.TextBlock? tb)
+        {
+            var t = tb?.Text;
+            if (!string.IsNullOrWhiteSpace(t)) parts.Add(t!.Trim());
+        }
+        Add(StatusPage);
+        Add(StatusLineCol);
+        Add(StatusStyle);
+        Add(StatusWords);
+        Add(StatusSpeech);
+        Add(StatusFile);
+        return string.Join(" — ", parts);
+    }
+
+    private void HookStatusBarTextChanges()
+    {
+        // Push a UIA Name-property change event whenever any underlying status
+        // TextBlock has its Text reassigned, so NVDA+End re-fetches and reads
+        // the new composed line.
+        var boxes = new[] { StatusPage, StatusLineCol, StatusStyle, StatusWords, StatusSpeech, StatusFile };
+        foreach (var tb in boxes)
+        {
+            if (tb is null) continue;
+            var dp = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                System.Windows.Controls.TextBlock.TextProperty, typeof(System.Windows.Controls.TextBlock));
+            dp.AddValueChanged(tb, (_, __) => MainStatusBar.NotifyStatusChanged());
+        }
+    }
+
     private void BookmarkInsert()
     {
         if (ActiveModel is null || ActiveView is null) return;
@@ -4563,7 +4623,7 @@ public partial class MainWindow : Window
         }
         AttachHighlighter(editor);
         _speechState = SpeechState.Speaking;
-        FireAndForget(_speech.SpeakAsync(sel));
+        FireAndForgetSpeak(() => _speech.SpeakAsync(sel));
     }
 
     private void StopSpeech(bool robust = true)
@@ -4572,10 +4632,15 @@ public partial class MainWindow : Window
         _speechCts?.Cancel();
         if (robust)
         {
-            // Three-stage stop: best-effort Stop, then second Stop, then full Reset
-            // if the engine is still producing audio after 300 ms. Some SAPI / WinRT
-            // / Supertonic states ignore the first Stop call mid-prompt.
-            _ = ScanMaster.Core.Speech.RobustSpeechStopper.StopAsync(_speech.ActiveEngine);
+            // Three-stage stop: best-effort Stop, then second Stop, then full
+            // Reset if the engine is still producing audio after 300 ms. Some
+            // SAPI / WinRT / Supertonic states ignore the first Stop call
+            // mid-prompt. We capture the task so the next Speak can await it
+            // before building a new pipeline — otherwise the stage-3 Reset
+            // can dispose the synth out from under the new pipeline's
+            // attached event handlers, leaking subscriptions across cycles
+            // and making subsequent Stop/Start feel sluggish.
+            _stopTask = ScanMaster.Core.Speech.RobustSpeechStopper.StopAsync(_speech.ActiveEngine);
         }
         else
         {
@@ -4584,6 +4649,19 @@ public partial class MainWindow : Window
         }
         _highlighter.Detach();
         _speechState = SpeechState.Idle;
+    }
+
+    /// <summary>Awaits an in-flight RobustSpeechStopper with a 500 ms ceiling
+    /// (300 ms is the worst-case stage-3 latency; 500 ms is safe headroom).
+    /// Returning before the stop has fully settled is OK — RobustSpeechStopper
+    /// only escalates further if the engine is still producing audio, so a
+    /// timeout-fall-through here means the engine is already quiet.</summary>
+    private async Task WaitForPreviousStopAsync()
+    {
+        var t = _stopTask;
+        if (t is null || t.IsCompleted) return;
+        try { await Task.WhenAny(t, Task.Delay(500)).ConfigureAwait(true); }
+        catch { /* RobustSpeechStopper swallows its own exceptions; no rethrow needed */ }
     }
 
     private void OnSpeechCompleted()
@@ -4648,9 +4726,9 @@ public partial class MainWindow : Window
         // route through plain SpeakAsync so the SAPI->SSML converter runs and the
         // tags drive prosody/voice changes instead of being spoken literally.
         if (ScanMaster.Core.Speech.SpeechTagHelper_Public.ContainsSapiTags(fullText))
-            FireAndForget(_speech.SpeakAsync(fullText));
+            FireAndForgetSpeak(() => _speech.SpeakAsync(fullText));
         else
-            FireAndForget(_speech.SpeakStyledAsync(fullText, styledBlocks));
+            FireAndForgetSpeak(() => _speech.SpeakStyledAsync(fullText, styledBlocks));
     }
 
     /// <summary>
@@ -4742,7 +4820,7 @@ public partial class MainWindow : Window
         {
             if (ActiveEditor is { } ed) AttachHighlighter(ed);
             _speechState = SpeechState.Speaking;
-            FireAndForget(_speech.SpeakAsync(text));
+            FireAndForgetSpeak(() => _speech.SpeakAsync(text));
         }
     }
 
@@ -4787,15 +4865,33 @@ public partial class MainWindow : Window
         return sb.ToString();
     }
 
-    private void FireAndForget(Task task)
+    private void FireAndForget(Task task) => FireAndForgetSpeak(() => task);
+
+    /// <summary>Schedules a Speak operation that waits for any pending Stop
+    /// to settle before invoking the speak factory. Use this instead of
+    /// FireAndForget(task) so the task isn't materialised (and the engine
+    /// pipeline isn't attached) until the previous synth tear-down is done.</summary>
+    private void FireAndForgetSpeak(Func<Task> speakFactory)
     {
         _speechCts?.Cancel();
         _speechCts = new CancellationTokenSource();
-        task.ContinueWith(t =>
+        _ = Dispatcher.InvokeAsync(async () =>
         {
-            if (t.IsFaulted)
-                Dispatcher.Invoke(() =>
-                    StatusFile.Text = $"Speech error: {t.Exception?.InnerException?.Message}");
+            try
+            {
+                await WaitForPreviousStopAsync();
+                var task = speakFactory();
+                await task.ContinueWith(t =>
+                {
+                    if (t.IsFaulted)
+                        Dispatcher.Invoke(() =>
+                            StatusFile.Text = $"Speech error: {t.Exception?.InnerException?.Message}");
+                });
+            }
+            catch (Exception ex)
+            {
+                StatusFile.Text = $"Speech error: {ex.Message}";
+            }
         });
     }
 

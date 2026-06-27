@@ -5,6 +5,77 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.10] - 2026-06-25
+
+### Fixed
+
+- **Ctrl+PgDn / Ctrl+PgUp stopped navigating pages after the Find/Replace
+  dialog's GoTo tab was used.** `NextPageCommand` / `PrevPageCommand` were
+  routed through `NavigateBy(_navigationTarget, ±1)`, which got mutated to
+  "Heading 1" (or Bookmark / Comment) the moment the user changed the GoTo
+  target. Even after closing the dialog the field stayed sticky and page
+  navigation silently failed when the document had no matching heading.
+  `NextPageCommand` / `PrevPageCommand` now ALWAYS step by page; the
+  Browse-By behaviour moved to new `GoToNextTargetCommand` /
+  `GoToPrevTargetCommand`, and the dialog resets `_navigationTarget` to
+  "Page" on close as belt-and-braces.
+
+- **Speech became sluggish after the first Stop → Start cycle.** The
+  three-stage `RobustSpeechStopper` (added in v2.15.0) waits up to 300 ms
+  before calling `engine.Reset()`, which disposes and recreates the SAPI5
+  synth. If the user clicked Start within that window, the new pipeline
+  attached its `BookmarkReached` / `SpeakCompleted` handlers to the
+  about-to-be-disposed synth — handlers then leaked across cycles,
+  growing the dispatcher queue and making each subsequent cycle slower.
+  Two fixes: (1) `_stopTask` captures the in-flight stop and every Speak
+  entry point awaits it (500 ms ceiling) via a new `FireAndForgetSpeak`
+  helper before building a new pipeline; (2) `Sapi5Engine` gains a
+  generation counter bumped by every `Reset()`, and in-flight pipelines
+  bail cleanly when they detect their attached synth is no longer the
+  active one.
+
+- **"Pause / Resume" appeared twice in the Speech menu.** Once with
+  `InputGestureText="F3"` and once with `Ctrl+Space`. Removed the
+  duplicate; the F3 gesture is now updated dynamically by
+  `SyncMenuShortcuts` to whatever the user has bound for `speech.pause`,
+  and the existing top-level Ctrl+Space `KeyBinding` keeps that chord
+  functional from the keyboard.
+
+- **NVDA's "report status bar" command (NVDA+End) read nothing useful.**
+  `AccessibleStatusBar` exposed a `StatusTextProvider` callback that
+  `StatusBarAutomationPeer.GetNameCore` returned as the UIA Name — but
+  nothing in `MainWindow` ever set the callback, so the Name was an empty
+  string. The composed status line is now wired up
+  (Page / Line-Col / Style / Words / Speech / File, joined by em-dashes),
+  and a UIA `Name`-property change event fires whenever any of the
+  underlying `TextBlock`s is updated so NVDA picks up the latest value
+  on every read-status invocation.
+
+- **Audio-export process priority could stick at Idle / High** if anything
+  threw before the explicit `finally` block ran (Task.Run scheduling
+  failures, dialog-close races, etc.). The whole ScanMaster process
+  ended up throttled or aggressive for the rest of the session — making
+  speech callbacks and the UI feel frozen. The priority dance now lives
+  in a new `ProcessPriorityScope : IDisposable`, and the audio export
+  sites use `using var _ = ProcessPriorityScope.Apply(tuning);`. C#'s
+  `using` semantics guarantee disposal on every exit path including
+  unhandled exceptions. `App.OnExit` also defensively forces priority
+  back to Normal so a future launch never inherits a corrupted value.
+
+### Internal
+
+- New `ScanMaster.Core/Audio/ProcessPriorityScope.cs` — IDisposable
+  priority restorer + `ForceNormal()` shutdown safety net.
+- `StatusBarAutomationPeer.RaiseStatusUpdated()` pushes UIA
+  Name-property change events; `AccessibleStatusBar.NotifyStatusChanged()`
+  forwards to it. MainWindow attaches a `DependencyPropertyDescriptor`
+  value-changed listener to each status TextBlock to call this.
+- `Sapi5Engine.Generation` exposed for `RunChunkPipeline` to detect
+  stale generations after Reset(); event handlers now snapshot the
+  active synth at attach time so they detach from the right one.
+
+---
+
 ## [2.15.9] - 2026-06-25
 
 ### Fixed

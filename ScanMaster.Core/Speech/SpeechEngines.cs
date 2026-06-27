@@ -44,6 +44,12 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     private string? _lastVoice;
     private int     _lastRate   = 0;
     private int     _lastVolume = 100;
+    // Generation counter bumped by every Reset() so an in-flight
+    // RunChunkPipeline can detect that the synth it attached handlers to has
+    // been disposed/recreated under it and bail out cleanly instead of
+    // trying to detach from the new synth (a no-op at best, a leak at worst).
+    private int     _generation;
+    public  int     Generation => _generation;
 
     public event Action<int, int, string>? WordBoundary;
     public event Action<int, int>?         SentenceBoundary;
@@ -195,19 +201,39 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         int  total     = builders.Count;
         int  nextQueue = 0;
         int  doneCount = 0;
+        // Snapshot the engine generation BEFORE attaching handlers. If Reset()
+        // bumps the generation mid-flight, the handlers below detach themselves
+        // from a stale synth (the one we attached to) and bail rather than
+        // touching the new synth that's already running a different pipeline.
+        int  myGen     = _generation;
+        var  attachedSynth = _synth;
         var  tcs       = new TaskCompletionSource<bool>(
                              TaskCreationOptions.RunContinuationsAsynchronously);
 
         EventHandler<BookmarkReachedEventArgs>? bmHandler   = null;
         EventHandler<SpeakCompletedEventArgs>?  doneHandler = null;
 
-        bmHandler = (_, e) => HandleBookmark(e.Bookmark, fullText);
+        bmHandler = (_, e) =>
+        {
+            if (_generation != myGen) return;          // synth has been Reset() under us
+            HandleBookmark(e.Bookmark, fullText);
+        };
 
         // SpeakCompleted fires on the UI thread (SAPI5 _asyncWorkerUI captured
         // the UI SyncContext at construction time) — calling _synth here is safe.
         doneHandler = (_, args) =>
         {
             doneCount++;
+            // If Reset() ran while this pipeline was active, the original synth
+            // is already disposed. Don't touch _synth (it's the new one); just
+            // signal completion and let the next pipeline take over cleanly.
+            if (_generation != myGen)
+            {
+                try { attachedSynth.BookmarkReached -= bmHandler; } catch { }
+                try { attachedSynth.SpeakCompleted  -= doneHandler; } catch { }
+                tcs.TrySetCanceled();
+                return;
+            }
             if (args.Cancelled || ct.IsCancellationRequested)
             {
                 _synth.BookmarkReached -= bmHandler;
@@ -269,6 +295,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
 
     public void Reset()
     {
+        Interlocked.Increment(ref _generation);
         try { _synth.SpeakAsyncCancelAll(); } catch { }
         try { _synth.Dispose(); } catch { }
         _synth = new SpeechSynthesizer();

@@ -17,6 +17,20 @@ public class AccessibleStatusBar : System.Windows.Controls.Primitives.StatusBar
     /// </summary>
     public Func<string>? StatusTextProvider { get; set; }
 
+    private ScanMaster.Accessibility.StatusBarAutomationPeer? _peer;
+
     protected override AutomationPeer OnCreateAutomationPeer()
-        => new ScanMaster.Accessibility.StatusBarAutomationPeer(this, StatusTextProvider);
+    {
+        _peer = new ScanMaster.Accessibility.StatusBarAutomationPeer(this, StatusTextProvider);
+        return _peer;
+    }
+
+    /// <summary>Tells UIA listeners (NVDA, JAWS, Narrator) that the composed
+    /// status text has changed. Call this whenever any of the underlying
+    /// TextBlocks have their Text reassigned. Without this, NVDA+End reads
+    /// the cached value from the previous Name-property fetch.</summary>
+    public void NotifyStatusChanged()
+    {
+        _peer?.RaiseStatusUpdated();
+    }
 }
