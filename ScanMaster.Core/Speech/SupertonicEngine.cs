@@ -135,9 +135,20 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
 
     public void SetRate(int sapiRate)
     {
-        // Map SAPI -10..+10 to Supertonic speed 0.5..3.0 (0 → 1.25 ≈ neutral).
+        // Map SAPI -10..+10 to Supertonic speed using a piecewise scale that
+        // is **anchored at 1.0 when sapiRate == 0**.
+        //
+        //   rate < 0  →  1.0 + rate * 0.05    (rate -10 → 0.5)
+        //   rate >= 0 →  1.0 + rate * 0.10    (rate +10 → 2.0)
+        //
+        // The previous formula `0.5 + (rate+10)/20 * 2.5` gave **1.75** at
+        // rate 0 — the neural model was rendering audio nearly twice as fast
+        // as the user expected, which is why words at the chunk boundary
+        // appeared to drop: the synthesised chunks were so short that the
+        // shared MediaPlayer's state-machine couldn't catch every chunk.
         var clamped = Math.Clamp(sapiRate, -10, 10);
-        _speed = (float)(0.5 + (clamped + 10) / 20.0 * 2.5);
+        _speed = (float)(clamped < 0 ? 1.0 + clamped * 0.05
+                                     : 1.0 + clamped * 0.10);
     }
 
     /// <summary>
@@ -483,21 +494,21 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         await mem.CopyToAsync(iras.AsStreamForWrite(), ct);
         iras.Seek(0);
 
-        // Reset the shared MediaPlayer before assigning a new Source. After
-        // the previous chunk's MediaEnded fires the player enters the
-        // "Ended" state; assigning a new Source while in that state can
-        // cause WinRT to raise MediaEnded for the new buffer immediately —
-        // truncating playback to just the first chunk. Pausing returns the
-        // player to "Paused" so the next Play() drives normal end-of-stream
-        // detection. (The user-reported "Supertonic does not speak the
-        // entire text" was this race against a stale Ended state.)
-        try { _player.Pause(); } catch { /* first call: nothing playing */ }
+        // Aggressively reset the shared MediaPlayer between chunks. The
+        // previous bug was that after MediaEnded fired the player stayed
+        // in the "Ended" state; the next chunk's `Source` reassignment
+        // could then have MediaEnded re-raised immediately for the new
+        // buffer, truncating playback. Setting Source = null first forces
+        // WinRT back to "None" and rebuilds the state machine cleanly.
+        try { _player.Pause();                 } catch { }
+        try { _player.Source = null;           } catch { }
+        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
 
         // Hook MediaEnded *before* assigning Source so we never miss the
         // event for very short chunks (the test phrase's second sentence
         // is under half a second).
         var tcs = new TaskCompletionSource<bool>();
-        void OnEnded(MediaPlayer s, object a) => tcs.TrySetResult(true);
+        void OnEnded (MediaPlayer s, object a) => tcs.TrySetResult(true);
         void OnFailed(MediaPlayer s, MediaPlayerFailedEventArgs a) =>
             tcs.TrySetException(new InvalidOperationException(
                 $"MediaPlayer failed: {a.Error} {a.ErrorMessage}"));

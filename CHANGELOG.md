@@ -5,7 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.13] - 2026-06-29
+## [2.15.14] - 2026-06-29
+
+### Fixed
+
+- **Supertonic dropped words at rate 0.** Two compounding bugs:
+  - The SAPI→speed mapping returned **1.75** at rate 0 instead of
+    **1.0**, so the neural model rendered audio at nearly double
+    speed and chunks were too short for the MediaPlayer's
+    state-machine to catch reliably. Mapping is now piecewise and
+    anchored: `rate=0 → 1.0`, `rate=−10 → 0.5`, `rate=+10 → 2.0`.
+  - Between chunks the shared MediaPlayer's "Ended" state could leak
+    into the next chunk's `Source` assignment, re-raising MediaEnded
+    immediately for the new buffer. We now explicitly null the
+    Source and reset PlaybackSession.Position between chunks.
+- **WinRT engine was also ~2.25× too fast at rate 0.** Same
+  fix — piecewise mapping anchored at 1.0.
+- **Heading-level combo behaviour.** The user asked for the combo to
+  be *disabled* (greyed but visible) when "Single file no chapters"
+  is selected; v2.15.12/.13 collapsed the whole row instead. Now it
+  stays in place, just disabled and skipped by Tab.
+
+### Changed
+
+- **Batch Document Convert** field order matches the user's spec:
+  Output folder + Browse first, then Output format.
+
+---
+
 
 ### Fixed
 

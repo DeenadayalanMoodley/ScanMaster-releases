@@ -65,9 +65,16 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
 
     public void SetRate(int sapiRate)
     {
-        // Map SAPI -10..+10 to WinRT SpeakingRate 0.5..4.0 (0 → 1.0 = normal).
+        // Map SAPI -10..+10 to WinRT SpeakingRate **anchored at 1.0 when
+        // sapiRate == 0** — the documented neutral SpeakingRate. The
+        // previous formula `0.5 + (rate+10)/20 * 3.5` gave 2.25 at rate 0
+        // (more than double speed). Piecewise:
+        //
+        //   rate < 0  →  1.0 + rate * 0.05   (rate -10 → 0.5)
+        //   rate >= 0 →  1.0 + rate * 0.20   (rate +10 → 3.0)
         var clamped = Math.Clamp(sapiRate, -10, 10);
-        _rate = 0.5 + (clamped + 10) / 20.0 * 3.5;
+        _rate = clamped < 0 ? 1.0 + clamped * 0.05
+                            : 1.0 + clamped * 0.20;
         _synth.Options.SpeakingRate = _rate;
     }
 

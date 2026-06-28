@@ -219,19 +219,15 @@ public partial class AudioOptionsPanel : UserControl
         if (SingleVoiceGrid == null) return;
         SingleVoiceGrid.IsEnabled = PerStyleCheck.IsChecked != true;
         // Heading level only applies for "Separate files by heading" and
-        // "Single file with chapter markers" — disabled for "Single file
-        // no chapters". Sync IsTabStop so Tab skips the dead control
-        // instead of stopping on it.
+        // "Single file with chapter markers". For "Single file no chapters"
+        // it's *disabled* (greyed) but still visible — the user explicitly
+        // asked for that behaviour rather than the row being hidden. Sync
+        // IsTabStop so Tab skips the dead control instead of stopping on it.
         bool levelApplies = SplitSingle.IsChecked != true;
-        LevelCombo.IsEnabled = levelApplies;
-        LevelCombo.IsTabStop = levelApplies;
-        // Collapse the entire row when not applicable — a disabled combobox
-        // alongside a stranded label confuses both sighted and screen-reader
-        // users. "Single file no chapters" has no heading-level concept at all.
-        var rowVis = levelApplies ? Visibility.Visible : Visibility.Collapsed;
-        if (LevelRow != null)   LevelRow.Visibility   = rowVis;
-        if (LevelLabel != null) LevelLabel.Visibility = rowVis;
-        if (LevelCombo != null) LevelCombo.Visibility = rowVis;
+        if (LevelCombo  != null) { LevelCombo.IsEnabled  = levelApplies;
+                                   LevelCombo.IsTabStop  = levelApplies; }
+        if (LevelLabel  != null)   LevelLabel.IsEnabled  = levelApplies;
+        if (LevelRow    != null)   LevelRow.IsEnabled    = levelApplies;
     }
 
     private void UpdateFfmpegWarning()
