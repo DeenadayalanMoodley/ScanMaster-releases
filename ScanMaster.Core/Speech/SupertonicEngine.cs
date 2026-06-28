@@ -483,12 +483,29 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         await mem.CopyToAsync(iras.AsStreamForWrite(), ct);
         iras.Seek(0);
 
-        _player.Volume = _volume;
-        _player.Source = MediaSource.CreateFromStream(iras, "audio/wav");
+        // Reset the shared MediaPlayer before assigning a new Source. After
+        // the previous chunk's MediaEnded fires the player enters the
+        // "Ended" state; assigning a new Source while in that state can
+        // cause WinRT to raise MediaEnded for the new buffer immediately —
+        // truncating playback to just the first chunk. Pausing returns the
+        // player to "Paused" so the next Play() drives normal end-of-stream
+        // detection. (The user-reported "Supertonic does not speak the
+        // entire text" was this race against a stale Ended state.)
+        try { _player.Pause(); } catch { /* first call: nothing playing */ }
 
+        // Hook MediaEnded *before* assigning Source so we never miss the
+        // event for very short chunks (the test phrase's second sentence
+        // is under half a second).
         var tcs = new TaskCompletionSource<bool>();
         void OnEnded(MediaPlayer s, object a) => tcs.TrySetResult(true);
-        _player.MediaEnded += OnEnded;
+        void OnFailed(MediaPlayer s, MediaPlayerFailedEventArgs a) =>
+            tcs.TrySetException(new InvalidOperationException(
+                $"MediaPlayer failed: {a.Error} {a.ErrorMessage}"));
+        _player.MediaEnded  += OnEnded;
+        _player.MediaFailed += OnFailed;
+
+        _player.Volume = _volume;
+        _player.Source = MediaSource.CreateFromStream(iras, "audio/wav");
 
         using var reg = ct.Register(() => { _player.Pause(); tcs.TrySetCanceled(); });
 
@@ -498,7 +515,8 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         try   { await tcs.Task; }
         finally
         {
-            _player.MediaEnded -= OnEnded;
+            _player.MediaEnded  -= OnEnded;
+            _player.MediaFailed -= OnFailed;
             StopTimer();
         }
     }

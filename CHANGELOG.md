@@ -5,6 +5,67 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.12] - 2026-06-28
+
+### Fixed
+
+- **Auto-updater returned 404 / "Could not reach GitHub".** The check hit
+  `releases/latest`, which 404s when the most recent release is not flagged
+  as "Latest" on GitHub (gh CLI does not always set that flag). The
+  checker now pulls a small page of recent releases and picks the first
+  non-draft, non-prerelease entry — robust regardless of how the release
+  was published.
+- **Heading-level combo stayed visible when "Single file, no chapters" was
+  selected** in Save as Audio. The whole heading-level row now collapses
+  for that mode, and `UpdateEnablement` is also called from `Loaded` to
+  catch the load-order race where the radios fire `Checked` before
+  `Initialize()` runs.
+- **About dialog had no initial focus and the tab order was wrong.** The
+  version textbox now gets focus on open; Tab walks Version → Copy →
+  Copyright/License → Close.
+- **Supertonic engine cut off after the first sentence.** The shared
+  `MediaPlayer` is now explicitly paused before assigning each chunk's
+  `Source` — without this, `MediaEnded` from the previous chunk leaked
+  into the new buffer's first poll and the consumer loop thought
+  playback was done.
+- **NVDA's "report status bar" went silent after opening a document.**
+  Opening a document let the editor's `RichTextBoxAutomationPeer` shadow
+  the status bar in NVDA's cached traversal. The status bar peer now
+  raises a structure-changed event after every document selection so the
+  screen reader re-resolves it.
+- **Editor right-click menu was missing Undo and Redo.** Inserted at the
+  top of the dynamic context menu so they match every other Windows
+  editor.
+- **Page Setup opened the system Print dialog instead of a real Page
+  Setup dialog.** New dialog with paper size (A4 / Letter / Legal / A5 /
+  Custom), orientation (Portrait / Landscape), and four margin inputs
+  (cm or in). Values persist globally and are honoured by Print, Print
+  Preview, and PDF export.
+
+### Added
+
+- **AI image description progress.** "Describe with AI" now announces
+  three phases through the status bar (and therefore NVDA): "Sending
+  image for description", "Receiving description", "Image description
+  done".
+- **Batch convert audio overhaul.** ListView with Filename / Folder /
+  Size columns; **Add folder…** with **Include subfolders** recursive
+  toggle; **Remove all** to clear the list; the list receives focus on
+  open.
+- **Batch Document Convert dialog.** The old File ▸ Export As… (a
+  duplicate of Save As) is replaced by a real batch tool: pick any
+  number of files or whole folders, choose a single output format
+  (docx / epub / pdf / html / txt / rtf / md / odt / smdx), and convert
+  them all in one pass. Per-file Status column shows Pending →
+  Converting → Done / Failed.
+- **Split and Convert dialog.** Slice the active document into multiple
+  smaller documents by heading level, section break, volume / chapter,
+  regular expression, every N pages, or every N words. Preview the
+  planned slices before running. Output is documents only — audio
+  exports go through Batch Convert to Audio.
+
+---
+
 ## [2.15.11] - 2026-06-28
 
 ### Fixed

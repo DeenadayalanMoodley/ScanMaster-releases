@@ -33,4 +33,13 @@ public class AccessibleStatusBar : System.Windows.Controls.Primitives.StatusBar
     {
         _peer?.RaiseStatusUpdated();
     }
+
+    /// <summary>Forces NVDA to re-resolve the status bar in the UIA tree.
+    /// Call after a document load or any window-level layout change that
+    /// could have displaced the StatusBar element from the screen reader's
+    /// cached traversal path.</summary>
+    public void RefreshAccessibilityRegistration()
+    {
+        _peer?.RaiseStructureRefresh();
+    }
 }

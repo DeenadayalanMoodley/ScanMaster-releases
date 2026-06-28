@@ -1,0 +1,129 @@
+<Window x:Class="ScanMaster.App.Dialogs.SplitAndConvertDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Split and Convert" Width="760" Height="680"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
+        MinWidth="640" MinHeight="580"
+        ShowInTaskbar="False"
+        AutomationProperties.Name="Split and Convert dialog">
+    <DockPanel Margin="10">
+
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <TextBlock x:Name="StatusText" Margin="0,0,0,4" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.Name="Status"/>
+            <ProgressBar x:Name="Progress" Height="18" Minimum="0" Maximum="100"
+                         AutomationProperties.Name="Conversion progress"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                <Button x:Name="PreviewButton" Content="_Preview" Width="100" Margin="0,0,6,0"
+                        Click="Preview_Click"
+                        AutomationProperties.Name="Preview splits"/>
+                <Button x:Name="RunButton" Content="_Run" Width="100" Margin="0,0,6,0"
+                        IsDefault="True" Click="Run_Click"
+                        AutomationProperties.Name="Run conversion"/>
+                <Button x:Name="CloseButton" Content="C_lose" Width="100" IsCancel="True"
+                        Click="Close_Click" AutomationProperties.Name="Close"/>
+            </StackPanel>
+        </StackPanel>
+
+        <GroupBox DockPanel.Dock="Top" Header="Split mode" Margin="0,0,0,8"
+                  AutomationProperties.Name="Split mode">
+            <StackPanel Margin="8"
+                        KeyboardNavigation.TabNavigation="Once"
+                        KeyboardNavigation.DirectionalNavigation="Cycle">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="ModeHeading" GroupName="SplitMode" IsChecked="True"
+                                 Content="By _heading level"
+                                 Checked="Mode_Changed"
+                                 AutomationProperties.Name="Split by heading level"/>
+                    <ComboBox x:Name="HeadingLevelCombo" Width="60" Margin="8,0,0,0"
+                              AutomationProperties.Name="Heading level for split"/>
+                </StackPanel>
+                <RadioButton x:Name="ModeSection" GroupName="SplitMode" Margin="0,6,0,0"
+                             Content="By section _break"
+                             Checked="Mode_Changed"
+                             AutomationProperties.Name="Split by section break"/>
+                <RadioButton x:Name="ModeVolume" GroupName="SplitMode" Margin="0,6,0,0"
+                             Content="By _volume or chapter (heading 1)"
+                             Checked="Mode_Changed"
+                             AutomationProperties.Name="Split by volume or chapter, heading level 1"/>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <RadioButton x:Name="ModeRegex" GroupName="SplitMode" VerticalAlignment="Center"
+                                 Content="By _regular expression"
+                                 Checked="Mode_Changed"
+                                 AutomationProperties.Name="Split by regular expression"/>
+                    <TextBox x:Name="RegexBox" Width="280" Margin="8,0,0,0"
+                             AutomationProperties.Name="Regular expression pattern"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <RadioButton x:Name="ModePages" GroupName="SplitMode" VerticalAlignment="Center"
+                                 Content="Every _N pages"
+                                 Checked="Mode_Changed"
+                                 AutomationProperties.Name="Split every N pages"/>
+                    <TextBox x:Name="PagesBox" Width="60" Margin="8,0,0,0" Text="50"
+                             AutomationProperties.Name="Pages per slice"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <RadioButton x:Name="ModeWords" GroupName="SplitMode" VerticalAlignment="Center"
+                                 Content="Every N _words"
+                                 Checked="Mode_Changed"
+                                 AutomationProperties.Name="Split every N words"/>
+                    <TextBox x:Name="WordsBox" Width="80" Margin="8,0,0,0" Text="5000"
+                             AutomationProperties.Name="Words per slice"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Label Grid.Row="0" Grid.Column="0" Content="_Output format:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=FormatCombo}"/>
+            <ComboBox Grid.Row="0" Grid.Column="1" x:Name="FormatCombo" Margin="6,4"
+                      HorizontalAlignment="Left" Width="180"
+                      AutomationProperties.Name="Output document format"/>
+
+            <Label Grid.Row="1" Grid.Column="0" Content="Output _folder:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=OutputBox}"/>
+            <TextBox Grid.Row="1" Grid.Column="1" x:Name="OutputBox" Margin="6,4"
+                     AutomationProperties.Name="Output folder"/>
+            <Button Grid.Row="1" Grid.Column="2" Content="_Browse…" Click="Browse_Click"
+                    Margin="6,4,0,4" AutomationProperties.Name="Browse for output folder"/>
+
+            <Label Grid.Row="2" Grid.Column="0" Content="_Name pattern:" VerticalAlignment="Center"
+                   Target="{Binding ElementName=PatternBox}"/>
+            <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
+                     x:Name="PatternBox" Text="{}{name} - part {nn}.{ext}" Margin="6,4"
+                     AutomationProperties.Name="Output filename pattern, supports name, nn, title, ext"/>
+        </Grid>
+
+        <GroupBox Header="Preview" AutomationProperties.Name="Preview of planned splits">
+            <ListView x:Name="PreviewList" Margin="4"
+                      AutomationProperties.Name="Planned splits">
+                <ListView.View>
+                    <GridView>
+                        <GridViewColumn Header="#"      Width="50"
+                                        DisplayMemberBinding="{Binding Index}"/>
+                        <GridViewColumn Header="Title"  Width="320"
+                                        DisplayMemberBinding="{Binding Title}"/>
+                        <GridViewColumn Header="Blocks" Width="80"
+                                        DisplayMemberBinding="{Binding Blocks}"/>
+                        <GridViewColumn Header="Words"  Width="80"
+                                        DisplayMemberBinding="{Binding Words}"/>
+                        <GridViewColumn Header="Status" Width="140"
+                                        DisplayMemberBinding="{Binding Status}"/>
+                    </GridView>
+                </ListView.View>
+            </ListView>
+        </GroupBox>
+    </DockPanel>
+</Window>

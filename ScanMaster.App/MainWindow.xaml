@@ -62,7 +62,8 @@
                 <Separator />
                 <MenuItem Header="_Save"             InputGestureText="Ctrl+S"       Command="{Binding SaveCommand}"        />
                 <MenuItem Header="Save _As…"         InputGestureText="F12"        Command="{Binding SaveAsCommand}"     />
-                <MenuItem Header="_Export As…"                                        Command="{Binding ExportAsCommand}"   />
+                <MenuItem Header="_Batch Document Convert…"                            Command="{Binding BatchDocumentConvertCommand}"  />
+                <MenuItem Header="Sp_lit and Convert…"                                  Command="{Binding SplitAndConvertCommand}"       />
                 <Separator />
                 <MenuItem Header="Page Set_up…"                                       Command="{Binding PageSetupCommand}"  />
                 <MenuItem Header="Print Pre_view…"                                    Command="{Binding PrintPreviewCommand}" />

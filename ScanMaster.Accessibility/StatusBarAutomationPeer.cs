@@ -55,4 +55,25 @@ public class StatusBarAutomationPeer : FrameworkElementAutomationPeer
             _lastReported, current);
         _lastReported = current;
     }
+
+    /// <summary>Re-asserts the status bar's presence in the UIA tree by
+    /// raising a structure-changed (logical-children-invalidated) event.
+    /// NVDA+End locates the status bar by walking the foreground window's
+    /// last child; after a document loads the editor's
+    /// <c>RichTextBoxAutomationPeer</c> can take precedence in NVDA's
+    /// traversal cache, leaving the status bar unreachable until the next
+    /// structure change. Call this after any layout pass that alters the
+    /// main window tree (document open, tab switch, layout reset).</summary>
+    public void RaiseStructureRefresh()
+    {
+        // Bumping the Name property is the cheapest cross-UIA-client way to
+        // force NVDA to refresh its cached element pointer. We pair it with
+        // a layout-invalidated event so the AccessibleObject tree is rebuilt.
+        var current = _nameProvider?.Invoke() ?? string.Empty;
+        RaisePropertyChangedEvent(
+            System.Windows.Automation.AutomationElementIdentifiers.NameProperty,
+            "", current);
+        _lastReported = current;
+        RaiseAutomationEvent(AutomationEvents.StructureChanged);
+    }
 }

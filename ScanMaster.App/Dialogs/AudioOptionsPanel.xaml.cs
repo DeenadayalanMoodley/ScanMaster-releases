@@ -31,6 +31,10 @@ public partial class AudioOptionsPanel : UserControl
     public AudioOptionsPanel()
     {
         InitializeComponent();
+        // Defensive: in some load orders the radios fire Checked during XAML
+        // construction before Initialize() runs — recompute enablement once
+        // the visual tree is fully wired so LevelCombo's state is correct.
+        Loaded += (_, __) => UpdateEnablement();
     }
 
     /// <summary>Moves keyboard focus to the Format combo — the natural
@@ -218,8 +222,16 @@ public partial class AudioOptionsPanel : UserControl
         // "Single file with chapter markers" — disabled for "Single file
         // no chapters". Sync IsTabStop so Tab skips the dead control
         // instead of stopping on it.
-        LevelCombo.IsEnabled = SplitSingle.IsChecked != true;
-        LevelCombo.IsTabStop = LevelCombo.IsEnabled;
+        bool levelApplies = SplitSingle.IsChecked != true;
+        LevelCombo.IsEnabled = levelApplies;
+        LevelCombo.IsTabStop = levelApplies;
+        // Collapse the entire row when not applicable — a disabled combobox
+        // alongside a stranded label confuses both sighted and screen-reader
+        // users. "Single file no chapters" has no heading-level concept at all.
+        var rowVis = levelApplies ? Visibility.Visible : Visibility.Collapsed;
+        if (LevelRow != null)   LevelRow.Visibility   = rowVis;
+        if (LevelLabel != null) LevelLabel.Visibility = rowVis;
+        if (LevelCombo != null) LevelCombo.Visibility = rowVis;
     }
 
     private void UpdateFfmpegWarning()

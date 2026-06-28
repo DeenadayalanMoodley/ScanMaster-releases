@@ -57,9 +57,11 @@ public class PdfExporter : IExporter
     {
         var layout = domPage.Layout ?? ctx.Doc.PageLayout;
 
-        // Convert twips to points (1 twip = 1/20 pt)
+        // Convert twips to points (1 twip = 1/20 pt). Swap width/height for
+        // landscape so the page renders with the user's chosen orientation.
         double pageW  = layout.Width  / 20.0;
         double pageH  = layout.Height / 20.0;
+        if (layout.Landscape) (pageW, pageH) = (pageH, pageW);
         double mLeft  = layout.MarginLeft   / 20.0;
         double mRight = layout.MarginRight  / 20.0;
         double mTop   = layout.MarginTop    / 20.0;

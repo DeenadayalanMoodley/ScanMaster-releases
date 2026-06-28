@@ -35,8 +35,14 @@ public sealed record CheckResult(CheckStatus Status, UpdateInfo? Info, string? E
 
 public static class UpdateChecker
 {
-    public const string LatestReleaseApi =
-        "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases/latest";
+    /// <summary>Listing of recent releases. We deliberately do NOT use the
+    /// <c>/releases/latest</c> endpoint: it returns 404 when no release is
+    /// flagged "Latest" on GitHub (gh CLI does not always set this flag),
+    /// and it skips prereleases that the user may still want surfaced.
+    /// Pulling a small page of releases and picking the newest non-draft,
+    /// non-prerelease entry is far more robust.</summary>
+    public const string ReleasesApi =
+        "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases?per_page=10";
 
     private const string LastCheckKey = "update.last_check_utc";
     private const string IgnoredKey   = "update.ignored_version";
@@ -70,6 +76,24 @@ public static class UpdateChecker
     private static Version Normalize(Version v) =>
         new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));
 
+    /// <summary>Walks the releases array and returns the first entry that
+    /// is neither a draft nor a prerelease. Falls back to the first entry
+    /// if none qualify (better than failing). Returns an
+    /// <see cref="JsonValueKind.Undefined"/> element if the array is empty.</summary>
+    private static JsonElement PickReleaseRecord(JsonElement releasesArray)
+    {
+        JsonElement first = default;
+        bool haveFirst = false;
+        foreach (var entry in releasesArray.EnumerateArray())
+        {
+            if (!haveFirst) { first = entry; haveFirst = true; }
+            var draft = entry.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True;
+            var pre   = entry.TryGetProperty("prerelease", out var p) && p.ValueKind == JsonValueKind.True;
+            if (!draft && !pre) return entry;
+        }
+        return haveFirst ? first : default;
+    }
+
     /// <summary>Legacy entry point kept for source compat — returns the
     /// UpdateInfo when one is available, null otherwise. Prefer
     /// <see cref="CheckResultAsync"/> which distinguishes UpToDate from
@@ -99,12 +123,19 @@ public static class UpdateChecker
             http.DefaultRequestHeaders.UserAgent.ParseAdd($"ScanMaster/{ver}");
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
-            var json = await http.GetStringAsync(LatestReleaseApi, ct).ConfigureAwait(false);
+            var json = await http.GetStringAsync(ReleasesApi, ct).ConfigureAwait(false);
             MarkChecked(prefs);
 
             using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            var tag = root.GetProperty("tag_name").GetString() ?? "";
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return new CheckResult(CheckStatus.CheckFailed,
+                    null, "GitHub returned an unexpected response (no releases array).");
+
+            var root = PickReleaseRecord(doc.RootElement);
+            if (root.ValueKind == JsonValueKind.Undefined)
+                return new CheckResult(CheckStatus.UpToDate, null, null);
+
+            var tag = root.TryGetProperty("tag_name", out var t) ? (t.GetString() ?? "") : "";
             var body = root.TryGetProperty("body", out var b) ? (b.GetString() ?? "") : "";
 
             var stripped = tag.TrimStart('v', 'V');

@@ -79,6 +79,8 @@ public partial class MainWindow : Window
     public ICommand SaveCommand             { get; }
     public ICommand SaveAsCommand           { get; }
     public ICommand ExportAsCommand         { get; }
+    public ICommand BatchDocumentConvertCommand { get; }
+    public ICommand SplitAndConvertCommand  { get; }
     public ICommand CloseTabCommand         { get; }
     public ICommand PageSetupCommand        { get; }
     public ICommand PrintPreviewCommand     { get; }
@@ -256,6 +258,8 @@ public partial class MainWindow : Window
         SaveCommand             = Cmd(_ => SaveActiveDocument());
         SaveAsCommand           = Cmd(_ => SaveActiveDocumentAs());
         ExportAsCommand         = Cmd(_ => ExportAs());
+        BatchDocumentConvertCommand = Cmd(_ => ShowBatchDocumentConvert());
+        SplitAndConvertCommand  = Cmd(_ => ShowSplitAndConvert());
         CloseTabCommand         = Cmd(_ => CloseActiveTab());
         PageSetupCommand        = Cmd(_ => ShowPageSetup());
         PrintPreviewCommand     = Cmd(_ => ShowPrintPreview());
@@ -567,10 +571,14 @@ public partial class MainWindow : Window
         // Apply the configured default document language / writing direction.
         var lang = _prefs.GetSetting("prefs.default_doc_lang") ?? "en";
         var dir  = _prefs.GetSetting("prefs.default_direction") ?? "ltr";
+        // Seed the new document's PageLayout from the user's persisted
+        // Page Setup defaults so paper size / orientation / margins survive
+        // across sessions.
         model.ReplaceDocument(model.Dom with
         {
-            Metadata = model.Dom.Metadata with { Lang = lang },
-            Pages    = model.Dom.Pages.Select(pg => pg with { Lang = lang, Direction = dir }).ToList(),
+            Metadata   = model.Dom.Metadata with { Lang = lang },
+            Pages      = model.Dom.Pages.Select(pg => pg with { Lang = lang, Direction = dir }).ToList(),
+            PageLayout = PageSetupDialog.LoadDefaults(_prefs),
         });
 
         AddTab(model);
@@ -1131,6 +1139,34 @@ public partial class MainWindow : Window
             MessageBox.Show($"Export failed:\n{ex.Message}", "Export Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    private void ShowBatchDocumentConvert()
+    {
+        var dlg = new BatchDocumentConvertDialog(_prefs) { Owner = this };
+        dlg.ShowDialog();
+    }
+
+    private void ShowSplitAndConvert()
+    {
+        var model = ActiveModel;
+        if (model is null)
+        {
+            MessageBox.Show(this, "Open a document first.", "Split and Convert",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        // Flush the current visible page to DOM so the splitter sees the
+        // user's latest edits (matches the ExportAs pattern).
+        if (ActiveView is { } v)
+        {
+            var page  = v.Editor.ExtractPage(v.CurrentPageIndex + 1);
+            var pages = new List<DomPage>(model.Dom.Pages);
+            pages[v.CurrentPageIndex] = page;
+            model.ReplaceDocument(model.Dom with { Pages = pages });
+        }
+        var dlg = new SplitAndConvertDialog(model.Dom, model.Title, _prefs) { Owner = this };
+        dlg.ShowDialog();
     }
 
     private void SaveModel(DocumentModel model, string path)
@@ -1972,6 +2008,13 @@ public partial class MainWindow : Window
             return mi;
         }
 
+        // Standard editing commands at the top — match what users expect
+        // from any Windows edit control. Undo/Redo were previously only
+        // reachable via Ctrl+Z/Y; users hunting through the context menu
+        // had no clue they existed.
+        menu.Items.Add(Cmd("_Undo",       ApplicationCommands.Undo,      "Undo"));
+        menu.Items.Add(Cmd("_Redo",       ApplicationCommands.Redo,      "Redo"));
+        menu.Items.Add(new Separator());
         menu.Items.Add(Cmd("Cu_t",        ApplicationCommands.Cut,       "Cut"));
         menu.Items.Add(Cmd("_Copy",       ApplicationCommands.Copy,      "Copy"));
         menu.Items.Add(Cmd("_Paste",      ApplicationCommands.Paste,     "Paste"));
@@ -2279,8 +2322,22 @@ public partial class MainWindow : Window
 
     private void ShowPageSetup()
     {
-        var dlg = new System.Windows.Controls.PrintDialog();
-        dlg.ShowDialog();
+        // Edits the active document's PageLayout. With no active document we
+        // still surface the dialog so the user can change global defaults
+        // (paper size, orientation, margins) for new documents.
+        var current = ActiveModel?.Dom.PageLayout
+                      ?? PageSetupDialog.LoadDefaults(_prefs);
+        var dlg = new PageSetupDialog(current, _prefs) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+
+        var newLayout = dlg.Result;
+        if (ActiveModel is { } model)
+        {
+            // Document.PageLayout is init-only; replace via the model's
+            // ReplaceDocument(...) and mark dirty so the next save persists it.
+            model.ReplaceDocument(model.Dom with { PageLayout = newLayout });
+            model.MarkDirty();
+        }
     }
 
     // -----------------------------------------------------------------
@@ -3585,13 +3642,18 @@ public partial class MainWindow : Window
             IsReadOnly = true,
             IsReadOnlyCaretVisible = true,
             IsTabStop = true,
+            TabIndex = 1,
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),
         };
         AutomationProperties.SetName(versionBox, "App name and version, read-only");
         versionLabel.SetValue(System.Windows.Controls.Label.TargetProperty, versionBox);
+        copyBtn.TabIndex = 2;
+        // Order matters: in a DockPanel, Tab walks children in declaration
+        // order, so add versionBox first, then copyBtn, to make focus flow
+        // Version → Copy without relying on TabIndex alone.
         DockPanel.SetDock(copyBtn, Dock.Right);
-        versionPanel.Children.Add(copyBtn);
         versionPanel.Children.Add(versionBox);
+        versionPanel.Children.Add(copyBtn);
         copyBtn.Click += (_, _) =>
         {
             try { Clipboard.SetText(versionText); }
@@ -3605,7 +3667,7 @@ public partial class MainWindow : Window
         root.Children.Add(licenseLabel);
 
         var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-        var okBtn = new Button { Content = "_Close", IsDefault = true, IsCancel = true, MinWidth = 80, Padding = new Thickness(8, 2, 8, 2) };
+        var okBtn = new Button { Content = "_Close", IsDefault = true, IsCancel = true, MinWidth = 80, Padding = new Thickness(8, 2, 8, 2), TabIndex = 4 };
         AutomationProperties.SetName(okBtn, "Close About dialog");
         okBtn.Click += (_, _) => win.Close();
         btnPanel.Children.Add(okBtn);
@@ -3618,14 +3680,21 @@ public partial class MainWindow : Window
             IsReadOnly = true,
             IsReadOnlyCaretVisible = true,
             IsTabStop = true,
+            TabIndex = 3,
             AcceptsReturn = true,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             FontFamily = new System.Windows.Media.FontFamily("Consolas"),
             TextWrapping = TextWrapping.Wrap,
         };
-        AutomationProperties.SetName(licenseBox, "MIT License text, read-only");
+        AutomationProperties.SetName(licenseBox, "Copyright and license text, read-only");
         root.Children.Add(licenseBox);
+
+        // Focus the version textbox once layout settles — Input priority gives
+        // WPF time to construct visual peers so NVDA announces the first stop.
+        win.Loaded += (_, _) => win.Dispatcher.BeginInvoke(
+            new Action(() => { versionBox.Focus(); versionBox.SelectAll(); }),
+            System.Windows.Threading.DispatcherPriority.Input);
 
         win.Content = root;
         win.ShowDialog();
@@ -3770,6 +3839,12 @@ public partial class MainWindow : Window
         var para = ActiveEditor?.CaretPosition?.Paragraph;
         var styleName = para?.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
         UpdateStyleCombo(styleName);
+        // Re-assert the StatusBar's place in the UIA tree. Without this NVDA+End
+        // goes silent after the first document is opened — the editor's
+        // RichTextBoxAutomationPeer shadows the StatusBar in NVDA's cached
+        // traversal until something forces a structure-changed event.
+        Dispatcher.BeginInvoke(new Action(() => MainStatusBar.RefreshAccessibilityRegistration()),
+            System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     private void Editor_SelectionChanged(object sender, RoutedEventArgs e)
@@ -5246,7 +5321,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        StatusFile.Text = $"Describing image via {provider.DisplayName}…";
+        // Three-phase progress announcements so a screen-reader user knows
+        // (a) the request was sent, (b) the response arrived, (c) the alt
+        // text is in place. NVDA picks them up via the AccessibleStatusBar
+        // change notification wired in HookStatusBarTextChanges.
+        StatusFile.Text = "Sending image for description";
+        MainStatusBar.NotifyStatusChanged();
         Mouse.OverrideCursor = Cursors.Wait;
 
         string description;
@@ -5264,11 +5344,14 @@ public partial class MainWindow : Window
                 MaxTokens:    512);
             description = (await provider.CompleteWithImagesAsync(req, new[] { imageBytes }, cfg)
                                           .ConfigureAwait(true)).Trim();
+            StatusFile.Text = "Receiving description";
+            MainStatusBar.NotifyStatusChanged();
         }
         catch (Exception ex)
         {
             Mouse.OverrideCursor = null;
             StatusFile.Text = "Describe image failed.";
+            MainStatusBar.NotifyStatusChanged();
             MessageBox.Show(this,
                 "AI vision call failed:\n\n" + ex.Message,
                 "Describe Image", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -5282,6 +5365,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(description))
         {
             StatusFile.Text = "AI returned no description.";
+            MainStatusBar.NotifyStatusChanged();
             return;
         }
 
@@ -5291,7 +5375,8 @@ public partial class MainWindow : Window
         // and the next document reload both retain the new alt text.
         UpdateDomImageAlt(model, imagePath, description);
 
-        StatusFile.Text = $"Image description updated ({description.Length} chars).";
+        StatusFile.Text = "Image description done";
+        MainStatusBar.NotifyStatusChanged();
     }
 
     private static void ApplyImageAlt(Paragraph para, string description)

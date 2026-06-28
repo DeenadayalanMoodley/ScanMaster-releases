@@ -32,9 +32,19 @@ public static class DocumentPrinter
         var dlg = new System.Windows.Controls.PrintDialog();
         if (dlg.ShowDialog() != true) return;
 
-        fd.PageHeight = dlg.PrintableAreaHeight;
-        fd.PageWidth  = dlg.PrintableAreaWidth;
-        fd.PagePadding = new Thickness(60);
+        // Honour the document's PageLayout: paper size, orientation, and
+        // margins. Twips → 96 dpi: 1 twip = 1/15 px (1/1440 in × 96 px/in).
+        var layout = doc.PageLayout;
+        double w = layout.Width  / 15.0;
+        double h = layout.Height / 15.0;
+        if (layout.Landscape) (w, h) = (h, w);
+        fd.PageWidth  = w;
+        fd.PageHeight = h;
+        fd.PagePadding = new Thickness(
+            layout.MarginLeft   / 15.0,
+            layout.MarginTop    / 15.0,
+            layout.MarginRight  / 15.0,
+            layout.MarginBottom / 15.0);
         fd.ColumnWidth = double.PositiveInfinity;
 
         var paginator = ((IDocumentPaginatorSource)fd).DocumentPaginator;

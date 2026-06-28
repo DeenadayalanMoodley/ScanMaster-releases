@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -15,9 +16,28 @@ namespace ScanMaster.App.Dialogs;
 
 public partial class BatchAudioDialog : Window
 {
+    /// <summary>Row model for the ListView. Filename, parent folder, and a
+    /// human-readable size — enough for the user to disambiguate same-named
+    /// files coming from different directories. <see cref="FullPath"/> is
+    /// the stable identifier we use to deduplicate.</summary>
+    public sealed class BatchAudioItem
+    {
+        public string FullPath { get; init; } = "";
+        public string Name     => Path.GetFileName(FullPath);
+        public string Folder   => Path.GetDirectoryName(FullPath) ?? "";
+        public string SizeText { get; init; } = "";
+    }
+
     private readonly PreferencesDb _prefs;
+    private readonly ObservableCollection<BatchAudioItem> _items = new();
     private CancellationTokenSource? _cts;
     private bool _running;
+
+    private static readonly string[] SupportedExtensions =
+    {
+        ".smdx", ".docx", ".epub", ".pdf", ".html", ".htm",
+        ".txt",  ".rtf",  ".md",   ".odt", ".doc",  ".chm",
+    };
 
     public BatchAudioDialog(SpeechManager speech, PreferencesDb prefs)
     {
@@ -25,27 +45,89 @@ public partial class BatchAudioDialog : Window
         HelpDialog.BindF1(this, "audio_export");
         _prefs = prefs;
         Options.Initialize(speech, prefs);
+        FileList.ItemsSource = _items;
+
+        // Persist the recursive checkbox so the user's last preference sticks.
+        RecursiveCheck.IsChecked = prefs.GetSettingInt("prefs.batch_audio_recursive", 1) != 0;
+        RecursiveCheck.Checked   += (_, _) => _prefs.SetSetting("prefs.batch_audio_recursive", "1");
+        RecursiveCheck.Unchecked += (_, _) => _prefs.SetSetting("prefs.batch_audio_recursive", "0");
+
+        // Focus the list on open — it's the natural first interaction. Even
+        // when empty, NVDA announces "Selected book files, list" so the user
+        // knows where they are. Input priority lets WPF finish constructing
+        // the visual tree before we grab focus.
+        Loaded += (_, _) => Dispatcher.BeginInvoke(
+            new Action(() => { FileList.Focus(); System.Windows.Input.Keyboard.Focus(FileList); }),
+            System.Windows.Threading.DispatcherPriority.Input);
     }
 
-    private void Add_Click(object sender, RoutedEventArgs e)
+    private void AddFiles_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
         {
-            Title    = "Add books",
+            Title       = "Add books",
             Multiselect = true,
-            Filter   = "Documents (*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm)|"
-                     + "*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm|"
-                     + "All files (*.*)|*.*",
+            Filter      = "Documents (*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm)|"
+                        + "*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm|"
+                        + "All files (*.*)|*.*",
         };
         if (dlg.ShowDialog(this) != true) return;
-        foreach (var f in dlg.FileNames)
-            if (!FileList.Items.Contains(f)) FileList.Items.Add(f);
+        foreach (var f in dlg.FileNames) AddPath(f);
+    }
+
+    private void AddFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = "Add all supported documents from folder" };
+        if (dlg.ShowDialog(this) != true) return;
+
+        bool recursive = RecursiveCheck.IsChecked == true;
+        var opt = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        try
+        {
+            int added = 0;
+            foreach (var path in Directory.EnumerateFiles(dlg.FolderName, "*.*", opt))
+            {
+                if (!SupportedExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+                    continue;
+                if (AddPath(path)) added++;
+            }
+            StatusText.Text = added == 0
+                ? "No supported documents found in that folder."
+                : $"Added {added} file(s) from folder.";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not scan folder:\n\n" + ex.Message,
+                "Add folder", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private bool AddPath(string fullPath)
+    {
+        if (_items.Any(i => string.Equals(i.FullPath, fullPath, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        string sizeText;
+        try
+        {
+            var bytes = new FileInfo(fullPath).Length;
+            sizeText = bytes < 1024 ? $"{bytes} B"
+                     : bytes < 1024 * 1024 ? $"{bytes / 1024.0:F1} KB"
+                                           : $"{bytes / (1024.0 * 1024):F1} MB";
+        }
+        catch { sizeText = "?"; }
+        _items.Add(new BatchAudioItem { FullPath = fullPath, SizeText = sizeText });
+        return true;
     }
 
     private void Remove_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var item in FileList.SelectedItems.Cast<object>().ToList())
-            FileList.Items.Remove(item);
+        foreach (var item in FileList.SelectedItems.Cast<BatchAudioItem>().ToList())
+            _items.Remove(item);
+    }
+
+    private void RemoveAll_Click(object sender, RoutedEventArgs e)
+    {
+        _items.Clear();
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)
@@ -58,7 +140,7 @@ public partial class BatchAudioDialog : Window
     {
         if (_running) return;
 
-        var files = FileList.Items.Cast<string>().ToList();
+        var files = _items.Select(i => i.FullPath).ToList();
         if (files.Count == 0)
         {
             MessageBox.Show(this, "Add at least one book to convert.", "Batch Convert",
@@ -89,10 +171,6 @@ public partial class BatchAudioDialog : Window
         int total = files.Count;
         var failures = new List<string>();
 
-        // Same priority throttle the single-document export uses. The IDisposable
-        // scope guarantees the original priority is restored on every exit path —
-        // including unhandled exceptions inside Task.Run, scheduling failures,
-        // and dialog-close races.
         var tuning = PriorityTuning.Resolve(optsTemplate.Priority);
         using var _priorityScope = ProcessPriorityScope.Apply(tuning);
 
@@ -160,7 +238,6 @@ public partial class BatchAudioDialog : Window
         }
         finally
         {
-            // ProcessPriorityScope restores priority on Dispose (handled by using).
             SetRunning(false);
             _cts?.Dispose();
             _cts = null;
