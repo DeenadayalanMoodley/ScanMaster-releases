@@ -29,7 +29,6 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
@@ -50,11 +49,6 @@
             <Button Grid.Row="1" Grid.Column="2" Content="_Browse…" Click="Browse_Click"
                     Margin="6,4,0,4" AutomationProperties.Name="Browse for output folder"/>
 
-            <Label Grid.Row="2" Grid.Column="0" Content="_Name pattern:" VerticalAlignment="Center"
-                   Target="{Binding ElementName=PatternBox}"/>
-            <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
-                     x:Name="PatternBox" Text="{}{name}.{ext}" Margin="6,4"
-                     AutomationProperties.Name="Output filename pattern, name and ext placeholders"/>
         </Grid>
 
         <!-- File list -->
@@ -70,6 +64,10 @@
                             Click="Remove_Click" AutomationProperties.Name="Remove selected"/>
                     <Button Content="Remove a_ll" Width="110" Margin="0,0,0,4"
                             Click="RemoveAll_Click" AutomationProperties.Name="Remove all"/>
+                    <Button Content="Move _up" Width="110" Margin="0,0,0,4"
+                            Click="MoveUp_Click" AutomationProperties.Name="Move selected up"/>
+                    <Button Content="Move _down" Width="110" Margin="0,0,0,4"
+                            Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
                     <CheckBox x:Name="RecursiveCheck" Content="Include _subfolders"
                               Margin="0,8,0,0"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>

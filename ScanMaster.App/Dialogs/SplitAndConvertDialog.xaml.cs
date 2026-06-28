@@ -95,9 +95,13 @@ public partial class SplitAndConvertDialog : Window
 
     private void UpdateEnablement()
     {
-        // Only the option associated with the selected radio is reachable;
-        // the others stay visible but are disabled and skipped by Tab so the
-        // user can't type into a no-op field.
+        // Guard: WPF fires Checked on the default-checked radio during
+        // InitializeComponent() — *before* the other named fields have been
+        // wired up, which NREs and crashes the app. Skip until all controls
+        // are present; Loaded re-runs this once the tree is complete.
+        if (HeadingLevelCombo is null || RegexBox is null ||
+            PagesBox is null || WordsBox is null) return;
+
         HeadingLevelCombo.IsEnabled = HeadingLevelCombo.IsTabStop = ModeHeading.IsChecked == true;
         RegexBox.IsEnabled          = RegexBox.IsTabStop          = ModeRegex.IsChecked   == true;
         PagesBox.IsEnabled          = PagesBox.IsTabStop          = ModePages.IsChecked   == true;

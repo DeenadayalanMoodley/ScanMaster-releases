@@ -59,6 +59,12 @@ public partial class PageSetupDialog : Window
     private void UnitsCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (_suppress) return;
+        // Guard: ComboBoxItem IsSelected="True" in XAML fires this handler
+        // during InitializeComponent() before the margin TextBoxes exist —
+        // NREs and crashes Page Setup. Skip until the visual tree is ready;
+        // the ctor calls WriteMargins explicitly once everything is wired.
+        if (TopBox is null || BottomBox is null || LeftBox is null || RightBox is null)
+            return;
         // Re-render the current margin boxes in the newly chosen unit so the
         // user sees consistent numbers instead of stale cm values labelled "in".
         WriteMargins(BuildLayoutFromUi(swallowParseErrors: true));

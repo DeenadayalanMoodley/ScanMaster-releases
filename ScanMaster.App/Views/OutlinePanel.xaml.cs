@@ -258,6 +258,9 @@ public partial class OutlinePanel : UserControl
         // pressing Enter moves focus to the editor to start reading from that chapter.
         _docView.NavigateToPage(pageIndex, focusEditor: returnFocusToEditor);
         if (!string.IsNullOrWhiteSpace(headingText))
-            _docView.ScrollToHeading(headingText);
+            // moveCaret mirrors focusEditor — without that, arrow-key browsing
+            // in the outline still steals focus because CaretPosition assignment
+            // forces editor focus.
+            _docView.ScrollToHeading(headingText, moveCaret: returnFocusToEditor);
     }
 }

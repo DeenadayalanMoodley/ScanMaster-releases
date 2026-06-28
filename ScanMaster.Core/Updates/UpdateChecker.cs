@@ -35,12 +35,18 @@ public sealed record CheckResult(CheckStatus Status, UpdateInfo? Info, string? E
 
 public static class UpdateChecker
 {
-    /// <summary>Listing of recent releases. We deliberately do NOT use the
-    /// <c>/releases/latest</c> endpoint: it returns 404 when no release is
-    /// flagged "Latest" on GitHub (gh CLI does not always set this flag),
-    /// and it skips prereleases that the user may still want surfaced.
-    /// Pulling a small page of releases and picking the newest non-draft,
-    /// non-prerelease entry is far more robust.</summary>
+    /// <summary>Listing of recent releases. Points at the public mirror repo
+    /// (<c>DeenadayalanMoodley/ScanMaster-releases</c>) because the main source repo
+    /// is private — GitHub's API returns 404 to anonymous HTTP for private
+    /// repos, so an in-app auto-updater can never reach the main repo's
+    /// releases. The mirror holds release tags + assets only; the source
+    /// stays private.
+    ///
+    /// We also deliberately do NOT use the <c>/releases/latest</c> endpoint:
+    /// it returns 404 when no release is flagged "Latest" on GitHub (gh CLI
+    /// does not always set that flag), and it skips prereleases that users
+    /// may still want surfaced. Pulling a small page of releases and picking
+    /// the newest non-draft, non-prerelease entry is far more robust.</summary>
     public const string ReleasesApi =
         "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases?per_page=10";
 

@@ -233,7 +233,7 @@ public partial class DocumentView : UserControl
     /// <see cref="NavigateToPage"/> so the page content is already in the
     /// FlowDocument.  Silently does nothing if the text is not found.
     /// </summary>
-    public void ScrollToHeading(string headingText)
+    public void ScrollToHeading(string headingText, bool moveCaret = true)
     {
         if (string.IsNullOrWhiteSpace(headingText)) return;
         var target = headingText.Trim();
@@ -246,9 +246,16 @@ public partial class DocumentView : UserControl
             if (string.Equals(text, target, StringComparison.OrdinalIgnoreCase))
             {
                 para.BringIntoView();
-                // Move caret to the heading so screen readers announce it
-                var pos = para.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
-                if (pos is not null) DocEditor.CaretPosition = pos;
+                // Only move the caret when the caller actually wants focus to
+                // land in the editor — setting CaretPosition forces a Focus()
+                // on the RichTextBox, which is why arrow-key navigation in the
+                // outline tree used to lose focus to the editor after every
+                // keystroke.
+                if (moveCaret)
+                {
+                    var pos = para.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+                    if (pos is not null) DocEditor.CaretPosition = pos;
+                }
                 return;
             }
         }

@@ -5,7 +5,43 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.12] - 2026-06-28
+## [2.15.13] - 2026-06-29
+
+### Fixed
+
+- **File ▸ Split and Convert crashed the application.** The mode-radio
+  `Checked` event fired during XAML construction, before the dependent
+  textboxes were created — `UpdateEnablement()` NRE'd and the
+  unhandled exception terminated the app. Added a null-guard that
+  defers enablement until the visual tree is fully wired.
+- **File ▸ Page Setup crashed the application.** Same load-order race
+  inside `UnitsCombo_SelectionChanged`. Same guard fix.
+- **Auto-updater still returned 404.** The source repo is private; the
+  GitHub REST API returns 404 to anonymous HTTP for private repos, so
+  the in-app updater literally could not see any release. The updater
+  now points at a public mirror repo (`DeenadayalanMoodley/ScanMaster-releases`)
+  that holds release tags + assets only.
+- **Outline / Contents tree lost focus on arrow keys.** `ScrollToHeading`
+  set the editor's `CaretPosition`, which forces focus into the
+  RichTextBox. Now only the Enter-key path moves the caret; arrow-key
+  browsing keeps focus in the tree.
+- **System Print dialog left the menubar unresponsive.** After Print,
+  WPF didn't always restore the input chain — Alt-shortcuts and clicks
+  on the menubar were ignored until the user clicked the window. We
+  now reactivate the main window and refocus the editor on every Print
+  exit path.
+
+### Changed
+
+- **Batch dialogs (Audio + Document) added Move up / Move down.**
+  Keyboard-driven reordering for multi-select rows.
+- **Batch Document Convert always writes `<basename>.<ext>`** — dropped
+  the filename-pattern textbox (the previous default value, which is
+  also what users wanted).
+- **Print Preview** focuses the Print button on open.
+
+---
+
 
 ### Fixed
 

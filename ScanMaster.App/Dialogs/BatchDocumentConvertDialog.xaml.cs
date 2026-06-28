@@ -161,6 +161,27 @@ public partial class BatchDocumentConvertDialog : Window
 
     private void RemoveAll_Click(object sender, RoutedEventArgs e) => _items.Clear();
 
+    private void MoveUp_Click(object sender, RoutedEventArgs e)   => MoveSelection(-1);
+    private void MoveDown_Click(object sender, RoutedEventArgs e) => MoveSelection(+1);
+
+    private void MoveSelection(int delta)
+    {
+        var selected = FileList.SelectedItems.Cast<ConvertItem>().ToList();
+        if (selected.Count == 0) return;
+        var ordered = delta < 0
+            ? selected.OrderBy(i => _items.IndexOf(i))
+            : selected.OrderByDescending(i => _items.IndexOf(i));
+        foreach (var item in ordered)
+        {
+            int idx = _items.IndexOf(item);
+            int next = idx + delta;
+            if (next < 0 || next >= _items.Count) continue;
+            _items.Move(idx, next);
+        }
+        FileList.SelectedItems.Clear();
+        foreach (var item in selected) FileList.SelectedItems.Add(item);
+    }
+
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog { Title = "Choose output folder" };
@@ -187,9 +208,8 @@ public partial class BatchDocumentConvertDialog : Window
 
         _prefs.SetSetting("prefs.batch_doc_output_dir", OutputBox.Text);
 
-        string outDir  = OutputBox.Text;
-        string pattern = string.IsNullOrWhiteSpace(PatternBox.Text) ? "{name}.{ext}" : PatternBox.Text;
-        string ext     = fmt.Ext.TrimStart('.');
+        string outDir = OutputBox.Text;
+        string ext    = fmt.Ext.TrimStart('.');
 
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
@@ -219,11 +239,10 @@ public partial class BatchDocumentConvertDialog : Window
                     try
                     {
                         var doc = ImportDispatcher.ImportFile(item.FullPath);
+                        // Always keep the original filename, swapping only the
+                        // extension to the chosen output format.
                         string baseName = Path.GetFileNameWithoutExtension(item.FullPath);
-                        string fileName = pattern.Replace("{name}", baseName)
-                                                 .Replace("{ext}",  ext);
-                        if (!fileName.Contains('.')) fileName += "." + ext;
-                        string outPath = Path.Combine(outDir, Sanitize(fileName));
+                        string outPath  = Path.Combine(outDir, Sanitize(baseName) + "." + ext);
                         ExportDispatcher.ExportFile(doc, outPath);
                         Dispatcher.Invoke(() => item.Status = "Done");
                     }

@@ -130,6 +130,35 @@ public partial class BatchAudioDialog : Window
         _items.Clear();
     }
 
+    private void MoveUp_Click(object sender, RoutedEventArgs e)
+        => MoveSelection(-1);
+
+    private void MoveDown_Click(object sender, RoutedEventArgs e)
+        => MoveSelection(+1);
+
+    private void MoveSelection(int delta)
+    {
+        // Move every selected row by one slot in the requested direction.
+        // For Up we walk top-to-bottom (so an item never collides with another
+        // selected item above it); for Down we walk bottom-to-top.
+        var selected = FileList.SelectedItems.Cast<BatchAudioItem>().ToList();
+        if (selected.Count == 0) return;
+        var ordered = delta < 0
+            ? selected.OrderBy(i => _items.IndexOf(i))
+            : selected.OrderByDescending(i => _items.IndexOf(i));
+        foreach (var item in ordered)
+        {
+            int idx = _items.IndexOf(item);
+            int next = idx + delta;
+            if (next < 0 || next >= _items.Count) continue;
+            _items.Move(idx, next);
+        }
+        // Preserve the selection across the move so the user can keep pressing
+        // the button to walk a chunk through the list.
+        FileList.SelectedItems.Clear();
+        foreach (var item in selected) FileList.SelectedItems.Add(item);
+    }
+
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog { Title = "Choose output folder" };

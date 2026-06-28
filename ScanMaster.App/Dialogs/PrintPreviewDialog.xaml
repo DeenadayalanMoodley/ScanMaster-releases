@@ -7,7 +7,7 @@
 
     <DockPanel>
         <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Print Preview toolbar">
-            <Button Content="_Print…"    Click="Print_Click"   AutomationProperties.Name="Print" />
+            <Button x:Name="PrintButton" Content="_Print…" Click="Print_Click" AutomationProperties.Name="Print" />
             <Separator />
             <Button Content="◀ Pre_vious" Click="Prev_Click"  AutomationProperties.Name="Previous page" />
             <TextBlock VerticalAlignment="Center" Margin="8,0" x:Name="PageLabel" Text="Page 1 of 1" />

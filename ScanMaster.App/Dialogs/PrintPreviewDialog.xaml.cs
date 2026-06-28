@@ -37,6 +37,11 @@ public partial class PrintPreviewDialog : Window
             MessageBox.Show($"Preview error: {ex.Message}", "Print Preview",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+        // Focus the Print button on open — it's the primary action of this
+        // dialog and lets keyboard users hit Enter immediately. Dispatched at
+        // Input priority so WPF finishes its own focus-cycle first.
+        Dispatcher.BeginInvoke(new Action(() => PrintButton.Focus()),
+            System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void LoadPreview()

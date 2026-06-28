@@ -2316,8 +2316,41 @@ public partial class MainWindow : Window
     {
         var model = ActiveModel;
         if (model is null) return;
-        DocumentPrinter.Print(model.Dom, model.Title,
-            Application.Current.Resources.MergedDictionaries[0]);
+        try
+        {
+            DocumentPrinter.Print(model.Dom, model.Title,
+                Application.Current.Resources.MergedDictionaries[0]);
+        }
+        finally
+        {
+            // The system PrintDialog steals focus and doesn't always return it
+            // when it closes — leaving the menubar unresponsive to clicks and
+            // Alt-shortcuts until the user clicks the window manually. Force
+            // activation back to MainWindow so input routing resumes
+            // immediately.
+            RestoreInputFocus();
+        }
+    }
+
+    /// <summary>Re-activates the main window and moves keyboard focus into
+    /// the active editor. Called after modal Win32/system dialogs (Print,
+    /// scanner UI, etc.) that can leave Wpf's input chain in a broken state
+    /// where Alt-key menu activation no longer works.</summary>
+    private void RestoreInputFocus()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            Activate();
+            if (ActiveEditor is { } ed)
+            {
+                ed.Focus();
+                System.Windows.Input.Keyboard.Focus(ed);
+            }
+            else
+            {
+                System.Windows.Input.Keyboard.Focus(this);
+            }
+        }), System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void ShowPageSetup()

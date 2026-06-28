@@ -37,6 +37,10 @@
                             Click="Remove_Click" AutomationProperties.Name="Remove selected"/>
                     <Button Content="Remove a_ll" Width="110" Margin="0,0,0,4"
                             Click="RemoveAll_Click" AutomationProperties.Name="Remove all"/>
+                    <Button Content="Move _up" Width="110" Margin="0,0,0,4"
+                            Click="MoveUp_Click" AutomationProperties.Name="Move selected up"/>
+                    <Button Content="Move _down" Width="110" Margin="0,0,0,4"
+                            Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
                     <CheckBox x:Name="RecursiveCheck" Content="Include _subfolders"
                               Margin="0,8,0,0"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>
