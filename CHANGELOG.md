@@ -5,7 +5,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.14] - 2026-06-29
+## [2.15.15] - 2026-06-29
+
+### Fixed
+
+- **Heading-level combo could stay enabled** when "Single file no
+  chapters" was selected, despite the v2.15.14 disable logic. Replaced
+  the event-handler-driven update with a direct XAML data binding
+  (`LevelRow.IsEnabled = !SplitSingle.IsChecked` via a tiny
+  InverseBoolConverter), so the combo state is *always* in lockstep
+  with the radio — no more race window where the user's click and
+  WPF's event ordering could leave the combo enabled.
+
+### Changed
+
+- **Batch Convert to Audio** and **Batch Document Convert** file
+  lists are now plain ListView controls (no column headers / grid
+  view). Each row shows the filename; the full path is exposed via
+  tooltip and as the screen-reader name. (User reported the prior
+  GridView columns "looked like a grid, not a proper listview".)
+
+---
+
 
 ### Fixed
 

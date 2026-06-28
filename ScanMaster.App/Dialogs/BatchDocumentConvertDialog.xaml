@@ -74,18 +74,20 @@
                 </StackPanel>
                 <ListView x:Name="FileList" SelectionMode="Extended"
                           AutomationProperties.Name="Source document files">
-                    <ListView.View>
-                        <GridView>
-                            <GridViewColumn Header="File"   Width="220"
-                                            DisplayMemberBinding="{Binding Name}"/>
-                            <GridViewColumn Header="Folder" Width="240"
-                                            DisplayMemberBinding="{Binding Folder}"/>
-                            <GridViewColumn Header="Size"   Width="80"
-                                            DisplayMemberBinding="{Binding SizeText}"/>
-                            <GridViewColumn Header="Status" Width="120"
-                                            DisplayMemberBinding="{Binding Status}"/>
-                        </GridView>
-                    </ListView.View>
+                    <!--
+                        Plain ListView. Each row is "<filename> — <status>" so
+                        the user gets per-file progress without column
+                        headers. Tooltip exposes the full path.
+                    -->
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding Name}"/>
+                                <TextBlock Text="  —  " Foreground="Gray"/>
+                                <TextBlock Text="{Binding Status}" Foreground="Gray"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
                 </ListView>
             </DockPanel>
         </GroupBox>

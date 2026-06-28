@@ -45,18 +45,22 @@
                               Margin="0,8,0,0"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>
                 </StackPanel>
+                <!--
+                    Plain ListView (no GridView columns). The user reported
+                    that the previous columned layout "looks like a grid",
+                    not the simple file list they wanted. Each row shows the
+                    filename; the full path is exposed via tooltip and as the
+                    AutomationProperties.Name so screen readers can read it.
+                -->
                 <ListView x:Name="FileList" SelectionMode="Extended"
                           AutomationProperties.Name="Selected book files">
-                    <ListView.View>
-                        <GridView>
-                            <GridViewColumn Header="File"   Width="240"
-                                            DisplayMemberBinding="{Binding Name}"/>
-                            <GridViewColumn Header="Folder" Width="280"
-                                            DisplayMemberBinding="{Binding Folder}"/>
-                            <GridViewColumn Header="Size"   Width="90"
-                                            DisplayMemberBinding="{Binding SizeText}"/>
-                        </GridView>
-                    </ListView.View>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Name}"
+                                       ToolTip="{Binding FullPath}"
+                                       AutomationProperties.Name="{Binding FullPath}"/>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
                 </ListView>
             </DockPanel>
         </GroupBox>
