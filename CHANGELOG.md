@@ -5,6 +5,73 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.11] - 2026-06-28
+
+### Fixed
+
+- **Speech rate used two different scales across the app.** The status bar
+  and Save-as-Audio dialog showed words-per-minute (200, range 50–400 or
+  50–600 depending on site), while `SpeechSettingsDialog`, `SapiTagDialog`,
+  and the engines' internal state used SAPI scale (−10..+10). All
+  surfaces are now SAPI scale end-to-end: status bar shows `Rate:+3` or
+  `Rate:-5`; Preferences slider is −10..+10 with one-step ticks; Save-as-
+  Audio Rate field accepts −10..+10. Engines map internally to their
+  native ranges (Sapi5 direct, WinRT 0.5–4.0, Supertonic 0.5–3.0). A
+  one-time migration on first launch converts any legacy WPM values
+  stored in `prefs.speech_rate` (and adopts the value from
+  `prefs.speech_sapi_rate` if it was set), then deletes the dead key.
+
+- **Auto-updater always reported "you are on the latest version"** even
+  when a newer release existed. Two compounding causes:
+  - `Version.Parse("2.15.10")` returns revision = −1, while
+    `AssemblyVersion` is `2.15.10.0` (revision = 0). .NET treats −1 as
+    *less than* 0, so the equality comparison silently failed. Both
+    sides are now passed through `Normalize()` that pads to 4
+    components with `Math.Max(component, 0)`.
+  - The manual "Check for updates" path returned a misleading "you are
+    on the latest version" for *every* null return, including transient
+    network failures and stale-ignore states. The checker now returns
+    a structured `CheckResult { Status, Info, Error }` and the UI shows
+    three distinct messages: Update available → opens the dialog,
+    Up-to-date → confirms the version, Check failed → "Could not reach
+    GitHub" with the underlying error message.
+  - The manual check also clears `update.ignored_version` before
+    running, so a previous "Ignore this version" click can't silence an
+    explicit user request.
+
+- **Save-as-Audio: initial focus** lands on the Format combo when the
+  dialog opens. A new `AudioOptionsPanel.FocusFirst()` method exposes
+  the Format combo to the host dialog, and `AudioExportDialog` dispatches
+  the focus call at Input priority so it survives WPF's window-
+  activation pass (same v2.15.5 pattern as the Help/Dictionary dialogs).
+
+- **Bitrate combo was missing options.** Extended the list to ten values:
+  32 / 64 / 96 / 128 / 160 / 192 / 224 / 256 / 320 / 384 kbps.
+
+- **Output-structure radio buttons acted as three independent tab stops.**
+  Wrapped them in a `StackPanel` with `KeyboardNavigation.TabNavigation
+  ="Once"` and `DirectionalNavigation="Cycle"` — the standard WPF radio-
+  group idiom. Tab enters/exits the group once; arrow keys cycle
+  between the three options inside.
+
+- **Heading-level combo stayed a tab stop even when disabled.** Tab now
+  skips it when "Single file no chapters" is selected (the only mode
+  where heading level doesn't apply); enabled and reachable for the
+  other two output structures.
+
+### Internal
+
+- `AudioExportOptions.RateWpm` → `Rate` (still `int`, now SAPI scale).
+- `RenderVoice.RateWpm` → `Rate`. `AudioExportSupport.SapiRateToWpm`
+  deleted along with `MainWindow.WpmToSapiRate` / `SapiRateToWpm`.
+- `ISpeechEngine.SetRate(int sapiRate)` — XML doc updated; all engine
+  impls drop their WPM-conversion math (SAPI5 just clamps; WinRT and
+  Supertonic apply their native maps directly).
+- `SpeechManager.SetSapiRate` retained as a one-line forwarder to
+  `SetRate` for source compatibility.
+
+---
+
 ## [2.15.10] - 2026-06-25
 
 ### Fixed

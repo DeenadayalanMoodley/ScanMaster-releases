@@ -97,9 +97,9 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         catch { }
     }
 
-    public void SetRate(int wpm)
+    public void SetRate(int sapiRate)
     {
-        var rate = Math.Clamp((int)((wpm - 200) / 25.0), -10, 10);
+        var rate = Math.Clamp(sapiRate, -10, 10);
         _synth.Rate = rate;
         _lastRate = rate;
     }
@@ -683,17 +683,17 @@ public sealed class SpeechManager : IDisposable
     }
 
     public void SetVoice(string name)  => _active.SetVoice(name);
-    public void SetRate(int wpm)       => _active.SetRate(wpm);
-    public void SetVolume(int pct)     => _active.SetVolume(pct);
 
-    // Set SAPI rate directly (-10 … +10) without wpm conversion.
-    public void SetSapiRate(int rate)
-    {
-        if (_active is Sapi5Engine s5)
-            s5.Synth.Rate = Math.Clamp(rate, -10, 10);
-        else
-            _active.SetRate((int)((rate + 10) / 20.0 * 350 + 50));
-    }
+    /// <summary>Sets speaking rate on the SAPI scale (−10 to +10, 0 = normal).
+    /// Underlying engines map this to their native ranges (Sapi5 uses it
+    /// directly; WinRT → 0.5–4.0 SpeakingRate; Supertonic → 0.5–3.0 speed).</summary>
+    public void SetRate(int sapiRate) => _active.SetRate(sapiRate);
+    public void SetVolume(int pct)    => _active.SetVolume(pct);
+
+    /// <summary>Legacy alias for <see cref="SetRate(int)"/> — both now take
+    /// SAPI scale (−10 to +10). Retained for source compatibility with code
+    /// that called SetSapiRate when SetRate used to take WPM.</summary>
+    public void SetSapiRate(int rate) => _active.SetRate(rate);
 
     public Task SpeakAsync(string text,     CancellationToken ct = default) => _active.SpeakAsync(text, ct);
     public Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> blocks,

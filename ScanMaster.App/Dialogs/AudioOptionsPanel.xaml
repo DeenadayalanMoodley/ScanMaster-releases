@@ -23,22 +23,30 @@
                       AutomationProperties.Name="Bitrate"/>
         </Grid>
 
-        <!-- Split mode -->
+        <!-- Split mode. The three radios are wrapped in a StackPanel that
+             behaves as ONE tab stop (KeyboardNavigation.TabNavigation="Once")
+             with arrow keys moving between radios (DirectionalNavigation
+             ="Cycle") — the standard WPF radio-group pattern. Without these
+             attached properties each radio is its own tab stop, which the
+             user found confusing. -->
         <GroupBox Header="Output structure" Margin="0,4"
                   AutomationProperties.Name="Output structure">
             <StackPanel Margin="4">
-                <RadioButton x:Name="SplitSeparate" GroupName="Split"
-                             Content="Separate files, split by _heading level"
-                             Checked="Split_Changed"
-                             AutomationProperties.Name="Separate files split by heading level"/>
-                <RadioButton x:Name="SplitChapters" GroupName="Split" IsChecked="True"
-                             Content="Single file with _chapter markers"
-                             Checked="Split_Changed" Margin="0,4,0,0"
-                             AutomationProperties.Name="Single file with chapter markers"/>
-                <RadioButton x:Name="SplitSingle" GroupName="Split"
-                             Content="Single file, _no chapters"
-                             Checked="Split_Changed" Margin="0,4,0,0"
-                             AutomationProperties.Name="Single file no chapters"/>
+                <StackPanel KeyboardNavigation.TabNavigation="Once"
+                            KeyboardNavigation.DirectionalNavigation="Cycle">
+                    <RadioButton x:Name="SplitSeparate" GroupName="Split"
+                                 Content="Separate files, split by _heading level"
+                                 Checked="Split_Changed"
+                                 AutomationProperties.Name="Separate files split by heading level"/>
+                    <RadioButton x:Name="SplitChapters" GroupName="Split" IsChecked="True"
+                                 Content="Single file with _chapter markers"
+                                 Checked="Split_Changed" Margin="0,4,0,0"
+                                 AutomationProperties.Name="Single file with chapter markers"/>
+                    <RadioButton x:Name="SplitSingle" GroupName="Split"
+                                 Content="Single file, _no chapters"
+                                 Checked="Split_Changed" Margin="0,4,0,0"
+                                 AutomationProperties.Name="Single file no chapters"/>
+                </StackPanel>
                 <StackPanel Orientation="Horizontal" Margin="20,6,0,0">
                     <Label Content="Heading _level:" VerticalAlignment="Center"
                            Target="{Binding ElementName=LevelCombo}"/>
@@ -76,11 +84,11 @@
                     <ComboBox Grid.Row="0" Grid.Column="3" x:Name="VoiceCombo" Margin="4,0,0,0"
                               AutomationProperties.Name="Voice"/>
 
-                    <Label Grid.Row="1" Grid.Column="0" Content="_Rate (wpm):" VerticalAlignment="Center"
+                    <Label Grid.Row="1" Grid.Column="0" Content="_Rate (-10..+10):" VerticalAlignment="Center"
                            Margin="0,6,0,0" Target="{Binding ElementName=RateBox}"/>
-                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="RateBox" Text="200" Margin="4,6,16,0"
+                    <TextBox Grid.Row="1" Grid.Column="1" x:Name="RateBox" Text="0" Margin="4,6,16,0"
                              HorizontalAlignment="Left" Width="80"
-                             AutomationProperties.Name="Rate words per minute"/>
+                             AutomationProperties.Name="Rate, negative ten is slowest, zero is normal, positive ten is fastest"/>
                     <Label Grid.Row="1" Grid.Column="2" Content="V_olume (%):" VerticalAlignment="Center"
                            Margin="0,6,0,0" Target="{Binding ElementName=VolumeBox}"/>
                     <TextBox Grid.Row="1" Grid.Column="3" x:Name="VolumeBox" Text="100" Margin="4,6,0,0"

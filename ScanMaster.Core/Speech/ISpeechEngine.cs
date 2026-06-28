@@ -50,7 +50,13 @@ public interface ISpeechEngine
 
     IReadOnlyList<VoiceInfo> GetVoices();
     void SetVoice(string name);
-    void SetRate(int wordsPerMinute);
+
+    /// <summary>Sets the speaking rate on the SAPI scale: −10 (slowest) to
+    /// +10 (fastest), 0 = normal. WinRT and Supertonic engines internally
+    /// map this to their native ranges (0.5–4.0 and 0.5–3.0 respectively);
+    /// SAPI5 uses it directly. Values outside the range are clamped.</summary>
+    void SetRate(int sapiRate);
+
     void SetVolume(int percent);
 
     Task SpeakAsync(string text, CancellationToken ct = default);

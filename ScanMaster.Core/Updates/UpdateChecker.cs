@@ -25,6 +25,14 @@ public sealed record UpdateInfo(
     string? InstallerUrl,
     string? ZipUrl);
 
+/// <summary>Distinguishes "no update because we are current" from "could
+/// not check (network failure, rate limit, etc.)" — the v2.15.10 manual
+/// check conflated these into a single misleading "you are on the latest
+/// version" message.</summary>
+public enum CheckStatus { UpToDate, UpdateAvailable, CheckFailed }
+
+public sealed record CheckResult(CheckStatus Status, UpdateInfo? Info, string? Error);
+
 public static class UpdateChecker
 {
     public const string LatestReleaseApi =
@@ -54,14 +62,35 @@ public static class UpdateChecker
     private static Version? GetIgnored(PreferencesDb prefs)
         => Version.TryParse(prefs.GetSetting(IgnoredKey) ?? "", out var v) ? v : null;
 
-    /// <summary>Returns the latest release if it is strictly newer than the
-    /// currently running version AND not on the user's ignore list. Honors the
-    /// 24h throttle unless <paramref name="force"/> is true.</summary>
+    /// <summary>Pads a Version to 4 components so 2.15.10 (revision = -1)
+    /// compares equal to 2.15.10.0 instead of less-than. Without this,
+    /// `Version.Parse("2.15.10") &lt;= AssemblyVersion("2.15.10.0")` was
+    /// TRUE, suppressing legitimate updates of equal semantic version
+    /// (the bug behind v2.15.10's "always says latest" report).</summary>
+    private static Version Normalize(Version v) =>
+        new(v.Major, v.Minor, Math.Max(v.Build, 0), Math.Max(v.Revision, 0));
+
+    /// <summary>Legacy entry point kept for source compat — returns the
+    /// UpdateInfo when one is available, null otherwise. Prefer
+    /// <see cref="CheckResultAsync"/> which distinguishes UpToDate from
+    /// CheckFailed.</summary>
     public static async Task<UpdateInfo?> CheckAsync(PreferencesDb prefs, bool force,
         CancellationToken ct = default)
     {
+        var result = await CheckResultAsync(prefs, force, ct).ConfigureAwait(false);
+        return result.Info;
+    }
+
+    /// <summary>Returns a structured result with UpToDate / UpdateAvailable /
+    /// CheckFailed status. Honors the 24h throttle unless
+    /// <paramref name="force"/> is true; manual (force) checks also bypass
+    /// the ignored-version filter so a previous Ignore-this-version click
+    /// can't silence the user's explicit ask.</summary>
+    public static async Task<CheckResult> CheckResultAsync(PreferencesDb prefs, bool force,
+        CancellationToken ct = default)
+    {
         if (!force && TimeSinceLastCheck(prefs) < TimeSpan.FromHours(24))
-            return null;
+            return new CheckResult(CheckStatus.UpToDate, null, null);
 
         try
         {
@@ -79,15 +108,21 @@ public static class UpdateChecker
             var body = root.TryGetProperty("body", out var b) ? (b.GetString() ?? "") : "";
 
             var stripped = tag.TrimStart('v', 'V');
-            if (!Version.TryParse(stripped, out var releaseVer)) return null;
+            if (!Version.TryParse(stripped, out var releaseVerRaw))
+                return new CheckResult(CheckStatus.CheckFailed,
+                    null, $"GitHub returned an unparseable tag: '{tag}'.");
 
-            var current = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0);
-            if (releaseVer <= current) return null;
+            var releaseVer = Normalize(releaseVerRaw);
+            var current    = Normalize(System.Reflection.Assembly.GetExecutingAssembly()
+                                            .GetName().Version ?? new Version(0, 0));
+            if (releaseVer <= current)
+                return new CheckResult(CheckStatus.UpToDate, null, null);
 
             // Respect user's "ignore this version" choice (unless they ran a
             // manual check — manual overrides ignore).
-            if (!force && GetIgnored(prefs) is { } ignored && ignored == releaseVer)
-                return null;
+            if (!force && GetIgnored(prefs) is { } ignoredRaw &&
+                Normalize(ignoredRaw) == releaseVer)
+                return new CheckResult(CheckStatus.UpToDate, null, null);
 
             string? installerUrl = null;
             string? zipUrl = null;
@@ -106,12 +141,15 @@ public static class UpdateChecker
                 }
             }
 
-            return new UpdateInfo(releaseVer, tag, body, installerUrl, zipUrl);
+            var info = new UpdateInfo(releaseVer, tag, body, installerUrl, zipUrl);
+            return new CheckResult(CheckStatus.UpdateAvailable, info, null);
         }
-        catch
+        catch (Exception ex)
         {
-            // Network failure, GitHub rate limit, or malformed JSON — silent.
-            return null;
+            // Network failure, GitHub rate limit, or malformed JSON — surface
+            // the message so the UI can show "couldn't check" instead of the
+            // misleading "you are on the latest version".
+            return new CheckResult(CheckStatus.CheckFailed, null, ex.Message);
         }
     }
 }

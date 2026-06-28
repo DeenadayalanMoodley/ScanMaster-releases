@@ -16,6 +16,13 @@ public partial class AudioExportDialog : Window
         InitializeComponent();
         HelpDialog.BindF1(this, "audio_export");
         Options.Initialize(speech, prefs);
+        // Land keyboard focus on Format combo so the user can immediately
+        // pick a format without tabbing. Dispatched at Input priority so
+        // the focus survives WPF's window-activation pass (the same
+        // v2.15.5 pattern used by Help/Dictionary/Update dialogs).
+        Loaded += (_, __) => Dispatcher.BeginInvoke(
+            new System.Action(() => Options.FocusFirst()),
+            System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void Ok_Click(object sender, RoutedEventArgs e)

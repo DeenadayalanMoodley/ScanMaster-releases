@@ -31,8 +31,9 @@ using ScanMaster.Core.Dom;
 
 namespace ScanMaster.Core.Audio;
 
-/// <summary>Engine + voice + rate/volume used to render one block.</summary>
-public readonly record struct RenderVoice(string Engine, string? Voice, int RateWpm, int Volume);
+/// <summary>Engine + voice + rate/volume used to render one block. Rate is
+/// SAPI scale (−10 to +10, 0 = normal) — engines map internally.</summary>
+public readonly record struct RenderVoice(string Engine, string? Voice, int Rate, int Volume);
 
 /// <summary>The five concrete knobs derived from one AudioExportPriority.</summary>
 public readonly record struct PriorityTuning(
@@ -100,7 +101,7 @@ public sealed class AudioExporter
                     {
                         var rv = voiceFor(block);
                         var renderer = GetRenderer(renderers, rv.Engine, tuning.OnnxThreads);
-                        var audio = renderer.Render(text, rv.Voice, rv.RateWpm, rv.Volume, ct);
+                        var audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
                         if (audio.Samples.Length > 0)
                             samples.AddRange(WavCodec.Resample(audio.Samples, audio.SampleRate, _rate));
 

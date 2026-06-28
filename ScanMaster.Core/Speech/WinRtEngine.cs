@@ -63,9 +63,11 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
         if (voice is not null) _synth.Voice = voice;
     }
 
-    public void SetRate(int wpm)
+    public void SetRate(int sapiRate)
     {
-        _rate = Math.Clamp(wpm / 200.0, 0.5, 4.0);
+        // Map SAPI -10..+10 to WinRT SpeakingRate 0.5..4.0 (0 → 1.0 = normal).
+        var clamped = Math.Clamp(sapiRate, -10, 10);
+        _rate = 0.5 + (clamped + 10) / 20.0 * 3.5;
         _synth.Options.SpeakingRate = _rate;
     }
 
@@ -144,7 +146,7 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
                 if (seg.VoiceOverride is not null) SetVoice(seg.VoiceOverride);
                 else                                _synth.Voice = defaultVoice;
                 if (seg.SapiRate is not null)
-                    SetRate(SapiRateToWpm(seg.SapiRate.Value));
+                    SetRate(seg.SapiRate.Value);
                 else
                 {
                     _rate = defaultRate;
@@ -160,9 +162,6 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
             _synth.Options.SpeakingRate = _rate;
         }
     }
-
-    private static int SapiRateToWpm(int sapiRate)
-        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
 
     private readonly record struct StyledSegment(string Text, int GlobalOffset,
                                                   string? VoiceOverride, int? SapiRate);

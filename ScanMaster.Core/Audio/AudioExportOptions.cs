@@ -66,7 +66,10 @@ public sealed record AudioExportOptions
     // Single-voice settings (used when UsePerStyleProfile is false).
     public string Engine  { get; init; } = "sapi5";
     public string? Voice  { get; init; }
-    public int    RateWpm { get; init; } = 200;
+    /// <summary>Speaking rate on the SAPI scale: −10 (slowest) to +10
+    /// (fastest), 0 = normal. Renamed from <c>RateWpm</c> in v2.15.11 —
+    /// the whole rate plumbing now speaks SAPI scale end-to-end.</summary>
+    public int    Rate    { get; init; }
     public int    Volume  { get; init; } = 100;
 
     /// <summary>Encoder bitrate for lossy formats, e.g. "128k".</summary>

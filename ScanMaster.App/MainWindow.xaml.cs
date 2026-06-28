@@ -64,7 +64,8 @@ public partial class MainWindow : Window
     private Task?                       _stopTask;
     private FindReplaceDialog?          _findDlg;
     private string _navigationTarget = "Page";
-    private int _speechRate   = 200;
+    // SAPI scale: −10..+10, 0 = normal. Persisted as prefs.speech_rate.
+    private int _speechRate   = 0;
     private int _speechVolume = 100;
     private int _speechPitch  = 0;
     private string _activeTemplate = "default";
@@ -440,24 +441,18 @@ public partial class MainWindow : Window
         // Build the spell checker from the saved language (default English).
         ReloadSpellChecker();
 
-        // Apply saved speech settings
-        _speechRate   = _prefs.GetSettingInt("prefs.speech_rate",   200);
+        // Apply saved speech settings. One-time migration from the pre-v2.15.11
+        // dual-key scheme (prefs.speech_rate stored WPM + prefs.speech_sapi_rate
+        // stored SAPI scale): if speech_rate is outside [-10,+10] it's legacy
+        // WPM and we convert; if speech_sapi_rate exists we adopt it and drop
+        // the dead key so future reads see only the SAPI value.
+        _speechRate   = MigrateSpeechRatePrefIfNeeded();
         _speechVolume = _prefs.GetSettingInt("prefs.speech_volume",  100);
         var engine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
         _speech.UseEngine(engine);
         var savedVoice = _prefs.GetSetting("prefs.voice");
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
-        var savedSapiRateRaw = _prefs.GetSetting("prefs.speech_sapi_rate");
-        if (engine.Equals("sapi5", StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(savedSapiRateRaw, out var savedSapiRate))
-        {
-            _speech.SetSapiRate(savedSapiRate);
-            _speechRate = SapiRateToWpm(savedSapiRate);
-        }
-        else
-        {
-            _speech.SetRate(_speechRate);
-        }
+        _speech.SetRate(_speechRate);
         _speech.SetVolume(_speechVolume);
         var savedGran = (ScanMaster.Core.Speech.SpeechChunkGranularity)
             _prefs.GetSettingInt("prefs.speech_chunk_granularity",
@@ -2174,14 +2169,8 @@ public partial class MainWindow : Window
         var dlg = new SpeechSettingsDialog(_prefs, _speech, styleNames) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
-            var engine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
-            var savedSapiRateRaw = _prefs.GetSetting("prefs.speech_sapi_rate");
-            if (engine.Equals("sapi5", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(savedSapiRateRaw, out var savedSapiRate))
-                _speechRate = SapiRateToWpm(savedSapiRate);
-            else
-                _speechRate = _prefs.GetSettingInt("prefs.speech_rate", 200);
-
+            // SpeechSettingsDialog persists prefs.speech_rate on the SAPI scale.
+            _speechRate   = Math.Clamp(_prefs.GetSettingInt("prefs.speech_rate", 0), -10, 10);
             _speechVolume = _prefs.GetSettingInt("prefs.speech_volume", 100);
             UpdateSpeechStatus();
         }
@@ -2782,11 +2771,11 @@ public partial class MainWindow : Window
 
     private void SetAbsoluteSpeechRate()
     {
-        var dlg = new Dialogs.InputDialog("Enter speech rate (50–400 wpm):", "Set Rate",
-            _speechRate.ToString());
+        var dlg = new Dialogs.InputDialog("Enter speech rate (−10 to +10, 0 = normal):",
+            "Set Rate", _speechRate.ToString());
         if (dlg.ShowDialog() == true && int.TryParse(dlg.Value, out var v))
         {
-            _speechRate = Math.Clamp(v, 50, 400);
+            _speechRate = Math.Clamp(v, -10, 10);
             _speech.SetRate(_speechRate);
             _prefs.SetSetting("prefs.speech_rate", _speechRate.ToString());
             UpdateSpeechStatus();
@@ -2878,26 +2867,43 @@ public partial class MainWindow : Window
 
     private async void CheckForUpdatesManual()
     {
-        // Manual check — bypasses the 24h throttle and the ignore-version filter.
+        // Manual check — bypasses the 24h throttle. Clear any stale ignore
+        // first: an "Ignore this version" click from a previous session
+        // should never silence an explicit user request.
+        _prefs.SetSetting("update.ignored_version", "");
+
         Mouse.OverrideCursor = Cursors.Wait;
-        ScanMaster.Core.Updates.UpdateInfo? info = null;
+        ScanMaster.Core.Updates.CheckResult result;
         try
         {
-            info = await ScanMaster.Core.Updates.UpdateChecker
-                .CheckAsync(_prefs, force: true);
+            result = await ScanMaster.Core.Updates.UpdateChecker
+                .CheckResultAsync(_prefs, force: true);
         }
         finally { Mouse.OverrideCursor = null; }
 
-        if (info is null)
+        var current = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        switch (result.Status)
         {
-            var current = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            MessageBox.Show(this,
-                $"You are on the latest version (v{current}).",
-                "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            case ScanMaster.Core.Updates.CheckStatus.UpdateAvailable when result.Info is not null:
+                var dlg = new Dialogs.UpdateDialog(_prefs, result.Info) { Owner = this };
+                dlg.Show();
+                break;
+
+            case ScanMaster.Core.Updates.CheckStatus.UpToDate:
+                MessageBox.Show(this,
+                    $"You are on the latest version (v{current}).",
+                    "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Information);
+                break;
+
+            case ScanMaster.Core.Updates.CheckStatus.CheckFailed:
+            default:
+                MessageBox.Show(this,
+                    "Could not reach GitHub to check for updates. " +
+                    "Check your internet connection and try again.\n\n" +
+                    (result.Error ?? string.Empty),
+                    "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Warning);
+                break;
         }
-        var dlg = new Dialogs.UpdateDialog(_prefs, info) { Owner = this };
-        dlg.Show();
     }
 
     private ScannerDiagnosticsDialog? _scanDiagDlg;
@@ -4222,37 +4228,30 @@ public partial class MainWindow : Window
     // Speech Rate / Volume
     // -----------------------------------------------------------------
 
+    // Speech rate is stored, displayed, and applied on the SAPI scale
+    // (−10..+10, 0 = normal) end-to-end. Engines map this to their native
+    // ranges internally (SAPI5 direct, WinRT 0.5–4.0, Supertonic 0.5–3.0).
+
     private void AdjustSpeechRate(int delta)
     {
-        _speechRate = Math.Clamp(_speechRate + delta, 50, 400);
+        _speechRate = Math.Clamp(_speechRate + delta, -10, 10);
         ApplyRateToSpeechAndPrefs(_speechRate);
         UpdateSpeechStatus();
     }
 
     private void ResetSpeechRate()
     {
-        _speechRate = 200;
+        _speechRate = 0;
         ApplyRateToSpeechAndPrefs(_speechRate);
         UpdateSpeechStatus();
     }
 
-    private void ApplyRateToSpeechAndPrefs(int wpm)
+    private void ApplyRateToSpeechAndPrefs(int sapiRate)
     {
-        _speech.SetRate(wpm);
-        _prefs.SetSetting("prefs.speech_rate", wpm.ToString());
-
-        var activeEngine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
-        if (activeEngine.Equals("sapi5", StringComparison.OrdinalIgnoreCase))
-            _prefs.SetSetting("prefs.speech_sapi_rate", WpmToSapiRate(wpm));
-    }
-
-    private static int SapiRateToWpm(int sapiRate)
-        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
-
-    private static int WpmToSapiRate(int wpm)
-    {
-        int clamped = Math.Clamp(wpm, 50, 400);
-        return Math.Clamp((int)Math.Round((clamped - 50) / 350.0 * 20.0 - 10.0), -10, 10);
+        _speech.SetRate(sapiRate);
+        _prefs.SetSetting("prefs.speech_rate", sapiRate.ToString());
+        // prefs.speech_sapi_rate is no longer used — single source of truth
+        // is prefs.speech_rate, always on the SAPI scale.
     }
 
     private void AdjustSpeechVolume(int delta)
@@ -4272,7 +4271,38 @@ public partial class MainWindow : Window
     }
 
     private void UpdateSpeechStatus()
-        => StatusSpeech.Text = $"Rate:{_speechRate}  Vol:{_speechVolume}%";
+        => StatusSpeech.Text = $"Rate:{_speechRate:+#;-#;0}  Vol:{_speechVolume}%";
+
+    /// <summary>One-time migration of the pre-v2.15.11 speech-rate storage scheme:
+    /// reads prefs.speech_rate (was WPM) and prefs.speech_sapi_rate (the SAPI
+    /// scale value when SAPI5 was active), and rewrites prefs.speech_rate as
+    /// the single source of truth on the SAPI scale (−10..+10). The legacy
+    /// SAPI key is removed so future reads see only one value.</summary>
+    private int MigrateSpeechRatePrefIfNeeded()
+    {
+        // If prefs.speech_sapi_rate exists, it was the canonical SAPI value
+        // for SAPI5 — prefer it and clear the dead key.
+        var sapiRaw = _prefs.GetSetting("prefs.speech_sapi_rate");
+        if (sapiRaw is not null && int.TryParse(sapiRaw, out var sapiVal))
+        {
+            sapiVal = Math.Clamp(sapiVal, -10, 10);
+            _prefs.SetSetting("prefs.speech_rate", sapiVal.ToString());
+            _prefs.SetSetting("prefs.speech_sapi_rate", "");
+            return sapiVal;
+        }
+        // Otherwise read prefs.speech_rate. If it's already in [-10,+10],
+        // it's a SAPI value. If it's outside that range, it's a legacy WPM
+        // value (50–600 in older builds) — convert and rewrite.
+        var raw = _prefs.GetSetting("prefs.speech_rate");
+        if (raw is null) return 0;
+        if (!int.TryParse(raw, out var v)) return 0;
+        if (v >= -10 && v <= 10) return v;
+        // Legacy WPM → SAPI: invert (sapi-1..+1 -> wpm 175..225) approximately
+        // using the previous (wpm-200)/25 formula. Clamp the result.
+        int converted = Math.Clamp((v - 200) / 25, -10, 10);
+        _prefs.SetSetting("prefs.speech_rate", converted.ToString());
+        return converted;
+    }
 
     // -----------------------------------------------------------------
     // Page management

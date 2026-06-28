@@ -9,26 +9,27 @@ namespace ScanMaster.App.Dialogs;
 /// the single-document and batch audio exporters.</summary>
 public static class AudioExportSupport
 {
-    /// <summary>Builds a resolver that maps each block to an engine/voice/rate/volume.
-    /// In single-voice mode every block uses the options' engine/voice; in per-style
-    /// mode it consults the active speech profile and its element styles.</summary>
+    /// <summary>Builds a resolver that maps each block to an
+    /// engine/voice/rate/volume. Rates flow through as SAPI scale (−10..+10)
+    /// — the engines accept that natively (Sapi5 directly; WinRT and
+    /// Supertonic map to their native speed ranges internally).</summary>
     public static Func<Block, RenderVoice> BuildResolver(AudioExportOptions opt, PreferencesDb prefs)
     {
         if (!opt.UsePerStyleProfile)
         {
-            var fixedVoice = new RenderVoice(opt.Engine, opt.Voice, opt.RateWpm, opt.Volume);
+            var fixedVoice = new RenderVoice(opt.Engine, opt.Voice, opt.Rate, opt.Volume);
             return _ => fixedVoice;
         }
 
         var profile = prefs.GetActiveSpeechProfile();
         if (profile is null)
         {
-            var fixedVoice = new RenderVoice(opt.Engine, opt.Voice, opt.RateWpm, opt.Volume);
+            var fixedVoice = new RenderVoice(opt.Engine, opt.Voice, opt.Rate, opt.Volume);
             return _ => fixedVoice;
         }
 
         string engine       = NormalizeEngine(profile.Engine);
-        int    profileRate  = SapiRateToWpm(profile.Rate);
+        int    profileRate  = profile.Rate;
         int    profileVol   = profile.Volume <= 0 ? 100 : profile.Volume;
         int    profileId    = profile.Id;
         string defaultVoice = profile.Voice;
@@ -37,14 +38,11 @@ public static class AudioExportSupport
         {
             var es = prefs.GetElementSpeechStyle(profileId, block.Style);
             string? voice = es is not null && !string.IsNullOrEmpty(es.VoiceId) ? es.VoiceId : defaultVoice;
-            int rate = es is not null && es.Rate != 0 ? SapiRateToWpm(es.Rate) : profileRate;
+            int rate = es is not null && es.Rate != 0 ? es.Rate : profileRate;
             int vol  = es is not null ? (es.Volume <= 0 ? profileVol : es.Volume) : profileVol;
             return new RenderVoice(engine, voice, rate, vol);
         };
     }
-
-    /// <summary>SAPI rate scale (−10…+10) → words per minute, matching Sapi5Engine.SetRate.</summary>
-    public static int SapiRateToWpm(int sapiRate) => Math.Clamp(200 + sapiRate * 25, 50, 600);
 
     public static string NormalizeEngine(string? engine) => engine?.ToLowerInvariant() switch
     {

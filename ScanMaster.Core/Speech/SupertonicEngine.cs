@@ -133,8 +133,12 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         _style     = null;   // reload on next synthesis
     }
 
-    public void SetRate(int wpm)
-        => _speed = Math.Clamp(wpm / 200.0f * 1.05f, 0.5f, 3.0f);
+    public void SetRate(int sapiRate)
+    {
+        // Map SAPI -10..+10 to Supertonic speed 0.5..3.0 (0 → 1.25 ≈ neutral).
+        var clamped = Math.Clamp(sapiRate, -10, 10);
+        _speed = (float)(0.5 + (clamped + 10) / 20.0 * 2.5);
+    }
 
     /// <summary>
     /// Loads the ONNX models and voice style on a background thread so the
@@ -284,7 +288,7 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
                     _style     = null;
                 }
                 _speed = seg.SapiRate is not null
-                    ? Math.Clamp(SapiRateToWpm(seg.SapiRate.Value) / 200.0f * 1.05f, 0.5f, 3.0f)
+                    ? (float)(0.5 + (Math.Clamp(seg.SapiRate.Value, -10, 10) + 10) / 20.0 * 2.5)
                     : defaultSpeed;
                 await SpeakAsync(seg.Text, ct).ConfigureAwait(false);
             }
@@ -299,9 +303,6 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
             _speed = defaultSpeed;
         }
     }
-
-    private static int SapiRateToWpm(int sapiRate)
-        => (int)((Math.Clamp(sapiRate, -10, 10) + 10) / 20.0 * 350 + 50);
 
     private readonly record struct StyledSegment(string Text, int GlobalOffset,
                                                   string? VoiceOverride, int? SapiRate);

@@ -33,6 +33,15 @@ public partial class AudioOptionsPanel : UserControl
         InitializeComponent();
     }
 
+    /// <summary>Moves keyboard focus to the Format combo — the natural
+    /// starting point of the dialog. Called by AudioExportDialog and
+    /// BatchAudioDialog from their Loaded handlers.</summary>
+    public void FocusFirst()
+    {
+        FormatCombo.Focus();
+        System.Windows.Input.Keyboard.Focus(FormatCombo);
+    }
+
     public void Initialize(SpeechManager speech, PreferencesDb prefs)
     {
         _prefs = prefs;
@@ -40,9 +49,19 @@ public partial class AudioOptionsPanel : UserControl
         FormatCombo.ItemsSource = Enum.GetValues<AudioFormat>().Cast<AudioFormat>().ToList();
         FormatCombo.SelectedItem = AudioFormat.Mp3;
 
-        // Bitrates
-        BitrateCombo.ItemsSource = new[] { "64k", "96k", "128k", "192k", "256k", "320k" };
+        // Bitrates — covers the full range users typically expect:
+        // 32 kbps for voice-only AM-radio quality at the low end, up to
+        // 384 kbps for archival podcast quality.
+        BitrateCombo.ItemsSource = new[]
+        {
+            "32k", "64k", "96k", "128k", "160k", "192k", "224k", "256k", "320k", "384k"
+        };
         BitrateCombo.SelectedItem = "128k";
+
+        // Seed Rate field from the user's current SAPI rate so the export
+        // matches what they hear at the editor caret by default.
+        RateBox.Text = Math.Clamp(prefs.GetSettingInt("prefs.speech_rate", 0), -10, 10).ToString();
+        VolumeBox.Text = Math.Clamp(prefs.GetSettingInt("prefs.speech_volume", 100), 0, 100).ToString();
 
         // Heading levels
         LevelCombo.ItemsSource = Enumerable.Range(1, 6).ToList();
@@ -115,7 +134,10 @@ public partial class AudioOptionsPanel : UserControl
     public AudioExportOptions BuildOptions()
     {
         int level  = LevelCombo.SelectedItem is int l ? l : 1;
-        int rate   = int.TryParse(RateBox.Text, out var r) ? Math.Clamp(r, 50, 600) : 200;
+        // Rate is SAPI scale (-10..+10) end-to-end as of v2.15.11. Old WPM
+        // values typed by a user (e.g. 200) get clamped to 10 — close enough
+        // to the previous maximum to be obviously wrong if it sneaks in.
+        int rate   = int.TryParse(RateBox.Text, out var r) ? Math.Clamp(r, -10, 10) : 0;
         int volume = int.TryParse(VolumeBox.Text, out var v) ? Math.Clamp(v, 0, 100) : 100;
 
         return new AudioExportOptions
@@ -126,7 +148,7 @@ public partial class AudioOptionsPanel : UserControl
             UsePerStyleProfile = UsePerStyle,
             Engine             = NormalizeEngine(EngineCombo.SelectedItem as string ?? "SAPI5"),
             Voice              = VoiceCombo.SelectedItem as string,
-            RateWpm            = rate,
+            Rate               = rate,
             Volume             = volume,
             Bitrate            = BitrateCombo.SelectedItem as string ?? "128k",
             Priority           = SelectedPriority,
@@ -192,8 +214,12 @@ public partial class AudioOptionsPanel : UserControl
     {
         if (SingleVoiceGrid == null) return;
         SingleVoiceGrid.IsEnabled = PerStyleCheck.IsChecked != true;
-        // Heading level only applies when there are chapters/splits.
+        // Heading level only applies for "Separate files by heading" and
+        // "Single file with chapter markers" — disabled for "Single file
+        // no chapters". Sync IsTabStop so Tab skips the dead control
+        // instead of stopping on it.
         LevelCombo.IsEnabled = SplitSingle.IsChecked != true;
+        LevelCombo.IsTabStop = LevelCombo.IsEnabled;
     }
 
     private void UpdateFfmpegWarning()

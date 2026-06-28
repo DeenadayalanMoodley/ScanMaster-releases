@@ -617,11 +617,11 @@ public partial class PreferencesDialog : Window
         AutomationProperties.SetName(_voiceCombo, "Voice");
         p.Children.Add(_voiceCombo);
 
-        p.Children.Add(L("_Rate (words per minute):"));
-        _rateSlider = new Slider { Minimum=50, Maximum=400, Value=200, Width=300, HorizontalAlignment=HorizontalAlignment.Left, TickFrequency=50, IsSnapToTickEnabled=true, Margin=Gap };
-        AutomationProperties.SetName(_rateSlider, "Speech rate");
-        _rateLabel  = new TextBlock { Text="200 wpm", Margin=Gap };
-        _rateSlider.ValueChanged += (_, e) => _rateLabel.Text = $"{(int)e.NewValue} wpm";
+        p.Children.Add(L("_Rate (−10 = slowest, 0 = normal, +10 = fastest):"));
+        _rateSlider = new Slider { Minimum=-10, Maximum=10, Value=0, Width=300, HorizontalAlignment=HorizontalAlignment.Left, TickFrequency=1, IsSnapToTickEnabled=true, Margin=Gap };
+        AutomationProperties.SetName(_rateSlider, "Speech rate, negative ten is slowest, zero is normal, positive ten is fastest");
+        _rateLabel  = new TextBlock { Text="0", Margin=Gap };
+        _rateSlider.ValueChanged += (_, e) => _rateLabel.Text = ((int)e.NewValue).ToString("+#;-#;0");
         p.Children.Add(_rateSlider);
         p.Children.Add(_rateLabel);
 
@@ -1033,7 +1033,7 @@ public partial class PreferencesDialog : Window
         SelectComboByTag(_chunkGranCombo,
             _db.GetSettingInt("prefs.speech_chunk_granularity", 4).ToString());
         PopulateVoices();
-        _rateSlider.Value   = _db.GetSettingInt("prefs.speech_rate",   200);
+        _rateSlider.Value   = Math.Clamp(_db.GetSettingInt("prefs.speech_rate", 0), -10, 10);
         _volumeSlider.Value = _db.GetSettingInt("prefs.speech_volume", 100);
         _readOnMove.IsChecked      = _db.GetSettingBool("prefs.speech_read_on_move", false);
         _pauseSentenceBox.Text     = _db.GetSettingInt("prefs.speech_pause_sentence",   0).ToString();
