@@ -1,6 +1,7 @@
 <Window x:Class="ScanMaster.App.Dialogs.BatchDocumentConvertDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
         Title="Batch Document Convert" Width="800" Height="660"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         MinWidth="680" MinHeight="560"
@@ -71,25 +72,11 @@
                             <Button TabIndex="7" Content="Move _Down" Width="120" Margin="0,0,0,4"
                                     Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
                         </StackPanel>
-                        <ListView TabIndex="1" x:Name="FileList" SelectionMode="Extended"
-                                  AutomationProperties.Name="Source document files">
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock>
-                                        <Run Text="{Binding Name, Mode=OneWay}"/>
-                                        <Run Text=" — " Foreground="Gray"/>
-                                        <Run Text="{Binding Status, Mode=OneWay}" Foreground="Gray"/>
-                                    </TextBlock>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                            <ListView.ItemContainerStyle>
-                                <Style TargetType="ListViewItem">
-                                    <Setter Property="ToolTip" Value="{Binding FullPath}"/>
-                                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
-                                    <Setter Property="AutomationProperties.HelpText" Value="{Binding Status}"/>
-                                </Style>
-                            </ListView.ItemContainerStyle>
-                        </ListView>
+                        <!-- Native Win32 SysListView32 hosted via WindowsFormsHost.
+                             Columns + items wired up in code-behind through the
+                             NativeListView<T> helper. -->
+                        <wfi:WindowsFormsHost TabIndex="1" x:Name="FileListHost"
+                                              AutomationProperties.Name="Source document files"/>
                     </DockPanel>
 
                     <!-- Output Folder: editable combo (history) + Browse -->

@@ -157,7 +157,7 @@ ScanMaster.Core/            Core library (DOM, import/export, scanning, OCR, spe
   Export/                   Format exporters (SMDX, DOCX, EPUB, HTML, RTF, MD, PDF, ODT)
   Scanning/                 Scanner backends (WIA, eSCL, TWAIN)
   Ocr/                      OCR engines (Windows OCR, Tesseract, PaddleOCR, cloud engines)
-  Ai/                       AI providers (OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Ollama)
+  Ai/                       AI providers (OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Ollama, Ollama Cloud, HuggingFace Inference)
   Speech/                   TTS engines (SAPI5, WinRT, Supertonic)
   Audio/                    Audio export (renderers, chapter planner, ffmpeg encoder)
   Clips/                    Reusable text snippets store

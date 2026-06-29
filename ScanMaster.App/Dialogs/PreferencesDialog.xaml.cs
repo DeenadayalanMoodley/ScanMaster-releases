@@ -164,6 +164,7 @@ public partial class PreferencesDialog : Window
         AddPage("Spelling",    BuildSpellingPage());
         AddPage("Grammar",     BuildGrammarPage());
         AddPage("OCR",         BuildOcrPage());
+        AddPage("Cloud OCR",   BuildCloudOcrPage());
         AddPage("Scanning",    BuildScanningPage());
         AddPage("Speech",      BuildSpeechPage());
         AddPage("Keyboard",    BuildKeyboardPage());
@@ -314,6 +315,7 @@ public partial class PreferencesDialog : Window
             (ScanMaster.Core.Ocr.OcrDispatcher.KeyDatalab,    "Datalab Marker (cloud — coming soon)"),
             (ScanMaster.Core.Ocr.OcrDispatcher.KeyDoctly,     "Doctly.ai (cloud — coming soon)"),
             (ScanMaster.Core.Ocr.OcrDispatcher.KeyTensorlake, "Tensorlake (cloud — coming soon)"),
+            (ScanMaster.Core.Ocr.OcrDispatcher.KeyLlmVision,  "AI Vision (uses AI provider)"),
         })
         {
             _ocrEngineList.Items.Add(new ListBoxItem
@@ -327,67 +329,14 @@ public partial class PreferencesDialog : Window
             RefreshOcrLangList(_ocrEngineList, _ocrLangList);
         p.Children.Add(_ocrEngineList);
 
-        // Cloud engine credentials — collapsed expanders so the page stays compact.
-        var cloudHeader = new TextBlock
+        // Cloud OCR credentials live on the dedicated "Cloud OCR" tab.
+        p.Children.Add(new TextBlock
         {
-            Text = "Cloud OCR credentials",
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 12, 0, 4),
-        };
-        p.Children.Add(cloudHeader);
-
-        // Mistral OCR
-        var mistralEx = new Expander { Header = "Mistral OCR", Margin = new Thickness(0, 0, 0, 4) };
-        var mistralPanel = new StackPanel { Margin = new Thickness(4) };
-        mistralPanel.Children.Add(L("API _key:"));
-        _ocrMistralKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_ocrMistralKey, "Mistral OCR API key");
-        mistralPanel.Children.Add(_ocrMistralKey);
-        mistralEx.Content = mistralPanel;
-        p.Children.Add(mistralEx);
-
-        // Mathpix
-        var mathpixEx = new Expander { Header = "Mathpix", Margin = new Thickness(0, 0, 0, 4) };
-        var mathpixPanel = new StackPanel { Margin = new Thickness(4) };
-        mathpixPanel.Children.Add(L("App _ID:"));
-        _ocrMathpixAppId = TB("", "Mathpix App ID", 360);
-        mathpixPanel.Children.Add(_ocrMathpixAppId);
-        mathpixPanel.Children.Add(L("App key:"));
-        _ocrMathpixAppKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_ocrMathpixAppKey, "Mathpix App Key");
-        mathpixPanel.Children.Add(_ocrMathpixAppKey);
-        mathpixEx.Content = mathpixPanel;
-        p.Children.Add(mathpixEx);
-
-        // Datalab
-        var datalabEx = new Expander { Header = "Datalab Marker", Margin = new Thickness(0, 0, 0, 4) };
-        var datalabPanel = new StackPanel { Margin = new Thickness(4) };
-        datalabPanel.Children.Add(L("API key:"));
-        _ocrDatalabKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_ocrDatalabKey, "Datalab API key");
-        datalabPanel.Children.Add(_ocrDatalabKey);
-        datalabEx.Content = datalabPanel;
-        p.Children.Add(datalabEx);
-
-        // Doctly
-        var doctlyEx = new Expander { Header = "Doctly.ai", Margin = new Thickness(0, 0, 0, 4) };
-        var doctlyPanel = new StackPanel { Margin = new Thickness(4) };
-        doctlyPanel.Children.Add(L("API key:"));
-        _ocrDoctlyKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_ocrDoctlyKey, "Doctly API key");
-        doctlyPanel.Children.Add(_ocrDoctlyKey);
-        doctlyEx.Content = doctlyPanel;
-        p.Children.Add(doctlyEx);
-
-        // Tensorlake
-        var tensorEx = new Expander { Header = "Tensorlake", Margin = new Thickness(0, 0, 0, 4) };
-        var tensorPanel = new StackPanel { Margin = new Thickness(4) };
-        tensorPanel.Children.Add(L("API key:"));
-        _ocrTensorlakeKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
-        AutomationProperties.SetName(_ocrTensorlakeKey, "Tensorlake API key");
-        tensorPanel.Children.Add(_ocrTensorlakeKey);
-        tensorEx.Content = tensorPanel;
-        p.Children.Add(tensorEx);
+            Text       = "Cloud engine API keys are on the Cloud OCR tab.",
+            Foreground = Brushes.Gray,
+            FontStyle  = FontStyles.Italic,
+            Margin     = new Thickness(0, 4, 0, 4),
+        });
 
         // ── Language — scrollable ListBox (shows installed packs for selected engine) ─
         p.Children.Add(L("Default OCR _language:"));
@@ -423,6 +372,72 @@ public partial class PreferencesDialog : Window
             Foreground = Brushes.Gray,
             Margin     = Gap,
             FontStyle  = FontStyles.Italic,
+        });
+        return p;
+    }
+
+    private StackPanel BuildCloudOcrPage()
+    {
+        var p = Page();
+        p.Children.Add(H("Cloud OCR"));
+        p.Children.Add(new TextBlock
+        {
+            Text       = "API keys for the cloud OCR engines. The key is stored locally in your "
+                       + "preferences database and sent only to the named provider's endpoint.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.Gray,
+            FontStyle  = FontStyles.Italic,
+            Margin     = new Thickness(0, 0, 0, 8),
+        });
+
+        // Mistral OCR
+        p.Children.Add(H2("Mistral OCR"));
+        p.Children.Add(L("API _key:"));
+        _ocrMistralKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrMistralKey, "Mistral OCR API key");
+        p.Children.Add(_ocrMistralKey);
+
+        // Mathpix (two-field auth)
+        p.Children.Add(H2("Mathpix"));
+        p.Children.Add(L("App _ID:"));
+        _ocrMathpixAppId = TB("", "Mathpix App ID", 360);
+        p.Children.Add(_ocrMathpixAppId);
+        p.Children.Add(L("App k_ey:"));
+        _ocrMathpixAppKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrMathpixAppKey, "Mathpix App Key");
+        p.Children.Add(_ocrMathpixAppKey);
+
+        // Datalab
+        p.Children.Add(H2("Datalab Marker"));
+        p.Children.Add(L("API ke_y:"));
+        _ocrDatalabKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrDatalabKey, "Datalab API key");
+        p.Children.Add(_ocrDatalabKey);
+
+        // Doctly
+        p.Children.Add(H2("Doctly.ai"));
+        p.Children.Add(L("API key:"));
+        _ocrDoctlyKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrDoctlyKey, "Doctly API key");
+        p.Children.Add(_ocrDoctlyKey);
+
+        // Tensorlake
+        p.Children.Add(H2("Tensorlake"));
+        p.Children.Add(L("AP_I key:"));
+        _ocrTensorlakeKey = new PasswordBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Left, Margin = Gap };
+        AutomationProperties.SetName(_ocrTensorlakeKey, "Tensorlake API key");
+        p.Children.Add(_ocrTensorlakeKey);
+
+        // AI Vision OCR (reuses the AI tab's provider/model/key — no extra fields here)
+        p.Children.Add(H2("AI Vision OCR"));
+        p.Children.Add(new TextBlock
+        {
+            Text       = "The 'AI Vision' OCR engine reuses the provider, model, and API key "
+                       + "you configure on the AI tab. Pick a vision-capable model "
+                       + "(e.g. llava, qwen2-vl on Ollama; gpt-4o, claude-3.5-sonnet, gemini-1.5-pro) "
+                       + "to enable image-to-text via the AI provider.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin       = new Thickness(0, 0, 0, 8),
         });
         return p;
     }

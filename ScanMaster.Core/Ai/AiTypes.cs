@@ -23,11 +23,13 @@ public static class AiProviderKeys
     public const string Anthropic  = "anthropic";
     public const string Gemini     = "gemini";
     public const string Mistral    = "mistral";
-    public const string OpenRouter = "openrouter";
-    public const string Ollama     = "ollama";
+    public const string OpenRouter  = "openrouter";
+    public const string Ollama      = "ollama";
+    public const string OllamaCloud = "ollama_cloud";
+    public const string HuggingFace = "huggingface";
 
     public static IReadOnlyList<string> All { get; } = new[]
     {
-        OpenAi, Anthropic, Gemini, Mistral, OpenRouter, Ollama
+        OpenAi, Anthropic, Gemini, Mistral, OpenRouter, Ollama, OllamaCloud, HuggingFace
     };
 }

@@ -29,7 +29,7 @@ public abstract class OpenAiCompatibleProvider : IAiProvider
     /// <summary>Default model-list URL when AiProviderConfig.BaseUrl is null/empty.</summary>
     protected abstract string DefaultModelsUrl { get; }
 
-    public async Task<IReadOnlyList<string>> ListModelsAsync(AiProviderConfig cfg, CancellationToken ct = default)
+    public virtual async Task<IReadOnlyList<string>> ListModelsAsync(AiProviderConfig cfg, CancellationToken ct = default)
     {
         var url = ResolveModelsUrl(cfg);
         using var req = new HttpRequestMessage(HttpMethod.Get, url);

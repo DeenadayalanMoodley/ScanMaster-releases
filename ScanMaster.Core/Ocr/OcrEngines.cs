@@ -90,6 +90,7 @@ public static class OcrDispatcher
     public const string KeyDatalab    = "datalab";
     public const string KeyDoctly     = "doctly";
     public const string KeyTensorlake = "tensorlake";
+    public const string KeyLlmVision  = "llm-vision";
 
     private static readonly IOcrEngine[] _localEngines =
     {
@@ -119,6 +120,7 @@ public static class OcrDispatcher
             list.Add(new Cloud.DatalabOcrEngine(prefs));
             list.Add(new Cloud.DoctlyOcrEngine(prefs));
             list.Add(new Cloud.TensorlakeOcrEngine(prefs));
+            list.Add(new Cloud.LlmVisionOcrEngine(prefs));
         }
         return list;
     }
@@ -137,6 +139,7 @@ public static class OcrDispatcher
             KeyDatalab    => prefs is not null ? new Cloud.DatalabOcrEngine(prefs) : null,
             KeyDoctly     => prefs is not null ? new Cloud.DoctlyOcrEngine(prefs) : null,
             KeyTensorlake => prefs is not null ? new Cloud.TensorlakeOcrEngine(prefs) : null,
+            KeyLlmVision  => prefs is not null ? new Cloud.LlmVisionOcrEngine(prefs)  : null,
             _             => null,
         };
     }
@@ -152,6 +155,7 @@ public static class OcrDispatcher
             KeyDatalab    => prefs is null ? null : new Cloud.DatalabOcrEngine(prefs),
             KeyDoctly     => prefs is null ? null : new Cloud.DoctlyOcrEngine(prefs),
             KeyTensorlake => prefs is null ? null : new Cloud.TensorlakeOcrEngine(prefs),
+            KeyLlmVision  => prefs is null ? null : new Cloud.LlmVisionOcrEngine(prefs),
             _             => new WindowsOcrEngine(),
         };
         if (preferred is { Available: true }) return preferred;

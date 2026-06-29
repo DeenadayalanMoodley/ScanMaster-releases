@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Win32;
+using ScanMaster.App.Controls;
 using ScanMaster.Core.Audio;
 using ScanMaster.Core.Import;
 using ScanMaster.Core.Preferences;
@@ -36,6 +37,7 @@ public partial class BatchAudioDialog : Window
 
     private readonly PreferencesDb _prefs;
     private readonly ObservableCollection<BatchAudioItem> _items = new();
+    private NativeListView<BatchAudioItem> _fileList = null!;
     private CancellationTokenSource? _cts;
     private bool _running;
 
@@ -51,7 +53,12 @@ public partial class BatchAudioDialog : Window
         HelpDialog.BindF1(this, "audio_export");
         _prefs = prefs;
         Options.Initialize(speech, prefs);
-        FileList.ItemsSource = _items;
+        _fileList = new NativeListView<BatchAudioItem>(
+            host: FileListHost,
+            source: _items,
+            columns: new[] { ("File", 360), ("Folder", 220), ("Size", 80) },
+            rowText: it => new[] { it.Name, it.Folder, it.SizeText },
+            accessibleName: "Selected book files");
 
         // Persist the recursive checkbox so the user's last preference sticks.
         RecursiveCheck.IsChecked = prefs.GetSettingInt("prefs.batch_audio_recursive", 1) != 0;
@@ -63,7 +70,7 @@ public partial class BatchAudioDialog : Window
         // knows where they are. Input priority lets WPF finish constructing
         // the visual tree before we grab focus.
         Loaded += (_, _) => Dispatcher.BeginInvoke(
-            new Action(() => { FileList.Focus(); System.Windows.Input.Keyboard.Focus(FileList); }),
+            new Action(() => { FileListHost.Focus(); _fileList.Native.Focus(); }),
             System.Windows.Threading.DispatcherPriority.Input);
     }
 
@@ -127,7 +134,7 @@ public partial class BatchAudioDialog : Window
 
     private void Remove_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var item in FileList.SelectedItems.Cast<BatchAudioItem>().ToList())
+        foreach (var item in _fileList.GetSelected().ToList())
             _items.Remove(item);
     }
 
@@ -147,7 +154,7 @@ public partial class BatchAudioDialog : Window
         // Move every selected row by one slot in the requested direction.
         // For Up we walk top-to-bottom (so an item never collides with another
         // selected item above it); for Down we walk bottom-to-top.
-        var selected = FileList.SelectedItems.Cast<BatchAudioItem>().ToList();
+        var selected = _fileList.GetSelected().ToList();
         if (selected.Count == 0) return;
         var ordered = delta < 0
             ? selected.OrderBy(i => _items.IndexOf(i))
@@ -161,8 +168,7 @@ public partial class BatchAudioDialog : Window
         }
         // Preserve the selection across the move so the user can keep pressing
         // the button to walk a chunk through the list.
-        FileList.SelectedItems.Clear();
-        foreach (var item in selected) FileList.SelectedItems.Add(item);
+        _fileList.SetSelected(selected);
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)

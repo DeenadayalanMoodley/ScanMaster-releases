@@ -6,6 +6,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- WindowsFormsHost wrapping a native SysListView32 — used by the
+         batch dialogs so users get the same listview HWND class as File
+         Explorer (richer keyboard behaviour, real Windows column header
+         look). Setting UseWindowsForms alongside UseWPF lets us reference
+         System.Windows.Forms.ListView from XAML through WindowsFormsHost. -->
+    <UseWindowsForms>true</UseWindowsForms>
 
     <!-- Application identity -->
     <AssemblyName>ScanMaster</AssemblyName>
@@ -14,15 +20,25 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.15.22</Version>
-    <AssemblyVersion>2.15.22.0</AssemblyVersion>
-    <FileVersion>2.15.22.0</FileVersion>
+    <Version>2.15.23</Version>
+    <AssemblyVersion>2.15.23.0</AssemblyVersion>
+    <FileVersion>2.15.23.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
+
+  <!-- UseWindowsForms adds System.Windows.Forms and System.Drawing to the
+       project's implicit usings, which then clash with WPF types used
+       everywhere (ComboBox, TextBox, KeyEventArgs, RadioButton, …).
+       NativeListView.cs is the only file that touches WinForms types, and
+       it aliases them explicitly, so strip the WinForms global usings. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ScanMaster.Core\ScanMaster.Core.csproj" />

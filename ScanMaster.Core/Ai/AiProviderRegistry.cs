@@ -16,6 +16,8 @@ public static class AiProviderRegistry
         new MistralProvider(),
         new OpenRouterProvider(),
         new OllamaProvider(),
+        new OllamaCloudProvider(),
+        new HuggingFaceProvider(),
     };
 
     public static IAiProvider? Get(string key)

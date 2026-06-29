@@ -64,13 +64,41 @@ unless noted.</p>
 <h2>OCR</h2>
 <dl>
   <dt>Default OCR engine</dt>
-  <dd>Tesseract or PaddleOCR. Applies to all new scans.</dd>
+  <dd>Windows OCR (built-in), Tesseract, PaddleOCR, one of the cloud engines
+  (Mistral OCR, Mathpix, Datalab, Doctly, Tensorlake), or
+  <strong>AI Vision (uses AI provider)</strong> — see below.
+  Applies to all new scans.</dd>
   <dt>Default OCR language</dt>
   <dd>The Tesseract language code (e.g. <code>eng</code>, <code>eng+afr</code>) used for new scans.</dd>
-  <dt>Default DPI</dt>
-  <dd>Scanner resolution for new scans (75–600).</dd>
-  <dt>Default colour mode</dt>
-  <dd>Colour, Grayscale, or Black &amp; White for new scans.</dd>
+  <dt>Manage Language Packs…</dt>
+  <dd>Opens the Language Packs dialog where you can download / remove Tesseract
+  and PaddleOCR language data.</dd>
+</dl>
+
+<h2>Cloud OCR</h2>
+<p>API keys for the cloud OCR engines. The key is stored locally in your
+preferences database and sent only to the named provider's endpoint.</p>
+<dl>
+  <dt>Mistral OCR — API key</dt>
+  <dd>Token from <a href="https://console.mistral.ai/">console.mistral.ai</a>. Calls
+  <code>https://api.mistral.ai/v1/ocr</code> with the <code>mistral-ocr-latest</code> model.</dd>
+  <dt>Mathpix — App ID + App Key</dt>
+  <dd>Two-field credential from <a href="https://accounts.mathpix.com/">accounts.mathpix.com</a>.
+  Excellent for math, tables, and structured documents.</dd>
+  <dt>Datalab Marker — API key</dt>
+  <dd>From <a href="https://www.datalab.to/">datalab.to</a>. Layout-aware OCR.</dd>
+  <dt>Doctly.ai — API key</dt>
+  <dd>From <a href="https://doctly.ai/">doctly.ai</a>.</dd>
+  <dt>Tensorlake — API key</dt>
+  <dd>From <a href="https://tensorlake.ai/">tensorlake.ai</a>.</dd>
+  <dt>AI Vision OCR</dt>
+  <dd>Reuses the provider, model, and API key from the AI tab. Pick a
+  vision-capable model (e.g. <code>llava</code> or <code>qwen2-vl</code> on
+  Ollama; <code>gpt-4o</code>, <code>claude-3.5-sonnet</code>,
+  <code>gemini-1.5-pro</code>; or <code>deepseek-ai/DeepSeek-OCR</code> /
+  <code>stepfun-ai/GOT-OCR2_0</code> on HuggingFace Inference). Slower than
+  purpose-built OCR engines and loses precise layout, but handles
+  handwriting and unusual scripts well.</dd>
 </dl>
 
 <h2>Speech</h2>
@@ -101,12 +129,26 @@ unless noted.</p>
 
 <h2>AI</h2>
 <dl>
-  <dt>Anthropic API key</dt>
-  <dd>API key for the Claude AI assistant. Stored in the local settings database and encrypted at rest.</dd>
-  <dt>OpenAI API key</dt>
-  <dd>API key for OpenAI ChatGPT. Stored in the local settings database and encrypted at rest.</dd>
-  <dt>Default AI provider</dt>
-  <dd>Claude (Anthropic) or OpenAI. Pre-selects the provider in the AI Assistant dialog.</dd>
+  <dt>Enable AI features</dt>
+  <dd>Master switch for AI proofread, image-description, and the AI Assistant dialog.</dd>
+  <dt>Provider</dt>
+  <dd>Choose one of: OpenAI, Anthropic (Claude), Google Gemini, Mistral, OpenRouter,
+  Ollama (local), Ollama Cloud, or HuggingFace Inference. Each provider's API key
+  is stored separately (<code>prefs.ai_api_key_&lt;provider&gt;</code>) so switching
+  providers doesn't lose your other keys.</dd>
+  <dt>API key</dt>
+  <dd>API key for the selected provider. Ollama (local) needs no key — only a host URL.</dd>
+  <dt>Ollama host</dt>
+  <dd>Only visible when Ollama (local) is selected. Defaults to
+  <code>http://localhost:11434</code>.</dd>
+  <dt>Model + Refresh models</dt>
+  <dd>Editable list — pick from the live model list (fetched via the
+  provider's API) or type a custom name. For HuggingFace Inference, the
+  model field is a repo path such as <code>Qwen/Qwen2-VL-7B-Instruct</code> or
+  <code>deepseek-ai/DeepSeek-OCR</code>.</dd>
+  <dt>Post-OCR defaults</dt>
+  <dd>Whether AI proofread / layout-preserving mode / image description run
+  by default after each new OCR pass.</dd>
 </dl>
 
 <h2>Advanced</h2>

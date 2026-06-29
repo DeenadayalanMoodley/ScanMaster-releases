@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:dlg="clr-namespace:ScanMaster.App.Dialogs"
+        xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
         Title="Batch Convert to Audio" Width="720" Height="700"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         MinWidth="640" MinHeight="600"
@@ -45,27 +46,11 @@
                               Margin="0,8,0,0"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>
                 </StackPanel>
-                <!--
-                    Plain ListView. Each row displays the filename via
-                    DisplayMemberPath; full path goes on the row container
-                    as ToolTip + AutomationProperties.Name so screen readers
-                    read the file name (not the CLR type name they
-                    previously announced).
-                -->
-                <ListView TabIndex="1" x:Name="FileList" SelectionMode="Extended"
-                          DisplayMemberPath="Name"
-                          AutomationProperties.Name="Selected book files">
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="ToolTip"
-                                    Value="{Binding FullPath}"/>
-                            <Setter Property="AutomationProperties.Name"
-                                    Value="{Binding Name}"/>
-                            <Setter Property="AutomationProperties.HelpText"
-                                    Value="{Binding FullPath}"/>
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                </ListView>
+                <!-- Native Win32 SysListView32 (same HWND class File Explorer uses)
+                     hosted via WindowsFormsHost. Columns + items wired up in
+                     code-behind through the NativeListView<T> helper. -->
+                <wfi:WindowsFormsHost TabIndex="1" x:Name="FileListHost"
+                                      AutomationProperties.Name="Selected book files"/>
             </DockPanel>
         </GroupBox>
 

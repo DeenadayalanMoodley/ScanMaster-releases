@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Win32;
+using ScanMaster.App.Controls;
 using ScanMaster.Core.Documents;
 using ScanMaster.Core.Dom;
 using ScanMaster.Core.Export;
@@ -63,6 +64,7 @@ public partial class SplitAndConvertDialog : Window
     private readonly string         _sourceBaseName;
     private readonly PreferencesDb  _prefs;
     private readonly ObservableCollection<SliceRow> _rows = new();
+    private NativeListView<SliceRow> _previewList = null!;
     private CancellationTokenSource? _cts;
     private bool _running;
 
@@ -80,7 +82,12 @@ public partial class SplitAndConvertDialog : Window
         FormatCombo.ItemsSource = FormatChoices;
         FormatCombo.SelectedIndex = 0;
 
-        PreviewList.ItemsSource = _rows;
+        _previewList = new NativeListView<SliceRow>(
+            host: PreviewListHost,
+            source: _rows,
+            columns: new[] { ("#", 50), ("Title", 320), ("Blocks", 80), ("Words", 80), ("Status", 140) },
+            rowText: r => new[] { r.Index.ToString(), r.Title, r.Blocks.ToString(), r.Words.ToString(), r.Status },
+            accessibleName: "Planned splits");
         OutputBox.Text = prefs.GetSetting("prefs.split_output_dir") ?? "";
 
         Loaded += (_, _) =>

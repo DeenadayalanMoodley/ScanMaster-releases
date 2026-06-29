@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Win32;
+using ScanMaster.App.Controls;
 using ScanMaster.Core.Export;
 using ScanMaster.Core.Import;
 using ScanMaster.Core.Preferences;
@@ -72,6 +73,7 @@ public partial class BatchDocumentConvertDialog : Window
 
     private readonly PreferencesDb _prefs;
     private readonly ObservableCollection<ConvertItem> _items = new();
+    private NativeListView<ConvertItem> _fileList = null!;
     private CancellationTokenSource? _cts;
     private bool _running;
 
@@ -83,7 +85,16 @@ public partial class BatchDocumentConvertDialog : Window
 
         FormatCombo.ItemsSource   = FormatChoices;
         FormatCombo.SelectedIndex = 0;
-        FileList.ItemsSource      = _items;
+
+        // Native Win32 SysListView32 in Details view — "File" + "Status"
+        // columns; PropertyChanged on ConvertItem.Status keeps the
+        // second column live during conversion.
+        _fileList = new NativeListView<ConvertItem>(
+            host: FileListHost,
+            source: _items,
+            columns: new[] { ("File", 380), ("Status", 200) },
+            rowText: it => new[] { it.Name, it.Status },
+            accessibleName: "Source document files");
 
         // Restore the recent-folders history into the editable combo. The
         // most-recently-used folder (head of the list) becomes the
@@ -109,7 +120,15 @@ public partial class BatchDocumentConvertDialog : Window
         UpdateSameFolderEnablement();
 
         Loaded += (_, _) => Dispatcher.BeginInvoke(
-            new Action(() => { FileList.Focus(); System.Windows.Input.Keyboard.Focus(FileList); }),
+            new Action(() =>
+            {
+                // The native SysListView32 lives inside WindowsFormsHost.
+                // To give it real keyboard focus we have to drive the
+                // WinForms control directly — FocusManager on the WPF
+                // side can only focus the host, not the hosted HWND.
+                FileListHost.Focus();
+                _fileList.Native.Focus();
+            }),
             System.Windows.Threading.DispatcherPriority.Input);
     }
 
@@ -220,7 +239,7 @@ public partial class BatchDocumentConvertDialog : Window
 
     private void Remove_Click(object sender, RoutedEventArgs e)
     {
-        foreach (var item in FileList.SelectedItems.Cast<ConvertItem>().ToList())
+        foreach (var item in _fileList.GetSelected().ToList())
             _items.Remove(item);
     }
 
@@ -231,7 +250,7 @@ public partial class BatchDocumentConvertDialog : Window
 
     private void MoveSelection(int delta)
     {
-        var selected = FileList.SelectedItems.Cast<ConvertItem>().ToList();
+        var selected = _fileList.GetSelected().ToList();
         if (selected.Count == 0) return;
         var ordered = delta < 0
             ? selected.OrderBy(i => _items.IndexOf(i))
@@ -243,8 +262,7 @@ public partial class BatchDocumentConvertDialog : Window
             if (next < 0 || next >= _items.Count) continue;
             _items.Move(idx, next);
         }
-        FileList.SelectedItems.Clear();
-        foreach (var item in selected) FileList.SelectedItems.Add(item);
+        _fileList.SetSelected(selected);
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)

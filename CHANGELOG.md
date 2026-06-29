@@ -5,6 +5,63 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.23] - 2026-06-29
+
+### Added
+
+- **Native Win32 ListView in the batch dialogs.** `BatchAudioDialog`
+  and `SplitAndConvertDialog` now host the same `SysListView32` HWND
+  class File Explorer uses (via `WindowsFormsHost` +
+  `NativeListView<T>`), giving Explorer-grade keyboard behaviour,
+  real Windows column headers, and a proper screen-reader UIA role.
+  `BatchDocumentConvertDialog` already used this pattern in v2.15.22.
+
+- **New AI providers.**
+  - **Ollama Cloud** — the hosted Ollama service at
+    `https://ollama.com`. Same `/api/chat` + `/api/tags` surface
+    as local Ollama but with `Authorization: Bearer <api_key>`.
+    Vision-capable. Unlocks the larger turbo models (gpt-oss,
+    qwen3-coder, deepseek-v3.1, …) that don't fit on a workstation.
+  - **HuggingFace Inference** — OpenAI-compatible chat completions
+    at `https://router.huggingface.co/v1/chat/completions`. The
+    model field is a HuggingFace repo path
+    (`deepseek-ai/DeepSeek-OCR`, `Qwen/Qwen2-VL-7B-Instruct`,
+    `stepfun-ai/GOT-OCR2_0`, `meta-llama/Llama-3.2-90B-Vision-Instruct`,
+    …). Model picker uses the HF search API filtered to
+    vision-capable, Inference-enabled models sorted by popularity.
+
+- **Cloud OCR tab in Preferences.** The cloud OCR API keys
+  (Mistral OCR, Mathpix App ID + Key, Datalab, Doctly, Tensorlake)
+  were previously hidden inside collapsed expanders on the OCR tab
+  and easy to miss. They now have their own dedicated tab.
+
+- **AI Vision OCR engine.** New `LlmVisionOcrEngine` registered as
+  dispatcher key `llm-vision` ("AI Vision (uses AI provider)" in
+  the OCR engine list). Wraps whichever AI provider is selected on
+  the AI tab and calls `CompleteWithImagesAsync` with a fixed
+  transcription prompt. Lights up automatically when the selected
+  provider supports vision and (if required) has an API key set.
+  Combined with the HuggingFace provider above, this unlocks
+  DeepSeek-OCR, GOT-OCR 2.0, Qwen2-VL, InternVL, Florence-2, and
+  any other vision-capable model on HuggingFace as an OCR engine.
+
+### Fixed
+
+- **Project-wide build break introduced by `UseWindowsForms` in
+  v2.15.22.** Enabling WinForms alongside WPF injected
+  `System.Windows.Forms` and `System.Drawing` into the project's
+  implicit usings, which then collided with WPF types
+  (`ComboBox`, `TextBox`, `RadioButton`, `KeyEventArgs`, …) in
+  dialogs all over the app. `<Using Remove="System.Windows.Forms"/>`
+  + `<Using Remove="System.Drawing"/>` in `ScanMaster.App.csproj`
+  strips the global usings; `NativeListView.cs` (the only
+  WinForms-touching file) aliases the types explicitly.
+- **Leftover `FileList` references** in
+  `BatchDocumentConvertDialog.xaml.cs` after the v2.15.22 rename
+  to `FileListHost` (Remove_Click + MoveSelection).
+
+---
+
 ## [2.15.22] - 2026-06-29
 
 ### Changed
