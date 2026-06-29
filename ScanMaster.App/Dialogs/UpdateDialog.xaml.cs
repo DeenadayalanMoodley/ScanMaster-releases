@@ -29,9 +29,23 @@ public partial class UpdateDialog : Window
         var current = (System.Reflection.Assembly.GetEntryAssembly()
                        ?? System.Reflection.Assembly.GetExecutingAssembly())
                       .GetName().Version ?? new Version(0, 0);
-        HeaderText.Text          = "ScanMaster update available";
-        CurrentVersionText.Text  = $"v{current.Major}.{current.Minor}.{current.Build}";
-        NewVersionText.Text      = $"v{info.Version.Major}.{info.Version.Minor}.{info.Version.Build}";
+
+        string currentStr = $"v{current.Major}.{current.Minor}.{current.Build}";
+        string newStr     = $"v{info.Version.Major}.{info.Version.Minor}.{info.Version.Build}";
+
+        // Build the header from inline Runs so screen readers announce
+        // both lines as part of the TextBlock's text, while sighted users
+        // see them on separate lines.
+        HeaderText.Inlines.Clear();
+        HeaderText.Inlines.Add(new Run("ScanMaster update available") { FontWeight = FontWeights.Bold });
+        HeaderText.Inlines.Add(new LineBreak());
+        HeaderText.Inlines.Add(new LineBreak());
+        HeaderText.Inlines.Add(new Run("Current version: ") { FontWeight = FontWeights.SemiBold });
+        HeaderText.Inlines.Add(new Run(currentStr));
+        HeaderText.Inlines.Add(new LineBreak());
+        HeaderText.Inlines.Add(new Run("New version: ")     { FontWeight = FontWeights.SemiBold });
+        HeaderText.Inlines.Add(new Run(newStr));
+
         RenderNotes(info.Notes);
 
         // Focus the "Update now" radio on open. Screen readers then

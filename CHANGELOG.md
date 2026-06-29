@@ -5,7 +5,27 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.18] - 2026-06-29
+## [2.15.19] - 2026-06-29
+
+### Fixed
+
+- **Update dialog rendered completely empty in v2.15.17 / v2.15.18.**
+  My new layout wrapped the header in a vertical `StackPanel` containing
+  a `Grid` with `Width="*"` columns; WPF's measure pass for this
+  combination collapsed the entire DockPanel body to zero height,
+  leaving the dialog visually blank and screen-reader-empty even though
+  the construction code completed without exceptions. Reverted to the
+  pre-v2.15.17 single `TextBlock` header layout, with the current and
+  new version numbers built as inline `Run`s + `LineBreak`s — NVDA
+  reads both, and the body renders normally again.
+
+  **Important:** if you're on v2.15.17 or v2.15.18, install v2.15.19
+  manually from the Releases page — your in-app updater works
+  (the check call itself is fine), but the dialog body is empty so
+  you can't click Update Now.
+
+---
+
 
 ### Changed
 
