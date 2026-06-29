@@ -34,17 +34,17 @@ public partial class UpdateDialog : Window
         NewVersionText.Text      = $"v{info.Version.Major}.{info.Version.Minor}.{info.Version.Build}";
         RenderNotes(info.Notes);
 
-        // Land focus on the release-notes pane so the user can read what's
-        // new before deciding. Tab then moves: NotesBox -> Update now radio
-        // -> Remind me later -> Ignore this version -> OK -> Cancel, which
-        // matches the natural decision flow.
+        // Focus the "Update now" radio on open. Screen readers then
+        // announce "Update now, radio button" alongside the dialog's
+        // version-pair header — the user knows immediately what's being
+        // offered and can press Enter to accept without tabbing past
+        // the notes pane.
         Loaded += (_, __) =>
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                NotesBox.Focus();
-                System.Windows.Input.Keyboard.Focus(NotesBox);
-                NotesBox.CaretPosition = NotesBox.Document.ContentStart;
+                UpdateNowRadio.Focus();
+                System.Windows.Input.Keyboard.Focus(UpdateNowRadio);
             }), System.Windows.Threading.DispatcherPriority.Input);
         };
     }

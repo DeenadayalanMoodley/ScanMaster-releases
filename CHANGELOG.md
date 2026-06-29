@@ -5,6 +5,18 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.18] - 2026-06-29
+
+### Changed
+
+- **Update dialog focuses the "Update now" radio button on open**
+  instead of the release-notes pane. Screen readers immediately
+  announce the user's primary choice alongside the version-pair
+  header, so the user can press Enter to accept without tabbing
+  past the notes.
+
+---
+
 ## [2.15.17] - 2026-06-29
 
 ### Changed
