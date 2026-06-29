@@ -13,10 +13,28 @@
 
     <DockPanel Margin="12" LastChildFill="True">
 
-        <!-- Header -->
-        <TextBlock x:Name="HeaderText" DockPanel.Dock="Top" FontSize="16" FontWeight="Bold"
-                   Margin="0,0,0,8"
-                   AutomationProperties.Name="Update header" />
+        <!-- Header — separate, prominently announced "current" and "new"
+             version textboxes so NVDA reads both numbers on dialog open. -->
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <TextBlock x:Name="HeaderText" FontSize="16" FontWeight="Bold"
+                       AutomationProperties.Name="Update header"/>
+            <Grid Margin="0,6,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="Current version: " FontWeight="SemiBold"/>
+                <TextBlock Grid.Row="0" Grid.Column="1" x:Name="CurrentVersionText"
+                           AutomationProperties.Name="Current installed version"/>
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="New version: "     FontWeight="SemiBold" Margin="0,2,0,0"/>
+                <TextBlock Grid.Row="1" Grid.Column="1" x:Name="NewVersionText"   Margin="0,2,0,0"
+                           AutomationProperties.Name="New version available"/>
+            </Grid>
+        </StackPanel>
 
         <!-- Action choices + buttons -->
         <StackPanel DockPanel.Dock="Bottom" Orientation="Vertical" Margin="0,8,0,0">

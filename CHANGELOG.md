@@ -5,7 +5,20 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.16] - 2026-06-29
+## [2.15.17] - 2026-06-29
+
+### Changed
+
+- **Update dialog now shows both versions side-by-side.** A new pair
+  of labelled fields — *Current version: vX.Y.Z* and *New version:
+  vA.B.C* — replaces the single-line header. NVDA reads each value
+  separately so users can hear what they're upgrading from and to
+  without re-listening to the whole header. Uses
+  `GetEntryAssembly()` for the current version (consistent with
+  v2.15.16's UpdateChecker fix).
+
+---
+
 
 ### Fixed
 

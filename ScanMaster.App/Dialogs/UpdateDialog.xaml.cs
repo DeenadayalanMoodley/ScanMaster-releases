@@ -22,9 +22,16 @@ public partial class UpdateDialog : Window
         _info  = info;
         InitializeComponent();
 
-        var current = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version
-                      ?? new Version(0, 0);
-        HeaderText.Text = $"Update available: v{info.Version}   (current: v{current})";
+        // GetEntryAssembly() returns the running ScanMaster.exe; we don't
+        // want GetExecutingAssembly() because that resolves to whichever
+        // assembly this code is JIT-compiled into, which has historically
+        // been wrong (Core.dll's default 1.0.0.0).
+        var current = (System.Reflection.Assembly.GetEntryAssembly()
+                       ?? System.Reflection.Assembly.GetExecutingAssembly())
+                      .GetName().Version ?? new Version(0, 0);
+        HeaderText.Text          = "ScanMaster update available";
+        CurrentVersionText.Text  = $"v{current.Major}.{current.Minor}.{current.Build}";
+        NewVersionText.Text      = $"v{info.Version.Major}.{info.Version.Minor}.{info.Version.Build}";
         RenderNotes(info.Notes);
 
         // Land focus on the release-notes pane so the user can read what's

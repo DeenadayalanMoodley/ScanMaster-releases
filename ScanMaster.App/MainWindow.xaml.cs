@@ -3019,10 +3019,17 @@ public partial class MainWindow : Window
 
             case ScanMaster.Core.Updates.CheckStatus.CheckFailed:
             default:
+                // Log the full error to scanmaster.log so a user pasting the
+                // log into a bug report shows the real cause. The MessageBox
+                // body still includes the short error string so a quick eye
+                // scan reveals the issue without opening the log.
+                ScanMaster.Core.Logging.AppLogger.Warn("Update",
+                    "Manual check failed: {0}", result.Error ?? "(no message)");
                 MessageBox.Show(this,
-                    "Could not reach GitHub to check for updates. " +
-                    "Check your internet connection and try again.\n\n" +
-                    (result.Error ?? string.Empty),
+                    "Could not check for updates.\n\n" +
+                    "Details: " + (result.Error ?? "(no further detail)") +
+                    "\n\nYou can download the latest version manually from\n" +
+                    "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases",
                     "ScanMaster", MessageBoxButton.OK, MessageBoxImage.Warning);
                 break;
         }
