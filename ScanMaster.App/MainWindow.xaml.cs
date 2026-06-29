@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using Microsoft.Win32;
+using ScanMaster.App.Controls;
 using ScanMaster.App.Dialogs;
 using ScanMaster.App.Editor;
 using ScanMaster.App.Views;
@@ -70,6 +72,13 @@ public partial class MainWindow : Window
     private int _speechPitch  = 0;
     private string _activeTemplate = "default";
     private (int PageIndex, int CharPos)? _pageMarker;
+
+    // Page sidebar: native Win32 ListView hosted via WindowsFormsHost so screen
+    // readers get a proper list role and per-row page-number accessible names.
+    // Backed by an ObservableCollection mirrored into the native control by
+    // the NativeListView<T> helper. See Phase 1 of plan-v2.15.24.
+    private readonly ObservableCollection<PageSidebarItem> _pageSidebarItems = new();
+    private NativeListView<PageSidebarItem>? _pageSidebar;
 
     // -----------------------------------------------------------------
     // Commands — File
@@ -430,6 +439,24 @@ public partial class MainWindow : Window
 
         DataContext = this;
         InitializeComponent();
+
+        // Wire the page sidebar to its native Win32 ListView host. Navigation
+        // is on Enter / double-click only — arrow-keying through pages just
+        // changes the selection (NVDA reads each page label) without yanking
+        // the editor around. The SelectionChanged event on the helper is left
+        // unsubscribed; we only use it implicitly via the suppression flag for
+        // programmatic SelectedIndex updates from RefreshPageSidebar().
+        _pageSidebar = new NativeListView<PageSidebarItem>(
+            host: PageSidebarHost,
+            source: _pageSidebarItems,
+            columns: new (string, int)[] { ("Page", 140) },
+            rowText: it => new[] { it.Label ?? "" },
+            accessibleName: "Pages");
+        _pageSidebar.ItemActivated += item =>
+        {
+            if (ActiveView is { } view)
+                view.NavigateToPage(item.Index);
+        };
 
         ZoomCombo.SelectedIndex = 2; // 100%
         MenuViewText.IsChecked = true;
@@ -2535,7 +2562,7 @@ public partial class MainWindow : Window
         System.Windows.UIElement?[] panes =
         {
             view?.Editor,                                                   // 0 — document editor
-            PageSidebar,                                                    // 1 — page thumbnail list
+            PageSidebarHost,                                                // 1 — page list (native Win32 ListView)
             view?.PageSlider,                                               // 2 — document position slider
             MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null, // 3 — navigation/TOC panel
             MenuStylesPane.IsChecked ? StylesPaneCtrl.StyleListControl : null, // 4 — styles pane
@@ -2550,6 +2577,10 @@ public partial class MainWindow : Window
         _paneIndex = (_paneIndex + direction + valid.Length) % valid.Length;
         var target = valid[_paneIndex];
         target!.Focus();
+        // WindowsFormsHost takes WPF focus but the embedded native control needs
+        // an extra Focus() call to actually receive keyboard input. Without
+        // this, arrow keys on the page sidebar would be eaten by the host.
+        if (target == PageSidebarHost) _pageSidebar?.Native.Focus();
 
         // Announce focus to NVDA via automation name so screen readers know where we are
         var navTree = MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null;
@@ -2557,7 +2588,7 @@ public partial class MainWindow : Window
         var name = target switch
         {
             _ when target == view?.Editor      => "Document editor",
-            _ when target == PageSidebar       => "Page list",
+            _ when target == PageSidebarHost   => "Page list",
             _ when target == view?.PageSlider  => "Document position slider",
             _ when target == navTree           => "Navigation panel",
             _ when target == stylesList        => "Styles pane",
@@ -3808,20 +3839,19 @@ public partial class MainWindow : Window
 
     private void RefreshPageSidebar()
     {
-        PageSidebar.Items.Clear();
+        _pageSidebarItems.Clear();
         var model = ActiveModel;
         if (model is null) return;
         for (int i = 0; i < model.Dom.Pages.Count; i++)
         {
-            PageSidebar.Items.Add(new PageSidebarItem
+            _pageSidebarItems.Add(new PageSidebarItem
             {
-                Label     = $"Page {i + 1}",
-                Thumbnail = null,
-                Index     = i,
+                Label = $"Page {i + 1}",
+                Index = i,
             });
         }
-        if (model.Dom.Pages.Count > 0)
-            PageSidebar.SelectedIndex = ActiveView?.CurrentPageIndex ?? 0;
+        if (model.Dom.Pages.Count > 0 && _pageSidebar is { } lv)
+            lv.SelectedIndex = ActiveView?.CurrentPageIndex ?? 0;
         StatusPage.Text = $"Page {(ActiveView?.CurrentPageIndex ?? 0) + 1} of {model.Dom.Pages.Count}";
         ActiveView?.UpdateSlider();
     }
@@ -4011,12 +4041,6 @@ public partial class MainWindow : Window
         var text = (ZoomCombo.SelectedItem as ComboBoxItem)?.Content as string ?? ZoomCombo.Text;
         text = text.TrimEnd('%');
         if (int.TryParse(text, out var pct)) SetZoom(pct);
-    }
-
-    private void PageSidebar_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (PageSidebar.SelectedItem is PageSidebarItem item && ActiveView is { } view)
-            view.NavigateToPage(item.Index);
     }
 
     private void MenuViewText_Click(object sender, RoutedEventArgs e)
@@ -5651,9 +5675,8 @@ public class RelayCommand : ICommand
 
 public class PageSidebarItem
 {
-    public string? Label     { get; init; }
-    public object? Thumbnail { get; init; }
-    public int     Index     { get; init; }
+    public string? Label { get; init; }
+    public int     Index { get; init; }
 }
 
 // ---------------------------------------------------------------------------

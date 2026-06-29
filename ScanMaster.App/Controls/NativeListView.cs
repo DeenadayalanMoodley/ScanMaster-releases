@@ -42,9 +42,17 @@ public sealed class NativeListView<T> where T : class
     /// on it. Argument is the row's data item.</summary>
     public event Action<T>? ItemActivated;
 
+    /// <summary>Fired when the selected row changes (arrow keys, mouse click,
+    /// programmatic update). Argument is the newly-selected row's data item,
+    /// or null if the selection was cleared. Suppressed while
+    /// <see cref="SelectedIndex"/> is updated programmatically so callers can
+    /// sync selection without re-entering their own navigate handler.</summary>
+    public event Action<T?>? SelectionChanged;
+
     private readonly ObservableCollection<T> _source;
     private readonly Func<T, string[]> _rowText;
     private readonly Dictionary<T, WinForms.ListViewItem> _map = new();
+    private bool _suppressSelectionEvent;
 
     public NativeListView(
         WindowsFormsHost host,
@@ -80,6 +88,14 @@ public sealed class NativeListView<T> where T : class
             var sel = Native.SelectedItems;
             if (sel.Count > 0 && sel[0].Tag is T item)
                 ItemActivated?.Invoke(item);
+        };
+
+        Native.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressSelectionEvent) return;
+            var sel = Native.SelectedItems;
+            var item = (sel.Count > 0 && sel[0].Tag is T t) ? t : null;
+            SelectionChanged?.Invoke(item);
         };
 
         host.Child = Native;
@@ -192,5 +208,41 @@ public sealed class NativeListView<T> where T : class
         var wanted = new HashSet<T>(items);
         foreach (var lvi in Native.Items.Cast<WinForms.ListViewItem>())
             lvi.Selected = lvi.Tag is T t && wanted.Contains(t);
+    }
+
+    /// <summary>Index of the currently focused/selected row, or -1. Setting
+    /// this clears any other selection and focuses the new row without
+    /// firing <see cref="SelectionChanged"/> — used by callers that need to
+    /// mirror an external selection (e.g. the editor's current page) without
+    /// re-triggering their own navigate handler.</summary>
+    public int SelectedIndex
+    {
+        get
+        {
+            var sel = Native.SelectedIndices;
+            return sel.Count > 0 ? sel[0] : -1;
+        }
+        set
+        {
+            _suppressSelectionEvent = true;
+            try
+            {
+                Native.SelectedIndices.Clear();
+                if (value >= 0 && value < Native.Items.Count)
+                {
+                    Native.Items[value].Selected = true;
+                    Native.Items[value].Focused  = true;
+                    Native.EnsureVisible(value);
+                }
+            }
+            finally { _suppressSelectionEvent = false; }
+        }
+    }
+
+    /// <summary>Scrolls the given row into view without changing selection.</summary>
+    public void EnsureVisible(int index)
+    {
+        if (index >= 0 && index < Native.Items.Count)
+            Native.EnsureVisible(index);
     }
 }

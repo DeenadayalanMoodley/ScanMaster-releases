@@ -5,6 +5,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.24] - 2026-06-30
+
+### Changed
+
+- **Page sidebar in the main editor migrated to the native Win32
+  `SysListView32`** (the same HWND class File Explorer uses, via
+  `WindowsFormsHost` + `NativeListView<PageSidebarItem>`). Replaces
+  the WPF `ListBox` with a custom thumbnail + label template that
+  NVDA could not read reliably — screen readers now announce "Pages,
+  list, Page 1, 1 of N" and each arrow-key press reads the new page
+  label without yanking the editor around.
+- **Page navigation is now on Enter / double-click** (not on
+  arrow-key selection-change). This lets the user arrow through the
+  list to hear each page label before committing to a jump.
+- The thumbnail column in the sidebar template was always rendering
+  as empty (`Thumbnail = null`); the migration drops it cleanly.
+  Sidebar is now a single-column "Page" list with proper Windows
+  column header and Explorer-style selection.
+
+### Added
+
+- **`NativeListView<T>` selection support** so the helper can drive
+  navigate-on-arrow-key UIs in addition to the existing
+  navigate-on-Enter pattern. New members: `SelectionChanged` event,
+  `SelectedIndex { get; set; }` with a suppression flag (mirrors the
+  `_suppress*` pattern in `MainWindow`), and `EnsureVisible(index)`.
+
+---
+
 ## [2.15.23] - 2026-06-29
 
 ### Added

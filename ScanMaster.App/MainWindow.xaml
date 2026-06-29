@@ -4,6 +4,7 @@
         xmlns:editor="clr-namespace:ScanMaster.App.Editor"
         xmlns:views="clr-namespace:ScanMaster.App.Views"
         xmlns:controls="clr-namespace:ScanMaster.App.Controls"
+        xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
         Title="ScanMaster" Height="700" Width="1100"
         AutomationProperties.Name="ScanMaster Word Processor"
         Closing="Window_Closing"
@@ -461,20 +462,12 @@
                 <!-- Page sidebar -->
                 <Border Grid.Column="0" x:Name="SidebarBorder"
                         BorderBrush="#CCCCCC" BorderThickness="0,0,1,0">
-                    <ListBox x:Name="PageSidebar"
-                             AutomationProperties.Name="Pages"
-                             SelectionChanged="PageSidebar_SelectionChanged">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel Margin="2">
-                                    <Image Source="{Binding Thumbnail}" Width="120" Height="160"
-                                           Stretch="Uniform"
-                                           AutomationProperties.Name="{Binding Label, StringFormat='{}{0} thumbnail'}" />
-                                    <TextBlock Text="{Binding Label}" TextAlignment="Center" FontSize="10" />
-                                </StackPanel>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
+                    <!-- Native Win32 SysListView32 (same HWND class File Explorer uses)
+                         hosted via WindowsFormsHost. Rows + selection wired up in
+                         code-behind through the NativeListView<T> helper so screen
+                         readers get a proper list role and per-row page-number names. -->
+                    <wfi:WindowsFormsHost x:Name="PageSidebarHost"
+                                          AutomationProperties.Name="Pages"/>
                 </Border>
 
                 <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch"
