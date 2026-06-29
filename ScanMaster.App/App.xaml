@@ -6,6 +6,20 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="Themes/DocumentStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
+
+            <!--
+                Global RadioButton policy: when keyboard focus lands on a
+                RadioButton, automatically check it. This matches the native
+                Windows behaviour where arrow-keying through a radio group
+                changes the selection — without this, users were focusing
+                e.g. "PaddleOCR" via arrows but the previously-selected
+                option (e.g. "Text extraction") stayed checked, so pressing
+                OK invoked the wrong action.
+            -->
+            <Style TargetType="{x:Type RadioButton}">
+                <EventSetter Event="GotKeyboardFocus"
+                             Handler="RadioButton_GotKeyboardFocus"/>
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

@@ -13,6 +13,17 @@ public partial class App : Application
 {
     private Dialogs.SplashScreen? _splash;
 
+    /// <summary>Global RadioButton handler — checks the radio when
+    /// keyboard focus lands on it. Matches native Windows radio-group
+    /// behaviour where arrow keys move both focus *and* selection. Wired
+    /// in App.xaml via a Style EventSetter so it applies app-wide
+    /// without per-dialog plumbing.</summary>
+    private void RadioButton_GotKeyboardFocus(object sender, System.Windows.Input.KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.RadioButton rb && rb.IsChecked != true)
+            rb.IsChecked = true;
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         // Prevent WPF from shutting down before the main window is shown

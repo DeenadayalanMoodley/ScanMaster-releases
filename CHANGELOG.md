@@ -5,7 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.19] - 2026-06-29
+## [2.15.20] - 2026-06-29
+
+### Fixed
+
+- **Radio buttons did not auto-select on arrow-key navigation.** A
+  user could arrow-key from "Text extraction" down to "PaddleOCR" in
+  the PDF Import dialog, see focus on PaddleOCR, but pressing Enter
+  still ran Text extraction because the previous radio remained
+  checked. Native Windows radio groups change selection in lockstep
+  with focus; WPF's default does so only sometimes (depending on the
+  parent's `KeyboardNavigation.DirectionalNavigation` setting).
+  Added an app-wide `RadioButton` style with a `GotKeyboardFocus`
+  EventSetter that auto-checks the focused radio. This fixes every
+  radio group across the app at once — PDF Import, Save as Audio
+  split mode, Page Setup orientation, Update dialog choice, Split
+  and Convert mode, every other group inherits the same behaviour.
+
+---
+
 
 ### Fixed
 
