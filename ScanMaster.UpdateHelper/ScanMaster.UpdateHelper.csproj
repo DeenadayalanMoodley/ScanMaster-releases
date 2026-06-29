@@ -8,9 +8,9 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>ScanMaster.UpdateHelper</AssemblyName>
     <RootNamespace>ScanMaster.UpdateHelper</RootNamespace>
-    <Version>2.15.20</Version>
-    <AssemblyVersion>2.15.20.0</AssemblyVersion>
-    <FileVersion>2.15.20.0</FileVersion>
+    <Version>2.15.21</Version>
+    <AssemblyVersion>2.15.21.0</AssemblyVersion>
+    <FileVersion>2.15.21.0</FileVersion>
         <!-- Single-file + self-contained so portable auto-update works even when
           no machine-wide .NET runtime is installed. -->
     <PublishSingleFile>true</PublishSingleFile>

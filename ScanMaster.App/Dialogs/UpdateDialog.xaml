@@ -1,9 +1,9 @@
 <Window x:Class="ScanMaster.App.Dialogs.UpdateDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ScanMaster Update Available" Width="640" Height="500"
+        Title="ScanMaster Update Available" Width="640" Height="540"
         ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
-        MinWidth="480" MinHeight="360"
+        MinWidth="480" MinHeight="400"
         ShowInTaskbar="False"
         AutomationProperties.Name="ScanMaster Update">
 
@@ -11,66 +11,98 @@
         <KeyBinding Key="Escape" Command="ApplicationCommands.Close" />
     </Window.InputBindings>
 
-    <DockPanel Margin="12" LastChildFill="True">
+    <!--
+        Layout (top → bottom):
+          1. Current version label + read-only textbox
+          2. New version label + read-only textbox
+          3. Release notes (label + read-only RichTextBox, fills space)
+          4. Radio group (Update now / Remind later / Ignore)
+          5. OK + Cancel buttons
 
-        <!-- Header. Single TextBlock at the top of the DockPanel; the
-             two version lines are built as Inlines in code-behind. This
-             layout is identical to the original v2.15.16 structure —
-             v2.15.17's StackPanel-wrapping-a-Grid version caused the
-             entire dialog body to render empty (a WPF measure-pass quirk
-             with `Width="*"` columns inside a vertical StackPanel inside
-             a DockPanel Dock="Top"). NVDA still reads both versions
-             because TextBlock.Inlines are part of the accessible text. -->
-        <TextBlock x:Name="HeaderText" DockPanel.Dock="Top"
-                   FontSize="14" Margin="0,0,0,8" TextWrapping="Wrap"
-                   AutomationProperties.Name="Update versions"/>
+        Using Grid rows (not nested DockPanel/StackPanel) avoids the
+        v2.15.17 layout collapse where the entire body rendered empty.
+        Labels + TextBox controls (not TextBlocks) give screen readers
+        the standard "label, edit, contents" announcement pattern.
+    -->
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>   <!-- Current version row -->
+            <RowDefinition Height="Auto"/>   <!-- New version row     -->
+            <RowDefinition Height="Auto"/>   <!-- Release notes label -->
+            <RowDefinition Height="*"   MinHeight="120"/>  <!-- Notes body -->
+            <RowDefinition Height="Auto"/>   <!-- Radio group         -->
+            <RowDefinition Height="Auto"/>   <!-- Buttons              -->
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
 
-        <!-- Action choices + buttons -->
-        <StackPanel DockPanel.Dock="Bottom" Orientation="Vertical" Margin="0,8,0,0">
-            <GroupBox Header="What would you like to do?" Margin="0,0,0,8" Padding="6">
-                <!-- Single tab stop into the radio group, arrow keys cycle
-                     between options — standard WPF radio-group keyboard
-                     pattern. Previously each radio was its own tab stop. -->
-                <StackPanel KeyboardNavigation.TabNavigation="Once"
-                            KeyboardNavigation.DirectionalNavigation="Cycle">
-                    <RadioButton x:Name="UpdateNowRadio" GroupName="UpdateChoice"
-                                 Content="_Update now"
-                                 AutomationProperties.Name="Update now"
-                                 Margin="0,2" />
-                    <RadioButton x:Name="RemindLaterRadio" GroupName="UpdateChoice"
-                                 Content="_Remind me later"
-                                 IsChecked="True"
-                                 AutomationProperties.Name="Remind me later"
-                                 Margin="0,2" />
-                    <RadioButton x:Name="IgnoreRadio" GroupName="UpdateChoice"
-                                 Content="_Ignore this version"
-                                 AutomationProperties.Name="Ignore this version"
-                                 Margin="0,2" />
-                </StackPanel>
-            </GroupBox>
-            <DockPanel>
-                <ProgressBar x:Name="ProgressBar" Height="14" Visibility="Collapsed"
-                             AutomationProperties.Name="Download progress" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                            DockPanel.Dock="Right">
-                    <Button x:Name="OkButton" Content="_OK" IsDefault="True"
-                            Padding="14,2" MinWidth="80" Margin="0,0,6,0"
-                            AutomationProperties.Name="OK"
-                            Click="OkButton_Click" />
-                    <Button Content="Ca_ncel" IsCancel="True" Padding="14,2" MinWidth="80"
-                            AutomationProperties.Name="Cancel"
-                            Click="CancelButton_Click" />
-                </StackPanel>
-            </DockPanel>
-        </StackPanel>
+        <!-- 1. Current version -->
+        <Label   Grid.Row="0" Grid.Column="0" Content="C_urrent version:"
+                 VerticalAlignment="Center" Margin="0,0,8,4"
+                 Target="{Binding ElementName=CurrentVersionBox}"/>
+        <TextBox Grid.Row="0" Grid.Column="1" x:Name="CurrentVersionBox"
+                 IsReadOnly="True" IsTabStop="True" Margin="0,0,0,4"
+                 AutomationProperties.Name="Current installed version"/>
 
-        <!-- Notes (read-only RichTextBox with caret + tab stop for screen readers) -->
-        <Label Content="_What's new:" Target="{Binding ElementName=NotesBox}"
-               DockPanel.Dock="Top" Margin="0,0,0,2" />
-        <RichTextBox x:Name="NotesBox" IsReadOnly="True"
+        <!-- 2. New version -->
+        <Label   Grid.Row="1" Grid.Column="0" Content="_New version:"
+                 VerticalAlignment="Center" Margin="0,0,8,8"
+                 Target="{Binding ElementName=NewVersionBox}"/>
+        <TextBox Grid.Row="1" Grid.Column="1" x:Name="NewVersionBox"
+                 IsReadOnly="True" IsTabStop="True" Margin="0,0,0,8"
+                 AutomationProperties.Name="New version available"/>
+
+        <!-- 3. Release notes label -->
+        <Label Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+               Content="_What's new:" Margin="0,0,0,2"
+               Target="{Binding ElementName=NotesBox}"/>
+
+        <!-- 4. Release notes body -->
+        <RichTextBox Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2"
+                     x:Name="NotesBox" IsReadOnly="True"
                      IsReadOnlyCaretVisible="True" IsDocumentEnabled="True"
                      IsTabStop="True" BorderThickness="1"
                      VerticalScrollBarVisibility="Auto"
-                     AutomationProperties.Name="Release notes for new version" />
-    </DockPanel>
+                     AutomationProperties.Name="Release notes for new version"/>
+
+        <!-- 5. Radio group -->
+        <GroupBox Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="2"
+                  Header="What would you like to do?"
+                  Margin="0,10,0,0" Padding="6">
+            <StackPanel KeyboardNavigation.TabNavigation="Once"
+                        KeyboardNavigation.DirectionalNavigation="Cycle">
+                <RadioButton x:Name="UpdateNowRadio" GroupName="UpdateChoice"
+                             Content="_Update now"
+                             AutomationProperties.Name="Update now"
+                             Margin="0,2"/>
+                <RadioButton x:Name="RemindLaterRadio" GroupName="UpdateChoice"
+                             Content="_Remind me later"
+                             IsChecked="True"
+                             AutomationProperties.Name="Remind me later"
+                             Margin="0,2"/>
+                <RadioButton x:Name="IgnoreRadio" GroupName="UpdateChoice"
+                             Content="_Ignore this version"
+                             AutomationProperties.Name="Ignore this version"
+                             Margin="0,2"/>
+            </StackPanel>
+        </GroupBox>
+
+        <!-- 6. Progress + buttons -->
+        <DockPanel Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,10,0,0">
+            <ProgressBar x:Name="ProgressBar" Height="14" Visibility="Collapsed"
+                         AutomationProperties.Name="Download progress"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                        DockPanel.Dock="Right">
+                <Button x:Name="OkButton" Content="_OK" IsDefault="True"
+                        Padding="14,2" MinWidth="80" Margin="0,0,6,0"
+                        AutomationProperties.Name="OK"
+                        Click="OkButton_Click"/>
+                <Button Content="Ca_ncel" IsCancel="True" Padding="14,2" MinWidth="80"
+                        AutomationProperties.Name="Cancel"
+                        Click="CancelButton_Click"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
 </Window>

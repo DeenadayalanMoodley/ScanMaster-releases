@@ -30,35 +30,23 @@ public partial class UpdateDialog : Window
                        ?? System.Reflection.Assembly.GetExecutingAssembly())
                       .GetName().Version ?? new Version(0, 0);
 
-        string currentStr = $"v{current.Major}.{current.Minor}.{current.Build}";
-        string newStr     = $"v{info.Version.Major}.{info.Version.Minor}.{info.Version.Build}";
-
-        // Build the header from inline Runs so screen readers announce
-        // both lines as part of the TextBlock's text, while sighted users
-        // see them on separate lines.
-        HeaderText.Inlines.Clear();
-        HeaderText.Inlines.Add(new Run("ScanMaster update available") { FontWeight = FontWeights.Bold });
-        HeaderText.Inlines.Add(new LineBreak());
-        HeaderText.Inlines.Add(new LineBreak());
-        HeaderText.Inlines.Add(new Run("Current version: ") { FontWeight = FontWeights.SemiBold });
-        HeaderText.Inlines.Add(new Run(currentStr));
-        HeaderText.Inlines.Add(new LineBreak());
-        HeaderText.Inlines.Add(new Run("New version: ")     { FontWeight = FontWeights.SemiBold });
-        HeaderText.Inlines.Add(new Run(newStr));
+        CurrentVersionBox.Text = $"v{current.Major}.{current.Minor}.{current.Build}";
+        NewVersionBox.Text     = $"v{info.Version.Major}.{info.Version.Minor}.{info.Version.Build}";
 
         RenderNotes(info.Notes);
 
-        // Focus the "Update now" radio on open. Screen readers then
-        // announce "Update now, radio button" alongside the dialog's
-        // version-pair header — the user knows immediately what's being
-        // offered and can press Enter to accept without tabbing past
-        // the notes pane.
+        // Focus the Current version box. NVDA announces
+        // "Current version, edit, v…" — the first thing the user hears
+        // is the version they're on, then Tab walks through the rest of
+        // the dialog. We deliberately *don't* focus a radio button here:
+        // the app-wide GotKeyboardFocus auto-check would flip the
+        // selection away from the safer default "Remind me later".
         Loaded += (_, __) =>
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                UpdateNowRadio.Focus();
-                System.Windows.Input.Keyboard.Focus(UpdateNowRadio);
+                CurrentVersionBox.Focus();
+                CurrentVersionBox.SelectAll();
             }), System.Windows.Threading.DispatcherPriority.Input);
         };
     }

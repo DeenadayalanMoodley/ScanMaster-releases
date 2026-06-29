@@ -5,7 +5,21 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.20] - 2026-06-29
+## [2.15.21] - 2026-06-29
+
+### Changed
+
+- **Update dialog rebuilt from scratch with a flat Grid layout.**
+  Top-to-bottom: Current version label + read-only TextBox, New
+  version label + read-only TextBox, "What's new" release notes,
+  radio choice group, OK + Cancel. Replaces the previous TextBlock-
+  with-inlines version that was still rendering empty for some
+  users. Initial focus lands on the Current version TextBox so NVDA
+  immediately announces "Current version, edit, v…" — no longer on
+  a radio (would have flipped the safer default).
+
+---
+
 
 ### Fixed
 
