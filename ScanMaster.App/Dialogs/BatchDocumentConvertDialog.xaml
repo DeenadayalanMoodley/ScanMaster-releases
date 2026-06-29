@@ -6,7 +6,7 @@
         MinWidth="640" MinHeight="540"
         ShowInTaskbar="False"
         AutomationProperties.Name="Batch Document Convert dialog">
-    <DockPanel Margin="10">
+    <DockPanel Margin="10" KeyboardNavigation.TabNavigation="Continue">
 
         <!-- Bottom: progress + actions -->
         <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
@@ -16,10 +16,10 @@
             <ProgressBar x:Name="Progress" Height="18" Minimum="0" Maximum="100"
                          AutomationProperties.Name="Conversion progress"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-                <Button x:Name="ConvertButton" Content="Con_vert" Width="100" Margin="0,0,6,0"
+                <Button TabIndex="50" x:Name="ConvertButton" Content="Con_vert" Width="100" Margin="0,0,6,0"
                         Click="Convert_Click" IsDefault="True"
                         AutomationProperties.Name="Convert"/>
-                <Button x:Name="CloseButton" Content="C_lose" Width="100" IsCancel="True"
+                <Button TabIndex="51" x:Name="CloseButton" Content="C_lose" Width="100" IsCancel="True"
                         Click="Close_Click" AutomationProperties.Name="Close"/>
             </StackPanel>
         </StackPanel>
@@ -38,14 +38,14 @@
 
             <Label Grid.Row="0" Grid.Column="0" Content="Output _folder:" VerticalAlignment="Center"
                    Target="{Binding ElementName=OutputBox}"/>
-            <TextBox Grid.Row="0" Grid.Column="1" x:Name="OutputBox" Margin="6,4"
+            <TextBox Grid.Row="0" Grid.Column="1" TabIndex="9" x:Name="OutputBox" Margin="6,4"
                      AutomationProperties.Name="Output folder"/>
-            <Button Grid.Row="0" Grid.Column="2" Content="_Browse…" Click="Browse_Click"
+            <Button Grid.Row="0" Grid.Column="2" TabIndex="10" Content="_Browse…" Click="Browse_Click"
                     Margin="6,4,0,4" AutomationProperties.Name="Browse for output folder"/>
 
             <Label Grid.Row="1" Grid.Column="0" Content="_Output format:" VerticalAlignment="Center"
                    Target="{Binding ElementName=FormatCombo}"/>
-            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="FormatCombo" Margin="6,4"
+            <ComboBox Grid.Row="1" Grid.Column="1" TabIndex="11" x:Name="FormatCombo" Margin="6,4"
                       HorizontalAlignment="Left" Width="180"
                       AutomationProperties.Name="Output document format"/>
 
@@ -56,38 +56,43 @@
                   AutomationProperties.Name="Files to convert">
             <DockPanel Margin="4">
                 <StackPanel DockPanel.Dock="Right" Margin="6,0,0,0">
-                    <Button Content="_Add files…" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="2" Content="_Add files…" Width="110" Margin="0,0,0,4"
                             Click="AddFiles_Click" AutomationProperties.Name="Add files"/>
-                    <Button Content="Add _folder…" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="3" Content="Add _folder…" Width="110" Margin="0,0,0,4"
                             Click="AddFolder_Click" AutomationProperties.Name="Add folder"/>
-                    <Button Content="_Remove" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="4" Content="_Remove" Width="110" Margin="0,0,0,4"
                             Click="Remove_Click" AutomationProperties.Name="Remove selected"/>
-                    <Button Content="Remove a_ll" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="5" Content="Remove a_ll" Width="110" Margin="0,0,0,4"
                             Click="RemoveAll_Click" AutomationProperties.Name="Remove all"/>
-                    <Button Content="Move _up" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="6" Content="Move _up" Width="110" Margin="0,0,0,4"
                             Click="MoveUp_Click" AutomationProperties.Name="Move selected up"/>
-                    <Button Content="Move _down" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="7" Content="Move _down" Width="110" Margin="0,0,0,4"
                             Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
-                    <CheckBox x:Name="RecursiveCheck" Content="Include _subfolders"
+                    <CheckBox TabIndex="8" x:Name="RecursiveCheck" Content="Include _subfolders"
                               Margin="0,8,0,0"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>
                 </StackPanel>
-                <ListView x:Name="FileList" SelectionMode="Extended"
+                <ListView TabIndex="1" x:Name="FileList" SelectionMode="Extended"
                           AutomationProperties.Name="Source document files">
-                    <!--
-                        Plain ListView. Each row is "<filename> — <status>" so
-                        the user gets per-file progress without column
-                        headers. Tooltip exposes the full path.
-                    -->
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{Binding Name}"/>
-                                <TextBlock Text="  —  " Foreground="Gray"/>
-                                <TextBlock Text="{Binding Status}" Foreground="Gray"/>
-                            </StackPanel>
+                            <TextBlock>
+                                <Run Text="{Binding Name, Mode=OneWay}"/>
+                                <Run Text=" — " Foreground="Gray"/>
+                                <Run Text="{Binding Status, Mode=OneWay}" Foreground="Gray"/>
+                            </TextBlock>
                         </DataTemplate>
                     </ListView.ItemTemplate>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="ToolTip"
+                                    Value="{Binding FullPath}"/>
+                            <Setter Property="AutomationProperties.Name"
+                                    Value="{Binding Name}"/>
+                            <Setter Property="AutomationProperties.HelpText"
+                                    Value="{Binding Status}"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
                 </ListView>
             </DockPanel>
         </GroupBox>

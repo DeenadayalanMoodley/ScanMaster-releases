@@ -29,7 +29,20 @@ public static class DocumentPrinter
     public static void Print(Document doc, string title, ResourceDictionary? styles = null)
     {
         var fd  = BuildFlowDocument(doc, styles);
-        var dlg = new System.Windows.Controls.PrintDialog();
+        var dlg = new System.Windows.Controls.PrintDialog
+        {
+            // Make the system Print dialog show all standard controls
+            // (page range, copies, collate, current selection). Without
+            // these the dialog renders a stripped-down view that omits
+            // most options — the "doesn't show all the controls every
+            // time" report.
+            UserPageRangeEnabled = true,
+            SelectedPagesEnabled = false,   // FlowDocument printing has no "current page" notion
+            CurrentPageEnabled   = false,
+            MinPage              = 1,
+            MaxPage              = (uint)Math.Max(1, doc.Pages.Count),
+            PageRangeSelection   = System.Windows.Controls.PageRangeSelection.AllPages,
+        };
         if (dlg.ShowDialog() != true) return;
 
         // Honour the document's PageLayout: paper size, orientation, and

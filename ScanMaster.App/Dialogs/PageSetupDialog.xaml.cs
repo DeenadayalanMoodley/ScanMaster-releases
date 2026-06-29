@@ -42,6 +42,7 @@ public partial class PageSetupDialog : Window
         PaperCombo.SelectedItem = match.Name ?? "Custom";
 
         (current.Landscape ? LandscapeRadio : PortraitRadio).IsChecked = true;
+        FacingPagesCheck.IsChecked = current.FacingPages;
 
         WriteMargins(current);
 
@@ -98,6 +99,8 @@ public partial class PageSetupDialog : Window
             BottomBox.Text = (layout.MarginBottom / 1440.0 * f).ToString("0.##", CultureInfo.InvariantCulture);
             LeftBox.Text   = (layout.MarginLeft   / 1440.0 * f).ToString("0.##", CultureInfo.InvariantCulture);
             RightBox.Text  = (layout.MarginRight  / 1440.0 * f).ToString("0.##", CultureInfo.InvariantCulture);
+            if (GutterBox is not null)
+                GutterBox.Text = (layout.Gutter   / 1440.0 * f).ToString("0.##", CultureInfo.InvariantCulture);
         }
         finally { _suppress = false; }
     }
@@ -115,6 +118,10 @@ public partial class PageSetupDialog : Window
         int w = paper.WidthTwips  > 0 ? paper.WidthTwips  : Result.Width;
         int h = paper.HeightTwips > 0 ? paper.HeightTwips : Result.Height;
 
+        int gutter = GutterBox is null ? Result.Gutter
+                                       : ParseMargin(GutterBox.Text, f, swallowParseErrors);
+        bool facing = FacingPagesCheck?.IsChecked == true;
+
         return Result with
         {
             PaperSize    = paperName,
@@ -125,6 +132,8 @@ public partial class PageSetupDialog : Window
             MarginLeft   = left,
             MarginRight  = right,
             Landscape    = LandscapeRadio.IsChecked == true,
+            Gutter       = gutter,
+            FacingPages  = facing,
         };
     }
 
@@ -151,6 +160,8 @@ public partial class PageSetupDialog : Window
         _prefs.SetSetting("prefs.page_setup_margin_l",  l.MarginLeft.ToString(CultureInfo.InvariantCulture));
         _prefs.SetSetting("prefs.page_setup_margin_r",  l.MarginRight.ToString(CultureInfo.InvariantCulture));
         _prefs.SetSetting("prefs.page_setup_landscape", l.Landscape ? "1" : "0");
+        _prefs.SetSetting("prefs.page_setup_gutter",    l.Gutter.ToString(CultureInfo.InvariantCulture));
+        _prefs.SetSetting("prefs.page_setup_facing",    l.FacingPages ? "1" : "0");
     }
 
     /// <summary>Reads the persisted defaults — for new-document initialisation
@@ -170,6 +181,8 @@ public partial class PageSetupDialog : Window
             MarginLeft   = prefs.GetSettingInt("prefs.page_setup_margin_l", 1800),
             MarginRight  = prefs.GetSettingInt("prefs.page_setup_margin_r", 1800),
             Landscape    = prefs.GetSettingInt("prefs.page_setup_landscape", 0) != 0,
+            Gutter       = prefs.GetSettingInt("prefs.page_setup_gutter",    0),
+            FacingPages  = prefs.GetSettingInt("prefs.page_setup_facing",    0) != 0,
         };
     }
 }

@@ -6,7 +6,7 @@
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         MinWidth="640" MinHeight="600"
         ShowInTaskbar="False" AutomationProperties.Name="Batch Convert to Audio dialog">
-    <DockPanel Margin="10">
+    <DockPanel Margin="10" KeyboardNavigation.TabNavigation="Continue">
 
         <!-- Bottom: progress + actions -->
         <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
@@ -16,10 +16,10 @@
             <ProgressBar x:Name="Progress" Height="18" Minimum="0" Maximum="100"
                          AutomationProperties.Name="Conversion progress"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-                <Button x:Name="ConvertButton" Content="Con_vert" Width="90" Margin="0,0,6,0"
+                <Button TabIndex="50" x:Name="ConvertButton" Content="Con_vert" Width="90" Margin="0,0,6,0"
                         Click="Convert_Click" IsDefault="True"
                         AutomationProperties.Name="Convert"/>
-                <Button x:Name="CloseButton" Content="C_lose" Width="90" IsCancel="True"
+                <Button TabIndex="51" x:Name="CloseButton" Content="C_lose" Width="90" IsCancel="True"
                         Click="Close_Click" AutomationProperties.Name="Close"/>
             </StackPanel>
         </StackPanel>
@@ -29,38 +29,42 @@
                   AutomationProperties.Name="Books to convert">
             <DockPanel Margin="4">
                 <StackPanel DockPanel.Dock="Right" Margin="6,0,0,0">
-                    <Button Content="_Add files…" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="2" Content="_Add files…" Width="110" Margin="0,0,0,4"
                             Click="AddFiles_Click" AutomationProperties.Name="Add files"/>
-                    <Button Content="Add _folder…" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="3" Content="Add _folder…" Width="110" Margin="0,0,0,4"
                             Click="AddFolder_Click" AutomationProperties.Name="Add folder"/>
-                    <Button Content="_Remove" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="4" Content="_Remove" Width="110" Margin="0,0,0,4"
                             Click="Remove_Click" AutomationProperties.Name="Remove selected"/>
-                    <Button Content="Remove a_ll" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="5" Content="Remove a_ll" Width="110" Margin="0,0,0,4"
                             Click="RemoveAll_Click" AutomationProperties.Name="Remove all"/>
-                    <Button Content="Move _up" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="6" Content="Move _up" Width="110" Margin="0,0,0,4"
                             Click="MoveUp_Click" AutomationProperties.Name="Move selected up"/>
-                    <Button Content="Move _down" Width="110" Margin="0,0,0,4"
+                    <Button TabIndex="7" Content="Move _down" Width="110" Margin="0,0,0,4"
                             Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
-                    <CheckBox x:Name="RecursiveCheck" Content="Include _subfolders"
+                    <CheckBox TabIndex="8" x:Name="RecursiveCheck" Content="Include _subfolders"
                               Margin="0,8,0,0"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>
                 </StackPanel>
                 <!--
-                    Plain ListView (no GridView columns). The user reported
-                    that the previous columned layout "looks like a grid",
-                    not the simple file list they wanted. Each row shows the
-                    filename; the full path is exposed via tooltip and as the
-                    AutomationProperties.Name so screen readers can read it.
+                    Plain ListView. Each row displays the filename via
+                    DisplayMemberPath; full path goes on the row container
+                    as ToolTip + AutomationProperties.Name so screen readers
+                    read the file name (not the CLR type name they
+                    previously announced).
                 -->
-                <ListView x:Name="FileList" SelectionMode="Extended"
+                <ListView TabIndex="1" x:Name="FileList" SelectionMode="Extended"
+                          DisplayMemberPath="Name"
                           AutomationProperties.Name="Selected book files">
-                    <ListView.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding Name}"
-                                       ToolTip="{Binding FullPath}"
-                                       AutomationProperties.Name="{Binding FullPath}"/>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="ToolTip"
+                                    Value="{Binding FullPath}"/>
+                            <Setter Property="AutomationProperties.Name"
+                                    Value="{Binding Name}"/>
+                            <Setter Property="AutomationProperties.HelpText"
+                                    Value="{Binding FullPath}"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
                 </ListView>
             </DockPanel>
         </GroupBox>
@@ -74,9 +78,9 @@
             </Grid.ColumnDefinitions>
             <Label Grid.Column="0" Content="Output _folder:" VerticalAlignment="Center"
                    Target="{Binding ElementName=OutputBox}"/>
-            <TextBox Grid.Column="1" x:Name="OutputBox" Margin="4,0,6,0"
+            <TextBox Grid.Column="1" TabIndex="9" x:Name="OutputBox" Margin="4,0,6,0"
                      AutomationProperties.Name="Output folder"/>
-            <Button Grid.Column="2" Content="_Browse…" Click="Browse_Click"
+            <Button Grid.Column="2" TabIndex="10" Content="_Browse…" Click="Browse_Click"
                     AutomationProperties.Name="Browse for output folder"/>
         </Grid>
 

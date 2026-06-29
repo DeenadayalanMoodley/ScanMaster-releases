@@ -40,6 +40,11 @@ public partial class BatchDocumentConvertDialog : Window
                   PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Status))); }
         }
         public event PropertyChangedEventHandler? PropertyChanged;
+
+        // Default rendering + screen-reader announcement uses
+        // "<filename> — <status>" so the user knows both the file and how
+        // far along it is without column headers.
+        public override string ToString() => $"{Name} — {Status}";
     }
 
     /// <summary>Output format choice — display name + file extension. We

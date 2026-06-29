@@ -5,7 +5,64 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.15] - 2026-06-29
+## [2.15.16] - 2026-06-29
+
+### Fixed
+
+- **Updater offered the same version you were already running.**
+  `UpdateChecker` was reading `Assembly.GetExecutingAssembly()`, which
+  inside ScanMaster.Core resolves to `ScanMaster.Core.dll` — a library
+  that has no `<Version>` element, so it always reported 1.0.0.0.
+  Compared against the GitHub tag, every release looked newer. Switched
+  to `GetEntryAssembly()` so the running app's actual version is used.
+- **Update dialog radios were three separate tab stops.** Wrapped them
+  in `KeyboardNavigation.TabNavigation="Once"` +
+  `DirectionalNavigation="Cycle"` so Tab enters the group once and
+  arrow keys cycle between options — the standard WPF radio-group
+  pattern.
+- **Editor context menu — NVDA skipped Cut / Copy / Paste / Select All
+  when nothing was selected.** WPF's auto-disable on `Command` made
+  the menu items unfocusable for some screen-reader configurations.
+  Replaced the Command binding with Click handlers that probe the
+  underlying RoutedCommand; the items stay enabled (so NVDA always
+  announces them) and the action silently no-ops when not applicable.
+- **Heading-level row in Save-as-Audio / Batch Audio is now hidden
+  entirely** when "Single file no chapters" is selected (not just
+  disabled). Driven by an XAML binding through
+  `InverseBoolToVisibilityConverter`, so no event-handler race exists.
+- **Print dialog wasn't showing all standard controls.** Set
+  `UserPageRangeEnabled`, `MinPage`/`MaxPage`, and
+  `PageRangeSelection` defaults explicitly. The dialog now shows
+  page-range and copies controls every time.
+- **Menubar still unresponsive after the Print dialog closed.**
+  Strengthened `RestoreInputFocus` — clear/reset WPF's focus chain
+  with `Keyboard.ClearFocus()` and `FocusManager.SetFocusedElement`,
+  and run the whole sequence twice (Input + ContextIdle priorities)
+  so the Alt key reliably wakes the menu back up.
+- **Batch convert dialogs showed CLR class names instead of file
+  names** in some screen readers. Fixed by:
+  - Adding `ToString()` overrides to the item types so the default
+    accessible name is the file name.
+  - Switching the Audio batch list to `DisplayMemberPath="Name"` and
+    setting `AutomationProperties.Name` on the row container.
+  - Wiring the Document batch list to a Run-based template so the
+    `Status` updates re-render correctly and the row's accessible
+    name stays the file name.
+- **Batch dialogs tab order** now follows the spec: ListView → Add
+  files → Add folder → Remove → Remove all → Move up → Move down →
+  Recursive → Output folder → Browse → Output format (doc only) →
+  Convert → Close. Explicit `TabIndex` on every focusable control.
+
+### Added
+
+- **Page Setup** gained **Gutter** (inside-margin space for binding)
+  and **Two-page facing** (mirror inside/outside margins). Persisted
+  via `prefs.page_setup_gutter` / `prefs.page_setup_facing`.
+- **Page Setup units combo** now reads "Centimeters" / "Inches" in
+  full instead of `cm` / `in`.
+
+---
+
 
 ### Fixed
 

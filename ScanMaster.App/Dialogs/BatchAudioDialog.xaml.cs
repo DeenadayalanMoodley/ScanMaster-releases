@@ -26,6 +26,12 @@ public partial class BatchAudioDialog : Window
         public string Name     => Path.GetFileName(FullPath);
         public string Folder   => Path.GetDirectoryName(FullPath) ?? "";
         public string SizeText { get; init; } = "";
+
+        // Default rendering + screen-reader announcement uses the bare
+        // filename. Without this override WPF falls back to the full
+        // CLR type name (`BatchAudioDialog+BatchAudioItem`), which is
+        // what users reported seeing instead of the file name.
+        public override string ToString() => Name;
     }
 
     private readonly PreferencesDb _prefs;

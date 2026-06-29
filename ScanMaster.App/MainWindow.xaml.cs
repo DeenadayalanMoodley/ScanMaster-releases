@@ -1994,10 +1994,24 @@ public partial class MainWindow : Window
         var menu = new System.Windows.Controls.ContextMenu();
         AutomationProperties.SetName(menu, "Editor context menu");
 
-        MenuItem Cmd(string header, ICommand command, string name)
+        // Standard editing items. We *do not* use `Command = ApplicationCommands.X`
+        // because WPF then sets `IsEnabled = false` whenever CanExecute is
+        // false, and NVDA's menu navigation in some configurations skips
+        // disabled items entirely — users reported Cut/Copy/Paste being
+        // silently unreachable when there was nothing to act on. Instead
+        // we keep every item enabled, use Click handlers that probe the
+        // underlying RoutedCommand for safety, and let the keyboard
+        // shortcuts (Ctrl+X/C/V, Ctrl+Z/Y, Ctrl+A) provide the no-op
+        // behaviour for the "nothing to act on" case.
+        MenuItem StdEdit(string header, RoutedUICommand command, string name)
         {
-            var mi = new MenuItem { Header = header, Command = command, CommandTarget = editor };
+            var mi = new MenuItem { Header = header, IsEnabled = true };
             AutomationProperties.SetName(mi, name);
+            mi.Click += (_, _) =>
+            {
+                if (command.CanExecute(null, editor))
+                    command.Execute(null, editor);
+            };
             return mi;
         }
         MenuItem Action(string header, RoutedEventHandler onClick, string name)
@@ -2008,17 +2022,13 @@ public partial class MainWindow : Window
             return mi;
         }
 
-        // Standard editing commands at the top — match what users expect
-        // from any Windows edit control. Undo/Redo were previously only
-        // reachable via Ctrl+Z/Y; users hunting through the context menu
-        // had no clue they existed.
-        menu.Items.Add(Cmd("_Undo",       ApplicationCommands.Undo,      "Undo"));
-        menu.Items.Add(Cmd("_Redo",       ApplicationCommands.Redo,      "Redo"));
+        menu.Items.Add(StdEdit("_Undo",       ApplicationCommands.Undo,      "Undo"));
+        menu.Items.Add(StdEdit("_Redo",       ApplicationCommands.Redo,      "Redo"));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Cmd("Cu_t",        ApplicationCommands.Cut,       "Cut"));
-        menu.Items.Add(Cmd("_Copy",       ApplicationCommands.Copy,      "Copy"));
-        menu.Items.Add(Cmd("_Paste",      ApplicationCommands.Paste,     "Paste"));
-        menu.Items.Add(Cmd("Select _All", ApplicationCommands.SelectAll, "Select all"));
+        menu.Items.Add(StdEdit("Cu_t",        ApplicationCommands.Cut,       "Cut"));
+        menu.Items.Add(StdEdit("_Copy",       ApplicationCommands.Copy,      "Copy"));
+        menu.Items.Add(StdEdit("_Paste",      ApplicationCommands.Paste,     "Paste"));
+        menu.Items.Add(StdEdit("Select _All", ApplicationCommands.SelectAll, "Select all"));
         menu.Items.Add(new Separator());
 
         var addSel = Action("_Add selection to AutoCorrect…",
@@ -2334,23 +2344,45 @@ public partial class MainWindow : Window
 
     /// <summary>Re-activates the main window and moves keyboard focus into
     /// the active editor. Called after modal Win32/system dialogs (Print,
-    /// scanner UI, etc.) that can leave Wpf's input chain in a broken state
-    /// where Alt-key menu activation no longer works.</summary>
+    /// scanner UI, etc.) that can leave WPF's input chain in a broken state
+    /// where Alt-key menu activation no longer works.
+    ///
+    /// We run the activation twice (Input priority then ContextIdle) because
+    /// a single pass at Input priority is sometimes too early — the OS hasn't
+    /// finished tearing down the modal dialog's HWND, so SetForegroundWindow
+    /// silently no-ops. The second pass at ContextIdle runs after WPF's
+    /// post-layout cleanup and reliably restores keyboard input.</summary>
     private void RestoreInputFocus()
     {
-        Dispatcher.BeginInvoke(new Action(() =>
+        void DoRestore()
         {
-            Activate();
-            if (ActiveEditor is { } ed)
+            try
             {
-                ed.Focus();
-                System.Windows.Input.Keyboard.Focus(ed);
+                // Force WPF's keyboard focus chain to acknowledge the main
+                // window before we move focus into a specific child. Without
+                // this the Alt key sometimes "sticks" — the menu bar refuses
+                // to activate until the user clicks the window.
+                Activate();
+                System.Windows.Input.Keyboard.ClearFocus();
+                System.Windows.Input.FocusManager.SetFocusedElement(this, this);
+
+                if (ActiveEditor is { } ed)
+                {
+                    ed.Focus();
+                    System.Windows.Input.Keyboard.Focus(ed);
+                }
+                else
+                {
+                    System.Windows.Input.Keyboard.Focus(this);
+                }
             }
-            else
-            {
-                System.Windows.Input.Keyboard.Focus(this);
-            }
-        }), System.Windows.Threading.DispatcherPriority.Input);
+            catch { /* defensive — never let focus-restore throw */ }
+        }
+
+        Dispatcher.BeginInvoke(new Action(DoRestore),
+            System.Windows.Threading.DispatcherPriority.Input);
+        Dispatcher.BeginInvoke(new Action(DoRestore),
+            System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     private void ShowPageSetup()

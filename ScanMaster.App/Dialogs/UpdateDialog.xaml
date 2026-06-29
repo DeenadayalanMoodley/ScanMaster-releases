@@ -21,15 +21,22 @@
         <!-- Action choices + buttons -->
         <StackPanel DockPanel.Dock="Bottom" Orientation="Vertical" Margin="0,8,0,0">
             <GroupBox Header="What would you like to do?" Margin="0,0,0,8" Padding="6">
-                <StackPanel>
-                    <RadioButton x:Name="UpdateNowRadio" Content="_Update now"
+                <!-- Single tab stop into the radio group, arrow keys cycle
+                     between options — standard WPF radio-group keyboard
+                     pattern. Previously each radio was its own tab stop. -->
+                <StackPanel KeyboardNavigation.TabNavigation="Once"
+                            KeyboardNavigation.DirectionalNavigation="Cycle">
+                    <RadioButton x:Name="UpdateNowRadio" GroupName="UpdateChoice"
+                                 Content="_Update now"
                                  AutomationProperties.Name="Update now"
                                  Margin="0,2" />
-                    <RadioButton x:Name="RemindLaterRadio" Content="_Remind me later"
+                    <RadioButton x:Name="RemindLaterRadio" GroupName="UpdateChoice"
+                                 Content="_Remind me later"
                                  IsChecked="True"
                                  AutomationProperties.Name="Remind me later"
                                  Margin="0,2" />
-                    <RadioButton x:Name="IgnoreRadio" Content="_Ignore this version"
+                    <RadioButton x:Name="IgnoreRadio" GroupName="UpdateChoice"
+                                 Content="_Ignore this version"
                                  AutomationProperties.Name="Ignore this version"
                                  Margin="0,2" />
                 </StackPanel>

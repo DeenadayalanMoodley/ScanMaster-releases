@@ -59,7 +59,7 @@
                     disabled.
                 -->
                 <StackPanel x:Name="LevelRow" Orientation="Horizontal" Margin="20,6,0,0"
-                            IsEnabled="{Binding ElementName=SplitSingle, Path=IsChecked, Converter={x:Static conv:InverseBoolConverter.Instance}}">
+                            Visibility="{Binding ElementName=SplitSingle, Path=IsChecked, Converter={x:Static conv:InverseBoolToVisibilityConverter.Instance}}">
                     <Label x:Name="LevelLabel" Content="Heading _level:" VerticalAlignment="Center"
                            Target="{Binding ElementName=LevelCombo}"/>
                     <ComboBox x:Name="LevelCombo" Width="70" Margin="4,0,0,0"

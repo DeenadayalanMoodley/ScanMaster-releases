@@ -47,11 +47,11 @@
                 <StackPanel Margin="8">
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                         <Label Content="_Units:" VerticalAlignment="Center"/>
-                        <ComboBox x:Name="UnitsCombo" Width="80" Margin="6,0,0,0"
+                        <ComboBox x:Name="UnitsCombo" Width="140" Margin="6,0,0,0"
                                   SelectionChanged="UnitsCombo_SelectionChanged"
                                   AutomationProperties.Name="Margin units">
-                            <ComboBoxItem Content="cm" IsSelected="True"/>
-                            <ComboBoxItem Content="in"/>
+                            <ComboBoxItem Content="Centimeters" IsSelected="True"/>
+                            <ComboBoxItem Content="Inches"/>
                         </ComboBox>
                     </StackPanel>
                     <Grid>
@@ -82,6 +82,20 @@
                         <TextBox Grid.Row="1" Grid.Column="3" x:Name="RightBox" Margin="6,2"
                                  AutomationProperties.Name="Right margin"/>
                     </Grid>
+
+                    <!-- Gutter — extra inside-margin space reserved for the
+                         binding edge when printing booklets / two-page
+                         facing layouts. Saved as twips like the other
+                         margins. -->
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Label Content="_Gutter:" VerticalAlignment="Center"
+                               Target="{Binding ElementName=GutterBox}"/>
+                        <TextBox x:Name="GutterBox" Width="100" Margin="6,0,12,0"
+                                 AutomationProperties.Name="Gutter, extra inside margin for binding"/>
+                        <CheckBox x:Name="FacingPagesCheck" Content="T_wo-page facing (mirror inside/outside margins)"
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.Name="Two-page facing, mirror inside and outside margins"/>
+                    </StackPanel>
                 </StackPanel>
             </GroupBox>
         </StackPanel>

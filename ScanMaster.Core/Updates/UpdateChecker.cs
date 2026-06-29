@@ -125,7 +125,7 @@ public static class UpdateChecker
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0);
+            var ver = (System.Reflection.Assembly.GetEntryAssembly() ?? System.Reflection.Assembly.GetExecutingAssembly()).GetName().Version ?? new Version(0, 0);
             http.DefaultRequestHeaders.UserAgent.ParseAdd($"ScanMaster/{ver}");
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
@@ -150,7 +150,7 @@ public static class UpdateChecker
                     null, $"GitHub returned an unparseable tag: '{tag}'.");
 
             var releaseVer = Normalize(releaseVerRaw);
-            var current    = Normalize(System.Reflection.Assembly.GetExecutingAssembly()
+            var current    = Normalize((System.Reflection.Assembly.GetEntryAssembly() ?? System.Reflection.Assembly.GetExecutingAssembly())
                                             .GetName().Version ?? new Version(0, 0));
             if (releaseVer <= current)
                 return new CheckResult(CheckStatus.UpToDate, null, null);

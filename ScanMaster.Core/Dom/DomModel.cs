@@ -156,6 +156,14 @@ public record PageLayout
     public int    Columns     { get; init; } = 1;
     public int    ColumnGap   { get; init; } = 720;
 
+    /// <summary>Extra inside-margin space reserved for the binding edge.
+    /// Twips, matching the other margin fields.</summary>
+    public int    Gutter      { get; init; }
+
+    /// <summary>When true, treat left/right margins as inside/outside for
+    /// alternating pages (mirror margins for two-page facing layouts).</summary>
+    public bool   FacingPages { get; init; }
+
     public static readonly PageLayout A4 = new();
 }
 
