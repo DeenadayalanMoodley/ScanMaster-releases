@@ -5,7 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
-## [2.15.21] - 2026-06-29
+## [2.15.22] - 2026-06-29
+
+### Changed
+
+- **Batch Document Convert dialog redesigned to match the user's
+  reference layout.**
+  - Two tabs: **Files** (the main workflow) and **Additional options**
+    (less-common toggles).
+  - **Output Folder** is now an editable `ComboBox` that remembers
+    the last 8 used folders across sessions
+    (`prefs.batch_doc_folder_history`).
+  - New **Save documents in the same folder where input files are
+    located** checkbox — when ticked, the Output Folder + Browse
+    grey out and each converted document is written next to its
+    source.
+  - Tab 2 hosts the existing "Include subfolders" checkbox plus two
+    new ones:
+    - **Open output folder when finished** (launches Explorer at
+      the first folder written to).
+    - **Overwrite existing files without asking** (when off,
+      colliding outputs get `(1)`, `(2)`, … appended).
+  - All three Additional-options checkboxes persist via
+    `prefs.batch_doc_*`.
+
+---
+
 
 ### Changed
 

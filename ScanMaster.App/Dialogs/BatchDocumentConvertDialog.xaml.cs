@@ -1,13 +1,15 @@
-// Batch Document Convert — successor to v2.15.11's Export As menu item, which
-// was just a duplicate of Save As. Takes any number of input documents (file
-// or folder, optionally recursive), converts each to the chosen output format
-// via the same ImportDispatcher + ExportDispatcher pipeline ScanMaster
-// already uses everywhere else, and reports per-file progress in the list.
+// Batch Document Convert — tabbed layout modelled on the user-supplied
+// "Convert Text Files to Audio Files" reference dialog. Tab 1 hosts the
+// file list, output folder, format, and the "save in same folder as
+// input" toggle. Tab 2 holds the less-common options (recursive add,
+// open when done, overwrite without asking). Status + Convert/Close
+// live outside the TabControl so they're always visible.
 
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -22,9 +24,6 @@ namespace ScanMaster.App.Dialogs;
 
 public partial class BatchDocumentConvertDialog : Window
 {
-    /// <summary>Row model for the file ListView. <see cref="Status"/> is a
-    /// notifying property so background workers can update it without
-    /// rebuilding the row.</summary>
     public sealed class ConvertItem : INotifyPropertyChanged
     {
         public string FullPath { get; init; } = "";
@@ -41,14 +40,9 @@ public partial class BatchDocumentConvertDialog : Window
         }
         public event PropertyChangedEventHandler? PropertyChanged;
 
-        // Default rendering + screen-reader announcement uses
-        // "<filename> — <status>" so the user knows both the file and how
-        // far along it is without column headers.
         public override string ToString() => $"{Name} — {Status}";
     }
 
-    /// <summary>Output format choice — display name + file extension. We
-    /// expose all formats <see cref="ExportDispatcher"/> can produce.</summary>
     private sealed record FormatChoice(string Label, string Ext)
     {
         public override string ToString() => Label;
@@ -73,6 +67,9 @@ public partial class BatchDocumentConvertDialog : Window
         ".txt",  ".rtf",  ".md",   ".odt", ".doc",  ".chm",
     };
 
+    private const int FolderHistoryMax = 8;
+    private const string FolderHistoryKey = "prefs.batch_doc_folder_history";
+
     private readonly PreferencesDb _prefs;
     private readonly ObservableCollection<ConvertItem> _items = new();
     private CancellationTokenSource? _cts;
@@ -84,21 +81,84 @@ public partial class BatchDocumentConvertDialog : Window
         HelpDialog.BindF1(this, "batch_document_convert");
         _prefs = prefs;
 
-        FormatCombo.ItemsSource = FormatChoices;
+        FormatCombo.ItemsSource   = FormatChoices;
         FormatCombo.SelectedIndex = 0;
+        FileList.ItemsSource      = _items;
 
-        FileList.ItemsSource = _items;
+        // Restore the recent-folders history into the editable combo. The
+        // most-recently-used folder (head of the list) becomes the
+        // initially-selected entry so the common case — "convert into the
+        // same place I used last time" — is one click away.
+        OutputCombo.ItemsSource = LoadFolderHistory();
+        if (OutputCombo.Items.Count > 0)
+            OutputCombo.SelectedIndex = 0;
 
-        RecursiveCheck.IsChecked = prefs.GetSettingInt("prefs.batch_doc_recursive", 1) != 0;
-        RecursiveCheck.Checked   += (_, _) => _prefs.SetSetting("prefs.batch_doc_recursive", "1");
-        RecursiveCheck.Unchecked += (_, _) => _prefs.SetSetting("prefs.batch_doc_recursive", "0");
+        // Restore tab-2 toggles from prefs.
+        RecursiveCheck.IsChecked    = _prefs.GetSettingInt("prefs.batch_doc_recursive", 1) != 0;
+        OpenWhenDoneCheck.IsChecked = _prefs.GetSettingInt("prefs.batch_doc_open_done", 0) != 0;
+        OverwriteCheck.IsChecked    = _prefs.GetSettingInt("prefs.batch_doc_overwrite", 0) != 0;
 
-        OutputBox.Text = prefs.GetSetting("prefs.batch_doc_output_dir") ?? "";
+        RecursiveCheck.Checked      += (_, _) => _prefs.SetSetting("prefs.batch_doc_recursive", "1");
+        RecursiveCheck.Unchecked    += (_, _) => _prefs.SetSetting("prefs.batch_doc_recursive", "0");
+        OpenWhenDoneCheck.Checked   += (_, _) => _prefs.SetSetting("prefs.batch_doc_open_done", "1");
+        OpenWhenDoneCheck.Unchecked += (_, _) => _prefs.SetSetting("prefs.batch_doc_open_done", "0");
+        OverwriteCheck.Checked      += (_, _) => _prefs.SetSetting("prefs.batch_doc_overwrite", "1");
+        OverwriteCheck.Unchecked    += (_, _) => _prefs.SetSetting("prefs.batch_doc_overwrite", "0");
+
+        SameFolderCheck.IsChecked = _prefs.GetSettingInt("prefs.batch_doc_same_folder", 0) != 0;
+        UpdateSameFolderEnablement();
 
         Loaded += (_, _) => Dispatcher.BeginInvoke(
             new Action(() => { FileList.Focus(); System.Windows.Input.Keyboard.Focus(FileList); }),
             System.Windows.Threading.DispatcherPriority.Input);
     }
+
+    // ── Folder history ─────────────────────────────────────────────────────────
+
+    private List<string> LoadFolderHistory()
+    {
+        var raw = _prefs.GetSetting(FolderHistoryKey) ?? "";
+        return raw
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(Directory.Exists)
+            .Take(FolderHistoryMax)
+            .ToList();
+    }
+
+    private void RememberFolder(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return;
+
+        // Most-recently-used at the head. De-dupe case-insensitively because
+        // Windows paths are case-insensitive and we don't want C:\Foo and
+        // C:\foo treated as two entries.
+        var list = LoadFolderHistory();
+        list.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+        list.Insert(0, path);
+        if (list.Count > FolderHistoryMax) list = list.Take(FolderHistoryMax).ToList();
+
+        _prefs.SetSetting(FolderHistoryKey, string.Join("\n", list));
+        OutputCombo.ItemsSource = list;
+        OutputCombo.SelectedIndex = 0;
+    }
+
+    // ── Same-folder mode ───────────────────────────────────────────────────────
+
+    private void SameFolderCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        UpdateSameFolderEnablement();
+        _prefs.SetSetting("prefs.batch_doc_same_folder",
+            SameFolderCheck.IsChecked == true ? "1" : "0");
+    }
+
+    private void UpdateSameFolderEnablement()
+    {
+        bool same = SameFolderCheck?.IsChecked == true;
+        if (OutputCombo  != null) OutputCombo.IsEnabled  = !same;
+        if (BrowseButton != null) BrowseButton.IsEnabled = !same;
+    }
+
+    // ── File list buttons ──────────────────────────────────────────────────────
 
     private void AddFiles_Click(object sender, RoutedEventArgs e)
     {
@@ -190,8 +250,14 @@ public partial class BatchDocumentConvertDialog : Window
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog { Title = "Choose output folder" };
-        if (dlg.ShowDialog(this) == true) OutputBox.Text = dlg.FolderName;
+        if (dlg.ShowDialog(this) == true)
+        {
+            OutputCombo.Text = dlg.FolderName;
+            RememberFolder(dlg.FolderName);
+        }
     }
+
+    // ── Convert ────────────────────────────────────────────────────────────────
 
     private async void Convert_Click(object sender, RoutedEventArgs e)
     {
@@ -203,26 +269,37 @@ public partial class BatchDocumentConvertDialog : Window
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        if (string.IsNullOrWhiteSpace(OutputBox.Text) || !Directory.Exists(OutputBox.Text))
-        {
-            MessageBox.Show(this, "Choose a valid output folder.", "Batch Convert",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
         if (FormatCombo.SelectedItem is not FormatChoice fmt) return;
 
-        _prefs.SetSetting("prefs.batch_doc_output_dir", OutputBox.Text);
+        bool sameFolder = SameFolderCheck.IsChecked == true;
+        string outDir   = OutputCombo.Text?.Trim() ?? "";
 
-        string outDir = OutputBox.Text;
-        string ext    = fmt.Ext.TrimStart('.');
+        if (!sameFolder)
+        {
+            if (string.IsNullOrWhiteSpace(outDir) || !Directory.Exists(outDir))
+            {
+                MessageBox.Show(this, "Choose a valid output folder.", "Batch Convert",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            RememberFolder(outDir);
+        }
+
+        string ext         = fmt.Ext.TrimStart('.');
+        bool   overwrite   = OverwriteCheck.IsChecked == true;
+        bool   openWhenDone = OpenWhenDoneCheck.IsChecked == true;
 
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
         SetRunning(true);
 
-        var items = _items.ToList();
-        int total = items.Count;
+        var items   = _items.ToList();
+        int total   = items.Count;
         int failures = 0;
+        // Track output folders so "open when finished" can launch Explorer
+        // at the right place even in same-folder mode (which spreads
+        // outputs across multiple folders).
+        var touchedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -243,12 +320,14 @@ public partial class BatchDocumentConvertDialog : Window
 
                     try
                     {
-                        var doc = ImportDispatcher.ImportFile(item.FullPath);
-                        // Always keep the original filename, swapping only the
-                        // extension to the chosen output format.
+                        var doc      = ImportDispatcher.ImportFile(item.FullPath);
                         string baseName = Path.GetFileNameWithoutExtension(item.FullPath);
-                        string outPath  = Path.Combine(outDir, Sanitize(baseName) + "." + ext);
+                        string thisDir  = sameFolder
+                                          ? (Path.GetDirectoryName(item.FullPath) ?? outDir)
+                                          : outDir;
+                        string outPath  = ChooseOutputPath(thisDir, baseName, ext, overwrite);
                         ExportDispatcher.ExportFile(doc, outPath);
+                        touchedDirs.Add(thisDir);
                         Dispatcher.Invoke(() => item.Status = "Done");
                     }
                     catch (OperationCanceledException) { throw; }
@@ -264,6 +343,15 @@ public partial class BatchDocumentConvertDialog : Window
             StatusText.Text = failures == 0
                 ? $"Done — converted {total} file(s)."
                 : $"Finished with {failures} error(s).";
+
+            // Open the first touched folder in Explorer if requested. We
+            // don't open multiple windows even when same-folder mode hit
+            // many directories — one is enough to confirm "things landed".
+            if (openWhenDone && failures < total && touchedDirs.Count > 0)
+            {
+                try { Process.Start(new ProcessStartInfo("explorer.exe", touchedDirs.First()) { UseShellExecute = true }); }
+                catch { /* shell rejected the path — ignore, status already shown */ }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -275,6 +363,25 @@ public partial class BatchDocumentConvertDialog : Window
             _cts?.Dispose();
             _cts = null;
         }
+    }
+
+    /// <summary>Resolves the output filename, honouring the
+    /// "Overwrite existing files" preference. When unchecked and a clash
+    /// exists, returns `name (1).ext`, `name (2).ext`, … until a free
+    /// slot is found.</summary>
+    private static string ChooseOutputPath(string dir, string baseName, string ext, bool overwrite)
+    {
+        string clean = Sanitize(baseName);
+        string first = Path.Combine(dir, clean + "." + ext);
+        if (overwrite || !File.Exists(first)) return first;
+
+        for (int n = 1; n < 1000; n++)
+        {
+            string candidate = Path.Combine(dir, $"{clean} ({n}).{ext}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+        // Pathological: 1000 collisions. Fall back to overwriting first.
+        return first;
     }
 
     private void Close_Click(object sender, RoutedEventArgs e)

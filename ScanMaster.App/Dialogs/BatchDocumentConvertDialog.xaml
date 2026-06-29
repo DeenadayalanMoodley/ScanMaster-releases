@@ -1,14 +1,28 @@
 <Window x:Class="ScanMaster.App.Dialogs.BatchDocumentConvertDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Batch Document Convert" Width="780" Height="640"
+        Title="Batch Document Convert" Width="800" Height="660"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
-        MinWidth="640" MinHeight="540"
+        MinWidth="680" MinHeight="560"
         ShowInTaskbar="False"
         AutomationProperties.Name="Batch Document Convert dialog">
+
+    <!--
+        Two-tab layout modelled on the "Convert Text Files to Audio Files"
+        reference dialog the user shared:
+          • Tab 1 (Files) — the main workflow: file list, action buttons,
+            output folder + Browse, "same folder as input" checkbox,
+            output format combo.
+          • Tab 2 (Additional options) — toggles that don't need to be
+            visible every time: include subfolders, open output folder
+            when finished, overwrite existing files.
+        Bottom of the dialog (outside the tabs): status line, progress
+        bar, Convert + Close buttons.
+    -->
     <DockPanel Margin="10" KeyboardNavigation.TabNavigation="Continue">
 
-        <!-- Bottom: progress + actions -->
+        <!-- Status + actions stay outside the TabControl so they're always
+             visible regardless of which tab is selected. -->
         <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
             <TextBlock x:Name="StatusText" Margin="0,0,0,4" TextWrapping="Wrap"
                        AutomationProperties.LiveSetting="Polite"
@@ -16,85 +30,117 @@
             <ProgressBar x:Name="Progress" Height="18" Minimum="0" Maximum="100"
                          AutomationProperties.Name="Conversion progress"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-                <Button TabIndex="50" x:Name="ConvertButton" Content="Con_vert" Width="100" Margin="0,0,6,0"
+                <Button TabIndex="50" x:Name="ConvertButton" Content="Con_vert" Width="110" Margin="0,0,6,0"
                         Click="Convert_Click" IsDefault="True"
                         AutomationProperties.Name="Convert"/>
-                <Button TabIndex="51" x:Name="CloseButton" Content="C_lose" Width="100" IsCancel="True"
+                <Button TabIndex="51" x:Name="CloseButton" Content="C_lose" Width="110" IsCancel="True"
                         Click="Close_Click" AutomationProperties.Name="Close"/>
             </StackPanel>
         </StackPanel>
 
-        <!-- Options at bottom of top stack -->
-        <Grid DockPanel.Dock="Bottom" Margin="0,8,0,0">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
+        <TabControl x:Name="MainTabs">
 
-            <Label Grid.Row="0" Grid.Column="0" Content="Output _folder:" VerticalAlignment="Center"
-                   Target="{Binding ElementName=OutputBox}"/>
-            <TextBox Grid.Row="0" Grid.Column="1" TabIndex="9" x:Name="OutputBox" Margin="6,4"
-                     AutomationProperties.Name="Output folder"/>
-            <Button Grid.Row="0" Grid.Column="2" TabIndex="10" Content="_Browse…" Click="Browse_Click"
-                    Margin="6,4,0,4" AutomationProperties.Name="Browse for output folder"/>
+            <!-- ───────────────────────────── Tab 1: Files ───────────────────────────── -->
+            <TabItem Header="_Files" AutomationProperties.Name="Files">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>      <!-- File list + buttons    -->
+                        <RowDefinition Height="Auto"/>   <!-- Output folder row      -->
+                        <RowDefinition Height="Auto"/>   <!-- Same-folder checkbox   -->
+                        <RowDefinition Height="Auto"/>   <!-- Output format row      -->
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
-            <Label Grid.Row="1" Grid.Column="0" Content="_Output format:" VerticalAlignment="Center"
-                   Target="{Binding ElementName=FormatCombo}"/>
-            <ComboBox Grid.Row="1" Grid.Column="1" TabIndex="11" x:Name="FormatCombo" Margin="6,4"
-                      HorizontalAlignment="Left" Width="180"
-                      AutomationProperties.Name="Output document format"/>
+                    <!-- File list -->
+                    <DockPanel Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3">
+                        <StackPanel DockPanel.Dock="Right" Margin="6,0,0,0">
+                            <Button TabIndex="2" Content="_Add files…" Width="120" Margin="0,0,0,4"
+                                    Click="AddFiles_Click" AutomationProperties.Name="Add files"/>
+                            <Button TabIndex="3" Content="Add _folder…" Width="120" Margin="0,0,0,4"
+                                    Click="AddFolder_Click" AutomationProperties.Name="Add folder"/>
+                            <Button TabIndex="4" Content="_Remove" Width="120" Margin="0,0,0,4"
+                                    Click="Remove_Click" AutomationProperties.Name="Remove selected"/>
+                            <Button TabIndex="5" Content="Remove A_ll" Width="120" Margin="0,0,0,4"
+                                    Click="RemoveAll_Click" AutomationProperties.Name="Remove all"/>
+                            <Button TabIndex="6" Content="Move _Up" Width="120" Margin="0,8,0,4"
+                                    Click="MoveUp_Click" AutomationProperties.Name="Move selected up"/>
+                            <Button TabIndex="7" Content="Move _Down" Width="120" Margin="0,0,0,4"
+                                    Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
+                        </StackPanel>
+                        <ListView TabIndex="1" x:Name="FileList" SelectionMode="Extended"
+                                  AutomationProperties.Name="Source document files">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock>
+                                        <Run Text="{Binding Name, Mode=OneWay}"/>
+                                        <Run Text=" — " Foreground="Gray"/>
+                                        <Run Text="{Binding Status, Mode=OneWay}" Foreground="Gray"/>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="ToolTip" Value="{Binding FullPath}"/>
+                                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                                    <Setter Property="AutomationProperties.HelpText" Value="{Binding Status}"/>
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                        </ListView>
+                    </DockPanel>
 
-        </Grid>
+                    <!-- Output Folder: editable combo (history) + Browse -->
+                    <Label    Grid.Row="1" Grid.Column="0" Content="_Output folder:"
+                             VerticalAlignment="Center" Margin="0,8,4,0"
+                             Target="{Binding ElementName=OutputCombo}"/>
+                    <ComboBox Grid.Row="1" Grid.Column="1" TabIndex="9" x:Name="OutputCombo"
+                              IsEditable="True" IsTextSearchEnabled="True"
+                              Margin="4,8,4,0"
+                              AutomationProperties.Name="Output folder, recent folders dropdown"/>
+                    <Button   Grid.Row="1" Grid.Column="2" TabIndex="10" x:Name="BrowseButton"
+                              Content="_Browse…" Click="Browse_Click"
+                              Margin="0,8,0,0" Padding="10,2"
+                              AutomationProperties.Name="Browse for output folder"/>
 
-        <!-- File list -->
-        <GroupBox DockPanel.Dock="Top" Header="Files to convert"
-                  AutomationProperties.Name="Files to convert">
-            <DockPanel Margin="4">
-                <StackPanel DockPanel.Dock="Right" Margin="6,0,0,0">
-                    <Button TabIndex="2" Content="_Add files…" Width="110" Margin="0,0,0,4"
-                            Click="AddFiles_Click" AutomationProperties.Name="Add files"/>
-                    <Button TabIndex="3" Content="Add _folder…" Width="110" Margin="0,0,0,4"
-                            Click="AddFolder_Click" AutomationProperties.Name="Add folder"/>
-                    <Button TabIndex="4" Content="_Remove" Width="110" Margin="0,0,0,4"
-                            Click="Remove_Click" AutomationProperties.Name="Remove selected"/>
-                    <Button TabIndex="5" Content="Remove a_ll" Width="110" Margin="0,0,0,4"
-                            Click="RemoveAll_Click" AutomationProperties.Name="Remove all"/>
-                    <Button TabIndex="6" Content="Move _up" Width="110" Margin="0,0,0,4"
-                            Click="MoveUp_Click" AutomationProperties.Name="Move selected up"/>
-                    <Button TabIndex="7" Content="Move _down" Width="110" Margin="0,0,0,4"
-                            Click="MoveDown_Click" AutomationProperties.Name="Move selected down"/>
-                    <CheckBox TabIndex="8" x:Name="RecursiveCheck" Content="Include _subfolders"
-                              Margin="0,8,0,0"
+                    <!-- Same-folder checkbox -->
+                    <CheckBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
+                              TabIndex="11" x:Name="SameFolderCheck"
+                              Content="_Save documents in the same folder where input files are located"
+                              Margin="4,6,0,0"
+                              Checked="SameFolderCheck_Changed"
+                              Unchecked="SameFolderCheck_Changed"
+                              AutomationProperties.Name="Save documents in the same folder as input"/>
+
+                    <!-- Output format -->
+                    <Label    Grid.Row="3" Grid.Column="0" Content="Output _format:"
+                             VerticalAlignment="Center" Margin="0,8,4,0"
+                             Target="{Binding ElementName=FormatCombo}"/>
+                    <ComboBox Grid.Row="3" Grid.Column="1" TabIndex="12" x:Name="FormatCombo"
+                              Margin="4,8,0,0" HorizontalAlignment="Left" Width="220"
+                              AutomationProperties.Name="Output document format"/>
+                </Grid>
+            </TabItem>
+
+            <!-- ───────────────────────── Tab 2: Additional options ───────────────────────── -->
+            <TabItem Header="A_dditional options" AutomationProperties.Name="Additional options">
+                <StackPanel Margin="12">
+                    <CheckBox x:Name="RecursiveCheck"
+                              Content="_Include subfolders when adding a folder"
+                              Margin="0,4"
                               AutomationProperties.Name="Include subfolders when adding a folder"/>
+                    <CheckBox x:Name="OpenWhenDoneCheck"
+                              Content="_Open output folder when finished"
+                              Margin="0,4"
+                              AutomationProperties.Name="Open output folder when finished"/>
+                    <CheckBox x:Name="OverwriteCheck"
+                              Content="O_verwrite existing files without asking"
+                              Margin="0,4"
+                              AutomationProperties.Name="Overwrite existing files without asking"/>
                 </StackPanel>
-                <ListView TabIndex="1" x:Name="FileList" SelectionMode="Extended"
-                          AutomationProperties.Name="Source document files">
-                    <ListView.ItemTemplate>
-                        <DataTemplate>
-                            <TextBlock>
-                                <Run Text="{Binding Name, Mode=OneWay}"/>
-                                <Run Text=" — " Foreground="Gray"/>
-                                <Run Text="{Binding Status, Mode=OneWay}" Foreground="Gray"/>
-                            </TextBlock>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="ToolTip"
-                                    Value="{Binding FullPath}"/>
-                            <Setter Property="AutomationProperties.Name"
-                                    Value="{Binding Name}"/>
-                            <Setter Property="AutomationProperties.HelpText"
-                                    Value="{Binding Status}"/>
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                </ListView>
-            </DockPanel>
-        </GroupBox>
+            </TabItem>
+        </TabControl>
     </DockPanel>
 </Window>
