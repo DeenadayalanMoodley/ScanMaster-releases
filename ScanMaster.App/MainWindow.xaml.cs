@@ -53,6 +53,10 @@ public partial class MainWindow : Window
     private readonly SpeechHighlighter  _highlighter  = new();
     private SpellChecker                _spellChecker = null!; // built from prefs in ctor
     private readonly ScanMaster.Core.Spelling.DefinitionService _definitions = new();
+    // Full WordNet entry lookup (definitions + synonyms + antonyms + related).
+    // Used by the editor context menu's Synonyms/Antonyms submenus and by the
+    // Thesaurus shortcut. Shared instance so the lemma index loads only once.
+    private readonly ScanMaster.Core.Spelling.WordNetLookup _wordNet = new();
     private readonly ScanMaster.Core.Grammar.LanguageToolServer  _ltServer    = new();
     private readonly AutocorrectManager _autocorrect  = new();
     private readonly CommentStore       _commentStore = new();
@@ -2358,14 +2362,22 @@ public partial class MainWindow : Window
 
     private const string SpellDynamicTag = "__spellDynamic__";
 
-    /// <summary>Rebuilds the dynamic spelling section of an editor's context menu based
-    /// on the misspelled word at the right-click point (or the caret for the Apps key).
-    /// Uses WPF's native spelling error (so it matches the on-screen squiggle) and shows
-    /// an offline WordNet meaning beside each alternative.</summary>
+    /// <summary>Rebuilds the dynamic spelling + thesaurus section of an editor's
+    /// context menu based on the word at the right-click point (or the caret
+    /// for the Apps key / Shift+F10). Two sections are surfaced:
+    /// <list type="bullet">
+    /// <item>If the word is misspelled (WPF's native spelling error matches the
+    /// on-screen squiggle): Hunspell suggestions, each annotated with the
+    /// WordNet "short meaning"; plus an Ignore-All entry.</item>
+    /// <item>If WordNet has an entry for the word at the cursor (whether or
+    /// not it's misspelled): a Synonyms submenu and an Antonyms submenu — up
+    /// to 15 each — that replace the word on click, plus a Thesaurus… launcher
+    /// that opens the full Dictionary dialog for richer browsing.</item>
+    /// </list></summary>
     private void InjectSpellingSuggestions(ScanMasterRichTextBox editor,
         System.Windows.Controls.ContextMenu menu, ContextMenuEventArgs args)
     {
-        // Remove any spelling items added on a previous open.
+        // Remove any spelling / thesaurus items added on a previous open.
         for (int i = menu.Items.Count - 1; i >= 0; i--)
             if (menu.Items[i] is FrameworkElement fe && (fe.Tag as string) == SpellDynamicTag)
                 menu.Items.RemoveAt(i);
@@ -2377,43 +2389,167 @@ public partial class MainWindow : Window
         pos ??= editor.CaretPosition;
         if (pos is null) return;
 
+        int insert = 0;
+
+        // ── 1. Spelling suggestions for a misspelled word ──────────────────
         var error = editor.GetSpellingError(pos)
                     ?? (pos.GetNextContextPosition(LogicalDirection.Backward) is { } p2
                         ? editor.GetSpellingError(p2) : null);
-        if (error is null) return;
-
-        int insert = 0;
-        var suggestions = error.Suggestions.ToList();
-        if (suggestions.Count == 0)
+        if (error is not null)
         {
-            var none = new MenuItem { Header = "(No spelling suggestions)", IsEnabled = false, Tag = SpellDynamicTag };
-            AutomationProperties.SetName(none, "No spelling suggestions");
-            menu.Items.Insert(insert++, none);
-        }
-        else
-        {
-            foreach (var s in suggestions)
+            var suggestions = error.Suggestions.ToList();
+            if (suggestions.Count == 0)
             {
-                var meaning = _definitions.ShortMeaning(s);
-                var mi = new MenuItem
+                var none = new MenuItem { Header = "(No spelling suggestions)", IsEnabled = false, Tag = SpellDynamicTag };
+                AutomationProperties.SetName(none, "No spelling suggestions");
+                menu.Items.Insert(insert++, none);
+            }
+            else
+            {
+                foreach (var s in suggestions)
                 {
-                    Header = meaning is null ? s : $"{s}  —  {meaning}",
-                    Tag    = SpellDynamicTag,
-                };
-                AutomationProperties.SetName(mi, meaning is null ? s : $"{s}, {meaning}");
-                var choice = s;
-                mi.Click += (_, _) => error.Correct(choice);
-                menu.Items.Insert(insert++, mi);
+                    var meaning = _definitions.ShortMeaning(s);
+                    var mi = new MenuItem
+                    {
+                        Header = meaning is null ? s : $"{s}  —  {meaning}",
+                        Tag    = SpellDynamicTag,
+                    };
+                    AutomationProperties.SetName(mi, meaning is null ? s : $"{s}, {meaning}");
+                    var choice = s;
+                    mi.Click += (_, _) => error.Correct(choice);
+                    menu.Items.Insert(insert++, mi);
+                }
+            }
+
+            var ignoreAll = new MenuItem
+            {
+                Header = "_Ignore All",
+                Command = EditingCommands.IgnoreSpellingError,
+                CommandTarget = editor,
+                Tag = SpellDynamicTag,
+            };
+            AutomationProperties.SetName(ignoreAll, "Ignore all");
+            menu.Items.Insert(insert++, ignoreAll);
+
+            menu.Items.Insert(insert++, new Separator { Tag = SpellDynamicTag });
+        }
+
+        // ── 2. Thesaurus (Synonyms / Antonyms) for the word at cursor ──────
+        // Runs whether or not the word is misspelled — useful for picking an
+        // alternative phrasing on a perfectly-spelled word. Capped at 15 per
+        // list so the submenu stays scannable; the full set is in the
+        // Thesaurus… dialog item below.
+        if (_wordNet.Available)
+        {
+            var range = GetWordRangeAt(pos);
+            if (range is not null && !string.IsNullOrWhiteSpace(range.Text))
+            {
+                var wordRange = range;
+                var word = wordRange.Text;
+                var entry = _wordNet.Lookup(word);
+                if (entry is not null)
+                {
+                    insert = AddThesaurusSubmenu(menu, insert, "Synony_ms",
+                        entry.Senses.SelectMany(s => s.Synonyms)
+                                    .Where(w => !string.Equals(w, word, StringComparison.OrdinalIgnoreCase)),
+                        wordRange, editor);
+                    insert = AddThesaurusSubmenu(menu, insert, "Anton_yms",
+                        entry.Senses.SelectMany(s => s.Antonyms),
+                        wordRange, editor);
+
+                    var thesaurusLauncher = new MenuItem
+                    {
+                        Header = $"_Thesaurus for \"{word}\"…",
+                        Tag    = SpellDynamicTag,
+                    };
+                    AutomationProperties.SetName(thesaurusLauncher,
+                        $"Open Thesaurus for {word}");
+                    var lookupWord = word;
+                    thesaurusLauncher.Click += (_, _) =>
+                        Dialogs.DictionaryDialog.Show(this, lookupWord, onInsert: InsertWordAtCaret);
+                    menu.Items.Insert(insert++, thesaurusLauncher);
+
+                    menu.Items.Insert(insert, new Separator { Tag = SpellDynamicTag });
+                }
             }
         }
+    }
 
-        var ignoreAll = new MenuItem { Header = "_Ignore All", Command = EditingCommands.IgnoreSpellingError,
-                                       CommandTarget = editor, Tag = SpellDynamicTag };
-        AutomationProperties.SetName(ignoreAll, "Ignore all");
-        menu.Items.Insert(insert++, ignoreAll);
+    /// <summary>Builds a synonyms / antonyms submenu (capped at 15 entries,
+    /// deduplicated case-insensitively, underscores replaced with spaces for
+    /// readability) and inserts it at the given position. Returns the next
+    /// insert index. Returns the original index unchanged when there are no
+    /// candidate words — avoids an empty "Synonyms" submenu cluttering the
+    /// menu.</summary>
+    private int AddThesaurusSubmenu(System.Windows.Controls.ContextMenu menu,
+        int insertAt, string header, IEnumerable<string> candidates,
+        TextRange wordRange, ScanMasterRichTextBox editor)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var items = new List<string>();
+        foreach (var raw in candidates)
+        {
+            var clean = raw.Replace('_', ' ').Trim();
+            if (clean.Length == 0) continue;
+            if (seen.Add(clean)) items.Add(clean);
+            if (items.Count >= 15) break;
+        }
+        if (items.Count == 0) return insertAt;
 
-        var sep = new Separator { Tag = SpellDynamicTag };
-        menu.Items.Insert(insert, sep);
+        var sub = new MenuItem { Header = header, Tag = SpellDynamicTag };
+        AutomationProperties.SetName(sub,
+            $"{header.Replace("_", "")}, {items.Count} item{(items.Count == 1 ? "" : "s")}");
+        foreach (var word in items)
+        {
+            var mi = new MenuItem { Header = word };
+            AutomationProperties.SetName(mi, word);
+            var replacement = word;
+            mi.Click += (_, _) =>
+            {
+                wordRange.Text = replacement;
+                editor.Focus();
+            };
+            sub.Items.Add(mi);
+        }
+        menu.Items.Insert(insertAt, sub);
+        return insertAt + 1;
+    }
+
+    /// <summary>Returns the TextRange covering the word that contains
+    /// <paramref name="pos"/>, or null when the position isn't inside a word.
+    /// Word characters are letters, digits, apostrophe, and hyphen — matching
+    /// what users expect (so "don't" and "well-known" are single words).</summary>
+    private static TextRange? GetWordRangeAt(TextPointer pos)
+    {
+        static bool IsWordChar(char c)
+            => char.IsLetterOrDigit(c) || c == '\'' || c == '-' || c == '’';
+
+        // Walk left to find word start. Step one character at a time using
+        // forward-direction text reads (the TextRange between adjacent
+        // pointers carries the visible character).
+        var start = pos;
+        while (true)
+        {
+            var prev = start.GetPositionAtOffset(-1, LogicalDirection.Backward);
+            if (prev is null) break;
+            var ch = new TextRange(prev, start).Text;
+            if (ch.Length == 0 || !IsWordChar(ch[0])) break;
+            start = prev;
+        }
+
+        var end = pos;
+        while (true)
+        {
+            var next = end.GetPositionAtOffset(1, LogicalDirection.Forward);
+            if (next is null) break;
+            var ch = new TextRange(end, next).Text;
+            if (ch.Length == 0 || !IsWordChar(ch[0])) break;
+            end = next;
+        }
+
+        if (start.CompareTo(end) >= 0) return null;
+        var range = new TextRange(start, end);
+        return string.IsNullOrWhiteSpace(range.Text) ? null : range;
     }
 
     private void ShowSpeechSettings()

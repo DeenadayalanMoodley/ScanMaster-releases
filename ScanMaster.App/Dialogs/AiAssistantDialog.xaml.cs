@@ -71,16 +71,11 @@ public partial class AiAssistantDialog : Window
         _ = SendRequestAsync(prompt);
     }
 
-    private async Task SendRequestAsync(string systemPrompt)
+    private async Task SendRequestAsync(string userPrompt)
     {
         if (!_prefs.GetSettingBool("prefs.ai_enabled", false))
         {
             StatusText.Text = "AI is disabled. Enable it in Preferences ▸ AI.";
-            return;
-        }
-        if (string.IsNullOrEmpty(_selectedText))
-        {
-            StatusText.Text = "No text selected. Select text in the document first.";
             return;
         }
 
@@ -114,22 +109,42 @@ public partial class AiAssistantDialog : Window
         _cts = new CancellationTokenSource();
 
         ResponseBox.Text = "";
-        StatusText.Text  = "Sending request...";
+        StatusText.Text  = $"Sending request to {provider.DisplayName}…";
         ReplaceBtn.IsEnabled = false;
         InsertBtn.IsEnabled  = false;
 
         try
         {
+            // When document text is selected, the AI Assistant transforms it
+            // (Summarise/Simplify/etc.). When nothing is selected, the prompt
+            // is sent as a stand-alone question — useful for free-form queries
+            // like "Outline the structure of a lab report". Previously the
+            // dialog refused with a silent "No text selected" status, which
+            // looked like a broken Send button to users.
+            string systemPrompt;
+            string fullUserPrompt;
+            if (!string.IsNullOrEmpty(_selectedText))
+            {
+                systemPrompt   = "You are a helpful writing assistant. Respond only with the processed text, no explanations.";
+                fullUserPrompt = $"{userPrompt}\n\n{_selectedText}";
+            }
+            else
+            {
+                systemPrompt   = "You are a helpful assistant. Answer the user's question clearly and concisely.";
+                fullUserPrompt = userPrompt;
+            }
+
             var req = new AiCompletionRequest(
-                SystemPrompt: "You are a helpful writing assistant. Respond only with the processed text, no explanations.",
-                UserPrompt:   $"{systemPrompt}\n\n{_selectedText}",
+                SystemPrompt: systemPrompt,
+                UserPrompt:   fullUserPrompt,
                 Temperature:  0.3,
                 MaxTokens:    2048);
             var reply = await provider.CompleteAsync(req, cfg, _cts.Token).ConfigureAwait(true);
 
             ResponseBox.Text     = reply;
             ResultText           = reply;
-            ReplaceBtn.IsEnabled = true;
+            // Replace only makes sense when there's a selection to replace.
+            ReplaceBtn.IsEnabled = !string.IsNullOrEmpty(_selectedText);
             InsertBtn.IsEnabled  = true;
             StatusText.Text      = $"Response received from {provider.DisplayName}.";
         }

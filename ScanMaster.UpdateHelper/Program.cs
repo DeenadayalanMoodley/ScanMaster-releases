@@ -31,6 +31,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 
 namespace ScanMaster.UpdateHelper;
@@ -42,29 +43,94 @@ internal static class Program
     {
         if (args.Length < 1)
         {
-            Console.Error.WriteLine("Usage: ScanMaster.UpdateHelper.exe <manifest.json>");
+            // No manifest — open a tiny window with the usage instead of a
+            // bare console (the helper is now WinExe, so Console.WriteLine
+            // would have no surface anyway).
+            MessageBox.Show(
+                "Usage: ScanMaster.UpdateHelper.exe <manifest.json>\n\n"
+                + "This helper is launched automatically by ScanMaster's "
+                + "auto-updater and is not intended to be run by hand.",
+                "ScanMaster Update Helper",
+                MessageBoxButton.OK, MessageBoxImage.Information);
             return 2;
         }
+
+        Manifest manifest;
         try
         {
-            var manifest = ReadManifest(args[0]);
-            WaitForParentExit(manifest.Pid);
-            DoSwap(manifest);
-            RestartApp(manifest.RestartExe);
-            return 0;
+            manifest = ReadManifest(args[0]);
         }
         catch (Exception ex)
         {
-            try
-            {
-                MessageBox.Show(
-                    $"ScanMaster update failed:\n\n{ex.Message}\n\nYour previous installation is intact.",
-                    "ScanMaster Updater", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
-            catch { /* worst case: log to stderr and exit */ }
-            Console.Error.WriteLine(ex);
+            MessageBox.Show(
+                $"Could not read the update manifest:\n\n{ex.Message}",
+                "ScanMaster Updater", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
+
+        // Spin up a WPF Application + ProgressWindow on this STA thread, then
+        // run the actual swap on a background Task that posts progress back
+        // via the dispatcher. Application.Run blocks until the window closes
+        // (the swap task closes it on success; on failure it stays open with
+        // a Close button so the user can read the error).
+        var app    = new Application();
+        var window = new ProgressWindow();
+        int exitCode = 0;
+        bool restartScheduled = false;
+
+        window.Loaded += async (_, _) =>
+        {
+            try
+            {
+                await Task.Run(() => RunSwapWithProgress(manifest, window))
+                          .ConfigureAwait(true);
+                // Success: schedule the restart AFTER this helper exits so the
+                // newly-extracted ScanMaster.exe isn't competing with any
+                // residual file locks. Restart happens after Application.Run
+                // returns; see below.
+                restartScheduled = true;
+                window.Close();
+            }
+            catch (Exception ex)
+            {
+                exitCode = 1;
+                window.SetHeadline("Update failed.");
+                window.Report(ex.Message,
+                    detail: "Your previous installation is intact. Close this window and try again, "
+                          + "or download a fresh installer from the GitHub releases page.");
+                window.EnableClose();
+                // Do NOT close — let user read the error and dismiss manually.
+            }
+        };
+
+        app.Run(window);
+
+        if (restartScheduled)
+        {
+            try { RestartApp(manifest.RestartExe); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"Update applied, but ScanMaster could not be restarted automatically:\n\n{ex.Message}\n\n"
+                    + "Open ScanMaster from your Start menu or the install folder.",
+                    "ScanMaster Updater", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        return exitCode;
+    }
+
+    /// <summary>The progress-reported swap. Each stage posts a status line so
+    /// the user can see what's happening — previous versions ran silently
+    /// inside a blank console window.</summary>
+    private static void RunSwapWithProgress(Manifest m, ProgressWindow ui)
+    {
+        ui.Report("Waiting for ScanMaster to close…");
+        WaitForParentExit(m.Pid);
+
+        ui.Report("Preparing update…", percent: 2);
+        DoSwap(m, ui);
+
+        ui.Report("Update complete. Restarting ScanMaster…", percent: 100);
     }
 
     // ── Manifest ───────────────────────────────────────────────────────────
@@ -104,7 +170,7 @@ internal static class Program
 
     // ── Atomic file swap ───────────────────────────────────────────────────
 
-    private static void DoSwap(Manifest m)
+    private static void DoSwap(Manifest m, ProgressWindow? ui = null)
     {
         var root = m.TargetRoot;
         var appDir = Path.Combine(root, "app");
@@ -113,13 +179,17 @@ internal static class Program
         // Clean stale app.old from a previous failed run.
         if (Directory.Exists(appOld))
         {
+            ui?.Report("Removing leftover app.old from a previous run…");
             try { Directory.Delete(appOld, recursive: true); }
             catch { /* ignore — we'll retry below */ }
         }
 
         // 1. Rename current app\ aside (atomic on same volume).
         if (Directory.Exists(appDir))
+        {
+            ui?.Report("Renaming current app folder aside…", percent: 4);
             Directory.Move(appDir, appOld);
+        }
 
         // 2. Extract new zip into root. The zip is expected to mirror the
         //    portable layout exactly (app\, tools\, help\, ScanMaster.exe …).
@@ -136,8 +206,15 @@ internal static class Program
                 ?? System.Reflection.Assembly.GetExecutingAssembly().Location);
 
             using var archive = ZipFile.OpenRead(m.SourceZip);
+            int total = archive.Entries.Count;
+            int done  = 0;
+            int lastReportedPercent = -1;
+
+            ui?.Report($"Extracting update ({total} files)…", percent: 5);
+
             foreach (var entry in archive.Entries)
             {
+                done++;
                 if (string.IsNullOrEmpty(entry.Name) && entry.FullName.EndsWith("/"))
                 {
                     Directory.CreateDirectory(Path.Combine(root, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
@@ -169,11 +246,25 @@ internal static class Program
                     try { File.Delete(newPath); } catch { /* best-effort */ }
                     entry.ExtractToFile(newPath, overwrite: false);
                 }
+
+                // Throttle UI updates — at 1500+ entries, reporting on every
+                // file would spam the dispatcher and the live region (NVDA
+                // would never finish announcing). Report when the percentage
+                // bucket crosses or on the last file.
+                int percent = 5 + (int)(85.0 * done / total);   // 5%..90%
+                if (percent != lastReportedPercent || done == total)
+                {
+                    lastReportedPercent = percent;
+                    ui?.Report($"Extracting {entry.Name} ({done:N0} of {total:N0})…",
+                               percent: percent,
+                               detail:  $"{done * 100.0 / total:F0}% complete");
+                }
             }
         }
         catch
         {
             // Roll back: restore app\ from app.old so the user keeps a working install.
+            ui?.Report("Update failed; rolling back to previous version…");
             try
             {
                 if (Directory.Exists(appDir)) Directory.Delete(appDir, recursive: true);
@@ -185,6 +276,7 @@ internal static class Program
 
         // 3. Success — delete the saved-aside copy. Failure here is non-fatal
         //    (the user just has an extra folder; next launch can clean it up).
+        ui?.Report("Cleaning up previous version…", percent: 95);
         try { if (Directory.Exists(appOld)) Directory.Delete(appOld, recursive: true); }
         catch { /* leave it; harmless */ }
     }

@@ -1,0 +1,59 @@
+<Window x:Class="ScanMaster.UpdateHelper.ProgressWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ScanMaster Update" Width="520" Height="220"
+        ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        ShowInTaskbar="True"
+        AutomationProperties.Name="ScanMaster Update Progress">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Headline -->
+        <TextBlock Grid.Row="0" x:Name="HeadlineText"
+                   FontSize="14" FontWeight="SemiBold"
+                   Text="Updating ScanMaster…"
+                   Margin="0,0,0,12"
+                   AutomationProperties.Name="Update headline"/>
+
+        <!-- Live-region status line. Polite so NVDA reads each new stage but
+             doesn't interrupt the user's own keystrokes. -->
+        <TextBlock Grid.Row="1" x:Name="StatusText"
+                   TextWrapping="Wrap"
+                   Text="Preparing…"
+                   Margin="0,0,0,8"
+                   AutomationProperties.Name="Update status"
+                   AutomationProperties.LiveSetting="Polite"/>
+
+        <!-- Progress bar. Indeterminate while waiting for ScanMaster to exit
+             or finalising; switches to determinate during file extraction. -->
+        <ProgressBar Grid.Row="2" x:Name="Progress"
+                     Height="20" Minimum="0" Maximum="100"
+                     IsIndeterminate="True"
+                     AutomationProperties.Name="Update progress"/>
+
+        <!-- Spacer / detail line -->
+        <TextBlock Grid.Row="3" x:Name="DetailText"
+                   TextWrapping="Wrap"
+                   Foreground="#666666"
+                   FontStyle="Italic"
+                   Margin="0,8,0,0"
+                   VerticalAlignment="Top"
+                   AutomationProperties.Name="Update detail"
+                   AutomationProperties.LiveSetting="Polite"/>
+
+        <!-- Close button — hidden during the swap, shown when finished or on
+             error so the user can dismiss the window. -->
+        <Button Grid.Row="4" x:Name="CloseButton"
+                Content="C_lose" Width="100" Height="28"
+                HorizontalAlignment="Right" Margin="0,8,0,0"
+                Visibility="Collapsed" IsCancel="True"
+                Click="CloseButton_Click"
+                AutomationProperties.Name="Close"/>
+    </Grid>
+</Window>

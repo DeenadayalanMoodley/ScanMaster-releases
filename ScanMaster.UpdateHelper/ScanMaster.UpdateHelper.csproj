@@ -1,16 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <!-- WinExe (not Exe) suppresses the empty console window that v2.15.31
+         and earlier showed. The helper now renders its own WPF progress
+         window with status text + ProgressBar — see ProgressWindow.xaml. -->
+    <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <AssemblyName>ScanMaster.UpdateHelper</AssemblyName>
     <RootNamespace>ScanMaster.UpdateHelper</RootNamespace>
-    <Version>2.15.31</Version>
-    <AssemblyVersion>2.15.31.0</AssemblyVersion>
-    <FileVersion>2.15.31.0</FileVersion>
+    <Version>2.15.32</Version>
+    <AssemblyVersion>2.15.32.0</AssemblyVersion>
+    <FileVersion>2.15.32.0</FileVersion>
         <!-- Single-file + self-contained so portable auto-update works even when
           no machine-wide .NET runtime is installed. -->
     <PublishSingleFile>true</PublishSingleFile>

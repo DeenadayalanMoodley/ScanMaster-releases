@@ -5,6 +5,75 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.32] - 2026-07-01
+
+### Added
+
+- **Editor context menu now offers Synonyms and Antonyms** for the word at
+  the cursor (from the bundled WordNet 3.x). Right-click — or press the
+  Apps key / Shift+F10 — and you get a "Synony_ms" submenu with up to 15
+  WordNet alternatives plus an "Anton_yms" submenu. Click any entry to
+  replace the word in the editor. A "Thesaurus for \"word\"…" launcher at
+  the bottom opens the full Dictionary dialog for richer browsing
+  (definitions, examples, broader / narrower terms). Works on
+  correctly-spelled words too — not just misspellings.
+
+- **Update helper now shows a WPF progress window** instead of an empty
+  console. Status text is a live region (NVDA announces every stage:
+  "Waiting for ScanMaster to close…" → "Extracting <file> (N of M)…" →
+  "Update complete. Restarting…"), with a determinate progress bar that
+  fills during extraction. On failure the window stays open with a
+  Close button so the error is readable. `OutputType` switched from
+  `Exe` to `WinExe` so no console window flashes.
+
+### Fixed
+
+- **Active speech profile not honoured on restart** (long-standing bug).
+  Speech settings lived in two parallel sources of truth: the
+  `speech_profiles` table (where the dialog's **Save** button writes)
+  and the legacy `prefs.speech_engine` / `prefs.voice` /
+  `prefs.speech_rate` / `prefs.speech_volume` keys (where MainWindow
+  reads on startup). They only stayed in sync when the user clicked
+  **OK**. Clicking **Save** alone left prefs.* stale → next launch
+  picked the old voice / rate. MainWindow now treats the active profile
+  as authoritative on startup and mirrors its values into prefs.* for
+  legacy readers. The dialog's Save AND OK paths both call a new
+  `SyncLegacyPrefsToActiveProfile` helper so the two sources can never
+  drift again.
+
+- **AI Assistant did not respond when no text was selected** —
+  `SendRequestAsync` silently rejected with status "No text selected"
+  and the `StatusText` TextBlock had no `LiveSetting`, so screen-reader
+  users heard nothing and assumed the Send button was broken. The
+  dialog now allows **free-form questions** without a selection (switches
+  the system prompt from "writing assistant" to "general assistant"),
+  the Replace button is correctly disabled when there's no selection to
+  replace, and `StatusText` is a polite live region so NVDA announces
+  every state change.
+
+- **Mathpix / Mistral OCR silently returned empty text for every page**
+  when the API returned HTTP 200 with an `error` field (image_too_large,
+  no_implementation, rate-limit, auth issues). Both engines now throw
+  `HttpRequestException` carrying the full provider error message
+  whenever `error` is present or `text` is missing. Credentials are
+  trimmed on read AND on save (`PasswordBox` doesn't strip trailing
+  whitespace, so a credential-manager paste used to invalidate every
+  request silently).
+
+- **Update dialog: caret invisible / arrow keys did nothing** in the
+  "Current version" and "New version" read-only TextBoxes. WPF hides the
+  caret in read-only TextBoxes by default; added
+  `IsReadOnlyCaretVisible="True"` to both. Screen-reader users can now
+  arrow through the version strings character-by-character.
+
+- **Belt-and-braces against the "helper.exe in use" lock error.** The
+  helper detects when it can't overwrite its own running .exe and writes
+  to `<dest>.new` instead. The launcher promotes `*.new` files on every
+  startup. From v2.15.30 onward this prevents the lock error from
+  recurring no matter how some future caller invokes the helper.
+
+---
+
 ## [2.15.31] - 2026-07-01
 
 ### Fixed

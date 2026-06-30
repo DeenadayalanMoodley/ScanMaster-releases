@@ -51,8 +51,13 @@
                      AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
         </GroupBox>
 
-        <!-- Status -->
-        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="0,4,0,0" TextWrapping="Wrap"/>
+        <!-- Status — live region so NVDA announces request / response / errors
+             as they happen. Without this, screen-reader users had no feedback
+             on whether a Send actually fired (silent "No text selected"
+             rejections looked like the button was broken). -->
+        <TextBlock x:Name="StatusText" Grid.Row="4" Margin="0,4,0,0" TextWrapping="Wrap"
+                   AutomationProperties.Name="AI Assistant status"
+                   AutomationProperties.LiveSetting="Polite"/>
 
         <!-- Buttons -->
         <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
