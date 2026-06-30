@@ -26,8 +26,12 @@ public sealed class MistralOcrEngine : IOcrEngine
     public async Task<OcrResult> RecognizeAsync(byte[] imageBytes, string language = "en",
         CancellationToken ct = default)
     {
-        var apiKey = _db.GetSetting("prefs.ocr_mistral_apikey")
-            ?? throw new InvalidOperationException("Mistral OCR API key not configured.");
+        // Trim defends against pasted credentials with trailing whitespace —
+        // PasswordBox doesn't trim and Mistral returns 401 (or worse, empty
+        // result) for keys with stray characters.
+        var apiKey = (_db.GetSetting("prefs.ocr_mistral_apikey") ?? "").Trim();
+        if (string.IsNullOrEmpty(apiKey))
+            throw new InvalidOperationException("Mistral OCR API key not configured. Preferences → Cloud OCR.");
 
         var b64  = Convert.ToBase64String(imageBytes);
         var mime = Sniff(imageBytes);
@@ -54,11 +58,25 @@ public sealed class MistralOcrEngine : IOcrEngine
             throw new HttpRequestException($"Mistral OCR HTTP {(int)resp.StatusCode}: {CloudOcr.Snippet(raw)}");
 
         using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+
+        // Mistral can return HTTP 200 with an error message field; surface it
+        // instead of silently turning into an empty page (see MathpixOcrEngine
+        // for the same class of bug — "203 blank pages" with no diagnostic).
+        if (root.TryGetProperty("message", out var errMsg) && errMsg.ValueKind == JsonValueKind.String &&
+            (!root.TryGetProperty("pages", out _) || root.GetProperty("pages").GetArrayLength() == 0))
+        {
+            throw new HttpRequestException($"Mistral OCR error: {errMsg.GetString()}");
+        }
+
+        if (!root.TryGetProperty("pages", out var pages))
+            throw new HttpRequestException(
+                $"Mistral OCR returned no 'pages' field. Raw response: {CloudOcr.Snippet(raw)}");
+
         var sb = new StringBuilder();
-        if (doc.RootElement.TryGetProperty("pages", out var pages))
-            foreach (var page in pages.EnumerateArray())
-                if (page.TryGetProperty("markdown", out var md))
-                    sb.AppendLine(md.GetString());
+        foreach (var page in pages.EnumerateArray())
+            if (page.TryGetProperty("markdown", out var md))
+                sb.AppendLine(md.GetString());
 
         var text = sb.ToString().TrimEnd();
         return new OcrResult(text, Array.Empty<OcrWord>());

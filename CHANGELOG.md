@@ -5,6 +5,40 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.27] - 2026-06-30
+
+### Fixed
+
+- **Mathpix OCR silently returned empty text for every page**, causing
+  whole-book imports (e.g. a 203-page STEM textbook) to produce a
+  document of completely blank pages with no diagnostic. Root cause:
+  Mathpix's `v3/text` endpoint does NOT use HTTP status codes for
+  most failures — it returns HTTP 200 with `{"error": "...",
+  "error_info": {...}}` for things like `image_too_large`,
+  rate-limit, auth problems, and `no_implementation`. The engine's
+  `TryGetProperty("text", …) ?? ""` pattern dropped those errors and
+  handed the importer an empty string per page, so the importer's
+  exception-based per-page error capture (`firstOcrError`) was never
+  triggered.
+
+  **Fix:** `MathpixOcrEngine` now throws `HttpRequestException` with
+  the full Mathpix error message when the response has an `error`
+  field or when `text` is missing/null. The same defensive pattern
+  was applied to `MistralOcrEngine` (which had the same shape of
+  silent failure). Next time an OCR import fails, the actual reason
+  shows up in the document description and `ocr_debug.log.enc`,
+  e.g. `Mathpix error: image_too_large {...}`.
+
+- **Cloud OCR credentials are now trimmed on save and on read.**
+  `PasswordBox` does not strip trailing whitespace; a copy-paste
+  from a credential manager (or a pasted line with a trailing
+  newline) would silently break every Mathpix/Mistral request. The
+  Preferences ▸ Cloud OCR save path now trims all five credential
+  fields, and the Mathpix + Mistral engines also trim on read for
+  belt-and-suspenders.
+
+---
+
 ## [2.15.26] - 2026-06-30
 
 ### Fixed

@@ -1215,13 +1215,17 @@ public partial class PreferencesDialog : Window
         _db.SetSetting("prefs.ai_layout_prompt",    _aiPromptLayout.Text.Trim());
         _db.SetSetting("prefs.ai_image_alt_prompt", _aiPromptImageAlt.Text.Trim());
 
-        // OCR — cloud engine credentials
-        _db.SetSetting("prefs.ocr_mistral_apikey",    _ocrMistralKey.Password);
+        // OCR — cloud engine credentials. PasswordBox doesn't trim, and a
+        // trailing newline pasted in from a credential manager will cause the
+        // provider to reject every request (Mathpix in particular returns
+        // HTTP 200 with an error body for stray-character keys → "203 blank
+        // pages" before the engine-side throw was added).
+        _db.SetSetting("prefs.ocr_mistral_apikey",    _ocrMistralKey.Password.Trim());
         _db.SetSetting("prefs.ocr_mathpix_appid",     _ocrMathpixAppId.Text.Trim());
-        _db.SetSetting("prefs.ocr_mathpix_appkey",    _ocrMathpixAppKey.Password);
-        _db.SetSetting("prefs.ocr_datalab_apikey",    _ocrDatalabKey.Password);
-        _db.SetSetting("prefs.ocr_doctly_apikey",     _ocrDoctlyKey.Password);
-        _db.SetSetting("prefs.ocr_tensorlake_apikey", _ocrTensorlakeKey.Password);
+        _db.SetSetting("prefs.ocr_mathpix_appkey",    _ocrMathpixAppKey.Password.Trim());
+        _db.SetSetting("prefs.ocr_datalab_apikey",    _ocrDatalabKey.Password.Trim());
+        _db.SetSetting("prefs.ocr_doctly_apikey",     _ocrDoctlyKey.Password.Trim());
+        _db.SetSetting("prefs.ocr_tensorlake_apikey", _ocrTensorlakeKey.Password.Trim());
 
         // Advanced
         if (int.TryParse(_maxRecentBox.Text, out var mr)) _db.SetSetting("prefs.max_recent_files", mr);
