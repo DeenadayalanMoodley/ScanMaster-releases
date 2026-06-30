@@ -43,7 +43,8 @@
                  VerticalAlignment="Center" Margin="0,0,8,4"
                  Target="{Binding ElementName=CurrentVersionBox}"/>
         <TextBox Grid.Row="0" Grid.Column="1" x:Name="CurrentVersionBox"
-                 IsReadOnly="True" IsTabStop="True" Margin="0,0,0,4"
+                 IsReadOnly="True" IsReadOnlyCaretVisible="True"
+                 IsTabStop="True" Margin="0,0,0,4"
                  AutomationProperties.Name="Current installed version"/>
 
         <!-- 2. New version -->
@@ -51,7 +52,8 @@
                  VerticalAlignment="Center" Margin="0,0,8,8"
                  Target="{Binding ElementName=NewVersionBox}"/>
         <TextBox Grid.Row="1" Grid.Column="1" x:Name="NewVersionBox"
-                 IsReadOnly="True" IsTabStop="True" Margin="0,0,0,8"
+                 IsReadOnly="True" IsReadOnlyCaretVisible="True"
+                 IsTabStop="True" Margin="0,0,0,8"
                  AutomationProperties.Name="New version available"/>
 
         <!-- 3. Release notes label -->

@@ -19,6 +19,14 @@ internal static class Program
         var procPath = Environment.ProcessPath
             ?? throw new InvalidOperationException("Environment.ProcessPath returned null.");
         var root   = Path.GetDirectoryName(procPath)!.TrimEnd(Path.DirectorySeparatorChar);
+
+        // Promote any *.new files left by the update helper (from a previous
+        // upgrade that couldn't overwrite a locked .exe — usually
+        // ScanMaster.UpdateHelper.exe when an old in-place caller ran the
+        // helper from the install dir). Try once per file; failures are
+        // non-fatal (the original is intact, user is no worse off).
+        PromoteNewFiles(root);
+
         var appExe = Path.Combine(root, "app", "ScanMaster.exe");
 
         if (!File.Exists(appExe))
@@ -43,6 +51,38 @@ internal static class Program
         if (proc is null) return 1;
         proc.WaitForExit();
         return proc.ExitCode;
+    }
+
+    /// <summary>Renames any *.new file in the install root over its
+    /// non-".new" counterpart. The update helper writes .new files when it
+    /// can't overwrite a locked .exe; this completes that swap the next
+    /// time the launcher starts (after the helper process has exited).</summary>
+    private static void PromoteNewFiles(string root)
+    {
+        try
+        {
+            foreach (var newPath in Directory.EnumerateFiles(root, "*.new",
+                                        SearchOption.TopDirectoryOnly))
+            {
+                var realPath = newPath.Substring(0, newPath.Length - 4);
+                try
+                {
+                    if (File.Exists(realPath)) File.Delete(realPath);
+                    File.Move(newPath, realPath);
+                }
+                catch
+                {
+                    // Best-effort: if the real file is still locked (unlikely
+                    // — the helper has exited by now), leave .new in place
+                    // for the next startup attempt.
+                }
+            }
+        }
+        catch
+        {
+            // Directory enumeration shouldn't fail, but if it does the user
+            // can still start the app — they just won't see the upgrade.
+        }
     }
 }
 

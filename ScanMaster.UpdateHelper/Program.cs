@@ -125,6 +125,16 @@ internal static class Program
         //    portable layout exactly (app\, tools\, help\, ScanMaster.exe …).
         try
         {
+            // Belt-and-braces: if this helper was launched from the install
+            // directory (older v2.15.27 caller without the %TEMP%-copy fix),
+            // ScanMaster.UpdateHelper.exe at the install root is locked by
+            // the running process and cannot be overwritten. Detect that
+            // case and write to ".new" instead — ScanMaster.Launcher renames
+            // any *.new files into place on its next startup.
+            var ownExePath = Path.GetFullPath(
+                Environment.ProcessPath
+                ?? System.Reflection.Assembly.GetExecutingAssembly().Location);
+
             using var archive = ZipFile.OpenRead(m.SourceZip);
             foreach (var entry in archive.Entries)
             {
@@ -142,7 +152,23 @@ internal static class Program
 
                 var dest = Path.Combine(root, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                entry.ExtractToFile(dest, overwrite: true);
+
+                bool destIsOwnExe = string.Equals(
+                    Path.GetFullPath(dest), ownExePath, StringComparison.OrdinalIgnoreCase);
+
+                try
+                {
+                    entry.ExtractToFile(dest, overwrite: true);
+                }
+                catch (IOException) when (destIsOwnExe)
+                {
+                    // We can't overwrite the .exe that we're currently running
+                    // from. Write to <dest>.new — the launcher promotes .new
+                    // files on next start (see ScanMaster.Launcher/Program.cs).
+                    var newPath = dest + ".new";
+                    try { File.Delete(newPath); } catch { /* best-effort */ }
+                    entry.ExtractToFile(newPath, overwrite: false);
+                }
             }
         }
         catch

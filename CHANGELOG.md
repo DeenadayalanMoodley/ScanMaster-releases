@@ -5,6 +5,45 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.30] - 2026-06-30
+
+### Fixed
+
+- **Update dialog: caret was invisible / arrow keys did not navigate
+  the "Current version" and "New version" read-only TextBoxes.** WPF
+  hides the caret in read-only TextBoxes by default; added
+  `IsReadOnlyCaretVisible="True"` (matching what `NotesBox` already
+  had), so screen-reader users can now arrow through the version
+  strings character-by-character.
+
+- **Belt-and-braces against the "helper.exe in use" lock error.** Even
+  though v2.15.28's `UpdateInstaller` already copies the helper to
+  `%TEMP%` before running it, the helper now ALSO handles the case
+  where some future caller (or the legacy v2.15.27 caller still in
+  circulation) launches it in-place from the install directory:
+
+  - If extraction encounters a locked `ScanMaster.UpdateHelper.exe`
+    (`IOException` and the destination matches our own
+    `Environment.ProcessPath`), the new content is written to
+    `ScanMaster.UpdateHelper.exe.new` instead of throwing.
+  - `ScanMaster.Launcher` (`ScanMaster.exe`) now runs
+    `PromoteNewFiles(root)` on every startup — enumerates `*.new`
+    files at the install root, deletes the original, and renames the
+    `.new` into place. Best-effort; failures leave the original
+    intact.
+
+  Net effect: from v2.15.30 onward the auto-updater is robust to
+  helper-self-lock regardless of how the caller invoked it.
+
+  **Recovery for users stuck on v2.15.27 portable:** the buggy
+  in-place call lives in the *running* app, so the v2.15.30 fix
+  cannot reach you remotely. You need a manual upgrade *once*:
+  download `ScanMasterSetup-2.15.30.exe` (the installer doesn't use
+  the helper) or extract `ScanMaster-portable-2.15.30.zip` over the
+  existing folder. After that, auto-updates work for ever after.
+
+---
+
 ## [2.15.29] - 2026-06-30
 
 ### Added
