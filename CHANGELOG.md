@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.28] - 2026-06-30
+
+### Fixed
+
+- **Portable auto-update failed with "The process cannot access the
+  file 'ScanMaster.UpdateHelper.exe' because it is being used by
+  another process."** Classic self-update bootstrap problem: the
+  helper was launched in-place from the install directory and then
+  tried to unzip a new portable bundle (which contains a fresh
+  `ScanMaster.UpdateHelper.exe`) on top of itself — Windows refuses
+  to overwrite a running .exe.
+
+  **Fix:** `UpdateInstaller.RunPortableAsync` now copies the helper
+  to `%TEMP%\ScanMaster.UpdateHelper.<version>.exe` and launches
+  that copy instead. The install-directory helper is no longer
+  locked, so the new zip overwrites it cleanly.
+
+  *Recovery for v2.15.22-v2.15.27 portable users:* the buggy
+  updater is in the *running* app, so you need a manual upgrade
+  once to get past it — either run `ScanMasterSetup-2.15.28.exe`
+  (the installer route doesn't use the helper) or extract
+  `ScanMaster-portable-2.15.28.zip` over your existing folder.
+  From v2.15.28 onward auto-update works.
+
+---
+
 ## [2.15.27] - 2026-06-30
 
 ### Fixed

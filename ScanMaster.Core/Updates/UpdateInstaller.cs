@@ -94,9 +94,28 @@ public static class UpdateInstaller
                 "ScanMaster.UpdateHelper.exe not found alongside the main exe — manual update required.",
                 helper);
         }
+
+        // Copy the helper to a temp location BEFORE launching it. The helper's
+        // job is to unzip the new portable bundle on top of the install
+        // directory, and the new bundle contains a fresh
+        // ScanMaster.UpdateHelper.exe — but Windows refuses to overwrite a
+        // running .exe. Running the helper from %TEMP% leaves the install-dir
+        // copy unlocked and freely replaceable.
+        var tempHelper = Path.Combine(Path.GetTempPath(),
+            $"ScanMaster.UpdateHelper.{info.Version}.exe");
+        try
+        {
+            File.Copy(helper, tempHelper, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            throw new IOException(
+                $"Could not stage update helper to {tempHelper}: {ex.Message}", ex);
+        }
+
         Process.Start(new ProcessStartInfo
         {
-            FileName  = helper,
+            FileName  = tempHelper,
             Arguments = $"\"{manifestPath}\"",
             UseShellExecute = false,
             WorkingDirectory = staging,
