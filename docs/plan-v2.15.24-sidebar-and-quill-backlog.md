@@ -97,34 +97,59 @@ Each phase is self-contained — pick up any one in a later session, finish it, 
 
 ---
 
-### Phase 3 *(optional)* — Heading-structure validator  *[TODO]*
+### Phase 3 — Heading-structure validator  *[DONE — v2.15.29]*
 
-Borrowed from Quill's `quill/core/markdown_sections.py`. Single new menu item under **Review** that scans the active document's heading sequence and reports skipped levels (H1 → H3 with no H2). Pure linter — no editing, no external deps. Self-contained dialog showing the offenders with "Jump to" buttons.
+Borrowed from Quill's `quill/core/markdown_sections.py`. New menu item **Review ▸ Check Heading Structure…** scans the active document's heading sequence and reports three classes of accessibility violation:
 
-**Files likely touched:** new `ScanMaster.Core/Accessibility/HeadingStructureLinter.cs`, new `ScanMaster.App/Dialogs/HeadingLintDialog.xaml/.cs`, one new menu item in `MainWindow.xaml`.
+- **Level skipped** — e.g. H1 → H3 with no H2.
+- **Starts above level 1** — first heading in the document is H2 or deeper.
+- **Empty heading** — heading block with no visible text.
 
----
+Dialog uses `NativeListView<HeadingIssue>` (native Win32 SysListView32) for proper screen-reader semantics. Columns: Page / Level / Issue / Title. Enter or double-click on a row jumps the editor to that heading via `GoToPage(pageIndex)`; the dialog stays open so the user can walk through every issue without re-opening it.
 
-### Phase 4 *(optional)* — Heading-level navigation shortcuts  *[TODO]*
-
-Borrowed from Quill's Quick Nav (`quill/ui/main_frame_browse.py`). Keyboard shortcuts:
-
-- `1`–`6` → jump to next heading at that level.
-- `Shift+1`–`Shift+6` → jump to previous heading at that level.
-
-Needs a cached element index that invalidates on text edits. Reuses the same heading scan as Phase 3.
-
-**Files likely touched:** `ScanMaster.App/Input/KeyboardProfiles*.cs`, `ScanMaster.App/Editor/ScanMasterRichTextBox.cs` (or wherever caret-move-to-heading lives), plus the heading index from Phase 3.
+**Files added/modified:** [ScanMaster.Core/Accessibility/HeadingStructureLinter.cs](../ScanMaster.Core/Accessibility/HeadingStructureLinter.cs) (new), [ScanMaster.App/Dialogs/HeadingLintDialog.xaml/.cs](../ScanMaster.App/Dialogs/HeadingLintDialog.xaml.cs) (new), `MainWindow.xaml` (Review menu item), `MainWindow.xaml.cs` (`HeadingLintCommand` + `ShowHeadingLint()`).
 
 ---
 
-### Phase 5 *(optional)* — Full Quick Nav with mnemonic keys  *[TODO]*
+### Phase 4 — Heading-level navigation shortcuts  *[DONE — v2.15.29]*
 
-Extends Phase 4 with single-letter element navigation in a dedicated browse mode (toggled with e.g. `Ctrl+Shift+Backquote`, Quill's binding):
+Surface the existing `NavigateByHeadingLevel(level, direction)` method (already in `MainWindow.xaml.cs`) as direct keyboard shortcuts:
 
-- `H` heading, `T` table, `A` link, `L` list, `I` list-item, `Q` blockquote, `P` paragraph, `S` sentence.
+- **Alt+1 … Alt+6** → next heading at that level.
+- **Alt+Shift+1 … Alt+Shift+6** → previous heading at that level.
 
-Larger UX surface — needs its own design pass for the modal browse-mode indicator and keyboard-conflict resolution.
+Bare `1–6` as Quill uses isn't viable in our edit mode (would conflict with typing). Plain `Alt+digit` is captured by WPF's `InputBinding` system before menu activation kicks in, so typing digits in the editor is unaffected.
+
+The bindings also surface as a **Pages ▸ Navigate by Heading** submenu so they're discoverable, and 12 named commands (`navigate.heading_{1..6}_{next,prev}`) so Keyboard Manager users can rebind them. No new infrastructure — `NavigateByHeadingLevel` and `PageHasHeading` were already in place from earlier work.
+
+**Files modified:** `MainWindow.xaml.cs` (12 ICommand properties, 12 dictionary registrations, 12 `Cmd(_ => NavigateByHeadingLevel(N, ±1))` initialisers), `MainWindow.xaml` (12 KeyBindings inside `<Window.InputBindings>` + the new Pages submenu).
+
+---
+
+### Phase 5 — Full Quick Nav with mnemonic keys  *[DONE — v2.15.29]*
+
+Browse mode toggled with **Ctrl+Shift+`** (OemTilde) or **View ▸ Browse Mode**. While on:
+
+- The active editor goes read-only (so bare letter keys don't type).
+- The View-menu item shows a checkmark.
+- A live-region status announcement reads "Browse mode on — H heading, T table, L list, Q quote, G image, 1-6 heading level…" so screen readers confirm the mode change.
+
+Single-letter navigation (Shift+letter for reverse direction):
+
+| Key | Element |
+| --- | --- |
+| **H** | next/prev heading (any level) |
+| **1–6** | next/prev heading at that level |
+| **T** | next/prev table |
+| **L** | next/prev list |
+| **Q** | next/prev quote (blockquote) |
+| **G** | next/prev graphic (image) |
+
+**Deferred from Quill's full set:** `A` link, `I` list-item, `P` paragraph, `S` sentence. Hyperlinks aren't first-class in our DOM yet; list-item / sentence granularity needs in-page caret stepping rather than page-by-page jumps; `P` would duplicate Ctrl+PgDn semantically. Pick these up in a later phase if/when the underlying primitives exist.
+
+**Implementation:** single `HandleBrowseModeKey(KeyEventArgs)` hooked at the very top of `MainWindow_PreviewKeyDown` — returns true to short-circuit the rest of the dispatch. Tab-switch hook re-applies the read-only state to the newly-active editor. Navigation reuses `NavigateByHeadingLevel` plus a new generic `NavigateByBlockKind(BlockType, direction, label)` that walks pages with the same O(pages) shape.
+
+**Files modified:** `MainWindow.xaml.cs` (`_browseMode` field, `ToggleBrowseModeCommand`, `ToggleBrowseMode()`, `ApplyBrowseModeToActiveEditor()`, `HandleBrowseModeKey()`, `NavigateByAnyHeading()`, `NavigateByBlockKind()`, `PageHasBlockOfKind()`, hooks in `MainWindow_PreviewKeyDown` and `DocumentTabs_SelectionChanged`), `MainWindow.xaml` (KeyBinding for `Ctrl+Shift+OemTilde` + View-menu item).
 
 ---
 

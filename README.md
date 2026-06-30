@@ -2,7 +2,7 @@
 
 **Accessible Scanning & Word Processor for Windows**
 
-Current stable version: **V2.15.9**
+Current stable version: **V2.15.29**
 
 Scan Master is a full-featured, accessible desktop word processor and document scanner. The application has been rewritten in C# (.NET 8) with WPF for true WYSIWYG editing and native UIA accessibility. It is designed for users who rely on assistive technologies (screen readers, keyboard-only navigation) and provides WPF FlowDocument editing, WIA/eSCL/TWAIN scanner integration, OCR, and SAPI5/WinRT speech.
 
@@ -66,6 +66,12 @@ Scan Master is a full-featured, accessible desktop word processor and document s
 - Clips -- reusable text snippets with categories and search, persistent JSON storage
 - Autocorrect with configurable rules
 - Offline dictionary (Ctrl+Shift+D) — bundled WordNet 3.x: definitions per part of speech, synonyms, antonyms, examples, broader / narrower terms; Insert replaces the editor selection. Falls back to Merriam-Webster online if WordNet is not installed.
+
+### Accessible navigation (v2.15.24+)
+- **Page sidebar** uses a native Win32 ListView (the same HWND class File Explorer uses) so screen readers announce per-row page numbers when you arrow through it.
+- **Heading-level shortcuts** — Alt+1…Alt+6 jumps forward to the next heading at that level; Alt+Shift+1…Alt+Shift+6 jumps backward. Also exposed under **Pages → Navigate by Heading**.
+- **Browse mode** (Ctrl+Shift+\`) — toggles read-only single-letter Quick Nav over the document: **H** heading, **1–6** heading at that level, **T** table, **L** list, **Q** quote, **G** graphic. Add Shift to reverse direction. Status-bar live region announces entry/exit so screen readers confirm the mode change.
+- **Review → Check Heading Structure…** — accessibility linter that flags skipped heading levels (e.g. H1 → H3 with no H2), documents starting above H1, and empty headings. Enter on any row jumps to that heading.
 
 ### Accessibility Templates
 - Screen Reader -- linearises tables, adds image captions, removes decorative elements

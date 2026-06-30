@@ -5,6 +5,49 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.29] - 2026-06-30
+
+### Added
+
+- **Review ▸ Check Heading Structure…** — accessibility linter for the
+  active document's heading sequence. Flags three classes of issue:
+  *level skipped* (e.g. H1 → H3 with no H2 in between), *starts above
+  level 1* (first heading is H2 or deeper), and *empty heading*
+  (heading block with no visible text). Dialog uses the native Win32
+  ListView with columns Page / Level / Issue / Title. Enter or
+  double-click jumps the editor to the offending heading; the dialog
+  stays open so the user can walk through every issue without
+  re-opening it. Borrowed from Quill's `markdown_sections.py`.
+
+- **Heading-level navigation shortcuts** — surface the existing
+  `NavigateByHeadingLevel` method as direct keyboard chords:
+  - **Alt+1 … Alt+6** → next heading at that level.
+  - **Alt+Shift+1 … Alt+Shift+6** → previous heading at that level.
+  Also exposed as a **Pages ▸ Navigate by Heading** submenu and as 12
+  named commands (`navigate.heading_{1..6}_{next,prev}`) so Keyboard
+  Manager users can rebind. WPF's `InputBinding` system captures
+  these before menu activation, so typing digits in the editor is
+  unaffected.
+
+- **Browse mode** (Quill-style Quick Nav) — toggle with
+  **Ctrl+Shift+`** or **View ▸ Browse Mode**. While on, the active
+  editor goes read-only and bare letter keys navigate elements:
+
+  | Key | Element |
+  | --- | --- |
+  | `H` | next/prev heading (any level) |
+  | `1`–`6` | next/prev heading at that level |
+  | `T` | next/prev table |
+  | `L` | next/prev list |
+  | `Q` | next/prev quote |
+  | `G` | next/prev graphic / image |
+
+  Shift+letter reverses direction. Status-bar live region announces
+  the mode change so screen readers confirm entry/exit. Tab switching
+  preserves the browse-mode state across editors.
+
+---
+
 ## [2.15.28] - 2026-06-30
 
 ### Fixed

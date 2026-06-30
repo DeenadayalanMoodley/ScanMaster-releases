@@ -73,6 +73,13 @@ public partial class MainWindow : Window
     private string _activeTemplate = "default";
     private (int PageIndex, int CharPos)? _pageMarker;
 
+    // Browse mode (Phase 5 — single-letter element navigation à la Quill /
+    // NVDA browse mode). When ON, the active editor is read-only and bare
+    // letter keys (H/T/L/Q/G plus digits 1-6) drive heading/table/list/quote/
+    // image navigation. Toggled with Ctrl+Shift+` (OemTilde) or the View
+    // menu's "Browse Mode" item.
+    private bool _browseMode;
+
     // Page sidebar: native Win32 ListView hosted via WindowsFormsHost so screen
     // readers get a proper list role and per-row page-number accessible names.
     // Backed by an ObservableCollection mirrored into the native control by
@@ -246,6 +253,26 @@ public partial class MainWindow : Window
     public ICommand CommentNextCommand      { get; }
     public ICommand CommentPrevCommand      { get; }
     public ICommand CommentListCommand      { get; }
+    public ICommand HeadingLintCommand      { get; }
+    // Heading-level navigation (Phase 4 — Alt+1..6 / Alt+Shift+1..6).
+    // Twelve commands rather than one parameterised command because the WPF
+    // KeyBinding declarations and the Keyboard Manager profile map cleanly
+    // 1-to-1 to ICommand instances; a parameterised command would need
+    // CommandParameter wiring in every KeyBinding which is fiddlier and
+    // doesn't survive a profile export/import round-trip as cleanly.
+    public ICommand Heading1NextCommand     { get; }
+    public ICommand Heading2NextCommand     { get; }
+    public ICommand Heading3NextCommand     { get; }
+    public ICommand Heading4NextCommand     { get; }
+    public ICommand Heading5NextCommand     { get; }
+    public ICommand Heading6NextCommand     { get; }
+    public ICommand Heading1PrevCommand     { get; }
+    public ICommand Heading2PrevCommand     { get; }
+    public ICommand Heading3PrevCommand     { get; }
+    public ICommand Heading4PrevCommand     { get; }
+    public ICommand Heading5PrevCommand     { get; }
+    public ICommand Heading6PrevCommand     { get; }
+    public ICommand ToggleBrowseModeCommand { get; }
     // Help
     public ICommand HelpCommand             { get; }
     public ICommand QuickStartCommand       { get; }
@@ -429,6 +456,20 @@ public partial class MainWindow : Window
         CommentNextCommand      = Cmd(_ => NavigateComment(forward: true));
         CommentPrevCommand      = Cmd(_ => NavigateComment(forward: false));
         CommentListCommand      = Cmd(_ => ShowCommentsManager());
+        HeadingLintCommand      = Cmd(_ => ShowHeadingLint());
+        Heading1NextCommand     = Cmd(_ => NavigateByHeadingLevel(1, +1));
+        Heading2NextCommand     = Cmd(_ => NavigateByHeadingLevel(2, +1));
+        Heading3NextCommand     = Cmd(_ => NavigateByHeadingLevel(3, +1));
+        Heading4NextCommand     = Cmd(_ => NavigateByHeadingLevel(4, +1));
+        Heading5NextCommand     = Cmd(_ => NavigateByHeadingLevel(5, +1));
+        Heading6NextCommand     = Cmd(_ => NavigateByHeadingLevel(6, +1));
+        Heading1PrevCommand     = Cmd(_ => NavigateByHeadingLevel(1, -1));
+        Heading2PrevCommand     = Cmd(_ => NavigateByHeadingLevel(2, -1));
+        Heading3PrevCommand     = Cmd(_ => NavigateByHeadingLevel(3, -1));
+        Heading4PrevCommand     = Cmd(_ => NavigateByHeadingLevel(4, -1));
+        Heading5PrevCommand     = Cmd(_ => NavigateByHeadingLevel(5, -1));
+        Heading6PrevCommand     = Cmd(_ => NavigateByHeadingLevel(6, -1));
+        ToggleBrowseModeCommand = Cmd(_ => ToggleBrowseMode());
         // Help
         HelpCommand             = Cmd(_ => Dialogs.HelpDialog.ShowHelp(this));
         ReleaseNotesCommand     = Cmd(_ => Dialogs.ReleaseNotesDialog.Show(this));
@@ -1524,6 +1565,111 @@ public partial class MainWindow : Window
         foreach (var b in page.Blocks)
             if (b.BlockKind == ScanMaster.Core.Dom.BlockType.Heading && b.Level == level)
                 return true;
+        return false;
+    }
+
+    // ── Browse mode (Phase 5) ─────────────────────────────────────────────────
+
+    /// <summary>Toggle browse mode. In browse mode the active editor is
+    /// read-only and bare letter keys navigate elements (H heading, T table,
+    /// L list, Q quote, G image, 1-6 heading at that level). Shift+letter
+    /// jumps backward. Toggled with Ctrl+Shift+`.</summary>
+    private void ToggleBrowseMode()
+    {
+        _browseMode = !_browseMode;
+        ApplyBrowseModeToActiveEditor();
+        if (MenuBrowseMode is not null) MenuBrowseMode.IsChecked = _browseMode;
+        StatusFile.Text = _browseMode
+            ? "Browse mode on — H heading, T table, L list, Q quote, G image, 1-6 heading level. "
+              + "Shift+letter jumps backward. Ctrl+Shift+` to exit."
+            : "Browse mode off — editing resumed.";
+    }
+
+    /// <summary>Apply the current browse-mode state to the active editor.
+    /// Called on toggle and on tab-switch so a freshly-activated tab inherits
+    /// the read-only state.</summary>
+    private void ApplyBrowseModeToActiveEditor()
+    {
+        if (ActiveEditor is { } ed) ed.IsReadOnly = _browseMode;
+    }
+
+    /// <summary>If browse mode is on, intercept the matching key chord and
+    /// drive the relevant navigator. Returns true when the key was consumed.
+    /// Called at the very top of <see cref="MainWindow_PreviewKeyDown"/> so
+    /// the editor never sees the key.</summary>
+    private bool HandleBrowseModeKey(KeyEventArgs e)
+    {
+        if (!_browseMode) return false;
+        var mods = Keyboard.Modifiers;
+        if ((mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0)
+            return false; // Let normal Ctrl/Alt chords through (incl. toggle itself).
+
+        int dir = (mods & ModifierKeys.Shift) != 0 ? -1 : +1;
+        switch (e.Key)
+        {
+            case Key.H:  NavigateByAnyHeading(dir); break;
+            case Key.T:  NavigateByBlockKind(ScanMaster.Core.Dom.BlockType.Table, dir, "table"); break;
+            case Key.L:  NavigateByBlockKind(ScanMaster.Core.Dom.BlockType.List,  dir, "list");  break;
+            case Key.Q:  NavigateByBlockKind(ScanMaster.Core.Dom.BlockType.Quote, dir, "quote"); break;
+            case Key.G:  NavigateByBlockKind(ScanMaster.Core.Dom.BlockType.Image, dir, "image"); break;
+            case Key.D1: NavigateByHeadingLevel(1, dir); break;
+            case Key.D2: NavigateByHeadingLevel(2, dir); break;
+            case Key.D3: NavigateByHeadingLevel(3, dir); break;
+            case Key.D4: NavigateByHeadingLevel(4, dir); break;
+            case Key.D5: NavigateByHeadingLevel(5, dir); break;
+            case Key.D6: NavigateByHeadingLevel(6, dir); break;
+            default: return false;
+        }
+        e.Handled = true;
+        return true;
+    }
+
+    /// <summary>Find the next/previous page containing any heading (regardless
+    /// of level) and navigate to it.</summary>
+    private void NavigateByAnyHeading(int direction)
+        => NavigateByBlockKind(ScanMaster.Core.Dom.BlockType.Heading, direction, "heading");
+
+    /// <summary>Generic "find next/previous page that contains a block of this
+    /// kind" walker. Mirrors the page-by-page approach used by
+    /// <see cref="NavigateByHeadingLevel"/> — keeps navigation cost O(pages)
+    /// without needing to materialise per-block indices.</summary>
+    private void NavigateByBlockKind(ScanMaster.Core.Dom.BlockType kind, int direction,
+        string label)
+    {
+        var model = ActiveModel;
+        var view  = ActiveView;
+        if (model is null || view is null) return;
+        var pages = model.Dom.Pages;
+        if (pages.Count == 0) return;
+
+        int cur = view.CurrentPageIndex;
+        int target = -1;
+        if (direction > 0)
+        {
+            for (int pi = cur + 1; pi < pages.Count; pi++)
+                if (PageHasBlockOfKind(pages[pi], kind)) { target = pi; break; }
+        }
+        else
+        {
+            for (int pi = cur - 1; pi >= 0; pi--)
+                if (PageHasBlockOfKind(pages[pi], kind)) { target = pi; break; }
+        }
+        if (target < 0)
+        {
+            StatusFile.Text = direction > 0
+                ? $"No more {label} after this point."
+                : $"No more {label} before this point.";
+            return;
+        }
+        GoToPage(target);
+        StatusFile.Text = $"{char.ToUpper(label[0]) + label.Substring(1)} on page {target + 1}";
+    }
+
+    private static bool PageHasBlockOfKind(ScanMaster.Core.Dom.Page page,
+        ScanMaster.Core.Dom.BlockType kind)
+    {
+        foreach (var b in page.Blocks)
+            if (b.BlockKind == kind) return true;
         return false;
     }
 
@@ -3346,6 +3492,20 @@ public partial class MainWindow : Window
         ["review.comment_next"]  = CommentNextCommand,
         ["review.comment_prev"]  = CommentPrevCommand,
         ["review.comment_list"]  = CommentListCommand,
+        ["review.heading_lint"]  = HeadingLintCommand,
+        ["navigate.heading_1_next"] = Heading1NextCommand,
+        ["navigate.heading_2_next"] = Heading2NextCommand,
+        ["navigate.heading_3_next"] = Heading3NextCommand,
+        ["navigate.heading_4_next"] = Heading4NextCommand,
+        ["navigate.heading_5_next"] = Heading5NextCommand,
+        ["navigate.heading_6_next"] = Heading6NextCommand,
+        ["navigate.heading_1_prev"] = Heading1PrevCommand,
+        ["navigate.heading_2_prev"] = Heading2PrevCommand,
+        ["navigate.heading_3_prev"] = Heading3PrevCommand,
+        ["navigate.heading_4_prev"] = Heading4PrevCommand,
+        ["navigate.heading_5_prev"] = Heading5PrevCommand,
+        ["navigate.heading_6_prev"] = Heading6PrevCommand,
+        ["navigate.toggle_browse_mode"] = ToggleBrowseModeCommand,
         ["help.manual"]          = HelpCommand,
         ["help.keyboard"]        = KeyboardHelpCommand,
         ["help.release_notes"]   = ReleaseNotesCommand,
@@ -3575,6 +3735,10 @@ public partial class MainWindow : Window
     // of where focus is.
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // Browse mode (Phase 5) consumes bare H/T/L/Q/G/1-6 (and Shift+ for
+        // reverse) before any other key dispatch. Returns true when handled.
+        if (HandleBrowseModeKey(e)) return;
+
         if (_keyboard is null) return;
 
         var chord   = KeyboardManager.BuildChord(e);
@@ -3938,6 +4102,8 @@ public partial class MainWindow : Window
         RefreshPageSidebar();
         RefreshOutlinePanel();
         RefreshStylesPane();
+        // Newly-active editor inherits browse-mode state (read-only when on).
+        ApplyBrowseModeToActiveEditor();
         var para = ActiveEditor?.CaretPosition?.Paragraph;
         var styleName = para?.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
         UpdateStyleCombo(styleName);
@@ -5651,6 +5817,25 @@ public partial class MainWindow : Window
         {
             GoToPage(comment.PageIndex);
             StatusFile.Text = $"Comment: {comment.Text}";
+        };
+        dlg.ShowDialog();
+    }
+
+    private void ShowHeadingLint()
+    {
+        var dom = ActiveModel?.Dom;
+        if (dom is null || dom.Pages.Count == 0)
+        {
+            MessageBox.Show(this, "Open a document first.",
+                "Check Heading Structure",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new HeadingLintDialog(dom) { Owner = this };
+        dlg.GoToRequested += issue =>
+        {
+            GoToPage(issue.PageIndex);
+            StatusFile.Text = $"Heading H{issue.Level} on page {issue.PageIndex + 1}: {issue.Title}";
         };
         dlg.ShowDialog();
     }

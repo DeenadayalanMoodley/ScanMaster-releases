@@ -49,6 +49,27 @@
         <!-- Pane navigation (standard Windows convention) -->
         <KeyBinding Key="F6"              Command="{Binding NextPaneCommand}"     />
         <KeyBinding Key="F6" Modifiers="Shift" Command="{Binding PrevPaneCommand}" />
+        <!-- Heading-level navigation (Phase 4). Alt+1..6 jumps forward to
+             next heading at that level, Alt+Shift+1..6 jumps backward. The
+             InputBinding system captures these before WPF's Alt-menu
+             activation, so typing 1-6 in the editor is unaffected. -->
+        <KeyBinding Key="D1" Modifiers="Alt"       Command="{Binding Heading1NextCommand}" />
+        <KeyBinding Key="D2" Modifiers="Alt"       Command="{Binding Heading2NextCommand}" />
+        <KeyBinding Key="D3" Modifiers="Alt"       Command="{Binding Heading3NextCommand}" />
+        <KeyBinding Key="D4" Modifiers="Alt"       Command="{Binding Heading4NextCommand}" />
+        <KeyBinding Key="D5" Modifiers="Alt"       Command="{Binding Heading5NextCommand}" />
+        <KeyBinding Key="D6" Modifiers="Alt"       Command="{Binding Heading6NextCommand}" />
+        <KeyBinding Key="D1" Modifiers="Alt+Shift" Command="{Binding Heading1PrevCommand}" />
+        <KeyBinding Key="D2" Modifiers="Alt+Shift" Command="{Binding Heading2PrevCommand}" />
+        <KeyBinding Key="D3" Modifiers="Alt+Shift" Command="{Binding Heading3PrevCommand}" />
+        <KeyBinding Key="D4" Modifiers="Alt+Shift" Command="{Binding Heading4PrevCommand}" />
+        <KeyBinding Key="D5" Modifiers="Alt+Shift" Command="{Binding Heading5PrevCommand}" />
+        <KeyBinding Key="D6" Modifiers="Alt+Shift" Command="{Binding Heading6PrevCommand}" />
+        <!-- Browse mode toggle (Phase 5). When on, the editor is read-only and
+             bare letter keys navigate elements: H heading, T table, L list,
+             Q quote, G image, 1-6 heading at that level. Shift+letter
+             reverses direction. -->
+        <KeyBinding Key="OemTilde" Modifiers="Ctrl+Shift" Command="{Binding ToggleBrowseModeCommand}" />
     </Window.InputBindings>
 
     <DockPanel>
@@ -127,6 +148,10 @@
                 <Separator />
                 <MenuItem Header="_Navigation"         IsCheckable="True" x:Name="MenuOutline"     Click="MenuOutline_Click"   />
                 <MenuItem Header="St_yles Pane"        IsCheckable="True" x:Name="MenuStylesPane" Click="MenuStylesPane_Click" />
+                <MenuItem Header="_Browse Mode"        IsCheckable="True" x:Name="MenuBrowseMode"
+                          InputGestureText="Ctrl+Shift+`"
+                          Command="{Binding ToggleBrowseModeCommand}"
+                          AutomationProperties.Name="Browse mode" />
                 <Separator />
                 <MenuItem Header="_Accessibility Template">
                     <!-- D L Y H S -->
@@ -229,6 +254,23 @@
                 <MenuItem Header="_First Page"     InputGestureText="Alt+PgUp"        Command="{Binding FirstPageCommand}"    />
                 <MenuItem Header="_Last Page"      InputGestureText="Alt+PgDn"        Command="{Binding LastPageCommand}"     />
                 <MenuItem Header="_Go to Page…"    InputGestureText="Ctrl+G"          Command="{Binding GoToPageCommand}"     />
+                <Separator />
+                <MenuItem Header="Navigate by _Heading">
+                    <!-- N P -->
+                    <MenuItem Header="_Next Heading 1" InputGestureText="Alt+1"       Command="{Binding Heading1NextCommand}" />
+                    <MenuItem Header="Next Heading _2" InputGestureText="Alt+2"       Command="{Binding Heading2NextCommand}" />
+                    <MenuItem Header="Next Heading _3" InputGestureText="Alt+3"       Command="{Binding Heading3NextCommand}" />
+                    <MenuItem Header="Next Heading _4" InputGestureText="Alt+4"       Command="{Binding Heading4NextCommand}" />
+                    <MenuItem Header="Next Heading _5" InputGestureText="Alt+5"       Command="{Binding Heading5NextCommand}" />
+                    <MenuItem Header="Next Heading _6" InputGestureText="Alt+6"       Command="{Binding Heading6NextCommand}" />
+                    <Separator />
+                    <MenuItem Header="_Previous Heading 1" InputGestureText="Alt+Shift+1" Command="{Binding Heading1PrevCommand}" />
+                    <MenuItem Header="Previous Heading 2"  InputGestureText="Alt+Shift+2" Command="{Binding Heading2PrevCommand}" />
+                    <MenuItem Header="Previous Heading 3"  InputGestureText="Alt+Shift+3" Command="{Binding Heading3PrevCommand}" />
+                    <MenuItem Header="Previous Heading 4"  InputGestureText="Alt+Shift+4" Command="{Binding Heading4PrevCommand}" />
+                    <MenuItem Header="Previous Heading 5"  InputGestureText="Alt+Shift+5" Command="{Binding Heading5PrevCommand}" />
+                    <MenuItem Header="Previous Heading 6"  InputGestureText="Alt+Shift+6" Command="{Binding Heading6PrevCommand}" />
+                </MenuItem>
                 <Separator />
                 <MenuItem Header="Set Page _Marker" InputGestureText="Ctrl+M"         Command="{Binding SetPageMarkerCommand}" />
                 <Separator />
@@ -375,13 +417,15 @@
                 <MenuItem Header="_Preferences…"       Command="{Binding PreferencesCommand}"      />
             </MenuItem>
 
-            <!-- REVIEW  I N P / M -->
+            <!-- REVIEW  I N P / M / H -->
             <MenuItem Header="_Review" AutomationProperties.Name="Review menu">
                 <MenuItem Header="_Insert Comment…"   InputGestureText="Ctrl+Alt+M" Command="{Binding CommentInsertCommand}" />
                 <MenuItem Header="_Next Comment"                                      Command="{Binding CommentNextCommand}"   />
                 <MenuItem Header="_Previous Comment"                                  Command="{Binding CommentPrevCommand}"  />
                 <Separator />
                 <MenuItem Header="_Manage Comments…"                                  Command="{Binding CommentListCommand}"  />
+                <Separator />
+                <MenuItem Header="Check _Heading Structure…"                          Command="{Binding HeadingLintCommand}"  />
             </MenuItem>
 
             <!-- HELP  U Q K / R / C / A -->
