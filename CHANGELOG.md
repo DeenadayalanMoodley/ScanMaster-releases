@@ -5,6 +5,41 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.25] - 2026-06-30
+
+### Fixed
+
+- **Portable auto-update broken: `MissingMethodException` in
+  `ScanMaster.UpdateHelper`.** The launcher (`ScanMaster.exe`) was
+  published as bare self-contained with `TrimMode=full`, which dumped
+  ~30 *trimmed* runtime DLLs (`coreclr.dll`, `hostfxr.dll`,
+  `System.Private.CoreLib.dll`, …) at the dist root. The .NET host
+  inside the separately-bundled `ScanMaster.UpdateHelper.exe` found
+  those rogue DLLs in its exe directory and loaded them instead of
+  its own bundled (untrimmed) runtime — `TextWriter.WriteLine(object)`
+  had been trimmed away, hence the missing-method crash when the
+  helper started.
+
+  **Fix:** the launcher is now published as a single-file
+  self-extracting bundle (`PublishSingleFile=true` +
+  `IncludeAllContentForSelfExtract=true`). Dist root now contains
+  only `ScanMaster.exe` and `ScanMaster.UpdateHelper.exe` — no loose
+  runtime DLLs to collide with. `Program.cs` switched from
+  `AppContext.BaseDirectory` (which points at the temp extract
+  folder under single-file) to `Environment.ProcessPath` so the
+  launcher still resolves `app\ScanMaster.exe` against the real
+  install directory.
+
+  *Upgrade path for affected portable users:* the auto-updater on
+  v2.15.22–v2.15.24 portable installs will fail with the missing-
+  method error. To get to v2.15.25, either download
+  `ScanMasterSetup-2.15.25.exe` (the installer doesn't use the
+  helper) or download `ScanMaster-portable-2.15.25.zip` and extract
+  over the existing folder. From v2.15.25 onward the auto-updater
+  works again.
+
+---
+
 ## [2.15.24] - 2026-06-30
 
 ### Changed

@@ -11,8 +11,14 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        // Non-single-file publish: AppContext.BaseDirectory is the real exe directory.
-        var root   = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        // Single-file publish: AppContext.BaseDirectory points at the temp
+        // extract folder, not the real install directory. Environment.ProcessPath
+        // returns the original .exe path (e.g. C:\Program Files\ScanMaster\ScanMaster.exe)
+        // even when the host self-extracts to %TEMP%\.net\…, so we resolve
+        // app\ScanMaster.exe relative to *that*.
+        var procPath = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Environment.ProcessPath returned null.");
+        var root   = Path.GetDirectoryName(procPath)!.TrimEnd(Path.DirectorySeparatorChar);
         var appExe = Path.Combine(root, "app", "ScanMaster.exe");
 
         if (!File.Exists(appExe))
