@@ -333,15 +333,17 @@ Name: "fileassoc_smf"; Description: "Associate .smf files with ScanMaster"; Chec
 ; Files
 ; ===================================================================
 [Files]
-; --- Launcher + .NET runtime (dist root) ---
+; --- Launcher + update helper (dist root) ---
+; As of v2.15.25 the launcher is a single-file self-extracting bundle —
+; the .NET runtime is packed *inside* ScanMaster.exe, not dropped as loose
+; DLLs at the dist root. That stops the runtime from colliding with the
+; helper's own bundled runtime (which previously caused
+; MissingMethodException: TextWriter.WriteLine(object) when the portable
+; auto-updater ran the helper).
 Source: "{#DistDir}\ScanMaster.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion
 ; Auto-update helper exe (single-file publish; bundled so portable installs can
 ; swap files atomically on a /Help/Check-for-updates flow).
 Source: "{#DistDir}\ScanMaster.UpdateHelper.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#DistDir}\ScanMaster.dll"; DestDir: "{app}"; Components: core; Flags: ignoreversion
-Source: "{#DistDir}\ScanMaster.deps.json"; DestDir: "{app}"; Components: core; Flags: ignoreversion
-Source: "{#DistDir}\ScanMaster.runtimeconfig.json"; DestDir: "{app}"; Components: core; Flags: ignoreversion
-Source: "{#DistDir}\*.dll"; DestDir: "{app}"; Components: core; Flags: ignoreversion; Excludes: "ScanMaster.dll"
 
 ; --- Main application (app\) ---
 ; Excludes Supertonic ONNX/styles (handled separately as optional component)
