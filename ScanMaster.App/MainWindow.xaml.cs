@@ -513,16 +513,42 @@ public partial class MainWindow : Window
         // Build the spell checker from the saved language (default English).
         ReloadSpellChecker();
 
-        // Apply saved speech settings. One-time migration from the pre-v2.15.11
-        // dual-key scheme (prefs.speech_rate stored WPM + prefs.speech_sapi_rate
-        // stored SAPI scale): if speech_rate is outside [-10,+10] it's legacy
-        // WPM and we convert; if speech_sapi_rate exists we adopt it and drop
-        // the dead key so future reads see only the SAPI value.
+        // Apply saved speech settings. Source-of-truth priority (v2.15.31):
+        //   1. The ACTIVE speech profile in speech_profiles (canonical — this
+        //      is what the Speech Settings dialog manages).
+        //   2. Legacy prefs.speech_* keys (only if no active profile exists,
+        //      e.g. fresh install before the dialog has ever been opened).
+        // Prior versions read only the prefs.* keys, so a profile saved via
+        // the dialog's "Save" button (without subsequently clicking "OK")
+        // never took effect on restart. Reading the profile here makes it
+        // authoritative.
+        //
+        // One-time migration from the pre-v2.15.11 dual-key scheme is still
+        // applied so legacy WPM values get normalised.
         _speechRate   = MigrateSpeechRatePrefIfNeeded();
         _speechVolume = _prefs.GetSettingInt("prefs.speech_volume",  100);
-        var engine = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
+        var activeProfile = _prefs.GetActiveSpeechProfile();
+        string engine;
+        string? savedVoice;
+        if (activeProfile is not null)
+        {
+            engine        = string.IsNullOrEmpty(activeProfile.Engine) ? "sapi5" : activeProfile.Engine;
+            savedVoice    = string.IsNullOrEmpty(activeProfile.Voice)  ? null    : activeProfile.Voice;
+            _speechRate   = Math.Clamp(activeProfile.Rate,  -10, 10);
+            _speechVolume = Math.Clamp(activeProfile.Volume,  0, 100);
+            // Keep prefs.* in sync so any code path that still reads the
+            // legacy keys sees the same values.
+            _prefs.SetSetting("prefs.speech_engine", engine);
+            if (savedVoice is not null) _prefs.SetSetting("prefs.voice", savedVoice);
+            _prefs.SetSetting("prefs.speech_rate",   _speechRate);
+            _prefs.SetSetting("prefs.speech_volume", _speechVolume);
+        }
+        else
+        {
+            engine     = _prefs.GetSetting("prefs.speech_engine") ?? "sapi5";
+            savedVoice = _prefs.GetSetting("prefs.voice");
+        }
         _speech.UseEngine(engine);
-        var savedVoice = _prefs.GetSetting("prefs.voice");
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
         _speech.SetRate(_speechRate);
         _speech.SetVolume(_speechVolume);
@@ -532,8 +558,10 @@ public partial class MainWindow : Window
         _speech.ChunkGranularity = savedGran;
         _speech.SpeakCompleted += OnSpeechCompleted;
         UpdateSpeechStatus();
-        AppLogger.Info("Speech", "Engine={0}  Voice={1}  Rate={2}  Volume={3}  Chunk={4}",
-            engine, savedVoice ?? "(default)", _speechRate, _speechVolume, savedGran);
+        AppLogger.Info("Speech",
+            "Engine={0}  Voice={1}  Rate={2}  Volume={3}  Chunk={4}  Source={5}",
+            engine, savedVoice ?? "(default)", _speechRate, _speechVolume, savedGran,
+            activeProfile is null ? "prefs" : $"profile \"{activeProfile.Name}\"");
 
         // Initialise clip store
         _clipStore = new ClipStore(AppDomain.CurrentDomain.BaseDirectory);

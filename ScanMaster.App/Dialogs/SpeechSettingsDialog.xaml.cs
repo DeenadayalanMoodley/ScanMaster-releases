@@ -579,6 +579,11 @@ public partial class SpeechSettingsDialog : Window
         try
         {
             _db.UpsertSpeechProfile(profile);
+            // Mirror to legacy prefs.* keys so MainWindow's startup loader
+            // (and any other code that still consults them) sees the same
+            // settings even if the user closes the dialog without clicking
+            // OK. Source-of-truth is the profile; this is just a cache.
+            SyncLegacyPrefsToActiveProfile(profile);
             var profiles = _db.GetSpeechProfiles();
             var saved    = profiles.FirstOrDefault(p => p.Name == name);
             if (saved is not null) _currentProfileId = saved.Id;
@@ -587,6 +592,22 @@ public partial class SpeechSettingsDialog : Window
                 .Cast<SpeechProfile>().FirstOrDefault(p => p.Name == name);
         }
         catch (Exception ex) { ShowError(ex.Message, "Save Profile"); }
+    }
+
+    /// <summary>Writes the legacy prefs.* speech keys from a saved profile so
+    /// older code paths that still read them stay aligned with what
+    /// MainWindow's startup loader will pull from the profile table. Called
+    /// from both <see cref="SaveCurrentProfile"/> and
+    /// <see cref="PersistActiveProfileFromUi"/> so neither path can leave the
+    /// two sources of truth out of step.</summary>
+    private void SyncLegacyPrefsToActiveProfile(SpeechProfile p)
+    {
+        _db.SetSetting("prefs.speech_engine",     p.Engine);
+        if (!string.IsNullOrEmpty(p.Voice))
+            _db.SetSetting("prefs.voice",         p.Voice);
+        _db.SetSetting("prefs.speech_sapi_rate",  p.Rate);
+        _db.SetSetting("prefs.speech_rate",       p.Rate);   // post-migration: SAPI scale, not WPM
+        _db.SetSetting("prefs.speech_volume",     p.Volume);
     }
 
     private void PersistActiveProfileFromUi()
@@ -603,6 +624,7 @@ public partial class SpeechSettingsDialog : Window
             true);
 
         _db.UpsertSpeechProfile(updated);
+        SyncLegacyPrefsToActiveProfile(updated);
         _currentProfileId = selected.Id;
     }
 

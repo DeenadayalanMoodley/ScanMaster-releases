@@ -5,6 +5,40 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.31] - 2026-07-01
+
+### Fixed
+
+- **Active speech profile not honoured on restart** (long-standing
+  bug). Speech settings lived in two parallel sources of truth:
+  the `speech_profiles` table (where the Speech Settings dialog's
+  **Save** button writes) and the legacy `prefs.speech_engine` /
+  `prefs.voice` / `prefs.speech_rate` / `prefs.speech_volume` keys
+  (where MainWindow's startup loader reads). They only stayed in
+  sync when the user clicked **OK** — clicking **Save** alone
+  (then closing the dialog with the **X**) left prefs.* stale, so
+  the next launch picked the old voice / rate.
+
+  **Fix in two places:**
+
+  - `MainWindow` now treats the active profile as authoritative on
+    startup. Reads `_prefs.GetActiveSpeechProfile()` first; uses
+    its engine / voice / rate / volume; falls back to prefs.* only
+    when no profile exists (fresh installs). Also mirrors the
+    profile values into prefs.* so any code path still consulting
+    the legacy keys sees the same settings. Startup log now
+    records the source (`Source=profile "MyVoice"` vs
+    `Source=prefs`) for verification.
+  - `SpeechSettingsDialog`: new `SyncLegacyPrefsToActiveProfile`
+    helper called by both `SaveCurrentProfile` (Save button) and
+    `PersistActiveProfileFromUi` (OK button), so neither path can
+    leave prefs.* out of step with the profile table again.
+
+  Existing installs auto-correct on first launch of v2.15.31 —
+  whatever the active profile says is what the engine uses.
+
+---
+
 ## [2.15.30] - 2026-06-30
 
 ### Fixed
