@@ -13,7 +13,7 @@
 ; build-release.ps1 output; PaddleOCR ships no models by default.
 
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.15.25"
+#define MyAppVersion "2.15.26"
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"
@@ -328,6 +328,24 @@ end;
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Check: not IsPortable
 Name: "fileassoc_smdx"; Description: "Associate .smdx files with ScanMaster"; Check: not IsPortable
 Name: "fileassoc_smf"; Description: "Associate .smf files with ScanMaster"; Check: not IsPortable
+
+; ===================================================================
+; InstallDelete — clean orphans before copying the new files
+; ===================================================================
+; v2.15.22-v2.15.24 published the launcher as bare self-contained, which
+; left ~30 loose runtime DLLs (coreclr.dll, hostfxr.dll,
+; System.Private.CoreLib.dll, …) plus ScanMaster.dll/.deps.json/.runtimeconfig.json
+; at the install root. v2.15.25 onward bundles everything inside
+; ScanMaster.exe; the install root should contain only the two exes.
+;
+; Without this cleanup an upgrade leaves the old loose DLLs behind, and
+; the new single-file launcher's bundled .NET host picks up the stale
+; hostfxr.dll from the install directory and fails to start.
+[InstallDelete]
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\ScanMaster.deps.json"
+Type: files; Name: "{app}\ScanMaster.runtimeconfig.json"
+Type: files; Name: "{app}\createdump.exe"
 
 ; ===================================================================
 ; Files

@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.26] - 2026-06-30
+
+### Fixed
+
+- **v2.15.25 launcher refused to start when installed *over* an earlier
+  version.** The new single-file launcher's bundled .NET host was
+  picking up the orphaned `hostfxr.dll` / `coreclr.dll` /
+  `ScanMaster.runtimeconfig.json` left behind in the install root by
+  v2.15.22-v2.15.24 (the installer overwrote files but never deleted
+  obsolete ones). Inno Setup now has an `[InstallDelete]` block that
+  removes every loose `.dll` plus `ScanMaster.deps.json`,
+  `ScanMaster.runtimeconfig.json`, and `createdump.exe` from the
+  install root *before* copying the new files, so the launcher's
+  bundled runtime is the only one in the directory.
+
+  *Recovery for users already stuck on v2.15.25:* run the v2.15.26
+  installer — it cleans the orphans automatically. Portable users
+  should extract `ScanMaster-portable-2.15.26.zip` to a **fresh
+  folder** (or first delete all loose `.dll` files plus the
+  `ScanMaster.deps.json` / `ScanMaster.runtimeconfig.json` /
+  `createdump.exe` from the existing folder), then copy across
+  `scan_master.db`, `portable.marker`, and any `.log` files you
+  want to keep.
+
+---
+
 ## [2.15.25] - 2026-06-30
 
 ### Fixed
