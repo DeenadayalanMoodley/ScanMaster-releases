@@ -2,9 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using ScanMaster.Core.Ai;
+using ScanMaster.Core.Preferences;
 using ScanMaster.Core.Spelling;
 
 namespace ScanMaster.App.Dialogs;
@@ -21,11 +25,14 @@ public partial class DictionaryDialog : Window
     private static DictionaryDialog? _instance;
     private readonly WordNetLookup _lookup;
     private readonly Action<string>? _insertCallback;
+    private readonly PreferencesDb? _prefs;
     private readonly Stack<string> _history = new();
     private string? _pendingInitialWord;
+    private CancellationTokenSource? _aiCts;
 
     public static void Show(Window owner, string? initialWord = null,
-                            Action<string>? onInsert = null)
+                            Action<string>? onInsert = null,
+                            PreferencesDb? prefs = null)
     {
         if (_instance is null || !_instance.IsLoaded)
         {
@@ -33,7 +40,7 @@ public partial class DictionaryDialog : Window
             // fires once the window's Loaded event fires — running it before
             // the dialog is fully laid out caused the Definitions tab to
             // sometimes appear empty.
-            _instance = new DictionaryDialog(initialWord, onInsert) { Owner = owner };
+            _instance = new DictionaryDialog(initialWord, onInsert, prefs) { Owner = owner };
             _instance.Show();
         }
         else
@@ -47,11 +54,13 @@ public partial class DictionaryDialog : Window
         }
     }
 
-    private DictionaryDialog(string? initialWord, Action<string>? insertCallback)
+    private DictionaryDialog(string? initialWord, Action<string>? insertCallback,
+                             PreferencesDb? prefs = null)
     {
         InitializeComponent();
         _lookup = new WordNetLookup();
         _insertCallback = insertCallback;
+        _prefs = prefs;
         _pendingInitialWord = string.IsNullOrWhiteSpace(initialWord) ? null : initialWord.Trim();
         HelpDialog.BindF1(this, "dictionary");
 
@@ -183,6 +192,7 @@ public partial class DictionaryDialog : Window
         {
             StatusLabel.Text = $"No entry for \"{word}\".";
             DefinitionsBox.Text = $"No entry for \"{word}\".\r\n\r\nWordNet has no exact match. Try a different spelling, a singular form (\"book\" vs. \"books\"), or the dictionary stem.";
+            _ = TryAiFallbackAsync(word, wordNetHadSynonyms: false, wordNetHadAntonyms: false);
             return;
         }
 
@@ -191,8 +201,12 @@ public partial class DictionaryDialog : Window
         StatusLabel.Text = $"{entry.Senses.Count} sense{(entry.Senses.Count == 1 ? "" : "s")} found.";
 
         PopulateDefinitions(entry);
-        PopulateList(SynonymsList, entry.Senses.SelectMany(s => s.Synonyms.Where(w => !string.Equals(w, word, StringComparison.OrdinalIgnoreCase))));
-        PopulateList(AntonymsList, entry.Senses.SelectMany(s => s.Antonyms));
+        var wnSyns = entry.Senses
+            .SelectMany(s => s.Synonyms.Where(w => !string.Equals(w, word, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        var wnAnts = entry.Senses.SelectMany(s => s.Antonyms).ToList();
+        PopulateList(SynonymsList, wnSyns);
+        PopulateList(AntonymsList, wnAnts);
         PopulateExamples(entry);
         PopulateList(RelatedList, entry.Senses.SelectMany(s => s.Hypernyms.Concat(s.Hyponyms)));
 
@@ -201,6 +215,61 @@ public partial class DictionaryDialog : Window
         // pre-selected word and expect the meaning to appear without clicks.
         ResultTabs.SelectedIndex = 0;
         ResultTabs_SelectionChanged(this, null!);
+
+        // Fire an AI thesaurus fallback if WordNet had nothing in either bucket
+        // and the user has an AI provider configured. Runs in the background;
+        // populates the corresponding list once the reply arrives.
+        _ = TryAiFallbackAsync(word,
+            wordNetHadSynonyms: wnSyns.Count > 0,
+            wordNetHadAntonyms: wnAnts.Count > 0);
+    }
+
+    /// <summary>Fires a background AI thesaurus lookup for buckets WordNet
+    /// couldn't fill and merges the result into the visible lists. Silent
+    /// when AI is disabled or unconfigured — never blocks the UI.</summary>
+    private async Task TryAiFallbackAsync(string word,
+                                          bool wordNetHadSynonyms,
+                                          bool wordNetHadAntonyms)
+    {
+        if (_prefs is null) return;
+        if (wordNetHadSynonyms && wordNetHadAntonyms) return;
+        if (!_prefs.GetSettingBool("prefs.ai_enabled", false)) return;
+
+        _aiCts?.Cancel();
+        _aiCts = new CancellationTokenSource();
+        var ct = _aiCts.Token;
+
+        StatusLabel.Text = "Asking AI for extra synonyms…";
+        ThesaurusResult? result;
+        try { result = await AiThesaurus.LookupAsync(word, _prefs, ct).ConfigureAwait(true); }
+        catch { result = null; }
+        if (ct.IsCancellationRequested) return;
+
+        if (result is null)
+        {
+            StatusLabel.Text = "AI thesaurus fallback returned no results.";
+            return;
+        }
+
+        if (!wordNetHadSynonyms && result.Synonyms.Count > 0)
+            ReplaceList(SynonymsList, result.Synonyms, "AI");
+        if (!wordNetHadAntonyms && result.Antonyms.Count > 0)
+            ReplaceList(AntonymsList, result.Antonyms, "AI");
+
+        StatusLabel.Text = "AI thesaurus results added.";
+    }
+
+    private static void ReplaceList(ListBox list, IEnumerable<string> words, string source)
+    {
+        // Drop WordNet's "(none)" placeholder before merging so the AI result
+        // sits at the top of a real list, not underneath a stale hint.
+        list.Items.Clear();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var w in words)
+        {
+            if (seen.Add(w)) list.Items.Add(w);
+        }
+        if (list.Items.Count == 0) list.Items.Add("(none)");
     }
 
     private void ClearResults()

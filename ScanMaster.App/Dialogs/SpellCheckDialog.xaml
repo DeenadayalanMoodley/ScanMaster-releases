@@ -71,6 +71,10 @@
             <Button Content="Chan_ge All"    Margin="0,0,0,6" Click="ChangeAll_Click"   AutomationProperties.Name="Change all" />
             <Button Content="A_dd word"      Margin="0,0,0,6" Click="Add_Click"         AutomationProperties.Name="Add to dictionary" />
             <Separator Margin="0,4" />
+            <Button x:Name="UndoBtn" Content="_Undo change" Margin="0,0,0,6"
+                    Click="Undo_Click" IsEnabled="False"
+                    AutomationProperties.Name="Undo last spelling change" />
+            <Separator Margin="0,4" />
             <Button Content="Cl_ose"         Margin="0,0,0,6" Click="Close_Click" IsCancel="True" AutomationProperties.Name="Close" />
         </StackPanel>
     </Grid>

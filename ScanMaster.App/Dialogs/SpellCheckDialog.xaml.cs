@@ -20,8 +20,20 @@ public partial class SpellCheckDialog : Window
     private readonly SpeechManager? _speech;
     private readonly PreferencesDb? _prefs;
     private bool _initialPopulating;
+    // Session-scoped ignore list — cleared when the dialog closes so the next
+    // F7 run re-flags previously-ignored words. Permanent additions go through
+    // Add-to-dictionary (Hunspell personal dictionary), not this set.
     private readonly HashSet<string>            _ignored   = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _changeAll = new(StringComparer.OrdinalIgnoreCase);
+
+    // Undo stack for Change / Change All operations. Each entry captures a
+    // TextRange (WPF's TextPointers survive further edits as long as the
+    // document isn't destructively rebuilt) plus the original text; ChangeAll
+    // entries also remember the key so the auto-replace rule is undone
+    // alongside the visible edit. LIFO — most recent Change first.
+    private readonly Stack<UndoEntry> _undo = new();
+    private sealed record UndoEntry(TextRange Range, string OriginalText,
+                                    string? ChangeAllKey);
 
     private TextPointer? _searchFrom;
     private TextRange?   _currentMatch;
@@ -247,23 +259,70 @@ public partial class SpellCheckDialog : Window
     // Button handlers
     // -----------------------------------------------------------------
 
-    private void Ignore_Click(object sender, RoutedEventArgs e)     { FindNext(); }
+    // Session-scoped ignore: "Ignore" now suppresses the CURRENT word for the
+    // rest of the F7 session (matches Word). Previously it only skipped past
+    // this occurrence, so a repeated typo re-prompted every hit. Persistent
+    // additions still go through "Add to dictionary".
+    private void Ignore_Click(object sender, RoutedEventArgs e)     { _ignored.Add(UnknownBox.Text); FindNext(); }
     private void IgnoreAll_Click(object sender, RoutedEventArgs e)  { _ignored.Add(UnknownBox.Text); FindNext(); }
     private void Add_Click(object sender, RoutedEventArgs e)        { _checker.AddWord(UnknownBox.Text); FindNext(); }
 
     private void Change_Click(object sender, RoutedEventArgs e)
     {
         if (_currentMatch is not null && !string.IsNullOrEmpty(ChangeToBox.Text))
+        {
+            var original = _currentMatch.Text;
             _currentMatch.Text = ChangeToBox.Text;
+            _undo.Push(new UndoEntry(_currentMatch, original, ChangeAllKey: null));
+            UndoBtn.IsEnabled = true;
+        }
         _currentMatch = null;
         FindNext();
     }
 
     private void ChangeAll_Click(object sender, RoutedEventArgs e)
     {
+        string? key = null;
         if (!string.IsNullOrEmpty(UnknownBox.Text) && !string.IsNullOrEmpty(ChangeToBox.Text))
-            _changeAll[UnknownBox.Text] = ChangeToBox.Text;
-        Change_Click(sender, e);
+        {
+            key = UnknownBox.Text;
+            _changeAll[key] = ChangeToBox.Text;
+        }
+
+        if (_currentMatch is not null && !string.IsNullOrEmpty(ChangeToBox.Text))
+        {
+            var original = _currentMatch.Text;
+            _currentMatch.Text = ChangeToBox.Text;
+            _undo.Push(new UndoEntry(_currentMatch, original, ChangeAllKey: key));
+            UndoBtn.IsEnabled = true;
+        }
+        _currentMatch = null;
+        FindNext();
+    }
+
+    /// <summary>Reverts the most recent Change / Change All. For ChangeAll we
+    /// also drop the auto-replace rule so subsequent occurrences of the same
+    /// word are surfaced to the user rather than silently rewritten. Later
+    /// occurrences that were already auto-applied by ChangeAll are NOT rolled
+    /// back — undoing only the most recent visible edit is the least
+    /// surprising behaviour and matches the user's mental model of Ctrl+Z.
+    /// (Extending to a full change-log rollback is doable but noisier for
+    /// screen-reader users to reason about.)</summary>
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_undo.Count == 0) return;
+        var entry = _undo.Pop();
+        try { entry.Range.Text = entry.OriginalText; } catch { /* range invalidated */ }
+        if (entry.ChangeAllKey is not null)
+            _changeAll.Remove(entry.ChangeAllKey);
+
+        UndoBtn.IsEnabled = _undo.Count > 0;
+        StatusLabel.Text  = $"Reverted change back to '{entry.OriginalText}'.";
+
+        // Rewind the search so the just-reverted misspelling is re-surfaced.
+        _searchFrom   = entry.Range.Start;
+        _currentMatch = null;
+        FindNext();
     }
 
     private void SuggestionList_SelectionChanged(object sender, SelectionChangedEventArgs e)

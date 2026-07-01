@@ -2,6 +2,9 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Input;
 using Sdcb.PaddleOCR.Models.Online;
 using ScanMaster.App.Dialogs;
 using ScanMaster.Core;
@@ -12,6 +15,38 @@ namespace ScanMaster.App;
 public partial class App : Application
 {
     private Dialogs.SplashScreen? _splash;
+
+    /// <summary>Global class handler installed on TextBoxBase (which covers
+    /// both TextBox and RichTextBox) that raises a UIA "space" notification
+    /// whenever the spacebar is pressed with no modifiers in a writable
+    /// editbox. Fixes a long-standing report that NVDA never announces the
+    /// spacebar in ScanMaster — WPF's TextBox consumes the character before
+    /// PreviewTextInput reaches user handlers, so per-control text-input hooks
+    /// were unreliable. Class-handled KeyDown fires for every TextBoxBase
+    /// instance, so one registration covers editor + every dialog editbox.</summary>
+    private static void TextBoxBase_KeyDown_AnnounceSpace(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Space) return;
+        // Ctrl+Space / Alt+Space etc. are chords, not typing.
+        if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0)
+            return;
+        if (sender is not System.Windows.Controls.Primitives.TextBoxBase tb) return;
+        if (tb.IsReadOnly) return;
+        try
+        {
+            var peer = UIElementAutomationPeer.FromElement(tb)
+                    ?? UIElementAutomationPeer.CreatePeerForElement(tb);
+            peer?.RaiseNotificationEvent(
+                AutomationNotificationKind.Other,
+                AutomationNotificationProcessing.MostRecent,
+                "space",
+                "editor.space");
+        }
+        catch
+        {
+            // RaiseNotificationEvent throws on Windows < 10 1809 — swallow.
+        }
+    }
 
     /// <summary>Global RadioButton handler — checks the radio when
     /// keyboard focus lands on it. Matches native Windows radio-group
@@ -31,6 +66,13 @@ public partial class App : Application
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
         base.OnStartup(e);
+
+        // Global "space typed" UIA notification for every TextBox / RichTextBox
+        // in the app. See handler for rationale.
+        EventManager.RegisterClassHandler(
+            typeof(System.Windows.Controls.Primitives.TextBoxBase),
+            UIElement.KeyDownEvent,
+            new KeyEventHandler(TextBoxBase_KeyDown_AnnounceSpace));
 
         // Point Sdcb.PaddleOCR model downloads to tools\paddleocr\models\ (in the tools folder)
         Directory.CreateDirectory(AppPaths.PaddleModelCacheDirectory);

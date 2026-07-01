@@ -5,6 +5,53 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.34] - 2026-07-01
+
+### Added
+
+- **AI thesaurus fallback in Dictionary Lookup.** When the bundled
+  WordNet database has no synonyms or antonyms for a word — rare or
+  technical or multi-word terms it doesn't cover — the dialog now asks
+  the configured AI provider (OpenAI, Anthropic, Gemini, Mistral,
+  OpenRouter, Ollama, Ollama Cloud, HuggingFace) for extras and merges
+  them into the corresponding tabs. Silent when AI is disabled or
+  unconfigured — WordNet still runs first, and offline users get
+  exactly what they got before. Design borrowed from Quill's
+  `core/ai/thesaurus.py` (pattern, not code — Quill is GPL).
+
+- **Undo change** button in the Spelling dialog. Reverts the most
+  recent Change / Change All while the F7 session is still open, so a
+  mistaken replacement no longer requires closing the dialog and
+  running Ctrl+Z through the editor. For ChangeAll it also drops the
+  auto-replace rule so subsequent occurrences of that word are
+  re-surfaced rather than silently rewritten.
+
+- **Clear** button in the AI Assistant, next to Send. Empties the
+  prompt box in one click and returns focus to it — previously a long
+  free-form question required select-all + delete.
+
+### Changed
+
+- **Session-scoped ignore in the Spelling dialog.** "Ignore" now
+  suppresses the current word for the rest of the F7 session (matches
+  Word). Previously it only skipped past this one hit, so a repeated
+  typo re-prompted every occurrence. Permanent additions still go
+  through "Add to dictionary".
+
+### Fixed
+
+- **NVDA now announces the spacebar in every editbox.** The
+  v2.15.33 attempt only wired the UIA notification into the main
+  editor, and WPF's per-control `PreviewTextInput` didn't consistently
+  fire for space anyway. Replaced with a single global class handler
+  on `TextBoxBase.KeyDownEvent` in `App.OnStartup`, so every TextBox
+  and RichTextBox in ScanMaster (editor, dialogs, Find/Replace, spell,
+  AI Assistant, everywhere) raises the "space" notification when the
+  bare spacebar is pressed in a writable field. Ctrl+Space and
+  Alt+Space are treated as chords and don't fire the notification.
+
+---
+
 ## [2.15.33] - 2026-07-01
 
 ### Added

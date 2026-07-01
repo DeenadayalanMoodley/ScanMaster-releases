@@ -240,38 +240,6 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         base.OnPreviewKeyDown(e);
     }
 
-    /// <summary>Raise a UIA Notification for whitespace-only inputs (space,
-    /// which is what the user reported NVDA never announcing). WPF's default
-    /// RichTextBox does fire TextChangedEvent per keystroke, but NVDA's
-    /// "speak typed characters" filter treats space as a word-boundary and
-    /// often stays silent unless it hears an explicit notification. Firing
-    /// a notification here bridges that gap without affecting any other
-    /// character (letters/punctuation are read normally via NVDA's global
-    /// keyboard hook).</summary>
-    protected override void OnPreviewTextInput(System.Windows.Input.TextCompositionEventArgs e)
-    {
-        base.OnPreviewTextInput(e);
-        if (e.Text == " " && !IsReadOnly)
-        {
-            var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(this)
-                    ?? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(this);
-            try
-            {
-                peer?.RaiseNotificationEvent(
-                    System.Windows.Automation.AutomationNotificationKind.Other,
-                    System.Windows.Automation.AutomationNotificationProcessing.MostRecent,
-                    "space",
-                    "editor.space");
-            }
-            catch
-            {
-                // RaiseNotificationEvent throws on Windows < 10 1809 — safe to
-                // swallow; older readers fall back to the built-in typed-char
-                // announcement path.
-            }
-        }
-    }
-
     // -----------------------------------------------------------------
     // Style resources
     // -----------------------------------------------------------------

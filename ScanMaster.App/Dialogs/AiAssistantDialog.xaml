@@ -40,6 +40,9 @@
             <Label DockPanel.Dock="Left" Content="_Prompt:" Padding="0,0,6,0" VerticalAlignment="Center"
                    Target="{Binding ElementName=PromptBox}"/>
             <Button DockPanel.Dock="Right" Content="_Send" Width="60" Margin="6,0,0,0" Click="Send_Click"/>
+            <Button DockPanel.Dock="Right" Content="Cl_ear" Width="60" Margin="6,0,0,0" Click="Clear_Click"
+                    AutomationProperties.Name="Clear prompt"
+                    ToolTip="Clear the prompt box"/>
             <TextBox x:Name="PromptBox" AcceptsReturn="False" VerticalContentAlignment="Center"
                      AutomationProperties.Name="Prompt"/>
         </DockPanel>

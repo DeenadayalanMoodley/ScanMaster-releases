@@ -59,6 +59,13 @@ public partial class AiAssistantDialog : Window
         }
     }
 
+    private void Clear_Click(object sender, RoutedEventArgs e)
+    {
+        PromptBox.Clear();
+        PromptBox.Focus();
+        StatusText.Text = "Prompt cleared.";
+    }
+
     private void Send_Click(object sender, RoutedEventArgs e)
     {
         var prompt = PromptBox.Text.Trim();

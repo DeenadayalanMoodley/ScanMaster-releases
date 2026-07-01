@@ -2507,7 +2507,7 @@ public partial class MainWindow : Window
                         $"Open Thesaurus for {word}");
                     var lookupWord = word;
                     thesaurusLauncher.Click += (_, _) =>
-                        Dialogs.DictionaryDialog.Show(this, lookupWord, onInsert: InsertWordAtCaret);
+                        Dialogs.DictionaryDialog.Show(this, lookupWord, onInsert: InsertWordAtCaret, prefs: _prefs);
                     menu.Items.Insert(insert++, thesaurusLauncher);
 
                     menu.Items.Insert(insert, new Separator { Tag = SpellDynamicTag });
@@ -3345,7 +3345,7 @@ public partial class MainWindow : Window
         var lookup = new ScanMaster.Core.Spelling.WordNetLookup();
         if (lookup.Available)
         {
-            DictionaryDialog.Show(this, word, onInsert: InsertWordAtCaret);
+            DictionaryDialog.Show(this, word, onInsert: InsertWordAtCaret, prefs: _prefs);
             return;
         }
 
