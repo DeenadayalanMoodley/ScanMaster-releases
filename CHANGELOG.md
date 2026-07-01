@@ -5,6 +5,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.37] - 2026-07-01
+
+### Fixed
+
+- **Auto-updater now refuses to start on a full disk** with a clear
+  message ("Not enough free disk space… need 2.85 GB, only 640 MB
+  available") instead of silently hanging partway through extraction.
+  The pre-flight check sums the update zip's uncompressed entries plus
+  10 % headroom and compares against the target drive's free space
+  before touching anything, so the existing installation stays intact.
+
+- **Update dialog no longer appears at startup when the current
+  version is already the latest.** Belt-and-braces version comparison
+  at the display site normalises both current and release versions
+  to 4-part form and suppresses the dialog if `release <= current`,
+  guarding against any version-parse quirk in the checker.
+
+---
+
 ## [2.15.36] - 2026-07-01
 
 ### Fixed

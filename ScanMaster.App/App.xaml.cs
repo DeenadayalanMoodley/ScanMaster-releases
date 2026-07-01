@@ -139,6 +139,29 @@ public partial class App : Application
                             .CheckAsync(main.PreferencesDb, force: false)
                             .ConfigureAwait(false);
                         if (info is null) return;
+
+                        // Belt-and-braces: the checker already filters out
+                        // "release version <= current" but we compare one more
+                        // time at the display site so a version-parse quirk
+                        // (e.g. a Version comparison that treats "2.15.36" and
+                        // "2.15.36.0" differently) can't surface an update
+                        // dialog for a release the user is already running.
+                        var current = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version
+                                   ?? System.Reflection.Assembly.GetExecutingAssembly().GetName().Version
+                                   ?? new Version(0, 0);
+                        var release = info.Version;
+                        var currentNormalised = new Version(current.Major, current.Minor,
+                            Math.Max(current.Build, 0), Math.Max(current.Revision, 0));
+                        var releaseNormalised = new Version(release.Major, release.Minor,
+                            Math.Max(release.Build, 0), Math.Max(release.Revision, 0));
+                        if (releaseNormalised <= currentNormalised)
+                        {
+                            AppLogger.Info("App",
+                                "Update check returned {0} but current is {1} — suppressing dialog.",
+                                release, current);
+                            return;
+                        }
+
                         await Dispatcher.BeginInvoke(new Action(() =>
                         {
                             var dlg = new Dialogs.UpdateDialog(main.PreferencesDb, info) { Owner = main };

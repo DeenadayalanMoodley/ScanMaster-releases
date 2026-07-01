@@ -218,6 +218,13 @@ internal static class Program
         var appOld = Path.Combine(root, "app.old");
         Log($"DoSwap start. root={root}");
 
+        // Pre-flight free-space check: the swap needs headroom for both the
+        // extracted new dist AND the app.old copy kept aside for rollback.
+        // v2.15.35 users hit a silent hang when the drive filled mid-extract;
+        // catching it here surfaces a clear message BEFORE we touch anything.
+        ui?.Report("Checking free disk space…", percent: 1);
+        EnsureFreeSpace(m.SourceZip, root);
+
         // Clean stale app.old from a previous failed run.
         if (Directory.Exists(appOld))
         {
@@ -339,6 +346,66 @@ internal static class Program
         try { if (Directory.Exists(appOld)) Directory.Delete(appOld, recursive: true); }
         catch { /* leave it; harmless */ }
     }
+
+    /// <summary>Refuses to start the swap when the target drive lacks room
+    /// for the extracted update PLUS a safety buffer for the app.old
+    /// rollback copy. Sums the uncompressed sizes of every entry in the
+    /// update zip and compares against `DriveInfo.AvailableFreeSpace`.
+    /// Throws a targeted InvalidOperationException that Main's catch block
+    /// surfaces to the progress window — the previous silent stall left
+    /// users staring at a frozen 16% bar with no diagnosis.</summary>
+    private static void EnsureFreeSpace(string sourceZip, string targetRoot)
+    {
+        long uncompressed;
+        try
+        {
+            using var archive = ZipFile.OpenRead(sourceZip);
+            uncompressed = 0;
+            foreach (var e in archive.Entries) uncompressed += e.Length;
+        }
+        catch (Exception ex)
+        {
+            // Couldn't read the zip — let the extraction path throw a better
+            // error when it tries. Not fatal here.
+            Log($"Free-space check: couldn't read zip ({ex.Message}); skipping.");
+            return;
+        }
+
+        // Need room for the fresh extraction (uncompressed size) plus 10%
+        // margin for temp/index files that WPF layout / SQLite VACUUM etc.
+        // may create on first run. app.old is already on-disk (rename, not
+        // copy) so no extra allocation for the rollback aside itself.
+        long required = (long)(uncompressed * 1.10);
+
+        long available;
+        try
+        {
+            var driveRoot = Path.GetPathRoot(Path.GetFullPath(targetRoot))
+                ?? throw new InvalidOperationException("Cannot resolve target drive.");
+            available = new DriveInfo(driveRoot).AvailableFreeSpace;
+        }
+        catch (Exception ex)
+        {
+            Log($"Free-space check: couldn't query drive ({ex.Message}); skipping.");
+            return;
+        }
+
+        Log($"Free-space check: required={FormatGb(required)} available={FormatGb(available)}");
+        if (available < required)
+        {
+            throw new InvalidOperationException(
+                $"Not enough free disk space to install the update.\n\n" +
+                $"The update needs about {FormatGb(required)} of free space on " +
+                $"the drive containing your ScanMaster install, but only " +
+                $"{FormatGb(available)} is available.\n\n" +
+                $"Free up some space (empty the Recycle Bin, delete unused " +
+                $"files, uninstall large applications) and try the update again. " +
+                $"Your existing installation is untouched.");
+        }
+    }
+
+    private static string FormatGb(long bytes)
+        => $"{bytes / 1024.0 / 1024.0 / 1024.0:F2} GB";
 
     private static bool IsUserDataPath(string rel)
     {
