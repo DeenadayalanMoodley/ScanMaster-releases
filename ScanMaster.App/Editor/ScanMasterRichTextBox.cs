@@ -116,6 +116,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         AcceptsReturn = true;
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
 
+        // Keep the caret visible even when IsReadOnly is true — browse mode
+        // (Phase 5) toggles the editor to read-only so bare letter keys don't
+        // type, but a screen-reader user still needs to see (and NVDA needs to
+        // report) the caret position while navigating with arrow keys.
+        // WPF's default hides the caret in read-only mode, which would leave
+        // browse-mode users with no visible cursor.
+        IsReadOnlyCaretVisible = true;
+
         // Announce heading / style changes to NVDA as the caret moves.
         SelectionChanged += OnSelectionChanged;
 
@@ -230,6 +238,38 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         }
 
         base.OnPreviewKeyDown(e);
+    }
+
+    /// <summary>Raise a UIA Notification for whitespace-only inputs (space,
+    /// which is what the user reported NVDA never announcing). WPF's default
+    /// RichTextBox does fire TextChangedEvent per keystroke, but NVDA's
+    /// "speak typed characters" filter treats space as a word-boundary and
+    /// often stays silent unless it hears an explicit notification. Firing
+    /// a notification here bridges that gap without affecting any other
+    /// character (letters/punctuation are read normally via NVDA's global
+    /// keyboard hook).</summary>
+    protected override void OnPreviewTextInput(System.Windows.Input.TextCompositionEventArgs e)
+    {
+        base.OnPreviewTextInput(e);
+        if (e.Text == " " && !IsReadOnly)
+        {
+            var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(this)
+                    ?? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(this);
+            try
+            {
+                peer?.RaiseNotificationEvent(
+                    System.Windows.Automation.AutomationNotificationKind.Other,
+                    System.Windows.Automation.AutomationNotificationProcessing.MostRecent,
+                    "space",
+                    "editor.space");
+            }
+            catch
+            {
+                // RaiseNotificationEvent throws on Windows < 10 1809 — safe to
+                // swallow; older readers fall back to the built-in typed-char
+                // announcement path.
+            }
+        }
     }
 
     // -----------------------------------------------------------------

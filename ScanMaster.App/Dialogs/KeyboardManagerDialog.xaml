@@ -80,6 +80,7 @@
                 <StackPanel>
                     <Label Content="Current binding:"/>
                     <TextBox x:Name="CurrentBindingBox" IsReadOnly="True"
+                             IsReadOnlyCaretVisible="True"
                              Margin="0,0,0,12" Padding="4,2"
                              AutomationProperties.Name="Current key binding"/>
 

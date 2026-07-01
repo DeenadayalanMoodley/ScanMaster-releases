@@ -9,6 +9,7 @@
     <StackPanel Margin="16">
         <Label Content="Enter a key:" Margin="0,0,0,4"/>
         <TextBox x:Name="CaptureBox" IsReadOnly="True"
+                 IsReadOnlyCaretVisible="True"
                  FontSize="14" Padding="6,4"
                  AutomationProperties.Name="Key capture"
                  AutomationProperties.HelpText="Press any key combination to capture it."

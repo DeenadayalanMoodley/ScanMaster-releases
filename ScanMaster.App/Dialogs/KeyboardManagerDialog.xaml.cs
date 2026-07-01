@@ -42,12 +42,24 @@ public partial class KeyboardManagerDialog : Window
 
     // ── Feature tree ──────────────────────────────────────────────────────────
 
+    // Category display order — matches the actual menu bar left-to-right
+    // (File / Edit / View / Insert / Format / Pages / Scan / Speech / Tools /
+    // Review / Help). Any category not listed here (e.g. "Styles" for
+    // dynamically-injected per-document styles) falls to the end,
+    // alphabetically among themselves, so the tree stays deterministic.
+    private static readonly string[] MenuCategoryOrder =
+    {
+        "File", "Edit", "View", "Insert", "Format", "Pages",
+        "Scan", "Speech", "Tools", "Review", "Help",
+    };
+
     private void BuildFeatureTree()
     {
         FeatureTree.Items.Clear();
         // Merge static registry with dynamic extras (e.g. per-document styles).
-        var grouped = new System.Collections.Generic.SortedDictionary<string,
-            System.Collections.Generic.List<FeatureDefinition>>(System.StringComparer.OrdinalIgnoreCase);
+        var grouped = new System.Collections.Generic.Dictionary<string,
+            System.Collections.Generic.List<FeatureDefinition>>(
+                System.StringComparer.OrdinalIgnoreCase);
         foreach (var (c, fs) in FeatureRegistry.ByCategory)
             grouped[c] = fs.ToList();
         foreach (var ef in _extraFeatures)
@@ -56,8 +68,19 @@ public partial class KeyboardManagerDialog : Window
                 grouped[ef.Category] = list = new System.Collections.Generic.List<FeatureDefinition>();
             list.Add(ef);
         }
-        foreach (var (cat, features) in grouped)
+
+        // Ordered iteration: menu-bar order first, then any leftover
+        // categories alphabetically. Prevents "Edit" jumping above "File"
+        // just because 'E' < 'F' alphabetically.
+        var orderedCategories = MenuCategoryOrder
+            .Where(c => grouped.ContainsKey(c))
+            .Concat(grouped.Keys
+                .Except(MenuCategoryOrder, System.StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c, System.StringComparer.OrdinalIgnoreCase));
+
+        foreach (var cat in orderedCategories)
         {
+            var features = grouped[cat];
             var catItem = new TreeViewItem
             {
                 Header     = cat,

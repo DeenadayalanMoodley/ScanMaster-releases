@@ -243,6 +243,10 @@ public partial class MainWindow : Window
     public ICommand GrammarCommand          { get; }
     public ICommand DictionaryLookupCommand { get; }
     public ICommand AutocorrectCommand      { get; }
+    // Ctrl+Space in the editor: adds an autocorrect entry pre-populated with
+    // the word at the caret. Replaces the previous Ctrl+Space (pause speech)
+    // binding — F3 still pauses.
+    public ICommand AddAutocorrectEntryCommand { get; }
     public ICommand AiAssistantCommand      { get; }
     public ICommand DescribeImageCommand    { get; }
     public ICommand SortLinesCommand        { get; }
@@ -446,6 +450,7 @@ public partial class MainWindow : Window
         GrammarCommand          = Cmd(_ => ShowGrammarCheck());
         DictionaryLookupCommand = Cmd(_ => ShowDictionaryLookup());
         AutocorrectCommand      = Cmd(_ => ShowAutocorrect());
+        AddAutocorrectEntryCommand = Cmd(_ => AddAutocorrectFromCaret());
         AiAssistantCommand      = Cmd(_ => ShowAiAssistant());
         DescribeImageCommand    = Cmd(_ => { if (ActiveEditor is { } ed) DescribeImageAtCaret(ed); });
         SortLinesCommand        = Cmd(_ => SortLines());
@@ -1600,6 +1605,23 @@ public partial class MainWindow : Window
         return false;
     }
 
+    /// <summary>Walks the visual + logical tree from the currently focused
+    /// element upward, looking for a <see cref="ScanMasterRichTextBox"/>.
+    /// Used by <see cref="MainWindow_PreviewKeyDown"/> to decide whether Tab
+    /// should be blocked (non-editor panes) or let through (editor, where
+    /// Tab inserts a tab stop).</summary>
+    private static bool IsFocusInsideEditor()
+    {
+        var current = Keyboard.FocusedElement as DependencyObject;
+        while (current is not null)
+        {
+            if (current is ScanMasterRichTextBox) return true;
+            current = System.Windows.Media.VisualTreeHelper.GetParent(current)
+                   ?? LogicalTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
     // ── Browse mode (Phase 5) ─────────────────────────────────────────────────
 
     /// <summary>Toggle browse mode. In browse mode the active editor is
@@ -2188,6 +2210,25 @@ public partial class MainWindow : Window
     {
         var dlg = new Dialogs.AutocorrectDialog(_prefs, _autocorrect, initialTrigger) { Owner = this };
         dlg.ShowDialog();
+    }
+
+    /// <summary>Ctrl+Space handler: opens the Autocorrect dialog pre-populated
+    /// with the word at the caret so the user can type the replacement and
+    /// press Enter. Selection wins over caret-word if there's a range
+    /// selected. Falls back to the standard Autocorrect dialog with no
+    /// pre-filled trigger when there's no editor / no word.</summary>
+    private void AddAutocorrectFromCaret()
+    {
+        var editor = ActiveEditor;
+        string? trigger = null;
+        if (editor is not null)
+        {
+            if (editor.Selection is { IsEmpty: false } sel)
+                trigger = sel.Text.Trim();
+            else if (editor.CaretPosition is { } caret)
+                trigger = GetWordAtCaret(caret);
+        }
+        ShowAutocorrect(string.IsNullOrWhiteSpace(trigger) ? null : trigger);
     }
 
     // Builds a fresh context menu for an editor: standard edit commands, AutoCorrect
@@ -3648,6 +3689,7 @@ public partial class MainWindow : Window
         ["tools.dictionary"]     = DictionaryLookupCommand,
         ["format.describe_image"]= DescribeImageCommand,
         ["tools.autocorrect"]    = AutocorrectCommand,
+        ["tools.autocorrect_add"]= AddAutocorrectEntryCommand,
         ["tools.keyboard_manager"]= KeyboardManagerCommand,
         ["tools.scanner_diagnostics"] = ScannerDiagnosticsCommand,
         ["tools.preferences"]    = PreferencesCommand,
@@ -3734,6 +3776,12 @@ public partial class MainWindow : Window
         ["tools.ai_assistant"]        = AiAssistantCommand,
         ["tools.clips_insert"]        = ClipsInsertCommand,
         ["tools.clips_manage"]        = ClipsManageCommand,
+        // Missing entries picked up by the KeyboardManager audit (v2.15.33):
+        ["file.batch_document_convert"] = BatchDocumentConvertCommand,
+        ["file.split_and_convert"]      = SplitAndConvertCommand,
+        ["help.quick_start"]            = QuickStartCommand,
+        ["speech.next_page"]            = SpeechNextPageCommand,
+        ["speech.prev_page"]            = SpeechPrevPageCommand,
     };
 
     private void ApplyKeyboardBindings()
@@ -3902,6 +3950,19 @@ public partial class MainWindow : Window
         // Browse mode (Phase 5) consumes bare H/T/L/Q/G/1-6 (and Shift+ for
         // reverse) before any other key dispatch. Returns true when handled.
         if (HandleBrowseModeKey(e)) return;
+
+        // F6 owns pane switching. Block Tab / Shift+Tab from ESCAPING the
+        // current pane in every non-editor pane — the user must press F6 to
+        // move between the page sidebar, editor, scrollbar, outline, styles
+        // pane, toolbar, and status bar. Editor is exempt: Tab there inserts
+        // a tab stop (handled in ScanMasterRichTextBox.OnPreviewKeyDown,
+        // which fires AFTER this tunnel handler when focus is inside the
+        // editor — we deliberately let it through by not marking Handled).
+        if (e.Key == Key.Tab && !IsFocusInsideEditor())
+        {
+            e.Handled = true;
+            return;
+        }
 
         if (_keyboard is null) return;
 

@@ -22,6 +22,7 @@
             <Label Content="_Path:" Padding="0,0,6,0" VerticalAlignment="Center"
                    Target="{Binding ElementName=TessdataPath}"/>
             <TextBox x:Name="TessdataPath" Width="340" IsReadOnly="True"
+                     IsReadOnlyCaretVisible="True"
                      AutomationProperties.Name="Tessdata path"
                      VerticalContentAlignment="Center"/>
             <Button Content="_Open Folder" Width="90" Margin="6,0,0,0" Click="OpenFolder_Click"/>

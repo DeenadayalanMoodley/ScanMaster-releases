@@ -18,7 +18,9 @@
 
         <!-- SAPI XML preview -->
         <GroupBox DockPanel.Dock="Bottom" Header="Preview" Margin="0,6,0,0">
-            <TextBox x:Name="PreviewBox" IsReadOnly="True" FontFamily="Courier New"
+            <TextBox x:Name="PreviewBox" IsReadOnly="True"
+                     IsReadOnlyCaretVisible="True"
+                     FontFamily="Courier New"
                      FontSize="11" Padding="4,2" TextWrapping="Wrap"
                      Background="#F8F8F8"
                      AutomationProperties.Name="SAPI XML preview"/>

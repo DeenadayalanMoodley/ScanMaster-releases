@@ -27,6 +27,7 @@
         <!-- Text being checked -->
         <GroupBox Grid.Row="1" Header="Text" Margin="0,0,0,4">
             <TextBox x:Name="TextPreview" Height="80" IsReadOnly="True"
+                     IsReadOnlyCaretVisible="True"
                      AutomationProperties.Name="Text being checked"
                      TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
         </GroupBox>

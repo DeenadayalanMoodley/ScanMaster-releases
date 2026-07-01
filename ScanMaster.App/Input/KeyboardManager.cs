@@ -136,6 +136,7 @@ public static class FeatureRegistry
         new FeatureDefinition("tools.dictionary",     "Ctrl+Shift+D",    "Dictionary lookup",      "Tools"),
         new FeatureDefinition("format.describe_image","",                "Describe image with AI", "Format"),
         new FeatureDefinition("tools.autocorrect",    "",                "Autocorrect settings",   "Tools"),
+        new FeatureDefinition("tools.autocorrect_add","Ctrl+Space",      "Add autocorrect entry for word at caret", "Tools"),
         new FeatureDefinition("tools.keyboard_manager","Ctrl+Alt+K",     "Keyboard manager",       "Tools"),
         new FeatureDefinition("tools.scanner_diagnostics", "", "Scanner Diagnostics", "Tools"),
         new FeatureDefinition("tools.preferences",    "",                "Preferences",            "Tools"),
@@ -216,6 +217,30 @@ public static class FeatureRegistry
         new FeatureDefinition("tools.clips_insert",      "",  "Insert clip",          "Tools"),
         new FeatureDefinition("tools.clips_manage",      "",  "Manage clips",         "Tools"),
         new FeatureDefinition("tools.ai_assistant",      "",  "AI Assistant",         "Tools"),
+
+        // Additions catching up with recent menu additions (2026-06-30 → 2026-07-01):
+        new FeatureDefinition("file.batch_document_convert", "", "Batch document convert",     "File"),
+        new FeatureDefinition("file.split_and_convert",      "", "Split and convert",          "File"),
+        new FeatureDefinition("help.quick_start",            "", "Quick start guide",          "Help"),
+        new FeatureDefinition("speech.next_page",            "", "Read next page (speech)",    "Speech"),
+        new FeatureDefinition("speech.prev_page",            "", "Read previous page (speech)","Speech"),
+        // Heading-level navigation (Pages ▸ Navigate by Heading — v2.15.29):
+        new FeatureDefinition("navigate.heading_1_next",     "Alt+D1",       "Next heading 1",     "Pages"),
+        new FeatureDefinition("navigate.heading_2_next",     "Alt+D2",       "Next heading 2",     "Pages"),
+        new FeatureDefinition("navigate.heading_3_next",     "Alt+D3",       "Next heading 3",     "Pages"),
+        new FeatureDefinition("navigate.heading_4_next",     "Alt+D4",       "Next heading 4",     "Pages"),
+        new FeatureDefinition("navigate.heading_5_next",     "Alt+D5",       "Next heading 5",     "Pages"),
+        new FeatureDefinition("navigate.heading_6_next",     "Alt+D6",       "Next heading 6",     "Pages"),
+        new FeatureDefinition("navigate.heading_1_prev",     "Alt+Shift+D1", "Previous heading 1", "Pages"),
+        new FeatureDefinition("navigate.heading_2_prev",     "Alt+Shift+D2", "Previous heading 2", "Pages"),
+        new FeatureDefinition("navigate.heading_3_prev",     "Alt+Shift+D3", "Previous heading 3", "Pages"),
+        new FeatureDefinition("navigate.heading_4_prev",     "Alt+Shift+D4", "Previous heading 4", "Pages"),
+        new FeatureDefinition("navigate.heading_5_prev",     "Alt+Shift+D5", "Previous heading 5", "Pages"),
+        new FeatureDefinition("navigate.heading_6_prev",     "Alt+Shift+D6", "Previous heading 6", "Pages"),
+        // Browse mode (Quill-style Quick Nav — v2.15.29):
+        new FeatureDefinition("navigate.toggle_browse_mode", "Ctrl+Shift+OemTilde", "Toggle browse mode", "View"),
+        // Heading-structure linter (v2.15.29):
+        new FeatureDefinition("review.heading_lint",         "", "Check heading structure",    "Review"),
     };
 
     // Group features by their category for tree display.

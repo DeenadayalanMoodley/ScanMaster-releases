@@ -46,7 +46,8 @@
 
         <!-- Response -->
         <GroupBox Grid.Row="3" Header="Response">
-            <TextBox x:Name="ResponseBox" IsReadOnly="True" TextWrapping="Wrap"
+            <TextBox x:Name="ResponseBox" IsReadOnly="True"
+                     IsReadOnlyCaretVisible="True" TextWrapping="Wrap"
                      AutomationProperties.Name="AI response"
                      AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
         </GroupBox>

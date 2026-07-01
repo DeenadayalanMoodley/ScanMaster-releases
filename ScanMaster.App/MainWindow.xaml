@@ -28,7 +28,11 @@
         <KeyBinding Key="OemMinus" Modifiers="Ctrl" Command="{Binding ZoomOutCommand}"       />
         <KeyBinding Key="D0"       Modifiers="Ctrl" Command="{Binding ZoomResetCommand}"     />
         <!-- Speech (F2/Ctrl+F2/F3/F4 wired via KeyboardManager) -->
-        <KeyBinding Key="Space" Modifiers="Ctrl" Command="{Binding SpeechPauseCommand}"      />
+        <!-- Ctrl+Space in the editor now adds an autocorrect entry for the
+             word at the caret. Previously this was a secondary "pause speech"
+             chord that duplicated F3; the primary F3 binding still handles
+             pause / resume. -->
+        <KeyBinding Key="Space" Modifiers="Ctrl" Command="{Binding AddAutocorrectEntryCommand}" />
         <KeyBinding Key="Escape"                Command="{Binding SpeakStopCommand}"         />
         <KeyBinding Key="OemCloseBrackets" Modifiers="Ctrl"     Command="{Binding SpeechRateUpCommand}"    />
         <KeyBinding Key="OemOpenBrackets"  Modifiers="Ctrl"     Command="{Binding SpeechRateDownCommand}"  />
@@ -399,7 +403,10 @@
             <MenuItem Header="_Tools" AutomationProperties.Name="Tools menu">
                 <MenuItem Header="_Spelling…"          Command="{Binding SpellCheckCommand}"       />
                 <MenuItem Header="_Grammar…"           Command="{Binding GrammarCommand}"          />
-                <MenuItem Header="_Dictionary Lookup…" Command="{Binding DictionaryLookupCommand}" />
+                <MenuItem Header="_Dictionary Lookup…" InputGestureText="Ctrl+Shift+D"
+                          Command="{Binding DictionaryLookupCommand}" />
+                <MenuItem Header="_Thesaurus…" Command="{Binding DictionaryLookupCommand}"
+                          AutomationProperties.Name="Thesaurus (opens Dictionary Lookup with synonyms and antonyms)" />
                 <Separator />
                 <MenuItem Header="_Word Count…"        Command="{Binding WordCountCommand}"        />
                 <Separator />

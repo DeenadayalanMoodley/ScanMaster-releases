@@ -5,6 +5,71 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.33] - 2026-07-01
+
+### Added
+
+- **Tools ▸ Thesaurus…** menu entry. The existing `DictionaryDialog`
+  already served as a thesaurus (Synonyms / Antonyms / Related tabs) —
+  but users searching the menu for "Thesaurus" couldn't find it. The
+  new menu item points at the same `DictionaryLookupCommand`, so it's
+  discoverable both ways. Dictionary Lookup also gained its
+  `Ctrl+Shift+D` gesture hint in the menu.
+
+- **Ctrl+Space adds an autocorrect entry for the word at the caret.**
+  Grabs the current selection (if any), otherwise the word left of the
+  caret, and opens the Autocorrect dialog with the trigger pre-filled
+  and focus on the Replacement box. Registered as
+  `tools.autocorrect_add` for Keyboard Manager rebinding.
+
+- **Keyboard Manager audit.** Every menu item is now bindable:
+  - Categories sort in menu-bar order (File → Edit → View → Insert →
+    Format → Pages → Scan → Speech → Tools → Review → Help), not
+    alphabetically (which used to put Edit above File).
+  - 14 recently-added commands registered in `FeatureRegistry` —
+    `navigate.heading_{1..6}_{next,prev}` (Alt+digit chords),
+    `navigate.toggle_browse_mode` (Ctrl+Shift+\`), `review.heading_lint`.
+  - 5 menu commands added to both the command map and the registry
+    (`file.batch_document_convert`, `file.split_and_convert`,
+    `help.quick_start`, `speech.next_page`, `speech.prev_page`).
+
+### Fixed
+
+- **F6 now owns pane switching. Tab no longer escapes non-editor panes.**
+  Previously pressing Tab in the page sidebar would move focus to the
+  document scrollbar, then to the outline, then eventually into the
+  editor where it inserted a tab character. The tunnel-level
+  `MainWindow_PreviewKeyDown` now marks Tab / Shift+Tab handled
+  whenever focus is not inside a `ScanMasterRichTextBox`, so the user
+  stays in the current pane until they press F6 to move. Tab in the
+  editor still inserts a tab stop (handled by the editor's own
+  `OnPreviewKeyDown` before the intercept fires).
+
+- **NVDA now announces space typing in the editor.** WPF's RichTextBox
+  fires `TextChangedEvent` inconsistently for whitespace-only edits and
+  NVDA's "speak typed characters" filter often skipped space entirely.
+  `ScanMasterRichTextBox.OnPreviewTextInput` now raises a UIA
+  `RaiseNotificationEvent` with the string "space" when the incoming
+  character is space (only), which NVDA reads. No effect on other
+  characters (NVDA handles those natively).
+
+- **Read-only caret invisibility, second pass.** Six more dialogs had
+  read-only TextBoxes missing `IsReadOnlyCaretVisible="True"`:
+  `AiAssistantDialog.ResponseBox`, `GrammarDialog.TextPreview`,
+  `KeyboardManagerDialog.CurrentBindingBox`,
+  `KeyCaptureDialog.CaptureBox`,
+  `OcrLanguageManagerDialog.TessdataPath`,
+  `SapiTagDialog.PreviewBox`. All fixed. Also set unconditionally on
+  the editor (`ScanMasterRichTextBox` constructor) so browse mode
+  (Phase 5, read-only editor for single-letter Quick Nav) still shows
+  a caret.
+
+- **Removed the redundant Ctrl+Space pause-speech binding.** F3 was
+  already the primary pause chord; Ctrl+Space duplicated it and now
+  serves the autocorrect-add flow above.
+
+---
+
 ## [2.15.32] - 2026-07-01
 
 ### Added
