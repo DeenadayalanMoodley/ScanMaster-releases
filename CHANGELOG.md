@@ -5,6 +5,59 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.35] - 2026-07-01
+
+### Added
+
+- **Standard toolbar split out from Formatting toolbar.** Standard now
+  carries New / Open / Save / Cut / Copy / Paste / Select All / Undo /
+  Redo; Formatting keeps Bold / Italic / Underline, the Style picker,
+  and Zoom. Each is togglable independently from View ▸ Toolbars.
+- **Free-model indicator** in the Preferences ▸ AI models combo. Models
+  we can confidently identify as free-to-use (OpenRouter `:free` tag,
+  every local Ollama model) render with a trailing "— free" and the
+  refresh-status line reports the count ("Loaded 45 model(s) (12 free)").
+  The suffix is display-only and stripped before hitting any provider.
+
+### Fixed
+
+- **Page-list sidebar stuck the status bar on "Page 1"** when the user
+  double-clicked / pressed Enter on a later page. The activation handler
+  called `NavigateToPage` directly instead of routing through
+  `GoToPage`, so the status bar update, sidebar reselection, slider
+  refresh, and speech resume never fired until the next arrow-key
+  press. Now uses `GoToPage`.
+- **Navigation treeview Enter didn't move the editor or update the
+  status bar.** `OutlinePanel.Navigate` now fires a `PageNavigated`
+  event; MainWindow subscribes and refreshes the status bar, page
+  sidebar selection, and slider, so arrow-key browsing AND Enter both
+  keep the rest of the window in sync with the outline-driven jump.
+- **F6 → status bar leaked arrow-key navigation into the Styles pane.**
+  Status bar now uses `DirectionalNavigation=Contained` +
+  `TabNavigation=Once` so Left/Right walk only its six items (Page,
+  Line/Col, Style, Words, Speech, File); each item is `Focusable` with
+  an accessible name so NVDA announces "Current page, Page 1 of N" etc.
+- **Voice rate defaulted to −10 on fresh installs.** The Speech
+  Settings dialog was running `WpmToSapiRate(0)` on the migrated
+  `prefs.speech_rate` (already on the SAPI scale post-v2.15.11),
+  which clamped to −10. Now checks if the stored value is already in
+  the SAPI range before running the WPM conversion — default is 0.
+- **Refresh models in Preferences ▸ AI** now moves focus onto the
+  models combo so the user can pick immediately without groping back.
+- **Ollama Cloud / OpenRouter API keys pasted from a password manager
+  silently 401'd.** Trailing whitespace / newlines on the pasted key
+  turned the request header into `Bearer <key>\n`, and both providers
+  reject that with an opaque body. All API keys are now trimmed at
+  save time in Preferences AND before each request in every provider.
+- **AI Assistant showed "Response received" with a blank Response box**
+  when the provider returned an unexpected envelope shape. Both the
+  OpenAI-compatible parser (OpenAI, Mistral, OpenRouter) and the
+  Ollama Cloud parser now surface the raw response snippet in the
+  status line instead of returning "" so the user sees exactly what
+  the provider sent back.
+
+---
+
 ## [2.15.34] - 2026-07-01
 
 ### Added

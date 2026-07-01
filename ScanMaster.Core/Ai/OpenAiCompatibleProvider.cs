@@ -109,17 +109,55 @@ public abstract class OpenAiCompatibleProvider : IAiProvider
             throw new HttpRequestException($"{DisplayName} chat HTTP {(int)resp.StatusCode}: {AiHttp.Snippet(body)}");
 
         using var doc = JsonDocument.Parse(body);
-        return doc.RootElement
-            .GetProperty("choices")[0]
-            .GetProperty("message")
-            .GetProperty("content")
-            .GetString() ?? string.Empty;
+        // Defensive parse: OpenRouter occasionally proxies models that emit an
+        // OpenAI-shape wrapper with a null / missing content field (streaming
+        // reasoning traces, refusals). Fall back to any string field we can
+        // find rather than silently returning "" — a blank Response box with
+        // "Response received" gave zero diagnostic to users.
+        var root = doc.RootElement;
+        if (root.TryGetProperty("choices", out var choices) &&
+            choices.ValueKind == JsonValueKind.Array &&
+            choices.GetArrayLength() > 0)
+        {
+            var choice = choices[0];
+            if (choice.TryGetProperty("message", out var m) &&
+                m.TryGetProperty("content", out var c) &&
+                c.ValueKind == JsonValueKind.String)
+            {
+                var s = c.GetString();
+                if (!string.IsNullOrEmpty(s)) return s;
+            }
+            // Some routes place the reply at choices[0].text (older completions API).
+            if (choice.TryGetProperty("text", out var t) &&
+                t.ValueKind == JsonValueKind.String)
+            {
+                var s = t.GetString();
+                if (!string.IsNullOrEmpty(s)) return s;
+            }
+        }
+        // Anthropic-shape (OpenRouter proxies Anthropic models with this envelope).
+        if (root.TryGetProperty("content", out var contentArr) &&
+            contentArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var part in contentArr.EnumerateArray())
+                if (part.TryGetProperty("text", out var pt) && pt.ValueKind == JsonValueKind.String)
+                    return pt.GetString() ?? string.Empty;
+        }
+        // Surface the unparsed body so the user sees WHY they got an empty reply.
+        throw new InvalidOperationException(
+            $"{DisplayName} returned an unrecognised response shape: {AiHttp.Snippet(body)}");
     }
 
     protected virtual void ApplyAuthHeader(HttpRequestMessage msg, AiProviderConfig cfg)
     {
-        if (!string.IsNullOrEmpty(cfg.ApiKey))
-            msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
+        // Trim before use: users routinely paste keys from password managers
+        // that append a newline, which turns the Authorization value into
+        // "Bearer sk-…\n" and gets the request rejected with 401 by every
+        // provider. This is the second-most-common "AI stopped working" cause
+        // after the key being for the wrong provider entirely.
+        var key = cfg.ApiKey?.Trim();
+        if (!string.IsNullOrEmpty(key))
+            msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
     }
 
     protected virtual string ResolveChatUrl(AiProviderConfig cfg)

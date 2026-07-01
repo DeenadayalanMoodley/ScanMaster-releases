@@ -84,11 +84,26 @@ public partial class SpeechSettingsDialog : Window
             _selectedVoice  = _db.GetSetting("prefs.voice")          ?? string.Empty;
             SelectVoiceInTree(_selectedVoice, _selectedEngine);
 
-            // Prefer explicit SAPI-scale setting; fall back to legacy WPM.
+            // Prefer explicit SAPI-scale setting; fall back to prefs.speech_rate,
+            // which since v2.15.11 stores the SAPI value directly (MainWindow's
+            // MigrateSpeechRatePrefIfNeeded converts any legacy WPM value on
+            // first launch). Only run the WPM→SAPI conversion when the value
+            // is outside the SAPI range, otherwise fresh installs (rate = 0)
+            // got mapped through WpmToSapiRate(0) → clamped to −10, which is
+            // where the "voice defaults to −10" bug came from.
             var sapiRateRaw = _db.GetSetting("prefs.speech_sapi_rate");
-            int savedRate = int.TryParse(sapiRateRaw, out var sr)
-                ? Math.Clamp(sr, -10, 10)
-                : WpmToSapiRate(_db.GetSettingInt("prefs.speech_rate", 200));
+            int savedRate;
+            if (int.TryParse(sapiRateRaw, out var sr))
+            {
+                savedRate = Math.Clamp(sr, -10, 10);
+            }
+            else
+            {
+                var raw = _db.GetSettingInt("prefs.speech_rate", 0);
+                savedRate = (raw >= -10 && raw <= 10)
+                    ? raw                      // already on SAPI scale (post-migration)
+                    : WpmToSapiRate(raw);      // legacy WPM (only pre-v2.15.11 DBs)
+            }
             int savedVol  = _db.GetSettingInt("prefs.speech_volume", 100);
             RateSlider.Value    = Math.Clamp(savedRate, -10, 10);
             VolumeSlider.Value  = Math.Clamp(savedVol,   0, 100);

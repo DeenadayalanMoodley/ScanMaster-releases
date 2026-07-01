@@ -448,13 +448,25 @@
             </MenuItem>
         </Menu>
 
-        <!-- ===== Formatting toolbar ======================================= -->
-        <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Formatting Toolbar"
-                 x:Name="FormattingToolbar">
+        <!-- ===== Standard toolbar (file + edit ops) ====================== -->
+        <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Standard Toolbar"
+                 x:Name="StandardToolbar">
             <Button ToolTip="New (Ctrl+N)"   Command="{Binding NewDocumentCommand}"   AutomationProperties.Name="New">New</Button>
             <Button ToolTip="Open (Ctrl+O)"  Command="{Binding OpenCommand}"          AutomationProperties.Name="Open">Open</Button>
             <Button ToolTip="Save (Ctrl+S)"  Command="{Binding SaveCommand}"          AutomationProperties.Name="Save">Save</Button>
             <Separator />
+            <Button ToolTip="Cut (Ctrl+X)"        Command="ApplicationCommands.Cut"       AutomationProperties.Name="Cut">Cut</Button>
+            <Button ToolTip="Copy (Ctrl+C)"       Command="ApplicationCommands.Copy"      AutomationProperties.Name="Copy">Copy</Button>
+            <Button ToolTip="Paste (Ctrl+V)"      Command="ApplicationCommands.Paste"     AutomationProperties.Name="Paste">Paste</Button>
+            <Button ToolTip="Select All (Ctrl+A)" Command="ApplicationCommands.SelectAll" AutomationProperties.Name="Select all">Select All</Button>
+            <Separator />
+            <Button ToolTip="Undo (Ctrl+Z)" Command="ApplicationCommands.Undo" AutomationProperties.Name="Undo">Undo</Button>
+            <Button ToolTip="Redo (Ctrl+Y)" Command="ApplicationCommands.Redo" AutomationProperties.Name="Redo">Redo</Button>
+        </ToolBar>
+
+        <!-- ===== Formatting toolbar (character + style) =================== -->
+        <ToolBar DockPanel.Dock="Top" AutomationProperties.Name="Formatting Toolbar"
+                 x:Name="FormattingToolbar">
             <ToggleButton ToolTip="Bold (Ctrl+B)"      Command="EditingCommands.ToggleBold"
                           AutomationProperties.Name="Bold"      FontWeight="Bold">B</ToggleButton>
             <ToggleButton ToolTip="Italic (Ctrl+I)"    Command="EditingCommands.ToggleItalic"
@@ -550,19 +562,27 @@
                 </Border>
             </Grid>
 
-            <!-- ===== Status bar (last child of RootContentGrid) =========== -->
+            <!-- ===== Status bar (last child of RootContentGrid) ===========
+                 Contained keyboard navigation: F6 lands on the status bar,
+                 Left/Right arrows walk through the six items only (Page,
+                 Line/Col, Style, Words, Speech, File) and never leak into
+                 the Styles pane or Format toolbar. Each StatusBarItem is
+                 Focusable so NVDA announces the item's text on landing. -->
             <controls:AccessibleStatusBar x:Name="MainStatusBar" Grid.Row="1"
-                       Focusable="True" KeyboardNavigation.TabIndex="100">
-                <StatusBarItem>
+                       Focusable="True" KeyboardNavigation.TabIndex="100"
+                       KeyboardNavigation.TabNavigation="Once"
+                       KeyboardNavigation.DirectionalNavigation="Contained"
+                       KeyboardNavigation.ControlTabNavigation="None">
+                <StatusBarItem Focusable="True" AutomationProperties.Name="Current page">
                     <TextBlock x:Name="StatusPage"  Text="Page 1 of 1"
                                AutomationProperties.LiveSetting="Polite" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem>
+                <StatusBarItem Focusable="True" AutomationProperties.Name="Caret position">
                     <TextBlock x:Name="StatusLineCol" Text="Line 1, Col 1" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem>
+                <StatusBarItem Focusable="True" AutomationProperties.Name="Style at caret">
                     <!-- LiveSetting is Off: the spoken heading/style now leads the line
                          via an invisible label in the editor (Word order). A live region
                          here would re-announce the style AFTER the caret line is read.
@@ -571,15 +591,15 @@
                                AutomationProperties.LiveSetting="Off" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem>
+                <StatusBarItem Focusable="True" AutomationProperties.Name="Word count">
                     <TextBlock x:Name="StatusWords" Text="0 words" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem>
+                <StatusBarItem Focusable="True" AutomationProperties.Name="Speech state">
                     <TextBlock x:Name="StatusSpeech" Text="" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem>
+                <StatusBarItem Focusable="True" AutomationProperties.Name="File status">
                     <TextBlock x:Name="StatusFile"  Text="Ready"
                                AutomationProperties.LiveSetting="Polite" />
                 </StatusBarItem>

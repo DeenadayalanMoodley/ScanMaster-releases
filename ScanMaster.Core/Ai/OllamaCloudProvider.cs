@@ -105,15 +105,39 @@ public sealed class OllamaCloudProvider : IAiProvider
             throw new HttpRequestException($"Ollama Cloud HTTP {(int)resp.StatusCode}: {AiHttp.Snippet(body)}");
 
         using var doc = JsonDocument.Parse(body);
-        if (doc.RootElement.TryGetProperty("message", out var m)
-            && m.TryGetProperty("content", out var c))
-            return c.GetString() ?? string.Empty;
-        return string.Empty;
+        var root = doc.RootElement;
+        // Native /api/chat shape.
+        if (root.TryGetProperty("message", out var m)
+            && m.TryGetProperty("content", out var c)
+            && c.ValueKind == JsonValueKind.String)
+        {
+            var s = c.GetString();
+            if (!string.IsNullOrEmpty(s)) return s;
+        }
+        // Fallback: some turbo models on Ollama Cloud return the OpenAI-shape
+        // envelope even when hit at /api/chat. Handle it so we don't leave the
+        // user staring at a blank Response box.
+        if (root.TryGetProperty("choices", out var choices)
+            && choices.ValueKind == JsonValueKind.Array
+            && choices.GetArrayLength() > 0
+            && choices[0].TryGetProperty("message", out var cm)
+            && cm.TryGetProperty("content", out var cc)
+            && cc.ValueKind == JsonValueKind.String)
+        {
+            var s = cc.GetString();
+            if (!string.IsNullOrEmpty(s)) return s;
+        }
+        throw new InvalidOperationException(
+            $"Ollama Cloud returned an unrecognised response shape: {AiHttp.Snippet(body)}");
     }
 
     private static void AddAuth(HttpRequestMessage msg, AiProviderConfig cfg)
     {
-        if (!string.IsNullOrWhiteSpace(cfg.ApiKey))
-            msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
+        // Trim to defeat trailing newlines that password managers append —
+        // Ollama Cloud rejects "Bearer <key>\n" with 401 and an opaque body
+        // that users won't otherwise see.
+        var key = cfg.ApiKey?.Trim();
+        if (!string.IsNullOrWhiteSpace(key))
+            msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
     }
 }

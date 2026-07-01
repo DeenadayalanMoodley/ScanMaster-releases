@@ -37,6 +37,13 @@ public partial class OutlinePanel : UserControl
     /// <summary>The TreeView element — used by MainWindow F6 pane cycling.</summary>
     public System.Windows.Controls.TreeView NavigationTree => OutlineTree;
 
+    /// <summary>Fired after a navigation completes (arrow-key preview OR Enter
+    /// commit) so MainWindow can refresh the status bar, save marker, etc.
+    /// Without this signal StatusPage stayed on whatever page the caret was on
+    /// before the outline was used, even though the editor had jumped
+    /// hundreds of pages away.</summary>
+    public event Action<int>? PageNavigated;
+
     public void SetDocumentView(DocumentView? view)
     {
         _docView = view;
@@ -262,5 +269,11 @@ public partial class OutlinePanel : UserControl
             // in the outline still steals focus because CaretPosition assignment
             // forces editor focus.
             _docView.ScrollToHeading(headingText, moveCaret: returnFocusToEditor);
+
+        // Notify MainWindow so the status bar / slider / any listeners stay
+        // in sync with the outline-driven jump. Firing on both preview and
+        // commit means arrow-key browsing also updates "Page N of M", which
+        // matches the user's mental model of "the outline drives the view".
+        PageNavigated?.Invoke(pageIndex);
     }
 }

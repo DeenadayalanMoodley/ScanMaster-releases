@@ -504,8 +504,23 @@ public partial class MainWindow : Window
             accessibleName: "Pages");
         _pageSidebar.ItemActivated += item =>
         {
-            if (ActiveView is { } view)
-                view.NavigateToPage(item.Index);
+            // Route through GoToPage so the status bar, slider, and speech
+            // resume all fire — a direct NavigateToPage left StatusPage.Text
+            // stuck on the previous page until the next arrow-key move.
+            if (item is not null) GoToPage(item.Index);
+        };
+
+        // OutlinePanel calls DocumentView.NavigateToPage directly (so it can
+        // keep focus in the tree during arrow-key preview). It fires
+        // PageNavigated so we can refresh the status bar / sidebar selection
+        // after the jump — without this hookup, the outline could take the
+        // editor 500 pages away while StatusPage.Text was still "Page 1 of N".
+        OutlinePanelCtrl.PageNavigated += pageIndex =>
+        {
+            UpdateStatusPage();
+            if (_pageSidebar is { } lv && pageIndex >= 0 && pageIndex < _pageSidebarItems.Count)
+                lv.SelectedIndex = pageIndex;
+            ActiveView?.UpdateSlider();
         };
 
         ZoomCombo.SelectedIndex = 2; // 100%
@@ -2794,7 +2809,7 @@ public partial class MainWindow : Window
     // -----------------------------------------------------------------
 
     private void MenuStdToolbar_Click(object sender, RoutedEventArgs e)
-        => FormattingToolbar.Visibility = MenuStdToolbar.IsChecked
+        => StandardToolbar.Visibility = MenuStdToolbar.IsChecked
             ? Visibility.Visible : Visibility.Collapsed;
 
     private void MenuFmtToolbar_Click(object sender, RoutedEventArgs e)

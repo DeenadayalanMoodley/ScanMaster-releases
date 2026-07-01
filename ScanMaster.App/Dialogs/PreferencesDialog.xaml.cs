@@ -9,6 +9,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using ScanMaster.Core.Preferences;
 using ScanMaster.Core.Speech;
@@ -919,7 +920,60 @@ public partial class PreferencesDialog : Window
     private void StashCurrentProviderKey()
     {
         if (string.IsNullOrEmpty(_aiCurrentProviderForKey)) return;
-        _db.SetSetting($"prefs.ai_api_key_{_aiCurrentProviderForKey}", _aiApiKey.Password);
+        _db.SetSetting($"prefs.ai_api_key_{_aiCurrentProviderForKey}",
+            _aiApiKey.Password?.Trim() ?? string.Empty);
+    }
+
+    // Display suffix appended to model IDs known to be usable at no cost — see
+    // IsFreeModel for the per-provider rules. Kept as a constant so both the
+    // populate path and the strip-on-save path stay in sync.
+    private const string FreeSuffix = "— free";
+
+    /// <summary>Provider-aware "is this model billed?" heuristic. Only returns
+    /// true when we can determine "free" with certainty:
+    /// <list type="bullet">
+    ///   <item><description><b>OpenRouter</b> tags free models with a
+    ///     <c>:free</c> suffix in the model id — authoritative.</description></item>
+    ///   <item><description><b>Ollama</b> (local) — every model runs on the
+    ///     user's own machine; nothing to bill.</description></item>
+    /// </list>
+    /// All other providers return false so we don't mislabel paid tiers as
+    /// free (e.g. Anthropic + OpenAI never have free API tiers; Gemini's free
+    /// tier depends on the key's project quotas, not the model id).</summary>
+    private static bool IsFreeModel(string providerKey, string modelId)
+    {
+        if (string.IsNullOrEmpty(modelId)) return false;
+        if (string.Equals(providerKey, ScanMaster.Core.Ai.AiProviderKeys.OpenRouter,
+                          StringComparison.OrdinalIgnoreCase))
+            return modelId.EndsWith(":free", StringComparison.OrdinalIgnoreCase);
+        if (string.Equals(providerKey, ScanMaster.Core.Ai.AiProviderKeys.Ollama,
+                          StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    /// <summary>Removes the display-only "— free" suffix so the raw model id
+    /// (which is what every provider's API expects) round-trips through
+    /// _aiModel.Text without corruption.</summary>
+    private static string StripFreeSuffix(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return s ?? string.Empty;
+        var idx = s.IndexOf("  " + FreeSuffix, StringComparison.Ordinal);
+        return idx < 0 ? s.Trim() : s.Substring(0, idx).Trim();
+    }
+
+    /// <summary>Finds the item in the combo that matches <paramref name="rawId"/>
+    /// (with or without the display suffix) so the previously-selected model
+    /// stays selected after a Refresh.</summary>
+    private static string ReattachFreeSuffix(System.Collections.IList items, string rawId)
+    {
+        if (string.IsNullOrEmpty(rawId)) return rawId ?? string.Empty;
+        foreach (var it in items)
+        {
+            if (it is string s && string.Equals(StripFreeSuffix(s), rawId, StringComparison.Ordinal))
+                return s;
+        }
+        return rawId;
     }
 
     private async System.Threading.Tasks.Task RefreshAiModelsAsync()
@@ -947,12 +1001,21 @@ public partial class PreferencesDialog : Window
         try
         {
             var models = await provider.ListModelsAsync(cfg).ConfigureAwait(true);
-            var keepText = _aiModel.Text;
+            var keepText = StripFreeSuffix(_aiModel.Text);
             _aiModel.Items.Clear();
+            int freeCount = 0;
             foreach (var m in models)
-                _aiModel.Items.Add(m);
-            _aiModel.Text = string.IsNullOrEmpty(keepText) && models.Count > 0 ? models[0] : keepText;
-            _aiRefreshStatus.Text = $"Loaded {models.Count} model(s) at {DateTime.Now:HH:mm:ss}.";
+            {
+                var isFree = IsFreeModel(key, m);
+                if (isFree) freeCount++;
+                _aiModel.Items.Add(isFree ? $"{m}  {FreeSuffix}" : m);
+            }
+            _aiModel.Text = string.IsNullOrEmpty(keepText) && models.Count > 0
+                ? (string)_aiModel.Items[0]!
+                : ReattachFreeSuffix(_aiModel.Items, keepText);
+            _aiRefreshStatus.Text = freeCount > 0
+                ? $"Loaded {models.Count} model(s) ({freeCount} free) at {DateTime.Now:HH:mm:ss}."
+                : $"Loaded {models.Count} model(s) at {DateTime.Now:HH:mm:ss}.";
         }
         catch (Exception ex)
         {
@@ -962,6 +1025,16 @@ public partial class PreferencesDialog : Window
         finally
         {
             _aiRefreshModels.IsEnabled = true;
+            // Move focus to the models combo so the user can pick immediately
+            // without groping back to it. Deferred to Input priority so it
+            // lands AFTER the button's re-enable + status-label re-render,
+            // otherwise WPF may bounce focus back to whatever it was on when
+            // the click handler entered.
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _aiModel.Focus();
+                Keyboard.Focus(_aiModel);
+            }), System.Windows.Threading.DispatcherPriority.Input);
         }
     }
 
@@ -1205,8 +1278,12 @@ public partial class PreferencesDialog : Window
         _db.SetSetting("prefs.ai_provider",     providerKey);
         // Per-provider API key — the active provider's box is saved here; other
         // providers' keys were stashed by OnAiProviderChanged when the user switched.
-        _db.SetSetting($"prefs.ai_api_key_{providerKey}", _aiApiKey.Password);
-        _db.SetSetting("prefs.ai_model",        _aiModel.Text.Trim());
+        // Trim: pasted keys often carry a trailing newline which makes providers
+        // return 401 with an opaque body ("none of the models returned responses").
+        _db.SetSetting($"prefs.ai_api_key_{providerKey}", _aiApiKey.Password?.Trim() ?? string.Empty);
+        // Strip the display-only "— free" suffix — every provider's API
+        // expects the raw model id.
+        _db.SetSetting("prefs.ai_model",        StripFreeSuffix(_aiModel.Text));
         _db.SetSetting("prefs.ai_ollama_host",  _aiOllamaHost.Text.Trim());
         _db.SetSetting("prefs.ai_proofread_ocr_default",   _aiProofreadDefault.IsChecked   == true);
         _db.SetSetting("prefs.ai_preserve_layout_default", _aiPreserveLayoutDef.IsChecked  == true);
