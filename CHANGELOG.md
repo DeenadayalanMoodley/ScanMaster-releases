@@ -5,6 +5,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.40] - 2026-07-02
+
+### Fixed
+
+- **NVDA read heading / formatted lines twice** in text boxes that
+  contained double line breaks. Users reported the "line has two
+  linefeeds" symptom in the Dictionary Lookup dialog's Definitions and
+  Examples boxes and in the AI Assistant Response box. Root cause: a
+  blank line between paragraphs (produced by `\r\n\r\n` or Unix-style
+  `\n\n` from an LLM reply) makes NVDA re-announce the previous
+  non-empty line as context when the caret lands on the blank one.
+
+  - **DictionaryDialog** — single `\r\n` between senses / examples
+    (no blank-line separator); embedded line breaks inside each
+    definition or example flattened to a space so a mid-entry `\n`
+    can't create a stub second line.
+  - **AI Assistant Response box** — LLM replies now run through a
+    normaliser that converts every `\n`, `\r`, and `\r\n` to `\r\n`
+    and collapses consecutive breaks to a single one, so there is
+    never a blank line to double-read.
+
+---
+
 ## [2.15.39] - 2026-07-02
 
 ### Fixed

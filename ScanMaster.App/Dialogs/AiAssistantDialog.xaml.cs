@@ -59,6 +59,19 @@ public partial class AiAssistantDialog : Window
         }
     }
 
+    /// <summary>Converts any mix of "\r\n", "\r", and "\n" line endings to
+    /// Windows "\r\n" and collapses consecutive breaks to a single "\r\n"
+    /// so the WPF TextBox never contains a blank line. Users report that
+    /// blank lines make NVDA re-announce the previous non-empty line as
+    /// context, which sounds like the line is being read twice.</summary>
+    private static string NormaliseForTextBox(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        var s = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        while (s.Contains("\n\n")) s = s.Replace("\n\n", "\n");
+        return s.Replace("\n", "\r\n");
+    }
+
     private void Clear_Click(object sender, RoutedEventArgs e)
     {
         PromptBox.Clear();
@@ -148,7 +161,13 @@ public partial class AiAssistantDialog : Window
                 MaxTokens:    2048);
             var reply = await provider.CompleteAsync(req, cfg, _cts.Token).ConfigureAwait(true);
 
-            ResponseBox.Text     = reply;
+            // Normalise line endings before display. LLMs return Unix-style
+            // "\n" (and often "\n\n" between paragraphs), which WPF's TextBox
+            // treats as two separate line breaks — that shows up in NVDA as
+            // a blank line the previous content is re-read as context. Force
+            // Windows-style "\r\n" AND collapse runs to a single "\r\n" so
+            // there is never a blank line to double-read.
+            ResponseBox.Text     = NormaliseForTextBox(reply);
             ResultText           = reply;
             // Replace only makes sense when there's a selection to replace.
             ReplaceBtn.IsEnabled = !string.IsNullOrEmpty(_selectedText);

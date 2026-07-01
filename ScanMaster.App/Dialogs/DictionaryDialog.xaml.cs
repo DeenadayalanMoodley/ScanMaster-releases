@@ -180,6 +180,19 @@ public partial class DictionaryDialog : Window
 
     // ── Lookup ─────────────────────────────────────────────────────────────
 
+    /// <summary>Flattens embedded line breaks inside a single WordNet entry
+    /// (definition / example) so they render as ONE display line in the
+    /// TextBox. NVDA re-announces the previous non-empty line as context
+    /// when the caret lands on a blank line, so keeping every entry to a
+    /// single line eliminates the "line is read twice" perception.</summary>
+    private static string NormaliseLine(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return string.Empty;
+        var t = s.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+        while (t.Contains("  ")) t = t.Replace("  ", " ");
+        return t.Trim();
+    }
+
     private void PerformLookup(string word, bool addToHistory)
     {
         word = (word ?? string.Empty).Trim();
@@ -191,7 +204,7 @@ public partial class DictionaryDialog : Window
         if (entry is null || entry.Senses.Count == 0)
         {
             StatusLabel.Text = $"No entry for \"{word}\".";
-            DefinitionsBox.Text = $"No entry for \"{word}\".\r\n\r\nWordNet has no exact match. Try a different spelling, a singular form (\"book\" vs. \"books\"), or the dictionary stem.";
+            DefinitionsBox.Text = $"No entry for \"{word}\".\r\nWordNet has no exact match. Try a different spelling, a singular form (\"book\" vs. \"books\"), or the dictionary stem.";
             _ = TryAiFallbackAsync(word, wordNetHadSynonyms: false, wordNetHadAntonyms: false);
             return;
         }
@@ -293,9 +306,15 @@ public partial class DictionaryDialog : Window
 
     private void PopulateDefinitions(WordNetLookup.WordEntry entry)
     {
+        // NVDA reads a WPF TextBox line-by-line, and users report that a
+        // blank line between paragraphs (produced by "\r\n\r\n") makes the
+        // previous non-empty line get announced a second time as the caret
+        // walks onto the blank line. Use single line breaks throughout so
+        // there is never a blank line — the numbered "1." / "2." prefixes
+        // still separate the senses visually and audibly.
         var sb = new StringBuilder();
         sb.Append(entry.Word).Append("\r\n");
-        sb.Append(new string('─', Math.Min(entry.Word.Length, 30))).Append("\r\n\r\n");
+        sb.Append(new string('─', Math.Min(entry.Word.Length, 30))).Append("\r\n");
 
         int n = 1;
         foreach (var sense in entry.Senses)
@@ -309,7 +328,7 @@ public partial class DictionaryDialog : Window
                 _ => "",
             };
             sb.Append(n).Append(". (").Append(posTag).Append(")  ")
-              .Append(sense.Definition).Append("\r\n");
+              .Append(NormaliseLine(sense.Definition)).Append("\r\n");
 
             if (sense.Synonyms.Count > 0)
             {
@@ -319,7 +338,6 @@ public partial class DictionaryDialog : Window
                 if (others.Count > 0)
                     sb.Append("    Synonyms: ").Append(string.Join(", ", others)).Append("\r\n");
             }
-            sb.Append("\r\n");
             n++;
         }
         DefinitionsBox.Text = sb.ToString().TrimEnd();
@@ -329,13 +347,15 @@ public partial class DictionaryDialog : Window
 
     private void PopulateExamples(WordNetLookup.WordEntry entry)
     {
+        // Single \r\n between examples so NVDA never lands on a blank line and
+        // re-reads the previous example. See the comment in PopulateDefinitions.
         var sb = new StringBuilder();
         int n = 1;
         foreach (var sense in entry.Senses)
         {
             foreach (var ex in sense.Examples)
             {
-                sb.Append(n).Append(". \"").Append(ex).Append("\"\r\n\r\n");
+                sb.Append(n).Append(". \"").Append(NormaliseLine(ex)).Append("\"\r\n");
                 n++;
             }
         }
