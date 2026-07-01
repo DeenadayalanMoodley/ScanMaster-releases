@@ -5,6 +5,23 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.38] - 2026-07-02
+
+### Fixed
+
+- **F6 landing on the status bar no longer leaks arrow keys** into the
+  Styles combo or the Navigation treeview. The
+  `KeyboardNavigation.DirectionalNavigation="Contained"` XAML attribute
+  from v2.15.35 wasn't holding for the `StatusBar` subclass, so Left
+  and Right still escaped. `AccessibleStatusBar` now intercepts
+  Left / Right / Home / End in `PreviewKeyDown`, walks between its six
+  `StatusBarItem` children programmatically, and marks the event
+  handled so nothing else sees it. Up / Down are hard-consumed with
+  no movement. Ctrl/Alt/Windows modifiers pass through untouched so
+  real shortcuts still work.
+
+---
+
 ## [2.15.37] - 2026-07-01
 
 ### Fixed
