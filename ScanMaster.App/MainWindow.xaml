@@ -573,16 +573,24 @@
                        KeyboardNavigation.TabNavigation="Once"
                        KeyboardNavigation.DirectionalNavigation="Contained"
                        KeyboardNavigation.ControlTabNavigation="None">
-                <StatusBarItem Focusable="True" AutomationProperties.Name="Current page">
+                <!-- No AutomationProperties.Name on the StatusBarItems: NVDA+End
+                     reads the composed Name from AccessibleStatusBar's
+                     AutomationPeer (see StatusTextProvider in MainWindow.xaml.cs).
+                     Adding per-item Names in v2.15.35 caused NVDA to enumerate
+                     children and read each item's name + its TextBlock text,
+                     which came out as a double announcement of the status bar.
+                     Arrow-key navigation between items still works — NVDA reads
+                     the focused item's TextBlock text on landing. -->
+                <StatusBarItem Focusable="True">
                     <TextBlock x:Name="StatusPage"  Text="Page 1 of 1"
                                AutomationProperties.LiveSetting="Polite" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem Focusable="True" AutomationProperties.Name="Caret position">
+                <StatusBarItem Focusable="True">
                     <TextBlock x:Name="StatusLineCol" Text="Line 1, Col 1" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem Focusable="True" AutomationProperties.Name="Style at caret">
+                <StatusBarItem Focusable="True">
                     <!-- LiveSetting is Off: the spoken heading/style now leads the line
                          via an invisible label in the editor (Word order). A live region
                          here would re-announce the style AFTER the caret line is read.
@@ -591,15 +599,15 @@
                                AutomationProperties.LiveSetting="Off" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem Focusable="True" AutomationProperties.Name="Word count">
+                <StatusBarItem Focusable="True">
                     <TextBlock x:Name="StatusWords" Text="0 words" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem Focusable="True" AutomationProperties.Name="Speech state">
+                <StatusBarItem Focusable="True">
                     <TextBlock x:Name="StatusSpeech" Text="" />
                 </StatusBarItem>
                 <Separator />
-                <StatusBarItem Focusable="True" AutomationProperties.Name="File status">
+                <StatusBarItem Focusable="True">
                     <TextBlock x:Name="StatusFile"  Text="Ready"
                                AutomationProperties.LiveSetting="Polite" />
                 </StatusBarItem>

@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.39] - 2026-07-02
+
+### Fixed
+
+- **NVDA+End (report status bar) announced the status bar twice.** The
+  per-item `AutomationProperties.Name` attributes added in v2.15.35
+  (so arrow-key landing on each `StatusBarItem` would announce
+  "Current page" etc.) caused NVDA to enumerate the status bar's
+  children when reporting, reading the composed status line AND each
+  item's name plus its `TextBlock` text. Removed the per-item Names —
+  NVDA+End now reads the composed line once, and arrow-key navigation
+  between items reads the focused item's text via its `TextBlock`
+  content (still works after v2.15.38's arrow-key trap).
+
+---
+
 ## [2.15.38] - 2026-07-02
 
 ### Fixed
