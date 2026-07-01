@@ -5,6 +5,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.36] - 2026-07-01
+
+### Fixed
+
+- **Auto-updater silently stalled with only a Close button visible.**
+  When the swap failed with an exception whose `Message` was blank (or
+  before the UI could switch to the error state), the progress window
+  ended up showing just the Close button with no headline text. Every
+  stage of the swap now writes to a diagnostic log at
+  `%TEMP%\scanmaster-update-<timestamp>.log`, the error dialog always
+  composes readable text even when the exception has no message, and
+  the inner-exception cause is surfaced too. The most common
+  root-cause (installed under Program Files, updater not elevated,
+  Directory.Move on `app\` fails with "Access is denied") now surfaces
+  a targeted message explaining exactly what happened.
+
+  Note: the fix ships in this version's helper, so it takes effect for
+  the v2.15.36 → v2.15.37 upgrade path. Users hitting the silent stall
+  on the v2.15.35 → v2.15.36 upgrade should download the installer or
+  portable zip from the release page and install manually.
+
+---
+
 ## [2.15.35] - 2026-07-01
 
 ### Added

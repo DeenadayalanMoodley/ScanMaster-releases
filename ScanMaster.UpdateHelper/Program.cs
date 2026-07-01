@@ -38,9 +38,29 @@ namespace ScanMaster.UpdateHelper;
 
 internal static class Program
 {
+    // Diagnostic log lives in %TEMP% so users can retrieve it after a failed
+    // update — the user-visible progress window truncates long errors and
+    // dismissing the dialog loses them entirely. Every stage of the swap
+    // appends here so we can reconstruct where it hung.
+    private static readonly string LogPath = Path.Combine(
+        Path.GetTempPath(), $"scanmaster-update-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+
+    private static void Log(string line)
+    {
+        try
+        {
+            File.AppendAllText(LogPath,
+                $"{DateTime.Now:HH:mm:ss.fff}  {line}{Environment.NewLine}");
+        }
+        catch { /* logging is best-effort; never fail the update over a log write */ }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
+        Log($"UpdateHelper starting.  args=[{string.Join(", ", args)}]");
+        Log($"ProcessPath={Environment.ProcessPath ?? "(null)"}");
+        Log($"CWD={Environment.CurrentDirectory}");
         if (args.Length < 1)
         {
             // No manifest — open a tiny window with the usage instead of a
@@ -59,11 +79,14 @@ internal static class Program
         try
         {
             manifest = ReadManifest(args[0]);
+            Log($"Manifest read OK. version={manifest.Version} pid={manifest.Pid} " +
+                $"sourceZip={manifest.SourceZip} targetRoot={manifest.TargetRoot}");
         }
         catch (Exception ex)
         {
+            Log($"ReadManifest FAILED: {ex}");
             MessageBox.Show(
-                $"Could not read the update manifest:\n\n{ex.Message}",
+                $"Could not read the update manifest:\n\n{ex.Message}\n\nLog: {LogPath}",
                 "ScanMaster Updater", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
@@ -94,11 +117,26 @@ internal static class Program
             catch (Exception ex)
             {
                 exitCode = 1;
-                window.SetHeadline("Update failed.");
-                window.Report(ex.Message,
-                    detail: "Your previous installation is intact. Close this window and try again, "
-                          + "or download a fresh installer from the GitHub releases page.");
-                window.EnableClose();
+                Log($"Update FAILED: {ex}");
+                // Defensive UI: an exception with an empty Message used to
+                // leave the progress window looking blank ("close button, no
+                // message"). Always compose SOMETHING readable, and always
+                // point the user at the log file so we can diagnose later.
+                var message = string.IsNullOrWhiteSpace(ex.Message)
+                    ? $"{ex.GetType().Name} (no message provided)"
+                    : ex.Message;
+                if (ex.InnerException is { } inner && !string.IsNullOrWhiteSpace(inner.Message))
+                    message += $"\n\nCause: {inner.Message}";
+                try { window.SetHeadline("Update failed."); } catch { }
+                try
+                {
+                    window.Report(message,
+                        detail: "Your previous installation is intact. Close this window and try again, "
+                              + "or download a fresh installer from the GitHub releases page.\n"
+                              + $"Diagnostic log: {LogPath}");
+                }
+                catch { }
+                try { window.EnableClose(); } catch { }
                 // Do NOT close — let user read the error and dismiss manually.
             }
         };
@@ -125,10 +163,13 @@ internal static class Program
     private static void RunSwapWithProgress(Manifest m, ProgressWindow ui)
     {
         ui.Report("Waiting for ScanMaster to close…");
+        Log("Waiting for parent to exit.");
         WaitForParentExit(m.Pid);
+        Log("Parent exited (or wait elapsed).");
 
         ui.Report("Preparing update…", percent: 2);
         DoSwap(m, ui);
+        Log("DoSwap returned.");
 
         ui.Report("Update complete. Restarting ScanMaster…", percent: 100);
     }
@@ -175,20 +216,36 @@ internal static class Program
         var root = m.TargetRoot;
         var appDir = Path.Combine(root, "app");
         var appOld = Path.Combine(root, "app.old");
+        Log($"DoSwap start. root={root}");
 
         // Clean stale app.old from a previous failed run.
         if (Directory.Exists(appOld))
         {
             ui?.Report("Removing leftover app.old from a previous run…");
+            Log("Deleting stale app.old.");
             try { Directory.Delete(appOld, recursive: true); }
-            catch { /* ignore — we'll retry below */ }
+            catch (Exception ex) { Log($"Delete app.old failed (non-fatal): {ex.Message}"); }
         }
 
         // 1. Rename current app\ aside (atomic on same volume).
         if (Directory.Exists(appDir))
         {
             ui?.Report("Renaming current app folder aside…", percent: 4);
-            Directory.Move(appDir, appOld);
+            Log($"Renaming {appDir} → {appOld}");
+            try { Directory.Move(appDir, appOld); }
+            catch (Exception ex)
+            {
+                // Most common cause: install lives under Program Files and the
+                // helper is not elevated. Surface a targeted message instead
+                // of a raw "Access is denied" (which looks like a bug).
+                Log($"Directory.Move FAILED: {ex}");
+                throw new InvalidOperationException(
+                    $"Could not rename the current app folder aside.\n\n" +
+                    $"This usually means ScanMaster is installed to a protected " +
+                    $"location (e.g. Program Files) and the updater is not running " +
+                    $"as administrator, OR another program is holding a file open " +
+                    $"in the app folder.\n\nOriginal error: {ex.Message}", ex);
+            }
         }
 
         // 2. Extract new zip into root. The zip is expected to mirror the
@@ -261,16 +318,18 @@ internal static class Program
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Roll back: restore app\ from app.old so the user keeps a working install.
+            Log($"Extract FAILED: {ex}");
             ui?.Report("Update failed; rolling back to previous version…");
             try
             {
                 if (Directory.Exists(appDir)) Directory.Delete(appDir, recursive: true);
                 if (Directory.Exists(appOld)) Directory.Move(appOld, appDir);
+                Log("Rollback complete.");
             }
-            catch { /* best-effort */ }
+            catch (Exception rex) { Log($"Rollback failed (non-fatal): {rex.Message}"); }
             throw;
         }
 
