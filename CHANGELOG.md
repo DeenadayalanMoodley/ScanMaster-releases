@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.41] - 2026-07-02
+
+### Changed
+
+- **AI Assistant dialog reworked for visibility and editability.**
+  - The prompt box is now multiline (wraps, scrolls, grows) instead of a
+    single-line box that hid most of what you typed.
+  - Opening the dialog with editor text selected now pre-fills the
+    prompt box with that selection directly (visible, editable, selected
+    so typing replaces it), instead of silently appending it behind the
+    scenes at send time. With no selection, the box opens empty as
+    before.
+  - Quick Action buttons (Summarise, Simplify, etc.) now prepend their
+    instruction above the existing box content rather than overwriting
+    it — the box is always exactly what gets sent.
+  - Added an indeterminate busy indicator and a "Waiting for
+    `{Provider}` (`{Model}`)…" status message while a request is in
+    flight, so it's clear a Send actually fired instead of looking
+    frozen. The Send button disables during the request.
+  - Failed requests now turn the status text red in addition to the
+    existing error message.
+  - **Ctrl+Enter** sends the prompt from anywhere in the dialog; **Esc**
+    closes the dialog, including from inside the multiline prompt box.
+
+---
+
 ## [2.15.40] - 2026-07-02
 
 ### Fixed

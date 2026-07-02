@@ -8,6 +8,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
 using ScanMaster.Core.Ai;
 using ScanMaster.Core.Logging;
 using ScanMaster.Core.Preferences;
@@ -17,7 +19,9 @@ namespace ScanMaster.App.Dialogs;
 public partial class AiAssistantDialog : Window
 {
     private readonly string _selectedText;
+    private readonly bool _hadSelection;
     private readonly PreferencesDb _prefs;
+    private readonly Brush _defaultStatusBrush;
     private CancellationTokenSource? _cts;
 
     /// <summary>The AI response text, ready to insert or replace.</summary>
@@ -29,14 +33,35 @@ public partial class AiAssistantDialog : Window
     public AiAssistantDialog(string selectedText, PreferencesDb prefs)
     {
         _selectedText = selectedText;
+        _hadSelection = !string.IsNullOrEmpty(selectedText);
         _prefs        = prefs;
         InitializeComponent();
+        _defaultStatusBrush = StatusText.Foreground;
         HelpDialog.BindF1(this, "ai_assistant");
         Loaded += (_, _) =>
         {
             UpdateProviderInfo();
+            if (_hadSelection)
+            {
+                PromptBox.Text = _selectedText;
+                PromptBox.SelectAll();
+            }
             PromptBox.Focus();
         };
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            Send_Click(sender, e);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+        }
     }
 
     private void UpdateProviderInfo()
@@ -54,8 +79,10 @@ public partial class AiAssistantDialog : Window
     {
         if (sender is System.Windows.Controls.Button btn && btn.Tag is string prompt)
         {
-            PromptBox.Text = prompt;
-            _ = SendRequestAsync(prompt);
+            var existing = PromptBox.Text;
+            var combined = string.IsNullOrEmpty(existing) ? prompt : $"{prompt}\n\n{existing}";
+            PromptBox.Text = combined;
+            _ = SendRequestAsync(combined);
         }
     }
 
@@ -129,34 +156,28 @@ public partial class AiAssistantDialog : Window
         _cts = new CancellationTokenSource();
 
         ResponseBox.Text = "";
-        StatusText.Text  = $"Sending request to {provider.DisplayName}…";
         ReplaceBtn.IsEnabled = false;
         InsertBtn.IsEnabled  = false;
 
+        BusyBar.Visibility     = Visibility.Visible;
+        SendBtn.IsEnabled      = false;
+        StatusText.Foreground  = _defaultStatusBrush;
+        StatusText.Text        = $"Waiting for {provider.DisplayName} ({cfg.Model})…";
+
         try
         {
-            // When document text is selected, the AI Assistant transforms it
-            // (Summarise/Simplify/etc.). When nothing is selected, the prompt
-            // is sent as a stand-alone question — useful for free-form queries
-            // like "Outline the structure of a lab report". Previously the
-            // dialog refused with a silent "No text selected" status, which
-            // looked like a broken Send button to users.
-            string systemPrompt;
-            string fullUserPrompt;
-            if (!string.IsNullOrEmpty(_selectedText))
-            {
-                systemPrompt   = "You are a helpful writing assistant. Respond only with the processed text, no explanations.";
-                fullUserPrompt = $"{userPrompt}\n\n{_selectedText}";
-            }
-            else
-            {
-                systemPrompt   = "You are a helpful assistant. Answer the user's question clearly and concisely.";
-                fullUserPrompt = userPrompt;
-            }
+            // The prompt box is now the single source of truth for what gets
+            // sent — it's pre-filled with any editor selection on open, and
+            // Quick Action buttons prepend their instruction into it, so
+            // userPrompt already contains everything the user wants sent.
+            const string systemPrompt =
+                "You are a helpful writing/research assistant. If the user's " +
+                "message contains a block of text to transform, apply their " +
+                "instruction to it; otherwise answer their question directly.";
 
             var req = new AiCompletionRequest(
                 SystemPrompt: systemPrompt,
-                UserPrompt:   fullUserPrompt,
+                UserPrompt:   userPrompt,
                 Temperature:  0.3,
                 MaxTokens:    2048);
             var reply = await provider.CompleteAsync(req, cfg, _cts.Token).ConfigureAwait(true);
@@ -169,8 +190,9 @@ public partial class AiAssistantDialog : Window
             // there is never a blank line to double-read.
             ResponseBox.Text     = NormaliseForTextBox(reply);
             ResultText           = reply;
-            // Replace only makes sense when there's a selection to replace.
-            ReplaceBtn.IsEnabled = !string.IsNullOrEmpty(_selectedText);
+            // Replace only makes sense when the editor originally had a
+            // selection to replace.
+            ReplaceBtn.IsEnabled = _hadSelection;
             InsertBtn.IsEnabled  = true;
             StatusText.Text      = $"Response received from {provider.DisplayName}.";
         }
@@ -181,7 +203,13 @@ public partial class AiAssistantDialog : Window
         catch (Exception ex)
         {
             AppLogger.Warn("AI", "Request failed: {0}", ex.Message);
-            StatusText.Text = $"Request failed: {ex.Message}";
+            StatusText.Foreground = Brushes.Firebrick;
+            StatusText.Text       = $"Request failed: {ex.Message}";
+        }
+        finally
+        {
+            BusyBar.Visibility = Visibility.Collapsed;
+            SendBtn.IsEnabled  = true;
         }
     }
 
