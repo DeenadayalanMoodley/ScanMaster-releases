@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.42] - 2026-07-02
+
+### Fixed
+
+- **Audio export could pin RAM near 100% and crash with "Arithmetic
+  operation resulted in an overflow"** on long documents with no heading
+  structure (common for OCR'd scans) or exported with the "Single File"
+  split mode. `ChapterPlanner` collapses such documents into ONE chapter
+  covering the whole book, and the exporter only flushed rendered PCM to
+  disk at chapter boundaries — so for exactly this case, the entire
+  book's audio still accumulated in one in-memory buffer before anything
+  was written. Once that buffer crossed ~2.1 billion samples, a WAV
+  buffer allocation hit a C#-spec quirk (array-size conversions from
+  `long` are always overflow-checked) and threw a bare, contextless
+  `OverflowException`.
+  - `AudioExporter` now flushes to a new temp WAV segment every 10
+    minutes of rendered audio, regardless of chapter boundaries, so
+    peak PCM in memory is bounded to a few tens of MB no matter how the
+    document is structured. Chapters split across multiple segments are
+    concatenated via ffmpeg's concat demuxer at encode time.
+  - `WavCodec.Resample`/`Write` now throw a clear, descriptive error
+    instead of the bare overflow message if an oversized buffer is ever
+    fed through in one call.
+
+---
+
 ## [2.15.41] - 2026-07-02
 
 ### Changed

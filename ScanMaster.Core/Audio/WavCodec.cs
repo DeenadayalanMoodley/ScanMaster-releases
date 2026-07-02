@@ -129,7 +129,18 @@ public static class WavCodec
     {
         if (srcRate == dstRate || src.Length == 0) return src;
         long outLen = (long)src.Length * dstRate / srcRate;
-        var  outBuf = new float[outLen];
+        // Array-size conversions from a non-int type are checked by the C#
+        // spec regardless of context, so this would otherwise surface as a
+        // bare "Arithmetic operation resulted in an overflow" with no
+        // indication of which buffer or how big. Callers are expected to
+        // render/resample in bounded chunks (see AudioExporter's segment
+        // flush) — if this still trips, something upstream fed one enormous
+        // buffer through in a single call.
+        if (outLen > int.MaxValue)
+            throw new InvalidOperationException(
+                $"Audio buffer too large to resample in one call ({outLen:N0} samples, " +
+                $"{srcRate}→{dstRate} Hz). Render or resample in smaller chunks.");
+        var outBuf = new float[outLen];
         double ratio = (double)srcRate / dstRate;
         for (long i = 0; i < outLen; i++)
         {
@@ -154,7 +165,18 @@ public static class WavCodec
     {
         const int channels = 1, bitsPerSample = 16;
         int byteRate = sampleRate * channels * bitsPerSample / 8;
-        int dataSize = samples.Length * bitsPerSample / 8;
+        // Compute in long first — `samples.Length * bitsPerSample` as plain
+        // int arithmetic silently wraps to a bogus (often negative) header
+        // value for a long WAV instead of failing loudly. Segment flushing
+        // upstream (AudioExporter) keeps this well under the WAV format's
+        // own ~4 GB data-size ceiling in practice, but fail clearly if it
+        // ever isn't.
+        long dataSizeLong = (long)samples.Length * bitsPerSample / 8;
+        if (dataSizeLong > int.MaxValue)
+            throw new InvalidOperationException(
+                $"WAV segment too large to write ({samples.Length:N0} samples, " +
+                $"{dataSizeLong:N0} bytes). Render in smaller chunks.");
+        int dataSize = (int)dataSizeLong;
         using var w  = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
 
         w.Write(Encoding.ASCII.GetBytes("RIFF"));

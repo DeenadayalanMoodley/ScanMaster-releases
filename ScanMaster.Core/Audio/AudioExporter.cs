@@ -1,16 +1,25 @@
 // Orchestrates document → audio export:
 //   1. Plan chapters (ChapterPlanner) per the chosen split mode / heading level.
 //   2. Render each block to mono PCM (IAudioRenderer), resample to a common rate,
-//      concatenate with short inter-block silence — streaming each chapter to its
-//      own temp WAV file and dropping the in-memory buffer as soon as that
-//      chapter closes. Peak in-memory PCM is bounded by ONE chapter, not the
-//      whole document (the previous "List<float[]> of every chapter, then
-//      concatenate into one giant List<float>" path could need 3+ GB of RAM
-//      on a 10-hour book and is what froze the machine during exports).
-//   3. Encode via ffmpeg (FfmpegEncoder) — one file per chapter, or a single
-//      file produced via ffmpeg's concat demuxer fed the per-chapter WAVs.
-//      WAV-output single-file mode still uses the concat demuxer with a pcm
-//      codec rather than rebuffering all PCM in process memory.
+//      concatenate with short inter-block silence — streaming to a temp WAV
+//      "segment" file and dropping the in-memory buffer once that segment
+//      reaches SegmentFlushSamples, not just at chapter boundaries. A book
+//      with no heading structure (very common for OCR'd scans) or exported
+//      with AudioSplitMode.SingleFile collapses into ONE ChapterPlanner
+//      chapter covering every block — flushing only at chapter end meant
+//      that case still accumulated the WHOLE book's PCM in one List<float>
+//      before writing anything, which is what pinned RAM at ~100% on a
+//      16 GB machine and eventually threw an OverflowException out of
+//      WavCodec (array-size-from-long conversions are checked by the C#
+//      spec regardless of context). Flushing on a time budget instead of
+//      only at chapter ends bounds peak PCM in memory to a few tens of MB
+//      no matter how the document is structured.
+//   3. Encode via ffmpeg (FfmpegEncoder) — one file per chapter (concatenating
+//      that chapter's segments first if it needed more than one), or a single
+//      file produced via ffmpeg's concat demuxer fed every segment WAV in
+//      order. WAV-output stays File.Copy-and-done (no ffmpeg dependency) in
+//      the common case where a chapter fit in a single segment; ffmpeg is
+//      only required once a single chapter needed multiple segments.
 //
 // Voice selection is supplied by the caller via a per-block resolver so this
 // class stays decoupled from the preferences database.
@@ -54,11 +63,24 @@ public readonly record struct PriorityTuning(
     };
 }
 
+/// <summary>One chapter's rendered audio, possibly split across multiple
+/// segment WAV files if the chapter's content exceeded the flush budget.</summary>
+internal sealed record ChapterOutput(string Title, List<string> SegmentPaths, long SampleCount);
+
 public sealed class AudioExporter
 {
     private readonly int _rate;
     private const double HeadingPause   = 0.5;   // seconds of silence after a heading
     private const double ParagraphPause = 0.25;  // seconds of silence after a paragraph
+
+    // Flush the in-memory PCM buffer to its own temp WAV segment once it
+    // reaches this many samples, regardless of chapter boundaries. At the
+    // default 24 kHz this is 10 minutes of audio (~57 MB of float samples) —
+    // small enough that even a book with a single giant "chapter" (no
+    // headings, or SingleFile split mode) never holds more than a few tens
+    // of MB of PCM at once.
+    private const int SegmentFlushSeconds = 600;
+    private int SegmentFlushSamples => _rate * SegmentFlushSeconds;
 
     public AudioExporter(int commonSampleRate = 24000) => _rate = commonSampleRate;
 
@@ -79,18 +101,20 @@ public sealed class AudioExporter
         var tempFiles = new List<string>();
         try
         {
-            // ── Synthesise each chapter to its own temp WAV ────────────────────
-            // Old path accumulated List<float[]> of every chapter's PCM, then
-            // concatenated all of them into one List<float> before writing the
-            // intermediate WAV. Peak memory = 2x the whole book in float32.
-            // New path: stream each chapter to disk inline, free the buffer,
-            // remember only the WAV path + sample count (for chapter marks).
-            var chapterWavPaths    = new List<string>(chapters.Count);
-            var chapterSampleCounts = new List<long>(chapters.Count);
+            // ── Synthesise each chapter, flushing on a memory budget ───────────
+            // A chapter can be arbitrarily long (a book with no headings, or
+            // AudioSplitMode.SingleFile, collapses the whole document into ONE
+            // chapter) so flushing only at chapter end doesn't bound memory by
+            // itself. Flush whenever the buffer reaches SegmentFlushSamples,
+            // producing multiple segment WAVs for that chapter if needed.
+            var chapterOutputs = new List<ChapterOutput>(chapters.Count);
 
             foreach (var chapter in chapters)
             {
+                var segmentPaths   = new List<string>();
+                long chapterSamples = 0;
                 var samples = new List<float>();
+
                 foreach (var block in chapter.Blocks)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -110,30 +134,27 @@ public sealed class AudioExporter
                     }
                     done++;
 
+                    if (samples.Count >= SegmentFlushSamples)
+                        chapterSamples += FlushSegment(samples, segmentPaths, tempFiles);
+
                     // Inter-block yield at the lower priorities so the OS scheduler
                     // can hand time to foreground apps. Mouse stutters → smooth.
                     if (tuning.YieldMs > 0) Thread.Sleep(tuning.YieldMs);
                 }
 
-                // Spill this chapter to disk and drop the in-memory buffer before
-                // moving on to the next chapter.
-                string wav = NewTemp(tempFiles);
-                var arr    = samples.ToArray();
-                WavCodec.WriteFile(wav, arr, _rate);
-                chapterWavPaths.Add(wav);
-                chapterSampleCounts.Add(arr.Length);
-                // Release the buffers explicitly — let GC reclaim before the next
-                // chapter's allocations begin.
-                samples.Clear();
-                samples.TrimExcess();
+                // Final (possibly partial) segment for this chapter.
+                chapterSamples += FlushSegment(samples, segmentPaths, tempFiles);
+                if (segmentPaths.Count == 0)
+                    segmentPaths.Add(WriteEmptySegment(tempFiles));
+
+                chapterOutputs.Add(new ChapterOutput(chapter.Title, segmentPaths, chapterSamples));
             }
 
             // ── Encode ─────────────────────────────────────────────────────────
             if (opt.SplitMode == AudioSplitMode.SeparateFilesByHeading)
-                ExportSeparateFiles(opt, chapters, chapterWavPaths, tuning, tempFiles, progress, ct);
+                ExportSeparateFiles(opt, chapterOutputs, tuning, tempFiles, progress, ct);
             else
-                ExportSingleFile(doc, opt, chapters, chapterWavPaths, chapterSampleCounts,
-                                  tuning, tempFiles, progress, ct);
+                ExportSingleFile(doc, opt, chapterOutputs, tuning, tempFiles, progress, ct);
 
             progress?.Report(new AudioExportProgress(totalBlocks, totalBlocks, "Done"));
         }
@@ -146,14 +167,17 @@ public sealed class AudioExporter
 
     // ── Separate file per chapter ───────────────────────────────────────────────
 
-    private void ExportSeparateFiles(AudioExportOptions opt, List<AudioChapter> chapters,
-        List<string> chapterWavPaths, PriorityTuning tuning, List<string> tempFiles,
+    private void ExportSeparateFiles(AudioExportOptions opt, List<ChapterOutput> chapters,
+        PriorityTuning tuning, List<string> tempFiles,
         IProgress<AudioExportProgress>? progress, CancellationToken ct)
     {
         var dir = opt.OutputDirectory ?? Directory.GetCurrentDirectory();
         Directory.CreateDirectory(dir);
-        var encoder = opt.Format == AudioFormat.Wav ? null : MakeEncoder(tuning.FfmpegThreads);
-        string ext  = AudioFormatInfo.Extension(opt.Format);
+        // Lazily created: only needed for non-WAV formats, or for a chapter
+        // that needed more than one flush segment (rare — a very long single
+        // chapter, or a book with no heading structure at all).
+        FfmpegEncoder? encoder = opt.Format == AudioFormat.Wav ? null : MakeEncoder(tuning.FfmpegThreads);
+        string ext = AudioFormatInfo.Extension(opt.Format);
 
         for (int i = 0; i < chapters.Count; i++)
         {
@@ -162,26 +186,40 @@ public sealed class AudioExporter
 
             string name = $"{i + 1:D2} - {Sanitize(chapters[i].Title)}{ext}";
             string outPath = Path.Combine(dir, name);
+            var segments = chapters[i].SegmentPaths;
 
-            if (opt.Format == AudioFormat.Wav)
+            if (opt.Format == AudioFormat.Wav && segments.Count == 1)
             {
-                // The per-chapter WAV is already at _rate / 16-bit mono — just copy.
-                File.Copy(chapterWavPaths[i], outPath, overwrite: true);
+                // The single segment WAV is already at _rate / 16-bit mono — just copy.
+                File.Copy(segments[0], outPath, overwrite: true);
+                continue;
+            }
+
+            encoder ??= MakeEncoder(tuning.FfmpegThreads);
+            if (segments.Count == 1)
+            {
+                encoder.Encode(segments[0], outPath, opt.Format, opt.Bitrate,
+                    title: chapters[i].Title, author: opt.BaseName, track: i + 1,
+                    chaptersMetadataPath: null, ct);
             }
             else
             {
-                encoder!.Encode(chapterWavPaths[i], outPath, opt.Format, opt.Bitrate,
+                // Multiple flush segments for this one chapter — concat them
+                // via ffmpeg's demuxer rather than re-buffering PCM in memory.
+                string listPath = NewTemp(tempFiles, ".txt");
+                WriteFfconcatList(listPath, segments);
+                encoder.Encode(listPath, outPath, opt.Format, opt.Bitrate,
                     title: chapters[i].Title, author: opt.BaseName, track: i + 1,
-                    chaptersMetadataPath: null, ct);
+                    chaptersMetadataPath: null, ct, inputIsConcatList: true);
             }
         }
     }
 
     // ── Single file (optionally with chapter markers) ───────────────────────────
 
-    private void ExportSingleFile(Document doc, AudioExportOptions opt, List<AudioChapter> chapters,
-        List<string> chapterWavPaths, List<long> chapterSampleCounts, PriorityTuning tuning,
-        List<string> tempFiles, IProgress<AudioExportProgress>? progress, CancellationToken ct)
+    private void ExportSingleFile(Document doc, AudioExportOptions opt, List<ChapterOutput> chapters,
+        PriorityTuning tuning, List<string> tempFiles,
+        IProgress<AudioExportProgress>? progress, CancellationToken ct)
     {
         string outPath = opt.OutputPath
             ?? Path.Combine(opt.OutputDirectory ?? Directory.GetCurrentDirectory(),
@@ -190,21 +228,22 @@ public sealed class AudioExporter
         // Cumulative chapter timestamps from the sample counts. No PCM in RAM.
         var marks = new List<(string Title, double Start, double End)>(chapters.Count);
         long running = 0;
-        for (int i = 0; i < chapters.Count; i++)
+        foreach (var chapter in chapters)
         {
             double start = (double)running / _rate;
-            running += chapterSampleCounts[i];
+            running += chapter.SampleCount;
             double end = (double)running / _rate;
-            marks.Add((chapters[i].Title, start, end));
+            marks.Add((chapter.Title, start, end));
         }
 
         progress?.Report(new AudioExportProgress(0, 1, "Encoding"));
 
-        // ffconcat list file: one `file '…'` entry per chapter WAV. ffmpeg's
-        // concat demuxer streams the data sample-by-sample, so memory stays
-        // bounded by the codec's internal buffer no matter how long the book.
+        // ffconcat list file: one `file '…'` entry per segment WAV, in order,
+        // across every chapter. ffmpeg's concat demuxer streams the data
+        // sample-by-sample, so memory stays bounded by the codec's internal
+        // buffer no matter how long the book or how many segments it took.
         string concatListPath = NewTemp(tempFiles, ".txt");
-        WriteFfconcatList(concatListPath, chapterWavPaths);
+        WriteFfconcatList(concatListPath, chapters.SelectMany(c => c.SegmentPaths).ToList());
 
         string? title  = string.IsNullOrWhiteSpace(doc.Metadata.Title) ? opt.BaseName : doc.Metadata.Title;
         string? author = string.IsNullOrWhiteSpace(doc.Metadata.Author) ? null : doc.Metadata.Author;
@@ -229,6 +268,33 @@ public sealed class AudioExporter
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────
+
+    /// <summary>Writes the buffered samples to a new temp WAV segment and clears
+    /// the buffer so its memory can be reclaimed before the next block renders.
+    /// Returns the number of samples flushed (0 if the buffer was empty — the
+    /// per-block trigger and the final per-chapter call can both land here with
+    /// nothing pending).</summary>
+    private long FlushSegment(List<float> samples, List<string> segmentPaths, List<string> tempFiles)
+    {
+        if (samples.Count == 0) return 0;
+        string wav = NewTemp(tempFiles);
+        var arr    = samples.ToArray();
+        WavCodec.WriteFile(wav, arr, _rate);
+        segmentPaths.Add(wav);
+        samples.Clear();
+        samples.TrimExcess();
+        return arr.Length;
+    }
+
+    /// <summary>A chapter with no renderable text (e.g. an image-only page with
+    /// no alt text) still needs one segment so downstream concat/copy logic
+    /// always has at least one file per chapter.</summary>
+    private string WriteEmptySegment(List<string> tempFiles)
+    {
+        string wav = NewTemp(tempFiles);
+        WavCodec.WriteFile(wav, Array.Empty<float>(), _rate);
+        return wav;
+    }
 
     private static void WriteFfconcatList(string path, IReadOnlyList<string> wavPaths)
     {
