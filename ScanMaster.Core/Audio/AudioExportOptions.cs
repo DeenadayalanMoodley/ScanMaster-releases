@@ -28,6 +28,12 @@ public enum AudioSplitMode
     SingleFileWithChapters,
     /// <summary>A single continuous file, no chapter markers.</summary>
     SingleFile,
+    /// <summary>One audio file per fixed-size block of pages (see
+    /// <see cref="AudioExportOptions.PagesPerFile"/>) — independent of
+    /// heading structure. Useful for documents with no (or unreliable)
+    /// heading markup, where the heading-based modes collapse into one
+    /// giant chapter.</summary>
+    SeparateFilesByPageCount,
 }
 
 public static class AudioFormatInfo
@@ -58,6 +64,10 @@ public sealed record AudioExportOptions
 
     /// <summary>Heading level (1–6) at which chapters are split / marked.</summary>
     public int HeadingLevel { get; init; } = 1;
+
+    /// <summary>Pages per output file when <see cref="SplitMode"/> is
+    /// <see cref="AudioSplitMode.SeparateFilesByPageCount"/>.</summary>
+    public int PagesPerFile { get; init; } = 20;
 
     /// <summary>When true, voices come from the active per-style speech profile;
     /// otherwise the single Engine/Voice/Rate below are used for everything.</summary>

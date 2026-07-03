@@ -37,6 +37,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using ScanMaster.Core.Dom;
+using ScanMaster.Core.Logging;
 
 namespace ScanMaster.Core.Audio;
 
@@ -90,9 +91,12 @@ public sealed class AudioExporter
     {
         var tuning = PriorityTuning.Resolve(opt.Priority);
 
-        var chapters = opt.SplitMode == AudioSplitMode.SingleFile
-            ? ChapterPlanner.Single(doc, FallbackTitle(doc, opt))
-            : ChapterPlanner.Plan(doc, opt.HeadingLevel);
+        var chapters = opt.SplitMode switch
+        {
+            AudioSplitMode.SingleFile               => ChapterPlanner.Single(doc, FallbackTitle(doc, opt)),
+            AudioSplitMode.SeparateFilesByPageCount => ChapterPlanner.PlanByPageCount(doc, opt.PagesPerFile),
+            _                                        => ChapterPlanner.Plan(doc, opt.HeadingLevel),
+        };
 
         int totalBlocks = chapters.Sum(c => c.Blocks.Count);
         int done = 0;
@@ -124,15 +128,37 @@ public sealed class AudioExporter
                     if (!string.IsNullOrWhiteSpace(text))
                     {
                         var rv = voiceFor(block);
-                        var renderer = GetRenderer(renderers, rv.Engine, tuning.OnnxThreads);
-                        var audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
-                        if (audio.Samples.Length > 0)
-                            samples.AddRange(WavCodec.Resample(audio.Samples, audio.SampleRate, _rate));
+                        try
+                        {
+                            var renderer = GetRenderer(renderers, rv.Engine, tuning.OnnxThreads);
+                            var audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
+                            if (audio.Samples.Length > 0)
+                                samples.AddRange(WavCodec.Resample(audio.Samples, audio.SampleRate, _rate));
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            // Block index + engine context — without this, a
+                            // renderer failure partway through a huge document
+                            // (thousands of blocks) surfaces only as "Audio
+                            // export failed: <message>" with no indication of
+                            // which block or engine, making it unreproducible.
+                            AppLogger.Error("Audio", ex,
+                                "Render failed at block {0}/{1} (chapter '{2}', engine '{3}'): {4}",
+                                done, totalBlocks, chapter.Title, rv.Engine, ex.Message);
+                            throw;
+                        }
 
                         double pause = block.BlockKind == BlockType.Heading ? HeadingPause : ParagraphPause;
                         samples.AddRange(WavCodec.Silence(_rate, pause));
                     }
                     done++;
+
+                    // Heartbeat every 50 blocks — if export ever appears to
+                    // stall on a huge document, this log line is the only way
+                    // to tell whether it's still making progress (just slow)
+                    // or genuinely stuck (no new heartbeat for a long time).
+                    if (done % 50 == 0)
+                        AppLogger.Info("Audio", "Progress {0}/{1} (chapter '{2}')", done, totalBlocks, chapter.Title);
 
                     if (samples.Count >= SegmentFlushSamples)
                         chapterSamples += FlushSegment(samples, segmentPaths, tempFiles);
@@ -151,7 +177,7 @@ public sealed class AudioExporter
             }
 
             // ── Encode ─────────────────────────────────────────────────────────
-            if (opt.SplitMode == AudioSplitMode.SeparateFilesByHeading)
+            if (opt.SplitMode is AudioSplitMode.SeparateFilesByHeading or AudioSplitMode.SeparateFilesByPageCount)
                 ExportSeparateFiles(opt, chapterOutputs, tuning, tempFiles, progress, ct);
             else
                 ExportSingleFile(doc, opt, chapterOutputs, tuning, tempFiles, progress, ct);

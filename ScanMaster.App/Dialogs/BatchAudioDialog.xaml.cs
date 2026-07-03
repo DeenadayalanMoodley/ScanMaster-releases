@@ -239,13 +239,15 @@ public partial class BatchAudioDialog : Window
                         Report("Loading", 0);
                         var doc = ImportDispatcher.ImportFile(file);
 
+                        bool separateFiles = optsTemplate.SplitMode is AudioSplitMode.SeparateFilesByHeading
+                                                                     or AudioSplitMode.SeparateFilesByPageCount;
                         var opt = optsTemplate with
                         {
                             BaseName        = baseName,
-                            OutputDirectory = optsTemplate.SplitMode == AudioSplitMode.SeparateFilesByHeading
+                            OutputDirectory = separateFiles
                                               ? Path.Combine(outDir, Sanitize(baseName))
                                               : outDir,
-                            OutputPath      = optsTemplate.SplitMode == AudioSplitMode.SeparateFilesByHeading
+                            OutputPath      = separateFiles
                                               ? null
                                               : Path.Combine(outDir, Sanitize(baseName) + AudioFormatInfo.Extension(optsTemplate.Format)),
                         };

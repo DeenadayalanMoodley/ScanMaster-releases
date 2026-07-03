@@ -2,6 +2,7 @@
 // A new chapter begins at every heading whose level is <= the chosen threshold.
 // Content that precedes the first such heading becomes an "Intro" chapter.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -47,6 +48,27 @@ public static class ChapterPlanner
     /// <summary>The whole document as a single chapter (SingleFile mode).</summary>
     public static List<AudioChapter> Single(Document doc, string title)
         => new() { new AudioChapter(title, doc.Pages.SelectMany(p => p.Blocks).ToList()) };
+
+    /// <summary>Groups pages into fixed-size chunks, independent of heading
+    /// structure — for documents with no (or unreliable) headings, where
+    /// <see cref="Plan"/> would otherwise collapse everything into one
+    /// chapter covering the whole book.</summary>
+    public static List<AudioChapter> PlanByPageCount(Document doc, int pagesPerFile)
+    {
+        pagesPerFile = Math.Max(1, pagesPerFile);
+        var chapters = new List<AudioChapter>();
+        for (int i = 0; i < doc.Pages.Count; i += pagesPerFile)
+        {
+            var pageChunk = doc.Pages.Skip(i).Take(pagesPerFile).ToList();
+            var blocks    = pageChunk.SelectMany(p => p.Blocks).ToList();
+            int first = i + 1, last = Math.Min(i + pagesPerFile, doc.Pages.Count);
+            string title = first == last ? $"Page {first}" : $"Pages {first}-{last}";
+            chapters.Add(new AudioChapter(title, blocks));
+        }
+        return chapters.Count == 0
+            ? new List<AudioChapter> { new("Audiobook", doc.Pages.SelectMany(p => p.Blocks).ToList()) }
+            : chapters;
+    }
 
     /// <summary>Plain text of a block's runs (skips footnote-reference markers).</summary>
     public static string BlockText(Block b)

@@ -29,6 +29,7 @@ using System.Speech.Synthesis;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using ScanMaster.Core.Logging;
 namespace ScanMaster.Core.Speech;
 
 // -------------------------------------------------------------------------
@@ -588,7 +589,18 @@ public sealed class SpeechManager : IDisposable
             if (_winrtTried) return _winrt;
             _winrtTried = true;
             try { _winrt = new WinRtEngine(); }
-            catch { _winrt = null; }
+            catch (Exception ex)
+            {
+                // Previously swallowed with no logging at all — a user report
+                // of "didn't start speaking, worked after restart" left no
+                // trace of why WinRT init failed on that first attempt (most
+                // likely a timing/ASTA-context race during app startup). Now
+                // at least the real exception lands in the log for next time.
+                _winrt = null;
+                AppLogger.Warn("Speech", ex,
+                    "WinRT engine initialization failed — falling back to SAPI5 for this " +
+                    "session: {0}", ex.Message);
+            }
             return _winrt;
         }
     }

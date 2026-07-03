@@ -18,7 +18,7 @@ public sealed class WinRtRenderer : IAudioRenderer
 
     public string Engine => "winrt";
 
-    public RenderedAudio Render(string text, string? voice, int rateWpm, int volume, CancellationToken ct)
+    public RenderedAudio Render(string text, string? voice, int rate, int volume, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text)) return RenderedAudio.Empty(24000);
         ct.ThrowIfCancellationRequested();
@@ -28,7 +28,12 @@ public sealed class WinRtRenderer : IAudioRenderer
             var v = SpeechSynthesizer.AllVoices.FirstOrDefault(x => x.DisplayName == voice || x.Id == voice);
             if (v is not null) _synth.Voice = v;
         }
-        _synth.Options.SpeakingRate = Math.Clamp(rateWpm / 200.0, 0.5, 4.0);
+        // SpeakingRate is a 1.0-normal multiplier; map from the caller's SAPI
+        // scale (−10..+10, 0 = normal) instead of treating it as WPM — the
+        // old `rate / 200.0` formula made rate 0 (normal) evaluate to 0.0,
+        // clamped to the 0.5 floor, so every export ran at minimum speed
+        // unless the user cranked the rate slider to its maximum.
+        _synth.Options.SpeakingRate = Math.Clamp(1.0 + rate * 0.1, 0.5, 4.0);
         _synth.Options.AudioVolume  = Math.Clamp(volume / 100.0, 0.0, 1.0);
 
         using SpeechSynthesisStream stream =

@@ -16,6 +16,7 @@ public partial class AudioOptionsPanel : UserControl
     private List<VoiceInfo> _voices = new();
     private SpeechProfile? _activeProfile;
     private PreferencesDb? _prefs;
+    private System.Windows.Forms.NumericUpDown? _pagesPerFileSpinner;
 
     // Priority picker items — display label + the enum value + a screen-reader
     // friendly hint. The Tag string is what we persist under prefs.audio_priority.
@@ -31,6 +32,20 @@ public partial class AudioOptionsPanel : UserControl
     public AudioOptionsPanel()
     {
         InitializeComponent();
+
+        // Native WinForms NumericUpDown, same hosting pattern as the native
+        // ListViews elsewhere in the app (Controls/NativeListView.cs) —
+        // WPF has no built-in spinbox control.
+        _pagesPerFileSpinner = new System.Windows.Forms.NumericUpDown
+        {
+            Minimum         = 1,
+            Maximum         = 500,
+            Value           = 20,
+            Dock            = System.Windows.Forms.DockStyle.Fill,
+            AccessibleName  = "Pages per file",
+        };
+        PagesPerFileHost.Child = _pagesPerFileSpinner;
+
         // Defensive: in some load orders the radios fire Checked during XAML
         // construction before Initialize() runs — recompute enablement once
         // the visual tree is fully wired so LevelCombo's state is correct.
@@ -128,6 +143,7 @@ public partial class AudioOptionsPanel : UserControl
     public AudioSplitMode SplitMode =>
         SplitSeparate.IsChecked == true ? AudioSplitMode.SeparateFilesByHeading :
         SplitSingle.IsChecked   == true ? AudioSplitMode.SingleFile :
+        SplitPages.IsChecked    == true ? AudioSplitMode.SeparateFilesByPageCount :
                                           AudioSplitMode.SingleFileWithChapters;
 
     public AudioExportPriority SelectedPriority =>
@@ -144,11 +160,14 @@ public partial class AudioOptionsPanel : UserControl
         int rate   = int.TryParse(RateBox.Text, out var r) ? Math.Clamp(r, -10, 10) : 0;
         int volume = int.TryParse(VolumeBox.Text, out var v) ? Math.Clamp(v, 0, 100) : 100;
 
+        int pagesPerFile = (int)(_pagesPerFileSpinner?.Value ?? 20);
+
         return new AudioExportOptions
         {
             Format             = SelectedFormat,
             SplitMode          = SplitMode,
             HeadingLevel       = level,
+            PagesPerFile       = pagesPerFile,
             UsePerStyleProfile = UsePerStyle,
             Engine             = NormalizeEngine(EngineCombo.SelectedItem as string ?? "SAPI5"),
             Voice              = VoiceCombo.SelectedItem as string,
@@ -218,10 +237,15 @@ public partial class AudioOptionsPanel : UserControl
     {
         if (SingleVoiceGrid == null) return;
         SingleVoiceGrid.IsEnabled = PerStyleCheck.IsChecked != true;
-        // Heading-level row's IsEnabled is now bound *in XAML* to
-        // !SplitSingle.IsChecked, so no event-handler update is needed
-        // here — the previous race where the combo could stay enabled
-        // after the user selected "Single file no chapters" is gone.
+
+        // LevelRow / PagesRow visibility computed here rather than via XAML
+        // binding — with four split-mode radios, "visible unless X" can't
+        // express "visible only for these two of four modes."
+        if (LevelRow != null)
+            LevelRow.Visibility = SplitSeparate.IsChecked == true || SplitChapters.IsChecked == true
+                ? Visibility.Visible : Visibility.Collapsed;
+        if (PagesRow != null)
+            PagesRow.Visibility = SplitPages.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateFfmpegWarning()

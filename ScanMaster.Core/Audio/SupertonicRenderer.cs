@@ -40,7 +40,7 @@ public sealed class SupertonicRenderer : IAudioRenderer
     /// non-Normal priority levels to keep the system responsive.</summary>
     public SupertonicRenderer(int onnxThreads) => _onnxThreads = onnxThreads;
 
-    public RenderedAudio Render(string text, string? voice, int rateWpm, int volume, CancellationToken ct)
+    public RenderedAudio Render(string text, string? voice, int rate, int volume, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text)) return RenderedAudio.Empty(_tts?.SampleRate ?? 44100);
         ct.ThrowIfCancellationRequested();
@@ -52,7 +52,10 @@ public sealed class SupertonicRenderer : IAudioRenderer
         text = NormaliseCaps(text);
         if (string.IsNullOrWhiteSpace(text)) return RenderedAudio.Empty(_tts!.SampleRate);
 
-        float speed = Math.Clamp(rateWpm / 200.0f * 1.05f, 0.5f, 3.0f);
+        // 1.0-normal multiplier mapped from the caller's SAPI scale (see
+        // WinRtRenderer for the same fix) — the old `rateWpm / 200.0f`
+        // formula made rate 0 (normal) evaluate to 0.0, floored to 0.5.
+        float speed = Math.Clamp((float)(1.0 + rate * 0.1), 0.5f, 3.0f);
         var (wav, _) = _tts!.Call(text, "en", _style!, totalStep: 8, speed: speed);
 
         // Apply volume (0–100) — Supertonic has no volume control of its own.

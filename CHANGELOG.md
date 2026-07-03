@@ -5,6 +5,38 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.43] - 2026-07-02
+
+### Fixed
+
+- **Audio export rendered at the wrong (much slower) speed.** All three
+  offline renderers (`Sapi5Renderer`, `WinRtRenderer`,
+  `SupertonicRenderer`) treated the incoming rate as legacy
+  words-per-minute, but the caller (`AudioExportSupport.BuildResolver`)
+  documents and passes SAPI scale (−10..+10). At the default rate (0),
+  SAPI5 exports actually rendered at −8 (very slow); WinRT/Supertonic
+  exports always rendered at their minimum speed floor. Fixed all three
+  to interpret the value on the documented SAPI scale.
+- **WinRT speech engine init failure was silently swallowed**, with no
+  logging at all, and permanently cached until app restart — matching a
+  report of "didn't start speaking until I relaunched." Now logs the
+  actual exception so a future occurrence is diagnosable.
+- Added heartbeat logging (every 50 blocks) and per-block error context
+  (block index, chapter, engine) to `AudioExporter`, so a stalled or
+  failed export on a very large document leaves a diagnosable trace in
+  `scanmaster.log` instead of no information at all.
+
+### Added
+
+- **New audio export split mode: "Separate files, every N pages."** For
+  documents with no (or unreliable) heading structure, where the
+  heading-based split modes collapse into one giant chapter/file. Page
+  count is set via a native spinbox (WinForms `NumericUpDown`, hosted
+  the same way native list views are elsewhere in the app), defaulting
+  to 20 pages per file.
+
+---
+
 ## [2.15.42] - 2026-07-02
 
 ### Fixed

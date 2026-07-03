@@ -2646,7 +2646,8 @@ public partial class MainWindow : Window
         string baseName = string.IsNullOrWhiteSpace(model.Title) ? "audiobook" : model.Title;
 
         // Choose the output location.
-        if (opt.SplitMode == ScanMaster.Core.Audio.AudioSplitMode.SeparateFilesByHeading)
+        if (opt.SplitMode is ScanMaster.Core.Audio.AudioSplitMode.SeparateFilesByHeading
+                          or ScanMaster.Core.Audio.AudioSplitMode.SeparateFilesByPageCount)
         {
             var folder = new OpenFolderDialog { Title = "Choose output folder for chapter files" };
             if (folder.ShowDialog(this) != true) return;

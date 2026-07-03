@@ -18,9 +18,11 @@ public interface IAudioRenderer : IDisposable
 
     /// <summary>Synthesises <paramref name="text"/> to a mono float buffer.
     /// <paramref name="voice"/> is the engine-specific voice name (null = default),
-    /// <paramref name="rateWpm"/> is the speaking rate in words/minute,
+    /// <paramref name="rate"/> is the SAPI speaking-rate scale (−10..+10, 0 =
+    /// normal — matches <c>AudioExportOptions.Rate</c> end-to-end; each
+    /// implementation maps it to its own native speed range internally),
     /// <paramref name="volume"/> is 0–100.</summary>
-    RenderedAudio Render(string text, string? voice, int rateWpm, int volume, CancellationToken ct);
+    RenderedAudio Render(string text, string? voice, int rate, int volume, CancellationToken ct);
 }
 
 public static class AudioRendererFactory

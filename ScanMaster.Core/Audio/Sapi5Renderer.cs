@@ -17,7 +17,7 @@ public sealed class Sapi5Renderer : IAudioRenderer
 
     public string Engine => "sapi5";
 
-    public RenderedAudio Render(string text, string? voice, int rateWpm, int volume, CancellationToken ct)
+    public RenderedAudio Render(string text, string? voice, int rate, int volume, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text)) return RenderedAudio.Empty(22050);
         ct.ThrowIfCancellationRequested();
@@ -26,7 +26,13 @@ public sealed class Sapi5Renderer : IAudioRenderer
         {
             try { _synth.SelectVoice(voice); _currentVoice = voice; } catch { /* keep current */ }
         }
-        _synth.Rate   = Math.Clamp((int)((rateWpm - 200) / 25.0), -10, 10);
+        // SpeechSynthesizer.Rate is natively −10..+10 — the caller already
+        // hands us SAPI scale (AudioExportSupport.BuildResolver), so no
+        // conversion is needed here. A previous version treated this as
+        // legacy WPM and ran it through the WPM→SAPI formula a second time,
+        // which silently rendered every export at the wrong (much slower)
+        // speed — e.g. rate 0 (normal) came out as −8.
+        _synth.Rate   = Math.Clamp(rate, -10, 10);
         _synth.Volume = Math.Clamp(volume, 0, 100);
 
         using var ms = new MemoryStream();
