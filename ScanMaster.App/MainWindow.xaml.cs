@@ -295,6 +295,14 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        // Apply the user's saved log level as early as possible — previously
+        // this only happened after the user opened and closed Preferences
+        // once in the session (App.xaml.cs's OnStartup hardcodes a verbose
+        // bootstrap default before _prefs even exists), so a saved
+        // non-default level was silently ignored for the rest of a session
+        // that never opened Preferences.
+        ApplyLogLevelFromPrefs();
+
         // Wire commands before InitializeComponent so XAML bindings resolve
         // File
         NewDocumentCommand      = Cmd(_ => NewDocument());
@@ -1825,6 +1833,16 @@ public partial class MainWindow : Window
     // Preferences
     // -----------------------------------------------------------------
 
+    /// <summary>Reads prefs.log_level (falling back to the pre-v2.15.44
+    /// prefs.debug_logging bool for an existing user who hasn't touched the
+    /// new combo yet) and applies it to AppLogger.MinLevel.</summary>
+    private void ApplyLogLevelFromPrefs()
+    {
+        var tag = _prefs.GetSetting("prefs.log_level")
+            ?? (_prefs.GetSettingBool("prefs.debug_logging", false) ? "debug" : "info");
+        AppLogger.MinLevel = AppLogger.LevelFromTag(tag);
+    }
+
     private void ShowPreferences()
     {
         var dlg = new PreferencesDialog(_prefs, _speech) { Owner = this };
@@ -1834,10 +1852,10 @@ public partial class MainWindow : Window
             var zoom = _prefs.GetSettingInt("prefs.default_zoom", 100);
             SetZoom(zoom);
 
-            // Apply debug logging level
-            AppLogger.MinLevel = _prefs.GetSettingBool("prefs.debug_logging", false)
-                ? AppLogger.Level.Debug
-                : AppLogger.Level.Info;
+            // Apply log level (PreferencesDialog.SaveSettings already applied
+            // it directly, but re-derive from the persisted setting here too
+            // as a belt-and-braces reapplication).
+            ApplyLogLevelFromPrefs();
 
             // Spell-check language / as-you-type may have changed.
             ReloadSpellChecker();

@@ -136,7 +136,7 @@ public partial class PreferencesDialog : Window
     private TextBox   _maxRecentBox     = null!;
     private CheckBox  _backupOnSave     = null!;
     private CheckBox  _confirmOverwrite = null!;
-    private CheckBox  _debugLogging     = null!;
+    private ComboBox  _logLevelCombo    = null!;
 
     // Page panels list (parallel with CategoryList items)
     private readonly List<StackPanel> _pages = new();
@@ -1048,7 +1048,13 @@ public partial class PreferencesDialog : Window
         p.Children.Add(rr);
         p.Children.Add(_backupOnSave     = CB("_Backup on save",         "Backup on save"));
         p.Children.Add(_confirmOverwrite = CB("_Confirm file overwrite", "Confirm overwrite"));
-        p.Children.Add(_debugLogging     = CB("Enable _debug logging",   "Debug logging"));
+        p.Children.Add(L("_Log level:"));
+        _logLevelCombo = Combo("Log level", 320,
+            ("off",     "No logging"),
+            ("info",    "Info (default)"),
+            ("debug",   "Debug"),
+            ("iotrace", "Input/Output (verbose, for troubleshooting)"));
+        p.Children.Add(_logLevelCombo);
         return p;
     }
 
@@ -1176,7 +1182,11 @@ public partial class PreferencesDialog : Window
         _maxRecentBox.Text         = _db.GetSettingInt("prefs.max_recent_files", 10).ToString();
         _backupOnSave.IsChecked    = _db.GetSettingBool("prefs.backup_on_save",    false);
         _confirmOverwrite.IsChecked= _db.GetSettingBool("prefs.confirm_overwrite", true);
-        _debugLogging.IsChecked    = _db.GetSettingBool("prefs.debug_logging",     false);
+        // Fall back to the old bool (pre-v2.15.44) if the new setting was
+        // never saved, so an existing user's choice isn't silently reset.
+        var savedLogLevel = _db.GetSetting("prefs.log_level")
+            ?? (_db.GetSettingBool("prefs.debug_logging", false) ? "debug" : "info");
+        SelectComboByTag(_logLevelCombo, savedLogLevel);
     }
 
     private void SaveSettings()
@@ -1308,11 +1318,9 @@ public partial class PreferencesDialog : Window
         if (int.TryParse(_maxRecentBox.Text, out var mr)) _db.SetSetting("prefs.max_recent_files", mr);
         _db.SetSetting("prefs.backup_on_save",    _backupOnSave.IsChecked     == true);
         _db.SetSetting("prefs.confirm_overwrite", _confirmOverwrite.IsChecked == true);
-        _db.SetSetting("prefs.debug_logging",     _debugLogging.IsChecked     == true);
-        if (_debugLogging.IsChecked == true)
-            AppLogger.MinLevel = AppLogger.Level.Debug;
-        else
-            AppLogger.MinLevel = AppLogger.Level.Info;
+        var logLevelTag = GetComboTag(_logLevelCombo) ?? "info";
+        _db.SetSetting("prefs.log_level", logLevelTag);
+        AppLogger.MinLevel = AppLogger.LevelFromTag(logLevelTag);
 
         // Keyboard — profile selection
         if (_kbProfileCombo.SelectedItem is ComboBoxItem kbItem

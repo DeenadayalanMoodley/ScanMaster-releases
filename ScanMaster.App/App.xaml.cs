@@ -80,6 +80,10 @@ public partial class App : Application
 
         // Start logger first — rotates scanmaster.log → scanmaster.old
         // Use UserDataDirectory so installed mode (Program Files) can still write.
+        // Bootstrap at Debug verbosity for this brief window before
+        // MainWindow's _prefs field exists and the user's saved log level
+        // (prefs.log_level) can be read — MainWindow's constructor applies
+        // the real preference immediately after (see ApplyLogLevelFromPrefs).
         AppLogger.Initialize(AppPaths.UserDataDirectory);
         AppLogger.MinLevel = ScanMaster.Core.Logging.AppLogger.Level.Debug;
 

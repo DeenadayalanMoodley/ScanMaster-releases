@@ -13,6 +13,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 
@@ -20,7 +21,26 @@ namespace ScanMaster.Core.Logging;
 
 public static class AppLogger
 {
-    public enum Level { Debug, Info, Warn, Error }
+    // Ordinal order is the verbosity ladder: IoTrace is the most verbose
+    // (logs actual data flowing through an operation — e.g. per-block input
+    // text and output sample counts/timing during audio export), Off is a
+    // sentinel used only as a MinLevel value to disable logging entirely
+    // (including errors — an explicit user choice, not a bug). The filter
+    // in Log() is unchanged from before IoTrace/Off existed: an entry logs
+    // if its own Level is >= MinLevel.
+    public enum Level { IoTrace, Debug, Info, Warn, Error, Off }
+
+    /// <summary>Maps the persisted prefs.log_level tag ("off"/"info"/"debug"/
+    /// "iotrace") to a Level, defaulting to Info for anything unrecognised
+    /// (including an absent/legacy setting — callers handle the pre-v2.15.44
+    /// prefs.debug_logging bool fallback themselves before calling this).</summary>
+    public static Level LevelFromTag(string? tag) => tag switch
+    {
+        "off"     => Level.Off,
+        "debug"   => Level.Debug,
+        "iotrace" => Level.IoTrace,
+        _         => Level.Info,
+    };
 
     private static BlockingCollection<string>? _queue;
     private static Thread?                     _writer;
@@ -91,6 +111,9 @@ public static class AppLogger
     // Logging methods
     // -----------------------------------------------------------------
 
+    public static void IoTrace(string category, string message, params object?[] args)
+        => Log(Level.IoTrace, category, null, message, args);
+
     public static void Debug(string category, string message, params object?[] args)
         => Log(Level.Debug, category, null, message, args);
 
@@ -108,6 +131,45 @@ public static class AppLogger
 
     public static void Warn(string category, Exception ex, string message, params object?[] args)
         => Log(Level.Warn, category, ex, message, args);
+
+    // -----------------------------------------------------------------
+    // Timing — wraps a unit of work and logs its elapsed time on Dispose.
+    // Used to answer "what is taking so long" for slow operations (e.g.
+    // per-block audio rendering) without littering call sites with manual
+    // Stopwatch code. Skips starting the Stopwatch entirely when the level
+    // wouldn't pass the current filter, so it's cheap to leave wrapped
+    // around a hot per-block loop even when tracing is off.
+    // -----------------------------------------------------------------
+
+    public static IDisposable TimeScope(string category, string label, Level level = Level.IoTrace)
+        => level >= MinLevel ? new TimingScope(category, label, level) : NullScope.Instance;
+
+    private sealed class TimingScope : IDisposable
+    {
+        private readonly string _category;
+        private readonly string _label;
+        private readonly Level  _level;
+        private readonly Stopwatch _sw = Stopwatch.StartNew();
+
+        public TimingScope(string category, string label, Level level)
+        {
+            _category = category;
+            _label    = label;
+            _level    = level;
+        }
+
+        public void Dispose()
+        {
+            _sw.Stop();
+            Log(_level, _category, null, "{0} took {1}ms", new object?[] { _label, _sw.ElapsedMilliseconds });
+        }
+    }
+
+    private sealed class NullScope : IDisposable
+    {
+        public static readonly NullScope Instance = new();
+        public void Dispose() { }
+    }
 
     // -----------------------------------------------------------------
     // Core

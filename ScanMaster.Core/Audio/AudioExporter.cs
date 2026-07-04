@@ -30,12 +30,14 @@
 // Export() call.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using ScanMaster.Core.Dom;
 using ScanMaster.Core.Logging;
 
@@ -45,28 +47,42 @@ namespace ScanMaster.Core.Audio;
 /// SAPI scale (−10 to +10, 0 = normal) — engines map internally.</summary>
 public readonly record struct RenderVoice(string Engine, string? Voice, int Rate, int Volume);
 
-/// <summary>The five concrete knobs derived from one AudioExportPriority.</summary>
+/// <summary>The six concrete knobs derived from one AudioExportPriority.</summary>
 public readonly record struct PriorityTuning(
     ProcessPriorityClass ProcClass,
     ThreadPriority       ThreadPrio,
     int                  OnnxThreads,   // 0 = ORT default
     int?                 FfmpegThreads, // null = ffmpeg default
-    int                  YieldMs)       // 0 = no sleep between blocks
+    int                  YieldMs,       // 0 = no sleep between blocks
+    int                  Degree)        // max concurrent block-render workers; 1 = sequential
 {
-    public static PriorityTuning Resolve(AudioExportPriority p) => p switch
+    public static PriorityTuning Resolve(AudioExportPriority p)
     {
-        AudioExportPriority.VeryLow  => new(ProcessPriorityClass.Idle,        ThreadPriority.Lowest,      1,                                              1,    2),
-        AudioExportPriority.Low      => new(ProcessPriorityClass.BelowNormal, ThreadPriority.BelowNormal, Math.Max(1, Environment.ProcessorCount / 2),    2,    1),
-        AudioExportPriority.Normal   => new(ProcessPriorityClass.Normal,      ThreadPriority.Normal,      0,                                              null, 0),
-        AudioExportPriority.High     => new(ProcessPriorityClass.AboveNormal, ThreadPriority.AboveNormal, 0,                                              null, 0),
-        AudioExportPriority.VeryHigh => new(ProcessPriorityClass.High,        ThreadPriority.Highest,     0,                                              null, 0),
-        _                            => new(ProcessPriorityClass.Normal,      ThreadPriority.Normal,      0,                                              null, 0),
-    };
+        int cpu = Environment.ProcessorCount;
+        return p switch
+        {
+            // VeryLow/Low stay fully sequential — these tiers exist to keep
+            // the machine responsive, not to go fast, and the inter-block
+            // Thread.Sleep(YieldMs) throttle only makes sense between
+            // sequential iterations.
+            AudioExportPriority.VeryLow  => new(ProcessPriorityClass.Idle,        ThreadPriority.Lowest,      1,                    1,    2, 1),
+            AudioExportPriority.Low      => new(ProcessPriorityClass.BelowNormal, ThreadPriority.BelowNormal, Math.Max(1, cpu / 2), 2,    1, 1),
+            AudioExportPriority.Normal   => new(ProcessPriorityClass.Normal,      ThreadPriority.Normal,      0,                    null, 0, Math.Max(1, cpu / 2)),
+            AudioExportPriority.High     => new(ProcessPriorityClass.AboveNormal, ThreadPriority.AboveNormal, 0,                    null, 0, cpu),
+            AudioExportPriority.VeryHigh => new(ProcessPriorityClass.High,        ThreadPriority.Highest,     0,                    null, 0, cpu),
+            _                            => new(ProcessPriorityClass.Normal,      ThreadPriority.Normal,      0,                    null, 0, 1),
+        };
+    }
 }
 
 /// <summary>One chapter's rendered audio, possibly split across multiple
 /// segment WAV files if the chapter's content exceeded the flush budget.</summary>
 internal sealed record ChapterOutput(string Title, List<string> SegmentPaths, long SampleCount);
+
+/// <summary>One block's render result within a parallel batch — captured by
+/// absolute block index so the batch can be merged back into chapter order
+/// regardless of which worker finished first.</summary>
+internal readonly record struct BlockRenderResult(float[]? Samples, bool IsHeading);
 
 public sealed class AudioExporter
 {
@@ -115,57 +131,177 @@ public sealed class AudioExporter
 
             foreach (var chapter in chapters)
             {
+                using var _chapterTiming = AppLogger.TimeScope("Audio",
+                    $"Chapter '{chapter.Title}' ({chapter.Blocks.Count} blocks)", AppLogger.Level.Debug);
+
                 var segmentPaths   = new List<string>();
                 long chapterSamples = 0;
                 var samples = new List<float>();
 
-                foreach (var block in chapter.Blocks)
+                if (tuning.Degree <= 1)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    progress?.Report(new AudioExportProgress(done, totalBlocks, $"Rendering: {chapter.Title}"));
-
-                    string text = ChapterPlanner.BlockText(block);
-                    if (!string.IsNullOrWhiteSpace(text))
+                    // Sequential path — unchanged from pre-v2.15.44 behaviour.
+                    // Kept byte-for-byte separate from the parallel path below
+                    // rather than "batched with Degree=1" so VeryLow/Low (the
+                    // throttled tiers) carry zero risk of behaviour drift.
+                    foreach (var block in chapter.Blocks)
                     {
-                        var rv = voiceFor(block);
+                        ct.ThrowIfCancellationRequested();
+                        progress?.Report(new AudioExportProgress(done, totalBlocks, $"Rendering: {chapter.Title}"));
+
+                        string text = ChapterPlanner.BlockText(block);
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            var rv = voiceFor(block);
+                            try
+                            {
+                                RenderedAudio audio;
+                                using (AppLogger.TimeScope("Audio",
+                                    $"Block {done} render ({rv.Engine}, {text.Length} chars)"))
+                                {
+                                    var renderer = GetRenderer(renderers, rv.Engine, tuning.OnnxThreads);
+                                    audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
+                                }
+                                if (audio.Samples.Length > 0)
+                                    samples.AddRange(WavCodec.Resample(audio.Samples, audio.SampleRate, _rate));
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                // Block index + engine context — without this, a
+                                // renderer failure partway through a huge document
+                                // (thousands of blocks) surfaces only as "Audio
+                                // export failed: <message>" with no indication of
+                                // which block or engine, making it unreproducible.
+                                AppLogger.Error("Audio", ex,
+                                    "Render failed at block {0}/{1} (chapter '{2}', engine '{3}'): {4}",
+                                    done, totalBlocks, chapter.Title, rv.Engine, ex.Message);
+                                throw;
+                            }
+
+                            double pause = block.BlockKind == BlockType.Heading ? HeadingPause : ParagraphPause;
+                            samples.AddRange(WavCodec.Silence(_rate, pause));
+                        }
+                        done++;
+
+                        // Heartbeat every 50 blocks — if export ever appears to
+                        // stall on a huge document, this log line is the only way
+                        // to tell whether it's still making progress (just slow)
+                        // or genuinely stuck (no new heartbeat for a long time).
+                        if (done % 50 == 0)
+                            AppLogger.Info("Audio", "Progress {0}/{1} (chapter '{2}')", done, totalBlocks, chapter.Title);
+
+                        if (samples.Count >= SegmentFlushSamples)
+                            chapterSamples += FlushSegment(samples, segmentPaths, tempFiles);
+
+                        // Inter-block yield at the lower priorities so the OS scheduler
+                        // can hand time to foreground apps. Mouse stutters → smooth.
+                        if (tuning.YieldMs > 0) Thread.Sleep(tuning.YieldMs);
+                    }
+                }
+                else
+                {
+                    // Parallel path (Normal/High/VeryHigh) — blocks are rendered
+                    // Degree-wide in fixed-size batches, independent of chapter
+                    // length, so peak transient memory never scales with book
+                    // size (the same property that fixed the v2.15.42 blowup).
+                    // Output order is reconstructed by absolute block index
+                    // during a sequential merge step after each batch.
+                    var blocks = chapter.Blocks;
+                    int n = blocks.Count;
+                    int batchSize = Math.Clamp(tuning.Degree * 4, 32, 256);
+                    int perWorkerOnnxThreads = Math.Max(1,
+                        (tuning.OnnxThreads == 0 ? Environment.ProcessorCount : tuning.OnnxThreads) / tuning.Degree);
+
+                    for (int batchStart = 0; batchStart < n; batchStart += batchSize)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        int batchEnd = Math.Min(batchStart + batchSize, n);
+                        var results = new BlockRenderResult?[batchEnd - batchStart];
+
+                        progress?.Report(new AudioExportProgress(done, totalBlocks, $"Rendering: {chapter.Title}"));
+
                         try
                         {
-                            var renderer = GetRenderer(renderers, rv.Engine, tuning.OnnxThreads);
-                            var audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
-                            if (audio.Samples.Length > 0)
-                                samples.AddRange(WavCodec.Resample(audio.Samples, audio.SampleRate, _rate));
+                            Parallel.ForEach(
+                                Partitioner.Create(batchStart, batchEnd),
+                                new ParallelOptions { MaxDegreeOfParallelism = tuning.Degree, CancellationToken = ct },
+                                () => new Dictionary<string, IAudioRenderer>(StringComparer.OrdinalIgnoreCase),
+                                (range, loopState, localRenderers) =>
+                                {
+                                    for (int i = range.Item1; i < range.Item2; i++)
+                                    {
+                                        ct.ThrowIfCancellationRequested();
+                                        var block = blocks[i];
+                                        string text = ChapterPlanner.BlockText(block);
+                                        if (string.IsNullOrWhiteSpace(text))
+                                        {
+                                            results[i - batchStart] = new BlockRenderResult(null, false);
+                                            continue;
+                                        }
+
+                                        var rv = voiceFor(block);
+                                        try
+                                        {
+                                            RenderedAudio audio;
+                                            using (AppLogger.TimeScope("Audio",
+                                                $"Block {i} render ({rv.Engine}, {text.Length} chars)"))
+                                            {
+                                                var renderer = GetRenderer(localRenderers, rv.Engine, perWorkerOnnxThreads);
+                                                audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
+                                            }
+                                            float[] resampled = audio.Samples.Length > 0
+                                                ? WavCodec.Resample(audio.Samples, audio.SampleRate, _rate)
+                                                : Array.Empty<float>();
+                                            results[i - batchStart] = new BlockRenderResult(
+                                                resampled, block.BlockKind == BlockType.Heading);
+                                        }
+                                        catch (Exception ex) when (ex is not OperationCanceledException)
+                                        {
+                                            AppLogger.Error("Audio", ex,
+                                                "Render failed at block {0}/{1} (chapter '{2}', engine '{3}'): {4}",
+                                                i, totalBlocks, chapter.Title, rv.Engine, ex.Message);
+                                            loopState.Stop();
+                                            throw;
+                                        }
+                                    }
+                                    return localRenderers;
+                                },
+                                localRenderers =>
+                                {
+                                    foreach (var r in localRenderers.Values) r.Dispose();
+                                });
                         }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        catch (AggregateException agg)
                         {
-                            // Block index + engine context — without this, a
-                            // renderer failure partway through a huge document
-                            // (thousands of blocks) surfaces only as "Audio
-                            // export failed: <message>" with no indication of
-                            // which block or engine, making it unreproducible.
-                            AppLogger.Error("Audio", ex,
-                                "Render failed at block {0}/{1} (chapter '{2}', engine '{3}'): {4}",
-                                done, totalBlocks, chapter.Title, rv.Engine, ex.Message);
-                            throw;
+                            // Unwrap so the UI-level catch (MainWindow.RunAudioExport,
+                            // BatchAudioDialog) shows the real renderer error instead
+                            // of AggregateException's generic message.
+                            var inner = agg.Flatten().InnerExceptions
+                                .FirstOrDefault(e => e is not OperationCanceledException) ?? agg.InnerException ?? agg;
+                            if (inner is OperationCanceledException)
+                                throw new OperationCanceledException(ct);
+                            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(inner).Throw();
+                            throw; // unreachable
                         }
 
-                        double pause = block.BlockKind == BlockType.Heading ? HeadingPause : ParagraphPause;
-                        samples.AddRange(WavCodec.Silence(_rate, pause));
+                        // ── Sequential merge: guarantees exact block-order output ──
+                        for (int i = batchStart; i < batchEnd; i++)
+                        {
+                            var r = results[i - batchStart]!.Value;
+                            if (r.Samples is { Length: > 0 })
+                            {
+                                samples.AddRange(r.Samples);
+                                double pause = r.IsHeading ? HeadingPause : ParagraphPause;
+                                samples.AddRange(WavCodec.Silence(_rate, pause));
+                            }
+                            done++;
+                            if (done % 50 == 0)
+                                AppLogger.Info("Audio", "Progress {0}/{1} (chapter '{2}')", done, totalBlocks, chapter.Title);
+                        }
+
+                        if (samples.Count >= SegmentFlushSamples)
+                            chapterSamples += FlushSegment(samples, segmentPaths, tempFiles);
                     }
-                    done++;
-
-                    // Heartbeat every 50 blocks — if export ever appears to
-                    // stall on a huge document, this log line is the only way
-                    // to tell whether it's still making progress (just slow)
-                    // or genuinely stuck (no new heartbeat for a long time).
-                    if (done % 50 == 0)
-                        AppLogger.Info("Audio", "Progress {0}/{1} (chapter '{2}')", done, totalBlocks, chapter.Title);
-
-                    if (samples.Count >= SegmentFlushSamples)
-                        chapterSamples += FlushSegment(samples, segmentPaths, tempFiles);
-
-                    // Inter-block yield at the lower priorities so the OS scheduler
-                    // can hand time to foreground apps. Mouse stutters → smooth.
-                    if (tuning.YieldMs > 0) Thread.Sleep(tuning.YieldMs);
                 }
 
                 // Final (possibly partial) segment for this chapter.
@@ -305,7 +441,8 @@ public sealed class AudioExporter
         if (samples.Count == 0) return 0;
         string wav = NewTemp(tempFiles);
         var arr    = samples.ToArray();
-        WavCodec.WriteFile(wav, arr, _rate);
+        using (AppLogger.TimeScope("Audio", $"Flush segment ({arr.Length:N0} samples) to {wav}"))
+            WavCodec.WriteFile(wav, arr, _rate);
         segmentPaths.Add(wav);
         samples.Clear();
         samples.TrimExcess();

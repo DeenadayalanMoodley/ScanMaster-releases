@@ -24,9 +24,9 @@ public partial class AudioOptionsPanel : UserControl
     {
         ("Very low",        AudioExportPriority.VeryLow,  "Slowest export, lowest CPU and memory. Best when you need the machine to stay responsive."),
         ("Low",             AudioExportPriority.Low,      "Throttled CPU and memory. Slightly slower export; foreground apps stay smooth."),
-        ("Normal (default)",AudioExportPriority.Normal,   "Default speed. Uses available CPU; may compete with other apps."),
-        ("High",            AudioExportPriority.High,     "Faster export. Foreground apps may slow down during synthesis."),
-        ("Very high",       AudioExportPriority.VeryHigh, "Fastest export. The whole machine may become unresponsive until it finishes."),
+        ("Normal (default)",AudioExportPriority.Normal,   "Renders multiple blocks in parallel using about half the CPU cores; may compete with other apps."),
+        ("High",            AudioExportPriority.High,     "Renders blocks in parallel using all CPU cores. Foreground apps may slow down during synthesis."),
+        ("Very high",       AudioExportPriority.VeryHigh, "Fastest export — full parallel rendering plus elevated process priority. The whole machine may become unresponsive until it finishes."),
     };
 
     public AudioOptionsPanel()

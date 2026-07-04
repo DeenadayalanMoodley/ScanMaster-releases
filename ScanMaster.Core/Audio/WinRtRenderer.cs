@@ -15,6 +15,7 @@ namespace ScanMaster.Core.Audio;
 public sealed class WinRtRenderer : IAudioRenderer
 {
     private readonly SpeechSynthesizer _synth = new();
+    private string? _currentVoice;
 
     public string Engine => "winrt";
 
@@ -23,10 +24,14 @@ public sealed class WinRtRenderer : IAudioRenderer
         if (string.IsNullOrWhiteSpace(text)) return RenderedAudio.Empty(24000);
         ct.ThrowIfCancellationRequested();
 
-        if (!string.IsNullOrEmpty(voice))
+        // Cache the resolved voice like Sapi5Renderer does — AllVoices is a
+        // linear scan over every installed voice, and re-running it on every
+        // single block (thousands of times on a large book) when the voice
+        // hasn't changed is pure waste.
+        if (!string.IsNullOrEmpty(voice) && voice != _currentVoice)
         {
             var v = SpeechSynthesizer.AllVoices.FirstOrDefault(x => x.DisplayName == voice || x.Id == voice);
-            if (v is not null) _synth.Voice = v;
+            if (v is not null) { _synth.Voice = v; _currentVoice = voice; }
         }
         // SpeakingRate is a 1.0-normal multiplier; map from the caller's SAPI
         // scale (−10..+10, 0 = normal) instead of treating it as WPM — the

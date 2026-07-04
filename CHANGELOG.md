@@ -5,6 +5,39 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.44] - 2026-07-04
+
+### Added
+
+- **Parallel block rendering for audio export.** Blocks were previously
+  rendered strictly one at a time regardless of priority — "Normal" just
+  meant "no throttling," not "use available CPU." Now Normal renders
+  using about half your CPU cores, High/VeryHigh use all of them (VeryLow/
+  Low stay sequential, unchanged, since those tiers exist to keep the
+  machine responsive rather than go fast). Rendering happens in bounded
+  batches independent of book length, so a 584-page (or longer) book with
+  no heading structure still has bounded memory use, and output order is
+  always reconstructed to match the old sequential result exactly.
+  Supertonic's ONNX thread budget is divided across parallel workers to
+  avoid oversubscribing the CPU.
+- **Selectable log verbosity + timing instrumentation.** Preferences ▸
+  Advanced's debug-logging checkbox is now a 4-level combo: No logging /
+  Info (default) / Debug / Input-Output (verbose). Input/Output mode logs
+  per-block render timing, chapter totals, and segment-flush timing during
+  audio export, so a slow export can be diagnosed from `scanmaster.log`
+  instead of just looking stuck. The saved log level is now applied from
+  the very first line at startup (previously silently ignored until
+  Preferences was opened once in a session).
+
+### Fixed
+
+- `WinRtRenderer` re-scanned every installed voice on every single block
+  even when the voice hadn't changed (unlike `Sapi5Renderer`, which
+  already cached). Fixed — matters more now that it runs `Degree` times
+  concurrently.
+
+---
+
 ## [2.15.43] - 2026-07-02
 
 ### Fixed
