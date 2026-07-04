@@ -557,6 +557,15 @@ public partial class DocumentView : UserControl
                     _         => TextAlignment.Left,
                 };
 
+                // Invisible leading label for named (non-heading) styles —
+                // mirrors ScanMasterRichTextBox.BuildParagraph so the
+                // continuous view announces styles the same way the
+                // paginated editor does. See StyleLabelFor for why headings
+                // are excluded (already handled via the AutomationPeer).
+                var label = ScanMasterRichTextBox.StyleLabelFor(b.BlockKind, styleName);
+                if (label is not null)
+                    para.Inlines.Add(ScanMasterRichTextBox.MakeStyleLabelRun(label));
+
                 foreach (var run in b.Runs)
                 {
                     var wr = new System.Windows.Documents.Run(run.Text);

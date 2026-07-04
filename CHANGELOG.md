@@ -5,6 +5,27 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.45] - 2026-07-04
+
+### Fixed
+
+- **NVDA stopped announcing named paragraph styles** (Quote, Code, Title,
+  etc. — anything other than a heading or "Normal"). Root-caused to a
+  v2.11.8 regression: that release removed the invisible screen-reader-only
+  label ScanMaster prepends to each paragraph ("`<StyleName>. `") on the
+  reasoning that headings were already announced correctly via the
+  RichTextBox's `AutomationPeer` heading-level exposure — true for
+  headings, but WPF has no other mechanism to expose arbitrary named
+  styles to NVDA, so removing the label silently killed announcement for
+  everything that isn't a heading. Restored the label for non-heading
+  named styles in both the paginated editor
+  (`ScanMasterRichTextBox.BuildParagraph`) and the continuous view
+  (`DocumentView.BuildFlowParagraph`) — headings remain untouched (still
+  handled via the AutomationPeer only, avoiding the double-announcement
+  that the v2.11.8 fix originally addressed).
+
+---
+
 ## [2.15.44] - 2026-07-04
 
 ### Added

@@ -195,10 +195,14 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
 
     /// <summary>
     /// Updates the visual style indicator (status bar) when the caret enters a
-    /// paragraph with a different style/heading. The SPOKEN heading/style order is
-    /// handled separately by the invisible leading label in each paragraph (see
-    /// <see cref="MakeStyleLabelRun"/>), which NVDA reads before the text; this only
-    /// drives the on-screen indicator, so it is not announced via a live region.
+    /// paragraph with a different style/heading. The SPOKEN announcement is
+    /// handled separately: headings via the AutomationPeer's heading-level
+    /// exposure (WPF supports that natively, so no invisible label is needed
+    /// there — adding one would double-announce), named styles via the
+    /// invisible leading label in each paragraph (see <see cref="StyleLabelFor"/>,
+    /// <see cref="MakeStyleLabelRun"/>) since WPF has no UIA exposure for
+    /// arbitrary style names. This method only drives the on-screen
+    /// indicator, so it is not announced via a live region.
     /// </summary>
     private void MaybeAnnounceStyle(Paragraph para, string charStyle)
     {
@@ -472,6 +476,11 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         if (b.SpaceBefore > 0) para.Margin = new Thickness(para.Margin.Left, TwipsToWpf(b.SpaceBefore), para.Margin.Right, para.Margin.Bottom);
         if (b.SpaceAfter  > 0) para.Margin = new Thickness(para.Margin.Left, para.Margin.Top, para.Margin.Right, TwipsToWpf(b.SpaceAfter));
 
+        // Invisible leading label for named (non-heading) styles — see
+        // StyleLabelFor for why headings are excluded here.
+        var label = StyleLabelFor(b.BlockKind, b.Style);
+        if (label is not null) para.Inlines.Add(MakeStyleLabelRun(label));
+
         // Add inline runs
         foreach (var run in b.Runs)
             para.Inlines.Add(BuildRun(run));
@@ -479,10 +488,30 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         return para;
     }
 
+    /// <summary>Screen-reader label text to prepend as an invisible leading run
+    /// for a paragraph's named style, or null when no label is needed.
+    /// Headings are deliberately excluded — v2.11.5 originally labelled those
+    /// too ("Heading level N. "), but v2.11.8 removed it after finding NVDA
+    /// double-announced the heading (once from this label's literal text,
+    /// once from <see cref="ScanMasterRichTextBoxAutomationPeer.GetHeadingLevelCore"/>'s
+    /// UIA heading-level exposure, which headings alone have). That v2.11.8
+    /// fix over-corrected, though: named styles (Quote, Code, Title, etc.)
+    /// have NO UIA exposure in WPF's RichTextBox at all (unlike headings), so
+    /// removing their label silently killed style announcement for anything
+    /// that isn't a heading. Restored here for non-heading styles only —
+    /// "Normal"/no style needs no label, matching Word's behaviour of
+    /// reading body text bare.</summary>
+    internal static string? StyleLabelFor(Dom.BlockType kind, string? styleName)
+    {
+        if (kind == Dom.BlockType.Heading) return null;
+        if (string.IsNullOrEmpty(styleName) || styleName == "Normal") return null;
+        return styleName + ". ";
+    }
+
     /// <summary>Builds an invisible (transparent, ~zero-width) run carrying a
-    /// screen-reader-only label (currently used for image alt text in
-    /// <see cref="BuildImageBlock"/>). Tagged so <see cref="ExtractParagraph"/>
-    /// never round-trips it as document text.</summary>
+    /// screen-reader-only label — used for image alt text (<see cref="BuildImageBlock"/>)
+    /// and named-style announcement (<see cref="StyleLabelFor"/>). Tagged so
+    /// <see cref="ExtractParagraph"/> never round-trips it as document text.</summary>
     internal static System.Windows.Documents.Run MakeStyleLabelRun(string text)
         => new(text)
         {
