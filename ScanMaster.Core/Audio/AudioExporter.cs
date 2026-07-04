@@ -22,12 +22,19 @@
 //      only required once a single chapter needed multiple segments.
 //
 // Voice selection is supplied by the caller via a per-block resolver so this
-// class stays decoupled from the preferences database.
+// class stays decoupled from the preferences database. Every block's voice
+// is resolved up front, single-threaded, before any rendering starts — the
+// resolver may query PreferencesDb (per-style speech profiles), which holds
+// one shared SQLite connection; calling it from the parallel workers below
+// corrupted that connection under concurrent access.
 //
 // Throttling: AudioExportPriority on the options drives a PriorityTuning that
 // caps ONNX threads (Supertonic), ffmpeg -threads, and adds an inter-block
 // yield. Process / worker-thread priority are set by the caller wrapping the
-// Export() call.
+// Export() call. Supertonic gets exactly ONE shared renderer instance for
+// the whole export regardless of parallelism degree — see the field comment
+// on _sharedSupertonic for why (one instance per worker thread multiplied
+// its multi-GB model footprint and crashed a 16 GB machine outright).
 
 using System;
 using System.Collections.Concurrent;
@@ -90,6 +97,20 @@ public sealed class AudioExporter
     private const double HeadingPause   = 0.5;   // seconds of silence after a heading
     private const double ParagraphPause = 0.25;  // seconds of silence after a paragraph
 
+    // Supertonic loads several ONNX models per instance (hundreds of MB to a
+    // few GB). The parallel path below gives every other engine one instance
+    // per worker (cheap COM objects for SAPI5/WinRT) — doing the same for
+    // Supertonic multiplies that model footprint by Degree simultaneously,
+    // which crashed a 16 GB / 4-core machine outright (native OOM inside the
+    // ONNX allocator, hard enough to skip .NET's own exception handlers —
+    // confirmed by a log that ends mid-startup with no error ever recorded).
+    // So Supertonic gets exactly ONE shared instance for the whole export,
+    // regardless of Degree, serialized by _supertonicLock — its own render
+    // call is not safe to run concurrently anyway (EnsureLoaded mutates
+    // _tts/_style/_styleVoice with no synchronization of its own).
+    private IAudioRenderer? _sharedSupertonic;
+    private readonly object _supertonicLock = new();
+
     // Flush the in-memory PCM buffer to its own temp WAV segment once it
     // reaches this many samples, regardless of chapter boundaries. At the
     // default 24 kHz this is 10 minutes of audio (~57 MB of float samples) —
@@ -138,29 +159,40 @@ public sealed class AudioExporter
                 long chapterSamples = 0;
                 var samples = new List<float>();
 
+                // Resolve every block's voice up front, single-threaded. voiceFor
+                // (AudioExportSupport.BuildResolver, per-style-profile mode) queries
+                // PreferencesDb, which holds one shared SqliteConnection — calling it
+                // concurrently from the parallel batches below corrupted that
+                // connection's internal state under load, surfacing as sporadic,
+                // non-reproducible exceptions (including bare NullReferenceException)
+                // on large books. Precomputing removes all concurrent DB access and
+                // is a small speedup on top, since the lookup leaves the hot loop.
+                var voices = chapter.Blocks.Select(voiceFor).ToArray();
+
                 if (tuning.Degree <= 1)
                 {
                     // Sequential path — unchanged from pre-v2.15.44 behaviour.
                     // Kept byte-for-byte separate from the parallel path below
                     // rather than "batched with Degree=1" so VeryLow/Low (the
                     // throttled tiers) carry zero risk of behaviour drift.
-                    foreach (var block in chapter.Blocks)
+                    for (int bi = 0; bi < chapter.Blocks.Count; bi++)
                     {
+                        var block = chapter.Blocks[bi];
                         ct.ThrowIfCancellationRequested();
                         progress?.Report(new AudioExportProgress(done, totalBlocks, $"Rendering: {chapter.Title}"));
 
                         string text = ChapterPlanner.BlockText(block);
                         if (!string.IsNullOrWhiteSpace(text))
                         {
-                            var rv = voiceFor(block);
+                            var rv = voices[bi];
                             try
                             {
                                 RenderedAudio audio;
                                 using (AppLogger.TimeScope("Audio",
                                     $"Block {done} render ({rv.Engine}, {text.Length} chars)"))
                                 {
-                                    var renderer = GetRenderer(renderers, rv.Engine, tuning.OnnxThreads);
-                                    audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
+                                    audio = RenderBlock(renderers, rv.Engine, rv.Voice, rv.Rate, rv.Volume,
+                                        text, tuning.OnnxThreads, ct);
                                 }
                                 if (audio.Samples.Length > 0)
                                     samples.AddRange(WavCodec.Resample(audio.Samples, audio.SampleRate, _rate));
@@ -209,8 +241,6 @@ public sealed class AudioExporter
                     var blocks = chapter.Blocks;
                     int n = blocks.Count;
                     int batchSize = Math.Clamp(tuning.Degree * 4, 32, 256);
-                    int perWorkerOnnxThreads = Math.Max(1,
-                        (tuning.OnnxThreads == 0 ? Environment.ProcessorCount : tuning.OnnxThreads) / tuning.Degree);
 
                     for (int batchStart = 0; batchStart < n; batchStart += batchSize)
                     {
@@ -239,15 +269,15 @@ public sealed class AudioExporter
                                             continue;
                                         }
 
-                                        var rv = voiceFor(block);
+                                        var rv = voices[i];
                                         try
                                         {
                                             RenderedAudio audio;
                                             using (AppLogger.TimeScope("Audio",
                                                 $"Block {i} render ({rv.Engine}, {text.Length} chars)"))
                                             {
-                                                var renderer = GetRenderer(localRenderers, rv.Engine, perWorkerOnnxThreads);
-                                                audio = renderer.Render(text, rv.Voice, rv.Rate, rv.Volume, ct);
+                                                audio = RenderBlock(localRenderers, rv.Engine, rv.Voice, rv.Rate, rv.Volume,
+                                                    text, tuning.OnnxThreads, ct);
                                             }
                                             float[] resampled = audio.Samples.Length > 0
                                                 ? WavCodec.Resample(audio.Samples, audio.SampleRate, _rate)
@@ -323,6 +353,8 @@ public sealed class AudioExporter
         finally
         {
             foreach (var r in renderers.Values) r.Dispose();
+            _sharedSupertonic?.Dispose();
+            _sharedSupertonic = null;
             foreach (var f in tempFiles) TryDelete(f);
         }
     }
@@ -482,6 +514,27 @@ public sealed class AudioExporter
             cache[engine] = r;
         }
         return r;
+    }
+
+    /// <summary>Renders one block, routing Supertonic through the single
+    /// shared/locked instance (see the field comment on <see cref="_sharedSupertonic"/>)
+    /// and every other engine through the caller's renderer cache as before.
+    /// <paramref name="onnxThreads"/> is only used the first time Supertonic
+    /// is requested — pass the full (undivided) budget, since only one
+    /// instance ever exists regardless of how many workers call this.</summary>
+    private RenderedAudio RenderBlock(Dictionary<string, IAudioRenderer> cache,
+        string engine, string? voice, int rate, int volume, string text, int onnxThreads, CancellationToken ct)
+    {
+        if (string.Equals(engine, "supertonic", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_supertonicLock)
+            {
+                _sharedSupertonic ??= AudioRendererFactory.Create(engine, onnxThreads);
+                return _sharedSupertonic.Render(text, voice, rate, volume, ct);
+            }
+        }
+        var renderer = GetRenderer(cache, engine, onnxThreads);
+        return renderer.Render(text, voice, rate, volume, ct);
     }
 
     private static FfmpegEncoder MakeEncoder(int? maxThreads)

@@ -5,6 +5,33 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.46] - 2026-07-04
+
+### Fixed
+
+- **Audio export could fail with a bare "Object reference not set to an
+  instance of an object"** when using an active per-style speech profile.
+  The v2.15.44 parallel-rendering change resolved each block's voice by
+  calling the caller's resolver from multiple worker threads at once; when
+  a per-style profile is active, that resolver queries `PreferencesDb`,
+  which holds a single shared SQLite connection — concurrent access
+  corrupted it sporadically. Every block's voice is now resolved up front,
+  single-threaded, before rendering starts, removing all concurrent
+  database access.
+- **Audio export could crash the whole application outright** on
+  lower-spec machines (confirmed on a 16 GB / Core i5 machine) when using
+  the Supertonic engine. Parallel rendering gave every engine one renderer
+  instance per worker thread — cheap for SAPI5/WinRT, but Supertonic loads
+  several ONNX models per instance (hundreds of MB to a few GB), so
+  multiple concurrent instances exhausted memory and crashed hard enough
+  to bypass .NET's own exception handling entirely (confirmed via a log
+  that ended mid-startup with no error ever recorded). Supertonic now uses
+  exactly one shared, lock-serialized renderer instance for the whole
+  export regardless of parallelism degree; SAPI5/WinRT keep full per-worker
+  parallelism.
+
+---
+
 ## [2.15.45] - 2026-07-04
 
 ### Fixed
