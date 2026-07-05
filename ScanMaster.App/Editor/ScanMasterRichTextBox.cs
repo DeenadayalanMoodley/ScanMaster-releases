@@ -180,8 +180,10 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     }
 
     // Raised when the caret moves into a paragraph with a different style.
-    // Consumers (e.g. DocumentView) should update an accessible live region.
-    public event Action<string>? StyleAtCaretChanged;
+    // Second argument is true for headings (already announced natively via
+    // the AutomationPeer's heading-level exposure; consumers should not also
+    // raise a UIA notification for those, or headings get double-announced).
+    public event Action<string, bool>? StyleAtCaretChanged;
 
     private void OnSelectionChanged(object sender, RoutedEventArgs e)
     {
@@ -194,15 +196,17 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
     }
 
     /// <summary>
-    /// Updates the visual style indicator (status bar) when the caret enters a
-    /// paragraph with a different style/heading. The SPOKEN announcement is
-    /// handled separately: headings via the AutomationPeer's heading-level
-    /// exposure (WPF supports that natively, so no invisible label is needed
-    /// there — adding one would double-announce), named styles via the
-    /// invisible leading label in each paragraph (see <see cref="StyleLabelFor"/>,
-    /// <see cref="MakeStyleLabelRun"/>) since WPF has no UIA exposure for
-    /// arbitrary style names. This method only drives the on-screen
-    /// indicator, so it is not announced via a live region.
+    /// Updates the visual style indicator (status bar) and raises
+    /// <see cref="StyleAtCaretChanged"/> when the caret enters a paragraph
+    /// with a different style/heading. Headings are already announced
+    /// natively via the AutomationPeer's heading-level exposure (WPF supports
+    /// that directly), so consumers of the event skip raising a UIA
+    /// notification for those to avoid double-announcing. Named styles have
+    /// no such native UIA exposure — consumers raise a UIA notification for
+    /// those (see <see cref="MainWindow"/>'s wiring of this event). The
+    /// invisible leading label per paragraph (see <see cref="StyleLabelFor"/>,
+    /// <see cref="MakeStyleLabelRun"/>) is a separate mechanism that only
+    /// covers Say-All/virtual-buffer reading order, not caret navigation.
     /// </summary>
     private void MaybeAnnounceStyle(Paragraph para, string charStyle)
     {
@@ -226,7 +230,7 @@ public class ScanMasterRichTextBox : RichTextBox, IHeadingLevelHost
         if (!string.IsNullOrEmpty(charStyle))
             announcement += $", {charStyle}";
 
-        StyleAtCaretChanged?.Invoke(announcement);
+        StyleAtCaretChanged?.Invoke(announcement, level > 0);
     }
 
     // PreviewKeyDown tunnels from Window → this control, so it fires before

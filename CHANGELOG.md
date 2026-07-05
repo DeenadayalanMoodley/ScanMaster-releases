@@ -5,6 +5,36 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.15.47] - 2026-07-06
+
+### Fixed
+
+- **NVDA still didn't announce named styles while navigating with arrow
+  keys**, even with "report style changes" enabled. The v2.15.45 fix
+  correctly restored the invisible per-paragraph style label, but that
+  label is only ever spoken by NVDA in Say-All mode, not during ordinary
+  caret navigation, which relies on an explicit UIA notification. Named
+  style changes now raise a UIA notification directly (the same
+  `RaiseNotificationEvent` mechanism already used for the global spacebar
+  fix), so NVDA speaks the style immediately as the caret moves. Headings
+  are unaffected (still announced natively via heading-level exposure, no
+  double-announcement).
+- **Ctrl+Shift+S "Apply Style" combo did nothing on Enter.** Arrowing to a
+  style in the open dropdown and pressing Enter closed the dropdown but
+  never applied the style or returned focus to the editor — WPF's
+  `ComboBox` swallows Enter internally while its dropdown is open, before
+  the app's own key handler ever saw it. The handler now runs on
+  `PreviewKeyDown` (tunnelling, so it gets first refusal) instead of the
+  bubbling `KeyDown`, and reliably applies the selected style and returns
+  focus to the document.
+- **Word count in the status bar didn't reset when switching or closing
+  documents** — it only updated on the next keystroke, so opening a new
+  document after a large one showed the old document's stale count until
+  you typed. The count now recomputes immediately whenever the active
+  document tab changes.
+
+---
+
 ## [2.15.46] - 2026-07-04
 
 ### Fixed

@@ -482,7 +482,7 @@
                       IsTextSearchEnabled="True"
                       AutomationProperties.Name="Style"
                       SelectionChanged="StyleCombo_SelectionChanged"
-                      KeyDown="StyleCombo_KeyDown" />
+                      PreviewKeyDown="StyleCombo_KeyDown" />
             <Separator />
             <TextBlock VerticalAlignment="Center" Margin="4,0">Zoom:</TextBlock>
             <ComboBox x:Name="ZoomCombo" Width="70" IsEditable="True"
@@ -591,10 +591,14 @@
                 </StatusBarItem>
                 <Separator />
                 <StatusBarItem Focusable="True">
-                    <!-- LiveSetting is Off: the spoken heading/style now leads the line
-                         via an invisible label in the editor (Word order). A live region
-                         here would re-announce the style AFTER the caret line is read.
-                         The value is still reported on demand by NVDA+End. -->
+                    <!-- LiveSetting stays Off deliberately: WPF live regions fire
+                         inconsistently across AT, so the spoken announcement is
+                         instead raised explicitly via AnnounceToScreenReader
+                         (UIA notification, see AddTab's StyleAtCaretChanged
+                         handler in MainWindow.xaml.cs) for named styles, and by
+                         NVDA's native heading-level exposure for headings. This
+                         TextBlock's Text is still updated so NVDA+End can read
+                         the current style on demand. -->
                     <TextBlock x:Name="StatusStyle" Text="Normal"
                                AutomationProperties.LiveSetting="Off" />
                 </StatusBarItem>

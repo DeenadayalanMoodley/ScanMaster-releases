@@ -65,8 +65,9 @@ public partial class DocumentView : UserControl
     public bool IsContinuous              => _continuous;
 
     /// <summary>Fired when the caret moves into a paragraph with a new style.
-    /// Argument is the announcement string, e.g. "Heading level 1" or "Normal".</summary>
-    public event Action<string>? StyleAtCaretChanged;
+    /// First argument is the announcement string, e.g. "Heading level 1" or
+    /// "Normal"; second is true for headings (already announced natively).</summary>
+    public event Action<string, bool>? StyleAtCaretChanged;
 
     public void SetContinuous(bool continuous)
     {
@@ -170,7 +171,7 @@ public partial class DocumentView : UserControl
 
         // Forward the editor's style-at-caret event to any subscriber
         // (MainWindow will attach the live-region announcer here).
-        DocEditor.StyleAtCaretChanged += a => StyleAtCaretChanged?.Invoke(a);
+        DocEditor.StyleAtCaretChanged += (a, isHeading) => StyleAtCaretChanged?.Invoke(a, isHeading);
 
         LoadCurrentPage();
     }

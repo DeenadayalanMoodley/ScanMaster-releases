@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -1357,7 +1358,15 @@ public partial class MainWindow : Window
         view.Editor.PreviewKeyDown   += Editor_SpeechNavKeyDown;
         view.Editor.ContextMenu       = BuildEditorContextMenu(view.Editor);
 
-        view.StyleAtCaretChanged += announcement => StatusStyle.Text = announcement;
+        view.StyleAtCaretChanged += (announcement, isHeading) =>
+        {
+            StatusStyle.Text = announcement;
+            // Headings are already announced natively via the AutomationPeer's
+            // heading-level exposure — raising a notification here too would
+            // double-announce them. Named styles have no such exposure, so
+            // NVDA needs an explicit UIA notification to speak the change.
+            if (!isHeading) AnnounceToScreenReader(view.Editor, announcement);
+        };
 
         var header = new TabItemHeader(model);
         var item   = new TabItem { Header = header, Content = view };
@@ -4361,6 +4370,7 @@ public partial class MainWindow : Window
         RefreshPageSidebar();
         RefreshOutlinePanel();
         RefreshStylesPane();
+        UpdateWordCountStatus();
         // Newly-active editor inherits browse-mode state (read-only when on).
         ApplyBrowseModeToActiveEditor();
         var para = ActiveEditor?.CaretPosition?.Paragraph;
@@ -4425,7 +4435,15 @@ public partial class MainWindow : Window
         if (ActiveView?.IsLoadingPage != true)
             ActiveModel?.MarkDirty();
         UpdateTitle();
-        // Update word count in status bar (lightweight estimate from current page)
+        UpdateWordCountStatus();
+    }
+
+    /// <summary>Updates the status-bar word count from the active editor's
+    /// current page (lightweight estimate, not the async full-document count
+    /// from ShowWordCount()). Called on text change AND on tab switch/close so
+    /// the count never lingers from a document that's no longer active.</summary>
+    private void UpdateWordCountStatus()
+    {
         if (ActiveEditor is { } ed)
         {
             var text = new System.Windows.Documents.TextRange(
@@ -4433,6 +4451,10 @@ public partial class MainWindow : Window
             var wc = text.Split(new[] { ' ', '\t', '\n', '\r' },
                 StringSplitOptions.RemoveEmptyEntries).Length;
             StatusWords.Text = $"{wc} word{(wc == 1 ? "" : "s")}";
+        }
+        else
+        {
+            StatusWords.Text = "0 words";
         }
     }
 
@@ -4450,6 +4472,29 @@ public partial class MainWindow : Window
             ApplyNamedStyle((StyleCombo.SelectedItem as string) ?? StyleCombo.Text);
             ActiveEditor?.Focus();
             e.Handled = true;
+        }
+    }
+
+    /// <summary>Raises a UIA notification so NVDA speaks <paramref name="text"/>
+    /// immediately, independent of any visual live region. Same pattern as
+    /// App.xaml.cs's global spacebar announcement — WPF's RichTextBox has no
+    /// UIA exposure for arbitrary named styles, so this is the only reliable
+    /// way to get NVDA to speak a style change during caret navigation.</summary>
+    private static void AnnounceToScreenReader(UIElement element, string text)
+    {
+        try
+        {
+            var peer = UIElementAutomationPeer.FromElement(element)
+                    ?? UIElementAutomationPeer.CreatePeerForElement(element);
+            peer?.RaiseNotificationEvent(
+                AutomationNotificationKind.Other,
+                AutomationNotificationProcessing.MostRecent,
+                text,
+                "editor.style");
+        }
+        catch
+        {
+            // RaiseNotificationEvent throws on Windows < 10 1809 — swallow.
         }
     }
 
