@@ -239,6 +239,7 @@ public partial class MainWindow : Window
     public ICommand OcrPageCommand          { get; }
     public ICommand OcrAllCommand           { get; }
     public ICommand OcrLanguageManagerCommand { get; }
+    public ICommand PluginManagerCommand    { get; }
     // Tools
     public ICommand SpellCheckCommand       { get; }
     public ICommand GrammarCommand          { get; }
@@ -454,6 +455,7 @@ public partial class MainWindow : Window
         OcrPageCommand          = Cmd(_ => OcrCurrentPage());
         OcrAllCommand           = Cmd(_ => OcrAllPages());
         OcrLanguageManagerCommand= Cmd(_ => ShowOcrLanguageManager());
+        PluginManagerCommand    = Cmd(_ => ShowPluginManager());
         // Tools
         SpellCheckCommand       = Cmd(_ => ShowSpellCheck());
         GrammarCommand          = Cmd(_ => ShowGrammarCheck());
@@ -3367,6 +3369,12 @@ public partial class MainWindow : Window
         dlg.ShowDialog();
     }
 
+    private void ShowPluginManager()
+    {
+        var dlg = new PluginManagerDialog { Owner = this };
+        dlg.ShowDialog();
+    }
+
     // -----------------------------------------------------------------
     // Tools — dictionary lookup
     // -----------------------------------------------------------------
@@ -3793,6 +3801,7 @@ public partial class MainWindow : Window
         ["scan.at_end"]               = ScanAtEndCommand,
         ["scan.before"]               = ScanBeforeCommand,
         ["scan.ocr_languages"]        = OcrLanguageManagerCommand,
+        ["tools.plugin_manager"]      = PluginManagerCommand,
         ["scan.recognize"]            = RecognizeOnlyCommand,
         ["scan.scan_and_recognize"]   = ScanAndRecognizeCommand,
         ["scan.scan_only"]            = ScanOnlyCommand,

@@ -217,6 +217,7 @@ public static class FeatureRegistry
         new FeatureDefinition("tools.clips_insert",      "",  "Insert clip",          "Tools"),
         new FeatureDefinition("tools.clips_manage",      "",  "Manage clips",         "Tools"),
         new FeatureDefinition("tools.ai_assistant",      "",  "AI Assistant",         "Tools"),
+        new FeatureDefinition("tools.plugin_manager",    "",  "Plugin Manager",       "Tools"),
 
         // Additions catching up with recent menu additions (2026-06-30 → 2026-07-01):
         new FeatureDefinition("file.batch_document_convert", "", "Batch document convert",     "File"),

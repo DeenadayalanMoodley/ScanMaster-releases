@@ -8,13 +8,13 @@
     for each LFS-tracked file, the content SHA-256 that Hugging Face stores as the
     blob OID. This does NOT download the files (~415 MB) — it reads metadata only.
 
-    Paste the emitted block into SupertonicModelDownloader.ExpectedSha256 so that
+    Paste the emitted block into AddonCatalog.BuildSupertonic()'s file list so that
     every future download is verified against a hash captured here, out-of-band
     from the live download. Re-run after intentionally updating the models.
 
 .PARAMETER Repo
-    Hugging Face repo id. Default: Supertone/supertonic-3 (matches BaseUrl in
-    SupertonicModelDownloader.cs).
+    Hugging Face repo id. Default: Supertone/supertonic-3 (matches
+    SupertonicBaseUrl in AddonCatalog.cs).
 
 .PARAMETER Ref
     Git ref / branch. Default: main.
@@ -35,7 +35,7 @@ Write-Host "Querying $api ..." -ForegroundColor Cyan
 
 $entries = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "ScanMaster-pin" }
 
-# Only the files SupertonicModelDownloader actually fetches.
+# Only the files AddonCatalog's Supertonic entry actually fetches.
 $wanted = @(
     "onnx/duration_predictor.onnx", "onnx/text_encoder.onnx",
     "onnx/vector_estimator.onnx",   "onnx/vocoder.onnx",
@@ -60,5 +60,5 @@ foreach ($path in $wanted) {
 }
 
 Write-Host ""
-Write-Host "// Paste into SupertonicModelDownloader.ExpectedSha256:" -ForegroundColor Green
+Write-Host "// Paste into AddonCatalog.BuildSupertonic():" -ForegroundColor Green
 $lines | ForEach-Object { Write-Output $_ }

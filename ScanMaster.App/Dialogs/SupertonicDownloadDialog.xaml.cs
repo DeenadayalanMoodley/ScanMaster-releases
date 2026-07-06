@@ -1,8 +1,9 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
-using ScanMaster.Core.Speech;
+using ScanMaster.Core.Addons;
 
 namespace ScanMaster.App.Dialogs;
 
@@ -23,16 +24,17 @@ public partial class SupertonicDownloadDialog : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        var progress = new Progress<SupertonicDownloadProgress>(p =>
+        var addon = AddonCatalog.Find("supertonic")!;
+        var progress = new Progress<AddonDownloadProgress>(p =>
         {
-            FileLabel.Text    = $"[{p.FileIndex}/{p.TotalFiles}] {p.FileName}  ({p.FilePct:F0}%)";
+            FileLabel.Text    = $"[{p.FileIndex}/{p.TotalFiles}] {Path.GetFileName(p.FileName)}  ({p.FilePct:F0}%)";
             OverallBar.Value  = p.OverallPct;
             AutomationProperties.SetHelpText(OverallBar, $"{p.OverallPct:F0}% complete");
         });
 
         try
         {
-            await SupertonicModelDownloader.DownloadAsync(progress, _cts.Token);
+            await AddonManager.InstallAsync(addon, progress, _cts.Token);
             DownloadSucceeded = true;
             DialogResult = true;
         }

@@ -1,5 +1,43 @@
 # Plan — v2.16 Piper + Kokoro neural TTS engines
 
+> **Update (v2.16.0, shipped)**: the plan below is superseded in three ways.
+>
+> 1. The "Voice Manager dialog" in Phase 3 became a generic **Plugin
+>    Manager** (`ScanMaster.App/Dialogs/PluginManagerDialog.xaml`, `Tools ▸
+>    Plugin Manager…`) driven by `ScanMaster.Core/Addons/AddonCatalog.cs` +
+>    `AddonManager.cs` — built to be expandable beyond speech engines, not
+>    speech-specific.
+> 2. **Supertonic is now also a Plugin Manager download** (removed from the
+>    installer entirely, ~415 MB), converted using the exact download/verify
+>    pattern this plan already called for, and end-to-end tested against a
+>    real download.
+> 3. **Kokoro's model files are downloadable today** (`kokoro-v1.0.onnx` +
+>    `voices-v1.0.bin`, mirrored via `thewh1teagle/kokoro-onnx`'s GitHub
+>    releases since huggingface.co itself wasn't reachable from the build
+>    sandbox — both files were downloaded and hashed directly to pin real
+>    SHA-256 values, and the whole download/verify/remove flow was exercised
+>    end-to-end against these live URLs, not just reviewed by eye). **But no
+>    engine consumes them yet** — this is the more important finding:
+>    Kokoro's raw ONNX model expects phoneme ids, not text, and its own
+>    maintainers point to the "misaki" G2P package or espeak-ng for that.
+>    ScanMaster has no phonemizer wired in. That's a real, separate
+>    integration task independent of internet access — comparable in scope
+>    to Piper's native-library problem — not something that unblocks itself
+>    once the model file is on disk. No `KokoroEngine`/`KokoroInference` was
+>    written for this reason.
+>
+> Piper is unaffected by the above and still blocked purely on tooling: no
+> CMake/MSVC on the build machine to compile `libpiper.dll` (Phase 1).
+> `PiperInterop.cs` (P/Invoke bindings transcribed from the real `piper.h`)
+> exists but is unused — no `PiperEngine` was written against it, since an
+> untested `ISpeechEngine` implementation with this much behavior
+> (word-boundary events, styled-block chunking) would be worse than not
+> shipping one. Note Piper's native library bundles its own phonemization
+> (espeak-ng) internally — once built, Piper's C# integration is actually
+> simpler than Kokoro's, which needs ScanMaster to phonemize text itself.
+> Phases below are otherwise still the intended path once a session has the
+> native toolchain and (for Kokoro) a phonemizer strategy.
+
 > User scope decisions (recorded so we don't re-litigate next session):
 > - **License**: Kokoro (Apache-2.0) ships *inside* the installer. Piper
 >   (GPLv3) is an *optional download* triggered from a Voice Manager dialog

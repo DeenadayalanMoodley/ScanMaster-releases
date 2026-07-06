@@ -5,6 +5,37 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.16.0] - 2026-07-06
+
+### Added
+
+- **Plugin Manager** (`Tools ▸ Plugin Manager…`): a new, generic dialog for
+  downloading optional speech engines instead of bundling everything in the
+  installer. Built to be expandable to non-speech addon categories later.
+- **Supertonic Neural TTS is now a Plugin Manager download** instead of an
+  installer component — the installer and portable zip are both ~415 MB
+  smaller. The existing "download Supertonic" prompt in Preferences ▸
+  Speech still works, now routed through the same shared download code.
+- Kokoro's model files can be downloaded via the Plugin Manager as a first
+  step toward future Kokoro support. This does not add a working voice yet
+  — see Known limitations below.
+
+### Changed
+
+- Supertonic's model-download logic moved from a one-off downloader class
+  into a generic, reusable addon-install framework
+  (`ScanMaster.Core/Addons`), shared by every current and future
+  downloadable engine.
+
+### Known limitations
+
+- Kokoro and Piper are listed in the Plugin Manager but not yet functional.
+  Kokoro needs a text-to-phoneme step (misaki or espeak-ng) that isn't
+  wired into ScanMaster yet; Piper needs a native library that isn't built
+  yet. Both are tracked for a future release.
+
+---
+
 ## [2.15.47] - 2026-07-06
 
 ### Fixed

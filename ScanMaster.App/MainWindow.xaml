@@ -419,6 +419,8 @@
                 <Separator />
                 <MenuItem Header="Scanner _Diagnostics…" Command="{Binding ScannerDiagnosticsCommand}"
                           AutomationProperties.Name="Scanner Diagnostics tool" />
+                <MenuItem Header="_Plugin Manager…"    Command="{Binding PluginManagerCommand}"
+                          AutomationProperties.Name="Plugin Manager — download optional speech engines" />
                 <Separator />
                 <MenuItem Header="_Keyboard Manager…"  Command="{Binding KeyboardManagerCommand}"  />
                 <MenuItem Header="_Preferences…"       Command="{Binding PreferencesCommand}"      />

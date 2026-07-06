@@ -13,7 +13,7 @@
 ; build-release.ps1 output; PaddleOCR ships no models by default.
 
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.15.47"
+#define MyAppVersion "2.16.0"
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"
@@ -77,10 +77,11 @@ Name: "custom"; Description: "Custom installation"; Flags: iscustom
 Name: "core"; Description: "ScanMaster Application (required)"; Types: full standard compact custom; Flags: fixed
 Name: "core\help"; Description: "Help Files"; Types: full standard compact custom; Flags: fixed
 
-; -- Supertonic Neural TTS -------------------------------------------------
-Name: "supertonic"; Description: "Supertonic Neural TTS - offline neural voices (~394 MB)"; Types: full
-Name: "supertonic\models"; Description: "ONNX voice models"; Types: full; Flags: fixed
-Name: "supertonic\styles"; Description: "Voice styles (5 female + 5 male)"; Types: full; Flags: fixed
+; -- Supertonic Neural TTS is no longer an installer component. It's a
+;    ~415 MB Plugin Manager download (Tools > Plugin Manager) as of v2.16.0
+;    — see AddonCatalog.cs. The native ORT runtime DLL is still bundled via
+;    the "core" component ([Files] section) so the engine works as soon as
+;    a Plugin Manager download completes, with no separate runtime install.
 
 ; -- PaddleOCR (NuGet-based, models auto-download) -------------------------
 Name: "paddleocr"; Description: "PaddleOCR Engine - high-accuracy OCR (all language models bundled, ~500 MB)"; Types: full
@@ -364,20 +365,19 @@ Source: "{#DistDir}\ScanMaster.exe"; DestDir: "{app}"; Components: core; Flags: 
 Source: "{#DistDir}\ScanMaster.UpdateHelper.exe"; DestDir: "{app}"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
 
 ; --- Main application (app\) ---
-; Excludes Supertonic ONNX/styles (handled separately as optional component)
+; Supertonic's ONNX models/voice styles (~415 MB) are never bundled — as of
+; v2.16.0 Supertonic is a Plugin Manager download (Tools > Plugin Manager),
+; not an installer component. The small native ORT runtime DLL (~12 MB) is
+; still bundled unconditionally below since it has no download URL of its
+; own (it's a build output, not a Hugging Face asset) and the engine needs
+; it present before a Plugin Manager download can even run.
 Source: "{#DistDir}\app\*"; DestDir: "{app}\app"; Components: core; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "speech\supertonic\onnx\*,speech\supertonic\voice_styles\*,*.log"
 
 ; --- Help files ---
 Source: "{#DistDir}\help\*"; DestDir: "{app}\help"; Components: core\help; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; --- Supertonic: native DLLs (always with supertonic) ---
-Source: "{#DistDir}\app\speech\supertonic\native\*"; DestDir: "{app}\app\speech\supertonic\native"; Components: supertonic; Flags: ignoreversion skipifsourcedoesntexist
-
-; --- Supertonic: ONNX models ---
-Source: "{#DistDir}\app\speech\supertonic\onnx\*"; DestDir: "{app}\app\speech\supertonic\onnx"; Components: supertonic\models; Flags: ignoreversion skipifsourcedoesntexist
-
-; --- Supertonic: Voice styles ---
-Source: "{#DistDir}\app\speech\supertonic\voice_styles\*"; DestDir: "{app}\app\speech\supertonic\voice_styles"; Components: supertonic\styles; Flags: ignoreversion skipifsourcedoesntexist
+; --- Supertonic: native ORT runtime DLL (always bundled, see note above) ---
+Source: "{#DistDir}\app\speech\supertonic\native\*"; DestDir: "{app}\app\speech\supertonic\native"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
 
 ; --- Tesseract OCR (engine binaries + config) ---
 Source: "{#DistDir}\tools\tesseract\tesseract.exe"; DestDir: "{app}\tools\tesseract"; Components: tesseract; Flags: ignoreversion
