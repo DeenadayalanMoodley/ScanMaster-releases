@@ -46,7 +46,7 @@ public partial class SupertonicDownloadDialog : Window
         catch (Exception ex)
         {
             MessageBox.Show(
-                $"Download failed:\n{ex.Message}",
+                $"Download failed:\n{PluginManagerDialog.DescribeException(ex)}",
                 "Supertonic Download",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);

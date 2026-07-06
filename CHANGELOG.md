@@ -5,6 +5,21 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.16.1] - 2026-07-06
+
+### Fixed
+
+- **Supertonic download failed with "The SSL connection could not be
+  established"** on networks that block `huggingface.co` (confirmed via a
+  user report — the site was unreachable even from a web browser on their
+  machine, not just ScanMaster). Supertonic's model files now download
+  from a GitHub-hosted mirror instead, verified byte-identical to the
+  original via the same pinned SHA-256 hashes. Also: download-failure error
+  dialogs (Plugin Manager and the Preferences ▸ Speech download prompt) now
+  show the actual underlying error instead of a generic, unhelpful message.
+
+---
+
 ## [2.16.0] - 2026-07-06
 
 ### Added

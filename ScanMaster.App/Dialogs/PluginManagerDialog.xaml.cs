@@ -137,7 +137,7 @@ public partial class PluginManagerDialog : Window
         catch (Exception ex)
         {
             row.Status = AddonStatus.Error;
-            MessageBox.Show(this, $"Download failed:\n{ex.Message}", "Plugin Manager",
+            MessageBox.Show(this, $"Download failed:\n{DescribeException(ex)}", "Plugin Manager",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
@@ -177,4 +177,33 @@ public partial class PluginManagerDialog : Window
     }
 
     private void CancelDownload_Click(object sender, RoutedEventArgs e) => _cts?.Cancel();
+
+    /// <summary>Walks the full exception chain so SSL/TLS failures — which
+    /// .NET reports as a generic "The SSL connection could not be
+    /// established, see inner exception." with the actually-useful reason
+    /// buried one or two levels down — show something a user (or a support
+    /// request) can act on, plus a pointed hint for that specific case.</summary>
+    internal static string DescribeException(Exception ex)
+    {
+        var messages = new System.Collections.Generic.List<string>();
+        var cur = ex;
+        while (cur is not null)
+        {
+            if (messages.Count == 0 || cur.Message != messages[^1])
+                messages.Add(cur.Message);
+            cur = cur.InnerException;
+        }
+        var text = string.Join("\n→ ", messages);
+
+        bool looksLikeTls = ex is System.Net.Http.HttpRequestException ||
+            messages.Exists(m => m.Contains("SSL", StringComparison.OrdinalIgnoreCase) ||
+                                  m.Contains("TLS", StringComparison.OrdinalIgnoreCase));
+        if (looksLikeTls)
+            text += "\n\nThis usually means something between this PC and the download " +
+                    "server is interfering with the secure connection — a corporate firewall, " +
+                    "antivirus HTTPS scanning, an out-of-date Windows certificate store, or a " +
+                    "blocked/filtered site. Try opening the download URL in a web browser on " +
+                    "this machine to see if it's reachable at all.";
+        return text;
+    }
 }
