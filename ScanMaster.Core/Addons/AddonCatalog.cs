@@ -1,16 +1,12 @@
-// Static catalog of known addons for the Plugin Manager. Supertonic is the
-// first fully-functional entry (converted from a bundled installer
-// component to an on-demand download in v2.16.0). Kokoro's model/voice
-// files are real, verified, downloadable assets (mirrored via GitHub
-// releases, see BuildKokoro) — but no ISpeechEngine consumes them yet: raw
-// Kokoro ONNX inference requires phonemizing text (the model expects
-// phoneme ids, not raw characters), and its own maintainers recommend the
-// "misaki" G2P package or espeak-ng for that — neither is wired into
-// ScanMaster. That's a separate, real integration task (comparable in size
-// to Piper's native-library problem), not something a model download
-// unblocks by itself. Piper is a NotAvailable placeholder — it requires a
-// separately-built native library (see PiperInterop.cs) that doesn't exist
-// in this build.
+// Static catalog of known addons for the Plugin Manager. Supertonic and
+// Kokoro are both fully-functional entries (converted from/never-bundled
+// installer components to on-demand downloads). Kokoro's phonemizer is a
+// from-scratch C# port of misaki's English G2P (ScanMaster.Core.Speech.
+// Kokoro — see KokoroG2P.cs for what's faithfully ported vs. approximated)
+// bundled with the app; only the ~354 MB ONNX model + voice styles are the
+// separate download here. Piper is a NotAvailable placeholder — it
+// requires a separately-built native library (see PiperInterop.cs) that
+// doesn't exist in this build.
 
 using System;
 using System.Collections.Generic;
@@ -115,10 +111,6 @@ public static class AddonCatalog
         // downloaded and hashed directly to pin these values (not guessed):
         // kokoro-v1.0.onnx 325,532,387 bytes, voices-v1.0.bin 28,214,398
         // bytes, confirmed 2026-07-06.
-        //
-        // Downloading these files does NOT make Kokoro speak yet — see the
-        // class-level comment above. No ISpeechEngine reads them until a
-        // phonemizer (misaki or espeak-ng) is wired into ScanMaster.
         const string baseUrl =
             "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/";
 
@@ -134,10 +126,10 @@ public static class AddonCatalog
             Id: "kokoro",
             DisplayName: "Kokoro Neural TTS",
             Category: AddonCategory.SpeechEngine,
-            Description: "Model files only, for now — downloading these does not add a " +
-                         "working voice yet. Kokoro needs its own phonemizer wired into " +
-                         "ScanMaster before an engine can use them; that integration is " +
-                         "planned for a future release.",
+            Description: "Offline neural voices, 54 voices across US/GB English and other " +
+                         "languages (English fully supported; other languages use the " +
+                         "underlying model's own phonemes and are unverified). Downloads on " +
+                         "demand instead of shipping in the installer.",
             RootDir: Path.Combine("speech", "kokoro"),
             Files: files,
             EstimatedBytes: 325_532_387L + 28_214_398L);

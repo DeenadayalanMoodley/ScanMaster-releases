@@ -1,12 +1,12 @@
-<Window x:Class="ScanMaster.App.Dialogs.SupertonicDownloadDialog"
+<Window x:Class="ScanMaster.App.Dialogs.AddonDownloadDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Downloading Supertonic Models" Width="480" Height="200"
+        Title="Downloading" Width="480" Height="200"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
         ShowInTaskbar="False"
-        AutomationProperties.Name="Downloading Supertonic models dialog">
+        AutomationProperties.Name="Downloading addon dialog">
     <StackPanel Margin="16">
-        <TextBlock Text="Downloading Supertonic models from Hugging Face (~415 MB)…"
+        <TextBlock x:Name="IntroText" Text="Downloading…"
                    TextWrapping="Wrap" Margin="0,0,0,12"/>
 
         <TextBlock x:Name="FileLabel" Text="Starting…"

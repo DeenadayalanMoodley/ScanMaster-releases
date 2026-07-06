@@ -8,23 +8,31 @@ using ScanMaster.Core.Addons;
 namespace ScanMaster.App.Dialogs;
 
 /// <summary>
-/// Modal progress dialog for downloading Supertonic ONNX model assets.
+/// Modal progress dialog for downloading any Plugin Manager addon (see
+/// AddonCatalog). Generalized from the original Supertonic-only dialog so
+/// Preferences ▸ Speech can prompt for Kokoro's download too, without
+/// duplicating this logic per engine.
 /// On close: <see cref="DownloadSucceeded"/> is true if all files were fetched.
 /// </summary>
-public partial class SupertonicDownloadDialog : Window
+public partial class AddonDownloadDialog : Window
 {
+    private readonly AddonDescriptor _addon;
     private CancellationTokenSource _cts = new();
     public bool DownloadSucceeded { get; private set; }
 
-    public SupertonicDownloadDialog()
+    public AddonDownloadDialog(string addonId)
     {
         InitializeComponent();
+        _addon = AddonCatalog.Find(addonId) ?? throw new ArgumentException($"Unknown addon '{addonId}'.");
+        Title = $"Downloading {_addon.DisplayName}";
+        var sizeMb = _addon.EstimatedBytes / (1024.0 * 1024);
+        IntroText.Text = $"Downloading {_addon.DisplayName} ({sizeMb:F0} MB)…";
+        AutomationProperties.SetName(this, $"Downloading {_addon.DisplayName} dialog");
         Loaded += OnLoaded;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        var addon = AddonCatalog.Find("supertonic")!;
         var progress = new Progress<AddonDownloadProgress>(p =>
         {
             FileLabel.Text    = $"[{p.FileIndex}/{p.TotalFiles}] {Path.GetFileName(p.FileName)}  ({p.FilePct:F0}%)";
@@ -34,7 +42,7 @@ public partial class SupertonicDownloadDialog : Window
 
         try
         {
-            await AddonManager.InstallAsync(addon, progress, _cts.Token);
+            await AddonManager.InstallAsync(_addon, progress, _cts.Token);
             DownloadSucceeded = true;
             DialogResult = true;
         }
@@ -47,7 +55,7 @@ public partial class SupertonicDownloadDialog : Window
         {
             MessageBox.Show(
                 $"Download failed:\n{PluginManagerDialog.DescribeException(ex)}",
-                "Supertonic Download",
+                $"{_addon.DisplayName} Download",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             DownloadSucceeded = false;

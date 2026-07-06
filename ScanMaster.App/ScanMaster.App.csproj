@@ -20,9 +20,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.16.1</Version>
-    <AssemblyVersion>2.16.1.0</AssemblyVersion>
-    <FileVersion>2.16.1.0</FileVersion>
+    <Version>2.17.0</Version>
+    <AssemblyVersion>2.17.0.0</AssemblyVersion>
+    <FileVersion>2.17.0.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -68,6 +68,15 @@
              Link="tools\wordnet\%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('..\tools\wordnet')" />
+
+    <!-- Kokoro's US-English pronunciation dictionaries (misaki, Apache-2.0)
+         — needed by KokoroLexiconData regardless of whether the Kokoro ONNX
+         model/voices have been downloaded via the Plugin Manager, since the
+         phonemizer itself is bundled (only the ~354 MB model+voices are a
+         separate download). -->
+    <Content Include="..\ScanMaster.Core\Speech\Kokoro\data\**\*"
+             Link="data\kokoro\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--

@@ -609,6 +609,7 @@ public partial class PreferencesDialog : Window
         _engineCombo.Items.Add(new ComboBoxItem { Content = "SAPI5 (System voices)",       Tag = "sapi5" });
         _engineCombo.Items.Add(new ComboBoxItem { Content = "WinRT (Neural voices)",        Tag = "winrt" });
         _engineCombo.Items.Add(new ComboBoxItem { Content = "Supertonic (On-device neural)",Tag = "supertonic" });
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "Kokoro (On-device neural)",    Tag = "kokoro" });
         _engineCombo.SelectionChanged += EngineCombo_SelectionChanged;
         p.Children.Add(_engineCombo);
 
@@ -680,15 +681,20 @@ public partial class PreferencesDialog : Window
 
     private void EngineCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (GetComboTag(_engineCombo) != "supertonic") return;
-        if (ScanMaster.Core.Speech.SupertonicEngine.ModelsPresent()) return;
+        var engineTag = GetComboTag(_engineCombo);
+        if (engineTag != "supertonic" && engineTag != "kokoro") return;
+
+        var addon = ScanMaster.Core.Addons.AddonCatalog.Find(engineTag)!;
+        if (ScanMaster.Core.Addons.AddonManager.GetStatus(addon) == ScanMaster.Core.Addons.AddonStatus.Installed)
+            return;
 
         // Models not yet downloaded — prompt the user
+        var sizeMb = addon.EstimatedBytes / (1024.0 * 1024);
         var result = MessageBox.Show(
-            "Supertonic requires downloading ~415 MB of neural model files from Hugging Face.\n\n" +
-            "Once downloaded they are stored in the speech\\supertonic folder beside the application.\n\n" +
+            $"{addon.DisplayName} requires downloading ~{sizeMb:F0} MB of neural model files.\n\n" +
+            $"Once downloaded they are stored in the speech\\{engineTag} folder beside the application.\n\n" +
             "Download now?",
-            "Supertonic Models Required",
+            $"{addon.DisplayName} Models Required",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
 
@@ -699,7 +705,7 @@ public partial class PreferencesDialog : Window
             return;
         }
 
-        var dlg = new SupertonicDownloadDialog { Owner = this };
+        var dlg = new AddonDownloadDialog(engineTag) { Owner = this };
         dlg.ShowDialog();
 
         if (!dlg.DownloadSucceeded)

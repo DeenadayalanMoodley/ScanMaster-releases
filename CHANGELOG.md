@@ -5,6 +5,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.17.0] - 2026-07-06
+
+### Added
+
+- **Kokoro Neural TTS is now a fully working speech engine** — available for
+  both live reading (Preferences ▸ Speech, Speech Settings) and audio
+  export, with 54 voices across US/GB English. Downloads on demand via the
+  Plugin Manager (~354 MB: the ONNX model plus voice styles), same as
+  Supertonic. Unlike typical Kokoro integrations, this doesn't depend on
+  Docker or espeak-ng: ScanMaster bundles its own from-scratch English
+  phonemizer (a C# port of the misaki project's dictionary-based G2P
+  algorithm) so the whole pipeline runs in-process.
+
+### Known limitations
+
+- Part-of-speech tagging (used to disambiguate pronunciations like "read"
+  as present vs. past tense) is a rule-based approximation rather than a
+  full statistical tagger, so heteronyms may occasionally mispronounce.
+  Unknown proper nouns are skipped rather than spelled out phonetically.
+
+---
+
 ## [2.16.1] - 2026-07-06
 
 ### Fixed

@@ -30,6 +30,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ScanMaster.Core.Logging;
+using ScanMaster.Core.Speech.Kokoro;
 namespace ScanMaster.Core.Speech;
 
 // -------------------------------------------------------------------------
@@ -581,6 +582,8 @@ public sealed class SpeechManager : IDisposable
     // SupertonicEngine loads heavy ONNX models; lazy-init so startup is fast.
     private SupertonicEngine? _supertonic;
     private bool              _supersonicTried;
+    private KokoroEngine?     _kokoro;
+    private bool              _kokoroTried;
 
     private WinRtEngine? WinRt
     {
@@ -617,6 +620,18 @@ public sealed class SpeechManager : IDisposable
         }
     }
 
+    private KokoroEngine? Kokoro
+    {
+        get
+        {
+            if (_kokoroTried) return _kokoro;
+            _kokoroTried = true;
+            try { _kokoro = new KokoroEngine(); }
+            catch { _kokoro = null; }
+            return _kokoro;
+        }
+    }
+
     public SpeechManager() => _active = _sapi5;
 
     // ── Engine events forwarded from whichever engine is active ──────────────
@@ -634,15 +649,18 @@ public sealed class SpeechManager : IDisposable
         {
             "winrt"      when WinRt?.Available      == true => WinRt,
             "supertonic" when Supertonic?.Available  == true => Supertonic,
+            "kokoro"     when Kokoro?.Available      == true => Kokoro,
             _                                                 => _sapi5,
         };
 
         AttachEvents(_active);
 
-        // Eagerly load Supertonic's ONNX models on a background thread so the
-        // first F5 / Read All doesn't stall for several seconds.
+        // Eagerly load Supertonic/Kokoro's ONNX models on a background thread
+        // so the first F5 / Read All doesn't stall for several seconds.
         if (_active is SupertonicEngine st)
             _ = st.PreloadAsync();
+        if (_active is KokoroEngine ko)
+            _ = ko.PreloadAsync();
     }
 
     private void AttachEvents(ISpeechEngine eng)
@@ -675,6 +693,8 @@ public sealed class SpeechManager : IDisposable
         catch { }
         try { if (Supertonic?.Available == true) all.AddRange(Supertonic.GetVoices()); }
         catch { }
+        try { if (Kokoro?.Available == true) all.AddRange(Kokoro.GetVoices()); }
+        catch { }
         return all.AsReadOnly();
     }
 
@@ -691,6 +711,7 @@ public sealed class SpeechManager : IDisposable
             _sapi5.ChunkGranularity = value;
             if (_winrt       is not null) _winrt.ChunkGranularity       = value;
             if (_supertonic  is not null) _supertonic.ChunkGranularity  = value;
+            if (_kokoro      is not null) _kokoro.ChunkGranularity      = value;
         }
     }
 
@@ -726,5 +747,6 @@ public sealed class SpeechManager : IDisposable
         _sapi5.Dispose();
         _winrt?.Dispose();
         _supertonic?.Dispose();
+        _kokoro?.Dispose();
     }
 }

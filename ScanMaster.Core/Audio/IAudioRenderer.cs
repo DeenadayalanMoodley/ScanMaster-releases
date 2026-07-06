@@ -13,7 +13,7 @@ namespace ScanMaster.Core.Audio;
 
 public interface IAudioRenderer : IDisposable
 {
-    /// <summary>Engine identifier: "sapi5", "winrt" or "supertonic".</summary>
+    /// <summary>Engine identifier: "sapi5", "winrt", "supertonic" or "kokoro".</summary>
     string Engine { get; }
 
     /// <summary>Synthesises <paramref name="text"/> to a mono float buffer.
@@ -37,6 +37,7 @@ public static class AudioRendererFactory
     {
         "winrt"      => new WinRtRenderer(),
         "supertonic" => new SupertonicRenderer(onnxThreads),
+        "kokoro"     => new KokoroRenderer(),
         _            => new Sapi5Renderer(),
     };
 
@@ -45,6 +46,7 @@ public static class AudioRendererFactory
     {
         "winrt"      => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041),
         "supertonic" => SupertonicRenderer.Available,
+        "kokoro"     => KokoroRenderer.Available,
         _            => true,   // SAPI5 is always present on Windows
     };
 }

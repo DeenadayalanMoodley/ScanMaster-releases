@@ -111,6 +111,12 @@ public sealed class AudioExporter
     private IAudioRenderer? _sharedSupertonic;
     private readonly object _supertonicLock = new();
 
+    // Same reasoning as _sharedSupertonic above — Kokoro's ONNX model is a
+    // similar ~325 MB single graph, so one instance per parallel worker
+    // would multiply that footprint by Degree and risk the same native OOM.
+    private IAudioRenderer? _sharedKokoro;
+    private readonly object _kokoroLock = new();
+
     // Flush the in-memory PCM buffer to its own temp WAV segment once it
     // reaches this many samples, regardless of chapter boundaries. At the
     // default 24 kHz this is 10 minutes of audio (~57 MB of float samples) —
@@ -355,6 +361,8 @@ public sealed class AudioExporter
             foreach (var r in renderers.Values) r.Dispose();
             _sharedSupertonic?.Dispose();
             _sharedSupertonic = null;
+            _sharedKokoro?.Dispose();
+            _sharedKokoro = null;
             foreach (var f in tempFiles) TryDelete(f);
         }
     }
@@ -531,6 +539,14 @@ public sealed class AudioExporter
             {
                 _sharedSupertonic ??= AudioRendererFactory.Create(engine, onnxThreads);
                 return _sharedSupertonic.Render(text, voice, rate, volume, ct);
+            }
+        }
+        if (string.Equals(engine, "kokoro", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_kokoroLock)
+            {
+                _sharedKokoro ??= AudioRendererFactory.Create(engine, onnxThreads);
+                return _sharedKokoro.Render(text, voice, rate, volume, ct);
             }
         }
         var renderer = GetRenderer(cache, engine, onnxThreads);
