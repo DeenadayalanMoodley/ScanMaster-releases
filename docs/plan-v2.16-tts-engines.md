@@ -38,6 +38,56 @@
 > Phases below are otherwise still the intended path once a session has the
 > native toolchain and (for Kokoro) a phonemizer strategy.
 
+> **Update (v2.17.0, shipped)**: Kokoro's phonemizer strategy above is
+> resolved — see [[v2-17-0-kokoro-engine]] in memory. ScanMaster bundles a
+> from-scratch C# port of misaki's English G2P; no Docker, no espeak-ng, no
+> external process. `KokoroEngine`/`KokoroInference` were written and
+> shipped as a fully working engine.
+
+> **Update (v2.18.0, shipped)**: Piper is unblocked and shipped too — but
+> via a **different architecture than Phase 1/4 below describe**, not by
+> finally building `libpiper.dll`. No CMake/MSVC/vcpkg toolchain has become
+> available in this environment; that blocker is unchanged. Instead:
+> `ScanMaster.Core/Speech/Piper/PiperPhonemizer.cs` P/Invokes
+> `libespeak-ng.dll` directly (espeak-ng ships an **official prebuilt
+> Windows MSI** — no build step needed, unlike libpiper.dll) for
+> phonemization, and `PiperInference.cs` runs Piper's ONNX voice models
+> straight through Microsoft.ML.OnnxRuntime (already a ScanMaster
+> dependency). `PiperInterop.cs` (the libpiper.dll P/Invoke bindings this
+> plan's Phase 4 describes) was deleted — it was never wired to an engine
+> and is superseded by this approach. Full detail: memory
+> [[v2-18-0-piper-engine]].
+>
+> **Known fidelity gap**: the stock espeak-ng MSI doesn't export
+> `espeak_TextToPhonemesWithTerminator` — confirmed both via
+> `GetProcAddress` on the DLL and via piper1-gpl's own
+> `docs/BUILDING.md`, which says outright that piper1-gpl *builds its own
+> espeak-ng from source specifically to get that function* (it isn't in
+> upstream releases). ScanMaster's `PiperPhonemizer` recovers clause
+> terminators by walking back through the source text buffer instead,
+> which works reliably for sentence-ending punctuation but can miss some
+> internal comma/semicolon/colon pauses. Word pronunciation is unaffected.
+>
+> **Still open, requested by the user 2026-07-07**: make Piper work as a
+> *proper Windows SAPI5 engine* (visible to any SAPI5-consuming app, not
+> just ScanMaster), rather than ScanMaster's own custom `ISpeechEngine`.
+> `d:\projects\piper1-gpl\sapi\` already contains a native C++ SAPI5
+> driver for exactly this — `PiperSapiEngine.cpp/hpp`, `ClassFactory.cpp`,
+> `dllmain.cpp`, `piper_sapi.def`, `register_voice.ps1` — built via the
+> same CMake project as `libpiper.dll` (see `sapi/CMakeLists.txt`). This
+> is blocked on the identical missing toolchain (CMake + MSVC + vcpkg) as
+> Phase 1 below, so it needs a session with that environment available.
+> Once built and registered (`register_voice.ps1`), Piper voices would
+> appear as ordinary SAPI5 voices system-wide, and ScanMaster's *existing*
+> `Sapi5Engine` would pick them up automatically — no custom
+> `PiperEngine`/`PiperInference`/`PiperPhonemizer` code would be needed at
+> all for that path. The in-process espeak-ng+ONNX engine shipped in
+> v2.18.0 could stay as a fallback for portable/no-admin-rights installs
+> (SAPI voice registration needs either an installer step or admin
+> rights; ScanMaster's own engine doesn't), or be retired in favour of the
+> SAPI driver once it exists — that's a decision for whichever session
+> picks this up.
+
 > User scope decisions (recorded so we don't re-litigate next session):
 > - **License**: Kokoro (Apache-2.0) ships *inside* the installer. Piper
 >   (GPLv3) is an *optional download* triggered from a Voice Manager dialog

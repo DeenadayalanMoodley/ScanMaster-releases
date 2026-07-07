@@ -117,6 +117,12 @@ public sealed class AudioExporter
     private IAudioRenderer? _sharedKokoro;
     private readonly object _kokoroLock = new();
 
+    // Same reasoning again for Piper: its ONNX voice model plus the
+    // espeak-ng phonemizer state are per-instance resources with the same
+    // OOM risk under parallel workers.
+    private IAudioRenderer? _sharedPiper;
+    private readonly object _piperLock = new();
+
     // Flush the in-memory PCM buffer to its own temp WAV segment once it
     // reaches this many samples, regardless of chapter boundaries. At the
     // default 24 kHz this is 10 minutes of audio (~57 MB of float samples) —
@@ -363,6 +369,8 @@ public sealed class AudioExporter
             _sharedSupertonic = null;
             _sharedKokoro?.Dispose();
             _sharedKokoro = null;
+            _sharedPiper?.Dispose();
+            _sharedPiper = null;
             foreach (var f in tempFiles) TryDelete(f);
         }
     }
@@ -547,6 +555,14 @@ public sealed class AudioExporter
             {
                 _sharedKokoro ??= AudioRendererFactory.Create(engine, onnxThreads);
                 return _sharedKokoro.Render(text, voice, rate, volume, ct);
+            }
+        }
+        if (string.Equals(engine, "piper", StringComparison.OrdinalIgnoreCase))
+        {
+            lock (_piperLock)
+            {
+                _sharedPiper ??= AudioRendererFactory.Create(engine, onnxThreads);
+                return _sharedPiper.Render(text, voice, rate, volume, ct);
             }
         }
         var renderer = GetRenderer(cache, engine, onnxThreads);

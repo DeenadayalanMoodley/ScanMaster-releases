@@ -49,6 +49,7 @@ public static class AudioExportSupport
         "winrt"      => "winrt",
         "supertonic" => "supertonic",
         "kokoro"     => "kokoro",
+        "piper"      => "piper",
         _            => "sapi5",
     };
 }

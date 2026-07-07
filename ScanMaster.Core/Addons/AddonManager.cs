@@ -63,9 +63,22 @@ public static class AddonManager
             Directory.CreateDirectory(Path.GetDirectoryName(localPath)!);
             progress?.Report(new(file.RelativePath, i + 1, total, 0, (double)i / total * 100));
 
-            await DownloadFileAsync(file, localPath,
-                pct => progress?.Report(new(file.RelativePath, i + 1, total, pct, (i + pct / 100.0) / total * 100)),
-                ct);
+            var reportPct = (double pct) =>
+                progress?.Report(new(file.RelativePath, i + 1, total, pct, (i + pct / 100.0) / total * 100));
+
+            if (file.ExtractZipTo is not null)
+            {
+                var extractDir = Path.Combine(root, file.ExtractZipTo.Replace('/', Path.DirectorySeparatorChar));
+                var zipPath = Path.Combine(root, Path.GetFileName(new Uri(file.Url).LocalPath));
+                await DownloadFileAsync(file, zipPath, reportPct, ct);
+                Directory.CreateDirectory(extractDir);
+                System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+                File.Delete(zipPath);
+            }
+            else
+            {
+                await DownloadFileAsync(file, localPath, reportPct, ct);
+            }
         }
     }
 

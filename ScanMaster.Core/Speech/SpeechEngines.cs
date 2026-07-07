@@ -27,6 +27,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Speech.Synthesis;
 using System.Text.RegularExpressions;
+using PiperEngineType = ScanMaster.Core.Speech.Piper.PiperEngine;
 using System.Threading;
 using System.Threading.Tasks;
 using ScanMaster.Core.Logging;
@@ -584,6 +585,8 @@ public sealed class SpeechManager : IDisposable
     private bool              _supersonicTried;
     private KokoroEngine?     _kokoro;
     private bool              _kokoroTried;
+    private PiperEngineType? _piper;
+    private bool               _piperTried;
 
     private WinRtEngine? WinRt
     {
@@ -632,6 +635,18 @@ public sealed class SpeechManager : IDisposable
         }
     }
 
+    private PiperEngineType? Piper
+    {
+        get
+        {
+            if (_piperTried) return _piper;
+            _piperTried = true;
+            try { _piper = new PiperEngineType(); }
+            catch { _piper = null; }
+            return _piper;
+        }
+    }
+
     public SpeechManager() => _active = _sapi5;
 
     // ── Engine events forwarded from whichever engine is active ──────────────
@@ -650,17 +665,20 @@ public sealed class SpeechManager : IDisposable
             "winrt"      when WinRt?.Available      == true => WinRt,
             "supertonic" when Supertonic?.Available  == true => Supertonic,
             "kokoro"     when Kokoro?.Available      == true => Kokoro,
+            "piper"      when Piper?.Available       == true => Piper,
             _                                                 => _sapi5,
         };
 
         AttachEvents(_active);
 
-        // Eagerly load Supertonic/Kokoro's ONNX models on a background thread
-        // so the first F5 / Read All doesn't stall for several seconds.
+        // Eagerly load Supertonic/Kokoro/Piper's ONNX models on a background
+        // thread so the first F5 / Read All doesn't stall for several seconds.
         if (_active is SupertonicEngine st)
             _ = st.PreloadAsync();
         if (_active is KokoroEngine ko)
             _ = ko.PreloadAsync();
+        if (_active is PiperEngineType pi)
+            _ = pi.PreloadAsync();
     }
 
     private void AttachEvents(ISpeechEngine eng)
@@ -695,6 +713,8 @@ public sealed class SpeechManager : IDisposable
         catch { }
         try { if (Kokoro?.Available == true) all.AddRange(Kokoro.GetVoices()); }
         catch { }
+        try { if (Piper?.Available == true) all.AddRange(Piper.GetVoices()); }
+        catch { }
         return all.AsReadOnly();
     }
 
@@ -712,6 +732,7 @@ public sealed class SpeechManager : IDisposable
             if (_winrt       is not null) _winrt.ChunkGranularity       = value;
             if (_supertonic  is not null) _supertonic.ChunkGranularity  = value;
             if (_kokoro      is not null) _kokoro.ChunkGranularity      = value;
+            if (_piper       is not null) _piper.ChunkGranularity       = value;
         }
     }
 
@@ -748,5 +769,6 @@ public sealed class SpeechManager : IDisposable
         _winrt?.Dispose();
         _supertonic?.Dispose();
         _kokoro?.Dispose();
+        _piper?.Dispose();
     }
 }

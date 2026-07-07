@@ -5,6 +5,40 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.18.0] - 2026-07-07
+
+### Added
+
+- **Piper Neural TTS is now a fully working speech engine** — available for
+  both live reading and audio export, using the same on-demand Plugin
+  Manager download pattern as Supertonic and Kokoro. Phonemization uses
+  espeak-ng's public C API directly (its GPL-3.0 runtime is a separate,
+  optional download — never compiled into ScanMaster's MIT-licensed
+  installer); voice synthesis runs through ONNX Runtime, already used
+  elsewhere in the app. The engine addon (~171 MB) bundles espeak-ng plus
+  one starter voice (Lessac, US English, high quality); 28 more
+  single-speaker English voices (7 originally, 21 added from the full
+  rhasspy/piper-voices catalog — see the project memory for the complete
+  list) are available individually via the Plugin Manager. Multi-speaker
+  voice packs (VCTK, LibriTTS, Arctic, and similar large collections) are
+  intentionally not included — they'd need a per-speaker picker UI that
+  doesn't exist yet.
+- Plugin Manager's `AddonManager` gained zip-extraction support (needed for
+  espeak-ng's ~440 small dictionary files) — a downloaded zip can now
+  extract into an addon's folder instead of being installed as a single
+  file, without changing how installed-status is checked.
+
+### Known limitations
+
+- The stock espeak-ng Windows DLL doesn't export the newer
+  terminator-aware phonemization function, so mid-sentence pauses at
+  commas/semicolons/colons can occasionally be absorbed rather than
+  producing an audible pause — sentence-ending punctuation (periods,
+  question marks, exclamation points) is unaffected. Pronunciation
+  correctness is not affected either way.
+
+---
+
 ## [2.17.0] - 2026-07-06
 
 ### Added

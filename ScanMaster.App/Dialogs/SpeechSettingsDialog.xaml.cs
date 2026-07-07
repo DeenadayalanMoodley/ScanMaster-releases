@@ -156,10 +156,11 @@ public partial class SpeechSettingsDialog : Window
             VoiceTree.Items.Add(new TreeViewItem { Header = $"SAPI5 error: {ex.Message}" });
         }
 
-        // 2. WinRT, Supertonic, Kokoro — sourced from SpeechManager
+        // 2. WinRT, Supertonic, Kokoro, Piper — sourced from SpeechManager
         AddManagerEnginesToTree("WinRT",      "winrt");
         AddManagerEnginesToTree("Supertonic", "supertonic");
         AddManagerEnginesToTree("Kokoro",     "kokoro");
+        AddManagerEnginesToTree("Piper",      "piper");
 
         // Populate element voice combo (needs _allVoiceNames)
         RefreshElemVoiceCombo();

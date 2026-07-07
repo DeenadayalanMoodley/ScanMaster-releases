@@ -269,6 +269,7 @@ public partial class AudioOptionsPanel : UserControl
         "winrt"      => "winrt",
         "supertonic" => "supertonic",
         "kokoro"     => "kokoro",
+        "piper"      => "piper",
         _            => "sapi5",
     };
 }

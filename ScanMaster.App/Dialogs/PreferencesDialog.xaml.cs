@@ -610,6 +610,7 @@ public partial class PreferencesDialog : Window
         _engineCombo.Items.Add(new ComboBoxItem { Content = "WinRT (Neural voices)",        Tag = "winrt" });
         _engineCombo.Items.Add(new ComboBoxItem { Content = "Supertonic (On-device neural)",Tag = "supertonic" });
         _engineCombo.Items.Add(new ComboBoxItem { Content = "Kokoro (On-device neural)",    Tag = "kokoro" });
+        _engineCombo.Items.Add(new ComboBoxItem { Content = "Piper (On-device neural)",     Tag = "piper" });
         _engineCombo.SelectionChanged += EngineCombo_SelectionChanged;
         p.Children.Add(_engineCombo);
 
@@ -682,7 +683,7 @@ public partial class PreferencesDialog : Window
     private void EngineCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         var engineTag = GetComboTag(_engineCombo);
-        if (engineTag != "supertonic" && engineTag != "kokoro") return;
+        if (engineTag != "supertonic" && engineTag != "kokoro" && engineTag != "piper") return;
 
         var addon = ScanMaster.Core.Addons.AddonCatalog.Find(engineTag)!;
         if (ScanMaster.Core.Addons.AddonManager.GetStatus(addon) == ScanMaster.Core.Addons.AddonStatus.Installed)
