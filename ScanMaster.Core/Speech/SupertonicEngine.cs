@@ -206,7 +206,24 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         // full text.  Actual timing will be set per-chunk as synthesis completes.
         BuildWordTimingsFromChunks(text, textChunks);
 
-        await _synthLock.WaitAsync(pct);
+        try
+        {
+            await _synthLock.WaitAsync(pct);
+        }
+        catch (OperationCanceledException)
+        {
+            // A later SpeakAsync/Stop() call cancelled us while we were still
+            // queued for the semaphore -- we never acquired it, so there's
+            // nothing to release. Returning quietly here (instead of letting
+            // this propagate uncaught) matters because interrupt-on-navigate
+            // callers are often WPF KeyDown handlers, which must be async
+            // void; an unhandled exception there crashes the whole process,
+            // not just this call. (Found via a Piper crash report — this
+            // engine has the identical latent bug, just not yet reported.)
+            return;
+        }
+
+        Task? producerTask = null;
         try
         {
             _speaking = true;
@@ -215,7 +232,7 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
 
             // Producer: load models (if needed) + synthesize chunks on background thread.
             int totalChunks = textChunks.Count;
-            var producerTask = Task.Run(() =>
+            producerTask = Task.Run(() =>
             {
                 EnsureTtsLoaded();
                 for (int i = 0; i < totalChunks; i++)
@@ -260,6 +277,23 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         catch (OperationCanceledException) { /* stopped by user */ }
         finally
         {
+            // Wait for the producer task to actually finish before releasing
+            // the lock, even when we got here via cancellation (the loop
+            // above can throw and skip `await producerTask;` entirely).
+            // Otherwise a cancelled call can leave its producer still
+            // running on a background thread for a moment after the lock is
+            // released. Found while investigating the identical, more
+            // clearly reachable version of this race in PiperEngine (which
+            // disposes its ONNX session on voice change, unlike this
+            // engine) — closing it here too for consistency, since an
+            // orphaned producer thread touching shared instance state after
+            // the lock is "free" is a real race regardless of what it
+            // touches.
+            if (producerTask is not null)
+            {
+                try { await producerTask.ConfigureAwait(false); }
+                catch { /* already handled/expected: cancellation or a failure that already surfaced */ }
+            }
             _synthLock.Release();
             StopTimer();
             _speaking = false;

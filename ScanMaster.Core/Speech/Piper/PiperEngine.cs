@@ -135,14 +135,29 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
 
         BuildWordTimingsFromChunks(text, textChunks);
 
-        await _synthLock.WaitAsync(pct);
+        try
+        {
+            await _synthLock.WaitAsync(pct);
+        }
+        catch (OperationCanceledException)
+        {
+            // A later SpeakAsync/Stop() call cancelled us while we were still
+            // queued for the semaphore -- we never acquired it, so there's
+            // nothing to release. Returning quietly here (instead of letting
+            // this propagate uncaught) matters because arrow-key handlers are
+            // WPF KeyDown callbacks, which must be async void; an unhandled
+            // exception there crashes the whole process, not just this call.
+            return;
+        }
+
+        Task? producerTask = null;
         try
         {
             _speaking = true;
             var wavQueue = new ConcurrentQueue<(float[] wav, int sampleRate, int chunkIdx)>();
 
             int totalChunks = textChunks.Count;
-            var producerTask = Task.Run(() =>
+            producerTask = Task.Run(() =>
             {
                 EnsureLoaded();
                 for (int i = 0; i < totalChunks; i++)
@@ -180,6 +195,30 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
         catch (OperationCanceledException) { /* stopped by user */ }
         finally
         {
+            // Wait for the producer task to actually finish before releasing
+            // the lock, even when we got here via cancellation (the loop
+            // above can throw and skip the `await producerTask;` line at the
+            // end of the try block entirely). Without this, a cancelled call
+            // can leave its producer still running SynthesizeChunk on a
+            // background thread -- still holding/using _inference -- for a
+            // moment after _synthLock is released. Unlike Supertonic/Kokoro
+            // (which load their ONNX session once and never dispose it mid-
+            // session, only ever swapping a lightweight style vector on
+            // voice change), Piper's EnsureLoaded() disposes and reloads the
+            // *entire* InferenceSession whenever the voice changes, since
+            // each Piper voice is its own model file. A brand-new SpeakAsync
+            // call that acquires the freed lock immediately afterward and
+            // happens to need a different voice would then dispose
+            // _inference while the orphaned producer is still calling
+            // _inference.Synthesize() on it -- a native use-after-free.
+            // Found while investigating a reported crash from rapid arrow-
+            // key presses while Piper is reading; this closes the race
+            // regardless of whether it turns out to be the exact trigger.
+            if (producerTask is not null)
+            {
+                try { await producerTask.ConfigureAwait(false); }
+                catch { /* already handled/expected: cancellation or a failure that already surfaced */ }
+            }
             _synthLock.Release();
             StopTimer();
             _speaking = false;

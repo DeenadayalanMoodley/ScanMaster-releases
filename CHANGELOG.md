@@ -5,6 +5,40 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.18.1] - 2026-07-08
+
+### Fixed
+
+- **Crash when Piper is reading and the caret is moved** (arrow keys, Home/End,
+  Page Up/Down) — a cancelled speech pipeline could leave its background
+  synthesis task still running after the next speak request already
+  acquired the lock and started reloading the voice model. Since each
+  Piper voice is its own ONNX model file (unlike Supertonic/Kokoro, which
+  keep one shared model loaded and only swap a small per-voice style
+  vector), a voice change disposes and recreates the whole inference
+  session — the orphaned task could then be caught mid-synthesis on a
+  session that had just been disposed out from under it, corrupting
+  native memory. Reproduced reliably with a stress test (alternating
+  voices under rapid interrupt/restart) before the fix and confirmed
+  clean after. Root-caused via Windows Event Log crash records
+  (`coreclr.dll`, `STATUS_ACCESS_VIOLATION`) pointing at `ScanMaster.exe`.
+  The same latent race existed in Supertonic and Kokoro's engines too
+  (copied from the same template) and is fixed there as well, even
+  though their different model-loading design made it far less likely to
+  trigger in practice.
+- A related but separate defect in the same code path: cancelling a
+  speech request while it was still queued waiting for its turn to
+  speak could throw an exception with nowhere to be caught, which is
+  fatal if the caller is a WPF key-handler (they must be `async void`).
+  Fixed in all three engines.
+- All espeak-ng (Piper's phonemizer) calls now run on one dedicated
+  background thread for the life of the process, instead of whichever
+  .NET thread-pool thread happened to be free — closes a possible
+  thread-affinity issue in the native library that a lock alone
+  wouldn't have prevented.
+
+---
+
 ## [2.18.0] - 2026-07-07
 
 ### Added
