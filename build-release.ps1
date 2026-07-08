@@ -141,6 +141,25 @@ if (Test-Path $ChangelogSrc) {
     Write-Host "  Copied CHANGELOG.md to $HelpDst"
 }
 
+# Stamp the live app version onto help\index.html's "Version: Vx.y.z" line.
+# This used to be hand-edited per release and reliably went stale (found at
+# V2.15.9 while the app had moved on to v2.18.1, many releases behind) — now
+# it's derived from ScanMaster.App.csproj's <Version> every build, so it can
+# never drift again.
+$HelpIndex = Join-Path $HelpDst "index.html"
+if (Test-Path $HelpIndex) {
+    $CsprojPath = Join-Path $RepoRoot "ScanMaster.App\ScanMaster.App.csproj"
+    $VersionMatch = Select-String -Path $CsprojPath -Pattern '<Version>([\d.]+)</Version>' | Select-Object -First 1
+    if ($VersionMatch) {
+        $AppVersion = $VersionMatch.Matches[0].Groups[1].Value
+        (Get-Content $HelpIndex -Raw) -replace '(<strong>Version:</strong>\s*)V[\d.]+', "`${1}V$AppVersion" |
+            Set-Content $HelpIndex -NoNewline
+        Write-Host "  Stamped help\index.html version -> V$AppVersion"
+    } else {
+        Write-Host "  (could not find <Version> in $CsprojPath — leaving help\index.html version as-is)" -ForegroundColor DarkGray
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 4. Copy / scaffold the tools folder
 #    Source layout: csharp\tools-src\  OR  repo root \tools\
