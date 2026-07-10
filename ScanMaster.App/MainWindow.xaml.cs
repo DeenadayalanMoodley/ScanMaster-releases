@@ -4484,11 +4484,25 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Raises a UIA notification so NVDA speaks <paramref name="text"/>
-    /// immediately, independent of any visual live region. Same pattern as
-    /// App.xaml.cs's global spacebar announcement — WPF's RichTextBox has no
-    /// UIA exposure for arbitrary named styles, so this is the only reliable
-    /// way to get NVDA to speak a style change during caret navigation.</summary>
+    /// <summary>Raises a UIA notification so NVDA speaks <paramref name="text"/>.
+    /// Same pattern as App.xaml.cs's global spacebar announcement — WPF's
+    /// RichTextBox doesn't expose the UIA StyleName text attribute the way
+    /// Word's document does, so NVDA's own "Report style" formatting-change
+    /// detection (which reads that attribute off the caret's text range) has
+    /// nothing to key off in this control today, and a manual notification
+    /// is the only way to get named-style changes spoken at all. That's also
+    /// exactly why this can't honour NVDA's "Report style" checkbox the way
+    /// Word does — this bypasses that setting by design, not by bug, and
+    /// making it truly setting-aware would need a custom ITextRangeProvider
+    /// exposing UIA_StyleNameAttributeId (a real follow-up; WPF's RichTextBox
+    /// automation peer wraps a sealed internal TextRangeAdaptor that doesn't
+    /// support adding attributes).
+    ///
+    /// AutomationNotificationProcessing.CurrentThenMostRecent (not
+    /// MostRecent) so this queues behind whatever NVDA is already speaking
+    /// instead of interrupting it — MostRecent was cutting off in-progress
+    /// NVDA speech (e.g. mid-sentence Say-All output, typed-character echo)
+    /// every time the caret crossed a style boundary.</summary>
     private static void AnnounceToScreenReader(UIElement element, string text)
     {
         try
@@ -4497,7 +4511,7 @@ public partial class MainWindow : Window
                     ?? UIElementAutomationPeer.CreatePeerForElement(element);
             peer?.RaiseNotificationEvent(
                 AutomationNotificationKind.Other,
-                AutomationNotificationProcessing.MostRecent,
+                AutomationNotificationProcessing.CurrentThenMostRecent,
                 text,
                 "editor.style");
         }

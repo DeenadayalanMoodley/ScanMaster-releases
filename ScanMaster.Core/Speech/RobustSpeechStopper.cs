@@ -28,6 +28,20 @@ namespace ScanMaster.Core.Speech;
 
 public static class RobustSpeechStopper
 {
+    // Deliberately does NOT use ConfigureAwait(false) anywhere in this class.
+    // Sapi5Engine.Reset() (Stage 3 below) recreates a `SpeechSynthesizer`,
+    // which wraps a COM STA object that must be created on the same STA
+    // thread that owns it -- normally the WPF UI thread. StopAsync() is only
+    // ever called from MainWindow.StopSpeech() on the UI thread, which has a
+    // DispatcherSynchronizationContext installed. Previously every await here
+    // used ConfigureAwait(false), so as soon as Stage 3 actually fired (a
+    // real, reachable case Sapi5Engine's own doc comment already calls out --
+    // "some SAPI/WinRT/Supertonic states ignore the first Stop mid-prompt"),
+    // Reset() ran on a random ThreadPool/MTA thread and produced a
+    // wrong-apartment SpeechSynthesizer. Every Speak call after that used the
+    // broken synth, matching the "stop speech, then Speak again does
+    // nothing" bug report -- the engine wasn't hung, it was silently
+    // recreated off-thread and never worked again until app restart.
     public static async Task StopAsync(ISpeechEngine engine)
     {
         if (engine is null) return;
@@ -37,7 +51,7 @@ public static class RobustSpeechStopper
 
         // Stage 1
         try { engine.Stop(); } catch (Exception ex) { AppLogger.Warn("Stop", "{0}: Stop() threw: {1}", engineName, ex.Message); }
-        if (!await WaitForSilenceAsync(engine, 150).ConfigureAwait(false))
+        if (!await WaitForSilenceAsync(engine, 150))
         {
             AppLogger.Info("Stop", "{0}: Stage 1 silenced playback in {1}ms", engineName, (int)(DateTime.UtcNow - t0).TotalMilliseconds);
             return;
@@ -46,7 +60,7 @@ public static class RobustSpeechStopper
         // Stage 2 — second Stop in case the first one raced against a
         // freshly-queued buffer the device hasn't picked up yet.
         try { engine.Stop(); } catch { }
-        if (!await WaitForSilenceAsync(engine, 150).ConfigureAwait(false))
+        if (!await WaitForSilenceAsync(engine, 150))
         {
             AppLogger.Info("Stop", "{0}: Stage 2 silenced playback in {1}ms", engineName, (int)(DateTime.UtcNow - t0).TotalMilliseconds);
             return;
@@ -55,7 +69,7 @@ public static class RobustSpeechStopper
         // Stage 3 — nuclear option. Engine survives but loses its prompt.
         AppLogger.Warn("Stop", "{0}: Stop ignored after 300ms — calling Reset()", engineName);
         try { engine.Reset(); } catch (Exception ex) { AppLogger.Error("Stop", ex, "{0}: Reset() threw", engineName); }
-        await WaitForSilenceAsync(engine, 150).ConfigureAwait(false);
+        await WaitForSilenceAsync(engine, 150);
         AppLogger.Info("Stop", "{0}: Stage 3 (Reset) silenced playback in {1}ms", engineName, (int)(DateTime.UtcNow - t0).TotalMilliseconds);
     }
 
@@ -66,7 +80,7 @@ public static class RobustSpeechStopper
         for (int waited = 0; waited < totalMs; waited += stepMs)
         {
             if (!engine.IsSpeaking) return false;
-            await Task.Delay(stepMs).ConfigureAwait(false);
+            await Task.Delay(stepMs);
         }
         return engine.IsSpeaking;
     }

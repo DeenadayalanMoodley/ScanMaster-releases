@@ -5,6 +5,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.18.2] - 2026-07-11
+
+### Fixed
+
+- **Speech stopped working after Stop, requiring an app restart** — the
+  three-stage `RobustSpeechStopper` (Stop → Stop → Reset) awaited every step
+  with `ConfigureAwait(false)`, so whenever escalation actually reached
+  Stage 3 (a real, previously-documented race where SAPI5/WinRT/Supertonic
+  ignore the first Stop mid-prompt), `Sapi5Engine.Reset()` ran on a random
+  thread-pool thread instead of the UI thread. `SpeechSynthesizer` wraps a
+  COM STA object that must be created on the same STA thread that owns it;
+  recreating it off-thread left the synth silently broken, so every Speak
+  call afterward did nothing until the app was restarted. Fixed by removing
+  `ConfigureAwait(false)` throughout `RobustSpeechStopper`, so Stage 3
+  always runs on the UI thread that called Stop.
+- **Style announcements interrupted NVDA's own speech** — the caret-driven
+  named-style notification used `AutomationNotificationProcessing.MostRecent`,
+  which tells NVDA to cut off whatever it's currently saying (Say-All output,
+  typed-character echo, etc.) to speak the style change immediately. Changed
+  to `CurrentThenMostRecent` so it queues behind in-progress NVDA speech
+  instead of overwriting it. Note: this still can't honour NVDA's own
+  "Report style" formatting-change setting, because WPF's `RichTextBox`
+  doesn't expose a UIA `StyleName` text attribute the way Word's document
+  does for NVDA to gate on — true parity would need a custom
+  `ITextRangeProvider`; documented as a follow-up.
+
 ## [2.18.1] - 2026-07-08
 
 ### Fixed
