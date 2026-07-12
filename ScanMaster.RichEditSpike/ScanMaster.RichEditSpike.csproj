@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Standalone Phase-0 spike for the native-RichEdit-editor plan.
+    Deliberately NOT added to ScanMaster.sln or referenced by any shipping
+    project: this is throwaway research code to answer five feasibility
+    questions before committing to the real rewrite. Build and run it
+    directly from this folder with "dotnet run".
+
+    See README.md in this folder for what each check verifies and how to
+    read the console output.
+  -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Platforms>x64</Platforms>
+  </PropertyGroup>
+
+  <!--
+    Phase 1 verification only: references the real ScanMaster.App assembly
+    so this throwaway harness can exercise the real (not reimplemented)
+    ScanMasterRichEditBox.LoadPage/ExtractPage before it's wired into the
+    shipping editor. This does NOT run ScanMaster.App's own entry point;
+    it only pulls in its public types for compilation.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\ScanMaster.App\ScanMaster.App.csproj" />
+  </ItemGroup>
+
+</Project>

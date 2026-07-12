@@ -1,0 +1,37 @@
+<Window x:Class="ScanMaster.RichEditSpike.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ScanMaster RichEdit Spike (Phase 0 -- not a shipping window)"
+        Width="1000" Height="700">
+    <Grid Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="3*"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,8">
+            This hosts a native RICHEDIT50W control (msftedit.dll) inside WPF via HwndHost.
+            Click "Run TOM + provider checks" below, then read the log at the bottom for
+            self-verified results (Checks 1, 2, 4, and the non-throwing part of 5).
+            Checks 3 and the "did it actually override the OS proxy" part of 5 need a human
+            with Inspect.exe / Accessibility Insights / NVDA -- see README.md.
+        </TextBlock>
+
+        <Border Grid.Row="1" BorderBrush="Gray" BorderThickness="1">
+            <ContentControl x:Name="RichEditHostContainer"/>
+        </Border>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,8">
+            <Button x:Name="RunChecksButton" Content="Run TOM + provider checks"
+                    Padding="12,4" Click="RunChecksButton_Click"/>
+            <Button x:Name="RunPhase1CheckButton" Content="Run Phase 1 DOM round-trip check"
+                    Padding="12,4" Margin="12,0,0,0" Click="RunPhase1CheckButton_Click"/>
+        </StackPanel>
+
+        <TextBox Grid.Row="3" x:Name="LogBox" IsReadOnly="True" TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="12"
+                 AcceptsReturn="True"/>
+    </Grid>
+</Window>
