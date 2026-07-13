@@ -419,6 +419,16 @@ public sealed class ScanMasterRichEditBox : HwndHost
         _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
     }
 
+    // OnCreateAutomationPeer => null was tried TWICE (once before the
+    // startup focus-timing fix, once after) and made things worse BOTH
+    // times -- second attempt landed focus on the page sidebar's ListView
+    // ("ScanMaster.exe list"), not just a coincidence of the first attempt's
+    // confounding timing bug. Two independent failures with the same change
+    // means this approach is wrong, not unlucky -- permanently abandoned,
+    // do not retry again without genuinely new information (e.g. a real
+    // WinEvent/UIA focus-event trace via AccEvent.exe or Inspect.exe's
+    // event log, not more reasoning from source code alone).
+
     protected override void OnWindowPositionChanged(System.Windows.Rect rcBoundingBox)
     {
         base.OnWindowPositionChanged(rcBoundingBox);
