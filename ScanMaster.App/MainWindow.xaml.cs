@@ -718,6 +718,22 @@ public partial class MainWindow : Window
     private DocumentView? ActiveView
         => DocumentTabs.SelectedContent as DocumentView;
 
+    /// <summary>Real fix for the NVDA-sweep startup focus bug, found from
+    /// the user's own Accessibility Insights check showing focus landing on
+    /// the (closed) splash screen window instead of the editor. Root cause
+    /// had nothing to do with automation peers/UIA providers at all (three
+    /// wrong guesses in that direction, all reverted): NewDocument -&gt;
+    /// AddTab's own `view.NativeEditor.Focus()` call runs from THIS
+    /// constructor, which App.xaml.cs invokes via `new MainWindow()` BEFORE
+    /// the window is ever Show()n/Activate()d -- WPF's Focus() on an
+    /// element with no PresentationSource yet is a silent no-op, so that
+    /// call never actually did anything at startup, and nothing else ever
+    /// re-asserted focus once the window and its native HwndHost child
+    /// genuinely existed. Public so App.xaml.cs can call it AFTER the real
+    /// Show()/Activate() sequence completes, when a PresentationSource
+    /// genuinely exists and OS-level activation has actually happened.</summary>
+    public void FocusActiveEditor() => ActiveView?.NativeEditor.Focus();
+
     private DocumentModel? ActiveModel
         => ActiveView?.Model;
 

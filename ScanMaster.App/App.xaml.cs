@@ -131,6 +131,24 @@ public partial class App : Application
                 _splash.Close();
                 main.Show();
                 main.Activate();
+
+                // Real fix for an NVDA-sweep bug: MainWindow's constructor
+                // opens the initial blank document (NewDocument -> AddTab)
+                // and tries to focus its editor before this window has ever
+                // been Show()n -- WPF's Focus() silently no-ops without a
+                // PresentationSource, so that first focus attempt never
+                // actually landed anywhere, and focus was observed (via
+                // Accessibility Insights) still pointing at the just-closed
+                // splash screen window. Re-assert focus here, now that
+                // Show()/Activate() have genuinely happened -- once
+                // synchronously, and once more deferred a dispatcher cycle
+                // as a safety net in case real OS-level focus transfer from
+                // the just-closed splash window hasn't fully settled by the
+                // time Activate() returns.
+                main.FocusActiveEditor();
+                main.Dispatcher.BeginInvoke(new Action(main.FocusActiveEditor),
+                    System.Windows.Threading.DispatcherPriority.Input);
+
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 AppLogger.Info("App", "Startup complete");
 
