@@ -124,6 +124,16 @@ internal static class NativeMethods
     // LayoutTransform for scaling a hosted native HwndHost child.
     public const int EM_SETZOOM = 0x04E1;
 
+    // Accessibility Templates (Phase 7 audit fix): EM_SETBKGNDCOLOR is a
+    // long-standing, well-documented Edit-control message (0x0443, WM_USER +
+    // 67) dating back to Rich Edit 1.0, still valid in msftedit.dll -- a
+    // genuinely non-destructive, real control-level background color (unlike
+    // font/foreground, which have no such non-content-mutating equivalent in
+    // RichEdit; see SetWholeDocumentFontAndColor). wParam is fUseSysColor
+    // (nonzero = ignore lParam, use the system COLOR_WINDOW color); lParam
+    // is the new COLORREF background color.
+    public const int EM_SETBKGNDCOLOR = 0x0443;
+
     // Context menu (Phase 6): maps a right-click's screen point to the
     // character index under it, so the context menu's dynamic spelling/
     // thesaurus section can target the actual word clicked on rather than

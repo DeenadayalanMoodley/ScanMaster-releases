@@ -455,6 +455,10 @@ public partial class MainWindow : Window
                 if (allStylesOk)
                     AppendLog("PASS: every paragraph's speech-profile style name resolved correctly (headings synthesize \"Heading N\", named styles keep their name).");
             }
+
+            AppendLog("");
+            AppendLog("=== Phase 7 audit fix: character-format round-trip check ===");
+            RunCharFormatRoundTripCheck();
         }
         catch (Exception ex)
         {
@@ -824,6 +828,80 @@ public partial class MainWindow : Window
     /// both a bold and a non-bold paragraph reports "mixed" (null) rather
     /// than silently picking one, and applying a new value through the
     /// setter actually changes what a subsequent read reports.</summary>
+    /// <summary>Phase 7 audit fix: before this pass, ScanMasterRichEditBox
+    /// silently dropped Strikethrough/Colour/Highlight/FontFace/FontSize on
+    /// BOTH load and extraction -- confirmed as a real data-loss bug for
+    /// DOCX-imported content (DocxImporter.cs populates these Dom.Run
+    /// fields). Loads a paragraph with 3 differently-formatted runs (a
+    /// colored run, a highlighted+strikethrough run, a custom-font-and-size
+    /// run) plus one plain run, and confirms all 5 new fields -- and the
+    /// plain run's correctly-null fields -- survive load+extract exactly.</summary>
+    private void RunCharFormatRoundTripCheck()
+    {
+        var page = new Dom.Page
+        {
+            Number = 1,
+            Blocks = new System.Collections.Generic.List<Dom.Block>
+            {
+                new()
+                {
+                    BlockKind = Dom.BlockType.Paragraph,
+                    Runs = new System.Collections.Generic.List<Dom.Run>
+                    {
+                        new() { Text = "Colored, ", Colour = "#FF0000" },
+                        new() { Text = "highlighted and struck, ", Highlight = "#00FF00", Strikethrough = true },
+                        new() { Text = "custom font, ", FontFace = "Georgia", FontSize = 28 }, // 14pt, half-points
+                        new() { Text = "plain again." },
+                    },
+                },
+            },
+        };
+
+        var window = new Window { Width = 400, Height = 300, WindowStyle = WindowStyle.None, ShowInTaskbar = false, Left = -3000, Top = -3000 };
+        var editBox = new ScanMasterRichEditBox();
+        window.Content = editBox;
+        try
+        {
+            window.Show();
+            editBox.LoadPage(page);
+            var extracted = editBox.ExtractPage();
+
+            var runs = extracted.Blocks[0].Runs;
+            bool countOk = runs.Count == 4;
+            AppendLog(countOk
+                ? "PASS: 4 distinctly-formatted runs stayed distinct (not incorrectly coalesced)."
+                : $"FAIL: expected 4 runs, got {runs.Count} -- {string.Join(" | ", runs.ConvertAll(r => $"\"{r.Text}\" colour={r.Colour} highlight={r.Highlight} strike={r.Strikethrough} face={r.FontFace} size={r.FontSize}"))}");
+            if (!countOk) { AppendLog("SKIP: remaining char-format checks skipped, run count already wrong."); return; }
+
+            bool colourOk = runs[0].Colour == "#FF0000";
+            AppendLog(colourOk ? "PASS: Colour round-tripped as #FF0000." : $"FAIL: expected Colour=#FF0000, got {runs[0].Colour}.");
+
+            bool highlightOk = runs[1].Highlight == "#00FF00" && runs[1].Strikethrough;
+            AppendLog(highlightOk
+                ? "PASS: Highlight (#00FF00) and Strikethrough round-tripped together on the same run."
+                : $"FAIL: expected Highlight=#00FF00 Strikethrough=true, got Highlight={runs[1].Highlight} Strikethrough={runs[1].Strikethrough}.");
+
+            bool fontOk = runs[2].FontFace == "Georgia" && runs[2].FontSize == 28;
+            AppendLog(fontOk
+                ? "PASS: FontFace (Georgia) and FontSize (28 half-points = 14pt) round-tripped together."
+                : $"FAIL: expected FontFace=Georgia FontSize=28, got FontFace={runs[2].FontFace} FontSize={runs[2].FontSize}.");
+
+            bool plainOk = runs[3].Colour is null && runs[3].Highlight is null && !runs[3].Strikethrough
+                && runs[3].FontFace is null && runs[3].FontSize is null;
+            AppendLog(plainOk
+                ? "PASS: the trailing plain run correctly has null Colour/Highlight/FontFace/FontSize (not stamped with the control's own default)."
+                : $"FAIL: plain run should be all-null, got Colour={runs[3].Colour} Highlight={runs[3].Highlight} Strike={runs[3].Strikethrough} Face={runs[3].FontFace} Size={runs[3].FontSize}.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"FAIL: exception during char-format round-trip check: {ex}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private void RunToolbarSyncCheck()
     {
         var page = new Dom.Page

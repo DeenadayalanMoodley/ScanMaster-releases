@@ -261,8 +261,42 @@ public sealed class ScanMasterRichEditBox : HwndHost
             IntPtr.Zero, (IntPtr)NativeMethods.ENM_SELCHANGE);
         SubclassParentForSelChange(hwndParent.Handle);
 
+        // Captured once, before any content is loaded, as the "no override"
+        // reset value for FontFace/FontSize when a Dom.Run's own field is
+        // null (Phase 7 audit fix). Unlike ForeColor/BackColor, TOM's
+        // Font.Name/Font.Size have no tomAutoColor-style "use the default"
+        // sentinel, so the real fix is to capture whatever this fresh
+        // control's own actual default is and use that as the explicit
+        // reset -- otherwise a plain run written right after a custom-font
+        // run would silently inherit that font, since RichEdit inherits the
+        // previous character's format for newly-inserted text with no
+        // explicit override.
+        dynamic bootstrapDoc = GetTextDocument();
+        dynamic bootstrapRange = bootstrapDoc.Range(0, 0);
+        _defaultFontFace = (string)bootstrapRange.Font.Name;
+        _defaultFontSize = (float)bootstrapRange.Font.Size;
+        // Font.ForeColor has no tomAutoColor "use the default" sentinel the
+        // way Font.BackColor's own doc comment (SetSelectionHighlightColor)
+        // claims -- setting it to tomAutoColor throws (E_INVALIDARG,
+        // discovered via the spike round-trip test, not assumed). Capture
+        // this fresh control's own real default text/background color
+        // instead, as the explicit reset value for a null Colour/Highlight.
+        // BackColor = tomAutoColor also turned out to throw here too, on a
+        // freshly-created Range object specifically (unlike
+        // SetSelectionHighlightColor's Selection-object usage elsewhere,
+        // which was never actually exercised with a null/reset argument by
+        // the existing test suite) -- same fix applied for consistency and
+        // because it's already proven reliable for ForeColor/Font/Size.
+        _defaultForeColorRef = (int)bootstrapRange.Font.ForeColor;
+        _defaultBackColorRef = (int)bootstrapRange.Font.BackColor;
+
         return new HandleRef(this, _richEditHwnd);
     }
+
+    private string _defaultFontFace = "Segoe UI";
+    private float _defaultFontSize = 11f;
+    private int _defaultForeColorRef;
+    private int _defaultBackColorRef;
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
@@ -827,6 +861,28 @@ public sealed class ScanMasterRichEditBox : HwndHost
     private static int RgbToColorRef(int rgb)
         => ((rgb & 0xFF) << 16) | (rgb & 0x00FF00) | ((rgb >> 16) & 0xFF);
 
+    /// <summary>Inverse of <see cref="RgbToColorRef"/> -- converts a Win32
+    /// COLORREF (BGR-ordered, as read back off Font.ForeColor/BackColor)
+    /// to a standard 0xRRGGBB value. Returns null for tomAutoColor (no
+    /// explicit color set) so callers can round-trip that back to a null
+    /// Dom.Run.Colour/Highlight rather than a real color value.</summary>
+    private static int? ColorRefToRgb(int colorRef)
+        => colorRef == TomAutoColor ? null : ((colorRef & 0xFF) << 16) | (colorRef & 0x00FF00) | ((colorRef >> 16) & 0xFF);
+
+    /// <summary>Parses a Dom.Run/StyleDefinition "#RRGGBB" color string (the
+    /// convention used throughout ScanMaster.Core.Dom) into a 0xRRGGBB int.
+    /// Returns null on anything that doesn't parse, rather than throwing --
+    /// a malformed color string shouldn't fail the whole load.</summary>
+    private static int? ParseHexRgb(string? hex)
+    {
+        if (string.IsNullOrEmpty(hex)) return null;
+        var s = hex.TrimStart('#');
+        return int.TryParse(s, System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
+    }
+
+    private static string RgbToHex(int rgb) => "#" + rgb.ToString("X6");
+
     public void SetSelectionFontFamily(string fontName)
     { dynamic sel = GetTextDocument().Selection; sel.Font.Name = fontName; }
 
@@ -874,6 +930,43 @@ public sealed class ScanMasterRichEditBox : HwndHost
     {
         if (_richEditHwnd == IntPtr.Zero) return;
         NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_SETZOOM, (IntPtr)numerator, (IntPtr)denominator);
+    }
+
+    /// <summary>Sets the control's background color via EM_SETBKGNDCOLOR, or
+    /// restores the system default when <paramref name="rgb"/> is null. This
+    /// is a genuinely non-destructive, control-level property (unlike
+    /// <see cref="SetWholeDocumentFontAndColor"/>) -- it doesn't touch the
+    /// document's own content/formatting at all, the real RichEdit
+    /// equivalent of the old WPF editor's Background property (Phase 7
+    /// audit fix, Accessibility Templates).</summary>
+    public void SetBackgroundColor(int? rgb)
+    {
+        if (_richEditHwnd == IntPtr.Zero) return;
+        if (rgb.HasValue)
+            NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_SETBKGNDCOLOR, IntPtr.Zero, (IntPtr)RgbToColorRef(rgb.Value));
+        else
+            NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_SETBKGNDCOLOR, (IntPtr)1, IntPtr.Zero);
+    }
+
+    /// <summary>Accessibility Templates (Phase 7 audit fix): unlike WPF's
+    /// RichTextBox, RichEdit has no "default/inherited-unless-overridden"
+    /// font or foreground color the way FlowDocument did -- every character
+    /// always carries an explicit font/color. There is therefore no way to
+    /// apply a purely cosmetic "make everything look like this" preset
+    /// without it being a real edit. This sweeps Font.Name/Size/ForeColor
+    /// across the WHOLE document (Range(0, length), matching the same
+    /// "select all, apply formatting" pattern other whole-selection
+    /// operations already use) -- a real, undoable (Ctrl+Z), persisted
+    /// change, not a view-only setting. Null parameters leave that
+    /// attribute untouched.</summary>
+    public void SetWholeDocumentFontAndColor(string? fontFace, float? points, int? foreRgb)
+    {
+        int length = GetDocumentLength();
+        if (length == 0) return;
+        dynamic range = GetTextDocument().Range(0, length);
+        if (fontFace is not null) range.Font.Name = fontFace;
+        if (points.HasValue) range.Font.Size = points.Value;
+        if (foreRgb.HasValue) range.Font.ForeColor = RgbToColorRef(foreRgb.Value);
     }
 
     /// <summary>Toggles the native RichEdit control between editable and
@@ -1798,7 +1891,13 @@ public sealed class ScanMasterRichEditBox : HwndHost
     private RunFormatState? _lastWrittenRunFormat;
     private ParaFormatState? _lastWrittenParaFormat;
 
-    private readonly record struct RunFormatState(bool Bold, bool Italic, bool Underline, bool Superscript, bool Subscript);
+    // Colour/Highlight/FontFace/FontSize added in the Phase 7 audit fix --
+    // previously only Bold/Italic/Underline/Superscript/Subscript were
+    // tracked/written, silently dropping strikethrough/color/highlight/font
+    // face/size on load (and, symmetrically, on extraction -- see
+    // ExtractRuns) even though Dom.Run and real DOCX imports carry them.
+    private readonly record struct RunFormatState(bool Bold, bool Italic, bool Underline, bool Superscript,
+        bool Subscript, bool Strikethrough, int? Colour, int? Highlight, string FontFace, float FontSize);
     private readonly record struct ParaFormatState(int Style, int Alignment, int ListType);
 
     /// <summary>Loads one or more DOM pages back-to-back into a single
@@ -2003,14 +2102,22 @@ public sealed class ScanMasterRichEditBox : HwndHost
             {
                 bool wantSuperscript = run.Superscript || !string.IsNullOrEmpty(run.NoteRef);
                 bool wantSubscript = !wantSuperscript && run.Subscript;
-                var wantFormat = new RunFormatState(run.Bold, run.Italic, run.Underline, wantSuperscript, wantSubscript);
+                var wantFormat = new RunFormatState(run.Bold, run.Italic, run.Underline, wantSuperscript, wantSubscript,
+                    run.Strikethrough, run.Colour is { } c1 ? ParseHexRgb(c1) : null,
+                    run.Highlight is { } h1 ? ParseHexRgb(h1) : null,
+                    run.FontFace ?? _defaultFontFace, run.FontSize.HasValue ? run.FontSize.Value / 2f : _defaultFontSize);
 
                 if (ambientRunFormat != wantFormat)
                 {
                     dynamic fmtRange = textDoc.Range(runStart, runEnd);
-                    fmtRange.Font.Bold      = wantFormat.Bold      ? TomTrue : TomFalse;
-                    fmtRange.Font.Italic    = wantFormat.Italic    ? TomTrue : TomFalse;
-                    fmtRange.Font.Underline = wantFormat.Underline ? TomTrue : TomFalse;
+                    fmtRange.Font.Bold        = wantFormat.Bold        ? TomTrue : TomFalse;
+                    fmtRange.Font.Italic      = wantFormat.Italic      ? TomTrue : TomFalse;
+                    fmtRange.Font.Underline   = wantFormat.Underline   ? TomTrue : TomFalse;
+                    fmtRange.Font.StrikeThrough = wantFormat.Strikethrough ? TomTrue : TomFalse;
+                    fmtRange.Font.ForeColor   = wantFormat.Colour.HasValue    ? RgbToColorRef(wantFormat.Colour.Value)    : _defaultForeColorRef;
+                    fmtRange.Font.BackColor   = wantFormat.Highlight.HasValue ? RgbToColorRef(wantFormat.Highlight.Value) : _defaultBackColorRef;
+                    fmtRange.Font.Name        = wantFormat.FontFace;
+                    fmtRange.Font.Size        = wantFormat.FontSize;
                     if (wantFormat.Superscript)    fmtRange.Font.Superscript = TomTrue;
                     else if (wantFormat.Subscript) fmtRange.Font.Subscript   = TomTrue;
                     else { fmtRange.Font.Superscript = TomFalse; fmtRange.Font.Subscript = TomFalse; }
@@ -2189,7 +2296,10 @@ public sealed class ScanMasterRichEditBox : HwndHost
             // superscripted in-text reference by definition.
             bool wantSuperscript = run.Superscript || !string.IsNullOrEmpty(run.NoteRef);
             bool wantSubscript = !wantSuperscript && run.Subscript; // mutually exclusive, see below
-            var wantFormat = new RunFormatState(run.Bold, run.Italic, run.Underline, wantSuperscript, wantSubscript);
+            var wantFormat = new RunFormatState(run.Bold, run.Italic, run.Underline, wantSuperscript, wantSubscript,
+                run.Strikethrough, run.Colour is { } c2 ? ParseHexRgb(c2) : null,
+                run.Highlight is { } h2 ? ParseHexRgb(h2) : null,
+                run.FontFace ?? _defaultFontFace, run.FontSize.HasValue ? run.FontSize.Value / 2f : _defaultFontSize);
 
             // Performance (Phase 5): skip the whole Font.* write when it's
             // identical to what was already just written for the previous
@@ -2198,9 +2308,14 @@ public sealed class ScanMasterRichEditBox : HwndHost
             if (_lastWrittenRunFormat != wantFormat)
             {
                 dynamic fmtRange = textDoc.Range(paraStart, runEnd);
-                fmtRange.Font.Bold      = wantFormat.Bold      ? TomTrue : TomFalse;
-                fmtRange.Font.Italic    = wantFormat.Italic    ? TomTrue : TomFalse;
-                fmtRange.Font.Underline = wantFormat.Underline ? TomTrue : TomFalse;
+                fmtRange.Font.Bold        = wantFormat.Bold        ? TomTrue : TomFalse;
+                fmtRange.Font.Italic      = wantFormat.Italic      ? TomTrue : TomFalse;
+                fmtRange.Font.Underline   = wantFormat.Underline   ? TomTrue : TomFalse;
+                fmtRange.Font.StrikeThrough = wantFormat.Strikethrough ? TomTrue : TomFalse;
+                fmtRange.Font.ForeColor   = wantFormat.Colour.HasValue    ? RgbToColorRef(wantFormat.Colour.Value)    : _defaultForeColorRef;
+                fmtRange.Font.BackColor   = wantFormat.Highlight.HasValue ? RgbToColorRef(wantFormat.Highlight.Value) : _defaultBackColorRef;
+                fmtRange.Font.Name        = wantFormat.FontFace;
+                fmtRange.Font.Size        = wantFormat.FontSize;
 
                 // Superscript/Subscript are mutually exclusive in RichEdit
                 // (the underlying CFE_SUPERSCRIPT/CFE_SUBSCRIPT character-
@@ -2652,7 +2767,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// rather than emitting a Dom.Run per raw TOM boundary. Falls back to a
     /// single whole-paragraph run (Phase 1's behavior) if tomCharFormat
     /// navigation throws or behaves unexpectedly.</summary>
-    private static List<Dom.Run> ExtractRuns(dynamic probe, dynamic textDoc, int paraStart, int paraEnd, string paraText, Queue<string> noteRefQueue)
+    private List<Dom.Run> ExtractRuns(dynamic probe, dynamic textDoc, int paraStart, int paraEnd, string paraText, Queue<string> noteRefQueue)
     {
         try
         {
@@ -2677,16 +2792,41 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 if (segEnd <= segStart || segEnd > paraEnd) segEnd = paraEnd;
 
                 probe.SetRange(segStart, segEnd);
-                bool bold        = probe.Font.Bold        == TomTrue;
-                bool italic      = probe.Font.Italic      == TomTrue;
-                bool underline   = probe.Font.Underline   == TomTrue;
-                bool superscript = probe.Font.Superscript == TomTrue;
-                bool subscript   = probe.Font.Subscript   == TomTrue;
+                bool bold          = probe.Font.Bold          == TomTrue;
+                bool italic        = probe.Font.Italic        == TomTrue;
+                bool underline     = probe.Font.Underline     == TomTrue;
+                bool superscript   = probe.Font.Superscript   == TomTrue;
+                bool subscript     = probe.Font.Subscript     == TomTrue;
+                bool strikethrough = probe.Font.StrikeThrough == TomTrue;
+                // Phase 7 audit fix: previously only Bold/Italic/Underline/
+                // Superscript/Subscript were read back here at all --
+                // Strikethrough/color/highlight/font face/size were silently
+                // dropped on every save, even for content imported from a
+                // real DOCX that had them (DocxImporter.cs populates these
+                // Dom.Run fields). ForeColor/BackColor equal to tomAutoColor
+                // (no explicit color set) round-trip to null, matching how
+                // LoadPage/LoadPages write them; font face/size equal to
+                // this control's own captured default (see _defaultFontFace/
+                // _defaultFontSize) also round-trip to null rather than
+                // stamping every plain run with an explicit "Segoe UI 11pt"
+                // that was never really set by the user.
+                int    readForeColorRef = (int)probe.Font.ForeColor;
+                int    readBackColorRef = (int)probe.Font.BackColor;
+                int?   colour    = readForeColorRef == _defaultForeColorRef ? null : ColorRefToRgb(readForeColorRef);
+                int?   highlight = readBackColorRef == _defaultBackColorRef ? null : ColorRefToRgb(readBackColorRef);
+                string readFace  = (string)probe.Font.Name;
+                float  readSize  = (float)probe.Font.Size;
+                string? fontFace = readFace == _defaultFontFace ? null : readFace;
+                int?    fontSize = readSize == _defaultFontSize ? null : (int)Math.Round(readSize * 2f);
+                string? colourHex    = colour.HasValue    ? RgbToHex(colour.Value)    : null;
+                string? highlightHex = highlight.HasValue ? RgbToHex(highlight.Value) : null;
                 var segText      = paraText.Substring(segStart - paraStart, segEnd - segStart);
 
                 var last = runs.Count > 0 ? runs[^1] : null;
                 if (last is not null && last.Bold == bold && last.Italic == italic && last.Underline == underline
-                    && last.Superscript == superscript && last.Subscript == subscript)
+                    && last.Superscript == superscript && last.Subscript == subscript
+                    && last.Strikethrough == strikethrough && last.Colour == colourHex
+                    && last.Highlight == highlightHex && last.FontFace == fontFace && last.FontSize == fontSize)
                 {
                     // Continuing the same coalesced run -- NOT a new
                     // footnote-marker run, so the queue isn't touched again;
@@ -2707,6 +2847,8 @@ public sealed class ScanMasterRichEditBox : HwndHost
                     {
                         Text = segText, Bold = bold, Italic = italic, Underline = underline,
                         Superscript = superscript, Subscript = subscript, NoteRef = noteRef,
+                        Strikethrough = strikethrough, Colour = colourHex, Highlight = highlightHex,
+                        FontFace = fontFace, FontSize = fontSize,
                     });
                 }
 
@@ -2719,9 +2861,16 @@ public sealed class ScanMasterRichEditBox : HwndHost
         {
             // Fallback: whole-paragraph uniform formatting (Phase 1 behavior).
             dynamic paraRange = textDoc.Range(paraStart, paraEnd);
-            int bold      = paraRange.Font.Bold;
-            int italic    = paraRange.Font.Italic;
-            int underline = paraRange.Font.Underline;
+            int bold          = paraRange.Font.Bold;
+            int italic        = paraRange.Font.Italic;
+            int underline     = paraRange.Font.Underline;
+            int strikethrough = paraRange.Font.StrikeThrough;
+            int  readForeColorRef = (int)paraRange.Font.ForeColor;
+            int  readBackColorRef = (int)paraRange.Font.BackColor;
+            int? colour    = readForeColorRef == _defaultForeColorRef ? null : ColorRefToRgb(readForeColorRef);
+            int? highlight = readBackColorRef == _defaultBackColorRef ? null : ColorRefToRgb(readBackColorRef);
+            string readFace = (string)paraRange.Font.Name;
+            float  readSize = (float)paraRange.Font.Size;
             return new List<Dom.Run>
             {
                 new()
@@ -2730,6 +2879,11 @@ public sealed class ScanMasterRichEditBox : HwndHost
                     Bold      = bold      == TomTrue,
                     Italic    = italic    == TomTrue,
                     Underline = underline == TomTrue,
+                    Strikethrough = strikethrough == TomTrue,
+                    Colour    = colour.HasValue    ? RgbToHex(colour.Value)    : null,
+                    Highlight = highlight.HasValue ? RgbToHex(highlight.Value) : null,
+                    FontFace  = readFace == _defaultFontFace ? null : readFace,
+                    FontSize  = readSize == _defaultFontSize ? null : (int)Math.Round(readSize * 2f),
                 },
             };
         }

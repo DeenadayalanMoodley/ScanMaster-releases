@@ -325,7 +325,7 @@ public partial class DocumentView : UserControl
 
     // Defer focus so it fires after menu-close / button-release focus returns
     // that WPF dispatches synchronously after command handlers complete.
-    private void FocusEditor()
+    public void FocusEditor()
         => Dispatcher.BeginInvoke(
             new Action(() => { if (_showText) DocEditorNative.Focus(); }),
             System.Windows.Threading.DispatcherPriority.Input);

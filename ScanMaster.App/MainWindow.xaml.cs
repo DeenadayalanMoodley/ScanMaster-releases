@@ -1164,7 +1164,7 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(new Action(() =>
         {
             RefreshPageSidebar();
-            newView?.Editor?.Focus();
+            newView?.FocusEditor();
         }), System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
@@ -1211,7 +1211,7 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (targetModel == ActiveModel) RefreshPageSidebar();
-            targetView?.Editor?.Focus();
+            targetView?.FocusEditor();
         }), System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
@@ -3325,7 +3325,7 @@ public partial class MainWindow : Window
         var view = ActiveView;
         System.Windows.UIElement?[] panes =
         {
-            view?.Editor,                                                   // 0 — document editor
+            view?.NativeEditor,                                              // 0 — document editor
             PageSidebarHost,                                                // 1 — page list (native Win32 ListView)
             view?.PageSlider,                                               // 2 — document position slider
             MenuOutline.IsChecked ? OutlinePanelCtrl.NavigationTree : null, // 3 — navigation/TOC panel
@@ -3351,7 +3351,7 @@ public partial class MainWindow : Window
         var stylesList = MenuStylesPane.IsChecked ? StylesPaneCtrl.StyleListControl : null;
         var name = target switch
         {
-            _ when target == view?.Editor      => "Document editor",
+            _ when target == view?.NativeEditor => "Document editor",
             _ when target == PageSidebarHost   => "Page list",
             _ when target == view?.PageSlider  => "Document position slider",
             _ when target == navTree           => "Navigation panel",
@@ -4509,21 +4509,49 @@ public partial class MainWindow : Window
         if (!model.Dom.Styles.TryGetValue(name, out var styleDef)) return;
         name = styleDef.Name; // normalise casing
 
-        // Phase 6: ScanMasterRichEditBox has no way to apply/tag a named
-        // CHARACTER style yet (only direct Bold/Italic/Underline/etc.
-        // setters exist) -- flagged gap, deliberately deferred rather
-        // than silently doing the wrong thing. As of the continuous-view
-        // migration this applies to both view modes, not just single-page.
-        if (styleDef.StyleType is "character" or "linked")
+        var editor = view.NativeEditor;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        bool hasSelection = selStart != selEnd;
+
+        // Phase 7 audit fix: character/linked styles are now applied by
+        // pushing the style's own Bold/Italic/Underline/FontFace/FontSize/
+        // Colour directly onto the selection via the same setters the
+        // Format menu already uses -- reusing the Phase 7 character-format
+        // round-trip fix (ExtractRuns now reads these back), so unlike the
+        // old "not supported yet" placeholder, this now actually persists.
+        // Known, deliberately-accepted narrower parity than paragraph
+        // styles: TOM has no per-character "style identity" slot the way
+        // ITextPara.Style gives paragraphs, so the STYLE NAME itself does
+        // not round-trip -- re-extracting produces a Dom.Run with the right
+        // visual formatting but no record that it came from this named
+        // style (same class of gap as Phase 2's already-accepted Quote/Code
+        // block-kind gap).
+        if (styleDef.StyleType == "character" || (styleDef.StyleType == "linked" && hasSelection))
         {
-            StatusFile.Text = "Named character styles aren't supported in the new editor yet.";
+            if (styleDef.Bold.HasValue)      editor.SetSelectionBold(styleDef.Bold.Value);
+            if (styleDef.Italic.HasValue)    editor.SetSelectionItalic(styleDef.Italic.Value);
+            if (styleDef.Underline.HasValue) editor.SetSelectionUnderline(styleDef.Underline.Value);
+            if (!string.IsNullOrEmpty(styleDef.FontFace)) editor.SetSelectionFontFamily(styleDef.FontFace);
+            if (styleDef.FontSize.HasValue)  editor.SetSelectionFontSize(styleDef.FontSize.Value / 2f);
+            if (!string.IsNullOrEmpty(styleDef.Colour) && ParseHexRgbForStyle(styleDef.Colour) is { } rgb)
+                editor.SetSelectionForegroundColor(rgb);
+            model.MarkDirty();
+            StatusFile.Text = $"Applied character style: {name} (formatting only -- style name isn't tracked).";
             return;
         }
+
         var lvl = name.StartsWith("Heading ") && int.TryParse(name[8..], out var n) ? n : 0;
-        if (lvl > 0) view.NativeEditor.SetSelectionHeadingLevel(lvl);
-        else view.NativeEditor.SetSelectionParagraphStyleName(name);
+        if (lvl > 0) editor.SetSelectionHeadingLevel(lvl);
+        else editor.SetSelectionParagraphStyleName(name);
         model.MarkDirty();
         StatusFile.Text = $"Applied style: {name}";
+    }
+
+    private static int? ParseHexRgbForStyle(string hex)
+    {
+        var s = hex.TrimStart('#');
+        return int.TryParse(s, System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
     }
 
     /// <summary>Populate the Apply-Styles combo from the active document's styles
@@ -5049,56 +5077,61 @@ public partial class MainWindow : Window
         ApplyTemplate(tag);
     }
 
+    // Phase 7 audit fix: RichEdit has no "view-only, doesn't touch content"
+    // font/foreground concept the way WPF FlowDocument's inherited
+    // FontFamily/Foreground did (every character in RichEdit always carries
+    // an explicit font/color) -- so unlike the old editor, applying a
+    // template here is a REAL edit: it uses SetWholeDocumentFontAndColor
+    // (Font.Name/Size/ForeColor swept across Range(0, length)), which is
+    // undoable via Ctrl+Z and persists in the saved document unless
+    // reverted. Background color has a genuine non-destructive equivalent
+    // (EM_SETBKGNDCOLOR) and is applied via SetBackgroundColor instead.
+    // WPF FontSize is in device-independent 1/96" units; RichEdit's
+    // Font.Size is in real points (1/72"), hence the *0.75 conversion below.
     private void ApplyTemplate(string tag)
     {
-        if (ActiveView?.Editor is not { } editor) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        var model = ActiveModel;
 
+        string name;
         switch (tag)
         {
             case "low_vision":
-                editor.FontFamily  = new System.Windows.Media.FontFamily("Arial");
-                editor.FontSize    = 20;
-                editor.Background  = System.Windows.Media.Brushes.White;
-                editor.Foreground  = System.Windows.Media.Brushes.Black;
-                editor.Document.LineHeight = 36;
+                editor.SetWholeDocumentFontAndColor("Arial", 20 * 0.75f, 0x000000);
+                editor.SetBackgroundColor(0xFFFFFF);
+                name = "Low Vision";
                 break;
 
             case "dyslexia":
                 // OpenDyslexic if installed; fall back to a rounded sans-serif
-                var dyslexicFont = new System.Windows.Media.FontFamily("OpenDyslexic, Comic Sans MS, Arial Rounded MT Bold");
-                editor.FontFamily  = dyslexicFont;
-                editor.FontSize    = 15;
-                editor.Background  = new System.Windows.Media.SolidColorBrush(
-                    System.Windows.Media.Color.FromRgb(0xFF, 0xFB, 0xD0)); // cream
-                editor.Foreground  = System.Windows.Media.Brushes.Black;
-                editor.Document.LineHeight = 26;
+                editor.SetWholeDocumentFontAndColor("OpenDyslexic, Comic Sans MS, Arial Rounded MT Bold", 15 * 0.75f, 0x000000);
+                editor.SetBackgroundColor(0xFFFBD0); // cream
+                name = "Dyslexia";
                 break;
 
             case "high_contrast":
-                editor.FontFamily  = new System.Windows.Media.FontFamily("Segoe UI");
-                editor.FontSize    = 14;
-                editor.Background  = System.Windows.Media.Brushes.Black;
-                editor.Foreground  = System.Windows.Media.Brushes.White;
-                editor.Document.LineHeight = double.NaN;
+                editor.SetWholeDocumentFontAndColor("Segoe UI", 14 * 0.75f, 0xFFFFFF);
+                editor.SetBackgroundColor(0x000000);
+                name = "High Contrast";
                 break;
 
             case "screen_reader":
                 // Simplified: no fancy colours, no decorative elements
-                editor.FontFamily  = new System.Windows.Media.FontFamily("Segoe UI");
-                editor.FontSize    = 13;
-                editor.Background  = System.Windows.Media.Brushes.White;
-                editor.Foreground  = System.Windows.Media.Brushes.Black;
-                editor.Document.LineHeight = double.NaN;
+                editor.SetWholeDocumentFontAndColor("Segoe UI", 13 * 0.75f, 0x000000);
+                editor.SetBackgroundColor(0xFFFFFF);
+                name = "Screen Reader";
                 break;
 
             default: // "default"
-                editor.FontFamily  = new System.Windows.Media.FontFamily("Times New Roman");
-                editor.FontSize    = 12;
-                editor.Background  = System.Windows.Media.Brushes.White;
-                editor.Foreground  = System.Windows.Media.Brushes.Black;
-                editor.Document.LineHeight = double.NaN;
+                editor.SetWholeDocumentFontAndColor("Times New Roman", 12 * 0.75f, 0x000000);
+                editor.SetBackgroundColor(null);
+                name = "Default";
                 break;
         }
+
+        model?.MarkDirty();
+        StatusFile.Text = $"Applied {name} template — undo with Ctrl+Z.";
     }
 
     // -----------------------------------------------------------------
