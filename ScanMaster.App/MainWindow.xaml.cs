@@ -1727,15 +1727,14 @@ public partial class MainWindow : Window
         // in the rendered editor. Defer so the page render completes first.
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            var editor = ActiveEditor;
+            var editor = ActiveView?.NativeEditor;
             if (editor is null) return;
-            foreach (var para in editor.Document.Blocks.OfType<Paragraph>())
+            var wantedStyle = "Heading " + level;
+            foreach (var (start, _, styleName) in editor.GetParagraphStyleRanges())
             {
-                var n = para.GetValue(Editor.ScanMasterRichTextBox.StyleNameProperty) as string;
-                if (n != null && n.Equals("Heading " + level, StringComparison.OrdinalIgnoreCase))
+                if (styleName.Equals(wantedStyle, StringComparison.OrdinalIgnoreCase))
                 {
-                    editor.CaretPosition = para.ContentStart;
-                    para.BringIntoView();
+                    editor.Select(start, start);
                     editor.Focus();
                     StatusFile.Text = "Heading " + level + " on page " + (targetPage + 1);
                     return;
@@ -4034,16 +4033,15 @@ public partial class MainWindow : Window
 
     private void FindQuoted(bool forward)
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var doc = editor.Document;
-        var fullRange = new System.Windows.Documents.TextRange(doc.ContentStart, doc.ContentEnd);
-        var text = fullRange.Text;
+        int length = editor.GetDocumentLength();
+        if (length == 0) return;
+        var text = editor.GetTextRange(0, length);
         if (string.IsNullOrEmpty(text)) return;
 
-        // Map caret to text-offset by counting characters before caret position.
-        var caretRange = new System.Windows.Documents.TextRange(doc.ContentStart, editor.CaretPosition ?? doc.ContentStart);
-        int caretOffset = caretRange.Text.Length;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        int caretOffset = forward ? selEnd : selStart;
 
         var matches = QuotedRx.Matches(text);
         System.Text.RegularExpressions.Match? target = null;
@@ -4063,34 +4061,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Convert match offsets back to TextPointers by walking from ContentStart.
-        var start = OffsetToPointer(doc.ContentStart, target.Index);
-        var end   = OffsetToPointer(doc.ContentStart, target.Index + target.Length);
-        if (start is null || end is null) return;
-        editor.Selection.Select(start, end);
+        editor.Select(target.Index, target.Index + target.Length);
         editor.Focus();
-        start.Paragraph?.BringIntoView();
         StatusFile.Text = $"Quoted: {target.Value}";
-    }
-
-    private static System.Windows.Documents.TextPointer? OffsetToPointer(
-        System.Windows.Documents.TextPointer start, int targetOffset)
-    {
-        int counted = 0;
-        var pos = start;
-        while (pos is not null)
-        {
-            if (pos.GetPointerContext(System.Windows.Documents.LogicalDirection.Forward)
-                == System.Windows.Documents.TextPointerContext.Text)
-            {
-                var run = pos.GetTextInRun(System.Windows.Documents.LogicalDirection.Forward);
-                if (counted + run.Length >= targetOffset)
-                    return pos.GetPositionAtOffset(targetOffset - counted, System.Windows.Documents.LogicalDirection.Forward);
-                counted += run.Length;
-            }
-            pos = pos.GetNextContextPosition(System.Windows.Documents.LogicalDirection.Forward);
-        }
-        return null;
     }
 
     private void InsertSapiTag(Dialogs.SapiTagType tagType)
@@ -5141,24 +5114,33 @@ public partial class MainWindow : Window
         editor.InsertTextAtCaret(text);
     }
 
+    // "Line" here means paragraph (a run of text between '\r's), same unit
+    // RichEdit's own buffer uses -- unlike the old WPF version, which counted
+    // rendered/wrapped display lines via TextPointer.GetLineStartPosition.
+    // RichEdit exposes no wrapped-display-line API, so this is a deliberate,
+    // narrower-but-still-useful approximation, not a silently dropped feature.
     private void ShowGoToLine()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var dlg = new GoToLineDialog { Owner = this };
         if (dlg.ShowDialog() != true) return;
         int line = dlg.LineNumber;
         if (line < 1) return;
 
-        var pos = ActiveEditor.Document.ContentStart;
-        if (pos is null) return;
-        for (int i = 1; i < line; i++)
+        int length = editor.GetDocumentLength();
+        var text = editor.GetTextRange(0, length);
+        int offset = 0;
+        int currentLine = 1;
+        while (currentLine < line)
         {
-            var next = pos.GetLineStartPosition(1);
-            if (next is null) break;
-            pos = next;
+            int idx = text.IndexOf('\r', offset);
+            if (idx < 0) { offset = text.Length; break; }
+            offset = idx + 1;
+            currentLine++;
         }
-        ActiveEditor.CaretPosition = pos;
-        ActiveEditor.Focus();
+        editor.Select(offset, offset);
+        editor.Focus();
     }
 
     // -----------------------------------------------------------------
@@ -5523,10 +5505,10 @@ public partial class MainWindow : Window
 
     private void SortLines()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var sel = editor.Selection;
-        if (sel.IsEmpty)
+        var (start, end) = editor.DebugGetSelection();
+        if (start == end)
         {
             MessageBox.Show("Select the lines you want to sort first.",
                 "Sort Lines", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -5536,8 +5518,8 @@ public partial class MainWindow : Window
         var dlg = new Dialogs.SortLinesDialog { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
-        var text  = sel.Text;
-        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var text  = editor.GetTextRange(start, end);
+        var lines = text.Split('\r').ToList();
 
         var sorted = dlg.Ascending
             ? lines.OrderBy(l => l, dlg.CaseSensitive
@@ -5547,7 +5529,7 @@ public partial class MainWindow : Window
                 ? StringComparer.Ordinal
                 : StringComparer.OrdinalIgnoreCase);
 
-        sel.Text = string.Join("\n", sorted);
+        editor.ReplaceRange(start, end, string.Join("\r", sorted));
     }
 
     // -----------------------------------------------------------------
@@ -6486,11 +6468,12 @@ public partial class MainWindow : Window
 
     private void InsertComment()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         var view = ActiveView;
         if (editor is null || view is null) return;
 
-        var anchorText = editor.Selection.IsEmpty ? "" : editor.Selection.Text.Trim();
+        var (start, end) = editor.DebugGetSelection();
+        var anchorText = start == end ? "" : editor.GetSelectedText().Trim();
         if (anchorText.Length > 100) anchorText = anchorText[..97] + "...";
 
         var dlg = new InputDialog("Enter comment:", "Insert Comment") { Owner = this };
@@ -6506,10 +6489,11 @@ public partial class MainWindow : Window
         _commentStore.Add(comment);
 
         // Highlight the selection with a comment background
-        if (!editor.Selection.IsEmpty)
+        if (start != end)
         {
-            editor.Selection.ApplyPropertyValue(TextElement.BackgroundProperty,
-                System.Windows.Media.Brushes.LightYellow);
+            var ly = System.Windows.Media.Colors.LightYellow;
+            int lightYellow = (ly.R << 16) | (ly.G << 8) | ly.B;
+            editor.SetSelectionHighlightColor(lightYellow);
         }
 
         StatusFile.Text = $"Comment added ({_commentStore.Count} total).";
