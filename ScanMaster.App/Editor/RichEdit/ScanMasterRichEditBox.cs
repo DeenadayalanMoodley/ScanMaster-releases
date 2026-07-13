@@ -397,32 +397,26 @@ public sealed class ScanMasterRichEditBox : HwndHost
             new AutomationEventArgs(TextPatternIdentifiers.TextSelectionChangedEvent));
     }
 
-    /// <summary>Real fix for another NVDA-sweep regression: right after
-    /// ScanMaster starts, NVDA would not track the caret in the editor at
-    /// all until focus was moved away and back manually. The native child
-    /// DOES receive real Win32 focus on startup (see GotFocus's SetFocus
-    /// call in the constructor), but nothing ever told UI Automation
-    /// clients that THIS element became focused -- a custom server-side
-    /// provider must explicitly raise
-    /// AutomationElementIdentifiers.AutomationFocusChangedEvent itself;
-    /// WM_SETFOCUS on the raw HWND doesn't automatically translate into a
-    /// UIA focus notification for a custom provider the way it does for a
-    /// standard control. This also explains why moving focus away and back
-    /// "fixed" it: landing on an ordinary WPF element (the status bar) did
-    /// raise a real focus event there, and if that was the FIRST real UIA
-    /// query NVDA ever made against this window, _uiaProvider might not
-    /// even have existed yet when the editor first tried to report
-    /// selection changes -- eagerly creating it here (rather than only in
-    /// WM_GETOBJECT) closes that chicken-and-egg gap directly instead of
-    /// relying on it being created as a side effect of something else.</summary>
+    /// <summary>Attempted fix for an NVDA-sweep regression (caret not
+    /// tracked immediately at startup) REVERTED after making things worse:
+    /// explicitly raising AutomationElementIdentifiers.AutomationFocusChangedEvent
+    /// here caused NVDA to stop tracking the caret entirely, even after the
+    /// previous move-focus-away-and-back workaround, including while typing
+    /// -- worse than the original bug, not better. Real UIA focus semantics
+    /// for a custom "Document" ControlType provider are evidently more
+    /// particular than the selection-changed case (raising
+    /// TextSelectionChangedEvent on an already-focused element genuinely
+    /// helped); root cause not yet understood, flagged rather than guessed
+    /// at again. What's kept from that attempt: eagerly creating
+    /// _uiaProvider on WM_SETFOCUS rather than waiting for WM_GETOBJECT,
+    /// which closes the chicken-and-egg gap where RaiseUiaSelectionChanged
+    /// had nothing to raise events on if focus landed here before any AT
+    /// client had queried the object yet -- this part is inert (creates an
+    /// object, raises no event) so it can't regress anything by itself.</summary>
     private void RaiseUiaFocusChanged()
     {
         if (_richEditHwnd == IntPtr.Zero) return;
         _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
-        if (!AutomationInteropProvider.ClientsAreListening) return;
-        AutomationInteropProvider.RaiseAutomationEvent(
-            AutomationElementIdentifiers.AutomationFocusChangedEvent, _uiaProvider,
-            new AutomationEventArgs(AutomationElementIdentifiers.AutomationFocusChangedEvent));
     }
 
     protected override void OnWindowPositionChanged(System.Windows.Rect rcBoundingBox)
