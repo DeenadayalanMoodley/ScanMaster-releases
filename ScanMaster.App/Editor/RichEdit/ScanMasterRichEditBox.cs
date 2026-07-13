@@ -33,6 +33,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Interop;
 using ScanMaster.App.Editor.RichEdit.Interop;
@@ -397,26 +398,66 @@ public sealed class ScanMasterRichEditBox : HwndHost
             new AutomationEventArgs(TextPatternIdentifiers.TextSelectionChangedEvent));
     }
 
-    /// <summary>Attempted fix for an NVDA-sweep regression (caret not
-    /// tracked immediately at startup) REVERTED after making things worse:
-    /// explicitly raising AutomationElementIdentifiers.AutomationFocusChangedEvent
-    /// here caused NVDA to stop tracking the caret entirely, even after the
-    /// previous move-focus-away-and-back workaround, including while typing
-    /// -- worse than the original bug, not better. Real UIA focus semantics
-    /// for a custom "Document" ControlType provider are evidently more
-    /// particular than the selection-changed case (raising
-    /// TextSelectionChangedEvent on an already-focused element genuinely
-    /// helped); root cause not yet understood, flagged rather than guessed
-    /// at again. What's kept from that attempt: eagerly creating
-    /// _uiaProvider on WM_SETFOCUS rather than waiting for WM_GETOBJECT,
-    /// which closes the chicken-and-egg gap where RaiseUiaSelectionChanged
-    /// had nothing to raise events on if focus landed here before any AT
-    /// client had queried the object yet -- this part is inert (creates an
-    /// object, raises no event) so it can't regress anything by itself.</summary>
+    /// <summary>A first attempt at this (raising
+    /// AutomationElementIdentifiers.AutomationFocusChangedEvent via
+    /// AutomationInteropProvider on the raw native _uiaProvider) was
+    /// REVERTED after making things worse -- NVDA stopped tracking the
+    /// caret entirely, even after the move-focus-away-and-back workaround.
+    /// Root cause, found via Microsoft's own accessibility troubleshooting
+    /// docs (learn.microsoft.com/en-us/accessibility-tools-docs/items/wpf/
+    /// customcontrol_focusevent): that's the WRONG API for a WPF-governed
+    /// element. AutomationInteropProvider is the SERVER-SIDE PROVIDER
+    /// interop channel, meant for a raw native IRawElementProviderSimple --
+    /// but this HwndHost element is ALSO independently represented in WPF's
+    /// own peer-based automation tree (the default HwndHostAutomationPeer,
+    /// confirmed via the user's own NVDA debug log to be what's actually
+    /// announced as "pane"). WPF's documented fix for "screen reader
+    /// doesn't follow focus to my control" is to raise the event through
+    /// THAT peer instead, via AutomationPeer.RaiseAutomationEvent(
+    /// AutomationEvents.AutomationFocusChanged) -- a different method on a
+    /// different object than the previous attempt, not the same fix
+    /// retried. Still eagerly creates _uiaProvider first (harmless,
+    /// verified inert on its own -- closes the chicken-and-egg gap where
+    /// RaiseUiaSelectionChanged would have nothing to raise events on if
+    /// focus lands here before any AT client has queried the object yet).
+    /// Verified via real NVDA testing: this alone is neutral -- no
+    /// regression, but doesn't change what gets announced (still the
+    /// WPF Pane peer, confirmed via WPF's own source:
+    /// HwndHostAutomationPeer.GetAutomationControlTypeCore() literally
+    /// returns AutomationControlType.Pane). That class also has a working
+    /// GetInteropChild() bridge to this control's own native provider --
+    /// it's what makes the "move focus away and back" workaround succeed on
+    /// a fresh tree query -- but it's internal (can't subclass it from this
+    /// assembly to make GetInteropChild fire automatically on the initial
+    /// focus event) and WPF's own automatic focus notification doesn't walk
+    /// through it before notifying AT clients.
+    ///
+    /// A follow-up experiment -- deferring a second, raw-provider-level
+    /// raise by one dispatcher cycle after this one, in case the earlier
+    /// synchronous version of that raise (already reverted) had been
+    /// racing WPF's own automatic Pane notification -- was ALSO verified
+    /// via real NVDA testing to change nothing (still "pane"). Removed
+    /// again rather than left in as dead weight. Conclusion, backed by
+    /// real WPF source and two independent live-tested experiments, not
+    /// speculation: WPF's automatic AutomationFocusChangedEvent for a
+    /// freshly-focused HwndHost genuinely does not resolve through
+    /// GetInteropChild before notifying AT clients, and there is no
+    /// reachable extension point from application code (that class is
+    /// internal) to change that. This is a real, understood WPF/UIA
+    /// architecture limitation for this scenario, not a bug in this
+    /// control -- recoverable in practice via the existing move-focus-
+    /// away-and-back path (which works because THAT triggers a fresh tree
+    /// query that does walk through GetInteropChild), not something to
+    /// keep attempting blindly. Do not retry raising this event again
+    /// without a genuinely new mechanism (e.g. a WPF bug-report / future
+    /// framework fix), not another timing variation.</summary>
     private void RaiseUiaFocusChanged()
     {
         if (_richEditHwnd == IntPtr.Zero) return;
         _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
+
+        var peer = FrameworkElementAutomationPeer.FromElement(this);
+        peer?.RaiseAutomationEvent(AutomationEvents.AutomationFocusChanged);
     }
 
     // OnCreateAutomationPeer => null was tried TWICE (once before the
