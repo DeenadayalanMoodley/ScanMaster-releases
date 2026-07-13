@@ -51,6 +51,15 @@ public sealed class ScanMasterRichEditBox : HwndHost
     private const int WM_SETFOCUS    = 0x0007;
     private const int VK_TAB         = 0x09;
 
+    // OBJID_NATIVEOM (winuser.h) -- the object identifier NVDA's own
+    // dedicated RichEdit support (NVDAObjects.window.edit.Edit, confirmed
+    // via the user's NVDA debug log) uses with AccessibleObjectFromWindow
+    // to get the real ITextDocument (TOM) straight from msftedit.dll,
+    // separately from the generic UI Automation client-object request.
+    // See WM_GETOBJECT's own handling below for why this must NOT be
+    // intercepted the same way as everything else.
+    private const long OBJID_NATIVEOM = -16;
+
     // TOM constants (tomConstants, tom.h) -- verified against Microsoft
     // Learn's published enum values this session, not recalled from memory.
     private const int TomFalse       = 0;
@@ -553,7 +562,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
             }
         }
 
-        if (msg == WM_GETOBJECT)
+        if (msg == WM_GETOBJECT && lParam.ToInt64() != OBJID_NATIVEOM)
         {
             // Phase 3: register our own server-side UIA provider instead of
             // falling through to the OS's generic Win32 RichEdit proxy that
@@ -564,6 +573,24 @@ public sealed class ScanMasterRichEditBox : HwndHost
             // of the whole native-RichEdit rewrite: a real ITextRangeProvider
             // that can answer UIA_StyleNameAttributeId, which WPF's
             // RichTextBoxAutomationPeer has no extension point for.
+            //
+            // Real bug found in the Phase 4 NVDA sweep: this used to
+            // unconditionally intercept EVERY WM_GETOBJECT, including
+            // OBJID_NATIVEOM (Microsoft's own documented mechanism for a
+            // control to hand back its "native object model" -- for
+            // RichEdit specifically, the real ITextDocument/TOM interface).
+            // NVDA's own dedicated RichEdit support module requests exactly
+            // that via AccessibleObjectFromWindow(hwnd, OBJID_NATIVEOM, ...)
+            // to get list numbering, table structure, and other TOM-only
+            // detail that generic UIA text attributes don't cover -- and
+            // was getting OUR UIA provider back instead (which doesn't
+            // implement ITextDocument), failing with "Unspecified error"
+            // (confirmed in the user's own NVDA debug log). Excluding
+            // OBJID_NATIVEOM here lets it fall through to base.WndProc,
+            // which lets RichEdit's own DefWindowProc answer with the real
+            // ITextDocument the way Microsoft's documented technique
+            // expects, without touching our own UIA provider registration
+            // for every other request (OBJID_CLIENT and friends).
             _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
             handled = true;
             return AutomationInteropProvider.ReturnRawElementProvider(hwnd, wParam, lParam, _uiaProvider);
@@ -1683,6 +1710,14 @@ public sealed class ScanMasterRichEditBox : HwndHost
 
         _inPageBreakOffsets.Add(pos);
 
+        // Phase 4 NVDA sweep: matches LoadPages/EmitBlock's own real
+        // form-feed insertion for the same reason -- a live-inserted break
+        // needs the same perceivable signal as one loaded from a saved
+        // document, not just an invisible SpaceBefore nudge.
+        dynamic ffRange = textDoc.Range(pos, pos);
+        ffRange.Text = "\f";
+        pos += 1;
+
         SelectAndScrollTo(pos, pos);
     }
 
@@ -2184,6 +2219,20 @@ public sealed class ScanMasterRichEditBox : HwndHost
             needLeadingSep = false;
 
             int blockStart = pos;
+
+            // Same form-feed insertion as EmitBlock's non-batch path (see
+            // its own comment) -- only for the batch's first block, and
+            // only if this batch starts right after a page break. Reads
+            // _pendingBreakSpaceBeforeTwips non-destructively here (Pass 3
+            // below, at bi==0, still does the real consume-and-clear for
+            // the SpaceBefore side of this, matching the pre-existing
+            // pattern where this field is checked at two points).
+            if (emittedCount == 0 && _pendingBreakSpaceBeforeTwips > 0)
+            {
+                sb.Append('\f');
+                pos += 1;
+            }
+
             var runSpans = new List<(Dom.Run, int, int)>();
             foreach (var run in block.Runs)
             {
@@ -2403,7 +2452,8 @@ public sealed class ScanMasterRichEditBox : HwndHost
             or Dom.BlockType.Quote or Dom.BlockType.Code or Dom.BlockType.List))
             return false; // genuinely unsupported block kinds -- none remain as of Phase 2's table support
 
-        if (_pendingBreakSpaceBeforeTwips > 0)
+        bool hadPendingBreak = _pendingBreakSpaceBeforeTwips > 0;
+        if (hadPendingBreak)
         {
             extraSpaceBeforeTwips = Math.Max(extraSpaceBeforeTwips, _pendingBreakSpaceBeforeTwips);
             _pendingBreakSpaceBeforeTwips = 0;
@@ -2420,6 +2470,24 @@ public sealed class ScanMasterRichEditBox : HwndHost
 
         int blockTextStart = paraStart;
         firstBlockStart = blockTextStart;
+
+        // Phase 4 NVDA sweep: page breaks previously had no perceivable
+        // signal at all -- purely an invisible Para.SpaceBefore nudge, so
+        // NVDA never announced anything at a page-break position. Inserts
+        // a real ASCII form-feed (U+000C), matching the classic plain-text
+        // page-break convention Notepad/WordPad and NVDA's own text
+        // handling already recognize, as the paragraph's own first
+        // character. ExtractBlocks strips it back out symmetrically at
+        // this exact offset (using the same _inPageBreakOffsets set that
+        // already tracks where a Break block belongs), so it never leaks
+        // into the round-tripped Dom.Run text.
+        if (hadPendingBreak)
+        {
+            dynamic ffRange = textDoc.Range(paraStart, paraStart);
+            ffRange.Text = "\f";
+            paraStart += 1;
+        }
+
         foreach (var run in block.Runs)
         {
             if (string.IsNullOrEmpty(run.Text)) continue;
@@ -2743,7 +2811,22 @@ public sealed class ScanMasterRichEditBox : HwndHost
             // own doc comment for why this exists (previously a break could be
             // loaded/displayed but never round-tripped back out at all).
             if (_inPageBreakOffsets.Contains(start))
+            {
                 blocks.Add(new Dom.Block { BlockKind = Dom.BlockType.Break, BreakType = "page" });
+
+                // Phase 4 NVDA sweep: the paragraph immediately after a break
+                // starts with a real inserted form-feed character (see
+                // EmitBlock/EmitSimpleBlockBatch's own comments on why) --
+                // strip it back out here, symmetrically, so it never leaks
+                // into the round-tripped Dom.Run text. Advancing `start` to
+                // match keeps it aligned with the shortened paraText for the
+                // ExtractRuns call below.
+                if (paraText.Length > 0 && paraText[0] == '\f')
+                {
+                    paraText = paraText[1..];
+                    start += 1;
+                }
+            }
 
             if (paraText.Length == 0)
             {
