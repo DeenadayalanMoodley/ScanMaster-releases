@@ -731,8 +731,34 @@ public partial class MainWindow : Window
     /// re-asserted focus once the window and its native HwndHost child
     /// genuinely existed. Public so App.xaml.cs can call it AFTER the real
     /// Show()/Activate() sequence completes, when a PresentationSource
-    /// genuinely exists and OS-level activation has actually happened.</summary>
-    public void FocusActiveEditor() => ActiveView?.NativeEditor.Focus();
+    /// genuinely exists and OS-level activation has actually happened.
+    ///
+    /// Also works around a separate, deeper limitation documented on
+    /// ScanMasterRichEditBox.RaiseUiaFocusChanged: WPF's automatic UIA
+    /// focus notification for a freshly-focused HwndHost reports its own
+    /// generic "Pane" wrapper and never resolves into this control's real
+    /// native provider, confirmed against WPF's own (internal, not
+    /// extensible from application code) HwndHostAutomationPeer source.
+    /// The user found, via their own manual testing, that moving focus
+    /// away and back (e.g. Shift+F6 then F6) reliably fixes it -- that
+    /// works because it triggers a FRESH UI Automation tree query, which
+    /// (unlike the automatic focus-changed event) does walk through the
+    /// real bridge to the native provider. This replicates that same
+    /// away-then-back sequence programmatically: focus the status bar
+    /// (a real, distinct, already-focusable element -- not a no-op fake
+    /// step), then return focus to the editor on a LATER dispatcher cycle
+    /// so it isn't coalesced into a single no-net-change operation the way
+    /// two focus calls in the same synchronous block could be.</summary>
+    public void FocusActiveEditor()
+    {
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        editor.Focus();
+
+        MainStatusBar.Focus();
+        Dispatcher.BeginInvoke(new Action(() => ActiveView?.NativeEditor.Focus()),
+            System.Windows.Threading.DispatcherPriority.Input);
+    }
 
     private DocumentModel? ActiveModel
         => ActiveView?.Model;
