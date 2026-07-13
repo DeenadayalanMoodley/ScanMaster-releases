@@ -448,50 +448,6 @@ public partial class DocumentView : UserControl
     }
 
     // -----------------------------------------------------------------
-    // Page thumbnails (RenderTargetBitmap)
-    // -----------------------------------------------------------------
-
-    /// <summary>
-    /// Renders the current page content to a 120×160 thumbnail bitmap.
-    /// Call this after LoadCurrentPage() while the editor is visible.
-    /// </summary>
-    public BitmapSource? RenderThumbnail(int width = 120, int height = 160)
-    {
-        if (!IsLoaded || !IsVisible) return null;
-        try
-        {
-            // Scale editor content to thumbnail size
-            double scaleX = width  / ActualWidth;
-            double scaleY = height / ActualHeight;
-            double scale  = Math.Min(scaleX, scaleY);
-
-            var rtb = new RenderTargetBitmap(
-                (int)(ActualWidth * scale),
-                (int)(ActualHeight * scale),
-                96 * scale, 96 * scale,
-                PixelFormats.Pbgra32);
-
-            var transform = new ScaleTransform(scale, scale);
-            var drawingVisual = new DrawingVisual();
-            using (var dc = drawingVisual.RenderOpen())
-            {
-                var vb = new VisualBrush(DocEditor)
-                {
-                    Stretch = Stretch.None,
-                    AlignmentX = AlignmentX.Left,
-                    AlignmentY = AlignmentY.Top,
-                };
-                dc.DrawRectangle(vb, null,
-                    new Rect(0, 0, ActualWidth * scale, ActualHeight * scale));
-            }
-            rtb.Render(drawingVisual);
-            rtb.Freeze();
-            return rtb;
-        }
-        catch { return null; }
-    }
-
-    // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
 

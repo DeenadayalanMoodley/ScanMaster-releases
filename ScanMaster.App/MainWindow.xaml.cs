@@ -51,7 +51,6 @@ public partial class MainWindow : Window
     private readonly SpeechManager      _speech       = new();
     private readonly PreferencesDb      _prefs        = new();
     public PreferencesDb PreferencesDb => _prefs;
-    private readonly SpeechHighlighter  _highlighter  = new();
     private SpellChecker                _spellChecker = null!; // built from prefs in ctor
     private readonly ScanMaster.Core.Spelling.DefinitionService _definitions = new();
     // Full WordNet entry lookup (definitions + synonyms + antonyms + related).
@@ -327,16 +326,19 @@ public partial class MainWindow : Window
         PrintPreviewCommand     = Cmd(_ => ShowPrintPreview());
         PrintCommand            = Cmd(_ => PrintDocument());
         ExitCommand             = Cmd(_ => Close());
-        // Edit — clipboard / undo. Phase 6: branch to the native editor's
-        // own Undo/Redo/Cut/Copy/Paste/SelectAll (thin Win32-message
-        // wrappers) when it's the active one -- ActiveEditor is always the
-        // OLD (WPF) editor, which in single-page mode is hidden/inactive.
-        UndoCommand      = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Undo()))      ActiveEditor?.Undo(); });
-        RedoCommand      = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Redo()))      ActiveEditor?.Redo(); });
-        CutCommand       = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Cut()))       ActiveEditor?.Cut(); });
-        CopyCommand      = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Copy()))      ActiveEditor?.Copy(); });
-        PasteCommand     = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Paste()))     ActiveEditor?.Paste(); });
-        SelectAllCommand = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.SelectAll())) ActiveEditor?.SelectAll(); });
+        // Edit — clipboard / undo, routed to the native editor's own thin
+        // Win32-message wrappers. Dead-code cleanup: the old "fall back to
+        // ActiveEditor (the WPF editor) if RouteEditCommandToNativeEditor
+        // returns false" branch was removed -- that method only ever
+        // returns false when ActiveView itself is null, in which case
+        // ActiveEditor is null too, so the fallback could never actually
+        // execute anything.
+        UndoCommand      = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Undo()));
+        RedoCommand      = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Redo()));
+        CutCommand       = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Cut()));
+        CopyCommand      = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Copy()));
+        PasteCommand     = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Paste()));
+        SelectAllCommand = Cmd(_ => RouteEditCommandToNativeEditor(e => e.SelectAll()));
         // Edit — find/replace
         FindCommand             = Cmd(_ => ShowFindReplace(replaceMode: false));
         ReplaceCommand          = Cmd(_ => ShowFindReplace(replaceMode: true));
@@ -1459,6 +1461,22 @@ public partial class MainWindow : Window
             model.MarkDirty();
             UpdateTitle();
             UpdateWordCountStatus();
+        };
+
+        // Phase 6: real live, per-keystroke status-bar/style-combo sync for
+        // the native editor -- previously only updated on tab switch (via
+        // GetActiveEditorStyleName), since ScanMasterRichEditBox had no
+        // selection-changed event at all until this pass's parent-window
+        // WM_NOTIFY/EN_SELCHANGE subclassing. Guarded against firing for a
+        // background (non-active) tab's editor, and against firing during
+        // a programmatic page load (caret moves to the start as part of
+        // loading, which isn't a real user navigation event).
+        view.NativeEditor.SelectionChanged += () =>
+        {
+            if (view.IsLoadingPage) return;
+            if (ActiveView != view) return;
+            UpdateLineColumn();
+            UpdateStyleCombo(GetActiveEditorStyleName());
         };
 
         // Phase 6 (continuous-view migration): the old editor's
@@ -5750,7 +5768,17 @@ public partial class MainWindow : Window
             // Restart paths should avoid delayed Reset races from async robust stop.
             _speech.Stop();
         }
-        _highlighter.Detach();
+        // Real bug fixed here (found during dead-code cleanup, not just a
+        // style fix): this called the OLD SpeechHighlighter's Detach() --
+        // but that class has been fully superseded by the native
+        // AttachHighlighterNative/DetachNativeHighlighter pair since Tier 1
+        // (nothing calls SpeechHighlighter.Attach any more, so its Detach
+        // here was always a no-op). Because DetachNativeHighlighter was
+        // never called from StopSpeech, the NATIVE highlighter's
+        // WordBoundary/SpeakCompleted subscriptions were never cleaned up
+        // on a plain Stop -- a real leak/stale-state bug, not just an
+        // aesthetic one.
+        DetachNativeHighlighter();
         _speechState = SpeechState.Idle;
     }
 

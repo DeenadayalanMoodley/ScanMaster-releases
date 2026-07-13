@@ -203,4 +203,40 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern IntPtr DispatchMessage(ref System.Windows.Interop.MSG msg);
+
+    // -----------------------------------------------------------------
+    // Live selection-changed sync (Phase 6): RichEdit's real EN_SELCHANGE
+    // notification is delivered via WM_NOTIFY to the control's PARENT
+    // window, not to the RichEdit hwnd itself (confirmed against Wine's
+    // real richedit.h source this session, not a summarized doc page --
+    // EN_SELCHANGE=0x0702, ENM_SELCHANGE=0x00080000, EM_SETEVENTMASK=
+    // WM_USER+69=0x0445). Since BuildWindowCore's hwndParent is a WPF-
+    // internal hosting window this control doesn't own, receiving that
+    // notification needs real Win32 window subclassing (SetWindowLongPtr)
+    // on that parent, not just a WndProc override on the RichEdit hwnd
+    // itself (which is all TranslateAcceleratorCore/WndProc elsewhere in
+    // this class can see).
+    // -----------------------------------------------------------------
+
+    public const int WM_NOTIFY        = 0x004E;
+    public const int EM_SETEVENTMASK  = 0x0445; // WM_USER + 69
+    public const int ENM_SELCHANGE    = 0x00080000;
+    public const int EN_SELCHANGE     = 0x0702;
+    public const int GWLP_WNDPROC     = -4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NMHDR
+    {
+        public IntPtr hwndFrom;
+        public IntPtr idFrom; // UINT_PTR -- pointer-sized, not a plain UINT
+        public int code;
+    }
+
+    public delegate IntPtr WndProcDelegate(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+    public static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 }

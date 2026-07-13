@@ -253,13 +253,82 @@ public sealed class ScanMasterRichEditBox : HwndHost
             (IntPtr)(NativeMethods.TM_RICHTEXT | NativeMethods.TM_MULTILEVELUNDO | NativeMethods.TM_MULTICODEPAGE),
             IntPtr.Zero);
 
+        // Turn on EN_SELCHANGE notifications, then subclass the PARENT
+        // window (hwndParent, a WPF-internal hosting window this control
+        // doesn't own) to actually receive them -- see SelectionChanged's
+        // own doc comment for the full explanation of why this is needed.
+        NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_SETEVENTMASK,
+            IntPtr.Zero, (IntPtr)NativeMethods.ENM_SELCHANGE);
+        SubclassParentForSelChange(hwndParent.Handle);
+
         return new HandleRef(this, _richEditHwnd);
     }
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
+        UnsubclassParent();
         NativeMethods.DestroyWindow(hwnd.Handle);
         _richEditHwnd = IntPtr.Zero;
+    }
+
+    // -----------------------------------------------------------------
+    // Live selection-changed sync (Phase 6, the last Tier 2 item). RichEdit
+    // delivers EN_SELCHANGE via WM_NOTIFY to the RichEdit's PARENT window,
+    // not to _richEditHwnd itself -- this control's own WndProc override
+    // below only ever sees messages sent to _richEditHwnd (confirmed by
+    // BuildWindowCore returning _richEditHwnd directly as the hosted
+    // window), so real Win32 subclassing of hwndParent (a WPF-internal
+    // window this control doesn't own) is the only way to catch it. This
+    // is a materially different, more invasive technique than anything
+    // else in this class -- SetWindowLongPtr installs a new WndProc on a
+    // window WPF's own internals also pump messages through, so every
+    // unrecognized message is forwarded via CallWindowProc to the ORIGINAL
+    // WndProc, never swallowed, to avoid breaking whatever WPF itself
+    // needs that window to keep doing.
+    // -----------------------------------------------------------------
+
+    /// <summary>Fires whenever the native editor's selection/caret changes
+    /// (EN_SELCHANGE). The MainWindow-level status-bar/style-combo sync
+    /// that used to only fire on tab-switch for the native editor can now
+    /// subscribe here for real live, per-keystroke updates.</summary>
+    public event Action? SelectionChanged;
+
+    private IntPtr _parentHwnd = IntPtr.Zero;
+    private IntPtr _origParentWndProc = IntPtr.Zero;
+    // Keeping the delegate alive in a field is required -- GetFunctionPointerForDelegate
+    // hands the CLR marshaler a raw function pointer into this delegate's thunk; if the
+    // delegate itself were only a local/temporary, the GC could collect it while native
+    // code (SetWindowLongPtr's installed callback) still holds that pointer, corrupting
+    // the parent window's message pump the next time any message arrives.
+    private NativeMethods.WndProcDelegate? _parentWndProcDelegate;
+
+    private void SubclassParentForSelChange(IntPtr parentHwnd)
+    {
+        _parentHwnd = parentHwnd;
+        _parentWndProcDelegate = ParentWndProc;
+        var newProc = Marshal.GetFunctionPointerForDelegate(_parentWndProcDelegate);
+        _origParentWndProc = NativeMethods.SetWindowLongPtr(_parentHwnd, NativeMethods.GWLP_WNDPROC, newProc);
+    }
+
+    private void UnsubclassParent()
+    {
+        if (_parentHwnd != IntPtr.Zero && _origParentWndProc != IntPtr.Zero)
+            NativeMethods.SetWindowLongPtr(_parentHwnd, NativeMethods.GWLP_WNDPROC, _origParentWndProc);
+        _parentHwnd = IntPtr.Zero;
+        _origParentWndProc = IntPtr.Zero;
+        _parentWndProcDelegate = null;
+    }
+
+    private IntPtr ParentWndProc(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == NativeMethods.WM_NOTIFY && lParam != IntPtr.Zero)
+        {
+            var hdr = Marshal.PtrToStructure<NativeMethods.NMHDR>(lParam);
+            if (hdr.hwndFrom == _richEditHwnd && hdr.code == NativeMethods.EN_SELCHANGE)
+                SelectionChanged?.Invoke();
+        }
+
+        return NativeMethods.CallWindowProc(_origParentWndProc, hWnd, msg, wParam, lParam);
     }
 
     protected override void OnWindowPositionChanged(System.Windows.Rect rcBoundingBox)
