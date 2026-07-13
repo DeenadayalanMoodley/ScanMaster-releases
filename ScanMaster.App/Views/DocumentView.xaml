@@ -50,11 +50,25 @@
 
             <!-- Native RichEdit editor: the app's only text editor as of the
                  Phase 7 cleanup; both single-page and continuous view
-                 modes render through this control. -->
+                 modes render through this control.
+
+                 Deliberately NOT setting AutomationProperties.Name here:
+                 found via the Phase 4 NVDA sweep that it shadows the hosted
+                 native RichEdit child's own accessible object (this
+                 control's custom UIA provider, which is the ONLY level
+                 with live TextPattern/caret tracking). Setting a Name here
+                 forces WPF's default HwndHostAutomationPeer to present
+                 itself as a real, nameable, terminal object, so NVDA's
+                 focus-follow lands on THAT wrapper instead of transparently
+                 descending into the native content; caret tracking then
+                 only worked if the user manually drilled in with NVDA's
+                 Object Navigator. Same class of bug already documented for
+                 the status bar (see reference-nvda-statusbar memory); the
+                 native provider already reports its own Name ("Document")
+                 once NVDA actually reaches it. -->
             <richedit:ScanMasterRichEditBox
                 x:Name="DocEditorNative"
-                Grid.Column="2"
-                AutomationProperties.Name="Document Editor" />
+                Grid.Column="2" />
         </Grid>
     </DockPanel>
 </UserControl>
