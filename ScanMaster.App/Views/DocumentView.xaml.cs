@@ -278,14 +278,22 @@ public partial class DocumentView : UserControl
     {
         if (_continuous) { SaveContinuousView(); return; }
         if (_model.Dom.Pages.Count == 0) return;
-        var extractedPage = DocEditorNative.ExtractPage(_currentPageIndex + 1);
+        // Real bug fixed here (Tier 2, found while wiring InsertImageAtCaret):
+        // this used the ExtractPage(int) overload with no imageData out-param,
+        // so any image inserted into the live document (Insert Image, or any
+        // future live-insert feature) would extract fine in memory but its
+        // bytes would never make it into model.Dom.ImageData -- a silent
+        // "image looks fine until you save and reopen" data-loss bug.
+        var extractedPage = DocEditorNative.ExtractPage(out var imageData, _currentPageIndex + 1);
         var pages = new List<DomPage>(_model.Dom.Pages) { [_currentPageIndex] = extractedPage };
+        var mergedImageData = new Dictionary<string, byte[]>(_model.Dom.ImageData);
+        foreach (var (key, bytes) in imageData) mergedImageData[key] = bytes;
         // Preserve the existing dirty state: ReplaceDocument clears dirty, so
         // if the model was already dirty (user typed something) we restore that.
         // We do NOT unconditionally MarkDirty here — page navigation alone must
         // not dirty a document the user has not edited.
         bool wasDirty = _model.IsDirty;
-        _model.ReplaceDocument(_model.Dom with { Pages = pages });
+        _model.ReplaceDocument(_model.Dom with { Pages = pages, ImageData = mergedImageData });
         if (wasDirty) _model.MarkDirty();
     }
 

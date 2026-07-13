@@ -9,32 +9,47 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using ScanMaster.App.Editor;
 using ScanMaster.Core.Logging;
 
 namespace ScanMaster.App.Dialogs;
 
+/// <summary>Phase 6 (Tier 2): the editor-touching part of this dialog
+/// (live selection-follows-issue while browsing) is ported to the native
+/// editor's plain character offsets -- and turns out SIMPLER than the old
+/// WPF version, not just swapped. The old code needed a DocumentTextMap to
+/// translate a checker-relative offset back to a WPF TextPointer range
+/// while skipping invisible image-alt-text runs (which would otherwise
+/// shift offsets); the native editor's own GetTextRange/Select already
+/// operate in the exact same plain-text coordinate space the grammar
+/// checker's offsets are computed in (no invisible runs to account for),
+/// so no map/translation layer is needed at all. <paramref name="baseOffset"/>
+/// is 0 when checking the whole document, or the selection's start offset
+/// when checking just a selection -- added to every issue's own
+/// (checker-relative) offset to get the real document position.</summary>
 public partial class GrammarDialog : Window
 {
     private readonly string _text;
     private readonly string _lang;
-    private readonly ScanMasterRichTextBox? _editor;
-    private readonly DocumentTextMap? _map;
+    private readonly Editor.RichEdit.ScanMasterRichEditBox? _editor;
+    private readonly int _baseOffset;
     private readonly List<GrammarIssue> _issues = new();
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
-    /// <summary>Returns applied corrections as (offset, length, replacement) tuples.</summary>
+    /// <summary>Returns applied corrections as (offset, length, replacement) tuples.
+    /// Offsets are relative to <see cref="_baseOffset"/> (the same convention
+    /// the whole dialog uses), NOT necessarily absolute document offsets --
+    /// the caller adds baseOffset itself when applying them.</summary>
     public List<(int Offset, int Length, string Replacement)> AppliedFixes { get; } = new();
 
     public GrammarDialog(string text, string lang = "en-US", string? serverUrl = null,
-        ScanMasterRichTextBox? editor = null, DocumentTextMap? map = null)
+        Editor.RichEdit.ScanMasterRichEditBox? editor = null, int baseOffset = 0)
     {
         InitializeComponent();
         HelpDialog.BindF1(this, "grammar_check");
         _text   = text;
         _lang   = lang;
         _editor = editor;
-        _map    = map;
+        _baseOffset = baseOffset;
         if (!string.IsNullOrWhiteSpace(serverUrl)) ServerBox.Text = serverUrl;
         TextPreview.Text = text.Length > 2000 ? text[..2000] + "..." : text;
     }
@@ -160,14 +175,10 @@ public partial class GrammarDialog : Window
         ApplyBtn.IsEnabled = IssueList.SelectedItem is not null;
 
         // Move the editor selection to the issue so it's visible and the fix lands there.
-        if (IssueList.SelectedItem is GrammarIssue issue && _editor is not null && _map is not null)
+        if (IssueList.SelectedItem is GrammarIssue issue && _editor is not null)
         {
-            var range = _map.Span(issue.Offset, issue.Length);
-            if (range is not null)
-            {
-                _editor.Selection.Select(range.Start, range.End);
-                range.Start.Paragraph?.BringIntoView();
-            }
+            int start = _baseOffset + issue.Offset;
+            _editor.Select(start, start + issue.Length);
         }
     }
 

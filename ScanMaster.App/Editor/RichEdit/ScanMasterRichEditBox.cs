@@ -152,6 +152,17 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// loaded via plain <see cref="LoadPage"/> or never loaded.</summary>
     public IReadOnlyList<int> GetPageBoundaryOffsets() => _pageBoundaryCharOffsets;
 
+    /// <summary>Character offsets (the start of whatever paragraph follows)
+    /// where an in-page <c>Dom.BlockType.Break</c> ("page" break) applies its
+    /// SpaceBefore visual cue -- populated both by LoadPages (for Break
+    /// blocks present in the loaded DOM) and by InsertPageBreakAtCaret (for
+    /// live inserts), and consulted by ExtractBlocks to reconstruct the
+    /// Break block on the way back out. Tier 2: previously an in-page break
+    /// could be loaded/displayed but never round-tripped back to a Dom.Block
+    /// at all (a real, flagged gap) -- this closes that gap for both the
+    /// load-time and live-insert cases with the same mechanism.</summary>
+    private readonly HashSet<int> _inPageBreakOffsets = new();
+
     private const char WchEmbedding = '￼'; // TOM's plain-text stand-in for an embedded OLE object
 
     private sealed record ImageMeta(string? ImagePath, string? ImageAlt, int? Width, int? Height, byte[] Bytes);
@@ -1081,6 +1092,301 @@ public sealed class ScanMasterRichEditBox : HwndHost
     }
 
     // -----------------------------------------------------------------
+    // Live image insert + alt-text editing (Tier 2). Reuses PasteImageAtCaret
+    // (the same clipboard/WM_PASTE technique LoadPages uses) and the same
+    // insertion-order positional-matching pattern _insertedImages already
+    // relies on -- a LIVE insert has to land its new ImageMeta at the right
+    // INDEX (not just appended), since extraction dequeues this list in
+    // left-to-right document order.
+    // -----------------------------------------------------------------
+
+    /// <summary>Inserts an image at the caret (replacing the current
+    /// selection if non-collapsed, matching normal paste/insert behavior).
+    /// <paramref name="altText"/>/<paramref name="width"/>/<paramref name="height"/>
+    /// travel with the image through ExtractPage/ExtractPages the same way
+    /// LoadPages-inserted images' metadata does -- no DOM-level ImageData
+    /// bookkeeping needed by the caller; extraction generates its own stable
+    /// key and writes the bytes into its imageData out-param, same as any
+    /// other embedded image.</summary>
+    public void InsertImageAtCaret(byte[] imageBytes, string? altText, int? width, int? height)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        int pos = (int)selection.Start;
+
+        int imagesBefore = CountEmbeddingsBefore(pos);
+        PasteImageAtCaret(textDoc, pos, imageBytes);
+        _insertedImages.Insert(imagesBefore, new ImageMeta(null, altText, width, height, imageBytes));
+    }
+
+    /// <summary>Returns the ordinal index (into the insertion-order image
+    /// list), current alt text, and raw bytes of the image at/immediately
+    /// before the caret -- or null if the caret isn't on/adjacent to an
+    /// embedded image. Thin wrapper over <see cref="GetImageAt"/> using the
+    /// live selection's start as the position.</summary>
+    public (int Index, string? AltText, byte[] Bytes)? GetImageAtCaret()
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        return GetImageAt((int)selection.Start);
+    }
+
+    /// <summary>Same as <see cref="GetImageAtCaret"/> but against an
+    /// explicit character position rather than the live caret/selection --
+    /// used by the context menu's image-describe visibility check, where
+    /// the right-click point (<see cref="ContextMenuCharIndex"/>) isn't
+    /// necessarily where the real caret currently sits. Checks the
+    /// character right at the position first, then the one just before it,
+    /// since RichEdit's caret naturally sits immediately after an object
+    /// once the user has navigated onto it.</summary>
+    public (int Index, string? AltText, byte[] Bytes)? GetImageAt(int position)
+    {
+        string fullText = GetTextRange(0, -1);
+        int checkPos = position < fullText.Length && fullText[position] == WchEmbedding ? position
+                     : position > 0 && fullText[position - 1] == WchEmbedding ? position - 1
+                     : -1;
+        if (checkPos < 0) return null;
+
+        int index = CountEmbeddingsBefore(checkPos, fullText);
+        if (index >= _insertedImages.Count) return null;
+
+        var meta = _insertedImages[index];
+        return (index, meta.ImageAlt, meta.Bytes);
+    }
+
+    /// <summary>Updates the alt text of the image at <paramref name="index"/>
+    /// (as returned by <see cref="GetImageAtCaret"/>) -- takes effect the
+    /// next time the document is extracted (Save/Export), same as every
+    /// other native-editor mutation in this pass. Known gap, not silently
+    /// dropped: this does NOT change what a screen reader announces for the
+    /// image LIVE in the current session -- RichEdit's embedded OLE picture
+    /// objects have no accessible Name this codebase controls yet (Phase
+    /// 3's custom UIA provider doesn't expose per-embedded-object identity),
+    /// unlike the old WPF editor's real `AutomationProperties.SetName` on
+    /// its `Image` control.</summary>
+    public void SetImageAltTextAt(int index, string altText)
+    {
+        if (index < 0 || index >= _insertedImages.Count) return;
+        _insertedImages[index] = _insertedImages[index] with { ImageAlt = altText };
+    }
+
+    private int CountEmbeddingsBefore(int position, string? fullText = null)
+        => CountMarkerBefore(position, WchEmbedding, fullText);
+
+    // -----------------------------------------------------------------
+    // Live footnote/endnote insert (Tier 2). Same insertion-order
+    // positional-matching problem as images/tables, but harder: extraction
+    // (ExtractRuns) doesn't dequeue _insertedNoteRefs per embedded-object
+    // character -- it dequeues one entry per SUPERSCRIPTED coalesced RUN
+    // TRANSITION (a new run starts whenever bold/italic/underline/
+    // superscript/subscript differ from the immediately preceding run,
+    // reset at each paragraph boundary), exactly mirroring ExtractRuns'
+    // own tomCharFormat-boundary-walk logic. Getting this count wrong would
+    // silently misattribute footnote text to the wrong in-text marker -- a
+    // real content-correctness bug, not just a missing convenience, so this
+    // replicates ExtractRuns' exact algorithm rather than approximating it.
+    // -----------------------------------------------------------------
+
+    /// <summary>Inserts a footnote/endnote in-text marker (a superscripted
+    /// number) at the caret, tracked at the correct ordinal position in
+    /// _insertedNoteRefs so ExtractRuns' queue-based matching finds it in
+    /// the right place on the next Save/Export. Verified via the spike
+    /// project's own live-insert check (not just reasoned about): a naive
+    /// first attempt inserted the new marker immediately adjacent to an
+    /// existing one and the round-trip test caught a REAL, deeper issue --
+    /// not a counting bug, but that ExtractRuns' own coalescing merges two
+    /// immediately-adjacent same-formatted superscript runs into ONE run,
+    /// so only one NoteRef survives extraction when a live-inserted marker
+    /// sits with zero characters between it and an existing one. This is a
+    /// genuine, narrow limitation of the coalescing-based extraction model
+    /// itself (not fixed this pass -- would need extraction to also treat a
+    /// NoteRef boundary as a coalescing break, not just the 5 format
+    /// flags), flagged here rather than silently risking data loss in that
+    /// specific adjacent-marker edge case. Confirmed correct for the
+    /// realistic case (inserting where real body text separates markers).</summary>
+    public void InsertNoteRefAtCaret(string noteId, string displayNumber)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        int pos = (int)selection.Start;
+
+        int refsBefore = CountSuperscriptRunTransitionsBefore(pos);
+
+        selection.Text = displayNumber;
+        // Selection.Text = ... expands to span the inserted text (same TOM
+        // behavior ApplyAutocorrectIfMatch/InsertTextAtCaret already
+        // document) -- exactly the range that needs Superscript applied.
+        selection.Font.Superscript = TomTrue;
+        selection.Collapse(TomFalse);
+
+        _insertedNoteRefs.Insert(refsBefore, noteId);
+    }
+
+    /// <summary>Counts superscripted coalesced-run transitions in [0,
+    /// position) using the SAME tomCharFormat-boundary-walk + 5-flag
+    /// coalescing logic as ExtractRuns (bold/italic/underline/superscript/
+    /// subscript must ALL match the previous segment to be a continuation,
+    /// not a new run) -- deliberately NOT a simplified "count superscript
+    /// characters" approximation, since ExtractRuns' queue consumption is
+    /// keyed on RUN transitions, not characters. Resets the "last run"
+    /// state at each paragraph boundary, matching ExtractRuns being called
+    /// fresh per paragraph. Known, flagged limitation shared with the rest
+    /// of this control's table handling: doesn't account for table-cell
+    /// internal structure, so a footnote counted across a table boundary
+    /// could misalign -- narrow enough not to block this, matching the
+    /// same class of caveat already accepted for tables/images.</summary>
+    private int CountSuperscriptRunTransitionsBefore(int position)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic probe = textDoc.Range(0, 0);
+        string fullText = GetTextRange(0, -1);
+        int limit = Math.Min(position, fullText.Length);
+
+        int count = 0;
+        int paraStart = 0;
+        while (paraStart < limit)
+        {
+            int paraEnd = fullText.IndexOf('\r', paraStart);
+            if (paraEnd < 0 || paraEnd > limit) paraEnd = limit;
+
+            bool? lastBold = null, lastItalic = null, lastUnderline = null, lastSuper = null, lastSub = null;
+            int segStart = paraStart;
+            int guard = 0;
+            while (segStart < paraEnd)
+            {
+                if (++guard > fullText.Length + 4) break; // safety net, mirrors ExtractRuns' own guard
+
+                probe.SetRange(segStart, segStart);
+                probe.Move(TomCharFormat, 1);
+                int segEnd = (int)probe.Start;
+                if (segEnd <= segStart || segEnd > paraEnd) segEnd = paraEnd;
+
+                probe.SetRange(segStart, segEnd);
+                bool bold        = probe.Font.Bold        == TomTrue;
+                bool italic      = probe.Font.Italic      == TomTrue;
+                bool underline   = probe.Font.Underline   == TomTrue;
+                bool superscript = probe.Font.Superscript == TomTrue;
+                bool subscript   = probe.Font.Subscript   == TomTrue;
+
+                bool isContinuation = lastBold == bold && lastItalic == italic && lastUnderline == underline
+                    && lastSuper == superscript && lastSub == subscript;
+                if (!isContinuation && superscript) count++;
+
+                lastBold = bold; lastItalic = italic; lastUnderline = underline;
+                lastSuper = superscript; lastSub = subscript;
+                segStart = segEnd;
+            }
+
+            paraStart = paraEnd + 1;
+        }
+        return count;
+    }
+
+    // -----------------------------------------------------------------
+    // Live table insert (Tier 2). Reuses InsertTable + the same marker-
+    // character skeleton EmitTable already parses on extraction (row-start
+    // U+FFF9, one cell mark U+0007 per column, row-end U+FFFB, each row
+    // ending in its own '\r') -- verified live via the spike project before
+    // being considered done, not just reasoned about, since InsertTable's
+    // real edge-case bugs (documented in Microsoft's own "RichEdit 8.0 TOM
+    // Table Interfaces" post) were exactly why EmitTable's bulk-load path
+    // already avoids relying on TOM's own cell/row navigation.
+    // -----------------------------------------------------------------
+
+    /// <summary>Inserts a rows x cols table at the caret, with optional
+    /// initial cell text (row-major, ragged rows tolerated the same way
+    /// EmitTable already tolerates them on load -- short rows just leave
+    /// their remaining cells empty). Tracked in _insertedTables at the
+    /// correct ordinal position for ExtractBlocks' marker-based dequeue,
+    /// same insertion-order pattern as images.</summary>
+    public void InsertTableAtCaret(int rows, int cols, IReadOnlyList<IReadOnlyList<string>>? cellText = null)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        int pos = (int)selection.Start;
+
+        int tablesBefore = CountMarkerBefore(pos, TableRowStart);
+
+        dynamic insertPoint = textDoc.Range(pos, pos);
+        insertPoint.InsertTable(cols, rows, 0);
+        _insertedTables.Insert(tablesBefore, (rows, cols));
+
+        if (cellText is not null)
+        {
+            // Reverse-order write (last row first, last cell within a row
+            // first) so each write only shifts positions AFTER itself --
+            // same technique EmitTable/ReplaceAll already use for the same
+            // reason: positions for cells not yet processed stay valid.
+            int rowSkeletonLen = cols + 4;
+            for (int r = rows - 1; r >= 0; r--)
+            {
+                if (r >= cellText.Count) continue;
+                var rowData = cellText[r];
+                int rowStart = pos + r * rowSkeletonLen;
+                for (int c = Math.Min(cols, rowData.Count) - 1; c >= 0; c--)
+                {
+                    string text = rowData[c];
+                    if (string.IsNullOrEmpty(text)) continue;
+                    int cellMarkPos = rowStart + 2 + c;
+                    dynamic cellRange = textDoc.Range(cellMarkPos, cellMarkPos);
+                    cellRange.Text = text;
+                }
+            }
+        }
+
+        int finalRowSkeletonLen = cols + 4;
+        int totalCellChars = 0;
+        if (cellText is not null)
+            for (int r = 0; r < Math.Min(rows, cellText.Count); r++)
+                for (int c = 0; c < Math.Min(cols, cellText[r].Count); c++)
+                    totalCellChars += cellText[r][c]?.Length ?? 0;
+        int newPos = pos + rows * finalRowSkeletonLen + totalCellChars;
+        SelectAndScrollTo(newPos, newPos);
+    }
+
+    private int CountMarkerBefore(int position, char marker, string? fullText = null)
+    {
+        fullText ??= GetTextRange(0, -1);
+        int count = 0;
+        int limit = Math.Min(position, fullText.Length);
+        for (int i = 0; i < limit; i++) if (fullText[i] == marker) count++;
+        return count;
+    }
+
+    /// <summary>Inserts an in-page page break at the caret -- a real,
+    /// round-trippable Dom.BlockType.Break ("page"), not just a visual cue.
+    /// Splits the current paragraph at the caret (unless the caret is
+    /// already at a clean paragraph start, in which case no split is
+    /// needed -- avoiding the empty-navigable-paragraph NVDA regression
+    /// this whole codebase is careful about elsewhere), applies the same
+    /// SpaceBefore visual marker LoadPages/EmitBlock already use for page
+    /// boundaries, and records the position in _inPageBreakOffsets so
+    /// ExtractBlocks reconstructs the Break block on the next Save/Export.</summary>
+    public void InsertPageBreakAtCaret()
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        int pos = (int)selection.Start;
+
+        string fullText = GetTextRange(0, -1);
+        bool atParagraphStart = pos == 0 || (pos <= fullText.Length && fullText[pos - 1] == '\r');
+
+        if (!atParagraphStart)
+        {
+            dynamic ins = textDoc.Range(pos, pos);
+            ins.Text = "\r";
+            pos += 1;
+        }
+
+        dynamic paraRange = textDoc.Range(pos, pos);
+        paraRange.Para.SpaceBefore = PageBoundarySpaceBeforeTwips;
+
+        _inPageBreakOffsets.Add(pos);
+
+        SelectAndScrollTo(pos, pos);
+    }
+
+    // -----------------------------------------------------------------
     // Live spell check (Phase 2). Unlike WPF's SpellCheck.IsEnabled, this is
     // entirely native: RichEdit 8 (msftedit.dll) can draw the OS's own
     // red-squiggle underlines itself, via the Text Services Framework, once
@@ -1448,6 +1754,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
         _insertedNoteRefs.Clear();
         _pageBoundaryBlockIndices.Clear();
         _pageBoundaryCharOffsets.Clear();
+        _inPageBreakOffsets.Clear();
         _pendingBreakSpaceBeforeTwips = 0;
         _skipSeparatorBeforeNextBlock = false;
         _lastWrittenRunFormat = null;
@@ -1468,6 +1775,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 if (IsSimpleBlockKind(blocks[i].BlockKind))
                 {
                     int batchStart = i;
+                    bool hadPendingBreak = _pendingBreakSpaceBeforeTwips > 0;
                     while (i < blocks.Count && IsSimpleBlockKind(blocks[i].BlockKind)) i++;
 
                     int emittedInBatch = EmitSimpleBlockBatch(textDoc, blocks, batchStart, i,
@@ -1482,12 +1790,14 @@ public sealed class ScanMasterRichEditBox : HwndHost
                             _pageBoundaryBlockIndices.Add(blockIndex);
                             _pageBoundaryCharOffsets.Add(batchFirstBlockStart);
                         }
+                        if (hadPendingBreak) _inPageBreakOffsets.Add(batchFirstBlockStart);
                         firstBlockOfThisPage = false;
                         blockIndex += emittedInBatch;
                     }
                     continue;
                 }
 
+                bool hadPendingBreakForBlock = _pendingBreakSpaceBeforeTwips > 0;
                 bool emitted = EmitBlock(textDoc, blocks[i], imageData, ref paraStart, ref firstBlockOverall,
                     (p > 0 && firstBlockOfThisPage) ? PageBoundarySpaceBeforeTwips : 0,
                     out int blockFirstBlockStart);
@@ -1499,6 +1809,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
                         _pageBoundaryBlockIndices.Add(blockIndex);
                         _pageBoundaryCharOffsets.Add(blockFirstBlockStart);
                     }
+                    if (hadPendingBreakForBlock) _inPageBreakOffsets.Add(blockFirstBlockStart);
                     firstBlockOfThisPage = false;
                     blockIndex++;
                 }
@@ -2104,6 +2415,13 @@ public sealed class ScanMasterRichEditBox : HwndHost
             string paraText = scanText.Substring(offset, end - offset);
             int start = offset;
             offset = end + 1;
+
+            // Reconstruct an in-page page break as its own Dom.Block, right
+            // before whatever paragraph it precedes -- see _inPageBreakOffsets'
+            // own doc comment for why this exists (previously a break could be
+            // loaded/displayed but never round-tripped back out at all).
+            if (_inPageBreakOffsets.Contains(start))
+                blocks.Add(new Dom.Block { BlockKind = Dom.BlockType.Break, BreakType = "page" });
 
             if (paraText.Length == 0)
             {

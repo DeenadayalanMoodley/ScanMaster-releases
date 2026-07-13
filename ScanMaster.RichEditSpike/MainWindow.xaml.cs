@@ -407,6 +407,18 @@ public partial class MainWindow : Window
             RunFootnoteRefCheck();
 
             AppendLog("");
+            AppendLog("=== Tier 2 live footnote insert (InsertNoteRefAtCaret) check ===");
+            RunLiveFootnoteInsertCheck();
+
+            AppendLog("");
+            AppendLog("=== Tier 2 live table insert (InsertTableAtCaret) check ===");
+            RunLiveTableInsertCheck();
+
+            AppendLog("");
+            AppendLog("=== Tier 2 live page break insert (InsertPageBreakAtCaret) check ===");
+            RunLivePageBreakInsertCheck();
+
+            AppendLog("");
             AppendLog("=== Phase 3 custom UIA provider check (real client-side UIA query) ===");
             RunUiaProviderCheck();
 
@@ -737,12 +749,15 @@ public partial class MainWindow : Window
             editBox.LoadPage(page);
             var extracted = editBox.ExtractPage();
 
-            // The Break block consumes no buffer position of its own -- 8
-            // input blocks minus 1 (the break) = 7 real extracted blocks.
-            bool countOk = extracted.Blocks.Count == 7;
+            // The Break block itself consumes no buffer position (no phantom
+            // empty paragraph), but -- as of Tier 2's in-page-break
+            // round-trip fix -- it DOES now reconstruct as its own real
+            // Dom.Block on extraction (previously it was silently dropped
+            // entirely), so all 8 input blocks are expected back.
+            bool countOk = extracted.Blocks.Count == 8;
             AppendLog(countOk
-                ? $"PASS: in-page page break consumed no phantom paragraph -- {extracted.Blocks.Count} real blocks (8 input blocks minus the break)."
-                : $"FAIL: expected 7 blocks (break should vanish, not become an empty paragraph), got {extracted.Blocks.Count}.");
+                ? $"PASS: in-page page break round-tripped as a real Block with no phantom empty paragraph -- {extracted.Blocks.Count} blocks."
+                : $"FAIL: expected 8 blocks (break should round-trip as a real Block, not vanish or become an empty paragraph), got {extracted.Blocks.Count}.");
 
             if (countOk)
             {
@@ -781,7 +796,12 @@ public partial class MainWindow : Window
                     : $"FAIL: superscript/subscript mismatch -- got {subSupBlock.Runs.Count} runs: " +
                       string.Join(" | ", subSupBlock.Runs.ConvertAll(r => $"\"{r.Text}\" sup={r.Superscript} sub={r.Subscript}")));
 
-                bool afterBreakOk = extracted.Blocks[6].Runs.Count == 1 && extracted.Blocks[6].Runs[0].Text == "After the page break.";
+                bool breakBlockOk = extracted.Blocks[6].BlockKind == Dom.BlockType.Break && extracted.Blocks[6].BreakType == "page";
+                AppendLog(breakBlockOk
+                    ? "PASS: the page break itself round-tripped as a real Dom.BlockType.Break (\"page\")."
+                    : $"FAIL: expected a page Break block at index 6, got kind={extracted.Blocks[6].BlockKind}.");
+
+                bool afterBreakOk = extracted.Blocks[7].Runs.Count == 1 && extracted.Blocks[7].Runs[0].Text == "After the page break.";
                 AppendLog(afterBreakOk
                     ? "PASS: text after the page break kept flowing correctly."
                     : "FAIL: text after the page break was corrupted.");
@@ -1134,6 +1154,276 @@ public partial class MainWindow : Window
     /// real screen reader -- confirming UIA_StyleNameAttributeId (40033)
     /// specifically needs Accessibility Insights or NVDA, same category as
     /// Phase 0's Check 3/5 and the Phase 2 context-menu fix.</summary>
+    /// <summary>Exercises ScanMasterRichEditBox.InsertNoteRefAtCaret --
+    /// specifically the risky part (CountSuperscriptRunTransitionsBefore)
+    /// by inserting a brand-new footnote BETWEEN two already-loaded ones,
+    /// not just appending at the end. If the transition-counting logic is
+    /// wrong, this is exactly the scenario that would silently misattribute
+    /// footnote text to the wrong in-text marker.</summary>
+    private void RunLiveFootnoteInsertCheck()
+    {
+        var page = new Dom.Page
+        {
+            Number = 1,
+            Blocks = new System.Collections.Generic.List<Dom.Block>
+            {
+                new()
+                {
+                    Runs = new System.Collections.Generic.List<Dom.Run>
+                    {
+                        new() { Text = "See the reference" },
+                        new() { Text = "1", NoteRef = "fn1" },
+                        new() { Text = " for details." },
+                    },
+                },
+                new()
+                {
+                    Runs = new System.Collections.Generic.List<Dom.Run>
+                    {
+                        new() { Text = "Another point" },
+                        new() { Text = "2", NoteRef = "fn2" },
+                        new() { Text = " here." },
+                    },
+                },
+                new()
+                {
+                    Runs = new System.Collections.Generic.List<Dom.Run>
+                    {
+                        new() { Text = "Einstein's equation is E=mc" },
+                        new() { Text = "2", Superscript = true },
+                    },
+                },
+            },
+        };
+
+        var window = new Window { Width = 400, Height = 300, WindowStyle = WindowStyle.None, ShowInTaskbar = false, Left = -3000, Top = -3000 };
+        var editBox = new ScanMasterRichEditBox();
+        window.Content = editBox;
+        try
+        {
+            window.Show();
+            editBox.LoadPage(page);
+
+            // Position the caret at the START of block 1 ("Another point"),
+            // deliberately NOT adjacent to any existing superscript run --
+            // "See the reference"(18) + "1"(1) + " for details."(13) = 32,
+            // then '\r'(1) = 33. Exactly 1 superscript-run-transition (fn1)
+            // precedes this position, so the new note-ref must land at
+            // queue index 1 -- between fn1 and fn2, not appended at the end.
+            editBox.Select(33, 33);
+            editBox.InsertNoteRefAtCaret("fnNEW", "*");
+
+            var extracted = editBox.ExtractPage();
+            bool countOk = extracted.Blocks.Count == 3;
+            if (!countOk) { AppendLog($"FAIL: expected 3 blocks after live insert, got {extracted.Blocks.Count}."); return; }
+
+            var fn1Run = extracted.Blocks[0].Runs.Find(r => r.Text == "1");
+            bool fn1Ok = fn1Run is not null && fn1Run.NoteRef == "fn1";
+            AppendLog(fn1Ok
+                ? "PASS: pre-existing first footnote (\"1\") still correctly resolves to NoteRef=\"fn1\"."
+                : $"FAIL: pre-existing first footnote -- found={fn1Run is not null}, NoteRef={fn1Run?.NoteRef ?? "null"} (expected \"fn1\").");
+
+            var newRun = extracted.Blocks[1].Runs.Find(r => r.Text == "*" && r.NoteRef != null);
+            bool newOk = newRun is not null && newRun.NoteRef == "fnNEW" && newRun.Superscript;
+            AppendLog(newOk
+                ? "PASS: live-inserted footnote (\"*\") landed at the correct queue position (between fn1 and fn2), NoteRef=\"fnNEW\", Superscript=true."
+                : $"FAIL: live-inserted footnote -- found={newRun is not null}, NoteRef={newRun?.NoteRef ?? "null"}, Superscript={newRun?.Superscript}.");
+
+            var fn2Run = extracted.Blocks[1].Runs.Find(r => r.Text == "2" && r.NoteRef != null);
+            bool fn2Ok = fn2Run is not null && fn2Run.NoteRef == "fn2";
+            AppendLog(fn2Ok
+                ? "PASS: pre-existing second footnote (\"2\") still correctly resolves to NoteRef=\"fn2\", not shifted/confused by the live insert."
+                : $"FAIL: pre-existing second footnote -- found={fn2Run is not null}, NoteRef={fn2Run?.NoteRef ?? "null"} (expected \"fn2\").");
+
+            var genuineSupRun = extracted.Blocks[2].Runs.Find(r => r.Text == "2" && r.Superscript);
+            bool genuineSupOk = genuineSupRun is not null && genuineSupRun.NoteRef is null;
+            AppendLog(genuineSupOk
+                ? "PASS: genuine (non-footnote) superscript after all 3 real refs correctly kept NoteRef=null."
+                : $"FAIL: genuine superscript run -- found={genuineSupRun is not null}, NoteRef={genuineSupRun?.NoteRef ?? "null"} (expected null).");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"FAIL: exception during live footnote insert check: {ex}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>Exercises ScanMasterRichEditBox.InsertTableAtCaret at a real
+    /// MID-DOCUMENT position (between two existing paragraphs), not just
+    /// appended at the end -- the scenario LoadPages/EmitTable never had to
+    /// handle, since a bulk load always builds the whole buffer from
+    /// scratch. Confirms text before/after the live-inserted table survives
+    /// intact and the table's own shape/cell content round-trips.</summary>
+    private void RunLiveTableInsertCheck()
+    {
+        var page = new Dom.Page
+        {
+            Number = 1,
+            Blocks = new System.Collections.Generic.List<Dom.Block>
+            {
+                new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "Before the table." } } },
+                new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "After the table." } } },
+            },
+        };
+
+        var window = new Window { Width = 400, Height = 300, WindowStyle = WindowStyle.None, ShowInTaskbar = false, Left = -3000, Top = -3000 };
+        var editBox = new ScanMasterRichEditBox();
+        window.Content = editBox;
+        try
+        {
+            window.Show();
+            editBox.LoadPage(page);
+
+            // "Before the table." is 17 chars, then '\r' at 17, so "After the
+            // table." starts at 18 -- inserting the table exactly there
+            // should land it BETWEEN the two paragraphs.
+            editBox.Select(18, 18);
+            var cellText = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<string>>
+            {
+                new[] { "A1", "A2" },
+                new[] { "B1", "B2" },
+            };
+            editBox.InsertTableAtCaret(2, 2, cellText);
+
+            var extracted = editBox.ExtractPage();
+            bool countOk = extracted.Blocks.Count == 3;
+            if (!countOk)
+            {
+                AppendLog($"FAIL: expected 3 blocks (before/table/after), got {extracted.Blocks.Count}.");
+                for (int i = 0; i < extracted.Blocks.Count; i++)
+                {
+                    var b = extracted.Blocks[i];
+                    AppendLog($"  block {i}: kind={b.BlockKind} text=\"{string.Concat(b.Runs.ConvertAll(r => r.Text))}\" tableRows={b.TableRows?.Count.ToString() ?? "null"}");
+                }
+                return;
+            }
+
+            bool beforeOk = extracted.Blocks[0].Runs.Count == 1 && extracted.Blocks[0].Runs[0].Text == "Before the table.";
+            bool afterOk  = extracted.Blocks[2].Runs.Count == 1 && extracted.Blocks[2].Runs[0].Text == "After the table.";
+            AppendLog(beforeOk && afterOk
+                ? "PASS: text before and after the LIVE-inserted table kept flowing correctly."
+                : $"FAIL: beforeOk={beforeOk} (\"{string.Concat(extracted.Blocks[0].Runs.ConvertAll(r => r.Text))}\"), " +
+                  $"afterOk={afterOk} (\"{string.Concat(extracted.Blocks[2].Runs.ConvertAll(r => r.Text))}\").");
+
+            var tableBlock = extracted.Blocks[1];
+            bool shapeOk = tableBlock.BlockKind == Dom.BlockType.Table
+                && tableBlock.TableRows?.Count == 2 && tableBlock.TableRows[0].Count == 2 && tableBlock.TableRows[1].Count == 2;
+            AppendLog(shapeOk
+                ? "PASS: live-inserted table shape round-tripped correctly (2 rows x 2 columns)."
+                : $"FAIL: kind={tableBlock.BlockKind}, TableRows={(tableBlock.TableRows is null ? "null" : $"{tableBlock.TableRows.Count} rows")}.");
+
+            if (shapeOk)
+            {
+                var expected = new[,] { { "A1", "A2" }, { "B1", "B2" } };
+                bool cellsOk = true;
+                var mismatches = new System.Collections.Generic.List<string>();
+                for (int r = 0; r < 2; r++)
+                    for (int c = 0; c < 2; c++)
+                    {
+                        var cellBlocks = tableBlock.TableRows![r][c];
+                        string actualText = cellBlocks.Count > 0 ? string.Concat(cellBlocks[0].Runs.ConvertAll(rn => rn.Text)) : "";
+                        if (actualText != expected[r, c])
+                        {
+                            cellsOk = false;
+                            mismatches.Add($"[{r},{c}] expected=\"{expected[r, c]}\" actual=\"{actualText}\"");
+                        }
+                    }
+                AppendLog(cellsOk
+                    ? "PASS: all 4 live-inserted cell contents round-tripped correctly (A1,A2,B1,B2)."
+                    : $"FAIL: cell mismatches -- {string.Join("; ", mismatches)}");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"FAIL: exception during live table insert check: {ex}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>Exercises ScanMasterRichEditBox.InsertPageBreakAtCaret --
+    /// live-inserting a break MID-PARAGRAPH (forcing the split branch, not
+    /// just the "already at a paragraph start" branch) and confirming it
+    /// round-trips as a real Dom.BlockType.Break with the paragraph text
+    /// correctly split either side of it.</summary>
+    private void RunLivePageBreakInsertCheck()
+    {
+        var page = new Dom.Page
+        {
+            Number = 1,
+            Blocks = new System.Collections.Generic.List<Dom.Block>
+            {
+                new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "First paragraph." } } },
+                new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "Split this paragraph in half." } } },
+            },
+        };
+
+        var window = new Window { Width = 400, Height = 300, WindowStyle = WindowStyle.None, ShowInTaskbar = false, Left = -3000, Top = -3000 };
+        var editBox = new ScanMasterRichEditBox();
+        window.Content = editBox;
+        try
+        {
+            window.Show();
+            editBox.LoadPage(page);
+
+            // "First paragraph." is 16 chars (verified via `wc -c`, not
+            // hand-counted -- this session already caught one hand-counting
+            // mistake in the table-insert test), '\r' at 16, second
+            // paragraph starts at 17. "Split this " is 11 chars, so
+            // position 28 is mid-paragraph, right before "paragraph in
+            // half." -- forces the split branch (not the "already at a
+            // paragraph start" one).
+            editBox.Select(28, 28);
+            editBox.InsertPageBreakAtCaret();
+
+            var extracted = editBox.ExtractPage();
+            bool countOk = extracted.Blocks.Count == 4;
+            if (!countOk)
+            {
+                AppendLog($"FAIL: expected 4 blocks (first-para, split-before, break, split-after), got {extracted.Blocks.Count}.");
+                for (int i = 0; i < extracted.Blocks.Count; i++)
+                {
+                    var b = extracted.Blocks[i];
+                    AppendLog($"  block {i}: kind={b.BlockKind} text=\"{string.Concat(b.Runs.ConvertAll(r => r.Text))}\"");
+                }
+                return;
+            }
+
+            bool firstOk = extracted.Blocks[0].Runs.Count == 1 && extracted.Blocks[0].Runs[0].Text == "First paragraph.";
+            AppendLog(firstOk
+                ? "PASS: text before the split paragraph is untouched."
+                : $"FAIL: expected \"First paragraph.\", got \"{string.Concat(extracted.Blocks[0].Runs.ConvertAll(r => r.Text))}\".");
+
+            bool splitBeforeOk = extracted.Blocks[1].Runs.Count == 1 && extracted.Blocks[1].Runs[0].Text == "Split this ";
+            AppendLog(splitBeforeOk
+                ? "PASS: the paragraph correctly split BEFORE the break point (\"Split this \")."
+                : $"FAIL: expected \"Split this \", got \"{string.Concat(extracted.Blocks[1].Runs.ConvertAll(r => r.Text))}\".");
+
+            bool breakOk = extracted.Blocks[2].BlockKind == Dom.BlockType.Break && extracted.Blocks[2].BreakType == "page";
+            AppendLog(breakOk
+                ? "PASS: the live-inserted page break round-tripped as a real Dom.BlockType.Break (\"page\")."
+                : $"FAIL: expected a page Break block at index 2, got kind={extracted.Blocks[2].BlockKind}.");
+
+            bool splitAfterOk = extracted.Blocks[3].Runs.Count == 1 && extracted.Blocks[3].Runs[0].Text == "paragraph in half.";
+            AppendLog(splitAfterOk
+                ? "PASS: the paragraph correctly split AFTER the break point (\"paragraph in half.\")."
+                : $"FAIL: expected \"paragraph in half.\", got \"{string.Concat(extracted.Blocks[3].Runs.ConvertAll(r => r.Text))}\".");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"FAIL: exception during live page break insert check: {ex}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private void RunUiaProviderCheck()
     {
         var page = new Dom.Page

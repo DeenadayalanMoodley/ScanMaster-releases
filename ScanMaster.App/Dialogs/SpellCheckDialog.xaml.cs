@@ -4,7 +4,6 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using ScanMaster.Core.Speech;
 using ScanMaster.Core.Spelling;
 using ScanMaster.Core.Preferences;
@@ -13,9 +12,18 @@ using System.Linq;
 
 namespace ScanMaster.App.Dialogs;
 
+/// <summary>Phase 6 (Tier 2): rewritten against the native RichEdit editor's
+/// own character-offset API (GetTextRange/ReplaceRange/Select) instead of
+/// WPF TextPointer/TextRange -- the old version took the raw WPF RichTextBox
+/// and manipulated it directly (selection, TextRange walks), which stopped
+/// reflecting real content once both view modes migrated to the native
+/// editor. The core algorithm (scan words, check each against Hunspell,
+/// surface the first miss, offer suggestions/Ignore/Change/ChangeAll/Undo)
+/// is unchanged -- only the editor-access layer changed, from TextPointer
+/// walks to a single GetTextRange(0,-1) scan plus offset-based replace.</summary>
 public partial class SpellCheckDialog : Window
 {
-    private readonly System.Windows.Controls.RichTextBox _editor;
+    private readonly Editor.RichEdit.ScanMasterRichEditBox _editor;
     private SpellChecker  _checker;
     private readonly SpeechManager? _speech;
     private readonly PreferencesDb? _prefs;
@@ -26,20 +34,23 @@ public partial class SpellCheckDialog : Window
     private readonly HashSet<string>            _ignored   = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _changeAll = new(StringComparer.OrdinalIgnoreCase);
 
-    // Undo stack for Change / Change All operations. Each entry captures a
-    // TextRange (WPF's TextPointers survive further edits as long as the
-    // document isn't destructively rebuilt) plus the original text; ChangeAll
-    // entries also remember the key so the auto-replace rule is undone
-    // alongside the visible edit. LIFO — most recent Change first.
+    // Undo stack for Change / Change All operations. Plain character offsets
+    // instead of the old WPF version's TextPointer/TextRange -- unlike WPF
+    // TextPointers (which stay valid across further document edits), an int
+    // offset can drift if EARLIER text changes length. Not a real problem
+    // here: only the top-of-stack (most recent) entry is ever used (Undo
+    // deliberately doesn't do full rollback, matching the old code's own
+    // documented choice), and _searchFrom always advances forward past the
+    // current match before another Change happens, so the top entry's
+    // offsets are never invalidated by a later one.
     private readonly Stack<UndoEntry> _undo = new();
-    private sealed record UndoEntry(TextRange Range, string OriginalText,
-                                    string? ChangeAllKey);
+    private sealed record UndoEntry(int Start, int ReplacedLength, string OriginalText, string? ChangeAllKey);
 
-    private TextPointer? _searchFrom;
-    private TextRange?   _currentMatch;
+    private int  _searchFrom;
+    private (int Start, int End)? _currentMatch;
     private CancellationTokenSource? _speakCts;
 
-    public SpellCheckDialog(System.Windows.Controls.RichTextBox editor, SpellChecker checker,
+    public SpellCheckDialog(Editor.RichEdit.ScanMasterRichEditBox editor, SpellChecker checker,
         SpeechManager? speech = null, PreferencesDb? prefs = null)
     {
         _editor  = editor;
@@ -51,7 +62,7 @@ public partial class SpellCheckDialog : Window
         Loaded += (_, _) =>
         {
             PopulateLanguages(checker.Language);
-            _searchFrom = _editor.Document.ContentStart;
+            _searchFrom = 0;
             FindNext();
         };
     }
@@ -114,7 +125,7 @@ public partial class SpellCheckDialog : Window
         // Restart the scan from the beginning of the document under the new dictionary.
         _ignored.Clear();
         _changeAll.Clear();
-        _searchFrom = _editor.Document.ContentStart;
+        _searchFrom = 0;
         _currentMatch = null;
         StatusLabel.Text = "Language changed to " + tag + ". Restarting check...";
         FindNext();
@@ -133,63 +144,70 @@ public partial class SpellCheckDialog : Window
             return;
         }
 
-        var pos = _searchFrom ?? _editor.Document.ContentStart;
-
-        while (pos.CompareTo(_editor.Document.ContentEnd) < 0)
+        // Re-fetch text and re-split on every pass of the outer loop --
+        // NOT the old WPF code's structure (that version iterated a single
+        // pre-split word list start to finish, relying on TextPointer's own
+        // auto-adjust-across-edits behavior when a ChangeAll auto-replace
+        // fired mid-scan). Plain int offsets have no such auto-adjust: once
+        // one auto-replace changes the text length, every LATER offset in a
+        // stale pre-computed word list would point at the wrong place in
+        // the live document -- a real corruption risk, not just a style
+        // difference. Restarting the scan from the (now-advanced)
+        // _searchFrom after each auto-replace keeps every offset fresh.
+        while (true)
         {
-            if (pos.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+            string fullText = _editor.GetTextRange(0, -1);
+            var words = SplitWords(fullText);
+            bool autoReplacedThisPass = false;
+
+            foreach (var (word, offset) in words)
             {
-                var text  = pos.GetTextInRun(LogicalDirection.Forward);
-                var words = SplitWords(text);
+                if (offset < _searchFrom) continue;
+                if (string.IsNullOrWhiteSpace(word)) continue;
+                var clean = word.Trim('\'', '-', ',', '.', '!', '?');
+                if (clean.Length < 2) continue;
 
-                foreach (var (word, offset) in words)
+                if (_ignored.Contains(clean)) continue;
+
+                if (_changeAll.TryGetValue(clean, out var auto))
                 {
-                    if (string.IsNullOrWhiteSpace(word)) continue;
-                    var clean = word.Trim('\'', '-', ',', '.', '!', '?');
-                    if (clean.Length < 2) continue;
+                    _editor.ReplaceRange(offset, offset + word.Length, auto);
+                    _searchFrom = offset + auto.Length;
+                    autoReplacedThisPass = true;
+                    break; // restart the outer scan with fresh offsets
+                }
 
-                    if (_ignored.Contains(clean)) continue;
+                if (!_checker.Check(clean))
+                {
+                    int matchStart = offset;
+                    int matchEnd   = offset + word.Length;
+                    _currentMatch  = (matchStart, matchEnd);
+                    _editor.Select(matchStart, matchEnd);
+                    _searchFrom    = matchEnd;
 
-                    if (_changeAll.TryGetValue(clean, out var auto))
+                    UnknownBox.Text  = clean;
+                    ChangeToBox.Text = clean;
+                    ContextBox.Text  = ExtractParagraphText(fullText, matchStart);
+
+                    SuggestionList.Items.Clear();
+                    foreach (var s in _checker.Suggest(clean))
+                        SuggestionList.Items.Add(s);
+                    if (SuggestionList.Items.Count > 0)
                     {
-                        ReplaceAt(pos, offset, word.Length, auto);
-                        continue;
+                        SuggestionList.SelectedIndex = 0;
+                        ChangeToBox.Text = (string)SuggestionList.Items[0];
                     }
+                    StatusLabel.Text = $"Misspelled: '{clean}'";
 
-                    if (!_checker.Check(clean))
-                    {
-                        var matchStart = pos.GetPositionAtOffset(offset)!;
-                        var matchEnd   = matchStart.GetPositionAtOffset(word.Length)!;
-                        _currentMatch  = new TextRange(matchStart, matchEnd);
-                        _editor.Selection.Select(matchStart, matchEnd);
-                        matchStart.Paragraph?.BringIntoView();
-                        _searchFrom    = matchEnd;
-
-                        UnknownBox.Text  = clean;
-                        ChangeToBox.Text = clean;
-                        ContextBox.Text  = ExtractParagraphText(matchStart);
-
-                        SuggestionList.Items.Clear();
-                        foreach (var s in _checker.Suggest(clean))
-                            SuggestionList.Items.Add(s);
-                        if (SuggestionList.Items.Count > 0)
-                        {
-                            SuggestionList.SelectedIndex = 0;
-                            ChangeToBox.Text = (string)SuggestionList.Items[0];
-                        }
-                        StatusLabel.Text = $"Misspelled: '{clean}'";
-
-                        // Focus the unknown word so the user can arrow-read it
-                        // character by character before moving on.
-                        UnknownBox.Focus();
-                        UnknownBox.SelectAll();
-                        return;
-                    }
+                    // Focus the unknown word so the user can arrow-read it
+                    // character by character before moving on.
+                    UnknownBox.Focus();
+                    UnknownBox.SelectAll();
+                    return;
                 }
             }
-            var next = pos.GetNextContextPosition(LogicalDirection.Forward);
-            if (next is null) break;
-            pos = next;
+
+            if (!autoReplacedThisPass) break;
         }
 
         StatusLabel.Text  = "Spelling check complete.";
@@ -198,25 +216,15 @@ public partial class SpellCheckDialog : Window
         SuggestionList.Items.Clear();
     }
 
-    /// <summary>Returns the full text of the paragraph containing <paramref name="pos"/>,
-    /// for the Context box (and the "Speak context" button). Falls back to a wider
-    /// window around <paramref name="pos"/> when there is no enclosing paragraph.</summary>
-    private static string ExtractParagraphText(TextPointer pos)
+    /// <summary>Returns the text of the paragraph ('\r'-delimited) containing
+    /// character offset <paramref name="pos"/>, for the Context box (and the
+    /// "Speak context" button).</summary>
+    private static string ExtractParagraphText(string fullText, int pos)
     {
-        if (pos.Paragraph is Paragraph p)
-            return new TextRange(p.ContentStart, p.ContentEnd).Text.Trim();
-
-        var start = pos.GetPositionAtOffset(-200, LogicalDirection.Backward) ?? pos.DocumentStart;
-        var end   = pos.GetPositionAtOffset( 200, LogicalDirection.Forward)  ?? pos.DocumentEnd;
-        return new TextRange(start, end).Text.Trim();
-    }
-
-    private void ReplaceAt(TextPointer runStart, int offset, int length, string replacement)
-    {
-        var start = runStart.GetPositionAtOffset(offset);
-        var end   = start?.GetPositionAtOffset(length);
-        if (start is not null && end is not null)
-            new TextRange(start, end).Text = replacement;
+        int start = fullText.LastIndexOf('\r', Math.Max(0, Math.Min(pos, fullText.Length) - 1)) + 1;
+        int end   = fullText.IndexOf('\r', Math.Min(pos, fullText.Length));
+        if (end < 0) end = fullText.Length;
+        return start < end ? fullText[start..end].Trim() : "";
     }
 
     // -----------------------------------------------------------------
@@ -269,12 +277,16 @@ public partial class SpellCheckDialog : Window
 
     private void Change_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentMatch is not null && !string.IsNullOrEmpty(ChangeToBox.Text))
+        if (_currentMatch is { } m && !string.IsNullOrEmpty(ChangeToBox.Text))
         {
-            var original = _currentMatch.Text;
-            _currentMatch.Text = ChangeToBox.Text;
-            _undo.Push(new UndoEntry(_currentMatch, original, ChangeAllKey: null));
+            var original = _editor.GetTextRange(m.Start, m.End);
+            var replacement = ChangeToBox.Text;
+            _editor.ReplaceRange(m.Start, m.End, replacement);
+            _undo.Push(new UndoEntry(m.Start, replacement.Length, original, ChangeAllKey: null));
             UndoBtn.IsEnabled = true;
+            // The replacement may be a different length than the original --
+            // re-anchor _searchFrom to just after the new text.
+            _searchFrom = m.Start + replacement.Length;
         }
         _currentMatch = null;
         FindNext();
@@ -289,12 +301,14 @@ public partial class SpellCheckDialog : Window
             _changeAll[key] = ChangeToBox.Text;
         }
 
-        if (_currentMatch is not null && !string.IsNullOrEmpty(ChangeToBox.Text))
+        if (_currentMatch is { } m && !string.IsNullOrEmpty(ChangeToBox.Text))
         {
-            var original = _currentMatch.Text;
-            _currentMatch.Text = ChangeToBox.Text;
-            _undo.Push(new UndoEntry(_currentMatch, original, ChangeAllKey: key));
+            var original = _editor.GetTextRange(m.Start, m.End);
+            var replacement = ChangeToBox.Text;
+            _editor.ReplaceRange(m.Start, m.End, replacement);
+            _undo.Push(new UndoEntry(m.Start, replacement.Length, original, ChangeAllKey: key));
             UndoBtn.IsEnabled = true;
+            _searchFrom = m.Start + replacement.Length;
         }
         _currentMatch = null;
         FindNext();
@@ -305,14 +319,13 @@ public partial class SpellCheckDialog : Window
     /// word are surfaced to the user rather than silently rewritten. Later
     /// occurrences that were already auto-applied by ChangeAll are NOT rolled
     /// back — undoing only the most recent visible edit is the least
-    /// surprising behaviour and matches the user's mental model of Ctrl+Z.
-    /// (Extending to a full change-log rollback is doable but noisier for
-    /// screen-reader users to reason about.)</summary>
+    /// surprising behaviour and matches the user's mental model of Ctrl+Z.</summary>
     private void Undo_Click(object sender, RoutedEventArgs e)
     {
         if (_undo.Count == 0) return;
         var entry = _undo.Pop();
-        try { entry.Range.Text = entry.OriginalText; } catch { /* range invalidated */ }
+        try { _editor.ReplaceRange(entry.Start, entry.Start + entry.ReplacedLength, entry.OriginalText); }
+        catch { /* offsets invalidated by a later edit -- best-effort revert */ }
         if (entry.ChangeAllKey is not null)
             _changeAll.Remove(entry.ChangeAllKey);
 
@@ -320,7 +333,7 @@ public partial class SpellCheckDialog : Window
         StatusLabel.Text  = $"Reverted change back to '{entry.OriginalText}'.";
 
         // Rewind the search so the just-reverted misspelling is re-surfaced.
-        _searchFrom   = entry.Range.Start;
+        _searchFrom   = entry.Start;
         _currentMatch = null;
         FindNext();
     }

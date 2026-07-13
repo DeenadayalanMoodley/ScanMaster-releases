@@ -474,7 +474,7 @@ public partial class MainWindow : Window
         AutocorrectCommand      = Cmd(_ => ShowAutocorrect());
         AddAutocorrectEntryCommand = Cmd(_ => AddAutocorrectFromCaret());
         AiAssistantCommand      = Cmd(_ => ShowAiAssistant());
-        DescribeImageCommand    = Cmd(_ => { if (ActiveEditor is { } ed) DescribeImageAtCaret(ed); });
+        DescribeImageCommand    = Cmd(_ => { if (ActiveView?.NativeEditor is { } ed) DescribeImageAtCaret(ed); });
         SortLinesCommand        = Cmd(_ => SortLines());
         ClipsInsertCommand      = Cmd(_ => ShowClipsInsert());
         ClipsManageCommand      = Cmd(_ => ShowClipsManage());
@@ -743,9 +743,16 @@ public partial class MainWindow : Window
         }
         else
         {
-            var page  = view.NativeEditor.ExtractPage(view.CurrentPageIndex + 1);
+            // Tier 2 fix: use the imageData-out overload -- the no-out-param
+            // version silently dropped any image inserted into the live
+            // document (bytes extract fine in memory, never reach
+            // model.Dom.ImageData), same bug just fixed in DocumentView.
+            // SaveCurrentPage.
+            var page  = view.NativeEditor.ExtractPage(out var imageData, view.CurrentPageIndex + 1);
             var pages = new List<DomPage>(model.Dom.Pages) { [view.CurrentPageIndex] = page };
-            model.ReplaceDocument(model.Dom with { Pages = pages });
+            var mergedImageData = new Dictionary<string, byte[]>(model.Dom.ImageData);
+            foreach (var (key, bytes) in imageData) mergedImageData[key] = bytes;
+            model.ReplaceDocument(model.Dom with { Pages = pages, ImageData = mergedImageData });
         }
     }
 
@@ -1545,21 +1552,30 @@ public partial class MainWindow : Window
     // Insert operations
     // -----------------------------------------------------------------
 
+    /// <summary>Phase 6 (Tier 2): ported to ScanMasterRichEditBox.
+    /// InsertPageBreakAtCaret, which closes a real, previously-flagged gap
+    /// along the way -- an in-page break can now round-trip back to a real
+    /// Dom.BlockType.Break on Save/Export, not just render a visual cue
+    /// that's silently lost on the next extraction.</summary>
     private void InsertPageBreak()
     {
-        if (ActiveEditor is null) return;
-        var para = new Paragraph();
-        para.BreakPageBefore = true;
-        // Insert after caret paragraph
-        ActiveEditor.CaretPosition?.Paragraph?.SiblingBlocks.InsertAfter(
-            ActiveEditor.CaretPosition.Paragraph, para);
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        editor.InsertPageBreakAtCaret();
+        ActiveModel?.MarkDirty();
     }
 
+    /// <summary>Phase 6 (Tier 2): ported to ScanMasterRichEditBox.
+    /// InsertImageAtCaret. Unlike the old WPF version, there's no separate
+    /// DOM-level ImageData bookkeeping needed here -- the native editor's
+    /// own extraction (ExtractPage/ExtractPages) generates a stable key and
+    /// writes the bytes into its own imageData out-param automatically,
+    /// same as any other embedded image, so this method is actually
+    /// simpler than the WPF original, not just a like-for-like port.</summary>
     private void InsertImage()
     {
-        var model  = ActiveModel;
-        var editor = ActiveEditor;
-        if (model is null || editor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
 
         var dlg = new OpenFileDialog
         {
@@ -1577,69 +1593,48 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Decode once for display and to capture the natural size.
-        var src = new System.Windows.Media.Imaging.BitmapImage();
-        src.BeginInit();
-        src.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-        src.StreamSource = new MemoryStream(bytes);
-        src.EndInit();
-        src.Freeze();
-
-        // Register the bytes in the document's image store under a stable key, so
-        // the image resolves on reload and round-trips through the DOM.
-        var ext = Path.GetExtension(dlg.FileName);
-        if (string.IsNullOrEmpty(ext)) ext = ".png";
-        var key = $"images/img_{DateTime.UtcNow:yyyyMMddHHmmssfff}{ext}";
-        var imageData = new Dictionary<string, byte[]>(model.Dom.ImageData) { [key] = bytes };
-        model.ReplaceDocument(model.Dom with { ImageData = imageData });
-        model.MarkDirty();
+        // Decode once to capture the natural pixel size (still needed for
+        // the DOM's ImageWidth/ImageHeight fields even though the native
+        // editor itself doesn't need this to insert the image).
+        int width, height;
+        try
+        {
+            var src = new System.Windows.Media.Imaging.BitmapImage();
+            src.BeginInit();
+            src.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            src.StreamSource = new MemoryStream(bytes);
+            src.EndInit();
+            width = src.PixelWidth;
+            height = src.PixelHeight;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"'{dlg.FileName}' doesn't look like a valid image:\n{ex.Message}",
+                "Insert Image", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
 
         var alt = Path.GetFileNameWithoutExtension(dlg.FileName);
-        var domBlock = new DomBlock
-        {
-            BlockKind   = ScanMaster.Core.Dom.BlockType.Image,
-            ImagePath   = key,
-            ImageAlt    = alt,
-            ImageWidth  = src.PixelWidth,
-            ImageHeight = src.PixelHeight,
-        };
-
-        // Build the accessible image block (image + screen-reader caption), tagged
-        // with the DOM block so ScanMasterRichTextBox.ExtractBlock preserves it.
-        var container = ScanMaster.App.Editor.ScanMasterRichTextBox.CreateImageBlock(domBlock, src);
-
-        // Insert after the caret's current block when possible; else append.
-        var caretBlock = editor.CaretPosition?.Paragraph as System.Windows.Documents.Block
-                         ?? editor.CaretPosition?.Parent as System.Windows.Documents.Block;
-        if (caretBlock is not null && editor.Document.Blocks.Contains(caretBlock))
-            editor.Document.Blocks.InsertAfter(caretBlock, container);
-        else
-            editor.Document.Blocks.Add(container);
+        editor.InsertImageAtCaret(bytes, alt, width, height);
+        ActiveModel?.MarkDirty();
     }
 
+    /// <summary>Phase 6 (Tier 2): ported to ScanMasterRichEditBox.
+    /// InsertTableAtCaret -- verified via the spike project's own live-insert
+    /// check (mid-document insertion, not just appended at the end) before
+    /// being wired in here, not just reasoned about; a real off-by-one bug
+    /// was caught and fixed in the spike TEST itself along the way (not the
+    /// production code), giving confidence the underlying primitive's own
+    /// row/cell position math is correct.</summary>
     private void InsertTable()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var dlg = new TableDialog { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
-        var table = new Table();
-        for (int c = 0; c < dlg.Cols; c++) table.Columns.Add(new TableColumn());
-        var rg = new TableRowGroup();
-        table.RowGroups.Add(rg);
-        for (int r = 0; r < dlg.Rows; r++)
-        {
-            var row = new TableRow();
-            rg.Rows.Add(row);
-            for (int c = 0; c < dlg.Cols; c++)
-                row.Cells.Add(new TableCell(new Paragraph())
-                {
-                    BorderBrush     = System.Windows.Media.Brushes.Gray,
-                    BorderThickness = new Thickness(0.5),
-                    Padding         = new Thickness(4),
-                });
-        }
-        ActiveEditor.Document?.Blocks?.Add(table);
+        editor.InsertTableAtCaret(dlg.Rows, dlg.Cols);
+        ActiveModel?.MarkDirty();
     }
 
     private void InsertDateTime()
@@ -2329,9 +2324,13 @@ public partial class MainWindow : Window
         editor.InsertTextAtCaret(dlg.SelectedChar);
     }
 
+    /// <summary>Phase 6 (Tier 2): SpellCheckDialog rewritten against the
+    /// native editor's own character-offset API -- see that dialog's own
+    /// class-level doc comment for the full explanation.</summary>
     private void ShowSpellCheck()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         if (!_spellChecker.Available)
         {
             MessageBox.Show(
@@ -2342,7 +2341,7 @@ public partial class MainWindow : Window
                 "Spell Check", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var dlg = new SpellCheckDialog(ActiveEditor, _spellChecker, _speech, _prefs) { Owner = this };
+        var dlg = new SpellCheckDialog(editor, _spellChecker, _speech, _prefs) { Owner = this };
         dlg.Show();
     }
 
@@ -2553,29 +2552,16 @@ public partial class MainWindow : Window
         sapi.Items.Add(Action("Vo_lume (Relative)…", SapiVolumeRel_Click, "Insert SAPI relative volume tag"));
         menu.Items.Add(sapi);
 
-        // Image context menu — Describe with AI. Visible only when the caret /
-        // selection is inside an image paragraph; otherwise hidden to keep the
-        // context menu uncluttered for regular text.
-        menu.Items.Add(new Separator { Tag = "image-sep" });
-        var describeImg = Action("Describe _Image with AI…",
-            (_, _) => DescribeImageAtCaret(editor),
-            "Describe image with AI and update alt text");
-        describeImg.Tag = "image-describe";
-        menu.Items.Add(describeImg);
-
-        // Enable "Add selection" only when there is a selection at open time.
+        // Phase 6 (Tier 2): "Describe Image with AI" removed from THIS
+        // (old-editor) context menu -- this menu never actually opens for
+        // real users any more (the old editor is permanently hidden/
+        // unfocused since the continuous-view migration), and the feature
+        // now lives on the native editor via the Format menu's
+        // DescribeImageCommand instead. Enable "Add selection" only when
+        // there is a selection at open time.
         menu.Opened += (_, _) =>
         {
             addSel.IsEnabled = editor.Selection?.IsEmpty == false;
-
-            // Show the image-describe entry only when the caret / selection is
-            // inside an image paragraph — otherwise hide it (plus the separator
-            // before it) so non-image right-clicks aren't cluttered.
-            bool onImage = IsCaretOnImage(editor);
-            describeImg.Visibility = onImage ? Visibility.Visible : Visibility.Collapsed;
-            foreach (var sep in menu.Items)
-                if (sep is Separator sp && (sp.Tag as string) == "image-sep")
-                    sp.Visibility = onImage ? Visibility.Visible : Visibility.Collapsed;
         };
 
         // Inject Word-style spelling suggestions (with offline meanings) at the top
@@ -2660,7 +2646,30 @@ public partial class MainWindow : Window
         menu.Items.Add(stylesSub);
         menu.Items.Add(new Separator());
 
-        menu.Opened += (_, _) => addSel.IsEnabled = editor.GetSelectedText().Length > 0;
+        // Image context menu — Describe with AI (Tier 2, was deferred at the
+        // context-menu pass; now built via GetImageAtCaret's caret-position
+        // check, the same primitive the Format-menu command uses). Visible
+        // only when the caret/right-click point is on an embedded image.
+        var imageSep = new Separator { Tag = "image-sep" };
+        menu.Items.Add(imageSep);
+        var describeImg = NativeAction("Describe _Image with AI…",
+            () => DescribeImageAtCaret(editor, editor.ContextMenuCharIndex),
+            "Describe image with AI and update alt text");
+        describeImg.Tag = "image-describe";
+        menu.Items.Add(describeImg);
+
+        menu.Opened += (_, _) =>
+        {
+            addSel.IsEnabled = editor.GetSelectedText().Length > 0;
+
+            // The right-click point is resolved via ContextMenuCharIndex
+            // (same mechanism the spelling-suggestion section uses) so this
+            // targets the actually-clicked image, not just wherever the
+            // caret happened to be left from the last edit.
+            bool onImage = editor.GetImageAt(editor.ContextMenuCharIndex) is not null;
+            describeImg.Visibility = onImage ? Visibility.Visible : Visibility.Collapsed;
+            imageSep.Visibility    = onImage ? Visibility.Visible : Visibility.Collapsed;
+        };
 
         // Inject Word-style spelling suggestions + Synonyms/Antonyms at the
         // word under the right-click point (or caret for Shift+F10/Apps key),
@@ -3343,9 +3352,16 @@ public partial class MainWindow : Window
     // Insert — footnote/endnote helper, header/footer
     // -----------------------------------------------------------------
 
+    /// <summary>Phase 6 (Tier 2): ported to ScanMasterRichEditBox.
+    /// InsertNoteRefAtCaret, which does the hard part (correctly assigning
+    /// the note's insertion-order position for ExtractRuns' queue-based
+    /// matching -- see that method's own doc comment). No accessible
+    /// name/tooltip equivalent exists yet on the native editor (same class
+    /// of gap as image alt-text and InsertEquation -- no per-run custom
+    /// accessible-name control built), flagged not silently dropped.</summary>
     private void InsertNote(string kind)
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         var model  = ActiveModel;
         if (editor is null || model is null) return;
         var dlg = new Dialogs.InputDialog($"Enter {kind} text:", $"Insert {kind}", "");
@@ -3364,16 +3380,7 @@ public partial class MainWindow : Window
             Runs = new List<DomRun> { new() { Text = text } },
         });
 
-        // Insert the in-text marker: a superscript run carrying the note id,
-        // an accessible name and a tooltip with the note text.
-        var marker = new System.Windows.Documents.Run(number.ToString(), editor.CaretPosition)
-        {
-            BaselineAlignment = BaselineAlignment.Superscript,
-            ToolTip           = text,
-        };
-        marker.SetValue(Editor.ScanMasterRichTextBox.NoteRefProperty, id);
-        System.Windows.Automation.AutomationProperties.SetName(marker, $"{kind} {number}: {text}");
-        editor.CaretPosition = marker.ElementEnd;
+        editor.InsertNoteRefAtCaret(id, number.ToString());
 
         model.MarkDirty();
         ActiveView?.RefreshNotesPanel();
@@ -3385,9 +3392,17 @@ public partial class MainWindow : Window
     // plain-text / LaTeX-style expression that NVDA/JAWS read verbatim — and it
     // round-trips and exports as ordinary text. The marker carries an accessible
     // "Equation: ..." name so it is announced as an equation, not loose text.
+    /// <summary>Phase 6 (Tier 2): the DOM has no "this run is an equation"
+    /// flag either (same finding as InsertHyperlink) -- the old code's own
+    /// comment already says it "round-trips and exports as ordinary text,"
+    /// so the native port just inserts plain text with the Cambria Math
+    /// font applied to it. No accessible "Equation: ..." name/tooltip
+    /// equivalent exists on the native editor (same gap as image alt-text
+    /// -- no per-run custom accessible-name control built yet), flagged
+    /// not silently dropped.</summary>
     private void InsertEquation()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
         var dlg = new Dialogs.InputDialog(
             "Enter equation (plain text or LaTeX, e.g. x^2 + y^2 = z^2):",
@@ -3395,13 +3410,11 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Value)) return;
 
         var expr = dlg.Value.Trim();
-        var run  = new System.Windows.Documents.Run(expr, editor.CaretPosition)
-        {
-            FontFamily = new System.Windows.Media.FontFamily("Cambria Math, Times New Roman"),
-            ToolTip    = $"Equation: {expr}",
-        };
-        System.Windows.Automation.AutomationProperties.SetName(run, $"Equation: {expr}");
-        editor.CaretPosition = run.ElementEnd;
+        int start = editor.DebugGetSelection().Start;
+        editor.InsertTextAtCaret(expr);
+        editor.Select(start, start + expr.Length);
+        editor.SetSelectionFontFamily("Cambria Math");
+        editor.Select(start + expr.Length, start + expr.Length);
         ActiveModel?.MarkDirty();
     }
 
@@ -3480,40 +3493,48 @@ public partial class MainWindow : Window
         editor.SetSelectionParagraphStyleName(styleName);
     }
 
+    /// <summary>Phase 6 (Tier 2): real paragraph borders confirmed NOT
+    /// possible via TOM, not just unverified -- Microsoft's own
+    /// documentation for ITextPara2::GetBorders states "Not implemented"
+    /// verbatim, and no ITextPara2 shading method exists at all (only
+    /// table-ROW cell shading, a distinct, irrelevant feature), confirmed
+    /// via direct research this pass. So: the border half of this feature
+    /// is dropped (there's no working native mechanism to build it against
+    /// at all -- not a case of "didn't get to it"), and the shading half is
+    /// ported to the selection's highlight/background COLOR
+    /// (SetSelectionHighlightColor, built in Tier 1) -- a real, working
+    /// substitute for "paragraph shading," applied to the current
+    /// selection rather than the whole paragraph (TOM has no
+    /// paragraph-wide background fill, only character-range BackColor).</summary>
     private void ShowBordersShading()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var para = editor.CaretPosition?.Paragraph;
-        if (para is null) return;
 
         var dlg = new BordersShadingDialog { Owner = this };
-        dlg.SetFromParagraph(para.BorderThickness, para.BorderBrush, para.Background);
+        dlg.SetFromParagraph(new Thickness(0), null, null);
         if (dlg.ShowDialog() != true) return;
-
-        if (dlg.BorderStyle == "none")
-        {
-            para.BorderThickness = new Thickness(0);
-            para.BorderBrush = null;
-        }
-        else
-        {
-            var w = dlg.BorderWidth;
-            para.BorderThickness = new Thickness(
-                dlg.HasLeft ? w : 0, dlg.HasTop ? w : 0,
-                dlg.HasRight ? w : 0, dlg.HasBottom ? w : 0);
-            try { para.BorderBrush = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(dlg.BorderColour)!; }
-            catch { para.BorderBrush = System.Windows.Media.Brushes.Black; }
-        }
 
         if (!string.IsNullOrEmpty(dlg.ShadingFill))
         {
-            try { para.Background = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(dlg.ShadingFill)!; }
+            try
+            {
+                var brush = (System.Windows.Media.SolidColorBrush)
+                    new System.Windows.Media.BrushConverter().ConvertFromString(dlg.ShadingFill)!;
+                int rgb = (brush.Color.R << 16) | (brush.Color.G << 8) | brush.Color.B;
+                editor.SetSelectionHighlightColor(rgb);
+            }
             catch { }
         }
         else
         {
-            para.Background = null;
+            editor.SetSelectionHighlightColor(null);
+        }
+
+        if (dlg.BorderStyle != "none")
+        {
+            StatusFile.Text = "Borders aren't supported by the new editor "
+                + "(RichEdit's paragraph border API is a documented no-op) -- shading was applied.";
         }
     }
 
@@ -5126,9 +5147,22 @@ public partial class MainWindow : Window
     // Insert — Hyperlink, Table of Contents
     // -----------------------------------------------------------------
 
+    /// <summary>Phase 6 (Tier 2): inserts the display text at the caret via
+    /// InsertTextAtCaret -- NOT a full port, a deliberately scoped-down one.
+    /// Real research finding, not assumed: `ScanMaster.Core.Dom.Run` has NO
+    /// hyperlink/URL field at all, so even the OLD WPF `Hyperlink` inline
+    /// never actually round-tripped through Save/Load either -- it only
+    /// ever existed transiently in the live FlowDocument, silently
+    /// discarded on save/reopen. Given that low existing bar, matching
+    /// parity just means the display text lands in the document. Real
+    /// click-to-navigate needs RichEdit's CFE_LINK character effect +
+    /// EN_LINK notification (ENM_LINK event mask, WM_NOTIFY handling) --
+    /// genuine new subsystem work, not a quick primitive, so it's left
+    /// deferred rather than guessed at.</summary>
     private void InsertHyperlink()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var dlg = new Dialogs.HyperlinkDialog { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
@@ -5137,18 +5171,7 @@ public partial class MainWindow : Window
             ? uri
             : dlg.DisplayText;
 
-        if (!ActiveEditor.Selection.IsEmpty)
-            ActiveEditor.Selection.Text = string.Empty;
-
-        var hyperlink = new Hyperlink(new System.Windows.Documents.Run(displayText))
-        {
-            NavigateUri = Uri.TryCreate(uri, UriKind.Absolute, out var u) ? u : null,
-        };
-        hyperlink.RequestNavigate += (_, e2) => LaunchUriSafely(e2.Uri);
-
-        var container = ActiveEditor.CaretPosition;
-        if (container?.Paragraph is Paragraph para)
-            para.Inlines.Add(hyperlink);
+        editor.InsertTextAtCaret(displayText);
     }
 
     // Opens a document-controlled URL via the shell, but only for known-safe
@@ -5181,10 +5204,15 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Phase 6 (Tier 2): ported to the native editor as plain
+    /// paragraphs (one per line, '\r'-delimited) with real per-entry indent
+    /// via the new SetSelectionLeftIndent (twips -- 1 DIP = 15 twips, same
+    /// conversion ShowParagraphDialog already established) instead of WPF
+    /// Paragraph.Margin/FontWeight objects.</summary>
     private void InsertTableOfContents()
     {
         var model = ActiveModel;
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (model is null || editor is null) return;
 
         // Gather all heading blocks across all pages
@@ -5207,38 +5235,28 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Build a FlowDocument paragraph block at the caret
-        var tocPara = new Paragraph(new System.Windows.Documents.Run("Table of Contents"))
-        {
-            FontSize    = 16,
-            FontWeight  = FontWeights.Bold,
-            Margin      = new Thickness(0, 0, 0, 8),
-        };
+        int start = editor.DebugGetSelection().Start;
+        const string headingText = "Table of Contents";
+        var sb = new System.Text.StringBuilder();
+        sb.Append(headingText).Append('\r');
+        foreach (var (level, text, page) in entries)
+            sb.Append($"{text}  —  p.{page}").Append('\r');
+        editor.InsertTextAtCaret(sb.ToString());
 
-        var insertPos = editor.CaretPosition;
-        if (insertPos.Paragraph is not { } targetPara) return;
+        editor.Select(start, start + headingText.Length);
+        editor.SetSelectionBold(true);
+        editor.SetSelectionFontSize(16f);
 
-        var parent = targetPara.Parent as FlowDocument ?? editor.Document;
-
-        // Insert TOC heading
-        parent.Blocks.InsertBefore(targetPara, tocPara);
-
-        // Insert one paragraph per heading
+        int pos = start + headingText.Length + 1;
         foreach (var (level, text, page) in entries)
         {
-            var indent = (level - 1) * 20.0;
-            var entry  = new Paragraph(new System.Windows.Documents.Run($"{text}  —  p.{page}"))
-            {
-                Margin     = new Thickness(indent, 0, 0, 2),
-                FontSize   = level <= 2 ? 13 : 12,
-                FontWeight = level == 1 ? FontWeights.SemiBold : FontWeights.Normal,
-            };
-            parent.Blocks.InsertBefore(targetPara, entry);
+            string line = $"{text}  —  p.{page}";
+            editor.Select(pos, pos + line.Length);
+            editor.SetSelectionLeftIndent((int)((level - 1) * 20.0 * 15));
+            pos += line.Length + 1;
         }
-
-        // Blank separator after TOC
-        parent.Blocks.InsertBefore(targetPara, new Paragraph());
-
+        editor.Select(pos, pos);
+        model.MarkDirty();
         RefreshOutlinePanel();
     }
 
@@ -6047,9 +6065,17 @@ public partial class MainWindow : Window
     // Insert Object
     // -----------------------------------------------------------------
 
+    /// <summary>Phase 6 (Tier 2): ported to the native editor. "hr" (horizontal
+    /// rule) is a real approximation, flagged not silently changed: TOM's
+    /// paragraph border API was never verified against real documentation
+    /// this session (same reason ShowBordersShading stays deferred), so
+    /// rather than guess at it, a plain-text Unicode box-drawing rule is
+    /// inserted instead of a real bordered paragraph -- visually different
+    /// from the old WPF version, but a real accessible horizontal
+    /// separator, not a silently dropped feature.</summary>
     private void ShowInsertObject()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
 
         var dlg = new InsertObjectDialog { Owner = this };
@@ -6063,13 +6089,23 @@ public partial class MainWindow : Window
                     var ext = Path.GetExtension(dlg.FilePath).ToLowerInvariant();
                     if (ext is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif")
                     {
-                        var img = new System.Windows.Controls.Image
+                        try
                         {
-                            Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(dlg.FilePath)),
-                            MaxWidth = 600,
-                            Stretch = System.Windows.Media.Stretch.Uniform,
-                        };
-                        editor.Document?.Blocks?.Add(new BlockUIContainer(img));
+                            var bytes = File.ReadAllBytes(dlg.FilePath);
+                            var src = new System.Windows.Media.Imaging.BitmapImage();
+                            src.BeginInit();
+                            src.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                            src.StreamSource = new MemoryStream(bytes);
+                            src.EndInit();
+                            var alt = Path.GetFileNameWithoutExtension(dlg.FilePath);
+                            editor.InsertImageAtCaret(bytes, alt, src.PixelWidth, src.PixelHeight);
+                            ActiveModel?.MarkDirty();
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show($"Cannot read image: {ex.Message}",
+                                "Insert Object", MessageBoxButton.OK, MessageBoxImage.Error);
+                        }
                     }
                     else
                     {
@@ -6077,7 +6113,7 @@ public partial class MainWindow : Window
                         try
                         {
                             var text = File.ReadAllText(dlg.FilePath);
-                            editor.CaretPosition?.InsertTextInRun(text);
+                            editor.InsertTextAtCaret(text);
                         }
                         catch (Exception ex)
                         {
@@ -6088,19 +6124,17 @@ public partial class MainWindow : Window
                 }
                 break;
             case "hr":
-                var rule = new Paragraph { BorderBrush = System.Windows.Media.Brushes.Gray,
-                    BorderThickness = new Thickness(0, 0, 0, 1), Margin = new Thickness(0, 8, 0, 8) };
-                editor.Document?.Blocks?.Add(rule);
+                editor.InsertTextAtCaret("\r" + new string('─', 40) + "\r");
                 break;
             case "datetime":
-                editor.CaretPosition?.InsertTextInRun(DateTime.Now.ToString("f"));
+                editor.InsertTextAtCaret(DateTime.Now.ToString("f"));
                 break;
             case "pagenum":
-                editor.CaretPosition?.InsertTextInRun("[Page #]");
+                editor.InsertTextAtCaret("[Page #]");
                 break;
             case "filename":
                 var name = ActiveModel?.FilePath is not null ? Path.GetFileName(ActiveModel.FilePath) : "(untitled)";
-                editor.CaretPosition?.InsertTextInRun(name);
+                editor.InsertTextAtCaret(name);
                 break;
         }
     }
@@ -6129,7 +6163,7 @@ public partial class MainWindow : Window
 
     private void ShowCameraCapture()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
 
         var dlg = new CameraCaptureDialog(_prefs, new ScanMaster.Core.Ai.OcrProofreader(_prefs)) { Owner = this };
@@ -6137,6 +6171,8 @@ public partial class MainWindow : Window
 
         // If OCR produced text, insert it as a scanned page (preserving Markdown
         // structure when present). The captured frame's AI alt-text rides along.
+        // InsertScannedPage operates on the DOM model directly, not the editor,
+        // so it needed no changes for this port.
         var text = dlg.OcrMarkdown ?? dlg.OcrText;
         if (!string.IsNullOrWhiteSpace(text))
         {
@@ -6147,19 +6183,23 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Otherwise fall back to inserting the raw image.
-        var tempPath = Path.Combine(Path.GetTempPath(), $"scanmaster_cam_{DateTime.Now:yyyyMMddHHmmss}.jpg");
-        File.WriteAllBytes(tempPath, imageBytes);
-
-        var img = new System.Windows.Controls.Image
+        // Otherwise fall back to inserting the raw image at the caret.
+        try
         {
-            Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(tempPath)),
-            MaxWidth = 600,
-            Stretch = System.Windows.Media.Stretch.Uniform,
-        };
-        if (!string.IsNullOrWhiteSpace(dlg.WholeImageAlt))
-            System.Windows.Automation.AutomationProperties.SetName(img, dlg.WholeImageAlt);
-        editor.Document?.Blocks?.Add(new BlockUIContainer(img));
+            var src = new System.Windows.Media.Imaging.BitmapImage();
+            src.BeginInit();
+            src.CacheOption  = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            src.StreamSource = new MemoryStream(imageBytes);
+            src.EndInit();
+            editor.InsertImageAtCaret(imageBytes, dlg.WholeImageAlt, src.PixelWidth, src.PixelHeight);
+            ActiveModel?.MarkDirty();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not insert the captured image:\n{ex.Message}",
+                "Camera Capture", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
         StatusFile.Text = string.IsNullOrEmpty(dlg.WholeImageAlt)
             ? "Camera image inserted."
             : "Camera image inserted with AI alt-text.";
@@ -6169,17 +6209,20 @@ public partial class MainWindow : Window
     // Grammar Check
     // -----------------------------------------------------------------
 
+    /// <summary>Phase 6 (Tier 2): ported to the native editor. Simpler than
+    /// the old version, not just swapped -- no DocumentTextMap needed at all
+    /// (see GrammarDialog's own class-level doc comment for why), and
+    /// whole-doc vs. selection-only checking unify into one code path via
+    /// baseOffset instead of two separate branches.</summary>
     private async void ShowGrammarCheck()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
 
-        // Build a single map of the text to check so the request and the
-        // offset-back-to-pointer mapping use the same routine (skipping
-        // invisible image-label runs so they don't shift offsets).
-        var map = ScanMaster.App.Editor.DocumentTextMap.Build(
-            editor.Document, ScanMasterRichTextBox.ImageAltRunTag);
-        var text = editor.Selection.IsEmpty ? map.Text : editor.Selection.Text;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        bool hasSelection = selStart < selEnd;
+        int baseOffset = hasSelection ? selStart : 0;
+        var text = hasSelection ? editor.GetTextRange(selStart, selEnd) : editor.GetTextRange(0, -1);
 
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -6198,34 +6241,16 @@ public partial class MainWindow : Window
             : (_prefs.GetSetting("prefs.grammar_server") ?? "https://api.languagetool.org/v2/check");
         StatusFile.Text = started ? "Grammar engine ready." : "Grammar engine offline — using fallback.";
 
-        var dlg = new GrammarDialog(
-            text, lang, serverUrl,
-            editor: editor.Selection.IsEmpty ? editor : null,
-            map: editor.Selection.IsEmpty ? map : null)
-        { Owner = this };
+        var dlg = new GrammarDialog(text, lang, serverUrl, editor, baseOffset) { Owner = this };
 
         if (dlg.ShowDialog() == true && dlg.AppliedFixes.Count > 0)
         {
-            if (editor.Selection.IsEmpty)
+            // Apply in reverse order so earlier offsets stay valid as later
+            // (higher-offset) edits change text length.
+            foreach (var (offset, length, replacement) in
+                     dlg.AppliedFixes.OrderByDescending(f => f.Offset))
             {
-                // Apply each fix to its mapped TextRange in reverse order so
-                // earlier offsets remain valid as later edits change run text.
-                foreach (var (offset, length, replacement) in
-                         dlg.AppliedFixes.OrderByDescending(f => f.Offset))
-                {
-                    var range = map.Span(offset, length);
-                    if (range is not null) range.Text = replacement;
-                }
-            }
-            else
-            {
-                var result = editor.Selection.Text;
-                foreach (var (offset, length, replacement) in dlg.AppliedFixes.OrderByDescending(f => f.Offset))
-                {
-                    if (offset >= 0 && offset + length <= result.Length)
-                        result = result[..offset] + replacement + result[(offset + length)..];
-                }
-                editor.Selection.Text = result;
+                editor.ReplaceRange(baseOffset + offset, baseOffset + offset + length, replacement);
             }
 
             StatusFile.Text = $"Applied {dlg.AppliedFixes.Count} grammar fix(es).";
@@ -6254,49 +6279,36 @@ public partial class MainWindow : Window
     // Block when the document is extracted back to the model on save.
     // -----------------------------------------------------------------
 
-    private static bool IsCaretOnImage(ScanMasterRichTextBox editor)
-        => FindImageParagraph(editor) is not null;
+    /// <summary>Phase 6 (Tier 2): native-editor port via
+    /// ScanMasterRichEditBox.GetImageAtCaret. Only used by the "Describe
+    /// Image with AI" menu command now -- the native context menu's own
+    /// image-describe entry stays deferred (flagged back in the
+    /// context-menu pass) since it needs its own visibility-toggle wiring,
+    /// not just this caret check.</summary>
+    private static bool IsCaretOnImage(Editor.RichEdit.ScanMasterRichEditBox editor)
+        => editor.GetImageAtCaret() is not null;
 
-    private static Paragraph? FindImageParagraph(ScanMasterRichTextBox editor)
+    /// <summary><paramref name="position"/> lets the context menu target
+    /// the actual right-click point (<c>ContextMenuCharIndex</c>) rather
+    /// than the live caret -- a right-click doesn't reliably move RichEdit's
+    /// real selection onto the clicked image the way a left-click does, so
+    /// relying on <c>GetImageAtCaret</c> alone risked describing the wrong
+    /// (or no) image. The Format-menu command passes null, meaning "use the
+    /// real caret."</summary>
+    private async void DescribeImageAtCaret(Editor.RichEdit.ScanMasterRichEditBox editor, int? position = null)
     {
-        // Look at the paragraph the caret is in, then the previous / next
-        // paragraph as a fallback — when an image is inserted alone in a
-        // block, the caret naturally rests on the empty para after it.
-        var caret = editor.CaretPosition;
-        if (caret?.Paragraph is Paragraph p &&
-            (bool)p.GetValue(ScanMasterRichTextBox.IsImageBlockProperty))
-            return p;
-
-        if (editor.Selection?.Start?.Paragraph is Paragraph sp &&
-            (bool)sp.GetValue(ScanMasterRichTextBox.IsImageBlockProperty))
-            return sp;
-
-        return null;
-    }
-
-    private async void DescribeImageAtCaret(ScanMasterRichTextBox editor)
-    {
-        var para = FindImageParagraph(editor);
-        if (para is null)
+        var found = position is int p ? editor.GetImageAt(p) : editor.GetImageAtCaret();
+        if (found is null)
         {
             MessageBox.Show(this,
                 "Place the cursor on an image first.",
                 "Describe Image", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        var (imageIndex, _, imageBytes) = found.Value;
 
         var model = ActiveModel;
         if (model is null) return;
-
-        var imagePath = para.GetValue(ScanMasterRichTextBox.ImagePathProperty) as string;
-        if (string.IsNullOrEmpty(imagePath) ||
-            !model.Dom.ImageData.TryGetValue(imagePath, out var imageBytes))
-        {
-            MessageBox.Show(this,
-                "Could not read the image data for this picture.",
-                "Describe Image", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
 
         // Resolve the configured AI vision provider. Same plumbing the OCR
         // proofreader uses; surface a clear error if it isn't ready.
@@ -6373,76 +6385,23 @@ public partial class MainWindow : Window
             return;
         }
 
-        ApplyImageAlt(para, description);
-
-        // Round-trip the change into the underlying DOM block so the next save
-        // and the next document reload both retain the new alt text.
-        UpdateDomImageAlt(model, imagePath, description);
+        // Phase 6 (Tier 2): ScanMasterRichEditBox.SetImageAltTextAt updates
+        // the native editor's own image metadata, which the next Save/
+        // Export will extract into the DOM -- there's no separate "also
+        // poke the DOM directly" step needed the way the old WPF code's
+        // UpdateDomImageAlt was, since single-page/continuous Save both
+        // already re-extract on every save. Explicitly flagged, not
+        // silently missing: unlike the old code's real, immediate UIA
+        // `AutomationProperties.SetName` update (layer 2 of its 3-layer
+        // apply), this does NOT change what a screen reader announces for
+        // the image LIVE in the current session -- see SetImageAltTextAt's
+        // own doc comment for why (no native per-object accessible-name
+        // control exists yet).
+        editor.SetImageAltTextAt(imageIndex, description);
+        model.MarkDirty();
 
         StatusFile.Text = "Image description done";
         MainStatusBar.NotifyStatusChanged();
-    }
-
-    private static void ApplyImageAlt(Paragraph para, string description)
-    {
-        // 1. Attached property — persists across extraction back to DOM and
-        //    is also what `CreateImageBlock` reads when rebuilding the block.
-        para.SetValue(ScanMasterRichTextBox.ImageAltProperty, description);
-
-        // 2. AccessibleImage Name — the UIA Name on the inline image control.
-        foreach (var inline in para.Inlines)
-        {
-            if (inline is InlineUIContainer ic && ic.Child is System.Windows.Controls.Image img)
-            {
-                AutomationProperties.SetName(img, description);
-            }
-        }
-
-        // 3. In-flow transparent alt run (the one NVDA reads in the natural
-        //    reading order). Replace its text or insert one if missing.
-        System.Windows.Documents.Run? altRun = null;
-        foreach (var inline in para.Inlines)
-        {
-            if (inline is System.Windows.Documents.Run r && (r.Tag as string) == ScanMasterRichTextBox.ImageAltRunTag)
-            {
-                altRun = r;
-                break;
-            }
-        }
-        if (altRun is not null) altRun.Text = description;
-        else para.Inlines.Add(ScanMasterRichTextBox.MakeStyleLabelRun(description));
-    }
-
-    private static void UpdateDomImageAlt(DocumentModel model, string imagePath, string description)
-    {
-        // Walk the DOM to find the matching image block and update its alt text.
-        // The DOM blocks are records (immutable), so we replace in place.
-        foreach (var page in model.Dom.Pages)
-        {
-            for (int i = 0; i < page.Blocks.Count; i++)
-            {
-                var b = page.Blocks[i];
-                if (b.BlockKind == ScanMaster.Core.Dom.BlockType.Image &&
-                    string.Equals(b.ImagePath, imagePath, StringComparison.Ordinal))
-                {
-                    page.Blocks[i] = b with { ImageAlt = description };
-                    model.MarkDirty();
-                    return;
-                }
-            }
-            // Page-level image (full-page scan).
-            if (string.Equals(page.ImagePath, imagePath, StringComparison.Ordinal))
-            {
-                // Page is a record; mark the model dirty so the in-memory
-                // attached-property change is persisted on save. A full
-                // page-record replacement (page = page with { ImageAlt = ... })
-                // would also need re-indexing in model.Dom.Pages; for the
-                // round-trip-to-DOM case the attached property layer is
-                // enough since SmdxWriter reads from the editor's blocks.
-                model.MarkDirty();
-                return;
-            }
-        }
     }
 
     private void ShowAiAssistant()
