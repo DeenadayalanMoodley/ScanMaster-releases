@@ -51,6 +51,14 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
     // correction, not a guess.
     private const int UiaStyleNameAttributeId = 40033;
 
+    // UIA_AnnotationTypesAttributeId (40031) and AnnotationType_Footnote
+    // (60010) -- verified against Microsoft's own "Text Attribute
+    // Identifiers" and "Annotation Type Identifiers" doc pages this
+    // session (Phase 4 NVDA sweep), not guessed. Used so NVDA announces a
+    // footnote marker as "footnote 1" instead of just "superscript 1".
+    private const int UiaAnnotationTypesAttributeId = 40031;
+    private const int AnnotationTypeFootnote = 60010;
+
     private static int MapUnit(TextUnit unit) => unit switch
     {
         TextUnit.Character => TomCharacter,
@@ -112,6 +120,10 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
     {
         if (attributeId == UiaStyleNameAttributeId)
             return _owner.GetStyleNameForUia(_start);
+        if (attributeId == UiaAnnotationTypesAttributeId)
+            return _owner.IsRangeSuperscriptForUia(_start, _end)
+                ? new int[] { AnnotationTypeFootnote }
+                : Array.Empty<int>();
         return AutomationElementIdentifiers.NotSupported;
     }
 

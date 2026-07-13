@@ -1277,6 +1277,26 @@ public sealed class ScanMasterRichEditBox : HwndHost
         return isHeading ? $"Heading {headingLevel}" : domStyle;
     }
 
+    /// <summary>Phase 4 NVDA sweep: backs UIA_AnnotationTypesAttributeId
+    /// (AnnotationType_Footnote) for ScanMasterTextRangeProvider.
+    /// GetAttributeValue -- NVDA was announcing a footnote marker as just
+    /// "superscript 1" instead of "footnote 1". Uses the same superscript
+    /// check as everywhere else in this control that identifies footnote
+    /// markers (Dom.Run.NoteRef's own documented convention: a footnote
+    /// marker run IS the superscripted in-text reference by definition,
+    /// already relied on by ExtractRuns/InsertNoteRefAtCaret) -- a real,
+    /// already-accepted approximation in this codebase, not a new one:
+    /// genuine non-footnote superscript text (e.g. a formula's "x squared")
+    /// would also report as a footnote here, same narrow, documented
+    /// limitation as the DOM round-trip's own NoteRef-matching queue.</summary>
+    internal bool IsRangeSuperscriptForUia(int start, int end)
+    {
+        if (start == end) return false;
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(start, end);
+        return range.Font.Superscript == TomTrue;
+    }
+
     /// <summary>Public wrapper around <see cref="GetStyleNameForUia"/> for
     /// non-UIA callers (Phase 6: MainWindow's style-combo-box sync) that
     /// need the same "what style is the caret in" answer -- reads the
