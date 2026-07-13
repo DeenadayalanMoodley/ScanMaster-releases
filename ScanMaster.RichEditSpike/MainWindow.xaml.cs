@@ -527,6 +527,36 @@ public partial class MainWindow : Window
             AppendLog(flat.Blocks.Count == expectedTotalBlocks
                 ? $"PASS: no phantom separator paragraphs -- flat block count ({flat.Blocks.Count}) equals the sum of each page's own blocks."
                 : $"FAIL: flat block count ({flat.Blocks.Count}) != sum of page blocks ({expectedTotalBlocks}) -- a separator paragraph likely leaked in.");
+
+            // Phase 6 continuous-view migration: GetPageBoundaryOffsets() must
+            // return the character offset of the FIRST character of page 2's
+            // and page 3's own text -- verified by reading the text starting
+            // at each recorded offset and confirming it matches each page's
+            // known first paragraph text exactly (not off-by-one onto the
+            // preceding separator or into the middle of the heading text).
+            var offsets = editBox.GetPageBoundaryOffsets();
+            bool offsetCountOk = offsets.Count == 2;
+            AppendLog(offsetCountOk
+                ? $"PASS: GetPageBoundaryOffsets returned 2 offsets for a 3-page document."
+                : $"FAIL: GetPageBoundaryOffsets returned {offsets.Count} offsets, expected 2.");
+
+            if (offsetCountOk)
+            {
+                string page2Expected = "Page two, paragraph one.";
+                string page3Expected = "Page three, the last page.";
+
+                editBox.Select(offsets[0], offsets[0] + page2Expected.Length);
+                string page2Actual = editBox.GetSelectedText();
+                AppendLog(page2Actual == page2Expected
+                    ? $"PASS: page 2's boundary offset ({offsets[0]}) lands exactly on \"{page2Actual}\"."
+                    : $"FAIL: page 2's boundary offset ({offsets[0]}) reads \"{page2Actual}\", expected \"{page2Expected}\".");
+
+                editBox.Select(offsets[1], offsets[1] + page3Expected.Length);
+                string page3Actual = editBox.GetSelectedText();
+                AppendLog(page3Actual == page3Expected
+                    ? $"PASS: page 3's boundary offset ({offsets[1]}) lands exactly on \"{page3Actual}\"."
+                    : $"FAIL: page 3's boundary offset ({offsets[1]}) reads \"{page3Actual}\", expected \"{page3Expected}\".");
+            }
         }
         catch (Exception ex)
         {

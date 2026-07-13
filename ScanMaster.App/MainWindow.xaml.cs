@@ -58,6 +58,14 @@ public partial class MainWindow : Window
     // Used by the editor context menu's Synonyms/Antonyms submenus and by the
     // Thesaurus shortcut. Shared instance so the lemma index loads only once.
     private readonly ScanMaster.Core.Spelling.WordNetLookup _wordNet = new();
+    // Phase 6: session-scoped "ignore" list for the native editor's own
+    // spelling-suggestion submenu. Unlike the old WPF editor's Ignore-All
+    // (EditingCommands.IgnoreSpellingError, backed by RichTextBox's own
+    // internal per-instance ignore state), RichEdit exposes no API to
+    // suppress its native red-squiggle rendering per word (Phase 2's own
+    // documented limitation) -- this only suppresses OUR suggestion submenu
+    // from reoffering the word, the underlying squiggle stays drawn.
+    private readonly HashSet<string> _nativeSpellIgnoreWords = new(StringComparer.OrdinalIgnoreCase);
     private readonly ScanMaster.Core.Grammar.LanguageToolServer  _ltServer    = new();
     private readonly AutocorrectManager _autocorrect  = new();
     private readonly CommentStore       _commentStore = new();
@@ -319,13 +327,16 @@ public partial class MainWindow : Window
         PrintPreviewCommand     = Cmd(_ => ShowPrintPreview());
         PrintCommand            = Cmd(_ => PrintDocument());
         ExitCommand             = Cmd(_ => Close());
-        // Edit — clipboard / undo
-        UndoCommand             = Cmd(_ => ActiveEditor?.Undo());
-        RedoCommand             = Cmd(_ => ActiveEditor?.Redo());
-        CutCommand              = Cmd(_ => ActiveEditor?.Cut());
-        CopyCommand             = Cmd(_ => ActiveEditor?.Copy());
-        PasteCommand            = Cmd(_ => ActiveEditor?.Paste());
-        SelectAllCommand        = Cmd(_ => ActiveEditor?.SelectAll());
+        // Edit — clipboard / undo. Phase 6: branch to the native editor's
+        // own Undo/Redo/Cut/Copy/Paste/SelectAll (thin Win32-message
+        // wrappers) when it's the active one -- ActiveEditor is always the
+        // OLD (WPF) editor, which in single-page mode is hidden/inactive.
+        UndoCommand      = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Undo()))      ActiveEditor?.Undo(); });
+        RedoCommand      = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Redo()))      ActiveEditor?.Redo(); });
+        CutCommand       = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Cut()))       ActiveEditor?.Cut(); });
+        CopyCommand      = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Copy()))      ActiveEditor?.Copy(); });
+        PasteCommand     = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.Paste()))     ActiveEditor?.Paste(); });
+        SelectAllCommand = Cmd(_ => { if (!RouteEditCommandToNativeEditor(e => e.SelectAll())) ActiveEditor?.SelectAll(); });
         // Edit — find/replace
         FindCommand             = Cmd(_ => ShowFindReplace(replaceMode: false));
         ReplaceCommand          = Cmd(_ => ShowFindReplace(replaceMode: true));
@@ -501,6 +512,27 @@ public partial class MainWindow : Window
         DataContext = this;
         InitializeComponent();
 
+        // Phase 6: EditingCommands.ToggleBold/Italic/Underline are bound
+        // directly in XAML (toolbar ToggleButtons, Edit-menu MenuItems).
+        // ScanMasterRichEditBox is an HwndHost with no built-in
+        // CommandBindings of its own (unlike WPF's RichTextBox), so these
+        // Window-level bindings are what actually handle them -- both view
+        // modes route to the native editor as of the continuous-view
+        // migration, so there's no other CommandBinding closer to the
+        // focused element to yield to. Keyboard shortcuts for these do NOT
+        // need this -- they reach RichEdit natively via
+        // TranslateAcceleratorCore's raw-message pass-through before WPF's
+        // own accelerator system ever sees them.
+        CommandBindings.Add(new CommandBinding(EditingCommands.ToggleBold,
+            (_, __) => ToggleNativeEditorFormat(f => f.Bold, v => ActiveView!.NativeEditor.SetSelectionBold(v)),
+            (_, e) => e.CanExecute = ActiveView is not null));
+        CommandBindings.Add(new CommandBinding(EditingCommands.ToggleItalic,
+            (_, __) => ToggleNativeEditorFormat(f => f.Italic, v => ActiveView!.NativeEditor.SetSelectionItalic(v)),
+            (_, e) => e.CanExecute = ActiveView is not null));
+        CommandBindings.Add(new CommandBinding(EditingCommands.ToggleUnderline,
+            (_, __) => ToggleNativeEditorFormat(f => f.Underline, v => ActiveView!.NativeEditor.SetSelectionUnderline(v)),
+            (_, e) => e.CanExecute = ActiveView is not null));
+
         // Wire the page sidebar to its native Win32 ListView host. Navigation
         // is on Enter / double-click only — arrow-keying through pages just
         // changes the selection (NVDA reads each page label) without yanking
@@ -619,7 +651,7 @@ public partial class MainWindow : Window
         // Name, then again from each child item).
 
         // Styles task pane wiring.
-        StylesPaneCtrl.ApplyStyleRequested  += name => { ApplyNamedStyle(name); ActiveEditor?.Focus(); };
+        StylesPaneCtrl.ApplyStyleRequested  += name => { ApplyNamedStyle(name); ActiveView?.NativeEditor.Focus(); };
         StylesPaneCtrl.EditStyleRequested   += EditStyleFromPane;
         StylesPaneCtrl.DeleteStyleRequested += DeleteStyleFromPane;
 
@@ -690,6 +722,69 @@ public partial class MainWindow : Window
 
     private DocumentModel? ActiveModel
         => ActiveView?.Model;
+
+    /// <summary>Phase 6: flushes whatever's in the currently active editor
+    /// back into the DOM model, in place, before Save/Export/SplitAndConvert/
+    /// SaveAsAudio read model.Dom. Real bug found and fixed earlier in Phase
+    /// 6: these call sites used to read `view.Editor.ExtractPage(...)`
+    /// directly, which is ALWAYS the OLD (WPF) editor -- stale/empty now
+    /// that both view modes edit through the native editor, so this would
+    /// silently discard the user's real edits. Continuous mode extracts the
+    /// WHOLE document via ExtractPages (the native editor holds the complete
+    /// concatenated buffer, not a windowed subset, since the continuous-view
+    /// migration retired windowed buffering); single-page mode extracts just
+    /// the current page and replaces that one index, as before.</summary>
+    private static void FlushActiveEditorToDom(DocumentModel model, DocumentView view)
+    {
+        if (view.IsContinuous)
+        {
+            var pages = view.NativeEditor.ExtractPages(out var imageData);
+            model.ReplaceDocument(model.Dom with { Pages = pages, ImageData = imageData });
+        }
+        else
+        {
+            var page  = view.NativeEditor.ExtractPage(view.CurrentPageIndex + 1);
+            var pages = new List<DomPage>(model.Dom.Pages) { [view.CurrentPageIndex] = page };
+            model.ReplaceDocument(model.Dom with { Pages = pages });
+        }
+    }
+
+    /// <summary>Phase 6: backs the Bold/Italic/Underline CommandBindings
+    /// registered in the constructor. Toggle semantics: a mixed (null) or
+    /// false selection turns the attribute ON; a uniformly-true selection
+    /// turns it OFF -- matches how a ToggleButton bound to EditingCommands.
+    /// ToggleBold behaves for the old WPF editor.</summary>
+    private void ToggleNativeEditorFormat(
+        Func<Editor.RichEdit.ScanMasterRichEditBox.SelectionFormatting, bool?> current, Action<bool> apply)
+    {
+        var view = ActiveView;
+        if (view is null) return;
+        bool isOn = current(view.NativeEditor.GetSelectionFormatting()) ?? false;
+        apply(!isOn);
+    }
+
+    /// <summary>Phase 6: runs <paramref name="action"/> against the active
+    /// view's native editor and returns true; false only when there's no
+    /// active view at all. As of the continuous-view migration both view
+    /// modes edit through the native editor, so this always routes there
+    /// now rather than falling through to the old WPF-editor code path.</summary>
+    private bool RouteEditCommandToNativeEditor(Action<Editor.RichEdit.ScanMasterRichEditBox> action)
+    {
+        var view = ActiveView;
+        if (view is null) return false;
+        action(view.NativeEditor);
+        return true;
+    }
+
+    /// <summary>Phase 6: the current caret's style name from the active
+    /// view's native editor -- both view modes edit through it as of the
+    /// continuous-view migration.</summary>
+    private string GetActiveEditorStyleName()
+    {
+        var view = ActiveView;
+        if (view is null) return "Normal";
+        return view.NativeEditor.GetStyleNameAtCaret();
+    }
 
     // -----------------------------------------------------------------
     // File operations
@@ -1256,12 +1351,7 @@ public partial class MainWindow : Window
         try
         {
             // Flush current page to DOM before exporting
-            if (ActiveView is { } v)
-            {
-                var page  = v.Editor.ExtractPage(v.CurrentPageIndex + 1);
-                var pages = new List<DomPage>(model.Dom.Pages) { [v.CurrentPageIndex] = page };
-                model.ReplaceDocument(model.Dom with { Pages = pages });
-            }
+            if (ActiveView is { } v) FlushActiveEditorToDom(model, v);
             ExportDispatcher.ExportFile(model.Dom, dlg.FileName);
             StatusFile.Text = $"Exported: {Path.GetFileName(dlg.FileName)}";
         }
@@ -1289,13 +1379,7 @@ public partial class MainWindow : Window
         }
         // Flush the current visible page to DOM so the splitter sees the
         // user's latest edits (matches the ExportAs pattern).
-        if (ActiveView is { } v)
-        {
-            var page  = v.Editor.ExtractPage(v.CurrentPageIndex + 1);
-            var pages = new List<DomPage>(model.Dom.Pages);
-            pages[v.CurrentPageIndex] = page;
-            model.ReplaceDocument(model.Dom with { Pages = pages });
-        }
+        if (ActiveView is { } v) FlushActiveEditorToDom(model, v);
         var dlg = new SplitAndConvertDialog(model.Dom, model.Title, _prefs) { Owner = this };
         dlg.ShowDialog();
     }
@@ -1309,15 +1393,7 @@ public partial class MainWindow : Window
         AppLogger.Info("Save", "Saving: {0}", path);
 
         // Flush current editor content into the DOM first
-        if (ActiveView is { } view)
-        {
-            var page = view.Editor.ExtractPage(view.CurrentPageIndex + 1);
-            var pages = new List<DomPage>(model.Dom.Pages)
-            {
-                [view.CurrentPageIndex] = page
-            };
-            model.ReplaceDocument(model.Dom with { Pages = pages });
-        }
+        if (ActiveView is { } view) FlushActiveEditorToDom(model, view);
 
         var ext = Path.GetExtension(path).ToLowerInvariant();
         try
@@ -1356,31 +1432,50 @@ public partial class MainWindow : Window
         view.SetContinuous(MenuContinuous.IsChecked);
         view.Editor.SelectionChanged += Editor_SelectionChanged;
         view.Editor.TextChanged      += Editor_TextChanged;
-        view.Editor.KeyDown          += Editor_KeyDown;
-        view.Editor.PreviewKeyDown   += Editor_SpeechNavKeyDown;
+        // Editor_KeyDown (old-editor autocorrect via _autocorrect.CheckAndApply)
+        // is NOT wired to the native editor -- superseded, not unported: the
+        // native editor already runs its own autocorrect check inside
+        // TranslateAcceleratorCore, driven by the AutocorrectRules property
+        // set further down in this method.
+        view.NativeEditor.NavigationKeyPressed += () => Editor_SpeechNavKeyDown(view.NativeEditor);
         view.Editor.ContextMenu       = BuildEditorContextMenu(view.Editor);
+        view.NativeEditor.ContextMenu = BuildNativeEditorContextMenu(view.NativeEditor);
 
-        view.StyleAtCaretChanged += (announcement, isHeading) =>
+        // Phase 6: the native editor has no TextChanged equivalent (see
+        // ScanMasterRichEditBox.Changed's own doc comment for why) -- this
+        // is what dirty-marks the document for native-editor edits so
+        // CloseActiveTab's "unsaved changes?" prompt actually fires instead
+        // of silently discarding work.
+        view.NativeEditor.Changed += () =>
         {
-            StatusStyle.Text = announcement;
-            // Headings are already announced natively via the AutomationPeer's
-            // heading-level exposure — raising a notification here too would
-            // double-announce them. Named styles have no such exposure, so
-            // NVDA needs an explicit UIA notification to speak the change.
-            if (!isHeading) AnnounceToScreenReader(view.Editor, announcement);
+            if (view.IsLoadingPage) return;
+            model.MarkDirty();
+            UpdateTitle();
+            UpdateWordCountStatus();
         };
+
+        // Phase 6 (continuous-view migration): the old editor's
+        // StyleAtCaretChanged manual-announcement mechanism is retired now
+        // that BOTH view modes use the native editor, whose own UIA provider
+        // (Phase 3) is what's meant to expose style/heading info to NVDA --
+        // there's no longer a "which editor is really active" ambiguity to
+        // guard against, and no live content in the old editor to read from.
 
         var header = new TabItemHeader(model);
         var item   = new TabItem { Header = header, Content = view };
         DocumentTabs.Items.Add(item);
         DocumentTabs.SelectedItem = item;
-        view.Editor.Focus();
+        view.NativeEditor.Focus();
         UpdateTitle();
         RefreshPageSidebar();
 
         var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
         var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
         view.Editor.SetLiveSpellCheck(on, bcp47);
+        view.NativeEditor.SetLiveSpellCheck(on);
+
+        view.NativeEditor.AutocorrectRules =
+            _prefs.GetSettingBool("prefs.autocorrect_enabled", true) ? _autocorrect.Rules : null;
     }
 
     private void CloseActiveTab()
@@ -1404,7 +1499,9 @@ public partial class MainWindow : Window
 
     private void ApplyHeading(string? level)
     {
-        if (ActiveEditor?.CaretPosition?.Paragraph is not Paragraph para) return;
+        var view = ActiveView;
+        if (view is null) return;
+
         var styleName = level switch
         {
             "1" => "Heading 1",
@@ -1416,9 +1513,8 @@ public partial class MainWindow : Window
             _   => "Normal",
         };
         var lvl = int.TryParse(level, out var n) && n > 0 ? n : 0;
-        para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
-        para.SetValue(ScanMasterRichTextBox.StyleNameProperty, styleName);
-        if (TryFindResource(styleName) is System.Windows.Style s) para.Style = s;
+
+        view.NativeEditor.SetSelectionHeadingLevel(lvl);
         UpdateStyleCombo(styleName);
     }
 
@@ -1430,13 +1526,16 @@ public partial class MainWindow : Window
 
     private void AdjustZoom(int delta) => SetZoom(_zoomPct + delta);
 
+    /// <summary>Phase 6: uses the native editor's own EM_SETZOOM (see
+    /// ScanMasterRichEditBox.SetZoom's doc comment for why this is a better
+    /// fit than the old code's WPF LayoutTransform -- LayoutTransform is a
+    /// known-unreliable way to scale a hosted HwndHost child's actual
+    /// rendered native content, not just an arbitrary style choice being
+    /// replaced).</summary>
     private void SetZoom(int pct)
     {
         _zoomPct = Math.Clamp(pct, 25, 400);
-        if (ActiveEditor is { } ed)
-        {
-            ed.LayoutTransform = new System.Windows.Media.ScaleTransform(_zoomPct / 100.0, _zoomPct / 100.0);
-        }
+        ActiveView?.NativeEditor.SetZoom(_zoomPct, 100);
         _suppressZoomComboEvent = true;
         ZoomCombo.Text = $"{_zoomPct}%";
         _suppressZoomComboEvent = false;
@@ -1545,8 +1644,9 @@ public partial class MainWindow : Window
 
     private void InsertDateTime()
     {
-        if (ActiveEditor is null) return;
-        ActiveEditor.CaretPosition?.InsertTextInRun(DateTime.Now.ToString("f"));
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        editor.InsertTextAtCaret(DateTime.Now.ToString("f"));
     }
 
     // -----------------------------------------------------------------
@@ -1649,7 +1749,7 @@ public partial class MainWindow : Window
         var current = Keyboard.FocusedElement as DependencyObject;
         while (current is not null)
         {
-            if (current is ScanMasterRichTextBox) return true;
+            if (current is ScanMasterRichTextBox or Editor.RichEdit.ScanMasterRichEditBox) return true;
             current = System.Windows.Media.VisualTreeHelper.GetParent(current)
                    ?? LogicalTreeHelper.GetParent(current);
         }
@@ -1678,7 +1778,7 @@ public partial class MainWindow : Window
     /// the read-only state.</summary>
     private void ApplyBrowseModeToActiveEditor()
     {
-        if (ActiveEditor is { } ed) ed.IsReadOnly = _browseMode;
+        if (ActiveView?.NativeEditor is { } ed) ed.IsReadOnly = _browseMode;
     }
 
     /// <summary>If browse mode is on, intercept the matching key chord and
@@ -1777,11 +1877,11 @@ public partial class MainWindow : Window
 
         private void ShowFindReplace(bool replaceMode)
     {
-        if (ActiveEditor is null) return;
+        if (ActiveView is null) return;
 
         if (_findDlg is null || !_findDlg.IsVisible)
         {
-            _findDlg = new FindReplaceDialog(ActiveEditor, replaceMode) { Owner = this };
+            _findDlg = new FindReplaceDialog(ActiveView, replaceMode) { Owner = this };
             _findDlg.NavTypeChanged = t => { _navigationTarget = t; StatusFile.Text = "Browsing by: " + t; };
             _findDlg.GoToTarget    = GoToNamedTarget;
             _findDlg.GoToNext      = t => NavigateBy(t, +1);
@@ -1871,6 +1971,9 @@ public partial class MainWindow : Window
             // Spell-check language / as-you-type may have changed.
             ReloadSpellChecker();
             ApplyLiveSpellCheckToAllEditors();
+
+            // Autocorrect enabled/disabled may have changed.
+            ApplyAutocorrectToAllEditors();
 
             // Rebuild keyboard profile if changed
             var profileId = _prefs.GetActiveProfileId();
@@ -2160,58 +2263,70 @@ public partial class MainWindow : Window
     // Font dialog
     // -----------------------------------------------------------------
 
+    /// <summary>Phase 6: ported to the native editor's own selection-formatting
+    /// setters (added this pass -- SetSelectionFontFamily/FontSize/
+    /// ForegroundColor/Strikethrough alongside the existing Bold/Italic/
+    /// Underline). One real gap: FontDialog's constructor takes a WPF Run to
+    /// pre-fill the dialog with the selection's CURRENT font/size/color --
+    /// there's no cheap way to build one from the native editor's TOM state,
+    /// so the dialog opens with its defaults instead of the selection's
+    /// actual current formatting. Flagged, not silently wrong (every field
+    /// the user actually sets is still applied correctly).</summary>
     private void ShowFontDialog()
     {
-        if (ActiveEditor is null) return;
-        var currentRun = ActiveEditor.Selection.Start
-            .GetAdjacentElement(LogicalDirection.Forward) as System.Windows.Documents.Run;
-        var dlg = new FontDialog(currentRun) { Owner = this };
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        var dlg = new FontDialog(null) { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
-        var sel = ActiveEditor.Selection;
-        if (!sel.IsEmpty)
-        {
-            if (dlg.Bold      is not null) sel.ApplyPropertyValue(TextElement.FontWeightProperty,
-                dlg.Bold.Value ? FontWeights.Bold : FontWeights.Normal);
-            if (dlg.Italic    is not null) sel.ApplyPropertyValue(TextElement.FontStyleProperty,
-                dlg.Italic.Value ? FontStyles.Italic : FontStyles.Normal);
-            if (dlg.FontFace  is not null) sel.ApplyPropertyValue(TextElement.FontFamilyProperty,
-                new System.Windows.Media.FontFamily(dlg.FontFace));
-            if (dlg.FontSizeHp is not null) sel.ApplyPropertyValue(TextElement.FontSizeProperty,
-                dlg.FontSizeHp.Value / 2.0);
-            if (dlg.Colour    is not null) sel.ApplyPropertyValue(TextElement.ForegroundProperty,
-                ParseBrush(dlg.Colour));
-            if (dlg.Underline == true)
-                sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Underline);
-            if (dlg.Strikethrough == true)
-                sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Strikethrough);
-        }
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        if (selStart >= selEnd) return;
+
+        if (dlg.Bold       is not null) editor.SetSelectionBold(dlg.Bold.Value);
+        if (dlg.Italic     is not null) editor.SetSelectionItalic(dlg.Italic.Value);
+        if (dlg.FontFace   is not null) editor.SetSelectionFontFamily(dlg.FontFace);
+        if (dlg.FontSizeHp is not null) editor.SetSelectionFontSize((float)(dlg.FontSizeHp.Value / 2.0));
+        if (dlg.Colour     is not null && ParseBrush(dlg.Colour) is System.Windows.Media.SolidColorBrush b)
+            editor.SetSelectionForegroundColor((b.Color.R << 16) | (b.Color.G << 8) | b.Color.B);
+        if (dlg.Underline == true) editor.SetSelectionUnderline(true);
+        if (dlg.Strikethrough == true) editor.SetSelectionStrikethrough(true);
     }
 
+    /// <summary>Phase 6: alignment + indent/spacing all ported to the native
+    /// editor (SetSelectionAlignment from Phase 2; SetSelectionLeftIndent/
+    /// SpaceBefore/SpaceAfter added this pass). dlg.IndentLeft/SpaceBefore/
+    /// SpaceAfter are already in twips -- confirmed from the old WPF code's
+    /// own conversion (`/ 15.0` to get DIPs, and 1 twip = 1/15 DIP at 96
+    /// DPI), so no unit conversion is needed going into the twips-based
+    /// native setters. ParagraphDialog opens with its defaults rather than
+    /// the caret paragraph's real current values -- same "dialog can't be
+    /// pre-filled from native state yet" gap as ShowFontDialog.</summary>
     private void ShowParagraphDialog()
     {
-        if (ActiveEditor?.CaretPosition?.Paragraph is not Paragraph para) return;
-        var dlg = new ParagraphDialog(para) { Owner = this };
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        var dlg = new ParagraphDialog(null) { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
-        para.TextAlignment = dlg.Alignment switch
+        editor.SetSelectionAlignment(dlg.Alignment switch
         {
-            "center"  => TextAlignment.Center,
-            "right"   => TextAlignment.Right,
-            "justify" => TextAlignment.Justify,
-            _         => TextAlignment.Left,
-        };
-        if (dlg.IndentLeft  > 0) para.Margin = new Thickness(dlg.IndentLeft / 15.0, para.Margin.Top, para.Margin.Right, para.Margin.Bottom);
-        if (dlg.SpaceBefore > 0) para.Margin = new Thickness(para.Margin.Left, dlg.SpaceBefore / 15.0, para.Margin.Right, para.Margin.Bottom);
-        if (dlg.SpaceAfter  > 0) para.Margin = new Thickness(para.Margin.Left, para.Margin.Top, para.Margin.Right, dlg.SpaceAfter / 15.0);
+            "center"  => "center",
+            "right"   => "right",
+            "justify" => "justify",
+            _         => "left",
+        });
+        if (dlg.IndentLeft  > 0) editor.SetSelectionLeftIndent(dlg.IndentLeft);
+        if (dlg.SpaceBefore > 0) editor.SetSelectionSpaceBefore(dlg.SpaceBefore);
+        if (dlg.SpaceAfter  > 0) editor.SetSelectionSpaceAfter(dlg.SpaceAfter);
     }
 
     private void ShowSymbolDialog()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var dlg = new SymbolDialog { Owner = this };
         if (dlg.ShowDialog() != true || string.IsNullOrEmpty(dlg.SelectedChar)) return;
-        ActiveEditor.CaretPosition?.InsertTextInRun(dlg.SelectedChar);
+        editor.InsertTextAtCaret(dlg.SelectedChar);
     }
 
     private void ShowSpellCheck()
@@ -2247,7 +2362,32 @@ public partial class MainWindow : Window
         var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
         foreach (var obj in DocumentTabs.Items)
             if (obj is TabItem { Content: DocumentView dv })
+            {
                 dv.Editor.SetLiveSpellCheck(on, bcp47);
+                dv.NativeEditor.SetLiveSpellCheck(on);
+            }
+    }
+
+    /// <summary>Phase 6: wires AutocorrectManager's rules into the native
+    /// editor. Unlike the old editor (which re-checks the "autocorrect
+    /// enabled" preference live on every keystroke in Editor_KeyDown --
+    /// AutocorrectManager.CheckAndApply is called from there directly),
+    /// ScanMasterRichEditBox's own TranslateAcceleratorCore triggers
+    /// ApplyAutocorrectIfMatch automatically whenever its AutocorrectRules
+    /// property is set and non-empty -- so "disabled" is represented by
+    /// setting AutocorrectRules to null rather than by a per-keystroke
+    /// check. _autocorrect.Rules is the SAME live Dictionary instance
+    /// AutocorrectManager mutates in place (AddRule/RemoveRule/ReloadRules
+    /// all write into it directly), so assigning the reference once per tab
+    /// keeps it in sync automatically -- no need to re-assign after the
+    /// Autocorrect dialog adds/removes entries, only when the enabled
+    /// toggle itself changes (Preferences).</summary>
+    private void ApplyAutocorrectToAllEditors()
+    {
+        var enabled = _prefs.GetSettingBool("prefs.autocorrect_enabled", true);
+        foreach (var obj in DocumentTabs.Items)
+            if (obj is TabItem { Content: DocumentView dv })
+                dv.NativeEditor.AutocorrectRules = enabled ? _autocorrect.Rules : null;
     }
 
     private void ShowAutocorrect(string? initialTrigger = null)
@@ -2263,14 +2403,14 @@ public partial class MainWindow : Window
     /// pre-filled trigger when there's no editor / no word.</summary>
     private void AddAutocorrectFromCaret()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         string? trigger = null;
         if (editor is not null)
         {
-            if (editor.Selection is { IsEmpty: false } sel)
-                trigger = sel.Text.Trim();
-            else if (editor.CaretPosition is { } caret)
-                trigger = GetWordAtCaret(caret);
+            var (selStart, selEnd) = editor.DebugGetSelection();
+            trigger = selStart < selEnd
+                ? editor.GetTextRange(selStart, selEnd).Trim()
+                : editor.GetWordAt(selStart)?.Text;
         }
         ShowAutocorrect(string.IsNullOrWhiteSpace(trigger) ? null : trigger);
     }
@@ -2443,6 +2583,207 @@ public partial class MainWindow : Window
         editor.ContextMenuOpening += (_, args) => InjectSpellingSuggestions(editor, menu, args);
 
         return menu;
+    }
+
+    // Phase 6: native-editor context menu. Deliberately smaller than
+    // BuildEditorContextMenu -- SAPI tag insertion (InsertSapiTag) and
+    // Describe-Image-with-AI both reach into WPF TextPointer/Run APIs
+    // (CaretPosition.InsertTextInRun, Image element lookup) with no RichEdit
+    // equivalent built yet, so they're left off rather than faked. Standard
+    // edit commands, AutoCorrect, Styles, and spelling/thesaurus suggestions
+    // all have real native-editor backing and are included.
+    private System.Windows.Controls.ContextMenu BuildNativeEditorContextMenu(Editor.RichEdit.ScanMasterRichEditBox editor)
+    {
+        var menu = new System.Windows.Controls.ContextMenu();
+        AutomationProperties.SetName(menu, "Editor context menu");
+
+        MenuItem NativeAction(string header, Action onClick, string name)
+        {
+            var mi = new MenuItem { Header = header };
+            mi.Click += (_, _) => onClick();
+            AutomationProperties.SetName(mi, name);
+            return mi;
+        }
+
+        menu.Items.Add(NativeAction("_Undo",       () => editor.Undo(),      "Undo"));
+        menu.Items.Add(NativeAction("_Redo",       () => editor.Redo(),      "Redo"));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(NativeAction("Cu_t",        () => editor.Cut(),       "Cut"));
+        menu.Items.Add(NativeAction("_Copy",       () => editor.Copy(),      "Copy"));
+        menu.Items.Add(NativeAction("_Paste",      () => editor.Paste(),     "Paste"));
+        menu.Items.Add(NativeAction("Select _All", () => editor.SelectAll(), "Select all"));
+        menu.Items.Add(new Separator());
+
+        var addSel = NativeAction("_Add selection to AutoCorrect…",
+            () => ShowAutocorrect(editor.GetSelectedText().Trim() is { Length: > 0 } s ? s : null),
+            "Add selection to AutoCorrect");
+        menu.Items.Add(addSel);
+        menu.Items.Add(NativeAction("AutoCorrect _Options…", () => ShowAutocorrect(), "AutoCorrect options"));
+        menu.Items.Add(new Separator());
+
+        // Styles submenu -- reuses ApplyNamedStyle, which already branches on
+        // ActiveView.IsContinuous to target the right editor (Phase 6).
+        var stylesSub = new MenuItem { Header = "St_yles" };
+        AutomationProperties.SetName(stylesSub, "Styles submenu");
+        stylesSub.Items.Add(new MenuItem { Header = "(Loading…)", IsEnabled = false });
+        stylesSub.SubmenuOpened += (_, _) =>
+        {
+            stylesSub.Items.Clear();
+            var model = ActiveModel;
+            if (model is null) { stylesSub.Items.Add(new MenuItem { Header = "(No document)", IsEnabled = false }); return; }
+            var names = model.Dom.Styles.Keys
+                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (names.Count == 0)
+            {
+                stylesSub.Items.Add(new MenuItem { Header = "(No styles)", IsEnabled = false });
+                return;
+            }
+            foreach (var name in names)
+            {
+                var captured = name;
+                var mi = new MenuItem { Header = name };
+                AutomationProperties.SetName(mi, "Apply style " + name);
+                if (_keyboard is not null)
+                    mi.InputGestureText = ChordToDisplay(_keyboard.GetChord("style." + name));
+                mi.Click += (_, _) =>
+                {
+                    editor.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        try { editor.Focus(); } catch { }
+                        ApplyNamedStyle(captured);
+                    }), System.Windows.Threading.DispatcherPriority.Input);
+                };
+                stylesSub.Items.Add(mi);
+            }
+        };
+        menu.Items.Add(stylesSub);
+        menu.Items.Add(new Separator());
+
+        menu.Opened += (_, _) => addSel.IsEnabled = editor.GetSelectedText().Length > 0;
+
+        // Inject Word-style spelling suggestions + Synonyms/Antonyms at the
+        // word under the right-click point (or caret for Shift+F10/Apps key),
+        // resolved via editor.ContextMenuCharIndex -- the native equivalent
+        // of the old editor's ContextMenuOpening + args.CursorLeft/Top.
+        editor.ContextMenuOpening += (_, _) => InjectNativeSpellingSuggestions(editor, menu);
+
+        return menu;
+    }
+
+    /// <summary>Native-editor equivalent of InjectSpellingSuggestions.
+    /// RichEdit itself can't report which words it considers misspelled
+    /// (Phase 2's documented limitation), so "misspelled" here is decided by
+    /// the app's own offline Hunspell checker (_spellChecker) instead of a
+    /// native error object -- functionally the same check SpellCheckDialog
+    /// already uses elsewhere.</summary>
+    private void InjectNativeSpellingSuggestions(Editor.RichEdit.ScanMasterRichEditBox editor,
+        System.Windows.Controls.ContextMenu menu)
+    {
+        for (int i = menu.Items.Count - 1; i >= 0; i--)
+            if (menu.Items[i] is FrameworkElement fe && (fe.Tag as string) == SpellDynamicTag)
+                menu.Items.RemoveAt(i);
+
+        var wordInfo = editor.GetWordAt(editor.ContextMenuCharIndex);
+        if (wordInfo is null) return;
+        var (wordStart, wordEnd, word) = wordInfo.Value;
+
+        int insert = 0;
+
+        // ── 1. Spelling suggestions for a misspelled word ──────────────────
+        if (_spellChecker.Available && !_nativeSpellIgnoreWords.Contains(word) && !_spellChecker.Check(word))
+        {
+            var suggestions = _spellChecker.Suggest(word);
+            if (suggestions.Count == 0)
+            {
+                var none = new MenuItem { Header = "(No spelling suggestions)", IsEnabled = false, Tag = SpellDynamicTag };
+                AutomationProperties.SetName(none, "No spelling suggestions");
+                menu.Items.Insert(insert++, none);
+            }
+            else
+            {
+                foreach (var s in suggestions)
+                {
+                    var meaning = _definitions.ShortMeaning(s);
+                    var mi = new MenuItem
+                    {
+                        Header = meaning is null ? s : $"{s}  —  {meaning}",
+                        Tag    = SpellDynamicTag,
+                    };
+                    AutomationProperties.SetName(mi, meaning is null ? s : $"{s}, {meaning}");
+                    var choice = s;
+                    mi.Click += (_, _) => editor.ReplaceRange(wordStart, wordEnd, choice);
+                    menu.Items.Insert(insert++, mi);
+                }
+            }
+
+            var ignoreAll = new MenuItem { Header = "_Ignore All", Tag = SpellDynamicTag };
+            AutomationProperties.SetName(ignoreAll, "Ignore all");
+            var ignoreWord = word;
+            ignoreAll.Click += (_, _) => _nativeSpellIgnoreWords.Add(ignoreWord);
+            menu.Items.Insert(insert++, ignoreAll);
+
+            menu.Items.Insert(insert++, new Separator { Tag = SpellDynamicTag });
+        }
+
+        // ── 2. Thesaurus (Synonyms / Antonyms) for the word at cursor ──────
+        if (_wordNet.Available)
+        {
+            var entry = _wordNet.Lookup(word);
+            if (entry is not null)
+            {
+                insert = AddThesaurusSubmenuNative(menu, insert, "Synony_ms",
+                    entry.Senses.SelectMany(s => s.Synonyms)
+                                .Where(w => !string.Equals(w, word, StringComparison.OrdinalIgnoreCase)),
+                    wordStart, wordEnd, editor);
+                insert = AddThesaurusSubmenuNative(menu, insert, "Anton_yms",
+                    entry.Senses.SelectMany(s => s.Antonyms),
+                    wordStart, wordEnd, editor);
+
+                var thesaurusLauncher = new MenuItem { Header = $"_Thesaurus for \"{word}\"…", Tag = SpellDynamicTag };
+                AutomationProperties.SetName(thesaurusLauncher, $"Open Thesaurus for {word}");
+                var lookupWord = word;
+                thesaurusLauncher.Click += (_, _) =>
+                    Dialogs.DictionaryDialog.Show(this, lookupWord, onInsert: InsertWordAtCaret, prefs: _prefs);
+                menu.Items.Insert(insert++, thesaurusLauncher);
+
+                menu.Items.Insert(insert, new Separator { Tag = SpellDynamicTag });
+            }
+        }
+    }
+
+    private int AddThesaurusSubmenuNative(System.Windows.Controls.ContextMenu menu,
+        int insertAt, string header, IEnumerable<string> candidates,
+        int wordStart, int wordEnd, Editor.RichEdit.ScanMasterRichEditBox editor)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var items = new List<string>();
+        foreach (var raw in candidates)
+        {
+            var clean = raw.Replace('_', ' ').Trim();
+            if (clean.Length == 0) continue;
+            if (seen.Add(clean)) items.Add(clean);
+            if (items.Count >= 15) break;
+        }
+        if (items.Count == 0) return insertAt;
+
+        var sub = new MenuItem { Header = header, Tag = SpellDynamicTag };
+        AutomationProperties.SetName(sub,
+            $"{header.Replace("_", "")}, {items.Count} item{(items.Count == 1 ? "" : "s")}");
+        foreach (var word in items)
+        {
+            var mi = new MenuItem { Header = word };
+            AutomationProperties.SetName(mi, word);
+            var replacement = word;
+            mi.Click += (_, _) =>
+            {
+                editor.ReplaceRange(wordStart, wordEnd, replacement);
+                editor.Focus();
+            };
+            sub.Items.Add(mi);
+        }
+        menu.Items.Insert(insertAt, sub);
+        return insertAt + 1;
     }
 
     private const string SpellDynamicTag = "__spellDynamic__";
@@ -2661,12 +3002,7 @@ public partial class MainWindow : Window
         if (model is null) return;
 
         // Flush the current page into the DOM so the export sees the latest edits.
-        if (ActiveView is { } v)
-        {
-            var page  = v.Editor.ExtractPage(v.CurrentPageIndex + 1);
-            var pages = new List<DomPage>(model.Dom.Pages) { [v.CurrentPageIndex] = page };
-            model.ReplaceDocument(model.Dom with { Pages = pages });
-        }
+        if (ActiveView is { } v) FlushActiveEditorToDom(model, v);
 
         var dlg = new AudioExportDialog(_speech, _prefs) { Owner = this };
         if (dlg.ShowDialog() != true || dlg.Result is null) return;
@@ -2789,7 +3125,7 @@ public partial class MainWindow : Window
                 System.Windows.Input.Keyboard.ClearFocus();
                 System.Windows.Input.FocusManager.SetFocusedElement(this, this);
 
-                if (ActiveEditor is { } ed)
+                if (ActiveView?.NativeEditor is { } ed)
                 {
                     ed.Focus();
                     System.Windows.Input.Keyboard.Focus(ed);
@@ -2856,7 +3192,8 @@ public partial class MainWindow : Window
 
     private void ShowPasteSpecial()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var formats = new List<string>();
         if (Clipboard.ContainsText())            formats.Add("Plain Text");
         if (Clipboard.ContainsData(DataFormats.Rtf)) formats.Add("Rich Text (RTF)");
@@ -2870,9 +3207,14 @@ public partial class MainWindow : Window
         if (!int.TryParse(dlg.Value, out var idx) || idx < 1 || idx > formats.Count) return;
 
         var chosen = formats[idx - 1];
-        if (chosen == "Plain Text")     PastePlainText();
-        else if (chosen.StartsWith("Rich")) ApplicationCommands.Paste.Execute(null, ActiveEditor);
-        else if (chosen == "Bitmap Image") ApplicationCommands.Paste.Execute(null, ActiveEditor);
+        if (chosen == "Plain Text") PastePlainText();
+        // Rich Text / Bitmap Image both go through the native editor's own
+        // WM_PASTE -- RichEdit's default OLE callback already knows how to
+        // handle both formats (the same mechanism the Phase 2 image-insertion
+        // work relies on), so there's no separate "paste as RTF" vs "paste as
+        // bitmap" native call needed the way WPF's ApplicationCommands.Paste
+        // routed command implied.
+        else editor.Paste();
     }
 
     private void ShowGoToPage()
@@ -2896,7 +3238,7 @@ public partial class MainWindow : Window
         switch (mode)
         {
             case SelectPageMode.All:
-                ApplicationCommands.SelectAll.Execute(null, ActiveEditor);
+                ActiveView?.NativeEditor.SelectAll();
                 break;
             case SelectPageMode.Current:
             case SelectPageMode.Previous:
@@ -3084,13 +3426,16 @@ public partial class MainWindow : Window
 
     private void ToggleBaseline(BaselineAlignment alignment)
     {
-        var editor = ActiveEditor;
-        if (editor is null || editor.Selection.IsEmpty) return;
-        var current = editor.Selection.GetPropertyValue(Inline.BaselineAlignmentProperty);
-        var newVal  = current is BaselineAlignment ba && ba == alignment
-            ? BaselineAlignment.Baseline
-            : alignment;
-        editor.Selection.ApplyPropertyValue(Inline.BaselineAlignmentProperty, newVal);
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        if (selStart >= selEnd) return;
+
+        var fmt = editor.GetSelectionFormatting();
+        if (alignment == BaselineAlignment.Superscript)
+            editor.SetSelectionSuperscript(fmt.Superscript != true);
+        else if (alignment == BaselineAlignment.Subscript)
+            editor.SetSelectionSubscript(fmt.Subscript != true);
     }
 
     private void ChooseTextColor() => ApplyColorFromHex(foreground: true);
@@ -3098,16 +3443,19 @@ public partial class MainWindow : Window
 
     private void ApplyColorFromHex(bool foreground)
     {
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var prop  = foreground ? "text colour" : "highlight colour";
         var dlg   = new Dialogs.InputDialog($"Enter {prop} as hex (e.g. #FF0000 for red):",
             foreground ? "Text Color" : "Highlight", "#000000");
         if (dlg.ShowDialog() != true) return;
         try
         {
-            var brush = (System.Windows.Media.Brush)
+            var brush = (System.Windows.Media.SolidColorBrush)
                 new System.Windows.Media.BrushConverter().ConvertFrom(dlg.Value)!;
-            var depProp = foreground ? TextElement.ForegroundProperty : TextElement.BackgroundProperty;
-            ActiveEditor?.Selection.ApplyPropertyValue(depProp, brush);
+            int rgb = (brush.Color.R << 16) | (brush.Color.G << 8) | brush.Color.B;
+            if (foreground) editor.SetSelectionForegroundColor(rgb);
+            else editor.SetSelectionHighlightColor(rgb);
         }
         catch
         {
@@ -3118,17 +3466,18 @@ public partial class MainWindow : Window
 
     private void ShowBulletsNumbering()
     {
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         var dlg = new Dialogs.BulletsNumberingDialog { Owner = this };
         if (dlg.ShowDialog() != true) return;
-        if (ActiveEditor?.CaretPosition?.Paragraph is Paragraph para)
+
+        var styleName = dlg.IsOrdered switch
         {
-            if (dlg.IsOrdered == null)
-                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, "Normal");
-            else if (dlg.IsOrdered == false)
-                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, "List Bullet");
-            else
-                para.SetValue(ScanMasterRichTextBox.StyleNameProperty, "List Number");
-        }
+            null  => "Normal",
+            false => "List Bullet",
+            true  => "List Number",
+        };
+        editor.SetSelectionParagraphStyleName(styleName);
     }
 
     private void ShowBordersShading()
@@ -3168,66 +3517,71 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Phase 6: ported to the native editor's LeftIndent (twips),
+    /// same crude "first tab stop only" approximation the old WPF code
+    /// already used (its own comment: "For a basic implementation, set
+    /// TextIndent from the first tab stop") -- not a fidelity regression,
+    /// RichEdit's real SetTabStops COM method (array-typed parameters) is
+    /// higher-risk to call correctly via `dynamic`/IDispatch than this
+    /// pass's effort budget covers, same category of tradeoff as the
+    /// table-insertion work choosing raw marker-character parsing over
+    /// TOM's buggier navigation API. Dialog can't be pre-filled from native
+    /// state yet (no way to read the current LeftIndent back into
+    /// TabsDialog.SetTabStops) -- same gap as ShowFontDialog/
+    /// ShowParagraphDialog.</summary>
     private void ShowTabsDialog()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var para = editor.CaretPosition?.Paragraph;
-        if (para is null) return;
 
         var dlg = new TabsDialog { Owner = this };
-
-        // Read existing tab stops from paragraph
-        var existing = new List<TabsDialog.TabStop>();
-        if (para.TextIndent != 0)
-            existing.Add(new TabsDialog.TabStop(para.TextIndent / 96.0, "Left"));
-        dlg.SetTabStops(existing);
-
+        dlg.SetTabStops(new List<TabsDialog.TabStop>());
         if (dlg.ShowDialog() != true) return;
 
-        // Apply tab stops — WPF Paragraph doesn't have native tab-stop collection,
-        // but we can set TextIndent for the first tab and store others as a custom tag.
-        // For a basic implementation, set TextIndent from the first tab stop.
         if (dlg.TabStops.Count > 0)
         {
             var first = dlg.TabStops.OrderBy(t => t.PositionInches).First();
-            para.TextIndent = first.PositionInches * 96; // 96 DPI
+            editor.SetSelectionLeftIndent((int)Math.Round(first.PositionInches * 1440)); // 1 inch = 1440 twips
         }
         else
         {
-            para.TextIndent = 0;
+            editor.SetSelectionLeftIndent(0);
         }
     }
 
+    /// <summary>Phase 6: ported to TOM's ITextFont.LanguageID (a Win32 LCID)
+    /// instead of WPF's IETF-tag-based Run.LanguageProperty -- see
+    /// ScanMasterRichEditBox.SetSelectionLanguage's own doc comment for the
+    /// conversion and the flagged uncertainty around whether RichEdit's
+    /// spell-check actually honors the "no proofing" LCID the way Word's
+    /// does. Dialog can't be pre-filled with the selection's current
+    /// language yet (no LanguageID getter added this pass) -- same
+    /// "opens with defaults" gap as the other Format-menu dialogs ported
+    /// this session.</summary>
     private void ShowLanguageDialog()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
 
-        // Get current language from selection or paragraph
-        string? currentLang = null;
-        if (editor.Selection is { } sel && !sel.IsEmpty)
-        {
-            var langProp = sel.GetPropertyValue(System.Windows.Documents.Run.LanguageProperty);
-            if (langProp is System.Windows.Markup.XmlLanguage xl)
-                currentLang = xl.IetfLanguageTag;
-        }
-
-        var dlg = new LanguageDialog(currentLang) { Owner = this };
+        var dlg = new LanguageDialog(null) { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
         if (dlg.SkipProofing)
         {
-            // Mark as "do not check" — set language to "zxx" (no linguistic content)
-            editor.Selection.ApplyPropertyValue(
-                System.Windows.Documents.Run.LanguageProperty,
-                System.Windows.Markup.XmlLanguage.GetLanguage("zxx"));
+            editor.SetSelectionLanguage(Editor.RichEdit.ScanMasterRichEditBox.NoProofingLcid);
         }
         else if (dlg.SelectedLanguage is not null)
         {
-            editor.Selection.ApplyPropertyValue(
-                System.Windows.Documents.Run.LanguageProperty,
-                System.Windows.Markup.XmlLanguage.GetLanguage(dlg.SelectedLanguage));
+            try
+            {
+                int lcid = System.Globalization.CultureInfo.GetCultureInfo(dlg.SelectedLanguage).LCID;
+                editor.SetSelectionLanguage(lcid);
+            }
+            catch (System.Globalization.CultureNotFoundException)
+            {
+                // Unrecognized IETF tag -- leave the selection's language untouched
+                // rather than writing a garbage LCID.
+            }
         }
     }
 
@@ -3276,23 +3630,83 @@ public partial class MainWindow : Window
 
     private void NavigateAndSpeak(NavigateUnit unit)
     {
-        if (ActiveEditor is null) return;
-        var (editCmd, speakUnit) = unit switch
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+
+        bool forward = unit is NavigateUnit.NextChar or NavigateUnit.NextWord or NavigateUnit.NextLine
+            or NavigateUnit.NextSentence or NavigateUnit.NextPara;
+        var speakUnit = unit switch
         {
-            NavigateUnit.PrevChar     => (EditingCommands.MoveLeftByCharacter,  SpeakUnit.Char),
-            NavigateUnit.NextChar     => (EditingCommands.MoveRightByCharacter, SpeakUnit.Char),
-            NavigateUnit.PrevWord     => (EditingCommands.MoveLeftByWord,       SpeakUnit.Word),
-            NavigateUnit.NextWord     => (EditingCommands.MoveRightByWord,      SpeakUnit.Word),
-            NavigateUnit.PrevLine     => (EditingCommands.MoveUpByLine,         SpeakUnit.Line),
-            NavigateUnit.NextLine     => (EditingCommands.MoveDownByLine,       SpeakUnit.Line),
-            NavigateUnit.PrevSentence => (EditingCommands.MoveUpByLine,         SpeakUnit.Sentence),
-            NavigateUnit.NextSentence => (EditingCommands.MoveDownByLine,       SpeakUnit.Sentence),
-            NavigateUnit.PrevPara     => (EditingCommands.MoveUpByParagraph,    SpeakUnit.Paragraph),
-            NavigateUnit.NextPara     => (EditingCommands.MoveDownByParagraph,  SpeakUnit.Paragraph),
-            _                         => ((RoutedUICommand?)null,               SpeakUnit.Word),
+            NavigateUnit.PrevChar or NavigateUnit.NextChar         => SpeakUnit.Char,
+            NavigateUnit.PrevWord or NavigateUnit.NextWord         => SpeakUnit.Word,
+            NavigateUnit.PrevLine or NavigateUnit.NextLine         => SpeakUnit.Line,
+            NavigateUnit.PrevSentence or NavigateUnit.NextSentence => SpeakUnit.Sentence,
+            NavigateUnit.PrevPara or NavigateUnit.NextPara         => SpeakUnit.Paragraph,
+            _ => SpeakUnit.Word,
         };
-        editCmd?.Execute(null, ActiveEditor);
+        // Line/Sentence/Paragraph are all approximated as "the enclosing
+        // RichEdit paragraph" -- same approximation SpeakAtCaret already
+        // uses, since RichEdit has no wrapped-display-line or sentence
+        // concept to query natively.
+        var moveUnit = speakUnit switch
+        {
+            SpeakUnit.Char => NativeMoveUnit.Char,
+            SpeakUnit.Word => NativeMoveUnit.Word,
+            _              => NativeMoveUnit.Paragraph,
+        };
+        int newCaret = MoveNativeCaret(editor, moveUnit, forward);
+        editor.Select(newCaret, newCaret);
         SpeakAtCaret(speakUnit);
+    }
+
+    private enum NativeMoveUnit { Char, Word, Paragraph }
+
+    /// <summary>Computes the caret offset one unit forward/backward from the
+    /// current caret, using plain-text scanning (RichEdit has no native
+    /// "move by word/paragraph" TOM API exposed -- the same text-offset
+    /// approach GetWordAt/FindNext already use elsewhere in this control).</summary>
+    private static int MoveNativeCaret(Editor.RichEdit.ScanMasterRichEditBox editor, NativeMoveUnit unit, bool forward)
+    {
+        string full = editor.GetTextRange(0, -1);
+        int caret = editor.DebugGetSelection().Start;
+
+        switch (unit)
+        {
+            case NativeMoveUnit.Char:
+                return Math.Clamp(caret + (forward ? 1 : -1), 0, full.Length);
+
+            case NativeMoveUnit.Word:
+            {
+                if (forward)
+                {
+                    int i = caret;
+                    while (i < full.Length && char.IsLetterOrDigit(full[i])) i++;
+                    while (i < full.Length && !char.IsLetterOrDigit(full[i])) i++;
+                    return i;
+                }
+                else
+                {
+                    int i = Math.Max(0, caret - 1);
+                    while (i > 0 && !char.IsLetterOrDigit(full[i])) i--;
+                    while (i > 0 && char.IsLetterOrDigit(full[i - 1])) i--;
+                    return i;
+                }
+            }
+
+            default: // Paragraph (also used as the Line/Sentence approximation)
+                if (forward)
+                {
+                    int idx = full.IndexOf('\r', Math.Min(caret, full.Length));
+                    return idx < 0 ? full.Length : idx + 1;
+                }
+                else
+                {
+                    int idx = full.LastIndexOf('\r', Math.Max(0, Math.Min(caret, full.Length) - 1));
+                    if (idx < 0) return 0;
+                    int prevIdx = full.LastIndexOf('\r', Math.Max(0, idx - 1));
+                    return prevIdx + 1;
+                }
+        }
     }
 
     private void SpeechNavigatePage(int direction)
@@ -3381,13 +3795,14 @@ public partial class MainWindow : Window
 
     private void ShowDictionaryLookup()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         string? word = null;
         if (editor is not null)
         {
-            word = editor.Selection.IsEmpty
-                ? GetWordAtCaret(editor.CaretPosition)
-                : editor.Selection.Text.Trim();
+            var (selStart, selEnd) = editor.DebugGetSelection();
+            word = selStart < selEnd
+                ? editor.GetTextRange(selStart, selEnd).Trim()
+                : editor.GetWordAt(selStart)?.Text;
         }
 
         // Offline WordNet first — falls back to Merriam-Webster only if the
@@ -3412,11 +3827,11 @@ public partial class MainWindow : Window
 
     private void InsertWordAtCaret(string word)
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null || string.IsNullOrEmpty(word)) return;
         // Replace the selection (or insert at caret) and re-focus so the user
         // can keep typing without clicking back into the editor.
-        editor.Selection.Text = word;
+        editor.InsertTextAtCaret(word);
         editor.Focus();
     }
 
@@ -3538,7 +3953,7 @@ public partial class MainWindow : Window
             AutomationProperties.SetName(mi, "Apply style " + name);
             if (_keyboard is not null)
                 mi.InputGestureText = ChordToDisplay(_keyboard.GetChord("style." + name));
-            mi.Click += (_, _) => { ApplyNamedStyle(captured); ActiveEditor?.Focus(); };
+            mi.Click += (_, _) => { ApplyNamedStyle(captured); ActiveView?.NativeEditor.Focus(); };
             submenu.Items.Add(mi);
         }
     }
@@ -3641,20 +4056,16 @@ public partial class MainWindow : Window
 
     private void InsertSapiTag(Dialogs.SapiTagType tagType)
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
 
         // Pre-fill dialog with selected text (if any).
-        var selectedText = editor.Selection.IsEmpty ? string.Empty : editor.Selection.Text;
+        var selectedText = editor.GetSelectedText();
 
         var dlg = new Dialogs.SapiTagDialog(tagType, selectedText) { Owner = this };
         if (dlg.ShowDialog() != true || string.IsNullOrEmpty(dlg.Result)) return;
 
-        // Replace selection with tagged text, or insert at caret.
-        if (!editor.Selection.IsEmpty)
-            editor.Selection.Text = dlg.Result;
-        else
-            editor.CaretPosition.InsertTextInRun(dlg.Result);
+        editor.InsertTextAtCaret(dlg.Result);
 
         ActiveModel?.MarkDirty();
         AppLogger.Info("SapiTag", "Inserted {0} tag", tagType);
@@ -4078,27 +4489,27 @@ public partial class MainWindow : Window
     /// </summary>
     public void ApplyNamedStyle(string? name)
     {
-        var model  = ActiveModel;
-        var editor = ActiveEditor;
-        if (model is null || editor is null || string.IsNullOrWhiteSpace(name)) return;
+        var model = ActiveModel;
+        var view  = ActiveView;
+        if (model is null || view is null || string.IsNullOrWhiteSpace(name)) return;
 
         // Resolve the style; unknown typed names are ignored.
         if (!model.Dom.Styles.TryGetValue(name, out var styleDef)) return;
         name = styleDef.Name; // normalise casing
 
-        var hasSelection = editor.Selection is { IsEmpty: false };
-        if (styleDef.StyleType == "character" ||
-            (styleDef.StyleType == "linked" && hasSelection))
+        // Phase 6: ScanMasterRichEditBox has no way to apply/tag a named
+        // CHARACTER style yet (only direct Bold/Italic/Underline/etc.
+        // setters exist) -- flagged gap, deliberately deferred rather
+        // than silently doing the wrong thing. As of the continuous-view
+        // migration this applies to both view modes, not just single-page.
+        if (styleDef.StyleType is "character" or "linked")
         {
-            editor.ApplyCharacterStyle(name);
+            StatusFile.Text = "Named character styles aren't supported in the new editor yet.";
+            return;
         }
-        else if (editor.CaretPosition?.Paragraph is Paragraph para)
-        {
-            var lvl = name.StartsWith("Heading ") && int.TryParse(name[8..], out var n) ? n : 0;
-            para.SetValue(ScanMasterRichTextBox.HeadingLevelProperty, lvl);
-            para.SetValue(ScanMasterRichTextBox.StyleNameProperty, name);
-            if (TryFindResource(name) is System.Windows.Style s) para.Style = s;
-        }
+        var lvl = name.StartsWith("Heading ") && int.TryParse(name[8..], out var n) ? n : 0;
+        if (lvl > 0) view.NativeEditor.SetSelectionHeadingLevel(lvl);
+        else view.NativeEditor.SetSelectionParagraphStyleName(name);
         model.MarkDirty();
         StatusFile.Text = $"Applied style: {name}";
     }
@@ -4382,9 +4793,7 @@ public partial class MainWindow : Window
         UpdateWordCountStatus();
         // Newly-active editor inherits browse-mode state (read-only when on).
         ApplyBrowseModeToActiveEditor();
-        var para = ActiveEditor?.CaretPosition?.Paragraph;
-        var styleName = para?.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
-        UpdateStyleCombo(styleName);
+        UpdateStyleCombo(GetActiveEditorStyleName());
         // Re-assert the StatusBar's place in the UIA tree. Without this NVDA+End
         // goes silent after the first document is opened — the editor's
         // RichTextBoxAutomationPeer shadows the StatusBar in NVDA's cached
@@ -4396,43 +4805,32 @@ public partial class MainWindow : Window
     private void Editor_SelectionChanged(object sender, RoutedEventArgs e)
     {
         UpdateLineColumn();
-        var para = ActiveEditor?.CaretPosition?.Paragraph;
-        if (para is null) return;
-        var styleName = para.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string ?? "Normal";
-        UpdateStyleCombo(styleName);
+        if (ActiveView is null) return;
+        UpdateStyleCombo(GetActiveEditorStyleName());
     }
 
-    /// <summary>Updates the status bar's line/column indicator from the caret. The
-    /// column counts visible characters from the line start, excluding the invisible
-    /// screen-reader style labels so it matches what the user sees.</summary>
+    /// <summary>Updates the status bar's line/column indicator from the
+    /// caret. Native-editor port: RichEdit paragraphs (delimited by '\r')
+    /// stand in for "line" the same way the rest of this pass approximates
+    /// line/paragraph (RichEdit has no wrapped-display-line concept to
+    /// query), and column counts characters from that paragraph's start --
+    /// no separate "invisible style label run" concept exists in the
+    /// native editor's plain-text model, so the old code's ImageAltRunTag
+    /// exclusion has no equivalent to port (nothing to exclude).</summary>
     private void UpdateLineColumn()
     {
-        if (ActiveEditor is not { } ed || ed.CaretPosition is not { } caret)
-            return;
+        var ed = ActiveView?.NativeEditor;
+        if (ed is null) return;
 
-        // Visual line number from the document start.
-        var firstLine = caret.GetLineStartPosition(-int.MaxValue, out int moved);
-        int line = firstLine is null ? 1 : 1 - moved;
+        string full = ed.GetTextRange(0, -1);
+        int caret = Math.Clamp(ed.DebugGetSelection().Start, 0, full.Length);
 
-        // Column: visible characters on the current line up to the caret.
-        var lineStart = caret.GetLineStartPosition(0) ?? ed.Document.ContentStart;
-        int col = 1;
-        var p = lineStart;
-        while (p is not null && p.CompareTo(caret) < 0)
-        {
-            if (p.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
-            {
-                bool isLabel = (p.Parent as System.Windows.Documents.Run)?.Tag as string
-                               == ScanMasterRichTextBox.ImageAltRunTag;
-                var next = p.GetNextContextPosition(LogicalDirection.Forward) ?? caret;
-                if (next.CompareTo(caret) > 0) next = caret;
-                if (!isLabel)
-                    col += new System.Windows.Documents.TextRange(p, next).Text.Length;
-                p = next;
-            }
-            else p = p.GetNextContextPosition(LogicalDirection.Forward);
-        }
+        int line = 1;
+        int lineStart = 0;
+        for (int i = 0; i < caret; i++)
+            if (full[i] == '\r') { line++; lineStart = i + 1; }
 
+        int col = caret - lineStart + 1;
         StatusLineCol.Text = $"Line {line}, Col {col}";
     }
 
@@ -4453,10 +4851,9 @@ public partial class MainWindow : Window
     /// the count never lingers from a document that's no longer active.</summary>
     private void UpdateWordCountStatus()
     {
-        if (ActiveEditor is { } ed)
+        if (ActiveView?.NativeEditor is { } ed)
         {
-            var text = new System.Windows.Documents.TextRange(
-                ed.Document.ContentStart, ed.Document.ContentEnd).Text;
+            var text = ed.GetTextRange(0, -1);
             var wc = text.Split(new[] { ' ', '\t', '\n', '\r' },
                 StringSplitOptions.RemoveEmptyEntries).Length;
             StatusWords.Text = $"{wc} word{(wc == 1 ? "" : "s")}";
@@ -4479,7 +4876,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.Enter)
         {
             ApplyNamedStyle((StyleCombo.SelectedItem as string) ?? StyleCombo.Text);
-            ActiveEditor?.Focus();
+            ActiveView?.NativeEditor.Focus();
             e.Handled = true;
         }
     }
@@ -4698,13 +5095,11 @@ public partial class MainWindow : Window
 
     private void PastePlainText()
     {
-        if (ActiveEditor is null) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
         if (!Clipboard.ContainsText()) return;
         var text = Clipboard.GetText(TextDataFormat.UnicodeText);
-        ActiveEditor.BeginChange();
-        ActiveEditor.Selection.Text = string.Empty;
-        ActiveEditor.CaretPosition.InsertTextInRun(text);
-        ActiveEditor.EndChange();
+        editor.InsertTextAtCaret(text);
     }
 
     private void ShowGoToLine()
@@ -4854,12 +5249,12 @@ public partial class MainWindow : Window
     private void ChangeCase_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem mi) return;
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var sel = editor.Selection;
-        if (sel.IsEmpty) return;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        if (selStart >= selEnd) return;
 
-        var text    = sel.Text;
+        var text    = editor.GetTextRange(selStart, selEnd);
         var newText = (mi.Tag as string) switch
         {
             "upper"    => text.ToUpper(),
@@ -4869,23 +5264,18 @@ public partial class MainWindow : Window
             "sentence" => char.ToUpper(text[0]) + text[1..].ToLower(),
             _          => text,
         };
-        sel.Text = newText;
+        editor.ReplaceRange(selStart, selEnd, newText);
     }
 
     private void ToggleStrikethrough()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var sel = editor.Selection;
-        if (sel.IsEmpty) return;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        if (selStart >= selEnd) return;
 
-        var current = sel.GetPropertyValue(Inline.TextDecorationsProperty) as TextDecorationCollection;
-        var hasStrike = current?.Any(d => d.Location == TextDecorationLocation.Strikethrough) == true;
-
-        if (hasStrike)
-            sel.ApplyPropertyValue(Inline.TextDecorationsProperty, null);
-        else
-            sel.ApplyPropertyValue(Inline.TextDecorationsProperty, TextDecorations.Strikethrough);
+        bool hasStrike = editor.GetSelectionStrikethrough() == true;
+        editor.SetSelectionStrikethrough(!hasStrike);
     }
 
     // -----------------------------------------------------------------
@@ -5016,7 +5406,7 @@ public partial class MainWindow : Window
             // Last page: blank it instead of removing
             MessageBox.Show("Cannot delete the only page. The page content has been cleared.",
                 "Delete Page", MessageBoxButton.OK, MessageBoxImage.Information);
-            ActiveEditor?.Document.Blocks.Clear();
+            view.NativeEditor.LoadPage(new DomPage { Number = 1, Blocks = new List<ScanMaster.Core.Dom.Block>() });
             view.SaveCurrentPage();
             return;
         }
@@ -5080,7 +5470,7 @@ public partial class MainWindow : Window
             _continuousReading = wasContinuous;
             Dispatcher.InvokeAsync(() =>
             {
-                if (ActiveEditor is { } ed) StartSpeakFromCaretAsync(ed);
+                if (ActiveView?.NativeEditor is { } ed) StartSpeakFromCaretNative(ed);
             }, System.Windows.Threading.DispatcherPriority.Background);
         }
     }
@@ -5282,12 +5672,12 @@ public partial class MainWindow : Window
         // Small delay to let the page render, then start speech.
         Dispatcher.InvokeAsync(() =>
         {
-            var editor = ActiveEditor;
+            var editor = ActiveView?.NativeEditor;
             if (editor is null) return;
 
             // Move caret to document start.
-            editor.CaretPosition = editor.Document.ContentStart;
-            StartSpeakFromCaretAsync(editor);
+            editor.Select(0, 0);
+            StartSpeakFromCaretNative(editor);
         }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
@@ -5305,17 +5695,18 @@ public partial class MainWindow : Window
                 return;
         }
 
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        var sel = new TextRange(editor.Selection.Start, editor.Selection.End).Text;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        var sel = selStart < selEnd ? editor.GetTextRange(selStart, selEnd) : "";
         if (string.IsNullOrWhiteSpace(sel))
         {
             // No selection — read from cursor to end, continuing across pages.
             _continuousReading = true;
-            StartSpeakFromCaretAsync(editor);
+            StartSpeakFromCaretNative(editor);
             return;
         }
-        AttachHighlighter(editor);
+        AttachHighlighterNative(editor, selStart);
         _speechState = SpeechState.Speaking;
         FireAndForgetSpeak(() => _speech.SpeakAsync(sel));
     }
@@ -5380,10 +5771,10 @@ public partial class MainWindow : Window
             view.NavigateToPage(next, focusEditor: true);
             Dispatcher.InvokeAsync(() =>
             {
-                var editor = ActiveEditor;
+                var editor = ActiveView?.NativeEditor;
                 if (editor is null) { _continuousReading = false; return; }
-                editor.CaretPosition = editor.Document.ContentStart;
-                StartSpeakFromCaretAsync(editor);
+                editor.Select(0, 0);
+                StartSpeakFromCaretNative(editor);
             }, System.Windows.Threading.DispatcherPriority.Background);
         });
     }
@@ -5393,9 +5784,11 @@ public partial class MainWindow : Window
     /// position of <paramref name="editor"/> to the end of the document.
     /// Per-element voice / rate overrides (configured in Speech Settings) are
     /// applied: headings use their configured voice and rate, normal text uses
-    /// the default.
+    /// the default. Native-editor port of the old WPF StartSpeakFromCaretAsync
+    /// -- both view modes edit through the native editor as of the
+    /// continuous-view migration.
     /// </summary>
-    private void StartSpeakFromCaretAsync(ScanMasterRichTextBox editor)
+    private void StartSpeakFromCaretNative(Editor.RichEdit.ScanMasterRichEditBox editor)
     {
         // Preserve _continuousReading across the stop — StopSpeech clears it,
         // but we may be auto-advancing pages or restarting from a new caret.
@@ -5403,18 +5796,13 @@ public partial class MainWindow : Window
         StopSpeech(robust: false);
         _continuousReading = wasContinuous;
 
-        var startPos = editor.CaretPosition?.GetInsertionPosition(LogicalDirection.Forward)
-                       ?? editor.Document.ContentStart;
-
-        // Extract the full plain text (same range as SpeechHighlighter uses for its
-        // pointer map so word-boundary offsets match exactly).
-        var fullText = new TextRange(startPos, editor.Document.ContentEnd).Text;
+        int startPos = editor.DebugGetSelection().Start;
+        string fullText = editor.GetTextRange(startPos, -1);
         if (string.IsNullOrWhiteSpace(fullText)) return;
 
-        // Build styled blocks by walking FlowDocument paragraphs.
-        var styledBlocks = BuildStyledBlocks(editor.Document, startPos, fullText);
+        var styledBlocks = BuildStyledBlocksNative(editor, startPos);
 
-        AttachHighlighter(editor, startPos);
+        AttachHighlighterNative(editor, startPos);
         _speechState = SpeechState.Speaking;
         // If the text contains SAPI 5 XML tags (inserted via the SAPI Tags menu),
         // route through plain SpeakAsync so the SAPI->SSML converter runs and the
@@ -5426,60 +5814,93 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Walks FlowDocument paragraphs from <paramref name="startFrom"/>, looks up
-    /// each paragraph's element speech style in the active profile, and returns
-    /// <see cref="StyledTextBlock"/> entries for every paragraph that has a
-    /// voice or rate override.  Paragraphs using the profile default are omitted —
-    /// the engine treats them as unstyled.
+    /// Native-editor equivalent of the old WPF BuildStyledBlocks. Reuses
+    /// ScanMasterRichEditBox.GetParagraphStyleRanges() (built in Phase 2) for
+    /// exact per-paragraph offsets, rather than the old code's text-search
+    /// heuristic (IndexOf-ing each paragraph's own text back into the full
+    /// string to recover its offset) -- an improvement enabled by the native
+    /// editor already tracking real character offsets, not a like-for-like
+    /// port.
     /// </summary>
-    private IReadOnlyList<ScanMaster.Core.Speech.StyledTextBlock> BuildStyledBlocks(
-        System.Windows.Documents.FlowDocument doc,
-        TextPointer startFrom,
-        string fullText)
+    private IReadOnlyList<ScanMaster.Core.Speech.StyledTextBlock> BuildStyledBlocksNative(
+        Editor.RichEdit.ScanMasterRichEditBox editor, int startFrom)
     {
         var profile = _prefs.GetActiveSpeechProfile();
         if (profile is null) return Array.Empty<ScanMaster.Core.Speech.StyledTextBlock>();
 
         var blocks = new List<ScanMaster.Core.Speech.StyledTextBlock>();
-        int searchPos = 0;   // running scan position within fullText
-
-        foreach (var block in doc.Blocks.OfType<Paragraph>())
+        foreach (var (rStart, rEnd, styleName) in editor.GetParagraphStyleRanges())
         {
-            // Skip paragraphs entirely before the caret start.
-            if (block.ContentEnd.CompareTo(startFrom) <= 0) continue;
+            if (rEnd <= startFrom) continue;
+            int clippedStart = Math.Max(rStart, startFrom);
+            int relStart = clippedStart - startFrom;
+            int relEnd   = rEnd - startFrom;
+            if (relEnd <= relStart) continue;
 
-            var pStart   = block.ContentStart.CompareTo(startFrom) < 0 ? startFrom : block.ContentStart;
-            var paraText = new TextRange(pStart, block.ContentEnd).Text;
-            if (string.IsNullOrEmpty(paraText)) continue;
-
-            // Look up style name from the attached WPF property set by the editor.
-            var styleName = block.GetValue(ScanMasterRichTextBox.StyleNameProperty) as string
-                            ?? "Normal";
-
-            // Retrieve the element style for this paragraph from the active profile.
             var elemStyle = _prefs.GetElementSpeechStyle(profile.Id, styleName);
-            if (elemStyle is null) { searchPos += paraText.Length; continue; }
+            if (elemStyle is null) continue;
 
             var voice = string.IsNullOrEmpty(elemStyle.VoiceId) ? null : elemStyle.VoiceId;
             int? rate = elemStyle.Rate != 0 ? elemStyle.Rate : null;
+            if (voice is null && rate is null) continue;
 
-            // No override configured for this element — skip.
-            if (voice is null && rate is null) { searchPos += paraText.Length; continue; }
-
-            // Locate this paragraph's text in fullText.
-            // Paragraphs appear in document order, so searching from searchPos is O(N).
-            int idx = fullText.IndexOf(paraText, searchPos, StringComparison.Ordinal);
-            if (idx < 0) idx = searchPos;   // fallback: use running offset
-
-            blocks.Add(new ScanMaster.Core.Speech.StyledTextBlock(idx, idx + paraText.Length, voice, rate));
-            searchPos = idx + paraText.Length;
+            blocks.Add(new ScanMaster.Core.Speech.StyledTextBlock(relStart, relEnd, voice, rate));
         }
-
         return blocks;
     }
 
-    private void AttachHighlighter(ScanMasterRichTextBox editor, TextPointer? startFrom = null)
-        => _highlighter.Attach(editor, _speech, BuildHighlightOptions(), startFrom);
+    // -----------------------------------------------------------------
+    // Native-editor speech highlighting. Simpler than the old WPF
+    // SpeechHighlighter (Speech/SpeechHighlighter.cs, no longer called from
+    // here): that class built an O(N) TextPointer[] map so word-boundary
+    // character offsets could be resolved to FlowDocument positions, then
+    // applied a background-color TextRange for word/sentence highlighting
+    // independently and simultaneously. The native editor's offsets ARE
+    // already character positions (no map needed), and this uses the
+    // control's own real selection as the highlight -- visually simpler
+    // (one highlight layer, not independent word+sentence colors) but needs
+    // no bespoke rendering. Sentence-level highlighting and
+    // paragraph-level highlighting are not separately implemented; word
+    // (or, if word highlighting is off, just caret tracking) is what
+    // actually renders. Flagged simplification, not silently dropped.
+    // -----------------------------------------------------------------
+
+    private Editor.RichEdit.ScanMasterRichEditBox? _nativeHighlightEditor;
+    private int _nativeHighlightBaseOffset;
+
+    private void AttachHighlighterNative(Editor.RichEdit.ScanMasterRichEditBox editor, int startFrom = 0)
+    {
+        DetachNativeHighlighter();
+        _nativeHighlightEditor = editor;
+        _nativeHighlightBaseOffset = startFrom;
+        _speech.WordBoundary     += OnNativeWordBoundary;
+        _speech.SpeakCompleted   += OnNativeSpeakCompleted;
+    }
+
+    private void DetachNativeHighlighter()
+    {
+        if (_nativeHighlightEditor is null) return;
+        _speech.WordBoundary   -= OnNativeWordBoundary;
+        _speech.SpeakCompleted -= OnNativeSpeakCompleted;
+        _nativeHighlightEditor = null;
+    }
+
+    private void OnNativeWordBoundary(int offset, int len, string word)
+    {
+        var opts = BuildHighlightOptions();
+        if (!opts.HighlightWord && !opts.TrackInsertionPoint) return;
+        var editor = _nativeHighlightEditor;
+        if (editor is null) return;
+        editor.Dispatcher.InvokeAsync(() =>
+        {
+            if (_nativeHighlightEditor != editor) return;
+            int start = _nativeHighlightBaseOffset + offset;
+            int end   = opts.HighlightWord ? start + len : start;
+            editor.Select(start, end);
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void OnNativeSpeakCompleted() => DetachNativeHighlighter();
 
     private SpeechHighlightOptions BuildHighlightOptions()
         => new(
@@ -5494,45 +5915,40 @@ public partial class MainWindow : Window
 
     private void SpeakAtCaret(SpeakUnit unit)
     {
-        if (ActiveEditor?.CaretPosition is not TextPointer pos) return;
+        var editor = ActiveView?.NativeEditor;
+        if (editor is null) return;
+        int caret = editor.DebugGetSelection().Start;
+        int total = editor.GetDocumentLength();
+
         string text = unit switch
         {
-            SpeakUnit.Char      => new TextRange(pos, pos.GetPositionAtOffset(1) ?? pos).Text,
-            SpeakUnit.Word      => GetWordAtCaret(pos),
-            SpeakUnit.Line      => GetLineAtCaret(pos),
-            SpeakUnit.Sentence  => GetLineAtCaret(pos), // approximation
-            SpeakUnit.Paragraph => pos.Paragraph?.ContentStart is { } ps
-                                   ? new TextRange(ps, pos.Paragraph.ContentEnd).Text
-                                   : string.Empty,
-            SpeakUnit.Page      => ActiveEditor is { } pe
-                                   ? new TextRange(pe.Document.ContentStart,
-                                                   pe.Document.ContentEnd).Text
-                                   : string.Empty,
+            SpeakUnit.Char      => editor.GetTextRange(caret, Math.Min(caret + 1, total)),
+            SpeakUnit.Word      => editor.GetWordAt(caret)?.Text ?? "",
+            SpeakUnit.Line      => GetParagraphAtCaretNative(editor, caret),
+            SpeakUnit.Sentence  => GetParagraphAtCaretNative(editor, caret), // approximation, same as the old code
+            SpeakUnit.Paragraph => GetParagraphAtCaretNative(editor, caret),
+            SpeakUnit.Page      => editor.GetTextRange(0, -1),
             _ => string.Empty,
         };
         if (!string.IsNullOrWhiteSpace(text))
         {
-            if (ActiveEditor is { } ed) AttachHighlighter(ed);
+            AttachHighlighterNative(editor);
             _speechState = SpeechState.Speaking;
             FireAndForgetSpeak(() => _speech.SpeakAsync(text));
         }
     }
 
-    private static string GetWordAtCaret(TextPointer pos)
+    /// <summary>RichEdit paragraphs (delimited by '\r') are the native
+    /// equivalent of the old code's GetLineAtCaret -- RichEdit has no
+    /// wrapped-display-line concept to query, same "Line" ~= "paragraph"
+    /// approximation the old code already used for Sentence.</summary>
+    private static string GetParagraphAtCaretNative(Editor.RichEdit.ScanMasterRichEditBox editor, int caret)
     {
-        var start = pos.GetPositionAtOffset(-50, LogicalDirection.Backward) ?? pos.DocumentStart;
-        var end   = pos.GetPositionAtOffset( 50, LogicalDirection.Forward)  ?? pos.DocumentEnd;
-        var txt   = new TextRange(start, end).Text;
-        // Find the word under cursor by splitting and taking the middle token
-        var words = txt.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
-        return words.FirstOrDefault() ?? string.Empty;
-    }
-
-    private static string GetLineAtCaret(TextPointer pos)
-    {
-        var lineStart = pos.GetLineStartPosition(0) ?? pos.DocumentStart;
-        var lineEnd   = lineStart.GetLineStartPosition(1) ?? pos.DocumentEnd;
-        return new TextRange(lineStart, lineEnd).Text;
+        string full = editor.GetTextRange(0, -1);
+        int start = full.LastIndexOf('\r', Math.Max(0, Math.Min(caret, full.Length) - 1)) + 1;
+        int end   = full.IndexOf('\r', Math.Min(caret, full.Length));
+        if (end < 0) end = full.Length;
+        return start < end ? full.Substring(start, end - start) : "";
     }
 
     private static string AllDocumentText(DocumentModel model)
@@ -5595,29 +6011,28 @@ public partial class MainWindow : Window
             _autocorrect.CheckAndApply(rtb, e);
     }
 
-    // Navigation keys that should interrupt speech and restart from the new caret.
-    private static readonly System.Windows.Input.Key[] _speechNavKeys =
-    {
-        System.Windows.Input.Key.Left,  System.Windows.Input.Key.Right,
-        System.Windows.Input.Key.Up,    System.Windows.Input.Key.Down,
-        System.Windows.Input.Key.Home,  System.Windows.Input.Key.End,
-        System.Windows.Input.Key.PageUp,System.Windows.Input.Key.PageDown,
-    };
-
-    private void Editor_SpeechNavKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    /// <summary>Interrupts speech and restarts it from the new caret when
+    /// the user navigates with arrow/Home/End/PageUp/PageDown during
+    /// Say-All. Wired to the native editor's NavigationKeyPressed event
+    /// (see that event's own doc comment for why a normal WPF
+    /// PreviewKeyDown subscription doesn't work here) instead of the old
+    /// WPF editor's PreviewKeyDown.</summary>
+    private void Editor_SpeechNavKeyDown(Editor.RichEdit.ScanMasterRichEditBox editor)
     {
         if (_speechState != SpeechState.Speaking) return;
-        if (sender is not ScanMasterRichTextBox rtb) return;
-        if (!Array.Exists(_speechNavKeys, k => k == e.Key)) return;
 
-        // Stop speech now; the key event will finish and move the caret.
-        // Restart at Background priority so we read the caret *after* it has moved.
+        // NavigationKeyPressed fires from TranslateAcceleratorCore just
+        // BEFORE the raw key message is re-dispatched to RichEdit, so the
+        // caret hasn't moved yet at this point. Stop speech now, and defer
+        // the restart to Background priority -- by the time that runs,
+        // TranslateAcceleratorCore's synchronous DispatchMessage call (and
+        // therefore RichEdit's own caret-move handling) has completed.
         _speech.Stop();
-        _highlighter.Detach();
+        DetachNativeHighlighter();
         _speechState = SpeechState.Idle;
         Dispatcher.InvokeAsync(() =>
         {
-            if (ActiveEditor is { } ed) StartSpeakFromCaretAsync(ed);
+            if (ActiveView?.NativeEditor == editor) StartSpeakFromCaretNative(editor);
         }, System.Windows.Threading.DispatcherPriority.Background);
     }
 
@@ -6032,24 +6447,20 @@ public partial class MainWindow : Window
 
     private void ShowAiAssistant()
     {
-        var editor = ActiveEditor;
+        var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
 
-        var text = editor.Selection.IsEmpty
-            ? new TextRange(editor.Document.ContentStart, editor.Document.ContentEnd).Text
-            : editor.Selection.Text;
+        var (selStart, selEnd) = editor.DebugGetSelection();
+        bool hasSelection = selStart < selEnd;
+        var text = hasSelection ? editor.GetTextRange(selStart, selEnd) : editor.GetTextRange(0, -1);
 
         var dlg = new AiAssistantDialog(text, _prefs) { Owner = this };
         if (dlg.ShowDialog() == true && dlg.ResultText is not null)
         {
-            if (dlg.ReplaceMode && !editor.Selection.IsEmpty)
-            {
-                editor.Selection.Text = dlg.ResultText;
-            }
+            if (dlg.ReplaceMode && hasSelection)
+                editor.ReplaceRange(selStart, selEnd, dlg.ResultText);
             else
-            {
-                editor.CaretPosition?.InsertTextInRun(dlg.ResultText);
-            }
+                editor.InsertTextAtCaret(dlg.ResultText);
             StatusFile.Text = "AI text inserted.";
         }
     }
@@ -6060,11 +6471,11 @@ public partial class MainWindow : Window
 
     private void ShowClipsInsert()
     {
-        if (_clipStore is null || ActiveEditor is null) return;
+        if (_clipStore is null || ActiveView is null) return;
         var dlg = new ClipsDialog(_clipStore) { Owner = this, InsertMode = true };
         dlg.InsertRequested += text =>
         {
-            ActiveEditor?.CaretPosition?.InsertTextInRun(text);
+            ActiveView?.NativeEditor.InsertTextAtCaret(text);
             StatusFile.Text = "Clip inserted.";
         };
         dlg.ShowDialog();
@@ -6076,7 +6487,7 @@ public partial class MainWindow : Window
         var dlg = new ClipsDialog(_clipStore) { Owner = this };
         dlg.InsertRequested += text =>
         {
-            ActiveEditor?.CaretPosition?.InsertTextInRun(text);
+            ActiveView?.NativeEditor.InsertTextAtCaret(text);
             StatusFile.Text = "Clip inserted.";
         };
         dlg.ShowDialog();

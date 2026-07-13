@@ -101,6 +101,52 @@ internal static class NativeMethods
     // doc page this session (value confirmed as decimal 183 = 0x00B7).
     public const int EM_SCROLLCARET = 0x00B7;
 
+    // Phase 6: menu-level Undo/Redo/Cut/Copy/Paste/SelectAll for the native
+    // editor (MainWindow's Edit menu calls these directly rather than
+    // relying on WPF's EditingCommands/ApplicationCommands routing, which
+    // has no binding for a non-RichTextBox target). EM_UNDO is a classic
+    // fixed-value Edit-control message (same family as EM_CANUNDO/
+    // EM_EMPTYUNDOBUFFER, already verified this session); EM_REDO is
+    // RichEdit-specific (WM_USER + 84) and only exists on RichEdit 2.0+,
+    // which msftedit.dll satisfies. WM_COPY has no RichEdit-specific
+    // equivalent needed -- it's a plain, universal window message.
+    public const int EM_UNDO  = 0x00C7;
+    public const int EM_REDO  = 0x0454; // WM_USER + 84
+    public const int WM_COPY  = 0x0301;
+
+    // Browse Mode (Phase 6): classic fixed-value Edit-control message
+    // (same family as EM_UNDO/EM_CANUNDO), toggles the control between
+    // editable and read-only without touching focus/selection.
+    public const int EM_SETREADONLY = 0x00CF;
+
+    // Zoom (Phase 6): EM_SETZOOM is RichEdit 3.0+ specific (WM_USER + 225),
+    // used natively by WordPad's own zoom feature -- a better fit than WPF's
+    // LayoutTransform for scaling a hosted native HwndHost child.
+    public const int EM_SETZOOM = 0x04E1;
+
+    // Context menu (Phase 6): maps a right-click's screen point to the
+    // character index under it, so the context menu's dynamic spelling/
+    // thesaurus section can target the actual word clicked on rather than
+    // just the caret. EM_CHARFROMPOS is a classic fixed-value Edit-control
+    // message (same family as EM_UNDO/EM_CANUNDO) -- for RichEdit specifically
+    // (unlike the plain Edit control) it returns the character index directly
+    // as the LRESULT rather than packing it into the low word, per Microsoft's
+    // published EM_CHARFROMPOS documentation, checked this session.
+    public const int EM_CHARFROMPOS = 0x00D7;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, ref POINT lParam);
+
     [StructLayout(LayoutKind.Sequential)]
     public struct CHARRANGE
     {

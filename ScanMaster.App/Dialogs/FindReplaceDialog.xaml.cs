@@ -11,7 +11,13 @@ namespace ScanMaster.App.Dialogs;
 
 public partial class FindReplaceDialog : Window, INotifyPropertyChanged
 {
-    private readonly System.Windows.Controls.RichTextBox _editor;
+    // Phase 6: this dialog operates on the native RichEdit editor's own
+    // FindNext/ReplaceAll/ReplaceSelectionIfMatches (character-offset-based,
+    // built in Phase 2) -- both view modes edit through it as of the
+    // continuous-view migration, so there's no longer an old-editor code
+    // path to fall back to.
+    private readonly Views.DocumentView _view;
+    private int? _lastMatchEndNative;
     private string _findText    = string.Empty;
     private string _replaceText = string.Empty;
     private bool   _matchCase;
@@ -68,11 +74,9 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
     public ICommand GoToNextCommand    { get; }
     public ICommand GoToPrevCommand    { get; }
 
-    private TextPointer? _lastMatchEnd;
-
-    public FindReplaceDialog(System.Windows.Controls.RichTextBox editor, bool replaceMode = false)
+    public FindReplaceDialog(Views.DocumentView view, bool replaceMode = false)
     {
-        _editor        = editor;
+        _view          = view;
         _isReplaceMode = replaceMode;
         DataContext = this;
 
@@ -110,52 +114,32 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
     private bool FindNext()
     {
         if (string.IsNullOrEmpty(FindText)) return false;
-        Regex? rx = TryBuildRegex();
-        if (UseRegex && rx is null) return false;
+        if (UseRegex && TryBuildRegex() is null) return false;
 
-        var start = _lastMatchEnd ?? _editor.Selection.End;
-        var found = FindInRange(start, _editor.Document.ContentEnd, rx)
-                 ?? FindInRange(_editor.Document.ContentStart, start, rx);
+        var native = _view.NativeEditor;
+        int fromPosition = _lastMatchEndNative ?? native.DebugGetSelection().End;
+        var found = native.FindNext(FindText, MatchCase, WholeWord, UseRegex, fromPosition);
 
         if (found is null)
         {
             MessageBox.Show(FindText + " not found.", "Find",
                 MessageBoxButton.OK, MessageBoxImage.Information);
-            _lastMatchEnd = null;
+            _lastMatchEndNative = null;
             return false;
         }
 
-        _editor.Selection.Select(found.Range.Start, found.Range.End);
-        _editor.Focus();
-        found.Range.Start.Paragraph?.BringIntoView();
-        _lastMatchEnd = found.Range.End;
+        native.Focus();
+        _lastMatchEndNative = found.Value.End;
         return true;
     }
 
     private void Replace()
     {
         if (!IsReplaceMode) return;
-        var sel = _editor.Selection;
-        if (!sel.IsEmpty)
-        {
-            string newText;
-            if (UseRegex)
-            {
-                var rx = TryBuildRegex();
-                if (rx is null) return;
-                var m = rx.Match(sel.Text);
-                if (!m.Success || m.Length != sel.Text.Length) { FindNext(); return; }
-                newText = m.Result(ReplaceText);
-            }
-            else
-            {
-                var cmp = MatchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-                if (!sel.Text.Equals(FindText, cmp)) { FindNext(); return; }
-                newText = ReplaceText;
-            }
-            sel.Text = newText;
-            _lastMatchEnd = _editor.Selection.End;
-        }
+        if (string.IsNullOrEmpty(FindText)) return;
+        var native = _view.NativeEditor;
+        if (native.ReplaceSelectionIfMatches(FindText, ReplaceText, MatchCase, WholeWord, UseRegex))
+            _lastMatchEndNative = native.DebugGetSelection().End;
         FindNext();
     }
 
@@ -163,27 +147,12 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
     {
         if (!IsReplaceMode) return;
         if (string.IsNullOrEmpty(FindText)) return;
-        Regex? rx = TryBuildRegex();
-        if (UseRegex && rx is null) return;
+        if (UseRegex && TryBuildRegex() is null) return;
 
-        int count = 0;
-        _lastMatchEnd = null;
-        var doc = _editor.Document;
-
-        var pos = doc.ContentStart;
-        while (pos != null && pos.CompareTo(doc.ContentEnd) < 0)
-        {
-            var found = FindInRange(pos, doc.ContentEnd, rx);
-            if (found is null) break;
-            string newText = UseRegex ? found.Match!.Result(ReplaceText) : ReplaceText;
-            found.Range.Text = newText;
-            pos = found.Range.End;
-            count++;
-        }
-
+        int count = _view.NativeEditor.ReplaceAll(FindText, ReplaceText, MatchCase, WholeWord, UseRegex);
+        _lastMatchEndNative = null;
         MessageBox.Show($"Replaced {count} occurrence{(count == 1 ? "" : "s")}.",
             "Replace All", MessageBoxButton.OK, MessageBoxImage.Information);
-        _lastMatchEnd = null;
     }
 
     private Regex? TryBuildRegex()
@@ -201,71 +170,6 @@ public partial class FindReplaceDialog : Window, INotifyPropertyChanged
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return null;
         }
-    }
-
-    private sealed record FindResult(TextRange Range, Match? Match);
-
-    // -----------------------------------------------------------------
-    // Search helper
-    // -----------------------------------------------------------------
-
-    private FindResult? FindInRange(TextPointer start, TextPointer end, Regex? rx)
-    {
-        var cmp = MatchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        var pos = start;
-        while (pos != null && pos.CompareTo(end) < 0)
-        {
-            if (pos.Parent is System.Windows.Documents.Run lbl &&
-                (lbl.Tag as string) == Editor.ScanMasterRichTextBox.ImageAltRunTag)
-            {
-                pos = pos.GetNextContextPosition(LogicalDirection.Forward);
-                continue;
-            }
-
-            if (pos.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
-            {
-                var run = pos.GetTextInRun(LogicalDirection.Forward);
-                if (rx is not null)
-                {
-                    var m = rx.Match(run);
-                    if (m.Success && m.Length > 0)
-                    {
-                        if (WholeWord && !IsWholeWord(run, m.Index, m.Length))
-                        {
-                            pos = pos.GetPositionAtOffset(m.Index + 1) ?? end;
-                            continue;
-                        }
-                        var s = pos.GetPositionAtOffset(m.Index)!;
-                        var e2 = s.GetPositionAtOffset(m.Length)!;
-                        return new FindResult(new TextRange(s, e2), m);
-                    }
-                }
-                else
-                {
-                    int idx = run.IndexOf(FindText, cmp);
-                    if (idx >= 0)
-                    {
-                        if (WholeWord && !IsWholeWord(run, idx, FindText.Length))
-                        {
-                            pos = pos.GetPositionAtOffset(1) ?? end;
-                            continue;
-                        }
-                        var s = pos.GetPositionAtOffset(idx)!;
-                        var e2 = s.GetPositionAtOffset(FindText.Length)!;
-                        return new FindResult(new TextRange(s, e2), null);
-                    }
-                }
-            }
-            pos = pos.GetNextContextPosition(LogicalDirection.Forward);
-        }
-        return null;
-    }
-
-    private static bool IsWholeWord(string text, int idx, int len)
-    {
-        bool startOk = idx == 0 || !char.IsLetterOrDigit(text[idx - 1]);
-        bool endOk   = idx + len >= text.Length || !char.IsLetterOrDigit(text[idx + len]);
-        return startOk && endOk;
     }
 
     // -----------------------------------------------------------------

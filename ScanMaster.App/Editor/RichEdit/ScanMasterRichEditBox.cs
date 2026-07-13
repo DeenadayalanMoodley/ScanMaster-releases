@@ -132,6 +132,26 @@ public sealed class ScanMasterRichEditBox : HwndHost
     // recorded. Populated by LoadPages, consumed by ExtractPages.
     private readonly List<int> _pageBoundaryBlockIndices = new();
 
+    // Phase 6 (continuous-view migration): character offsets (into the same
+    // single concatenated buffer) where page 2, 3, ... start -- parallel to
+    // _pageBoundaryBlockIndices but in TOM character-offset terms instead of
+    // flat block-index terms, since DocumentView's continuous-mode page
+    // navigation needs to Select()/scroll to a specific character position,
+    // not a block index. Shares the same batch-level granularity caveat as
+    // _pageBoundaryBlockIndices: if the first one-or-more blocks of a page
+    // are skipped (e.g. blank paragraphs), the recorded offset is that of
+    // the first block that actually got emitted, not literally block 0 of
+    // that page -- consistent with what ExtractPages already does with the
+    // block-index list, not a new inaccuracy.
+    private readonly List<int> _pageBoundaryCharOffsets = new();
+
+    /// <summary>Character offsets where page 2, 3, ... of the most recent
+    /// <see cref="LoadPages"/> call start (page 1 always starts at offset 0,
+    /// so isn't included) -- lets a caller map a page index to a Select()
+    /// target without re-deriving it from scratch. Empty if the buffer was
+    /// loaded via plain <see cref="LoadPage"/> or never loaded.</summary>
+    public IReadOnlyList<int> GetPageBoundaryOffsets() => _pageBoundaryCharOffsets;
+
     private const char WchEmbedding = '￼'; // TOM's plain-text stand-in for an embedded OLE object
 
     private sealed record ImageMeta(string? ImagePath, string? ImageAlt, int? Width, int? Height, byte[] Bytes);
@@ -266,6 +286,28 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 // on the control instead; MousePoint is correct and exact
                 // for the real right-click case.
                 bool keyboardTriggered = lParam.ToInt64() == -1;
+
+                // Resolve which character was actually right-clicked (or the
+                // caret, for the keyboard case) BEFORE opening the menu, so
+                // MainWindow's ContextMenuOpening handler can target the real
+                // word under the click rather than always the caret -- same
+                // problem the old WPF editor's ContextMenuOpening + args.
+                // CursorLeft/Top solved via GetPositionFromPoint.
+                if (keyboardTriggered)
+                {
+                    ContextMenuCharIndex = DebugGetSelection().Start;
+                }
+                else
+                {
+                    long raw = lParam.ToInt64();
+                    var screenPt = new NativeMethods.POINT { X = (short)(raw & 0xFFFF), Y = (short)((raw >> 16) & 0xFFFF) };
+                    var clientPt = screenPt;
+                    NativeMethods.ScreenToClient(_richEditHwnd, ref clientPt);
+                    ContextMenuCharIndex = (int)NativeMethods.SendMessage(
+                        _richEditHwnd, NativeMethods.EM_CHARFROMPOS, IntPtr.Zero, ref clientPt);
+                }
+                ContextMenuOpening?.Invoke(this, EventArgs.Empty);
+
                 ContextMenu.Placement = keyboardTriggered
                     ? System.Windows.Controls.Primitives.PlacementMode.Center
                     : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
@@ -331,6 +373,65 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// itself. Null or empty disables autocorrect entirely.</summary>
     public IReadOnlyDictionary<string, string>? AutocorrectRules { get; set; }
 
+    /// <summary>Raised (best-effort) whenever a keystroke that plausibly
+    /// modifies the document reaches the native child. Phase 6: MainWindow's
+    /// dirty-tracking (Editor_TextChanged) is wired to the OLD WPF editor's
+    /// TextChanged event only -- this control has no equivalent, because
+    /// RichEdit's real EN_CHANGE notification is sent via WM_COMMAND to this
+    /// control's PARENT hwnd (which WPF/HwndHost owns), not to _richEditHwnd
+    /// itself, so this class's own WndProc override can never see it without
+    /// additional parent-window subclassing not yet built. This is a
+    /// heuristic substitute: it can false-positive (e.g. pressing an
+    /// unmodified function key), but the alternative -- never marking the
+    /// document dirty for native-editor edits, so "unsaved changes?" never
+    /// prompts on close -- is a real data-loss risk, and a false positive is
+    /// a far safer failure direction than a false negative here.</summary>
+    public event Action? Changed;
+
+    /// <summary>Character index resolved from the most recent WM_CONTEXTMENU
+    /// (right-click point for mouse, caret position for Shift+F10/Apps key).
+    /// Valid to read only from a <see cref="ContextMenuOpening"/> handler --
+    /// see that event's own doc comment.</summary>
+    public int ContextMenuCharIndex { get; private set; }
+
+    /// <summary>Raised right before the attached WPF <see cref="ContextMenu"/>
+    /// is opened (mouse right-click or Shift+F10/Apps key), after
+    /// <see cref="ContextMenuCharIndex"/> has been resolved -- the native-
+    /// editor equivalent of the old WPF editor's ContextMenuOpening +
+    /// args.CursorLeft/Top pattern, needed because the native child's real
+    /// right-click never reaches WPF's own routed-event system (same gap
+    /// documented on the WM_CONTEXTMENU handler above).</summary>
+    public event EventHandler? ContextMenuOpening;
+
+    private static readonly HashSet<int> NonModifyingVirtualKeys = new()
+    {
+        0x25, 0x26, 0x27, 0x28,           // Left, Up, Right, Down
+        0x24, 0x23, 0x21, 0x22,           // Home, End, Page Up, Page Down
+        0x10, 0x11, 0x12, 0x5B, 0x5C,     // Shift, Ctrl, Alt, Win (L/R)
+        0x14, 0x90, 0x91,                 // Caps Lock, Num Lock, Scroll Lock
+        0x1B, 0x2D,                       // Escape, Insert (toggle only, not itself a modification)
+    };
+
+    /// <summary>Arrow/Home/End/PageUp/PageDown -- the same set Editor_
+    /// SpeechNavKeyDown (MainWindow.xaml.cs) used to watch for on the old
+    /// WPF editor's PreviewKeyDown. A real WPF PreviewKeyDown never fires
+    /// for keys the native child's own WndProc already handled (same gap
+    /// TranslateAcceleratorCore itself exists to work around), so
+    /// MainWindow can't just attach a routed-event handler here the way it
+    /// did for the old editor -- this event is the replacement.</summary>
+    private static readonly HashSet<int> NavigationVirtualKeys = new()
+    {
+        0x25, 0x26, 0x27, 0x28, 0x24, 0x23, 0x21, 0x22,
+    };
+
+    /// <summary>Fires on every KeyDown for a navigation key (arrows, Home,
+    /// End, Page Up/Down) reaching the native child -- lets a caller
+    /// interrupt/restart something driven by caret position (e.g. Say-All
+    /// speech) when the user navigates during it. See
+    /// <see cref="NavigationVirtualKeys"/>'s doc comment for why this exists
+    /// instead of a normal routed PreviewKeyDown subscription.</summary>
+    public event Action? NavigationKeyPressed;
+
     protected override bool TranslateAcceleratorCore(ref MSG msg, System.Windows.Input.ModifierKeys modifiers)
     {
         bool isKeyDown = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
@@ -345,6 +446,13 @@ public sealed class ScanMasterRichEditBox : HwndHost
         // boundary character (space/newline) is still let through afterward.
         if (isKeyDown && (vk == VK_SPACE || vk == VK_RETURN) && AutocorrectRules is { Count: > 0 })
             ApplyAutocorrectIfMatch(AutocorrectRules);
+
+        if (isKeyDown && NavigationVirtualKeys.Contains(vk))
+            NavigationKeyPressed?.Invoke();
+
+        bool isFunctionKey = vk is >= 0x70 and <= 0x87; // F1-F24
+        if (isKeyDown && !isFunctionKey && !NonModifyingVirtualKeys.Contains(vk))
+            Changed?.Invoke();
 
         NativeMethods.TranslateMessage(ref msg);
         NativeMethods.DispatchMessage(ref msg);
@@ -364,6 +472,11 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// it directly rather than through an observable side effect.</summary>
     public (int Start, int End) DebugGetSelection()
     {
+        // Same "tolerate being called before the native child exists" reason
+        // as GetDocumentLengthForUia -- this is now called from MainWindow-
+        // level status-bar/UI-sync code that can run during initial tab
+        // construction, not just tests.
+        if (_richEditHwnd == IntPtr.Zero) return (0, 0);
         dynamic textDoc = GetTextDocument();
         dynamic selection = textDoc.Selection;
         return ((int)selection.Start, (int)selection.End);
@@ -590,6 +703,160 @@ public sealed class ScanMasterRichEditBox : HwndHost
     }
 
     // -----------------------------------------------------------------
+    // Phase 6 (MainWindow feature-parity pass): additional selection
+    // formatting -- strikethrough, colors, font name/size -- needed to port
+    // MainWindow's Format menu (ShowFontDialog, ApplyColorFromHex,
+    // ToggleStrikethrough) off the old WPF editor's TextSelection.
+    // ApplyPropertyValue. Same tomTrue/tomFalse pattern as Bold/Italic/etc.
+    // -----------------------------------------------------------------
+
+    public bool? GetSelectionStrikethrough()
+    {
+        dynamic sel = GetTextDocument().Selection;
+        return TriState(sel.Font.StrikeThrough);
+    }
+
+    public void SetSelectionStrikethrough(bool value)
+    { dynamic sel = GetTextDocument().Selection; sel.Font.StrikeThrough = value ? TomTrue : TomFalse; }
+
+    /// <summary>Sets the selection's text color. <paramref name="rgb"/> is a
+    /// standard 0xRRGGBB value (as produced by .NET's Color.R/G/B) -- TOM's
+    /// ForeColor takes a Win32 COLORREF, which is BGR-ordered, so this
+    /// swaps the byte order internally rather than making every caller do
+    /// it themselves.</summary>
+    public void SetSelectionForegroundColor(int rgb)
+    {
+        dynamic sel = GetTextDocument().Selection;
+        sel.Font.ForeColor = RgbToColorRef(rgb);
+    }
+
+    /// <summary>Sets the selection's highlight/background color, or clears
+    /// it back to "no highlight" when <paramref name="rgb"/> is null.
+    /// tomAutoColor (-9999998) is TOM's documented "use the default"
+    /// sentinel for BackColor, verified against Microsoft's tomConstants
+    /// this session -- distinct from tomUndefined (-9999999), which means
+    /// "mixed" on read, not "none" on write.</summary>
+    public void SetSelectionHighlightColor(int? rgb)
+    {
+        dynamic sel = GetTextDocument().Selection;
+        sel.Font.BackColor = rgb.HasValue ? RgbToColorRef(rgb.Value) : TomAutoColor;
+    }
+
+    private const int TomAutoColor = -9999998;
+
+    private static int RgbToColorRef(int rgb)
+        => ((rgb & 0xFF) << 16) | (rgb & 0x00FF00) | ((rgb >> 16) & 0xFF);
+
+    public void SetSelectionFontFamily(string fontName)
+    { dynamic sel = GetTextDocument().Selection; sel.Font.Name = fontName; }
+
+    public void SetSelectionFontSize(float points)
+    { dynamic sel = GetTextDocument().Selection; sel.Font.Size = points; }
+
+    /// <summary>Sets the selection's paragraph left indent, in twips (1/20
+    /// pt -- the same unit already used for SpaceBefore's page-boundary
+    /// marker). ITextPara.LeftIndent verified against the same tomConstants
+    /// family as SpaceBefore, which this control already writes internally
+    /// for page boundaries.</summary>
+    public void SetSelectionLeftIndent(int twips)
+    { dynamic sel = GetTextDocument().Selection; sel.Para.LeftIndent = twips; }
+
+    public void SetSelectionSpaceBefore(int twips)
+    { dynamic sel = GetTextDocument().Selection; sel.Para.SpaceBefore = twips; }
+
+    public void SetSelectionSpaceAfter(int twips)
+    { dynamic sel = GetTextDocument().Selection; sel.Para.SpaceAfter = twips; }
+
+    /// <summary>Sets the selection's proofing language via TOM's
+    /// ITextFont.LanguageID -- a Win32 LCID (locale ID), NOT an IETF tag
+    /// like WPF's Run.LanguageProperty used. .NET's CultureInfo.LCID gives
+    /// the conversion for a real language; Word's own documented "do not
+    /// check spelling or grammar" convention is LCID 0x0400 (LANG_NONE /
+    /// no-proofing), used here for the SkipProofing case -- this specific
+    /// LCID's real-world effect (does RichEdit's own spell-check actually
+    /// honor it the way Word's does) hasn't been confirmed against a live
+    /// NVDA/spell-check session, same "flag genuinely uncertain bits"
+    /// discipline as everywhere else this session.</summary>
+    public void SetSelectionLanguage(int lcid)
+    { dynamic sel = GetTextDocument().Selection; sel.Font.LanguageID = lcid; }
+
+    public const int NoProofingLcid = 0x0400;
+
+    /// <summary>Native zoom via EM_SETZOOM (RichEdit 3.0+) -- a real
+    /// documented Win32 message (WordPad's own zoom feature uses it), and a
+    /// better fit than WPF's LayoutTransform, which is a known-unreliable
+    /// way to scale a hosted native HwndHost child's actual rendered
+    /// content. wParam/lParam are numerator/denominator (e.g. 200/100 for
+    /// 200%); RichEdit's valid range is 1/64 to 64/1. Passing 0/0 resets to
+    /// 100% (unzoomed) -- RichEdit's own documented convention, not a
+    /// special-cased no-op here.</summary>
+    public void SetZoom(int numerator, int denominator)
+    {
+        if (_richEditHwnd == IntPtr.Zero) return;
+        NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_SETZOOM, (IntPtr)numerator, (IntPtr)denominator);
+    }
+
+    /// <summary>Toggles the native RichEdit control between editable and
+    /// read-only via EM_SETREADONLY -- a classic fixed-value Edit-control
+    /// message (same family as EM_UNDO/EM_CANUNDO), used by Browse Mode.</summary>
+    public bool IsReadOnly
+    {
+        get => _isReadOnly;
+        set
+        {
+            if (_richEditHwnd == IntPtr.Zero) { _isReadOnly = value; return; }
+            NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_SETREADONLY, value ? (IntPtr)1 : IntPtr.Zero, IntPtr.Zero);
+            _isReadOnly = value;
+        }
+    }
+    private bool _isReadOnly;
+
+    /// <summary>Reads plain text from an arbitrary character range without
+    /// touching the real selection -- unlike GetSelectedText, which reads
+    /// whatever's currently selected. Used by callers (Say-All, word count,
+    /// line/column status) that need to read text without disturbing the
+    /// user's actual caret/selection position. <paramref name="end"/> of -1
+    /// means "to the end of the document" (mirrors TOM's own int.MaxValue-
+    /// clamps-to-end convention already used internally).</summary>
+    public string GetTextRange(int start, int end)
+    {
+        // Same "tolerate not-yet-built" contract as GetDocumentLengthForUia/
+        // DebugGetSelection -- read-only status queries used from
+        // MainWindow's word-count/Say-All code, which can legitimately run
+        // before the native child exists.
+        if (_richEditHwnd == IntPtr.Zero) return "";
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(start, end < 0 ? int.MaxValue : end);
+        return range.Text ?? "";
+    }
+
+    /// <summary>Total character count in the buffer -- public wrapper
+    /// around the same length RichEdit itself reports, for callers outside
+    /// the Uia namespace (word count, Say-All, the continuous-view
+    /// position slider) that need it but shouldn't reach for the `internal`
+    /// GetDocumentLengthForUia seam meant for the UIA provider classes.</summary>
+    public int GetDocumentLength() => GetDocumentLengthForUia();
+
+    /// <summary>Replaces the current selection with <paramref name="text"/>,
+    /// or inserts it at the collapsed caret if there's no selection --
+    /// the single primitive behind MainWindow's repeated "replace selection
+    /// or insert at caret" idiom (SAPI tags, AI Assistant, dictionary word
+    /// insert, clips, date/time, symbols). Leaves the caret collapsed
+    /// immediately after the inserted text, matching how a real text
+    /// editor's insert/paste always behaves.</summary>
+    public void InsertTextAtCaret(string text)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic sel = textDoc.Selection;
+        sel.Text = text;
+        // Selection.Text = ... expands the selection to span the inserted
+        // text (see ApplyAutocorrectIfMatch's own doc comment on this same
+        // TOM behavior) -- collapse to the end so the caret lands after the
+        // insert, matching real typing/paste.
+        sel.Collapse(TomFalse); // tomEnd/tomFalse = 0 -> collapse to end, same as ForceSpellRecheck's usage
+    }
+
+    // -----------------------------------------------------------------
     // TOM access
     // -----------------------------------------------------------------
 
@@ -645,6 +912,13 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// purposes.</summary>
     internal int GetDocumentLengthForUia()
     {
+        // Read-only status query -- tolerate being called before the native
+        // child exists (e.g. UpdateSlider/RefreshPageSidebar can run
+        // synchronously during initial tab construction, before WPF has
+        // laid out the HwndHost and BuildWindowCore has run) rather than
+        // throwing. Caught via this session's own startup smoke test: a
+        // fresh document's very first AddTab call hit exactly this path.
+        if (_richEditHwnd == IntPtr.Zero) return 0;
         dynamic textDoc = GetTextDocument();
         dynamic full = textDoc.Range(0, int.MaxValue);
         string text = full.Text ?? "";
@@ -663,6 +937,74 @@ public sealed class ScanMasterRichEditBox : HwndHost
         int style = range.Para.Style;
         var (isHeading, headingLevel, domStyle, _) = ResolveStyle(style);
         return isHeading ? $"Heading {headingLevel}" : domStyle;
+    }
+
+    /// <summary>Public wrapper around <see cref="GetStyleNameForUia"/> for
+    /// non-UIA callers (Phase 6: MainWindow's style-combo-box sync) that
+    /// need the same "what style is the caret in" answer -- reads the
+    /// current selection's start position.</summary>
+    public string GetStyleNameAtCaret()
+    {
+        // Same "tolerate not-yet-built" contract as the other read-only
+        // status accessors (GetDocumentLengthForUia/DebugGetSelection/
+        // GetTextRange) -- MainWindow's tab-selection handler can call this
+        // synchronously (via GetActiveEditorStyleName) before the native
+        // child exists, since WPF's TabControl auto-selects the first item
+        // added to it as a side effect of Items.Add, which can run before
+        // that tab's own content has been laid out.
+        if (_richEditHwnd == IntPtr.Zero) return "Normal";
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        return GetStyleNameForUia((int)selection.Start);
+    }
+
+    /// <summary>Applies a heading level (1-9) or removes heading formatting
+    /// (level 0 -> Normal) to every paragraph touched by the current
+    /// selection. Mirrors the heading-style logic already used internally
+    /// by EmitBlock/EmitSimpleBlockBatch when loading a Dom.Page, but as a
+    /// live, selection-driven operation for Phase 6's toolbar/menu wiring.</summary>
+    public void SetSelectionHeadingLevel(int level)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        selection.Para.Style = level > 0 ? TomParaStyleHeading(Math.Clamp(level, 1, 9)) : TomParaStyleNormal;
+    }
+
+    /// <summary>Applies a named (non-heading) paragraph style -- e.g. Quote,
+    /// Code, or a custom style from Document.Styles -- to every paragraph
+    /// touched by the current selection. See GetOrAddStyleIndex's own
+    /// comment for why this is an app-owned index rather than something TOM
+    /// can resolve by name itself.</summary>
+    public void SetSelectionParagraphStyleName(string name)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic selection = textDoc.Selection;
+        selection.Para.Style = string.IsNullOrEmpty(name) || name == "Normal"
+            ? TomParaStyleNormal
+            : GetOrAddStyleIndex(name);
+    }
+
+    // -----------------------------------------------------------------
+    // Phase 6: menu-level Undo/Redo/Cut/Copy/Paste/SelectAll. MainWindow's
+    // Edit menu commands call ActiveEditor?.Undo()/.Cut()/etc. directly --
+    // WPF RichTextBox provides these for free, an HwndHost does not. Thin
+    // wrappers over the classic Edit-control/RichEdit messages, same
+    // pattern as ForceSpellRecheck's WM_CUT/WM_PASTE use. Keyboard shortcuts
+    // for these (Ctrl+Z/X/C/V/A) are NOT wired through these methods -- they
+    // reach RichEdit natively via TranslateAcceleratorCore's raw-message
+    // pass-through (see that override's own comment) and don't need this.
+    // -----------------------------------------------------------------
+
+    public void Undo() => NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_UNDO, IntPtr.Zero, IntPtr.Zero);
+    public void Redo() => NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_REDO, IntPtr.Zero, IntPtr.Zero);
+    public void Cut()  => NativeMethods.SendMessage(_richEditHwnd, NativeMethods.WM_CUT, IntPtr.Zero, IntPtr.Zero);
+    public void Copy() => NativeMethods.SendMessage(_richEditHwnd, NativeMethods.WM_COPY, IntPtr.Zero, IntPtr.Zero);
+    public void Paste() => NativeMethods.SendMessage(_richEditHwnd, NativeMethods.WM_PASTE, IntPtr.Zero, IntPtr.Zero);
+
+    public void SelectAll()
+    {
+        var range = new NativeMethods.CHARRANGE { cpMin = 0, cpMax = -1 };
+        NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_EXSETSEL, IntPtr.Zero, ref range);
     }
 
     /// <summary>Test/diagnostic only -- simulates a real user edit (append
@@ -913,6 +1255,94 @@ public sealed class ScanMasterRichEditBox : HwndHost
         return matches.Count;
     }
 
+    /// <summary>Replaces the current selection with <paramref name="replacement"/>
+    /// if -- and only if -- the selection's own text is itself a match for
+    /// <paramref name="pattern"/> (the same "Replace" button contract the old
+    /// WPF Find/Replace dialog used: replace only what's already selected and
+    /// already matches, otherwise leave it alone). Returns false (no-op) if
+    /// the selection is empty or doesn't match, in which case the caller is
+    /// expected to fall back to FindNext instead.</summary>
+    public bool ReplaceSelectionIfMatches(string pattern, string replacement, bool matchCase, bool wholeWord, bool useRegex)
+    {
+        var regex = BuildFindRegex(pattern, matchCase, wholeWord, useRegex);
+        if (regex is null) return false;
+
+        var (start, end) = DebugGetSelection();
+        if (start >= end) return false;
+
+        dynamic textDoc = GetTextDocument();
+        dynamic selRange = textDoc.Range(start, end);
+        string selText = selRange.Text ?? "";
+
+        var m = regex.Match(selText);
+        if (!m.Success || m.Index != 0 || m.Length != selText.Length) return false;
+
+        selRange.Text = useRegex ? m.Result(replacement) : replacement;
+        return true;
+    }
+
+    /// <summary>Returns the plain text currently selected, or "" if the
+    /// selection is collapsed (a caret with no extent).</summary>
+    public string GetSelectedText()
+    {
+        var (start, end) = DebugGetSelection();
+        if (start >= end) return "";
+        dynamic textDoc = GetTextDocument();
+        dynamic selRange = textDoc.Range(start, end);
+        return selRange.Text ?? "";
+    }
+
+    /// <summary>Word-boundary rule matching the old WPF editor's GetWordRangeAt
+    /// (MainWindow.xaml.cs) exactly: letters, digits, apostrophe, and hyphen,
+    /// so "don't" and "well-known" are single words -- kept in sync
+    /// deliberately since both feed the same spelling/thesaurus context-menu
+    /// logic.</summary>
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '\'' || c == '-' || c == '’';
+
+    /// <summary>Returns the word containing character offset
+    /// <paramref name="position"/>, or null if that position isn't inside a
+    /// word. Native-editor equivalent of the old WPF editor's GetWordRangeAt
+    /// -- there, TextPointer boundaries did the walking; here it's plain
+    /// string indexing since this control already keeps the full text in
+    /// memory for every other Find/Replace operation.</summary>
+    public (int Start, int End, string Text)? GetWordAt(int position)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic fullRange = textDoc.Range(0, int.MaxValue);
+        string fullText = fullRange.Text ?? "";
+        if (fullText.Length == 0) return null;
+
+        int pos = Math.Clamp(position, 0, fullText.Length - 1);
+        if (!IsWordChar(fullText[pos]))
+        {
+            // Right on a word/non-word boundary (e.g. right after the last
+            // letter) -- try one character back, matching how a caret
+            // sitting just past a word should still resolve to that word.
+            if (pos > 0 && IsWordChar(fullText[pos - 1])) pos--;
+            else return null;
+        }
+
+        int start = pos;
+        while (start > 0 && IsWordChar(fullText[start - 1])) start--;
+        int end = pos + 1;
+        while (end < fullText.Length && IsWordChar(fullText[end])) end++;
+
+        return (start, end, fullText.Substring(start, end - start));
+    }
+
+    /// <summary>Replaces the text in [start, end) with <paramref name="text"/>,
+    /// unconditionally -- unlike ReplaceSelectionIfMatches, this doesn't check
+    /// against a pattern first. Used by the context menu's spelling-suggestion
+    /// and synonym/antonym replacement, which already know exactly which word
+    /// they're targeting (resolved via GetWordAt) rather than re-deriving it
+    /// from a Find pattern.</summary>
+    public void ReplaceRange(int start, int end, string text)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(start, end);
+        range.Text = text;
+    }
+
     /// <summary>Sets the real document Selection to the given range and
     /// scrolls it into view. Public because both a toolbar's "act on
     /// whatever is currently selected" flow and tests need a way to move
@@ -1017,6 +1447,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
         _insertedTables.Clear();
         _insertedNoteRefs.Clear();
         _pageBoundaryBlockIndices.Clear();
+        _pageBoundaryCharOffsets.Clear();
         _pendingBreakSpaceBeforeTwips = 0;
         _skipSeparatorBeforeNextBlock = false;
         _lastWrittenRunFormat = null;
@@ -1041,11 +1472,16 @@ public sealed class ScanMasterRichEditBox : HwndHost
 
                     int emittedInBatch = EmitSimpleBlockBatch(textDoc, blocks, batchStart, i,
                         ref paraStart, ref firstBlockOverall,
-                        pageBoundaryOnFirst: p > 0 && firstBlockOfThisPage);
+                        p > 0 && firstBlockOfThisPage,
+                        out int batchFirstBlockStart);
 
                     if (emittedInBatch > 0)
                     {
-                        if (p > 0 && firstBlockOfThisPage) _pageBoundaryBlockIndices.Add(blockIndex);
+                        if (p > 0 && firstBlockOfThisPage)
+                        {
+                            _pageBoundaryBlockIndices.Add(blockIndex);
+                            _pageBoundaryCharOffsets.Add(batchFirstBlockStart);
+                        }
                         firstBlockOfThisPage = false;
                         blockIndex += emittedInBatch;
                     }
@@ -1053,11 +1489,16 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 }
 
                 bool emitted = EmitBlock(textDoc, blocks[i], imageData, ref paraStart, ref firstBlockOverall,
-                    extraSpaceBeforeTwips: (p > 0 && firstBlockOfThisPage) ? PageBoundarySpaceBeforeTwips : 0);
+                    (p > 0 && firstBlockOfThisPage) ? PageBoundarySpaceBeforeTwips : 0,
+                    out int blockFirstBlockStart);
 
                 if (emitted)
                 {
-                    if (p > 0 && firstBlockOfThisPage) _pageBoundaryBlockIndices.Add(blockIndex);
+                    if (p > 0 && firstBlockOfThisPage)
+                    {
+                        _pageBoundaryBlockIndices.Add(blockIndex);
+                        _pageBoundaryCharOffsets.Add(blockFirstBlockStart);
+                    }
                     firstBlockOfThisPage = false;
                     blockIndex++;
                 }
@@ -1104,8 +1545,9 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// (InsertTable, PasteImageAtCaret) that doesn't fit a bulk-text model;
     /// they still go through the original EmitBlock path.</summary>
     private int EmitSimpleBlockBatch(dynamic textDoc, IReadOnlyList<Dom.Block> blocks, int rangeStart, int rangeEndExclusive,
-        ref int paraStart, ref bool firstBlockOverall, bool pageBoundaryOnFirst)
+        ref int paraStart, ref bool firstBlockOverall, bool pageBoundaryOnFirst, out int firstBlockStart)
     {
+        firstBlockStart = -1;
         var sb = new System.Text.StringBuilder();
         var spans = new List<(Dom.Block Block, int BlockStart, int BlockEnd, List<(Dom.Run Run, int Start, int End)> Runs)>();
 
@@ -1142,6 +1584,8 @@ public sealed class ScanMasterRichEditBox : HwndHost
         }
 
         if (emittedCount == 0) return 0;
+
+        firstBlockStart = spans[0].BlockStart;
 
         if (sb.Length > 0)
         {
@@ -1269,8 +1713,9 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// caller should NOT treat them as "the first block of a page" for
     /// page-boundary-marker purposes.</summary>
     private bool EmitBlock(dynamic textDoc, Dom.Block block, Dictionary<string, byte[]>? imageData,
-        ref int paraStart, ref bool firstBlockOverall, int extraSpaceBeforeTwips)
+        ref int paraStart, ref bool firstBlockOverall, int extraSpaceBeforeTwips, out int firstBlockStart)
     {
+        firstBlockStart = -1;
         if (block.BlockKind == Dom.BlockType.Image)
         {
             byte[]? bytes = null;
@@ -1292,6 +1737,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
             }
             firstBlockOverall = false;
             _skipSeparatorBeforeNextBlock = false;
+            firstBlockStart = paraStart;
 
             PasteImageAtCaret(textDoc, paraStart, bytes);
             _insertedImages.Add(new ImageMeta(block.ImagePath, block.ImageAlt, block.ImageWidth, block.ImageHeight, bytes));
@@ -1326,7 +1772,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
         }
 
         if (block.BlockKind == Dom.BlockType.Table)
-            return EmitTable(textDoc, block, ref paraStart, ref firstBlockOverall);
+            return EmitTable(textDoc, block, ref paraStart, ref firstBlockOverall, out firstBlockStart);
 
         if (block.BlockKind is not (Dom.BlockType.Paragraph or Dom.BlockType.Heading
             or Dom.BlockType.Quote or Dom.BlockType.Code or Dom.BlockType.List))
@@ -1348,6 +1794,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
         _skipSeparatorBeforeNextBlock = false;
 
         int blockTextStart = paraStart;
+        firstBlockStart = blockTextStart;
         foreach (var run in block.Runs)
         {
             if (string.IsNullOrEmpty(run.Text)) continue;
@@ -1484,8 +1931,9 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// See the class-level comment above <see cref="_insertedTables"/> for
     /// why this parses raw marker characters instead of trusting TOM's own
     /// cell/row Move navigation.</summary>
-    private bool EmitTable(dynamic textDoc, Dom.Block block, ref int paraStart, ref bool firstBlockOverall)
+    private bool EmitTable(dynamic textDoc, Dom.Block block, ref int paraStart, ref bool firstBlockOverall, out int firstBlockStart)
     {
+        firstBlockStart = -1;
         if (block.TableRows is null || block.TableRows.Count == 0) return false;
 
         int rows = block.TableRows.Count;
@@ -1503,6 +1951,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
         _skipSeparatorBeforeNextBlock = false;
 
         int tableStart = paraStart;
+        firstBlockStart = tableStart;
         dynamic insertPoint = textDoc.Range(tableStart, tableStart);
         insertPoint.InsertTable(cols, rows, 0);
 
