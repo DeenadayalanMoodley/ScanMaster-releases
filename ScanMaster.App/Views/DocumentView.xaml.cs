@@ -7,7 +7,6 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using ScanMaster.App.Editor;
 using ScanMaster.Core;
 using ScanMaster.Core.Dom;
 using DomPage = ScanMaster.Core.Dom.Page;
@@ -34,22 +33,10 @@ public partial class DocumentView : UserControl
 
     public DocumentModel Model            => _model;
 
-    /// <summary>The old WPF FlowDocument/RichTextBox editor. As of the
-    /// continuous-view migration, this is no longer populated with real
-    /// content in either view mode -- <see cref="NativeEditor"/> is what's
-    /// actually visible and edited now. Kept around only because a number of
-    /// WPF-only MainWindow features (SAPI tag insertion, Describe Image with
-    /// AI, the Spell Check dialog launcher, quoted-text navigation, page
-    /// thumbnails) still reach into it and haven't been ported yet -- those
-    /// are honestly non-functional against a live document now, the same
-    /// "flag, don't fake" gap already documented for single-page mode,
-    /// now covering continuous mode too.</summary>
-    public ScanMasterRichTextBox Editor   => DocEditor;
-
-    /// <summary>The native RichEdit editor -- as of the continuous-view
-    /// migration, this is the ONLY editor actually shown/edited in either
-    /// view mode. See <see cref="Editor"/>'s doc comment for what's still
-    /// missing as a result.</summary>
+    /// <summary>The native RichEdit editor -- the app's only text editor as
+    /// of the Phase 7 cleanup (the old WPF FlowDocument/RichTextBox editor
+    /// was removed entirely; both single-page and continuous view modes
+    /// render through this control).</summary>
     public Editor.RichEdit.ScanMasterRichEditBox NativeEditor => DocEditorNative;
 
     public int CurrentPageIndex           => _currentPageIndex;
@@ -141,15 +128,11 @@ public partial class DocumentView : UserControl
     {
         InitializeComponent();
         _model = model;
-        DocEditor.SetDocumentStyles(Application.Current.Resources.MergedDictionaries[0]);
 
-        // Phase 6 (continuous-view migration): LoadCurrentPage now touches
-        // DocEditorNative even in continuous mode (the default), and an
-        // HwndHost's native child window doesn't exist yet at construction
-        // time -- BuildWindowCore only runs once WPF actually lays out and
-        // renders the control. Calling LoadCurrentPage synchronously here
-        // (as the old code did, back when continuous mode only touched the
-        // plain-WPF DocEditor) throws "RichEdit control is not built yet."
+        // An HwndHost's native child window doesn't exist yet at
+        // construction time -- BuildWindowCore only runs once WPF actually
+        // lays out and renders the control. Calling LoadCurrentPage
+        // synchronously here throws "RichEdit control is not built yet."
         // Deferring to Loaded (fires once the full visual tree, including
         // the native child, is realized) fixes this -- caught via this
         // session's own smoke test, not assumed.
@@ -234,15 +217,8 @@ public partial class DocumentView : UserControl
             DocEditorNative.Select(found.Value.Start, found.Value.End);
     }
 
-    /// <summary>Phase 6: only the native RichEdit editor is ever
-    /// visible/focusable, in either view mode, as of the continuous-view
-    /// migration -- the old WPF editor stays in the tree (an HwndHost's
-    /// native child window is destroyed/recreated on visibility changes in
-    /// some WPF versions if actually removed from the tree) but is always
-    /// collapsed and never populated with real content.</summary>
     private void SetActiveEditorVisibility()
     {
-        DocEditor.Visibility       = Visibility.Collapsed;
         DocEditorNative.Visibility = _showText ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -15,7 +15,6 @@ using System.Windows.Input;
 using Microsoft.Win32;
 using ScanMaster.App.Controls;
 using ScanMaster.App.Dialogs;
-using ScanMaster.App.Editor;
 using ScanMaster.App.Views;
 using ScanMaster.App.Input;
 using ScanMaster.App.Printing;
@@ -718,9 +717,6 @@ public partial class MainWindow : Window
 
     private DocumentView? ActiveView
         => DocumentTabs.SelectedContent as DocumentView;
-
-    private ScanMasterRichTextBox? ActiveEditor
-        => ActiveView?.Editor;
 
     private DocumentModel? ActiveModel
         => ActiveView?.Model;
@@ -1439,15 +1435,10 @@ public partial class MainWindow : Window
     {
         var view = new DocumentView(model);
         view.SetContinuous(MenuContinuous.IsChecked);
-        view.Editor.SelectionChanged += Editor_SelectionChanged;
-        view.Editor.TextChanged      += Editor_TextChanged;
-        // Editor_KeyDown (old-editor autocorrect via _autocorrect.CheckAndApply)
-        // is NOT wired to the native editor -- superseded, not unported: the
-        // native editor already runs its own autocorrect check inside
+        // The native editor runs its own autocorrect check inside
         // TranslateAcceleratorCore, driven by the AutocorrectRules property
-        // set further down in this method.
+        // set further down in this method -- no separate KeyDown wiring needed.
         view.NativeEditor.NavigationKeyPressed += () => Editor_SpeechNavKeyDown(view.NativeEditor);
-        view.Editor.ContextMenu       = BuildEditorContextMenu(view.Editor);
         view.NativeEditor.ContextMenu = BuildNativeEditorContextMenu(view.NativeEditor);
 
         // Phase 6: the native editor has no TextChanged equivalent (see
@@ -1495,8 +1486,6 @@ public partial class MainWindow : Window
         RefreshPageSidebar();
 
         var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
-        var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
-        view.Editor.SetLiveSpellCheck(on, bcp47);
         view.NativeEditor.SetLiveSpellCheck(on);
 
         view.NativeEditor.AutocorrectRules =
@@ -1752,7 +1741,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Walks the visual + logical tree from the currently focused
-    /// element upward, looking for a <see cref="ScanMasterRichTextBox"/>.
+    /// element upward, looking for the native <see cref="Editor.RichEdit.ScanMasterRichEditBox"/>.
     /// Used by <see cref="MainWindow_PreviewKeyDown"/> to decide whether Tab
     /// should be blocked (non-editor panes) or let through (editor, where
     /// Tab inserts a tab stop).</summary>
@@ -1761,7 +1750,7 @@ public partial class MainWindow : Window
         var current = Keyboard.FocusedElement as DependencyObject;
         while (current is not null)
         {
-            if (current is ScanMasterRichTextBox or Editor.RichEdit.ScanMasterRichEditBox) return true;
+            if (current is Editor.RichEdit.ScanMasterRichEditBox) return true;
             current = System.Windows.Media.VisualTreeHelper.GetParent(current)
                    ?? LogicalTreeHelper.GetParent(current);
         }
@@ -2374,14 +2363,10 @@ public partial class MainWindow : Window
     /// open editor. Driven by prefs.spell_as_you_type and prefs.spell_lang.</summary>
     private void ApplyLiveSpellCheckToAllEditors()
     {
-        var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
-        var bcp47 = ScanMaster.Core.Lang.LangTags.ToBcp47(_prefs.GetSetting("prefs.spell_lang") ?? "en");
+        var on = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
         foreach (var obj in DocumentTabs.Items)
             if (obj is TabItem { Content: DocumentView dv })
-            {
-                dv.Editor.SetLiveSpellCheck(on, bcp47);
                 dv.NativeEditor.SetLiveSpellCheck(on);
-            }
     }
 
     /// <summary>Phase 6: wires AutocorrectManager's rules into the native
@@ -2429,163 +2414,6 @@ public partial class MainWindow : Window
                 : editor.GetWordAt(selStart)?.Text;
         }
         ShowAutocorrect(string.IsNullOrWhiteSpace(trigger) ? null : trigger);
-    }
-
-    // Builds a fresh context menu for an editor: standard edit commands, AutoCorrect
-    // entries, and the SAPI Tags submenu. A new instance is required per editor — a
-    // single ContextMenu can't be shared across multiple tab editors. Opens on
-    // right-click and on Shift+F10 / the Apps key (WPF handles both for ContextMenu).
-    private System.Windows.Controls.ContextMenu BuildEditorContextMenu(ScanMasterRichTextBox editor)
-    {
-        var menu = new System.Windows.Controls.ContextMenu();
-        AutomationProperties.SetName(menu, "Editor context menu");
-
-        // Standard editing items. We *do not* use `Command = ApplicationCommands.X`
-        // because WPF then sets `IsEnabled = false` whenever CanExecute is
-        // false, and NVDA's menu navigation in some configurations skips
-        // disabled items entirely — users reported Cut/Copy/Paste being
-        // silently unreachable when there was nothing to act on. Instead
-        // we keep every item enabled, use Click handlers that probe the
-        // underlying RoutedCommand for safety, and let the keyboard
-        // shortcuts (Ctrl+X/C/V, Ctrl+Z/Y, Ctrl+A) provide the no-op
-        // behaviour for the "nothing to act on" case.
-        MenuItem StdEdit(string header, RoutedUICommand command, string name)
-        {
-            var mi = new MenuItem { Header = header, IsEnabled = true };
-            AutomationProperties.SetName(mi, name);
-            mi.Click += (_, _) =>
-            {
-                if (command.CanExecute(null, editor))
-                    command.Execute(null, editor);
-            };
-            return mi;
-        }
-        MenuItem Action(string header, RoutedEventHandler onClick, string name)
-        {
-            var mi = new MenuItem { Header = header };
-            mi.Click += onClick;
-            AutomationProperties.SetName(mi, name);
-            return mi;
-        }
-
-        menu.Items.Add(StdEdit("_Undo",       ApplicationCommands.Undo,      "Undo"));
-        menu.Items.Add(StdEdit("_Redo",       ApplicationCommands.Redo,      "Redo"));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(StdEdit("Cu_t",        ApplicationCommands.Cut,       "Cut"));
-        menu.Items.Add(StdEdit("_Copy",       ApplicationCommands.Copy,      "Copy"));
-        menu.Items.Add(StdEdit("_Paste",      ApplicationCommands.Paste,     "Paste"));
-        menu.Items.Add(StdEdit("Select _All", ApplicationCommands.SelectAll, "Select all"));
-        menu.Items.Add(new Separator());
-
-        var addSel = Action("_Add selection to AutoCorrect…",
-            (_, _) => ShowAutocorrect(editor.Selection?.Text?.Trim() is { Length: > 0 } s ? s : null),
-            "Add selection to AutoCorrect");
-        menu.Items.Add(addSel);
-        menu.Items.Add(Action("AutoCorrect _Options…", (_, _) => ShowAutocorrect(), "AutoCorrect options"));
-        menu.Items.Add(new Separator());
-
-        // Styles submenu - lists every style in the active document.
-        // We capture the editor selection on menu open so it survives the
-        // right-click + menu navigation; we restore the captured range
-        // before applying the style.
-        var stylesSub = new MenuItem { Header = "St_yles" };
-        AutomationProperties.SetName(stylesSub, "Styles submenu");
-        // WPF needs at least one item for the submenu indicator to show and for
-        // SubmenuOpened to fire reliably.
-        stylesSub.Items.Add(new MenuItem { Header = "(Loading…)", IsEnabled = false });
-
-        // Captured at ContextMenuOpening time, well before any caret motion
-        // a sub-menu click could cause.
-        TextPointer? selStart = null;
-        TextPointer? selEnd = null;
-        editor.ContextMenuOpening += (_, _) =>
-        {
-            try
-            {
-                if (editor.Selection is { IsEmpty: false } sel)
-                {
-                    selStart = sel.Start;
-                    selEnd   = sel.End;
-                }
-                else { selStart = selEnd = editor.CaretPosition; }
-            }
-            catch { selStart = selEnd = null; }
-        };
-
-        stylesSub.SubmenuOpened += (_, _) =>
-        {
-            stylesSub.Items.Clear();
-            var model = ActiveModel;
-            if (model is null) { stylesSub.Items.Add(new MenuItem { Header = "(No document)", IsEnabled = false }); return; }
-            var names = model.Dom.Styles.Keys
-                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            if (names.Count == 0)
-            {
-                stylesSub.Items.Add(new MenuItem { Header = "(No styles)", IsEnabled = false });
-                return;
-            }
-            foreach (var name in names)
-            {
-                var captured = name;
-                var mi = new MenuItem { Header = name };
-                AutomationProperties.SetName(mi, "Apply style " + name);
-                if (_keyboard is not null)
-                    mi.InputGestureText = ChordToDisplay(_keyboard.GetChord("style." + name));
-                mi.Click += (_, _) =>
-                {
-                    // Defer until after the menu has fully closed and focus has
-                    // returned to the editor.
-                    editor.Dispatcher.BeginInvoke(new Action(() =>
-                    {
-                        try
-                        {
-                            editor.Focus();
-                            if (selStart is not null && selEnd is not null)
-                                editor.Selection.Select(selStart, selEnd);
-                        }
-                        catch { }
-                        ApplyNamedStyle(captured);
-                    }), System.Windows.Threading.DispatcherPriority.Input);
-                };
-                stylesSub.Items.Add(mi);
-            }
-        };
-        menu.Items.Add(stylesSub);
-        menu.Items.Add(new Separator());
-
-        var sapi = new MenuItem { Header = "S_API Tags" };
-        AutomationProperties.SetName(sapi, "SAPI tags submenu");
-        sapi.Items.Add(Action("_Voice…",     SapiVoice_Click,    "Insert SAPI voice tag"));
-        sapi.Items.Add(Action("_Rate…",      SapiRate_Click,     "Insert SAPI rate tag"));
-        sapi.Items.Add(Action("V_olume…",    SapiVolume_Click,   "Insert SAPI volume tag"));
-        sapi.Items.Add(Action("_Pitch…",     SapiPitch_Click,    "Insert SAPI pitch tag"));
-        sapi.Items.Add(Action("_Silence…",   SapiSilence_Click,  "Insert SAPI silence tag"));
-        sapi.Items.Add(Action("_Emphasis…",  SapiEmphasis_Click, "Insert SAPI emphasis tag"));
-        sapi.Items.Add(Action("Spell _Out…", SapiSpell_Click,    "Insert SAPI spell-out tag"));
-        sapi.Items.Add(new Separator());
-        sapi.Items.Add(Action("Rate (_Absolute)…",   SapiRateAbs_Click,   "Insert SAPI absolute rate tag"));
-        sapi.Items.Add(Action("Pitch (Absolu_te)…",  SapiPitchAbs_Click,  "Insert SAPI absolute pitch tag"));
-        sapi.Items.Add(Action("Vo_lume (Relative)…", SapiVolumeRel_Click, "Insert SAPI relative volume tag"));
-        menu.Items.Add(sapi);
-
-        // Phase 6 (Tier 2): "Describe Image with AI" removed from THIS
-        // (old-editor) context menu -- this menu never actually opens for
-        // real users any more (the old editor is permanently hidden/
-        // unfocused since the continuous-view migration), and the feature
-        // now lives on the native editor via the Format menu's
-        // DescribeImageCommand instead. Enable "Add selection" only when
-        // there is a selection at open time.
-        menu.Opened += (_, _) =>
-        {
-            addSel.IsEnabled = editor.Selection?.IsEmpty == false;
-        };
-
-        // Inject Word-style spelling suggestions (with offline meanings) at the top
-        // each time the menu opens over a misspelled word.
-        editor.ContextMenuOpening += (_, args) => InjectSpellingSuggestions(editor, menu, args);
-
-        return menu;
     }
 
     // Phase 6: native-editor context menu. Deliberately smaller than
@@ -2813,196 +2641,6 @@ public partial class MainWindow : Window
     }
 
     private const string SpellDynamicTag = "__spellDynamic__";
-
-    /// <summary>Rebuilds the dynamic spelling + thesaurus section of an editor's
-    /// context menu based on the word at the right-click point (or the caret
-    /// for the Apps key / Shift+F10). Two sections are surfaced:
-    /// <list type="bullet">
-    /// <item>If the word is misspelled (WPF's native spelling error matches the
-    /// on-screen squiggle): Hunspell suggestions, each annotated with the
-    /// WordNet "short meaning"; plus an Ignore-All entry.</item>
-    /// <item>If WordNet has an entry for the word at the cursor (whether or
-    /// not it's misspelled): a Synonyms submenu and an Antonyms submenu — up
-    /// to 15 each — that replace the word on click, plus a Thesaurus… launcher
-    /// that opens the full Dictionary dialog for richer browsing.</item>
-    /// </list></summary>
-    private void InjectSpellingSuggestions(ScanMasterRichTextBox editor,
-        System.Windows.Controls.ContextMenu menu, ContextMenuEventArgs args)
-    {
-        // Remove any spelling / thesaurus items added on a previous open.
-        for (int i = menu.Items.Count - 1; i >= 0; i--)
-            if (menu.Items[i] is FrameworkElement fe && (fe.Tag as string) == SpellDynamicTag)
-                menu.Items.RemoveAt(i);
-
-        // Resolve the target text position: mouse point for right-click, caret for keyboard.
-        TextPointer? pos = null;
-        if (args.CursorLeft >= 0 && args.CursorTop >= 0)
-            pos = editor.GetPositionFromPoint(new Point(args.CursorLeft, args.CursorTop), true);
-        pos ??= editor.CaretPosition;
-        if (pos is null) return;
-
-        int insert = 0;
-
-        // ── 1. Spelling suggestions for a misspelled word ──────────────────
-        var error = editor.GetSpellingError(pos)
-                    ?? (pos.GetNextContextPosition(LogicalDirection.Backward) is { } p2
-                        ? editor.GetSpellingError(p2) : null);
-        if (error is not null)
-        {
-            var suggestions = error.Suggestions.ToList();
-            if (suggestions.Count == 0)
-            {
-                var none = new MenuItem { Header = "(No spelling suggestions)", IsEnabled = false, Tag = SpellDynamicTag };
-                AutomationProperties.SetName(none, "No spelling suggestions");
-                menu.Items.Insert(insert++, none);
-            }
-            else
-            {
-                foreach (var s in suggestions)
-                {
-                    var meaning = _definitions.ShortMeaning(s);
-                    var mi = new MenuItem
-                    {
-                        Header = meaning is null ? s : $"{s}  —  {meaning}",
-                        Tag    = SpellDynamicTag,
-                    };
-                    AutomationProperties.SetName(mi, meaning is null ? s : $"{s}, {meaning}");
-                    var choice = s;
-                    mi.Click += (_, _) => error.Correct(choice);
-                    menu.Items.Insert(insert++, mi);
-                }
-            }
-
-            var ignoreAll = new MenuItem
-            {
-                Header = "_Ignore All",
-                Command = EditingCommands.IgnoreSpellingError,
-                CommandTarget = editor,
-                Tag = SpellDynamicTag,
-            };
-            AutomationProperties.SetName(ignoreAll, "Ignore all");
-            menu.Items.Insert(insert++, ignoreAll);
-
-            menu.Items.Insert(insert++, new Separator { Tag = SpellDynamicTag });
-        }
-
-        // ── 2. Thesaurus (Synonyms / Antonyms) for the word at cursor ──────
-        // Runs whether or not the word is misspelled — useful for picking an
-        // alternative phrasing on a perfectly-spelled word. Capped at 15 per
-        // list so the submenu stays scannable; the full set is in the
-        // Thesaurus… dialog item below.
-        if (_wordNet.Available)
-        {
-            var range = GetWordRangeAt(pos);
-            if (range is not null && !string.IsNullOrWhiteSpace(range.Text))
-            {
-                var wordRange = range;
-                var word = wordRange.Text;
-                var entry = _wordNet.Lookup(word);
-                if (entry is not null)
-                {
-                    insert = AddThesaurusSubmenu(menu, insert, "Synony_ms",
-                        entry.Senses.SelectMany(s => s.Synonyms)
-                                    .Where(w => !string.Equals(w, word, StringComparison.OrdinalIgnoreCase)),
-                        wordRange, editor);
-                    insert = AddThesaurusSubmenu(menu, insert, "Anton_yms",
-                        entry.Senses.SelectMany(s => s.Antonyms),
-                        wordRange, editor);
-
-                    var thesaurusLauncher = new MenuItem
-                    {
-                        Header = $"_Thesaurus for \"{word}\"…",
-                        Tag    = SpellDynamicTag,
-                    };
-                    AutomationProperties.SetName(thesaurusLauncher,
-                        $"Open Thesaurus for {word}");
-                    var lookupWord = word;
-                    thesaurusLauncher.Click += (_, _) =>
-                        Dialogs.DictionaryDialog.Show(this, lookupWord, onInsert: InsertWordAtCaret, prefs: _prefs);
-                    menu.Items.Insert(insert++, thesaurusLauncher);
-
-                    menu.Items.Insert(insert, new Separator { Tag = SpellDynamicTag });
-                }
-            }
-        }
-    }
-
-    /// <summary>Builds a synonyms / antonyms submenu (capped at 15 entries,
-    /// deduplicated case-insensitively, underscores replaced with spaces for
-    /// readability) and inserts it at the given position. Returns the next
-    /// insert index. Returns the original index unchanged when there are no
-    /// candidate words — avoids an empty "Synonyms" submenu cluttering the
-    /// menu.</summary>
-    private int AddThesaurusSubmenu(System.Windows.Controls.ContextMenu menu,
-        int insertAt, string header, IEnumerable<string> candidates,
-        TextRange wordRange, ScanMasterRichTextBox editor)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var items = new List<string>();
-        foreach (var raw in candidates)
-        {
-            var clean = raw.Replace('_', ' ').Trim();
-            if (clean.Length == 0) continue;
-            if (seen.Add(clean)) items.Add(clean);
-            if (items.Count >= 15) break;
-        }
-        if (items.Count == 0) return insertAt;
-
-        var sub = new MenuItem { Header = header, Tag = SpellDynamicTag };
-        AutomationProperties.SetName(sub,
-            $"{header.Replace("_", "")}, {items.Count} item{(items.Count == 1 ? "" : "s")}");
-        foreach (var word in items)
-        {
-            var mi = new MenuItem { Header = word };
-            AutomationProperties.SetName(mi, word);
-            var replacement = word;
-            mi.Click += (_, _) =>
-            {
-                wordRange.Text = replacement;
-                editor.Focus();
-            };
-            sub.Items.Add(mi);
-        }
-        menu.Items.Insert(insertAt, sub);
-        return insertAt + 1;
-    }
-
-    /// <summary>Returns the TextRange covering the word that contains
-    /// <paramref name="pos"/>, or null when the position isn't inside a word.
-    /// Word characters are letters, digits, apostrophe, and hyphen — matching
-    /// what users expect (so "don't" and "well-known" are single words).</summary>
-    private static TextRange? GetWordRangeAt(TextPointer pos)
-    {
-        static bool IsWordChar(char c)
-            => char.IsLetterOrDigit(c) || c == '\'' || c == '-' || c == '’';
-
-        // Walk left to find word start. Step one character at a time using
-        // forward-direction text reads (the TextRange between adjacent
-        // pointers carries the visible character).
-        var start = pos;
-        while (true)
-        {
-            var prev = start.GetPositionAtOffset(-1, LogicalDirection.Backward);
-            if (prev is null) break;
-            var ch = new TextRange(prev, start).Text;
-            if (ch.Length == 0 || !IsWordChar(ch[0])) break;
-            start = prev;
-        }
-
-        var end = pos;
-        while (true)
-        {
-            var next = end.GetPositionAtOffset(1, LogicalDirection.Forward);
-            if (next is null) break;
-            var ch = new TextRange(end, next).Text;
-            if (ch.Length == 0 || !IsWordChar(ch[0])) break;
-            end = next;
-        }
-
-        if (start.CompareTo(end) >= 0) return null;
-        var range = new TextRange(start, end);
-        return string.IsNullOrWhiteSpace(range.Text) ? null : range;
-    }
 
     private void ShowSpeechSettings()
     {
@@ -4429,10 +4067,10 @@ public partial class MainWindow : Window
         // F6 owns pane switching. Block Tab / Shift+Tab from ESCAPING the
         // current pane in every non-editor pane — the user must press F6 to
         // move between the page sidebar, editor, scrollbar, outline, styles
-        // pane, toolbar, and status bar. Editor is exempt: Tab there inserts
-        // a tab stop (handled in ScanMasterRichTextBox.OnPreviewKeyDown,
-        // which fires AFTER this tunnel handler when focus is inside the
-        // editor — we deliberately let it through by not marking Handled).
+        // pane, toolbar, and status bar. Editor is exempt: the native
+        // editor's own TranslateAcceleratorCore never re-dispatches Tab into
+        // the RichEdit buffer (unlike other keys), so letting Tab through
+        // here (not marking Handled) lets normal WPF focus navigation apply.
         if (e.Key == Key.Tab && !IsFocusInsideEditor())
         {
             e.Handled = true;
@@ -4842,13 +4480,6 @@ public partial class MainWindow : Window
             System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
-    private void Editor_SelectionChanged(object sender, RoutedEventArgs e)
-    {
-        UpdateLineColumn();
-        if (ActiveView is null) return;
-        UpdateStyleCombo(GetActiveEditorStyleName());
-    }
-
     /// <summary>Updates the status bar's line/column indicator from the
     /// caret. Native-editor port: RichEdit paragraphs (delimited by '\r')
     /// stand in for "line" the same way the rest of this pass approximates
@@ -4872,17 +4503,6 @@ public partial class MainWindow : Window
 
         int col = caret - lineStart + 1;
         StatusLineCol.Text = $"Line {line}, Col {col}";
-    }
-
-    private void Editor_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        // Do not mark dirty for TextChanged events fired by programmatic page
-        // loads (LoadCurrentPage, NavigateToPage).  Only user typing should dirty
-        // the document.  DocumentView.IsLoadingPage is true during those loads.
-        if (ActiveView?.IsLoadingPage != true)
-            ActiveModel?.MarkDirty();
-        UpdateTitle();
-        UpdateWordCountStatus();
     }
 
     /// <summary>Updates the status-bar word count from the active editor's
@@ -6064,12 +5684,6 @@ public partial class MainWindow : Window
                 StatusFile.Text = $"Speech error: {ex.Message}";
             }
         });
-    }
-
-    private void Editor_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (_prefs.GetSettingBool("prefs.autocorrect_enabled", true) && sender is ScanMasterRichTextBox rtb)
-            _autocorrect.CheckAndApply(rtb, e);
     }
 
     /// <summary>Interrupts speech and restarts it from the new caret when

@@ -1,10 +1,10 @@
-<!-- Named paragraph styles for the ScanMaster document editor.
+<!-- Named paragraph styles for ScanMaster documents.
      Each style is keyed by the style name string used in Block.Style.
-     These are applied programmatically by ScanMasterRichTextBox.LoadPage().
-
-     Important: FlowDocument styles are applied as ParagraphStyle on each
-     Paragraph element, which drives the WYSIWYG rendering AND is the hook
-     used by the custom AutomationPeer to announce heading levels to NVDA/JAWS. -->
+     The native RichEdit editor renders formatting directly via TOM, not
+     through this dictionary. As of the Phase 7 cleanup, this dictionary's
+     only consumer is DocumentPrinter/PrintPreviewDialog (Printing/), which
+     still builds a real WPF FlowDocument for print/preview output and
+     applies these as ParagraphStyle on each Paragraph element. -->
 <ResourceDictionary
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
