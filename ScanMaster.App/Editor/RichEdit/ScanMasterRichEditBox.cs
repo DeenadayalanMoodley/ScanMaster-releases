@@ -359,10 +359,39 @@ public sealed class ScanMasterRichEditBox : HwndHost
         {
             var hdr = Marshal.PtrToStructure<NativeMethods.NMHDR>(lParam);
             if (hdr.hwndFrom == _richEditHwnd && hdr.code == NativeMethods.EN_SELCHANGE)
+            {
                 SelectionChanged?.Invoke();
+                RaiseUiaSelectionChanged();
+            }
         }
 
         return NativeMethods.CallWindowProc(_origParentWndProc, hWnd, msg, wParam, lParam);
+    }
+
+    /// <summary>Real fix for an NVDA regression found during the Phase 4
+    /// sweep: NVDA's own caret tracking would silently stop following the
+    /// insertion point during Say-All (recoverable only by moving focus
+    /// away and back) even though <see cref="SelectionChanged"/> itself
+    /// fires correctly on every EN_SELCHANGE. Root cause: this control's
+    /// custom UIA provider (Phase 3) never actually told AT clients the
+    /// selection changed -- EN_SELCHANGE only drives OUR OWN event, it does
+    /// not automatically translate into a UIA notification. Per Microsoft's
+    /// own documented contract for custom text providers, a provider must
+    /// explicitly raise TextPatternIdentifiers.TextSelectionChangedEvent
+    /// whenever the selection moves, including PROGRAMMATIC moves like the
+    /// Say-All highlighter's per-word Select() calls (MainWindow.
+    /// OnNativeWordBoundary) -- those never went through real keyboard
+    /// input, which is likely why NVDA's caret tracking could keep working
+    /// for a while via some other incidental signal before drifting out of
+    /// sync. Guarded on ClientsAreListening (cheap, avoids the marshaling
+    /// cost when no AT client is attached) and on _uiaProvider being
+    /// non-null (only created lazily on the first real WM_GETOBJECT).</summary>
+    private void RaiseUiaSelectionChanged()
+    {
+        if (_uiaProvider is null || !AutomationInteropProvider.ClientsAreListening) return;
+        AutomationInteropProvider.RaiseAutomationEvent(
+            TextPatternIdentifiers.TextSelectionChangedEvent, _uiaProvider,
+            new AutomationEventArgs(TextPatternIdentifiers.TextSelectionChangedEvent));
     }
 
     protected override void OnWindowPositionChanged(System.Windows.Rect rcBoundingBox)
@@ -480,6 +509,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// it can never be an autocorrect trigger in this architecture.</summary>
     private const int VK_SPACE  = 0x20;
     private const int VK_RETURN = 0x0D;
+    private const int VK_MENU   = 0x12; // Alt
 
     /// <summary>Set by the host app (mirrors how the old WPF editor was
     /// externally wired to an AutocorrectManager instance) -- this control
@@ -552,6 +582,21 @@ public sealed class ScanMasterRichEditBox : HwndHost
         int vk = (int)msg.wParam;
 
         if (isKeyDown && vk == VK_TAB) return false;
+
+        // Real fix for an NVDA-sweep regression: a bare Alt press/release
+        // (VK_MENU, no other key) is how Windows toggles menu-bar focus --
+        // that behavior lives in the TOP-LEVEL window's own handling of
+        // WM_SYSKEYUP(VK_MENU), not in RichEdit. Forwarding it to the
+        // native child via DispatchMessage below (as every other key does)
+        // and returning true tells WPF "this accelerator was handled,"
+        // which suppresses its own menu-activation entirely -- Alt alone
+        // then does nothing, and only Alt+<mnemonic> (which WPF's AccessKey
+        // system apparently still catches through a different path) opens a
+        // menu, landing focus IN the opened submenu rather than on the menu
+        // bar itself (hence needing an extra Escape to reach it normally).
+        // Checked for both down and up (msg.message isn't gated on
+        // isKeyDown here) since the real trigger is specifically the KEYUP.
+        if (vk == VK_MENU) return false;
 
         // Check-and-replace BEFORE forwarding the boundary keystroke itself,
         // same order as the old WPF AutocorrectManager.CheckAndApply (called
