@@ -47,6 +47,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
     private const int WM_KEYDOWN     = 0x0100;
     private const int WM_SYSKEYDOWN  = 0x0104;
     private const int WM_CONTEXTMENU = 0x007B;
+    private const int WM_SETFOCUS    = 0x0007;
     private const int VK_TAB         = 0x09;
 
     // TOM constants (tomConstants, tom.h) -- verified against Microsoft
@@ -383,15 +384,45 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// OnNativeWordBoundary) -- those never went through real keyboard
     /// input, which is likely why NVDA's caret tracking could keep working
     /// for a while via some other incidental signal before drifting out of
-    /// sync. Guarded on ClientsAreListening (cheap, avoids the marshaling
-    /// cost when no AT client is attached) and on _uiaProvider being
-    /// non-null (only created lazily on the first real WM_GETOBJECT).</summary>
+    /// sync. Eagerly creates _uiaProvider if it doesn't exist yet (same
+    /// reasoning as RaiseUiaFocusChanged below -- don't depend on WM_GETOBJECT
+    /// having already happened), then guards on ClientsAreListening (cheap,
+    /// avoids the marshaling cost when no AT client is attached).</summary>
     private void RaiseUiaSelectionChanged()
     {
-        if (_uiaProvider is null || !AutomationInteropProvider.ClientsAreListening) return;
+        if (_richEditHwnd == IntPtr.Zero || !AutomationInteropProvider.ClientsAreListening) return;
+        _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
         AutomationInteropProvider.RaiseAutomationEvent(
             TextPatternIdentifiers.TextSelectionChangedEvent, _uiaProvider,
             new AutomationEventArgs(TextPatternIdentifiers.TextSelectionChangedEvent));
+    }
+
+    /// <summary>Real fix for another NVDA-sweep regression: right after
+    /// ScanMaster starts, NVDA would not track the caret in the editor at
+    /// all until focus was moved away and back manually. The native child
+    /// DOES receive real Win32 focus on startup (see GotFocus's SetFocus
+    /// call in the constructor), but nothing ever told UI Automation
+    /// clients that THIS element became focused -- a custom server-side
+    /// provider must explicitly raise
+    /// AutomationElementIdentifiers.AutomationFocusChangedEvent itself;
+    /// WM_SETFOCUS on the raw HWND doesn't automatically translate into a
+    /// UIA focus notification for a custom provider the way it does for a
+    /// standard control. This also explains why moving focus away and back
+    /// "fixed" it: landing on an ordinary WPF element (the status bar) did
+    /// raise a real focus event there, and if that was the FIRST real UIA
+    /// query NVDA ever made against this window, _uiaProvider might not
+    /// even have existed yet when the editor first tried to report
+    /// selection changes -- eagerly creating it here (rather than only in
+    /// WM_GETOBJECT) closes that chicken-and-egg gap directly instead of
+    /// relying on it being created as a side effect of something else.</summary>
+    private void RaiseUiaFocusChanged()
+    {
+        if (_richEditHwnd == IntPtr.Zero) return;
+        _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
+        if (!AutomationInteropProvider.ClientsAreListening) return;
+        AutomationInteropProvider.RaiseAutomationEvent(
+            AutomationElementIdentifiers.AutomationFocusChangedEvent, _uiaProvider,
+            new AutomationEventArgs(AutomationElementIdentifiers.AutomationFocusChangedEvent));
     }
 
     protected override void OnWindowPositionChanged(System.Windows.Rect rcBoundingBox)
@@ -406,6 +437,23 @@ public sealed class ScanMasterRichEditBox : HwndHost
     {
         if (msg == WM_LBUTTONDOWN && _richEditHwnd != IntPtr.Zero)
             NativeMethods.SetFocus(_richEditHwnd);
+
+        // Same class of bug as RaiseUiaSelectionChanged, at focus time
+        // instead of selection-change time: NVDA reported not tracking the
+        // caret at all right after ScanMaster starts, only recovering once
+        // focus was moved away and back manually. The native child DOES
+        // receive real Win32 focus on startup (GotFocus's SetFocus call
+        // below fires), but nothing ever told UI Automation clients THIS
+        // element became focused -- WM_SETFOCUS on a raw HWND with a custom
+        // server-side provider doesn't automatically translate into a UIA
+        // focus notification the way it does for standard controls; per
+        // Microsoft's documented contract, a custom provider must raise
+        // AutomationElementIdentifiers.AutomationFocusChangedEvent itself.
+        // Moving focus away and back "fixed" it because THAT focus change
+        // (landing on a standard WPF/status-bar element) properly raised a
+        // real focus event, resyncing NVDA's tracking as a side effect.
+        if (msg == WM_SETFOCUS)
+            RaiseUiaFocusChanged();
 
         if (msg == WM_CONTEXTMENU)
         {
