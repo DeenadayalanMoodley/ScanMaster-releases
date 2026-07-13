@@ -33,6 +33,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Interop;
 using ScanMaster.App.Editor.RichEdit.Interop;
@@ -418,6 +419,36 @@ public sealed class ScanMasterRichEditBox : HwndHost
         if (_richEditHwnd == IntPtr.Zero) return;
         _uiaProvider ??= new Uia.ScanMasterUiaRootProvider(this, _richEditHwnd);
     }
+
+    /// <summary>Real root cause of the NVDA-sweep startup focus regression,
+    /// found from the user's own NVDA Object Navigator investigation
+    /// (landing on a "pane" that had to be entered manually) after removing
+    /// AutomationProperties.Name alone wasn't enough. HwndHost's default
+    /// OnCreateAutomationPeer returns a real HwndHostAutomationPeer -- WPF's
+    /// own internal focus machinery automatically raises a real UIA
+    /// AutomationFocusChangedEvent through THAT peer every time .Focus() is
+    /// called on this element, regardless of what Win32-level focus
+    /// tracking or custom providers exist underneath. That peer reports
+    /// ControlType.Pane by default, exactly matching what NVDA announced.
+    /// So on every focus-in (startup, tab switch, F6 cycling, Open),
+    /// NVDA received a real, valid focus notification pointing at the
+    /// WPF Pane wrapper, not at this control's own native UIA provider --
+    /// explains why the earlier attempt to ADD a corrective focus event
+    /// pointing at the native provider made things worse rather than
+    /// better: it created two competing, racing focus notifications
+    /// instead of removing the wrong one. Returning null here means WPF
+    /// never creates that peer at all, so it has nothing to raise its own
+    /// focus event through -- UI Automation navigation and focus-tracking
+    /// are then forced through the REAL native window hierarchy (_richEditHwnd
+    /// is a genuine child HWND, created via CreateWindowEx in
+    /// BuildWindowCore, not a WPF-visual-tree fiction), landing correctly
+    /// on this control's own custom provider. Confirmed safe to remove:
+    /// WPF's actual keyboard-focus mechanics (Focus()/FocusManager,
+    /// TabIntoCore, F6 pane cycling) operate independently of automation
+    /// peers -- peers exist purely for accessibility exposure, so removing
+    /// this one cannot affect real focus behavior, only what an AT client
+    /// is told about it.</summary>
+    protected override AutomationPeer OnCreateAutomationPeer() => null!;
 
     protected override void OnWindowPositionChanged(System.Windows.Rect rcBoundingBox)
     {
