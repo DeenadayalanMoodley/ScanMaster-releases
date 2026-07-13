@@ -5,6 +5,51 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.19.0] - 2026-07-13
+
+### Changed
+
+- **The document editor is now a native RICHEDIT50W (msftedit.dll) control,
+  replacing WPF's `RichTextBox`/`FlowDocument` entirely.** This is the
+  editor's core text-rendering rewrite referenced as a "follow-up" in
+  2.18.2's style-announcement note. It fixes two long-standing, architecture-
+  level limitations that could not be patched around in the old editor:
+  - **Real `StyleName` UIA exposure.** NVDA's own "Report style" setting can
+    now gate named-style announcements directly, instead of the old
+    caret-driven manual notification workaround (which always announced,
+    ignoring that setting because WPF's `RichTextBox` had no extension point
+    for a custom `UIA_StyleNameAttributeId`).
+  - **Huge-document performance.** A 700-page/150,000-block document that
+    took the old `FlowDocument`-based editor several minutes to load now
+    loads in about 3 seconds. The huge-document auto-downgrade-to-single-page
+    workaround is removed; continuous mode handles documents of any size.
+  - Feature parity was carried across for formatting (bold/italic/underline/
+    strikethrough/color/highlight/font/heading levels/named paragraph
+    styles/alignment/indents), images (insert, alt text), tables, footnotes/
+    endnotes, lists, page breaks, Find/Replace, Autocorrect, Spell Check,
+    Grammar Check, Say-All speech with per-style voice profiles, and
+    Accessibility Templates (Low Vision/Dyslexia/High Contrast/Screen
+    Reader) — the last of these is now a real, undoable formatting edit
+    rather than a purely cosmetic view setting, since RichEdit has no
+    view-only font/color concept the way `FlowDocument` did.
+  - The old `ScanMasterRichTextBox`/`RichTextBox` editor and its automation
+    peer have been removed from the codebase entirely.
+
+### Fixed
+
+- Character-run formatting (strikethrough, text color, highlight, custom
+  font/size) is now preserved on load and save — previously silently
+  dropped, which was a real risk for documents imported from DOCX with
+  colored or highlighted text.
+- Several editor-adjacent commands (heading-level navigation, quoted-text
+  navigation, Go To Line, Sort Lines, Insert Comment, F6 pane cycling to the
+  editor, and keyboard focus after opening/appending a document) are fixed;
+  each had silently stopped working during the editor migration.
+- Named character/linked styles can be applied again (previously blocked
+  with a "not supported yet" message); the style's formatting is applied
+  directly, though — unlike paragraph styles — the style's name itself
+  doesn't survive a save/reload, only its visual effect.
+
 ## [2.18.2] - 2026-07-11
 
 ### Fixed
