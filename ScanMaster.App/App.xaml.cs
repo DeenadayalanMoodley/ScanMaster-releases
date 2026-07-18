@@ -140,17 +140,53 @@ public partial class App : Application
                 // actually landed anywhere, and focus was observed (via
                 // Accessibility Insights) still pointing at the just-closed
                 // splash screen window. Re-assert focus here, now that
-                // Show()/Activate() have genuinely happened -- once
-                // synchronously, and once more deferred a dispatcher cycle
-                // as a safety net in case real OS-level focus transfer from
-                // the just-closed splash window hasn't fully settled by the
-                // time Activate() returns.
+                // Show()/Activate() have genuinely happened.
+                //
+                // Real bug found and fixed (Phase 8 NVDA sweep, focus-bug
+                // follow-up): this used to call FocusActiveEditor() TWICE --
+                // once synchronously "as a safety net", once more deferred a
+                // dispatcher cycle -- from back when FocusActiveEditor()
+                // itself was a plain, single Focus() call. It has since
+                // grown its OWN internal away-then-back sequence (see its
+                // doc comment: editor -> status bar -> deferred editor,
+                // replicating the user's own manual focus-recovery
+                // workaround). Calling that whole sequence twice raced two
+                // independent editor/statusbar/deferred-editor chains
+                // against each other, with no guarantee which one's final
+                // deferred re-focus actually won -- a real, concrete,
+                // structural cause for why initial focus could land
+                // somewhere unexpected (confirmed by the user: pressing Tab
+                // right after launch landed in the navigation treeview
+                // instead of moving normally from the editor, meaning
+                // something other than the editor already had focus).
+                // FocusActiveEditor()'s own internal deferred call already
+                // provides the "re-assert on a later cycle" safety net this
+                // outer duplicate existed for -- one call is correct.
                 main.FocusActiveEditor();
-                main.Dispatcher.BeginInvoke(new Action(main.FocusActiveEditor),
-                    System.Windows.Threading.DispatcherPriority.Input);
 
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 AppLogger.Info("App", "Startup complete");
+
+                // DISABLED again after the supervised diagnostic test (Phase
+                // 8 NVDA sweep, second incident, as promised in the comment
+                // this replaced -- never left enabled between sessions).
+                // Real progress this pass, not a repeat of the first
+                // incident's total failure: a precisely-timed debug log
+                // showed the Dispatcher-marshaling fix DOES work -- NVDA
+                // correctly announced 'heading level 1'/'style Heading 1'
+                // and cycled Heading 1-6/Normal/Quote correctly via the
+                // Style combo, the actual payoff of Phase 8a/8b. But the
+                // same log also showed a real, narrower problem: a handful
+                // of arrow-key presses produced NO speech and no
+                // corresponding "caret move detected"/"caret didn't move"
+                // DEBUG line at all -- NVDA's own event detection seemingly
+                // skipped checking those keystrokes entirely, intermittent
+                // and not yet explained. Do not re-enable until that
+                // intermittent silence is understood; see this file's git
+                // history for the full incident/log analysis and
+                // NvdaAppModuleInstaller's header comment for install-path
+                // details.
+                // _ = Task.Run(NvdaAppModuleInstaller.TryInstall);
 
                 // Background update check (once per 24h). Never blocks startup.
                 _ = Task.Run(async () =>

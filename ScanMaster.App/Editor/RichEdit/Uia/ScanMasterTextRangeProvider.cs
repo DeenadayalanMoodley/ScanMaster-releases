@@ -51,6 +51,23 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
     // correction, not a guess.
     private const int UiaStyleNameAttributeId = 40033;
 
+    // UIA_StyleIdAttributeId (40034) -- the OTHER attribute from the note
+    // above, which turned out to be needed after all, for a completely
+    // different reason: Phase 8a's first attempt exposed heading level via
+    // UIA_HeadingLevelPropertyId (an ELEMENT property, via
+    // GetEnclosingElement) and real NVDA testing confirmed that did NOT
+    // work. Root-caused by fetching NVDA's actual source this session
+    // (NVDAObjects/UIA/__init__.py's _getFormatFieldHeadings) rather than
+    // trusting a search-engine summary a second time: NVDA derives
+    // heading-level purely from this TEXT-RANGE attribute --
+    // StyleId_Heading1 (70001) through StyleId_Heading9 (70009), verified
+    // against Microsoft's own "Style Identifiers" doc page -- gated on the
+    // user's "report headings" document-formatting setting, exactly
+    // parallel to how StyleName is gated on "report style".
+    private const int UiaStyleIdAttributeId = 40034;
+    private const int StyleIdHeading1 = 70001;
+    private const int StyleIdNormal = 70012;
+
     // UIA_AnnotationTypesAttributeId (40031) and AnnotationType_Footnote
     // (60010) -- verified against Microsoft's own "Text Attribute
     // Identifiers" and "Annotation Type Identifiers" doc pages this
@@ -71,6 +88,30 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
         _                   => TomCharacter,
     };
 
+    // Real root-cause fix for the NVDA freeze/reading-failure incident this
+    // session (evidence: UIAHandler.getNearestWindowHandle hit a COM
+    // "Catastrophic failure" on NVDA's own background UIA worker thread,
+    // followed by a multi-second freeze-recovery). GetTextDocument() (in
+    // ScanMasterRichEditBox) obtains the TOM ITextDocument COM interface via
+    // SendMessage(EM_GETOLEINTERFACE) -- a raw COM pointer that is only
+    // safe to call on the thread/apartment that owns the RichEdit hwnd
+    // (ScanMaster's WPF UI/STA thread). Every method below used to call
+    // straight into that `dynamic`/IDispatch access with zero thread
+    // marshaling, but UIA server-side provider methods are called by the AT
+    // client (NVDA) from ITS OWN thread, not ours -- using a raw
+    // apartment-bound COM pointer cross-thread without marshaling is a
+    // textbook cause of exactly this kind of catastrophic-failure/freeze.
+    // Every method that touches TOM/`_owner`'s dynamic state now marshals
+    // onto the owning Dispatcher thread first.
+    private T OnUiThread<T>(Func<T> func) =>
+        _owner.Dispatcher.CheckAccess() ? func() : _owner.Dispatcher.Invoke(func);
+
+    private void OnUiThread(Action action)
+    {
+        if (_owner.Dispatcher.CheckAccess()) action();
+        else _owner.Dispatcher.Invoke(action);
+    }
+
     public ITextRangeProvider Clone() => new ScanMasterTextRangeProvider(_owner, _root, _start, _end);
 
     public bool Compare(ITextRangeProvider range) =>
@@ -85,14 +126,14 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
         return a.CompareTo(b);
     }
 
-    public void ExpandToEnclosingUnit(TextUnit unit)
+    public void ExpandToEnclosingUnit(TextUnit unit) => OnUiThread(() =>
     {
         dynamic textDoc = _owner.GetTextDocumentForUia();
         dynamic range = textDoc.Range(_start, _end);
         range.Expand(MapUnit(unit)); // Expand's [out,retval] delta becomes the dynamic call's return value -- discarded, not needed
         _start = (int)range.Start;
         _end = (int)range.End;
-    }
+    });
 
     // Not implemented -- attribute-based search would need to walk every
     // TOM character-format boundary in the document comparing against an
@@ -108,24 +149,46 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
     // the search itself, and backward search isn't implemented at all
     // (falls through to a forward search). Flagged, not a full
     // implementation.
-    public ITextRangeProvider? FindText(string text, bool backward, bool ignoreCase)
+    public ITextRangeProvider? FindText(string text, bool backward, bool ignoreCase) => OnUiThread(() =>
     {
         var match = _owner.FindNext(text, matchCase: !ignoreCase, wholeWord: false, useRegex: false,
             fromPosition: _start, wrapAround: false);
         if (match is null || match.Value.Start < _start || match.Value.End > _end) return null;
-        return new ScanMasterTextRangeProvider(_owner, _root, match.Value.Start, match.Value.End);
-    }
+        return (ITextRangeProvider?)new ScanMasterTextRangeProvider(_owner, _root, match.Value.Start, match.Value.End);
+    });
 
-    public object GetAttributeValue(int attributeId)
+    // Real root-cause fix (verified against NVDA's own source AND against
+    // dotnet/wpf's own TextPatternIdentifiers.cs this session): every
+    // attribute below MUST report TextPatternIdentifiers.MixedAttributeValue
+    // when it varies across [_start, _end), not just answer using the value
+    // at _start. NVDA's very first formatted-read call queries the attribute
+    // over the WHOLE DOCUMENT range; if that doesn't come back "mixed",
+    // NVDA never subdivides to discover per-paragraph boundaries at all --
+    // this is very likely why StyleName announcement was already broken
+    // before this session, and why the first UIA_StyleIdAttributeId
+    // (heading) attempt didn't work either. See GetHeadingLevelForUia's own
+    // header comment in ScanMasterRichEditBox.cs for the full story.
+    public object GetAttributeValue(int attributeId) => OnUiThread(() =>
     {
         if (attributeId == UiaStyleNameAttributeId)
-            return _owner.GetStyleNameForUia(_start);
+            return _owner.GetStyleNameForUiaRange(_start, _end) ?? (object)TextPatternIdentifiers.MixedAttributeValue;
         if (attributeId == UiaAnnotationTypesAttributeId)
             return _owner.IsRangeSuperscriptForUia(_start, _end)
                 ? new int[] { AnnotationTypeFootnote }
                 : Array.Empty<int>();
+        if (attributeId == UiaStyleIdAttributeId)
+        {
+            int? headingLevel = _owner.GetHeadingLevelForUia(_start, _end);
+            if (headingLevel is null) return TextPatternIdentifiers.MixedAttributeValue;
+            return headingLevel > 0 ? StyleIdHeading1 + (headingLevel.Value - 1) : StyleIdNormal;
+        }
+        if (attributeId == TextPatternIdentifiers.CultureAttribute.Id)
+        {
+            int? lcid = _owner.GetLcidForUia(_start, _end);
+            return lcid is null ? TextPatternIdentifiers.MixedAttributeValue : lcid.Value;
+        }
         return AutomationElementIdentifiers.NotSupported;
-    }
+    });
 
     // Approximation: returns the whole control's bounding rectangle rather
     // than the actual glyph-level rectangles for this specific range (would
@@ -138,17 +201,29 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
         return new[] { r.X, r.Y, r.Width, r.Height };
     }
 
-    public IRawElementProviderSimple? GetEnclosingElement() => _root;
+    // Phase 8a: previously always returned the flat document root, which is
+    // why UIA_HeadingLevelPropertyId (an ELEMENT property, unlike the
+    // text-range-level StyleName attribute) never had anywhere real to be
+    // read from. Confirmed via real NVDA-source research this session
+    // (UIATextInfo.getTextWithFields) that NVDA's browse-mode/Say-All text
+    // walker calls exactly this method per attribute-uniform text chunk to
+    // find the owning element and read ControlType/HeadingLevel off it --
+    // so this is the single highest-leverage fix for heading announcement.
+    public IRawElementProviderSimple? GetEnclosingElement() => OnUiThread(() =>
+    {
+        var (paraStart, _, headingLevel, styleName) = _owner.GetEnclosingParagraphInfoForUia(_start);
+        return (IRawElementProviderSimple?)new ScanMasterParagraphElementProvider(_owner, _root, paraStart, headingLevel, styleName);
+    });
 
-    public string GetText(int maxLength)
+    public string GetText(int maxLength) => OnUiThread(() =>
     {
         dynamic textDoc = _owner.GetTextDocumentForUia();
         dynamic range = textDoc.Range(_start, _end);
         string text = range.Text ?? "";
         return maxLength >= 0 && text.Length > maxLength ? text[..maxLength] : text;
-    }
+    });
 
-    public int Move(TextUnit unit, int count)
+    public int Move(TextUnit unit, int count) => OnUiThread(() =>
     {
         if (count == 0) return 0;
         dynamic textDoc = _owner.GetTextDocumentForUia();
@@ -157,9 +232,9 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
         _start = (int)range.Start;
         _end = _start;
         return moved;
-    }
+    });
 
-    public int MoveEndpointByUnit(TextPatternRangeEndpoint endpoint, TextUnit unit, int count)
+    public int MoveEndpointByUnit(TextPatternRangeEndpoint endpoint, TextUnit unit, int count) => OnUiThread(() =>
     {
         if (count == 0) return 0;
         dynamic textDoc = _owner.GetTextDocumentForUia();
@@ -179,7 +254,7 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
             if (_end < _start) _start = _end;
         }
         return moved;
-    }
+    });
 
     public void MoveEndpointByRange(TextPatternRangeEndpoint endpoint, ITextRangeProvider targetRange,
         TextPatternRangeEndpoint targetEndpoint)
@@ -199,7 +274,7 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
         }
     }
 
-    public void Select() => _owner.Select(_start, _end);
+    public void Select() => OnUiThread(() => _owner.Select(_start, _end));
 
     // RichEdit only supports a single selection (SupportedTextSelection.Single,
     // matching ScanMasterUiaRootProvider.SupportedTextSelection), so per the

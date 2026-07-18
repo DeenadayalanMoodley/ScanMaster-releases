@@ -733,22 +733,23 @@ public partial class MainWindow : Window
     /// Show()/Activate() sequence completes, when a PresentationSource
     /// genuinely exists and OS-level activation has actually happened.
     ///
-    /// Also works around a separate, deeper limitation documented on
-    /// ScanMasterRichEditBox.RaiseUiaFocusChanged: WPF's automatic UIA
-    /// focus notification for a freshly-focused HwndHost reports its own
-    /// generic "Pane" wrapper and never resolves into this control's real
-    /// native provider, confirmed against WPF's own (internal, not
-    /// extensible from application code) HwndHostAutomationPeer source.
-    /// The user found, via their own manual testing, that moving focus
-    /// away and back (e.g. Shift+F6 then F6) reliably fixes it -- that
-    /// works because it triggers a FRESH UI Automation tree query, which
-    /// (unlike the automatic focus-changed event) does walk through the
-    /// real bridge to the native provider. This replicates that same
-    /// away-then-back sequence programmatically: focus the status bar
-    /// (a real, distinct, already-focusable element -- not a no-op fake
-    /// step), then return focus to the editor on a LATER dispatcher cycle
-    /// so it isn't coalesced into a single no-net-change operation the way
-    /// two focus calls in the same synchronous block could be.</summary>
+    /// Previously suspected to also work around a "WPF Pane wrapper never
+    /// resolves to the real native provider on first focus" UIA limitation
+    /// (Phase 8 NVDA sweep) -- an entire session was spent chasing that,
+    /// trying raw-provider raises, timing changes, and a native-focus
+    /// bypass, all reverted as ineffective against real NVDA/JAWS. Turned
+    /// out the user had been testing a stale, never-rebuilt binary
+    /// (`dist\ScanMaster\ScanMaster.exe`) the whole time -- once testing the
+    /// actual build, focus worked correctly immediately, no away-then-back
+    /// dance required. See ScanMasterRichEditBox.RaiseUiaFocusChanged's doc
+    /// comment for the full story. The mechanism below (status-bar-then-
+    /// deferred-editor, via a wall-clock DispatcherTimer + native SetFocus)
+    /// is left as-is since it's confirmed working and untangling it further
+    /// would need another live-test cycle to re-verify -- but given the
+    /// underlying "bug" it was built to route around may never have been
+    /// real, it's a reasonable candidate to simplify back to a single
+    /// Focus() call in a future pass, PROVIDED that's verified against the
+    /// correct binary.</summary>
     public void FocusActiveEditor()
     {
         var editor = ActiveView?.NativeEditor;
@@ -756,8 +757,16 @@ public partial class MainWindow : Window
         editor.Focus();
 
         MainStatusBar.Focus();
-        Dispatcher.BeginInvoke(new Action(() => ActiveView?.NativeEditor.Focus()),
-            System.Windows.Threading.DispatcherPriority.Input);
+        var focusTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(2.5),
+        };
+        focusTimer.Tick += (_, _) =>
+        {
+            focusTimer.Stop();
+            ActiveView?.NativeEditor.FocusNative();
+        };
+        focusTimer.Start();
     }
 
     private DocumentModel? ActiveModel
@@ -1786,18 +1795,17 @@ public partial class MainWindow : Window
     /// element upward, looking for the native <see cref="Editor.RichEdit.ScanMasterRichEditBox"/>.
     /// Used by <see cref="MainWindow_PreviewKeyDown"/> to decide whether Tab
     /// should be blocked (non-editor panes) or let through (editor, where
-    /// Tab inserts a tab stop).</summary>
-    private static bool IsFocusInsideEditor()
-    {
-        var current = Keyboard.FocusedElement as DependencyObject;
-        while (current is not null)
-        {
-            if (current is Editor.RichEdit.ScanMasterRichEditBox) return true;
-            current = System.Windows.Media.VisualTreeHelper.GetParent(current)
-                   ?? LogicalTreeHelper.GetParent(current);
-        }
-        return false;
-    }
+    /// Tab inserts a tab stop).
+    ///
+    /// Real fix (Phase 8 NVDA sweep, Tab-key investigation): the original
+    /// Keyboard.FocusedElement-walking implementation always returned false
+    /// even when the native editor genuinely had focus -- confirmed via a
+    /// real diagnostic log that Keyboard.FocusedElement is null whenever
+    /// this control's native child has real Win32 focus (WPF's own focus
+    /// tracking isn't kept in sync for this HwndHost, see
+    /// ScanMasterRichEditBox.HasNativeFocus's own doc comment). Switched to
+    /// checking real native focus directly instead.</summary>
+    private bool IsFocusInsideEditor() => ActiveView?.NativeEditor.HasNativeFocus ?? false;
 
     // ── Browse mode (Phase 5) ─────────────────────────────────────────────────
 
@@ -4109,12 +4117,51 @@ public partial class MainWindow : Window
         // F6 owns pane switching. Block Tab / Shift+Tab from ESCAPING the
         // current pane in every non-editor pane — the user must press F6 to
         // move between the page sidebar, editor, scrollbar, outline, styles
-        // pane, toolbar, and status bar. Editor is exempt: the native
-        // editor's own TranslateAcceleratorCore never re-dispatches Tab into
-        // the RichEdit buffer (unlike other keys), so letting Tab through
-        // here (not marking Handled) lets normal WPF focus navigation apply.
-        if (e.Key == Key.Tab && !IsFocusInsideEditor())
+        // pane, toolbar, and status bar.
+        //
+        // Editor case fixed (Phase 8 NVDA sweep, Tab-key investigation):
+        // this used to let Tab through unhandled here specifically because
+        // ScanMasterRichEditBox.TranslateAcceleratorCore was believed to
+        // never re-dispatch Tab into the RichEdit buffer -- confirmed via a
+        // real diagnostic log that the true reason is deeper: WPF's root
+        // HwndSource claims Tab's WM_KEYDOWN for its own keyboard-
+        // navigation system before the hosted native child's own
+        // IKeyboardInputSink.TranslateAccelerator (TranslateAcceleratorCore)
+        // ever sees it -- that override only ever receives Tab's KEYUP,
+        // confirmed empirically, so no amount of change there could work.
+        // This tunnelling PreviewKeyDown handler is the one place that
+        // reliably sees Tab's keydown before WPF's own navigation claims
+        // it, so the real character-insert now happens here: explicitly
+        // insert a tab character into the native editor and mark the event
+        // Handled, which both performs the insert AND suppresses WPF's
+        // default Tab-navigation for this keystroke.
+        if (e.Key == Key.Tab)
         {
+            if (IsFocusInsideEditor())
+            {
+                var editor = ActiveView?.NativeEditor;
+                if (editor is not null)
+                {
+                    // Shift+Tab removes a preceding tab character (Word-
+                    // style outdent) instead of inserting a second one.
+                    // Only acts on a collapsed caret with a real tab
+                    // character immediately before it -- a real selection
+                    // or no preceding tab is a no-op, not a guess at some
+                    // other outdent behavior.
+                    if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                    {
+                        var (start, end) = editor.DebugGetSelection();
+                        if (start == end && start > 0 && editor.GetTextRange(start - 1, start) == "\t")
+                            editor.ReplaceRange(start - 1, start, "");
+                    }
+                    else
+                    {
+                        editor.InsertTextAtCaret("\t");
+                    }
+                }
+                e.Handled = true;
+                return;
+            }
             e.Handled = true;
             return;
         }

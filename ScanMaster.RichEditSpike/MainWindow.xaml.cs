@@ -459,6 +459,14 @@ public partial class MainWindow : Window
             AppendLog("");
             AppendLog("=== Phase 7 audit fix: character-format round-trip check ===");
             RunCharFormatRoundTripCheck();
+
+            AppendLog("");
+            AppendLog("=== Phase 7 item 6: Run.Lang round-trip check ===");
+            RunLanguageRoundTripCheck();
+
+            AppendLog("");
+            AppendLog("=== Phase 8a real fix: mixed-range attribute detection check ===");
+            RunMixedRangeAttributeCheck();
         }
         catch (Exception ex)
         {
@@ -895,6 +903,182 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppendLog($"FAIL: exception during char-format round-trip check: {ex}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>Phase 7 item 6: a real gap the user caught after the
+    /// character-format round-trip fix above landed -- Dom.Run.Lang existed
+    /// in the DOM already but was never applied/read by the live editor at
+    /// all. A paragraph with a Spanish run, an embedded French run, and a
+    /// German run, verifying each Lang tag round-trips distinctly (and that
+    /// two adjacent runs with the SAME tag still correctly coalesce into
+    /// one Dom.Run, matching every other char-format field's coalescing
+    /// behavior already exercised by RunCharFormatRoundTripCheck). Deliberately
+    /// avoids en-US/en-* tags -- this control's own captured "no explicit
+    /// language" default (see _defaultLcid) is whatever the dev/CI machine's
+    /// own locale is, almost always an en-* variant, and an explicitly-set
+    /// tag that happens to equal that default is genuinely indistinguishable
+    /// from "never set" (same accepted limitation as FontFace/FontSize/
+    /// Colour matching their own captured defaults) -- not a bug, but
+    /// picking es-ES/fr-FR/de-DE here keeps this particular test from being
+    /// accidentally ambiguous on a US-locale machine.</summary>
+    private void RunLanguageRoundTripCheck()
+    {
+        var page = new Dom.Page
+        {
+            Number = 1,
+            Blocks = new System.Collections.Generic.List<Dom.Block>
+            {
+                new()
+                {
+                    BlockKind = Dom.BlockType.Paragraph,
+                    Runs = new System.Collections.Generic.List<Dom.Run>
+                    {
+                        new() { Text = "Hola, ", Lang = "es-ES" },
+                        new() { Text = "bonjour, ", Lang = "fr-FR" },
+                        new() { Text = "et bonsoir, ", Lang = "fr-FR" }, // same tag as previous -- should coalesce
+                        new() { Text = "guten Tag, ", Lang = "de-DE" },
+                        new() { Text = "plain again." }, // no tag -- should round-trip to null, not stamp a default
+                    },
+                },
+            },
+        };
+
+        var window = new Window { Width = 400, Height = 300, WindowStyle = WindowStyle.None, ShowInTaskbar = false, Left = -3000, Top = -3000 };
+        var editBox = new ScanMasterRichEditBox();
+        window.Content = editBox;
+        try
+        {
+            window.Show();
+            editBox.LoadPage(page);
+            var extracted = editBox.ExtractPage();
+
+            var runs = extracted.Blocks[0].Runs;
+            bool countOk = runs.Count == 4; // the two fr-FR runs coalesce into one
+            AppendLog(countOk
+                ? "PASS: 4 runs after coalescing (the two consecutive fr-FR runs correctly merged into one)."
+                : $"FAIL: expected 4 runs (fr-FR pair coalesced), got {runs.Count} -- {string.Join(" | ", runs.ConvertAll(r => $"\"{r.Text}\" lang={r.Lang}"))}");
+            if (!countOk) { AppendLog("SKIP: remaining language checks skipped, run count already wrong."); return; }
+
+            bool esOk = runs[0].Lang == "es-ES";
+            AppendLog(esOk ? "PASS: first run Lang round-tripped as es-ES." : $"FAIL: expected Lang=es-ES, got {runs[0].Lang}.");
+
+            bool frOk = runs[1].Lang == "fr-FR" && runs[1].Text == "bonjour, et bonsoir, ";
+            AppendLog(frOk
+                ? "PASS: the two consecutive fr-FR runs coalesced into one run with the combined text and the shared Lang tag."
+                : $"FAIL: expected merged fr-FR run with combined text, got Lang={runs[1].Lang} Text=\"{runs[1].Text}\".");
+
+            bool deOk = runs[2].Lang == "de-DE";
+            AppendLog(deOk ? "PASS: third run Lang round-tripped as de-DE." : $"FAIL: expected Lang=de-DE, got {runs[2].Lang}.");
+
+            bool plainOk = runs[3].Lang is null;
+            AppendLog(plainOk
+                ? "PASS: the trailing untagged run correctly has null Lang (not stamped with the control's own default language)."
+                : $"FAIL: untagged run should have null Lang, got {runs[3].Lang}.");
+
+            // GetSelectionLanguage() -- the previously-missing getter (Phase
+            // 7 item 6). Select the fr-FR run and confirm its LCID reads
+            // back as a real French locale, not the document default.
+            int frRunStart = runs[0].Text.Length;
+            int frRunEnd = frRunStart + runs[1].Text.Length;
+            editBox.Select(frRunStart, frRunEnd);
+            int selLcid = editBox.GetSelectionLanguage();
+            bool lcidOk = new System.Globalization.CultureInfo(selLcid).Name.StartsWith("fr", StringComparison.OrdinalIgnoreCase);
+            AppendLog(lcidOk
+                ? $"PASS: GetSelectionLanguage() returned a real French LCID ({selLcid}) for the fr-FR selection."
+                : $"FAIL: expected a French LCID for the fr-FR selection, got {selLcid} ({new System.Globalization.CultureInfo(selLcid).Name}).");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"FAIL: exception during language round-trip check: {ex}");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>The core assumption Phase 8a's real heading/style fix rests
+    /// on: TOM's Para.Style (and, symmetrically, Font.LanguageID for
+    /// Phase 7 item 6's culture attribute) reports TomUndefined when read
+    /// over a range that spans multiple different values, the same way
+    /// GetSelectionFormatting()/TriState() already rely on TomUndefined for
+    /// Bold/Alignment mixed-state detection -- verifying it holds for
+    /// Para.Style specifically too, not just the fields already proven.
+    /// Exercises ScanMasterRichEditBox.GetHeadingLevelForUia/
+    /// GetStyleNameForUiaRange directly via the DebugGet* test hooks
+    /// (AutomationTextAttribute.LookupById can't reach our custom attribute
+    /// IDs from this managed harness, confirmed by the earlier UIA provider
+    /// check's INCONCLUSIVE result -- this bypasses that limitation
+    /// entirely by testing the real logic in-process instead of through the
+    /// marshaled UIA channel).</summary>
+    private void RunMixedRangeAttributeCheck()
+    {
+        var page = new Dom.Page
+        {
+            Number = 1,
+            Blocks = new System.Collections.Generic.List<Dom.Block>
+            {
+                new() { BlockKind = Dom.BlockType.Heading, Level = 1, Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "First Heading" } } },
+                new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "A plain paragraph." } } },
+                new() { BlockKind = Dom.BlockType.Heading, Level = 2, Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "Second Heading" } } },
+            },
+        };
+
+        var window = new Window { Width = 400, Height = 300, WindowStyle = WindowStyle.None, ShowInTaskbar = false, Left = -3000, Top = -3000 };
+        var editBox = new ScanMasterRichEditBox();
+        window.Content = editBox;
+        try
+        {
+            window.Show();
+            editBox.LoadPage(page);
+            int docLength = editBox.GetDocumentLength();
+
+            // A range entirely within the first heading paragraph -- should
+            // report a real, uniform heading level (1), not mixed.
+            int? uniformHeadingLevel = editBox.DebugGetHeadingLevelForRange(0, 5); // "First"
+            bool uniformOk = uniformHeadingLevel == 1;
+            AppendLog(uniformOk
+                ? "PASS: a range entirely within the heading paragraph reports a real, uniform HeadingLevel=1 (not mixed)."
+                : $"FAIL: expected HeadingLevel=1 for a range inside the heading, got {(uniformHeadingLevel?.ToString() ?? "null")}.");
+
+            // A range spanning the WHOLE DOCUMENT (heading, plain paragraph,
+            // heading) -- this is exactly the shape of NVDA's very first
+            // format-field query. Must report MIXED (null), or NVDA will
+            // never learn it needs to subdivide by paragraph at all -- the
+            // real, confirmed root cause of the whole announcement failure.
+            int? wholeDocHeadingLevel = editBox.DebugGetHeadingLevelForRange(0, docLength);
+            bool mixedOk = wholeDocHeadingLevel is null;
+            AppendLog(mixedOk
+                ? "PASS: a range spanning the whole document (heading + plain + heading) correctly reports MIXED (null) for heading level -- NVDA will now know to subdivide by paragraph instead of silently trusting paragraph 0's value for the whole document."
+                : $"FAIL: expected MIXED (null) for the whole-document range, got {wholeDocHeadingLevel} -- this is the exact bug that made heading announcement silently fail.");
+
+            // Same check for StyleName, since it's very likely the same
+            // degenerate-range bug already broke it before this session.
+            string? wholeDocStyleName = editBox.DebugGetStyleNameForRange(0, docLength);
+            bool styleMixedOk = wholeDocStyleName is null;
+            AppendLog(styleMixedOk
+                ? "PASS: StyleName also correctly reports MIXED (null) for the whole-document range -- the same fix that unblocks heading announcement should also unblock the long-broken StyleName announcement."
+                : $"FAIL: expected MIXED (null) StyleName for the whole-document range, got \"{wholeDocStyleName}\".");
+
+            // A range within just the SECOND heading (level 2) -- confirms
+            // the fix isn't just "always mixed", it correctly resolves a
+            // real, DIFFERENT, non-1 value when the range is genuinely
+            // uniform elsewhere in the document.
+            int secondHeadingStart = docLength - "Second Heading".Length;
+            int? secondHeadingLevel = editBox.DebugGetHeadingLevelForRange(secondHeadingStart, docLength);
+            bool secondOk = secondHeadingLevel == 2;
+            AppendLog(secondOk
+                ? "PASS: a range within the second heading correctly reports its own real HeadingLevel=2 (distinct from the first heading's level 1)."
+                : $"FAIL: expected HeadingLevel=2 for the second heading, got {(secondHeadingLevel?.ToString() ?? "null")}.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"FAIL: exception during mixed-range attribute check: {ex}");
         }
         finally
         {
@@ -1559,6 +1743,78 @@ public partial class MainWindow : Window
             AppendLog(navOk
                 ? "PASS: real Move + ExpandToEnclosingUnit navigation through the UIA channel correctly lands on the first paragraph."
                 : $"FAIL: expected first paragraph to contain \"UIA Test Heading\", got \"{firstParaText}\".");
+
+            // Phase 8a: the actual payoff check. GetEnclosingElement() used
+            // to always return the flat document root (no HeadingLevel of
+            // its own); now it resolves a real per-paragraph element.
+            // UIA_HeadingLevelPropertyId (30173) has no named field on
+            // managed AutomationElement (frozen before UIA 3 added it) --
+            // AutomationProperty.LookupById is the documented way to query
+            // an unmapped property ID through the real client channel.
+            const int uiaHeadingLevelPropertyId = 30173;
+            var headingLevelProperty = System.Windows.Automation.AutomationProperty.LookupById(uiaHeadingLevelPropertyId);
+            var enclosingElement = navRange.GetEnclosingElement();
+            bool enclosingOk = enclosingElement is not null;
+            AppendLog(enclosingOk
+                ? "PASS: GetEnclosingElement() on the heading's text range returned a real element (not null)."
+                : "FAIL: GetEnclosingElement() returned null.");
+            if (enclosingOk)
+            {
+                // The real UIA client-side marshaling layer recognizes
+                // property ID 30173 as a well-known enumerated property and
+                // returns it typed (e.g. a HeadingLevel-shaped enum whose
+                // ToString() is "Level1"/"None"), NOT a bare boxed int --
+                // confirmed empirically the first time this ran (the
+                // original int-typed assertion below failed with actual
+                // values "Level1"/"None", which is stronger evidence this
+                // round-trips through real Windows UIA infrastructure
+                // correctly than a raw int would have been). Compare via
+                // ToString() rather than assuming a specific managed type.
+                object headingLevelValue = enclosingElement!.GetCurrentPropertyValue(headingLevelProperty);
+                bool headingLevelOk = headingLevelValue?.ToString() == "Level1";
+                AppendLog(headingLevelOk
+                    ? $"PASS: the heading paragraph's enclosing element reports HeadingLevel=Level1 (raw ID 80051) through the real UIA channel -- value: {headingLevelValue}."
+                    : $"FAIL: expected HeadingLevel=Level1 (80051), got {headingLevelValue}.");
+
+                // Same check on the SECOND (plain, non-heading) paragraph --
+                // confirms this isn't just always returning HeadingLevel1
+                // regardless of which paragraph the caret is actually in.
+                var plainRange = textPattern.DocumentRange.Clone();
+                plainRange.Move(System.Windows.Automation.Text.TextUnit.Character, 100000); // clamp to document end
+                plainRange.ExpandToEnclosingUnit(System.Windows.Automation.Text.TextUnit.Paragraph);
+                var plainEnclosing = plainRange.GetEnclosingElement();
+                object plainHeadingLevelValue = plainEnclosing.GetCurrentPropertyValue(headingLevelProperty);
+                bool plainOk = plainHeadingLevelValue?.ToString() == "None";
+                AppendLog(plainOk
+                    ? $"PASS: the plain (non-heading) paragraph's enclosing element correctly reports HeadingLevel=None (raw ID 80050), not stuck at the heading's level -- value: {plainHeadingLevelValue}."
+                    : $"FAIL: expected HeadingLevel=None (80050) for the plain paragraph, got {plainHeadingLevelValue}.");
+
+                // Phase 8a REAL fix (second attempt, after real NVDA testing
+                // showed the HeadingLevelProperty/GetEnclosingElement
+                // approach above did NOT make NVDA announce headings).
+                // Fetching NVDA's actual source this session confirmed it
+                // derives heading level from UIA_StyleIdAttributeId (40034)
+                // as a TEXT-RANGE ATTRIBUTE, via
+                // ITextRangeProvider.GetAttributeValue -- wanted to exercise
+                // that exact channel here the same way HeadingLevelProperty
+                // was verified above, but AutomationTextAttribute.LookupById
+                // returns null for this ID (confirmed via a real
+                // ArgumentNullException on first run) -- unlike
+                // AutomationProperty.LookupById (used successfully above for
+                // HeadingLevelProperty), WPF's managed text-attribute lookup
+                // apparently doesn't support registering an arbitrary/custom
+                // numeric ID on demand. This is a managed-CLIENT-side
+                // tooling limitation, not evidence against the provider
+                // implementation itself (ScanMasterTextRangeProvider.
+                // GetAttributeValue answers 40034 directly via the same
+                // int-keyed contract already proven correct for
+                // UiaStyleNameAttributeId/UiaAnnotationTypesAttributeId) --
+                // flagged as genuinely unverifiable from this managed
+                // harness, same category as Phase 0's Check 3/5. Real NVDA
+                // testing (which reaches GetAttributeValue via raw COM, not
+                // this managed wrapper) is the only way to confirm this one.
+                AppendLog("INCONCLUSIVE: could not exercise UIA_StyleIdAttributeId (40034) through this managed spike harness -- AutomationTextAttribute.LookupById returned null for this ID (a client-tooling limitation, not a provider bug -- the provider answers it via the same mechanism already proven for StyleName/AnnotationTypes). Needs real NVDA testing to confirm, same as Check 3/5.");
+            }
         }
         catch (Exception ex)
         {

@@ -6,18 +6,19 @@
 // single hardcoded style -- see ScanMasterTextRangeProvider for the actual
 // text-range implementation.
 //
-// Deliberately flat: this exposes one document-level element with
-// ITextProvider, not a tree of per-paragraph elements. That's enough for
-// UIA_StyleNameAttributeId (a TEXT-RANGE attribute, read via
-// ITextRangeProvider.GetAttributeValue -- the actual motivating goal of this
-// whole rewrite, see the plan's Context section) but NOT enough for
-// UIA_HeadingLevelPropertyId, which turned out to be an ELEMENT PROPERTY
-// (30173, confirmed against Microsoft's own "Automation Element Property
-// Identifiers" page this session), not a text attribute -- exposing it
-// correctly would need each heading paragraph to be its own navigable
-// IRawElementProviderFragment child, a materially bigger increment than
-// StyleName, and is deliberately deferred as a flagged follow-up rather than
-// attempted here.
+// Root element stays flat for GetChildren()/Navigate() (still returns null
+// -- no sibling/child enumeration yet, see ScanMasterParagraphElementProvider's
+// own header comment for why that's fine for Phase 8a's narrow scope). BUT
+// ScanMasterTextRangeProvider.GetEnclosingElement() no longer returns THIS
+// root unconditionally -- it now resolves a real per-paragraph
+// ScanMasterParagraphElementProvider on demand (Phase 8a), which is what
+// actually backs UIA_HeadingLevelPropertyId (30173, an ELEMENT property,
+// confirmed against Microsoft's own "Automation Element Property
+// Identifiers" page -- unlike UIA_StyleNameAttributeId, a TEXT-RANGE
+// attribute this root element's ITextProvider already answered directly).
+// Real sibling/child Navigate() support (for NVDA's Elements List / object
+// navigation, not just inline reading) is Phase 8c/8d/8e territory once
+// list/table/image grouping exists to navigate through.
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Provider;
@@ -57,8 +58,21 @@ internal sealed class ScanMasterUiaRootProvider :
         return null;
     }
 
+    // Real root-cause fix for this session's NVDA freeze/reading-failure
+    // incident: NVDA calls provider methods from its own background UIA
+    // worker thread, not ScanMaster's WPF UI/STA thread that actually owns
+    // _hwnd and its TOM COM apartment. Any method here that touches
+    // _owner's `dynamic`/TOM state (obtained via SendMessage(EM_GETOLEINTERFACE)
+    // -- a raw, apartment-bound COM pointer) or other UI-thread-owned WPF/
+    // Win32 state now marshals onto the owning Dispatcher thread first --
+    // see ScanMasterTextRangeProvider's matching header comment for the
+    // full evidence trail (a COM "Catastrophic failure" inside
+    // UIAHandler.getNearestWindowHandle, walking this exact fragment tree).
+    private T OnUiThread<T>(Func<T> func) =>
+        _owner.Dispatcher.CheckAccess() ? func() : _owner.Dispatcher.Invoke(func);
+
     public IRawElementProviderSimple? HostRawElementProvider =>
-        AutomationInteropProvider.HostProviderFromHandle(_hwnd);
+        OnUiThread(() => AutomationInteropProvider.HostProviderFromHandle(_hwnd));
 
     // ---- IRawElementProviderFragment ----
 
@@ -83,7 +97,7 @@ internal sealed class ScanMasterUiaRootProvider :
 
     public IRawElementProviderFragment? Navigate(NavigateDirection direction) => null;
 
-    public void SetFocus() => NativeMethods.SetFocus(_hwnd);
+    public void SetFocus() => OnUiThread(() => NativeMethods.SetFocus(_hwnd));
 
     // ---- IRawElementProviderFragmentRoot ----
 
@@ -93,11 +107,11 @@ internal sealed class ScanMasterUiaRootProvider :
 
     // ---- ITextProvider ----
 
-    public ITextRangeProvider[] GetSelection()
+    public ITextRangeProvider[] GetSelection() => OnUiThread(() =>
     {
         var (start, end) = _owner.DebugGetSelection();
         return new ITextRangeProvider[] { new ScanMasterTextRangeProvider(_owner, this, start, end) };
-    }
+    });
 
     // Approximation: the whole document is reported as "visible" rather
     // than doing real viewport hit-testing -- flagged, not a full
@@ -113,7 +127,7 @@ internal sealed class ScanMasterUiaRootProvider :
     public ITextRangeProvider? RangeFromPoint(Point screenLocation) => DocumentRange;
 
     public ITextRangeProvider DocumentRange =>
-        new ScanMasterTextRangeProvider(_owner, this, 0, _owner.GetDocumentLengthForUia());
+        OnUiThread(() => (ITextRangeProvider)new ScanMasterTextRangeProvider(_owner, this, 0, _owner.GetDocumentLengthForUia()));
 
     public SupportedTextSelection SupportedTextSelection => SupportedTextSelection.Single;
 }

@@ -77,6 +77,16 @@
     <Content Include="..\ScanMaster.Core\Speech\Kokoro\data\**\*"
              Link="data\kokoro\%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
+
+    <!-- NVDA appModule that makes ScanMaster's native RichEdit editor use
+         NVDA's UIA-based text reader instead of NVDA's built-in RICHEDIT50W
+         window-class handling (which has no concept of heading level/named
+         style at all; see NvdaAppModuleInstaller.cs for the full story).
+         Copied into the user's NVDA profile at startup, not loaded by
+         ScanMaster itself. -->
+    <Content Include="Resources\NvdaAppModule\scanmaster.py"
+             Link="Resources\NvdaAppModule\scanmaster.py"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!--

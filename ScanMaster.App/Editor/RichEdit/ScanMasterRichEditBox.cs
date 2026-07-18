@@ -37,6 +37,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Interop;
 using ScanMaster.App.Editor.RichEdit.Interop;
+using ScanMaster.Core.Logging;
 using Dom = ScanMaster.Core.Dom;
 
 namespace ScanMaster.App.Editor.RichEdit;
@@ -300,6 +301,11 @@ public sealed class ScanMasterRichEditBox : HwndHost
         // because it's already proven reliable for ForeColor/Font/Size.
         _defaultForeColorRef = (int)bootstrapRange.Font.ForeColor;
         _defaultBackColorRef = (int)bootstrapRange.Font.BackColor;
+        // Same "capture this fresh control's own real default, use it as
+        // the explicit reset for a null Dom.Run.Lang" pattern as FontFace/
+        // FontSize above (Phase 7 item 6 -- language round-trip was found
+        // missing from that same audit pass).
+        _defaultLcid = (int)bootstrapRange.Font.LanguageID;
 
         return new HandleRef(this, _richEditHwnd);
     }
@@ -308,6 +314,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
     private float _defaultFontSize = 11f;
     private int _defaultForeColorRef;
     private int _defaultBackColorRef;
+    private int _defaultLcid;
 
     protected override void DestroyWindowCore(HandleRef hwnd)
     {
@@ -407,59 +414,33 @@ public sealed class ScanMasterRichEditBox : HwndHost
             new AutomationEventArgs(TextPatternIdentifiers.TextSelectionChangedEvent));
     }
 
-    /// <summary>A first attempt at this (raising
-    /// AutomationElementIdentifiers.AutomationFocusChangedEvent via
-    /// AutomationInteropProvider on the raw native _uiaProvider) was
-    /// REVERTED after making things worse -- NVDA stopped tracking the
-    /// caret entirely, even after the move-focus-away-and-back workaround.
-    /// Root cause, found via Microsoft's own accessibility troubleshooting
-    /// docs (learn.microsoft.com/en-us/accessibility-tools-docs/items/wpf/
-    /// customcontrol_focusevent): that's the WRONG API for a WPF-governed
-    /// element. AutomationInteropProvider is the SERVER-SIDE PROVIDER
-    /// interop channel, meant for a raw native IRawElementProviderSimple --
-    /// but this HwndHost element is ALSO independently represented in WPF's
-    /// own peer-based automation tree (the default HwndHostAutomationPeer,
-    /// confirmed via the user's own NVDA debug log to be what's actually
-    /// announced as "pane"). WPF's documented fix for "screen reader
-    /// doesn't follow focus to my control" is to raise the event through
-    /// THAT peer instead, via AutomationPeer.RaiseAutomationEvent(
-    /// AutomationEvents.AutomationFocusChanged) -- a different method on a
-    /// different object than the previous attempt, not the same fix
-    /// retried. Still eagerly creates _uiaProvider first (harmless,
-    /// verified inert on its own -- closes the chicken-and-egg gap where
-    /// RaiseUiaSelectionChanged would have nothing to raise events on if
-    /// focus lands here before any AT client has queried the object yet).
-    /// Verified via real NVDA testing: this alone is neutral -- no
-    /// regression, but doesn't change what gets announced (still the
-    /// WPF Pane peer, confirmed via WPF's own source:
-    /// HwndHostAutomationPeer.GetAutomationControlTypeCore() literally
-    /// returns AutomationControlType.Pane). That class also has a working
-    /// GetInteropChild() bridge to this control's own native provider --
-    /// it's what makes the "move focus away and back" workaround succeed on
-    /// a fresh tree query -- but it's internal (can't subclass it from this
-    /// assembly to make GetInteropChild fire automatically on the initial
-    /// focus event) and WPF's own automatic focus notification doesn't walk
-    /// through it before notifying AT clients.
+    /// <summary>Raises focus-changed via the WPF AutomationPeer (not the raw
+    /// native provider -- an earlier attempt at the latter made NVDA lose
+    /// caret tracking entirely, see git history). This alone is neutral: it
+    /// doesn't change what NVDA announces (WPF's built-in
+    /// HwndHostAutomationPeer still reports as generic "Pane"), but it's
+    /// harmless and eagerly creates _uiaProvider, closing a chicken-and-egg
+    /// gap for RaiseUiaSelectionChanged.
     ///
-    /// A follow-up experiment -- deferring a second, raw-provider-level
-    /// raise by one dispatcher cycle after this one, in case the earlier
-    /// synchronous version of that raise (already reverted) had been
-    /// racing WPF's own automatic Pane notification -- was ALSO verified
-    /// via real NVDA testing to change nothing (still "pane"). Removed
-    /// again rather than left in as dead weight. Conclusion, backed by
-    /// real WPF source and two independent live-tested experiments, not
-    /// speculation: WPF's automatic AutomationFocusChangedEvent for a
-    /// freshly-focused HwndHost genuinely does not resolve through
-    /// GetInteropChild before notifying AT clients, and there is no
-    /// reachable extension point from application code (that class is
-    /// internal) to change that. This is a real, understood WPF/UIA
-    /// architecture limitation for this scenario, not a bug in this
-    /// control -- recoverable in practice via the existing move-focus-
-    /// away-and-back path (which works because THAT triggers a fresh tree
-    /// query that does walk through GetInteropChild), not something to
-    /// keep attempting blindly. Do not retry raising this event again
-    /// without a genuinely new mechanism (e.g. a WPF bug-report / future
-    /// framework fix), not another timing variation.</summary>
+    /// IMPORTANT (Phase 8 NVDA sweep, focus-bug investigation): a whole
+    /// session was spent chasing an apparent "editor never gets real focus
+    /// on first load, only recoverable by tabbing away and back" bug --
+    /// multiple raw-provider-raise variations, timing changes, and a native
+    /// SetFocus bypass were all tried and reverted, each confirmed
+    /// ineffective via real NVDA/JAWS testing. It turned out the user had
+    /// been testing a STALE build the whole time (`dist\ScanMaster\
+    /// ScanMaster.exe`, never rebuilt during the session) instead of the
+    /// actual Debug build being changed. Once testing the correct binary,
+    /// arrow-key reading worked immediately on first focus, no workaround
+    /// needed, with NO further code changes beyond what's in this method
+    /// today (the peer-only raise, unchanged from before that whole
+    /// investigation started) plus the startup call-site cleanup in
+    /// App.xaml.cs/MainWindow.FocusActiveEditor (see there). So: this
+    /// "WPF/UIA architecture limitation" may never have been real -- or at
+    /// least isn't currently reproducible. If it resurfaces, verify which
+    /// binary is actually running (path + file timestamp) before
+    /// investigating further; that single check was the actual fix this
+    /// time.</summary>
     private void RaiseUiaFocusChanged()
     {
         if (_richEditHwnd == IntPtr.Zero) return;
@@ -609,6 +590,33 @@ public sealed class ScanMasterRichEditBox : HwndHost
     protected override bool HasFocusWithinCore()
         => _richEditHwnd != IntPtr.Zero && NativeMethods.GetFocus() == _richEditHwnd;
 
+    /// <summary>Public equivalent of <see cref="HasFocusWithinCore"/> for
+    /// callers outside this class (Phase 8 NVDA sweep, Tab-key
+    /// investigation) -- checks REAL Win32 focus via GetFocus(), not WPF's
+    /// Keyboard.FocusedElement. Confirmed via a real diagnostic log that
+    /// Keyboard.FocusedElement is null whenever this control's native child
+    /// genuinely has focus (this control's own GotFocus handler sets native
+    /// focus directly via SetFocus, bypassing whatever normally keeps WPF's
+    /// focus tracking in sync for an HwndHost) -- so any caller checking
+    /// "is focus really in the editor" via Keyboard.FocusedElement (e.g.
+    /// MainWindow.IsFocusInsideEditor, before this fix) always got a false
+    /// negative.</summary>
+    public bool HasNativeFocus => HasFocusWithinCore();
+
+    /// <summary>Calls native Win32 SetFocus directly on the RichEdit hwnd,
+    /// bypassing WPF's Focus()/GotFocus event chain entirely (Phase 8 NVDA
+    /// sweep, focus-bug follow-up). Every other focus path in this control
+    /// (GotFocus's own handler, TabIntoCore above) ultimately reaches this
+    /// same native call, but only ever as a SIDE EFFECT of a WPF-level
+    /// Focus() call succeeding first -- untested until now whether calling
+    /// it directly, with no WPF focus-system involvement at all, changes
+    /// the startup focus-notification timing bug documented on
+    /// RaiseUiaFocusChanged. No-op if the control isn't built yet.</summary>
+    public void FocusNative()
+    {
+        if (_richEditHwnd != IntPtr.Zero) NativeMethods.SetFocus(_richEditHwnd);
+    }
+
     /// <summary>True if the user could Ctrl+Z something right now. Used to
     /// verify LoadPage doesn't leave anything on the undo stack (see
     /// LoadPage's trailing EM_EMPTYUNDOBUFFER call) -- the old WPF
@@ -623,10 +631,10 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// <summary>Word-boundary keys that can trigger autocorrect (see
     /// <see cref="ApplyAutocorrectIfMatch"/>) -- mirrors the old WPF
     /// AutocorrectManager's own trigger set (Space, Return, Tab). Tab is
-    /// omitted here: unlike the old editor, Tab never reaches this control's
-    /// text at all (WPF intercepts it for focus-navigation-out before
-    /// TranslateAcceleratorCore's native re-dispatch branch below runs), so
-    /// it can never be an autocorrect trigger in this architecture.</summary>
+    /// still omitted here even though it now reaches this control's text
+    /// (see TranslateAcceleratorCore's Tab-handling fix) -- adding it as an
+    /// autocorrect trigger is a separate, not-yet-requested feature
+    /// decision, not a leftover architectural limitation.</summary>
     private const int VK_SPACE  = 0x20;
     private const int VK_RETURN = 0x0D;
     private const int VK_MENU   = 0x12; // Alt
@@ -701,7 +709,23 @@ public sealed class ScanMasterRichEditBox : HwndHost
         bool isKeyDown = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
         int vk = (int)msg.wParam;
 
-        if (isKeyDown && vk == VK_TAB) return false;
+        // Tab-key insertion (Phase 8 NVDA sweep, Tab-key investigation):
+        // this used to return false unconditionally for Tab, ceding it to
+        // WPF's own focus-navigation-out. Removing that early return here
+        // turned out to be a dead end, confirmed via a real diagnostic log
+        // (since removed): this method never actually receives Tab's
+        // WM_KEYDOWN at all -- WPF's root HwndSource claims it for its own
+        // keyboard-navigation system before the hosted native child's own
+        // IKeyboardInputSink.TranslateAccelerator is ever consulted; only
+        // the (by-then-irrelevant) WM_KEYUP reaches this override. The real
+        // fix lives in MainWindow.MainWindow_PreviewKeyDown, the one place
+        // that reliably tunnels Tab's keydown before WPF's navigation
+        // claims it -- it explicitly inserts a tab character into this
+        // control and marks the event Handled. This method's own Tab
+        // handling is now a no-op either way (falls through same as any
+        // other key) and is left unguarded rather than restoring the old
+        // early-return, since returning false here would have no effect on
+        // the keydown that already went elsewhere.
 
         // Real fix for an NVDA-sweep regression: a bare Alt press/release
         // (VK_MENU, no other key) is how Windows toggles menu-bar focus --
@@ -746,6 +770,18 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// separate "caret position" API distinct from the (possibly zero-length)
     /// current selection. Returns false (no-op) if there's a real selection,
     /// no rules are configured, or the preceding word doesn't match a rule.</summary>
+    /// <summary>Test/diagnostic only -- exposes GetHeadingLevelForUia's
+    /// mixed-range detection directly (a null return means "mixed", per its
+    /// own doc comment) so a spike check can verify the core TomUndefined
+    /// assumption this whole Phase 8 heading/style fix rests on, without
+    /// needing InternalsVisibleTo or fighting the managed
+    /// AutomationTextAttribute.LookupById limitation confirmed elsewhere
+    /// this session.</summary>
+    public int? DebugGetHeadingLevelForRange(int start, int end) => GetHeadingLevelForUia(start, end);
+
+    /// <summary>Test/diagnostic only -- see DebugGetHeadingLevelForRange.</summary>
+    public string? DebugGetStyleNameForRange(int start, int end) => GetStyleNameForUiaRange(start, end);
+
     /// <summary>Test/diagnostic only -- exposes the real document Selection
     /// (caret position, or selection extent) for tests that need to verify
     /// it directly rather than through an observable side effect.</summary>
@@ -1081,7 +1117,40 @@ public sealed class ScanMasterRichEditBox : HwndHost
     public void SetSelectionLanguage(int lcid)
     { dynamic sel = GetTextDocument().Selection; sel.Font.LanguageID = lcid; }
 
+    /// <summary>Reads the selection's LCID back (inverse of
+    /// <see cref="SetSelectionLanguage"/>) -- previously missing entirely
+    /// (Phase 7 item 6), so ShowLanguageDialog always defaulted rather than
+    /// showing the caret's actual current language.</summary>
+    public int GetSelectionLanguage()
+    { dynamic sel = GetTextDocument().Selection; return (int)sel.Font.LanguageID; }
+
     public const int NoProofingLcid = 0x0400;
+
+    /// <summary>Converts a Dom.Run.Lang BCP-47 tag to a Win32 LCID for TOM's
+    /// Font.LanguageID, falling back to <paramref name="fallback"/> (this
+    /// control's own captured default, same pattern as FontFace/FontSize)
+    /// for a null/empty tag or one .NET's CultureInfo can't resolve --
+    /// a malformed language tag shouldn't fail the whole load, same
+    /// discipline as ParseHexRgb.</summary>
+    private static int LangToLcid(string? bcp47, int fallback)
+    {
+        if (string.IsNullOrEmpty(bcp47)) return fallback;
+        try { return System.Globalization.CultureInfo.GetCultureInfo(bcp47).LCID; }
+        catch (System.Globalization.CultureNotFoundException) { return fallback; }
+    }
+
+    /// <summary>Inverse of <see cref="LangToLcid"/> -- converts an LCID read
+    /// back off Font.LanguageID to a BCP-47 tag, returning null when it
+    /// equals this control's own captured default (no explicit language set)
+    /// so callers round-trip that back to a null Dom.Run.Lang rather than
+    /// stamping every plain run with an explicit tag that was never really
+    /// set by the user, same convention as ColorRefToRgb/fontFace/fontSize.</summary>
+    private static string? LcidToLang(int lcid, int defaultLcid)
+    {
+        if (lcid == defaultLcid || lcid <= 0) return null;
+        try { return new System.Globalization.CultureInfo(lcid).Name; }
+        catch (System.Globalization.CultureNotFoundException) { return null; }
+    }
 
     /// <summary>Native zoom via EM_SETZOOM (RichEdit 3.0+) -- a real
     /// documented Win32 message (WordPad's own zoom feature uses it), and a
@@ -1267,7 +1336,9 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// "Quote") of the paragraph containing <paramref name="position"/> --
     /// the actual payoff this whole rewrite exists for: UIA_StyleNameAttributeId
     /// exposure via a real server-side provider, which WPF's RichTextBoxAutomationPeer
-    /// cannot do (see the plan's Context section).</summary>
+    /// cannot do (see the plan's Context section). Single-position caret
+    /// lookup only -- see GetStyleNameForUiaRange for the range-aware,
+    /// mixed-detecting variant GetAttributeValue actually needs.</summary>
     internal string GetStyleNameForUia(int position)
     {
         dynamic textDoc = GetTextDocument();
@@ -1275,6 +1346,89 @@ public sealed class ScanMasterRichEditBox : HwndHost
         int style = range.Para.Style;
         var (isHeading, headingLevel, domStyle, _) = ResolveStyle(style);
         return isHeading ? $"Heading {headingLevel}" : domStyle;
+    }
+
+    /// <summary>Real root-cause fix for BOTH StyleName and heading-level
+    /// never actually being announced by NVDA (confirmed broken by real
+    /// testing, for StyleName since before this session and for
+    /// UIA_StyleIdAttributeId's first implementation attempt). Root-caused
+    /// by reading NVDA's own source this session
+    /// (NVDAObjects/UIA/__init__.py's _getTextWithFields_text): NVDA's very
+    /// FIRST call for a Say-All/formatted read is GetAttributeValue over the
+    /// ENTIRE document range in one go; only if that call reports the
+    /// attribute as MIXED does NVDA split into smaller units (paragraph,
+    /// then finer) and retry. The earlier implementations of this method
+    /// (and GetStyleNameForUia, when called from GetAttributeValue) always
+    /// opened a DEGENERATE range at just <c>start</c>, so they NEVER
+    /// reported "mixed" -- NVDA asked about the whole document, silently
+    /// got back whatever paragraph 0 happened to be, and never split
+    /// further to discover the real per-paragraph boundaries. Real fix:
+    /// read Para.Style off the actual [start,end) range. TOM itself already
+    /// knows how to report "this property varies across the range" -- it
+    /// returns TomUndefined (-9999999), the exact same sentinel
+    /// GetSelectionFormatting()/TriState() already rely on for toolbar
+    /// mixed-state detection -- so no manual per-paragraph walk is needed
+    /// here either. A null return here means "mixed"; the caller
+    /// (ScanMasterTextRangeProvider.GetAttributeValue) converts that to
+    /// TextPatternIdentifiers.MixedAttributeValue, the real UIA sentinel
+    /// (verified against dotnet/wpf's own TextPatternIdentifiers.cs this
+    /// session) that tells NVDA to subdivide and ask again.</summary>
+    internal int? GetHeadingLevelForUia(int start, int end)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(start, end);
+        int style = range.Para.Style;
+        if (style == TomUndefined) return null; // mixed across the range -- let NVDA subdivide
+        var (isHeading, headingLevel, _, _) = ResolveStyle(style);
+        return isHeading ? headingLevel : 0;
+    }
+
+    /// <summary>The StyleName equivalent of <see cref="GetHeadingLevelForUia"/>
+    /// -- same real root-cause fix (mixed-range detection via TomUndefined),
+    /// same reason: GetStyleNameForUia's degenerate-range single-position
+    /// read never reported "mixed" either, which is very likely why
+    /// StyleName announcement was already confirmed broken before this
+    /// session started. Used only by ScanMasterTextRangeProvider.
+    /// GetAttributeValue; GetStyleNameForUia itself stays as the
+    /// single-position caret lookup for its other callers (GetStyleNameAtCaret,
+    /// GetEnclosingParagraphInfoForUia), which don't need mixed-detection.</summary>
+    internal string? GetStyleNameForUiaRange(int start, int end)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(start, end);
+        int style = range.Para.Style;
+        if (style == TomUndefined) return null;
+        var (isHeading, headingLevel, domStyle, _) = ResolveStyle(style);
+        return isHeading ? $"Heading {headingLevel}" : domStyle;
+    }
+
+    /// <summary>Phase 8a: resolves the real per-paragraph info a UIA
+    /// fragment element needs for the paragraph enclosing
+    /// <paramref name="position"/> -- the on-demand replacement for
+    /// ScanMasterTextRangeProvider.GetEnclosingElement() unconditionally
+    /// returning the flat document root. Confirmed via real NVDA-source
+    /// research this session (nvda/source/NVDAObjects/UIA/__init__.py's
+    /// UIATextInfo.getTextWithFields) that NVDA's browse-mode/Say-All text
+    /// walker reads HeadingLevel/ControlType off exactly this element, not
+    /// off the document root -- this is the single highest-leverage fix in
+    /// the whole Phase 8 sweep. Deliberately resolved fresh per query
+    /// (Expand to the tomParagraph unit, same TomParagraph=4 constant
+    /// ScanMasterTextRangeProvider.MapUnit already uses) rather than a
+    /// persistent cached index, so there's no staleness to manage after an
+    /// edit -- Phase 8c/8d's list/table work may still add a real index for
+    /// sibling/child enumeration, but heading-level resolution alone
+    /// doesn't need one.</summary>
+    internal (int ParaStart, int ParaEnd, int HeadingLevel, string StyleName) GetEnclosingParagraphInfoForUia(int position)
+    {
+        const int TomParagraphUnit = 4; // verified against Wine's tom.idl, see ScanMasterTextRangeProvider.TomParagraph
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(position, position);
+        range.Expand(TomParagraphUnit);
+        int paraStart = (int)range.Start;
+        int paraEnd = (int)range.End;
+        int style = range.Para.Style;
+        var (isHeading, headingLevel, domStyle, _) = ResolveStyle(style);
+        return (paraStart, paraEnd, isHeading ? headingLevel : 0, isHeading ? $"Heading {headingLevel}" : domStyle);
     }
 
     /// <summary>Phase 4 NVDA sweep: backs UIA_AnnotationTypesAttributeId
@@ -1295,6 +1449,23 @@ public sealed class ScanMasterRichEditBox : HwndHost
         dynamic textDoc = GetTextDocument();
         dynamic range = textDoc.Range(start, end);
         return range.Font.Superscript == TomTrue;
+    }
+
+    /// <summary>Phase 7 item 6 / Phase 8 groundwork: backs
+    /// TextPatternIdentifiers.CultureAttribute for
+    /// ScanMasterTextRangeProvider.GetAttributeValue -- lets NVDA
+    /// automatically switch its synthesizer's speech language for a
+    /// multi-lingual document. Reads Font.LanguageID off the real
+    /// [start,end) range (same mixed-range fix as GetHeadingLevelForUia/
+    /// GetStyleNameForUiaRange -- a degenerate single-position read here
+    /// would have the identical "never reports mixed, NVDA never
+    /// subdivides" bug for multi-lingual documents).</summary>
+    internal int? GetLcidForUia(int start, int end)
+    {
+        dynamic textDoc = GetTextDocument();
+        dynamic range = textDoc.Range(start, end);
+        int lcid = range.Font.LanguageID;
+        return lcid == TomUndefined ? null : lcid;
     }
 
     /// <summary>Public wrapper around <see cref="GetStyleNameForUia"/> for
@@ -2090,7 +2261,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
     // face/size on load (and, symmetrically, on extraction -- see
     // ExtractRuns) even though Dom.Run and real DOCX imports carry them.
     private readonly record struct RunFormatState(bool Bold, bool Italic, bool Underline, bool Superscript,
-        bool Subscript, bool Strikethrough, int? Colour, int? Highlight, string FontFace, float FontSize);
+        bool Subscript, bool Strikethrough, int? Colour, int? Highlight, string FontFace, float FontSize, int Lcid);
     private readonly record struct ParaFormatState(int Style, int Alignment, int ListType);
 
     /// <summary>Loads one or more DOM pages back-to-back into a single
@@ -2312,7 +2483,8 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 var wantFormat = new RunFormatState(run.Bold, run.Italic, run.Underline, wantSuperscript, wantSubscript,
                     run.Strikethrough, run.Colour is { } c1 ? ParseHexRgb(c1) : null,
                     run.Highlight is { } h1 ? ParseHexRgb(h1) : null,
-                    run.FontFace ?? _defaultFontFace, run.FontSize.HasValue ? run.FontSize.Value / 2f : _defaultFontSize);
+                    run.FontFace ?? _defaultFontFace, run.FontSize.HasValue ? run.FontSize.Value / 2f : _defaultFontSize,
+                    LangToLcid(run.Lang, _defaultLcid));
 
                 if (ambientRunFormat != wantFormat)
                 {
@@ -2325,6 +2497,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
                     fmtRange.Font.BackColor   = wantFormat.Highlight.HasValue ? RgbToColorRef(wantFormat.Highlight.Value) : _defaultBackColorRef;
                     fmtRange.Font.Name        = wantFormat.FontFace;
                     fmtRange.Font.Size        = wantFormat.FontSize;
+                    fmtRange.Font.LanguageID  = wantFormat.Lcid;
                     if (wantFormat.Superscript)    fmtRange.Font.Superscript = TomTrue;
                     else if (wantFormat.Subscript) fmtRange.Font.Subscript   = TomTrue;
                     else { fmtRange.Font.Superscript = TomFalse; fmtRange.Font.Subscript = TomFalse; }
@@ -2525,7 +2698,8 @@ public sealed class ScanMasterRichEditBox : HwndHost
             var wantFormat = new RunFormatState(run.Bold, run.Italic, run.Underline, wantSuperscript, wantSubscript,
                 run.Strikethrough, run.Colour is { } c2 ? ParseHexRgb(c2) : null,
                 run.Highlight is { } h2 ? ParseHexRgb(h2) : null,
-                run.FontFace ?? _defaultFontFace, run.FontSize.HasValue ? run.FontSize.Value / 2f : _defaultFontSize);
+                run.FontFace ?? _defaultFontFace, run.FontSize.HasValue ? run.FontSize.Value / 2f : _defaultFontSize,
+                LangToLcid(run.Lang, _defaultLcid));
 
             // Performance (Phase 5): skip the whole Font.* write when it's
             // identical to what was already just written for the previous
@@ -2542,6 +2716,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 fmtRange.Font.BackColor   = wantFormat.Highlight.HasValue ? RgbToColorRef(wantFormat.Highlight.Value) : _defaultBackColorRef;
                 fmtRange.Font.Name        = wantFormat.FontFace;
                 fmtRange.Font.Size        = wantFormat.FontSize;
+                fmtRange.Font.LanguageID  = wantFormat.Lcid;
 
                 // Superscript/Subscript are mutually exclusive in RichEdit
                 // (the underlying CFE_SUPERSCRIPT/CFE_SUBSCRIPT character-
@@ -3061,13 +3236,16 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 int?    fontSize = readSize == _defaultFontSize ? null : (int)Math.Round(readSize * 2f);
                 string? colourHex    = colour.HasValue    ? RgbToHex(colour.Value)    : null;
                 string? highlightHex = highlight.HasValue ? RgbToHex(highlight.Value) : null;
+                int     readLcid = (int)probe.Font.LanguageID;
+                string? lang     = LcidToLang(readLcid, _defaultLcid);
                 var segText      = paraText.Substring(segStart - paraStart, segEnd - segStart);
 
                 var last = runs.Count > 0 ? runs[^1] : null;
                 if (last is not null && last.Bold == bold && last.Italic == italic && last.Underline == underline
                     && last.Superscript == superscript && last.Subscript == subscript
                     && last.Strikethrough == strikethrough && last.Colour == colourHex
-                    && last.Highlight == highlightHex && last.FontFace == fontFace && last.FontSize == fontSize)
+                    && last.Highlight == highlightHex && last.FontFace == fontFace && last.FontSize == fontSize
+                    && last.Lang == lang)
                 {
                     // Continuing the same coalesced run -- NOT a new
                     // footnote-marker run, so the queue isn't touched again;
@@ -3089,7 +3267,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
                         Text = segText, Bold = bold, Italic = italic, Underline = underline,
                         Superscript = superscript, Subscript = subscript, NoteRef = noteRef,
                         Strikethrough = strikethrough, Colour = colourHex, Highlight = highlightHex,
-                        FontFace = fontFace, FontSize = fontSize,
+                        FontFace = fontFace, FontSize = fontSize, Lang = lang,
                     });
                 }
 
@@ -3112,6 +3290,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
             int? highlight = readBackColorRef == _defaultBackColorRef ? null : ColorRefToRgb(readBackColorRef);
             string readFace = (string)paraRange.Font.Name;
             float  readSize = (float)paraRange.Font.Size;
+            int    readLcid = (int)paraRange.Font.LanguageID;
             return new List<Dom.Run>
             {
                 new()
@@ -3125,6 +3304,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
                     Highlight = highlight.HasValue ? RgbToHex(highlight.Value) : null,
                     FontFace  = readFace == _defaultFontFace ? null : readFace,
                     FontSize  = readSize == _defaultFontSize ? null : (int)Math.Round(readSize * 2f),
+                    Lang      = LcidToLang(readLcid, _defaultLcid),
                 },
             };
         }
