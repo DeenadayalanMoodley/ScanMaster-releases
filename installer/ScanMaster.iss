@@ -13,7 +13,7 @@
 ; build-release.ps1 output; PaddleOCR ships no models by default.
 
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.19.0"
+#define MyAppVersion "2.19.1"
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"

@@ -5,6 +5,26 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.19.1] - 2026-07-18
+
+### Fixed
+
+- **Real named-style and heading-level announcement now works with NVDA.**
+  Fixed a cross-thread COM safety gap in the custom UIA text provider:
+  every provider method called straight into RichEdit's TOM COM interface
+  with no thread marshaling, but NVDA queries the provider from its own
+  background UI Automation thread, not the app's UI thread. Confirmed with
+  real NVDA testing — heading level and named style are now announced
+  correctly for the first time since the native RichEdit editor rewrite in
+  2.19.0.
+- **Tab now inserts a tab character in the document editor** instead of
+  doing nothing. WPF's window-hosting layer was silently claiming the Tab
+  key for its own keyboard navigation before the native RichEdit control
+  ever saw it. Shift+Tab now correctly removes a preceding tab character
+  instead of inserting a second one.
+- Removed a redundant, racing startup focus call that could occasionally
+  leave initial keyboard focus somewhere unexpected.
+
 ## [2.19.0] - 2026-07-13
 
 ### Changed

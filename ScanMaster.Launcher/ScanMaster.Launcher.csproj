@@ -11,4 +11,17 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <!-- Pinned explicitly (release build environment fix): NuGet was
+       auto-resolving Microsoft.NET.ILLink.Tasks to 9.0.0, which fails to
+       load since it requires the .NET 9 runtime that isn't installed on
+       this machine (only .NET 5, 6, 7, 8, and 10), instead of falling
+       back to the already cached, working 8.0.28. The installed .NET 8
+       SDK (8.0.423) wants exactly 8.0.29, and NuGet won't resolve
+       downward from an unmet floor version on its own. Forces the
+       known-good cached version instead of relying on that ambient
+       resolution behavior. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="8.0.28" />
+  </ItemGroup>
+
 </Project>
