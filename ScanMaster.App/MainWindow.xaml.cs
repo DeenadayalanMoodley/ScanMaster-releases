@@ -513,6 +513,29 @@ public partial class MainWindow : Window
         DataContext = this;
         InitializeComponent();
 
+        // Phase 10: real fix for two related "focus lands nowhere useful"
+        // regressions -- (1) leaving the main menu (Escape, or executing a
+        // command with no dialog) when the editor had focus beforehand, and
+        // (2) a menu command that opens a dialog (e.g. Help > Check for
+        // Updates' MessageBox) -- once the dialog closes and the window
+        // regains activation, focus is left nowhere. Both share the same
+        // root cause: WPF's own default focus-restoration relies on
+        // Keyboard.FocusedElement, which is not reliably kept in sync with
+        // the native-hosted editor (see IsFocusInsideEditor's doc comment),
+        // so WPF never has anywhere real to restore focus TO. The fix is a
+        // shared safety net (TryRestoreEditorFocusIfNothingElseClaimedIt)
+        // run after both events -- it only acts when nothing else has
+        // already legitimately claimed real WPF focus (an ordinary pane
+        // like the sidebar/status bar/toolbar sets Keyboard.FocusedElement
+        // correctly, so this correctly backs off rather than stealing focus
+        // from a genuine click elsewhere).
+        MainMenu.LostKeyboardFocus += (_, _) => Dispatcher.BeginInvoke(
+            new Action(TryRestoreEditorFocusIfNothingElseClaimedIt),
+            System.Windows.Threading.DispatcherPriority.Input);
+        Activated += (_, _) => Dispatcher.BeginInvoke(
+            new Action(TryRestoreEditorFocusIfNothingElseClaimedIt),
+            System.Windows.Threading.DispatcherPriority.Input);
+
         // Phase 6: EditingCommands.ToggleBold/Italic/Underline are bound
         // directly in XAML (toolbar ToggleButtons, Edit-menu MenuItems).
         // ScanMasterRichEditBox is an HwndHost with no built-in
@@ -742,31 +765,72 @@ public partial class MainWindow : Window
     /// (`dist\ScanMaster\ScanMaster.exe`) the whole time -- once testing the
     /// actual build, focus worked correctly immediately, no away-then-back
     /// dance required. See ScanMasterRichEditBox.RaiseUiaFocusChanged's doc
-    /// comment for the full story. The mechanism below (status-bar-then-
-    /// deferred-editor, via a wall-clock DispatcherTimer + native SetFocus)
-    /// is left as-is since it's confirmed working and untangling it further
-    /// would need another live-test cycle to re-verify -- but given the
-    /// underlying "bug" it was built to route around may never have been
-    /// real, it's a reasonable candidate to simplify back to a single
-    /// Focus() call in a future pass, PROVIDED that's verified against the
-    /// correct binary.</summary>
+    /// comment for the full story.
+    ///
+    /// The status-bar-then-2.5s-deferred-editor dance this method used to do
+    /// was confirmed to be an unnecessary, actively harmful workaround for
+    /// that non-existent bug: real focus sat on the status bar for the first
+    /// 2.5 seconds of every launch, and CyclePane's F6 index tracking (which
+    /// assumes index 0 == editor) desynced from that, causing the exact
+    /// "must press F6 repeatedly to reach the editor" regression reported
+    /// afterward. Simplified back to a direct focus call --
+    ///
+    /// BUT that simplification alone reintroduced a real, different race:
+    /// App.xaml.cs calls this right after Show()/Activate(), which happens
+    /// BEFORE DocumentView's own Loaded event has fired for the initial
+    /// tab -- and it's specifically that Loaded event that triggers
+    /// ScanMasterRichEditBox.BuildWindowCore (see DocumentView's
+    /// constructor comment). Calling FocusNative() before the native
+    /// RichEdit child hwnd exists is a silent no-op (_richEditHwnd is still
+    /// IntPtr.Zero), leaving only editor.Focus() to take effect -- which
+    /// gives WPF-level keyboard focus to the HwndHost wrapper itself
+    /// without ever calling native SetFocus, exactly the "focus lands on a
+    /// generic Pane" symptom this whole investigation started from. The old
+    /// 2.5s delay accidentally papered over this same race by waiting long
+    /// enough for BuildWindowCore to have run by the time it fired. Waiting
+    /// on the editor's real Loaded event (which DocumentView already
+    /// established fires only once the native child genuinely exists) is
+    /// the precise fix, not another guessed-at delay.</summary>
     public void FocusActiveEditor()
     {
         var editor = ActiveView?.NativeEditor;
         if (editor is null) return;
-        editor.Focus();
 
-        MainStatusBar.Focus();
-        var focusTimer = new System.Windows.Threading.DispatcherTimer
+        if (editor.IsLoaded)
         {
-            Interval = TimeSpan.FromSeconds(2.5),
-        };
-        focusTimer.Tick += (_, _) =>
+            FocusEditorNowAndReassert(editor);
+            return;
+        }
+
+        System.Windows.RoutedEventHandler? handler = null;
+        handler = (_, _) =>
         {
-            focusTimer.Stop();
-            ActiveView?.NativeEditor.FocusNative();
+            editor.Loaded -= handler;
+            FocusEditorNowAndReassert(editor);
         };
-        focusTimer.Start();
+        editor.Loaded += handler;
+    }
+
+    /// <summary>How long after an explicit focus request the
+    /// NativeFocusLost-driven safety net (wired up in AddTab) is allowed to
+    /// keep re-asserting focus. See that wiring's own comment for why this
+    /// is bounded rather than an unconditional lifetime subscription.</summary>
+    private DateTime _focusRestoreArmedUntilUtc = DateTime.MinValue;
+
+    /// <summary>Real, diagnostically-confirmed finding: even once the
+    /// native RichEdit child is built and FocusNative() succeeds (verified
+    /// via HasNativeFocus immediately afterward), something -- possibly
+    /// WPF's own internal focus-settling machinery -- has been caught
+    /// repeatedly stealing real native Win32 focus away over the following
+    /// couple of seconds (once to the top-level window hwnd itself, once
+    /// to an ordinary WPF Button). Since this isn't a single one-shot
+    /// race, arm the bounded NativeFocusLost safety net for a short window
+    /// after every explicit focus request.</summary>
+    private void FocusEditorNowAndReassert(Editor.RichEdit.ScanMasterRichEditBox editor)
+    {
+        _focusRestoreArmedUntilUtc = DateTime.UtcNow.AddSeconds(2);
+        editor.Focus();
+        editor.FocusNative();
     }
 
     private DocumentModel? ActiveModel
@@ -1521,6 +1585,34 @@ public partial class MainWindow : Window
             UpdateStyleCombo(GetActiveEditorStyleName());
         };
 
+        // Phase 10: bounded focus-theft safety net. Diagnostic logging
+        // caught WPF's own internal focus-settling machinery repeatedly
+        // stealing real native focus away from the editor for a couple of
+        // seconds after each explicit focus request (startup, once to the
+        // top-level window hwnd itself, once to an ordinary WPF Button) --
+        // not a single one-shot race, so a single deferred recovery
+        // attempt isn't enough on its own.
+        //
+        // Deliberately BOUNDED, not an unconditional lifetime subscription:
+        // an earlier version of this reacted to every NativeFocusLost for
+        // the entire session, and diagnostic logging caught it fighting an
+        // unidentified recurring native SetFocus source (Keyboard.
+        // FocusedElement kept reading null at each theft, meaning something
+        // OTHER than a real WPF element was involved) in a rapid ~150-220ms
+        // steal/restore tug-of-war for several seconds -- not the bounded
+        // startup race this was meant to fix, and exactly the kind of
+        // "made it worse" outcome this project's history warns against.
+        // _focusRestoreArmedUntilUtc, set by FocusActiveEditor itself, caps
+        // how long this reacts after each explicit focus request rather
+        // than fighting indefinitely with whatever that other source is.
+        view.NativeEditor.NativeFocusLost += () =>
+        {
+            if (ActiveView != view) return;
+            if (DateTime.UtcNow >= _focusRestoreArmedUntilUtc) return;
+            Dispatcher.BeginInvoke(new Action(TryRestoreEditorFocusIfNothingElseClaimedIt),
+                System.Windows.Threading.DispatcherPriority.ContextIdle);
+        };
+
         // Phase 6 (continuous-view migration): the old editor's
         // StyleAtCaretChanged manual-announcement mechanism is retired now
         // that BOTH view modes use the native editor, whose own UIA provider
@@ -1806,6 +1898,37 @@ public partial class MainWindow : Window
     /// ScanMasterRichEditBox.HasNativeFocus's own doc comment). Switched to
     /// checking real native focus directly instead.</summary>
     private bool IsFocusInsideEditor() => ActiveView?.NativeEditor.HasNativeFocus ?? false;
+
+    /// <summary>Phase 10 focus safety net: default to the editor whenever
+    /// nothing else has real, legitimate focus. Covers leaving the main
+    /// menu (Escape/command with no dialog) and the window regaining
+    /// activation after a dialog closes (e.g. Help > Check for Updates).
+    ///
+    /// Real, diagnostically-confirmed finding (not the original design):
+    /// checking IsFocusInsideEditor() FIRST, before consulting Keyboard.
+    /// FocusedElement at all, is required -- a real logged run caught
+    /// Keyboard.FocusedElement genuinely still pointing at the editor's own
+    /// HwndHost wrapper (ScanMasterRichEditBox) while real native Win32
+    /// focus (HasNativeFocus / GetFocus()) had already drifted away from
+    /// it, right after the Check for Updates dialog closed. The original
+    /// guard treated "focused == the editor's own wrapper" as "something
+    /// legitimate already has focus" and backed off -- exactly backwards,
+    /// since that specific divergence IS the broken state this method
+    /// exists to fix, not a reason to leave it alone. Only a DIFFERENT
+    /// element genuinely having focus (sidebar, status bar, toolbar) is a
+    /// legitimate reason to back off now.</summary>
+    private void TryRestoreEditorFocusIfNothingElseClaimedIt()
+    {
+        if (!IsActive) return;
+        if (IsFocusInsideEditor()) return;
+        var focused = System.Windows.Input.Keyboard.FocusedElement;
+        bool legitimateOtherPane = focused is not null
+            && !ReferenceEquals(focused, MainMenu)
+            && !ReferenceEquals(focused, this)
+            && !ReferenceEquals(focused, ActiveView?.NativeEditor);
+        if (legitimateOtherPane) return;
+        FocusActiveEditor();
+    }
 
     // ── Browse mode (Phase 5) ─────────────────────────────────────────────────
 
@@ -3004,7 +3127,13 @@ public partial class MainWindow : Window
     // Navigation panel only appears in the cycle when it is visible.
     // -----------------------------------------------------------------
 
-    private int _paneIndex = 0; // tracks which pane is "active" in the cycle
+    private int _paneIndex = 0; // best-effort fallback only — see CyclePane
+
+    /// <summary>A pane not currently visible/enabled (e.g. a toolbar hidden
+    /// via Preferences) would silently no-op a Focus() call, burning a
+    /// cycle slot in CyclePane without landing focus anywhere.</summary>
+    private static bool IsPaneUsable(System.Windows.UIElement el)
+        => el.Visibility == System.Windows.Visibility.Visible && el.IsEnabled;
 
     private void CyclePane(int direction)
     {
@@ -3022,11 +3151,21 @@ public partial class MainWindow : Window
             MainStatusBar,                                                  // 6 — status bar
         };
 
-        // Remove null entries (e.g. when no document is open, or nav panel is hidden)
-        var valid = panes.Where(p => p is not null).ToArray();
+        // Remove null/not-actually-usable entries (no document open, panel
+        // hidden, or a toolbar/sidebar hidden via Preferences).
+        var valid = panes.Where(p => p is not null && IsPaneUsable(p)).ToArray();
         if (valid.Length == 0) return;
 
-        _paneIndex = (_paneIndex + direction + valid.Length) % valid.Length;
+        // Resolve the REAL currently-focused pane instead of trusting
+        // _paneIndex, which can silently desync from reality (WPF's own
+        // Keyboard.FocusedElement/IsKeyboardFocusWithin tracking is not
+        // reliable for the native-hosted editor — use IsFocusInsideEditor's
+        // real GetFocus()-based check for that slot specifically).
+        int currentIndex = Array.FindIndex(valid, p =>
+            p == view?.NativeEditor ? IsFocusInsideEditor() : p!.IsKeyboardFocusWithin);
+        if (currentIndex < 0) currentIndex = _paneIndex;
+
+        _paneIndex = (currentIndex + direction + valid.Length) % valid.Length;
         var target = valid[_paneIndex];
         target!.Focus();
         // WindowsFormsHost takes WPF focus but the embedded native control needs

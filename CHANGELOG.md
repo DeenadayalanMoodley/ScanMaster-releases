@@ -5,6 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.19.2] - 2026-07-25
+
+### Fixed
+
+- **Keyboard focus now lands reliably in the document editor**, fixing
+  three distinct, real bugs found via diagnostic logging (not guesswork):
+  1. On startup, `FocusActiveEditor()` could call the native focus API
+     before the RichEdit control's underlying native window had actually
+     been built, silently doing nothing — it now waits for the control's
+     real `Loaded` event when that happens.
+  2. Leaving the main menu (Escape, or executing a command), and a menu
+     command that opens a dialog (e.g. Help > Check for Updates) closing,
+     could both leave focus nowhere useful — WPF's own default focus
+     restoration has no reliable memory of the native-hosted editor ever
+     having been focused. A guarded safety net now restores focus to the
+     editor in both cases, without stealing focus from a genuine click
+     elsewhere.
+  3. Something (confirmed via logging to be WPF's own internal focus
+     machinery, not another pane) was found repeatedly stealing native
+     focus away from the editor for a couple of seconds after every
+     explicit focus request. A bounded retry (not an unconditional
+     background loop — an earlier attempt at that was caught fighting an
+     unrelated recurring focus source and reverted before shipping) now
+     reliably wins that race.
+- **F6/Shift+F6 pane cycling** no longer desyncs from what's actually
+  focused, and no longer wastes cycle presses on toolbars/panels hidden
+  via Preferences.
+
 ## [2.19.1] - 2026-07-18
 
 ### Fixed

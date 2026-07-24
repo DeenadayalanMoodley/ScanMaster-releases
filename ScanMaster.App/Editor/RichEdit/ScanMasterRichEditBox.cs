@@ -50,6 +50,7 @@ public sealed class ScanMasterRichEditBox : HwndHost
     private const int WM_SYSKEYDOWN  = 0x0104;
     private const int WM_CONTEXTMENU = 0x007B;
     private const int WM_SETFOCUS    = 0x0007;
+    private const int WM_KILLFOCUS   = 0x0008;
     private const int VK_TAB         = 0x09;
 
     // OBJID_NATIVEOM (winuser.h) -- the object identifier NVDA's own
@@ -345,6 +346,18 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// subscribe here for real live, per-keystroke updates.</summary>
     public event Action? SelectionChanged;
 
+    /// <summary>Fires when the native RichEdit child genuinely loses real
+    /// Win32 focus (WM_KILLFOCUS). Real, diagnostically-confirmed need
+    /// (not speculative): WPF's own internal focus-settling machinery has
+    /// been caught repeatedly stealing native focus back to the top-level
+    /// window hwnd (and, once, to an ordinary WPF Button) for a couple of
+    /// seconds after every explicit focus request. MainWindow uses this to
+    /// trigger its own guarded restore logic -- bounded to a short window
+    /// after each explicit request (see MainWindow's own wiring comment
+    /// for why an earlier unbounded version was reverted), not for the
+    /// entire session.</summary>
+    public event Action? NativeFocusLost;
+
     private IntPtr _parentHwnd = IntPtr.Zero;
     private IntPtr _origParentWndProc = IntPtr.Zero;
     // Keeping the delegate alive in a field is required -- GetFunctionPointerForDelegate
@@ -489,6 +502,9 @@ public sealed class ScanMasterRichEditBox : HwndHost
         // real focus event, resyncing NVDA's tracking as a side effect.
         if (msg == WM_SETFOCUS)
             RaiseUiaFocusChanged();
+
+        if (msg == WM_KILLFOCUS)
+            NativeFocusLost?.Invoke();
 
         if (msg == WM_CONTEXTMENU)
         {
