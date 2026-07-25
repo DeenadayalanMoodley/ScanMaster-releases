@@ -249,4 +249,23 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
     public static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    // Image-insertion width capping: pasted-in bitmaps were being embedded
+    // at their full native pixel size with no scaling, so a large photo
+    // (e.g. a phone-camera-resolution image from an EPUB) could render far
+    // taller than the whole visible editing area. RichEdit's own vertical
+    // Down/Up-arrow caret movement uses the current line's height to guess
+    // where the next line is -- confirmed this session (via direct TOM
+    // Range.Move, which works fine, versus real WM_KEYDOWN arrow input,
+    // which got permanently stuck on the line just before such an
+    // oversized image and could never reach it) that an extreme line-height
+    // outlier breaks that hit-testing, so the caret can never land on -- and
+    // NVDA can never announce -- a paragraph consisting solely of an
+    // oversized embedded picture. GetClientRect gives the real, current
+    // editing-area width to scale against.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 }

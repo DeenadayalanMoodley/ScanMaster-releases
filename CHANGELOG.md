@@ -5,6 +5,26 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.4] - 2026-07-26
+
+### Fixed
+
+- **NVDA still didn't announce embedded images even after v2.21.3**,
+  despite v2.21.3's UIA fix being verified correct at the raw API level.
+  Root-caused this session by comparing two navigation paths at the exact
+  same real image location in a real book: TOM's own `Range.Move` to the
+  image's paragraph worked correctly, but a genuine simulated Down-arrow
+  keypress got permanently stuck on the line immediately before the image
+  and could never reach it. A screenshot at that location showed why —
+  images were being pasted at their full native pixel resolution with no
+  scaling, so a picture could render far taller than the entire visible
+  editing pane, which breaks RichEdit's vertical-line hit-testing for
+  Up/Down-arrow navigation. Since NVDA only announces content the caret
+  actually stops on, it never had a chance to, regardless of how correctly
+  the image was exposed to UIA. Fixed by scaling every pasted image to fit
+  the editor's actual width (with a sensible height cap) before embedding
+  it, so no image's line can become an arrow-key dead zone.
+
 ## [2.21.3] - 2026-07-26
 
 ### Fixed

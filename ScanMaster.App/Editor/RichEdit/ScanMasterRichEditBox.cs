@@ -1585,9 +1585,51 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// a picture directly. Saves and restores the user's real clipboard
     /// contents around the operation via OleGetClipboard/OleSetClipboard so
     /// this doesn't clobber whatever they actually had copied.</summary>
+    // Real, confirmed root cause of NVDA still not announcing an image even
+    // after v2.21.3's GetChildren() fix (this session): pasting a bitmap at
+    // its full native pixel size (no scaling) can make its paragraph's line
+    // height dramatically larger than the visible editing area. Verified via
+    // direct TOM Range.Move(Paragraph,1), which correctly reaches such a
+    // paragraph, versus simulated real arrow-key input, which got
+    // permanently stuck on the paragraph immediately before it and could
+    // never move the caret onto the image's own line at all -- so NVDA,
+    // which only announces content the caret actually stops on, never had a
+    // chance to. Scaling to fit the control's real client width keeps every
+    // pasted image's line height comparable to ordinary text/other images.
+    private const int MaxPastedImageWidthFallback = 700;
+    private const int MaxPastedImageHeight = 1400;
+
+    private System.Drawing.Bitmap ScaleBitmapToFit(System.Drawing.Bitmap source)
+    {
+        int maxWidth = MaxPastedImageWidthFallback;
+        if (NativeMethods.GetClientRect(_richEditHwnd, out var rect))
+        {
+            int clientWidth = rect.Right - rect.Left;
+            if (clientWidth > 100) maxWidth = Math.Max(100, clientWidth - 40); // small margin
+        }
+
+        double scale = 1.0;
+        if (source.Width > maxWidth) scale = maxWidth / (double)source.Width;
+        int scaledHeight = (int)(source.Height * scale);
+        if (scaledHeight > MaxPastedImageHeight) scale = Math.Min(scale, MaxPastedImageHeight / (double)source.Height);
+
+        if (scale >= 1.0) return (System.Drawing.Bitmap)source.Clone();
+
+        int newWidth = Math.Max(1, (int)(source.Width * scale));
+        int newHeight = Math.Max(1, (int)(source.Height * scale));
+        var scaled = new System.Drawing.Bitmap(newWidth, newHeight);
+        using (var g = System.Drawing.Graphics.FromImage(scaled))
+        {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.DrawImage(source, 0, 0, newWidth, newHeight);
+        }
+        return scaled;
+    }
+
     private void PasteImageAtCaret(dynamic textDoc, int position, byte[] imageBytes)
     {
-        using var bitmap = new System.Drawing.Bitmap(new MemoryStream(imageBytes));
+        using var loaded = new System.Drawing.Bitmap(new MemoryStream(imageBytes));
+        using var bitmap = ScaleBitmapToFit(loaded);
         IntPtr hBitmap = bitmap.GetHbitmap();
 
         dynamic caret = textDoc.Range(position, position);
