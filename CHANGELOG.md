@@ -5,6 +5,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.19.3] - 2026-07-25
+
+### Added
+
+- **14 new in-app help topics** for real, shipped features that had no
+  documentation reachable from F1/Help: System Requirements, Browse Mode
+  (Ctrl+Shift+`, H/T/L/Q/G/1-6 quick navigation), Plugin Manager (neural
+  voice downloads), Sort Lines, Footnotes and Endnotes, Table of Contents
+  insert, Equations, Borders and Shading, Tab Stops, Document Language,
+  Page Setup and Printing, and Batch/Split Convert. Also expanded the
+  existing Formatting Text topic to cover text colour/highlight, change
+  case, and symbol insert.
+- Discovered along the way: `help/*.html` (including the previously-added
+  `system_requirements.html`) is never opened by the running app — only
+  `CHANGELOG.md` from that folder is read, for Release Notes. The real
+  help surface users reach via F1 is `HelpDialog.xaml.cs`'s own topic
+  tree, which is what actually got the new content.
+
 ## [2.19.2] - 2026-07-25
 
 ### Fixed

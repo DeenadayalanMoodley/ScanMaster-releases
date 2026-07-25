@@ -290,11 +290,15 @@ public partial class HelpDialog : Window
         {
             new() { Id = "welcome", Title = "Welcome to ScanMaster", SearchTerms = new[] { "home", "index", "about", "introduction" }, Content = Content_Welcome },
 
+            new() { Id = "system_requirements", Title = "System Requirements", SearchTerms = new[] { "requirements", "hardware", "windows version", "disk space", "memory", "RAM", "minimum" }, Content = Content_SystemRequirements },
+
             new() { Id = "getting_started", Title = "Getting Started", SearchTerms = new[] { "begin", "first", "new user", "tutorial" }, Content = Content_GettingStarted, Children = new()
             {
                 new() { Id = "creating_documents", Title = "Creating and Opening Documents", SearchTerms = new[] { "new", "open", "create", "file", "import" }, Content = Content_CreatingDocuments },
                 new() { Id = "saving_documents", Title = "Saving and Exporting", SearchTerms = new[] { "save", "export", "pdf", "docx", "epub", "format" }, Content = Content_SavingDocuments },
                 new() { Id = "navigating", Title = "Navigating the Interface", SearchTerms = new[] { "navigate", "pane", "tab", "F6", "interface", "layout" }, Content = Content_Navigating },
+                new() { Id = "printing", Title = "Page Setup and Printing", SearchTerms = new[] { "print", "page setup", "print preview", "margins" }, Content = Content_Printing },
+                new() { Id = "batch_convert", Title = "Batch and Split Conversion", SearchTerms = new[] { "batch", "convert", "split", "multiple files" }, Content = Content_BatchConvert },
             }},
 
             new() { Id = "editing", Title = "Editing Documents", SearchTerms = new[] { "edit", "write", "modify" }, Content = Content_Editing, Children = new()
@@ -309,6 +313,12 @@ public partial class HelpDialog : Window
                 new() { Id = "headers_footers", Title = "Headers and Footers", SearchTerms = new[] { "header", "footer", "page number" }, Content = Content_HeadersFooters },
                 new() { Id = "bookmarks", Title = "Bookmarks", SearchTerms = new[] { "bookmark", "mark", "jump", "F2" }, Content = Content_Bookmarks },
                 new() { Id = "comments", Title = "Comments", SearchTerms = new[] { "comment", "review", "annotation", "note" }, Content = Content_Comments },
+                new() { Id = "footnotes", Title = "Footnotes and Endnotes", SearchTerms = new[] { "footnote", "endnote", "citation", "reference" }, Content = Content_Footnotes },
+                new() { Id = "table_of_contents", Title = "Table of Contents", SearchTerms = new[] { "table of contents", "TOC", "outline" }, Content = Content_TableOfContents },
+                new() { Id = "equations", Title = "Equations", SearchTerms = new[] { "equation", "math", "formula", "LaTeX" }, Content = Content_Equations },
+                new() { Id = "borders_shading", Title = "Borders and Shading", SearchTerms = new[] { "border", "shading", "highlight background" }, Content = Content_BordersShading },
+                new() { Id = "tab_stops", Title = "Tab Stops", SearchTerms = new[] { "tab", "tab stop", "indent" }, Content = Content_TabStops },
+                new() { Id = "document_language", Title = "Document Language", SearchTerms = new[] { "language", "proofing", "locale" }, Content = Content_DocumentLanguage },
             }},
 
             new() { Id = "pages", Title = "Working with Pages", SearchTerms = new[] { "page", "multi-page" }, Content = Content_Pages, Children = new()
@@ -353,6 +363,8 @@ public partial class HelpDialog : Window
                 new() { Id = "autocorrect", Title = "Autocorrect", SearchTerms = new[] { "autocorrect", "auto", "replace", "typo" }, Content = Content_Autocorrect },
                 new() { Id = "clips", Title = "Clips", SearchTerms = new[] { "clips", "snippet", "reusable", "template" }, Content = Content_Clips },
                 new() { Id = "word_count", Title = "Word Count", SearchTerms = new[] { "word count", "character count", "statistics" }, Content = Content_WordCount },
+                new() { Id = "sort_lines", Title = "Sort Lines", SearchTerms = new[] { "sort", "alphabetize", "order lines" }, Content = Content_SortLines },
+                new() { Id = "plugin_manager", Title = "Plugin Manager", SearchTerms = new[] { "plugin", "addon", "download", "Supertonic", "Kokoro", "Piper", "neural voice" }, Content = Content_PluginManager },
             }},
 
             new() { Id = "accessibility", Title = "Accessibility", SearchTerms = new[] { "accessibility", "a11y", "screen reader", "NVDA" }, Content = Content_Accessibility, Children = new()
@@ -360,6 +372,8 @@ public partial class HelpDialog : Window
                 new() { Id = "screen_reader", Title = "Screen Reader Support", SearchTerms = new[] { "NVDA", "JAWS", "screen reader", "UIA" }, Content = Content_ScreenReader },
                 new() { Id = "templates", Title = "Accessibility Templates", SearchTerms = new[] { "template", "low vision", "dyslexia", "high contrast" }, Content = Content_Templates },
                 new() { Id = "keyboard_navigation", Title = "Keyboard Navigation", SearchTerms = new[] { "keyboard", "Tab", "F6", "focus", "navigate" }, Content = Content_KeyboardNavigation },
+                new() { Id = "browse_mode", Title = "Browse Mode", SearchTerms = new[] { "browse mode", "quick nav", "single letter", "H", "T", "L", "Q", "G" }, Content = Content_BrowseMode },
+                new() { Id = "heading_lint", Title = "Checking Heading Structure", SearchTerms = new[] { "heading structure", "lint", "skipped level", "outline check" }, Content = Content_HeadingLint },
             }},
 
             new() { Id = "preferences", Title = "Preferences", SearchTerms = new[] { "preferences", "settings", "options", "configure" }, Content = Content_Preferences, Children = new()
@@ -414,6 +428,48 @@ public partial class HelpDialog : Window
         doc.Blocks.Add(SubheadingParagraph("Getting help"));
         doc.Blocks.Add(BodyParagraph("Use the topic tree on the left to browse help topics. You can also type in the search box above to filter topics by keyword. Press F1 at any time from the main window to open this help viewer."));
         doc.Blocks.Add(BodyParagraph("Press Escape to close this help window and return to your document."));
+        return doc;
+    }
+
+    private FlowDocument Content_SystemRequirements()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("System Requirements"));
+        doc.Blocks.Add(BodyParagraph("ScanMaster is a self-contained Windows application. It bundles its own .NET runtime, so there is nothing else to install first."));
+
+        doc.Blocks.Add(SubheadingParagraph("Operating system"));
+        doc.Blocks.Add(MakeBulletList(
+            "Windows version — Windows 10, version 2004 (build 19041) or later, including Windows 11.",
+            "Architecture — 64-bit (x64) only. Runs on x64-compatible ARM64 devices via emulation, but there is no native ARM64 build.",
+            "Screen readers — works with Narrator, NVDA, and JAWS."
+        ));
+
+        doc.Blocks.Add(SubheadingParagraph("Disk space"));
+        doc.Blocks.Add(MakeBulletList(
+            "Installer download — approximately 900 MB.",
+            "Installed footprint — roughly 1–3 GB, depending on which optional OCR language packs, dictionaries, and grammar-checking components you choose during setup.",
+            "Portable ZIP — approximately 1.2 GB unpacked.",
+            "Optional neural voices — Supertonic, Kokoro, and Piper (on-device neural text-to-speech) are downloaded separately via the Plugin Manager and add roughly 170–450 MB each, not included in the numbers above."
+        ));
+
+        doc.Blocks.Add(SubheadingParagraph("Memory (RAM)"));
+        doc.Blocks.Add(MakeBulletList(
+            "Minimum — 8 GB.",
+            "Recommended — 16 GB or more if you plan to use the on-device neural speech engines (Supertonic, Kokoro, or Piper), especially for exporting long documents to audio, which loads full voice models into memory."
+        ));
+
+        doc.Blocks.Add(SubheadingParagraph("Processor and graphics"));
+        doc.Blocks.Add(BodyParagraph("ScanMaster runs entirely on the CPU. Optical character recognition (Tesseract, PaddleOCR) and the on-device neural speech engines all use CPU-based inference — no graphics card or GPU driver is required or used."));
+
+        doc.Blocks.Add(SubheadingParagraph("Administrator rights"));
+        doc.Blocks.Add(BodyParagraph("The standard installer requests administrator rights to install into Program Files and register a Start Menu shortcut. If you don't have administrator rights, or prefer not to touch the system, choose the portable install option instead — it runs from any writable folder, including a USB drive, with no registry changes and no elevation needed."));
+
+        doc.Blocks.Add(SubheadingParagraph("Other bundled components"));
+        doc.Blocks.Add(BodyParagraph("Everything below is bundled or downloaded automatically — none of it needs to be installed separately."));
+        doc.Blocks.Add(MakeBulletList(
+            "Offline grammar checking — LanguageTool, bundled with its own small Java runtime (Temurin 17). You do not need Java installed separately.",
+            "Audio export — uses a bundled copy of ffmpeg for every audio format except WAV."
+        ));
         return doc;
     }
 
@@ -512,6 +568,37 @@ public partial class HelpDialog : Window
         return doc;
     }
 
+    private FlowDocument Content_Printing()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Page Setup and Printing"));
+        doc.Blocks.Add(BodyParagraph("The File menu has two commands for printing your document."));
+
+        doc.Blocks.Add(SubheadingParagraph("Page Setup"));
+        doc.Blocks.Add(BodyParagraph("File > Page Setup opens a dialog where you can choose the paper size, orientation (portrait or landscape), and page margins used when printing."));
+
+        doc.Blocks.Add(SubheadingParagraph("Print Preview"));
+        doc.Blocks.Add(BodyParagraph("File > Print Preview shows how your document will look when printed, using the current page setup. From there you can print directly."));
+
+        doc.Blocks.Add(SubheadingParagraph("Printing"));
+        doc.Blocks.Add(BodyParagraph("Press Ctrl+P, or choose File > Print, to open the standard Windows print dialog and send the document to a printer."));
+        return doc;
+    }
+
+    private FlowDocument Content_BatchConvert()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Batch and Split Conversion"));
+        doc.Blocks.Add(BodyParagraph("Two File menu commands help when you need to convert many documents at once, or break one large document into pieces."));
+
+        doc.Blocks.Add(SubheadingParagraph("Batch Document Convert"));
+        doc.Blocks.Add(BodyParagraph("File > Batch Document Convert lets you select a whole folder — or a list of individual files — and convert every one of them to a chosen output format (such as DOCX, PDF, or EPUB) in one operation, without opening each file individually."));
+
+        doc.Blocks.Add(SubheadingParagraph("Split and Convert"));
+        doc.Blocks.Add(BodyParagraph("File > Split and Convert takes a single large document and splits it into several smaller output files — for example, one file per chapter or per a chosen number of pages — converting each piece as it goes."));
+        return doc;
+    }
+
     private FlowDocument Content_Editing()
     {
         var doc = NewDoc();
@@ -587,8 +674,17 @@ public partial class HelpDialog : Window
         doc.Blocks.Add(SubheadingParagraph("Font dialog"));
         doc.Blocks.Add(BodyParagraph("For more formatting options, open the Font dialog from the Format menu. Here you can change the font family, size, colour, and other character properties. All controls in the dialog are labelled for screen reader access."));
 
+        doc.Blocks.Add(SubheadingParagraph("Text colour and highlight"));
+        doc.Blocks.Add(BodyParagraph("Format > Text Color changes the colour of the selected text. Format > Highlight applies a background highlight colour behind the selected text, similar to a highlighter pen."));
+
+        doc.Blocks.Add(SubheadingParagraph("Change case"));
+        doc.Blocks.Add(BodyParagraph("The Format > Change Case submenu converts the selected text to UPPERCASE, lowercase, Title Case, or Sentence case without retyping it."));
+
+        doc.Blocks.Add(SubheadingParagraph("Symbols and special characters"));
+        doc.Blocks.Add(BodyParagraph("Insert > Symbol opens a dialog for inserting characters that aren't on your keyboard, such as accented letters, currency signs, or mathematical symbols."));
+
         doc.Blocks.Add(SubheadingParagraph("Paragraph formatting"));
-        doc.Blocks.Add(BodyParagraph("Open the Paragraph dialog from the Format menu to adjust alignment, indentation, and spacing. You can set left, right, and first-line indentation, as well as spacing before and after paragraphs."));
+        doc.Blocks.Add(BodyParagraph("Open the Paragraph dialog from the Format menu to adjust alignment, indentation, and spacing. You can set left, right, and first-line indentation, as well as spacing before and after paragraphs. Format > Tabs and Format > Borders and Shading offer further, more specialised paragraph formatting — see their own help topics."));
 
         doc.Blocks.Add(SubheadingParagraph("Zoom"));
         doc.Blocks.Add(MakeShortcutList(
@@ -722,6 +818,68 @@ public partial class HelpDialog : Window
 
         doc.Blocks.Add(SubheadingParagraph("Screen reader support"));
         doc.Blocks.Add(BodyParagraph("When your cursor passes through text that has a comment attached, the screen reader will announce that a comment is present. Use the Comments dialog to read the full comment text."));
+        return doc;
+    }
+
+    private FlowDocument Content_Footnotes()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Footnotes and Endnotes"));
+        doc.Blocks.Add(BodyParagraph("Footnotes and endnotes let you add supplementary notes or citations that appear separately from the main body text — footnotes at the bottom of a page, endnotes gathered at the end of the document."));
+
+        doc.Blocks.Add(SubheadingParagraph("Inserting a note"));
+        doc.Blocks.Add(BodyParagraph("Place your cursor where the note reference should appear, then choose Insert > Footnote or Insert > Endnote. The reference marker is inserted as superscript text at the caret."));
+
+        doc.Blocks.Add(SubheadingParagraph("Screen reader support"));
+        doc.Blocks.Add(BodyParagraph("Note reference markers are real superscript characters, so a screen reader reading through the document will announce them the same way it announces any other superscript text."));
+        return doc;
+    }
+
+    private FlowDocument Content_TableOfContents()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Table of Contents"));
+        doc.Blocks.Add(BodyParagraph("ScanMaster can build a table of contents automatically from the headings already in your document."));
+
+        doc.Blocks.Add(SubheadingParagraph("Inserting a table of contents"));
+        doc.Blocks.Add(BodyParagraph("Place your cursor where you want the table of contents to appear, then choose Insert > Table of Contents. ScanMaster scans every page for Heading 1 through Heading 6 paragraphs and inserts one entry per heading, indented to match its heading level."));
+        doc.Blocks.Add(BodyParagraph("Because the table of contents is built from your document's existing headings, keeping your heading levels consistent (see Working with Styles) produces a cleaner table of contents."));
+        return doc;
+    }
+
+    private FlowDocument Content_Equations()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Equations"));
+        doc.Blocks.Add(BodyParagraph("Choose Insert > Equation to type a mathematical expression, either as plain text or LaTeX-style notation (for example, x^2 + y^2 = z^2). The expression is inserted at the caret in a math-oriented font."));
+        doc.Blocks.Add(BodyParagraph("Equations are inserted as regular formatted text — there is currently no dedicated equation-editor object, and no special \"Equation:\" announcement for screen readers, so a note describing the equation in surrounding text is helpful if the notation itself would be hard to follow by ear."));
+        return doc;
+    }
+
+    private FlowDocument Content_BordersShading()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Borders and Shading"));
+        doc.Blocks.Add(BodyParagraph("Format > Borders and Shading opens a dialog for adding a background shading colour behind the selected text."));
+        doc.Blocks.Add(BodyParagraph("Note: only shading (a background colour behind text) is supported. The document editor's underlying text engine has no way to draw a paragraph border, so border styles offered in the dialog do not have a visible effect — the status bar will say so if you pick one."));
+        return doc;
+    }
+
+    private FlowDocument Content_TabStops()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Tab Stops"));
+        doc.Blocks.Add(BodyParagraph("Format > Tabs opens a dialog for setting a custom tab stop position for the selected paragraph(s), in inches from the left margin."));
+        doc.Blocks.Add(BodyParagraph("This is a basic implementation: only the first (leftmost) tab stop you set is actually applied, using the paragraph's left-indent — it is not a full multi-stop tab ruler."));
+        return doc;
+    }
+
+    private FlowDocument Content_DocumentLanguage()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Document Language"));
+        doc.Blocks.Add(BodyParagraph("Format > Language lets you tag the selected text with a specific language, or mark it to be skipped by spell check and grammar check entirely (useful for quoted foreign-language text, code samples, or proper nouns)."));
+        doc.Blocks.Add(BodyParagraph("The language you choose also feeds screen readers' automatic language switching, so NVDA and JAWS can switch to the correct pronunciation when reading a passage tagged with a different language than the rest of the document."));
         return doc;
     }
 
@@ -1265,6 +1423,32 @@ public partial class HelpDialog : Window
         return doc;
     }
 
+    private FlowDocument Content_SortLines()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Sort Lines"));
+        doc.Blocks.Add(BodyParagraph("Tools > Sort Lines reorders a selection of lines alphabetically."));
+
+        doc.Blocks.Add(SubheadingParagraph("Using it"));
+        doc.Blocks.Add(BodyParagraph("Select the lines you want to sort first — Sort Lines has nothing to do if nothing is selected. Then choose Tools > Sort Lines. In the dialog, choose ascending or descending order, and whether the sort should be case-sensitive."));
+        return doc;
+    }
+
+    private FlowDocument Content_PluginManager()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Plugin Manager"));
+        doc.Blocks.Add(BodyParagraph("Tools > Plugin Manager is where you download optional add-ons that aren't part of the base install — most importantly, the on-device neural text-to-speech voices."));
+
+        doc.Blocks.Add(SubheadingParagraph("Neural voices"));
+        doc.Blocks.Add(BodyParagraph("Three neural speech engines are available as downloadable plugins: Supertonic, Kokoro, and Piper. Each produces more natural-sounding speech than the standard SAPI voices, runs entirely on your CPU with no internet connection needed once downloaded, and adds roughly 170–450 MB to your installation. See System Requirements for the disk-space and memory implications."));
+        doc.Blocks.Add(BodyParagraph("After downloading a voice through the Plugin Manager, it becomes available alongside your other installed voices in Speech Settings."));
+
+        doc.Blocks.Add(SubheadingParagraph("Managing plugins"));
+        doc.Blocks.Add(BodyParagraph("The Plugin Manager list shows every available add-on, whether it is currently installed, and its approximate download size. Select a plugin and use the Install or Remove button to manage it."));
+        return doc;
+    }
+
     private FlowDocument Content_Accessibility()
     {
         var doc = NewDoc();
@@ -1342,6 +1526,39 @@ public partial class HelpDialog : Window
 
         doc.Blocks.Add(SubheadingParagraph("Custom keyboard shortcuts"));
         doc.Blocks.Add(BodyParagraph("You can customise keyboard shortcuts using the Keyboard Manager dialog, available from the Tools menu. This lets you reassign any command to a different key combination."));
+        return doc;
+    }
+
+    private FlowDocument Content_BrowseMode()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Browse Mode"));
+        doc.Blocks.Add(BodyParagraph("Browse Mode is a read-focused navigation mode, similar to a screen reader's own browse mode in a web page, that lets you jump between structural elements of a document using single, unmodified letter keys — no menu required."));
+
+        doc.Blocks.Add(SubheadingParagraph("Turning it on"));
+        doc.Blocks.Add(BodyParagraph("Press Ctrl+Shift+` (the backtick/grave key), or check View > Browse Mode, to toggle Browse Mode on or off for the active document. While Browse Mode is on, the document editor becomes read-only and the letter keys below take over — normal typing shortcuts (Ctrl combinations) still work as usual."));
+
+        doc.Blocks.Add(SubheadingParagraph("Quick navigation keys"));
+        doc.Blocks.Add(BodyParagraph("Press a key to jump forward to the next matching element; hold Shift and press the same key to jump backward to the previous one."));
+        doc.Blocks.Add(MakeShortcutList(
+            ("H", "Next/previous heading, of any level."),
+            ("1 through 6", "Next/previous heading at that specific level."),
+            ("T", "Next/previous table."),
+            ("L", "Next/previous list."),
+            ("Q", "Next/previous block quote."),
+            ("G", "Next/previous graphic (image).")
+        ));
+        return doc;
+    }
+
+    private FlowDocument Content_HeadingLint()
+    {
+        var doc = NewDoc();
+        doc.Blocks.Add(TitleParagraph("Checking Heading Structure"));
+        doc.Blocks.Add(BodyParagraph("Review > Check Heading Structure scans your document's headings for structural problems that make a document harder to navigate with a screen reader — for example, jumping from a Heading 1 straight to a Heading 3 with no Heading 2 in between, or a document with no headings at all."));
+
+        doc.Blocks.Add(SubheadingParagraph("Using the checker"));
+        doc.Blocks.Add(BodyParagraph("Open Review > Check Heading Structure with a document open. The dialog lists every issue it finds, with the page number and the heading text involved. Select an issue and use the Go To button to jump straight to it in the document."));
         return doc;
     }
 
