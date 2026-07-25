@@ -16,10 +16,18 @@ public record KeyboardProfile(int Id, string Name);
 
 public record SpeechProfile(int Id, string Name, string Engine, string Voice,
     int Rate, int Volume, bool IsActive,
-    string? OutputDeviceId = null, float Pan = 0f);
+    string? OutputDeviceId = null, float Pan = 0f, string? EffectsJson = null);
 
 public record ElementSpeechStyle(int Id, int ProfileId, string Element,
-    string VoiceId, int Rate, int Volume, int Pitch);
+    string VoiceId, int Rate, int Volume, int Pitch,
+    float Pan = 0f, string? EffectsJson = null);
+
+/// <summary>A named, editable parameter set for one effect type (e.g.
+/// effect_type="Reverb", name="Church"). ParamsJson deserializes to that
+/// effect's own record (ReverbParams, EchoParams, ...) — see
+/// ScanMaster.Core.Speech.EffectPresetResolver for the effect_type ↔
+/// record-type mapping.</summary>
+public record EffectPreset(int Id, string EffectType, string Name, string ParamsJson);
 
 public record PronunciationEntry(int Id, string Scope, string Word, string Phoneme);
 
@@ -118,6 +126,13 @@ public sealed class PreferencesDb : IDisposable
                 is_favorite     INTEGER DEFAULT 0,
                 UNIQUE(protocol, endpoint)
             );
+            CREATE TABLE IF NOT EXISTS effect_presets (
+                id           INTEGER PRIMARY KEY,
+                effect_type  TEXT NOT NULL,
+                name         TEXT NOT NULL,
+                params_json  TEXT NOT NULL,
+                UNIQUE(effect_type, name)
+            );
         ");
 
         // Migrations — ADD COLUMN is idempotent via try/catch (SQLite errors if
@@ -125,6 +140,16 @@ public sealed class PreferencesDb : IDisposable
         TryExecute("ALTER TABLE speech_profiles ADD COLUMN is_active INTEGER DEFAULT 0");
         TryExecute("ALTER TABLE speech_profiles ADD COLUMN output_device_id TEXT DEFAULT NULL");
         TryExecute("ALTER TABLE speech_profiles ADD COLUMN pan REAL DEFAULT 0");
+        // Stored as JSON (ScanMaster.Core.Speech.EffectSelection.ToJson/
+        // FromJson: per-effect enabled flag + preset name, NOT raw
+        // parameters — the actual numeric parameters live in effect_presets
+        // and are resolved by name at apply time, so editing a preset in
+        // Preferences updates every profile/style that references it).
+        TryExecute("ALTER TABLE speech_profiles ADD COLUMN effects TEXT DEFAULT NULL");
+        TryExecute("ALTER TABLE element_speech_styles ADD COLUMN pan REAL DEFAULT 0");
+        TryExecute("ALTER TABLE element_speech_styles ADD COLUMN effects TEXT DEFAULT NULL");
+
+        SeedBuiltInEffectPresets();
     }
 
     // -----------------------------------------------------------------
@@ -387,23 +412,24 @@ public sealed class PreferencesDb : IDisposable
     public List<SpeechProfile> GetSpeechProfiles()
     {
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "SELECT id, name, engine, voice, rate, volume, is_active, output_device_id, pan FROM speech_profiles ORDER BY name";
+        cmd.CommandText = "SELECT id, name, engine, voice, rate, volume, is_active, output_device_id, pan, effects FROM speech_profiles ORDER BY name";
         using var r = cmd.ExecuteReader();
         var list = new List<SpeechProfile>();
         while (r.Read())
         {
-            // is_active/output_device_id/pan may be absent on older DB files
-            // (migrations add them, but reader FieldCount tells us if the
-            // column was actually returned).
+            // is_active/output_device_id/pan/effects may be absent on older
+            // DB files (migrations add them, but reader FieldCount tells us
+            // if the column was actually returned).
             bool isActive = r.FieldCount > 6 && !r.IsDBNull(6) && r.GetInt32(6) == 1;
             string? outputDeviceId = r.FieldCount > 7 && !r.IsDBNull(7) ? r.GetString(7) : null;
             float pan = r.FieldCount > 8 && !r.IsDBNull(8) ? (float)r.GetDouble(8) : 0f;
+            string? effectsJson = r.FieldCount > 9 && !r.IsDBNull(9) ? r.GetString(9) : null;
             list.Add(new SpeechProfile(r.GetInt32(0), r.GetString(1),
                 r.IsDBNull(2) ? "" : r.GetString(2),
                 r.IsDBNull(3) ? "" : r.GetString(3),
                 r.IsDBNull(4) ? 0  : r.GetInt32(4),
                 r.IsDBNull(5) ? 100: r.GetInt32(5),
-                isActive, outputDeviceId, pan));
+                isActive, outputDeviceId, pan, effectsJson));
         }
         return list;
     }
@@ -422,12 +448,12 @@ public sealed class PreferencesDb : IDisposable
         }
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = @"
-            INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, output_device_id, pan)
-            VALUES ($n, $e, $v, $r, $vol, $a, $dev, $pan)
+            INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, output_device_id, pan, effects)
+            VALUES ($n, $e, $v, $r, $vol, $a, $dev, $pan, $fx)
             ON CONFLICT(name) DO UPDATE SET
                 engine=excluded.engine, voice=excluded.voice,
                 rate=excluded.rate, volume=excluded.volume, is_active=excluded.is_active,
-                output_device_id=excluded.output_device_id, pan=excluded.pan";
+                output_device_id=excluded.output_device_id, pan=excluded.pan, effects=excluded.effects";
         cmd.Parameters.AddWithValue("$n",   p.Name);
         cmd.Parameters.AddWithValue("$e",   p.Engine);
         cmd.Parameters.AddWithValue("$v",   p.Voice);
@@ -436,6 +462,7 @@ public sealed class PreferencesDb : IDisposable
         cmd.Parameters.AddWithValue("$a",   p.IsActive ? 1 : 0);
         cmd.Parameters.AddWithValue("$dev", (object?)p.OutputDeviceId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$pan", p.Pan);
+        cmd.Parameters.AddWithValue("$fx",  (object?)p.EffectsJson ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -459,50 +486,63 @@ public sealed class PreferencesDb : IDisposable
     public List<ElementSpeechStyle> GetElementSpeechStyles(int profileId)
     {
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "SELECT id, element, voice_id, rate, volume, pitch FROM element_speech_styles WHERE profile_id = $p ORDER BY element";
+        cmd.CommandText = "SELECT id, element, voice_id, rate, volume, pitch, pan, effects FROM element_speech_styles WHERE profile_id = $p ORDER BY element";
         cmd.Parameters.AddWithValue("$p", profileId);
         using var r = cmd.ExecuteReader();
         var list = new List<ElementSpeechStyle>();
         while (r.Read())
+        {
+            // pan/effects may be absent on older DB files.
+            float pan = r.FieldCount > 6 && !r.IsDBNull(6) ? (float)r.GetDouble(6) : 0f;
+            string? effectsJson = r.FieldCount > 7 && !r.IsDBNull(7) ? r.GetString(7) : null;
             list.Add(new ElementSpeechStyle(r.GetInt32(0), profileId, r.GetString(1),
                 r.IsDBNull(2) ? "" : r.GetString(2),
                 r.IsDBNull(3) ? 0  : r.GetInt32(3),
                 r.IsDBNull(4) ? 100: r.GetInt32(4),
-                r.IsDBNull(5) ? 0  : r.GetInt32(5)));
+                r.IsDBNull(5) ? 0  : r.GetInt32(5),
+                pan, effectsJson));
+        }
         return list;
     }
 
     public ElementSpeechStyle? GetElementSpeechStyle(int profileId, string element)
     {
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "SELECT id, voice_id, rate, volume, pitch FROM element_speech_styles WHERE profile_id = $p AND element = $e";
+        cmd.CommandText = "SELECT id, voice_id, rate, volume, pitch, pan, effects FROM element_speech_styles WHERE profile_id = $p AND element = $e";
         cmd.Parameters.AddWithValue("$p", profileId);
         cmd.Parameters.AddWithValue("$e", element);
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
+        float pan = r.FieldCount > 5 && !r.IsDBNull(5) ? (float)r.GetDouble(5) : 0f;
+        string? effectsJson = r.FieldCount > 6 && !r.IsDBNull(6) ? r.GetString(6) : null;
         return new ElementSpeechStyle(r.GetInt32(0), profileId, element,
             r.IsDBNull(1) ? "" : r.GetString(1),
             r.IsDBNull(2) ? 0  : r.GetInt32(2),
             r.IsDBNull(3) ? 100: r.GetInt32(3),
-            r.IsDBNull(4) ? 0  : r.GetInt32(4));
+            r.IsDBNull(4) ? 0  : r.GetInt32(4),
+            pan, effectsJson);
     }
 
     public void UpsertElementSpeechStyle(int profileId, string element,
-        string voiceId, int rate, int volume, int pitch)
+        string voiceId, int rate, int volume, int pitch,
+        float pan = 0f, string? effectsJson = null)
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = @"
-            INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch)
-            VALUES ($p, $e, $v, $r, $vol, $pit)
+            INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan, effects)
+            VALUES ($p, $e, $v, $r, $vol, $pit, $pan, $fx)
             ON CONFLICT(profile_id, element) DO UPDATE SET
                 voice_id=excluded.voice_id, rate=excluded.rate,
-                volume=excluded.volume, pitch=excluded.pitch";
+                volume=excluded.volume, pitch=excluded.pitch,
+                pan=excluded.pan, effects=excluded.effects";
         cmd.Parameters.AddWithValue("$p",   profileId);
         cmd.Parameters.AddWithValue("$e",   element);
         cmd.Parameters.AddWithValue("$v",   voiceId);
         cmd.Parameters.AddWithValue("$r",   rate);
         cmd.Parameters.AddWithValue("$vol", volume);
         cmd.Parameters.AddWithValue("$pit", pitch);
+        cmd.Parameters.AddWithValue("$pan", pan);
+        cmd.Parameters.AddWithValue("$fx",  (object?)effectsJson ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -513,6 +553,119 @@ public sealed class PreferencesDb : IDisposable
         cmd.Parameters.AddWithValue("$p", profileId);
         cmd.Parameters.AddWithValue("$e", element);
         cmd.ExecuteNonQuery();
+    }
+
+    // -----------------------------------------------------------------
+    // Effect presets — named, editable parameter sets per effect type
+    // (Reverb "Church", Echo "Slapback", ...). Speech profiles / element
+    // styles reference these by name (see EffectSelection in
+    // ScanMaster.Core.Speech.VoiceEffects.cs); the actual numeric
+    // parameters always come from here, resolved fresh at apply time.
+    // -----------------------------------------------------------------
+
+    public List<EffectPreset> GetEffectPresets(string effectType)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, params_json FROM effect_presets WHERE effect_type = $t ORDER BY name";
+        cmd.Parameters.AddWithValue("$t", effectType);
+        using var r = cmd.ExecuteReader();
+        var list = new List<EffectPreset>();
+        while (r.Read())
+            list.Add(new EffectPreset(r.GetInt32(0), effectType, r.GetString(1), r.GetString(2)));
+        return list;
+    }
+
+    public EffectPreset? GetEffectPreset(string effectType, string name)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT id, params_json FROM effect_presets WHERE effect_type = $t AND name = $n";
+        cmd.Parameters.AddWithValue("$t", effectType);
+        cmd.Parameters.AddWithValue("$n", name);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new EffectPreset(r.GetInt32(0), effectType, name, r.GetString(1));
+    }
+
+    public void UpsertEffectPreset(string effectType, string name, string paramsJson)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO effect_presets (effect_type, name, params_json)
+            VALUES ($t, $n, $p)
+            ON CONFLICT(effect_type, name) DO UPDATE SET params_json = excluded.params_json";
+        cmd.Parameters.AddWithValue("$t", effectType);
+        cmd.Parameters.AddWithValue("$n", name);
+        cmd.Parameters.AddWithValue("$p", paramsJson);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteEffectPreset(string effectType, string name)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM effect_presets WHERE effect_type = $t AND name = $n";
+        cmd.Parameters.AddWithValue("$t", effectType);
+        cmd.Parameters.AddWithValue("$n", name);
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Seeds a starter set of named presets per effect type on
+    /// first run only (checked per effect type, so a user who deletes every
+    /// preset of one type doesn't get it silently re-seeded on next
+    /// launch, but a NEW effect type added in a later version — e.g. this
+    /// one shipping 5 new effect types at once — still gets its own
+    /// starter presets even on an existing install).</summary>
+    private void SeedBuiltInEffectPresets()
+    {
+        void Seed(string effectType, params (string name, string json)[] presets)
+        {
+            using var check = _conn.CreateCommand();
+            check.CommandText = "SELECT COUNT(*) FROM effect_presets WHERE effect_type = $t";
+            check.Parameters.AddWithValue("$t", effectType);
+            var count = Convert.ToInt64(check.ExecuteScalar());
+            if (count > 0) return;
+            foreach (var (name, json) in presets)
+                UpsertEffectPreset(effectType, name, json);
+        }
+
+        Seed("Reverb",
+            ("Small Room", """{"Mix":0.22,"RoomSize":0.30}"""),
+            ("Large Room", """{"Mix":0.32,"RoomSize":0.55}"""),
+            ("Hall",       """{"Mix":0.42,"RoomSize":0.72}"""),
+            ("Church",     """{"Mix":0.55,"RoomSize":0.85}"""),
+            ("Stadium",    """{"Mix":0.65,"RoomSize":0.97}"""));
+
+        Seed("Echo",
+            ("Slapback",     """{"DelayMs":90,"Feedback":0.15,"Mix":0.30}"""),
+            ("Medium Delay", """{"DelayMs":300,"Feedback":0.35,"Mix":0.35}"""),
+            ("Long Delay",   """{"DelayMs":600,"Feedback":0.45,"Mix":0.40}"""));
+
+        Seed("Compression",
+            ("Gentle",    """{"ThresholdDb":-12,"Ratio":2}"""),
+            ("Broadcast", """{"ThresholdDb":-20,"Ratio":4}"""),
+            ("Heavy",     """{"ThresholdDb":-30,"Ratio":8}"""));
+
+        Seed("Chorus",
+            ("Subtle", """{"Mix":0.20,"DepthMs":3,"RateHz":0.8,"Feedback":0.10}"""),
+            ("Lush",   """{"Mix":0.50,"DepthMs":6,"RateHz":1.5,"Feedback":0.25}"""));
+
+        Seed("Distortion",
+            ("Warm Drive", """{"GainDb":6,"Edge":30}"""),
+            ("Heavy Fuzz", """{"GainDb":18,"Edge":80}"""));
+
+        Seed("Flanger",
+            ("Subtle Sweep", """{"Mix":0.30,"DepthMs":2,"RateHz":0.30,"Feedback":0.20}"""),
+            ("Jet Plane",    """{"Mix":0.60,"DepthMs":5,"RateHz":0.15,"Feedback":0.70}"""));
+
+        Seed("Gargle",
+            ("Robot",       """{"RateHz":20,"SquareWave":true}"""),
+            ("Underwater",  """{"RateHz":5,"SquareWave":false}"""));
+
+        Seed("Equalizer",
+            ("Flat",          """{"BassDb":0,"MidDb":0,"TrebleDb":0}"""),
+            ("Bass Boost",    """{"BassDb":8,"MidDb":0,"TrebleDb":0}"""),
+            ("Treble Boost",  """{"BassDb":0,"MidDb":0,"TrebleDb":8}"""),
+            ("Telephone",     """{"BassDb":-12,"MidDb":6,"TrebleDb":-12}"""),
+            ("Warm",          """{"BassDb":3,"MidDb":0,"TrebleDb":-3}"""));
     }
 
     // -----------------------------------------------------------------

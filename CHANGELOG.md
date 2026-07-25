@@ -5,6 +5,50 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.0] - 2026-07-25
+
+### Added
+
+- **Effect presets.** Speech Settings and Document Elements now offer a
+  named-preset picker (enable + choose a preset by name) for 8 voice
+  effects instead of raw parameter sliders: Reverb, Echo, Compression,
+  and 5 new effects — Chorus, Distortion, Flanger, Gargle, and a 3-band
+  Equalizer. Each preset's actual parameters are edited in a new
+  Preferences &gt; Effect Presets page (full create/edit/delete, every
+  parameter exposed), and are resolved fresh each time speech plays — so
+  editing a preset immediately changes every profile/style that
+  references it by name, not just new ones. Ships with a starter set of
+  named presets per effect (Reverb: Small Room/Large Room/Hall/Church/
+  Stadium, and similar sets for the other 7).
+- New real DSP for the 5 new effects (Chorus/Flanger share an LFO-
+  modulated delay line; Distortion is gain-driven waveshaping; Gargle is
+  LFO amplitude modulation; the Equalizer is a 3-band shelf/peak filter
+  built on NAudio's own BiQuadFilter), chained in pedalboard order
+  (Compression → Distortion → Gargle → Flanger → Chorus → Equalizer →
+  Echo → Reverb) alongside the existing Reverb/Echo/Compression.
+
+### Fixed
+
+- **Auto-update could get permanently stuck if a document had unsaved
+  changes.** The update helper only waits 10 seconds for ScanMaster to
+  exit before swapping files; if the ordinary "Save before exiting?"
+  prompt was still waiting on the user at that point, the helper tried
+  to rename the still-open app folder and failed outright. The update
+  flow now resolves unsaved changes itself, before the download/hand-off
+  even starts, so there's nothing left to block the exit afterward. The
+  update helper's own folder-rename step also now retries with backoff
+  instead of failing on the first transient file lock.
+- **"Test Voice" in Speech Settings never reflected the Output Device,
+  Pan, or Effects sliders.** It used a separate, un-redirected playback
+  path (a private `SpeechSynthesizer.Speak()` call for SAPI5) that never
+  touched the shared audio pipeline those settings actually apply to —
+  so testing a setting there was silently meaningless, even though real
+  document reading already honored it correctly. Test Voice now plays
+  through the same pipeline real speech uses.
+- **Reverb/Echo/Compression sliders needed ~10 arrow-key presses to move
+  one percent.** They were the only sliders in Speech Settings missing
+  `TickFrequency`, so keyboard steps didn't align to whole units.
+
 ## [2.20.0] - 2026-07-25
 
 ### Added

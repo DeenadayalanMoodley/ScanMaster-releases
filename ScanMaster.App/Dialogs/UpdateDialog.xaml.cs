@@ -140,6 +140,20 @@ public partial class UpdateDialog : Window
             return;
         }
 
+        // Resolve unsaved changes BEFORE starting the download/hand-off. Once
+        // the update helper (portable) or Inno's /CLOSEAPPLICATIONS
+        // (installed) is launched below, it's already waiting for this
+        // process to exit — if we let the ordinary close-time "Save before
+        // exiting?" prompt fire *after* that hand-off and the user picks
+        // Cancel, the app never closes and the in-flight update is stuck
+        // forever with no way to retry.
+        if (Owner is MainWindow mainWindow)
+        {
+            if (!mainWindow.ConfirmDirtyDocumentsForClose())
+                return; // user cancelled — leave the update dialog open, no download started
+            mainWindow.MarkCloseConfirmedByUpdateFlow();
+        }
+
         // Update now — download + hand off.
         OkButton.IsEnabled = false;
         ProgressBar.Visibility = Visibility.Visible;

@@ -84,6 +84,12 @@ public partial class SpeechSettingsDialog : Window
 
         try
         {
+            PopulateEffectPresetCombos();
+        }
+        catch (Exception ex) { ShowError($"PopulateEffectPresetCombos: {ex}", "Speech Dialog Error"); return; }
+
+        try
+        {
             LoadProfiles();
         }
         catch (Exception ex) { ShowError($"LoadProfiles: {ex}", "Speech Dialog Error"); return; }
@@ -319,6 +325,97 @@ public partial class SpeechSettingsDialog : Window
         PanValLabel.Text = $"{pct}%";
     }
 
+    // ── Voice effects ─────────────────────────────────────────────────────────
+    // Both the default-voice (Voice tab) and per-style (Document Elements
+    // tab) effect rows are just "enabled?" + "which named preset?" -- the
+    // actual parameters live in PreferencesDb.effect_presets, edited via
+    // Preferences > Effect Presets, and are resolved fresh at apply time
+    // (EffectPresetResolver) so editing a preset there updates every
+    // profile/style that references it by name.
+
+    private (CheckBox check, ComboBox combo) GetEffectRow(EffectType t) => t switch
+    {
+        EffectType.Reverb      => (ReverbEnabledCheck, ReverbPresetCombo),
+        EffectType.Echo        => (EchoEnabledCheck, EchoPresetCombo),
+        EffectType.Compression => (CompressionEnabledCheck, CompressionPresetCombo),
+        EffectType.Chorus      => (ChorusEnabledCheck, ChorusPresetCombo),
+        EffectType.Distortion  => (DistortionEnabledCheck, DistortionPresetCombo),
+        EffectType.Flanger     => (FlangerEnabledCheck, FlangerPresetCombo),
+        EffectType.Gargle      => (GargleEnabledCheck, GarglePresetCombo),
+        EffectType.Equalizer   => (EqualizerEnabledCheck, EqualizerPresetCombo),
+        _ => throw new ArgumentOutOfRangeException(nameof(t)),
+    };
+
+    private (CheckBox check, ComboBox combo) GetElemEffectRow(EffectType t) => t switch
+    {
+        EffectType.Reverb      => (ElemReverbEnabledCheck, ElemReverbPresetCombo),
+        EffectType.Echo        => (ElemEchoEnabledCheck, ElemEchoPresetCombo),
+        EffectType.Compression => (ElemCompressionEnabledCheck, ElemCompressionPresetCombo),
+        EffectType.Chorus      => (ElemChorusEnabledCheck, ElemChorusPresetCombo),
+        EffectType.Distortion  => (ElemDistortionEnabledCheck, ElemDistortionPresetCombo),
+        EffectType.Flanger     => (ElemFlangerEnabledCheck, ElemFlangerPresetCombo),
+        EffectType.Gargle      => (ElemGargleEnabledCheck, ElemGarglePresetCombo),
+        EffectType.Equalizer   => (ElemEqualizerEnabledCheck, ElemEqualizerPresetCombo),
+        _ => throw new ArgumentOutOfRangeException(nameof(t)),
+    };
+
+    /// <summary>Populates all 16 preset combos (8 effects × default-voice
+    /// and per-style rows) from PreferencesDb. Called once at dialog load;
+    /// re-run implicitly whenever the dialog is reopened, so presets
+    /// added/renamed/deleted via Preferences > Effect Presets show up the
+    /// next time Speech Settings is opened.</summary>
+    private void PopulateEffectPresetCombos()
+    {
+        foreach (var t in EffectTypeNames.All)
+        {
+            PopulateOnePresetCombo(GetEffectRow(t).combo, t);
+            PopulateOnePresetCombo(GetElemEffectRow(t).combo, t);
+        }
+    }
+
+    private void PopulateOnePresetCombo(ComboBox combo, EffectType t)
+    {
+        combo.Items.Clear();
+        combo.Items.Add("(none)");
+        try
+        {
+            foreach (var preset in _db.GetEffectPresets(EffectTypeNames.DisplayName(t)))
+                combo.Items.Add(preset.Name);
+        }
+        catch { /* leave just "(none)" */ }
+        combo.SelectedIndex = 0;
+    }
+
+    /// <summary>Null when nothing is enabled -- matches the old "no effects
+    /// configured" sentinel so ApplyProfile/EffectPresetResolver can tell
+    /// "explicitly nothing" apart from "not yet set" the same way as before.</summary>
+    private static string? EffectSelectionJsonOrNull(EffectSelection sel) => sel.IsNoOp ? null : sel.ToJson();
+
+    private EffectSelection BuildEffectSelectionFromControls()
+    {
+        var sel = EffectSelection.None;
+        foreach (var t in EffectTypeNames.All)
+        {
+            var (check, combo) = GetEffectRow(t);
+            string? preset = combo.SelectedIndex > 0 ? combo.SelectedItem as string : null;
+            sel = sel.With(t, new EffectSlot(check.IsChecked == true, preset));
+        }
+        return sel;
+    }
+
+    private void ApplyEffectSelectionToControls(EffectSelection? selection)
+    {
+        selection ??= EffectSelection.None;
+        foreach (var t in EffectTypeNames.All)
+        {
+            var (check, combo) = GetEffectRow(t);
+            var slot = selection.Get(t);
+            check.IsChecked = slot.Enabled;
+            int idx = slot.PresetName is not null ? combo.Items.IndexOf(slot.PresetName) : -1;
+            combo.SelectedIndex = idx >= 0 ? idx : 0;
+        }
+    }
+
     // ── Voice tab test ────────────────────────────────────────────────────────
 
     private CancellationTokenSource? _testCts;
@@ -338,32 +435,23 @@ public partial class SpeechSettingsDialog : Window
         btn.IsEnabled = false;
         try
         {
-            if (engine == "sapi5")
-            {
-                // Private SAPI5 synthesizer on a background thread — independent
-                // of the shared SpeechManager so it doesn't interrupt any reading.
-                await Task.Run(() =>
-                {
-                    ct.ThrowIfCancellationRequested();
-                    using var synth = new SpeechSynthesizer();
-                    if (!string.IsNullOrEmpty(voice))
-                        try { synth.SelectVoice(voice); } catch { }
-                    synth.Rate   = Math.Clamp(rate, -10, 10);
-                    synth.Volume = Math.Clamp(vol, 0, 100);
-                    if (!ct.IsCancellationRequested)
-                        synth.Speak("Testing speech output. Hello from ScanMaster.");
-                }, ct);
-            }
-            else
-            {
-                // WinRT / Supertonic — switch engine, set voice, test, then
-                // the engine stays on the selected one for the OK handler.
-                _speech.UseEngine(engine);
-                if (!string.IsNullOrEmpty(voice)) _speech.SetVoice(voice);
-                _speech.SetSapiRate(rate);
-                _speech.SetVolume(vol);
-                await _speech.SpeakAsync("Testing speech output. Hello from ScanMaster.", ct);
-            }
+            // Route the test through the SAME shared SpeechManager /
+            // AudioOutputManager pipeline real reading uses. Previously the
+            // SAPI5 branch here used a private, un-redirected
+            // SpeechSynthesizer.Speak() call -- Output Device/Pan/Effects are
+            // only ever applied to the shared engine's AudioOutputManager, so
+            // they had literally no audible effect on Test Voice, which is
+            // the first (and most natural) place a user would check whether
+            // a setting actually did anything. The engine stays on whatever
+            // was selected here for the OK handler either way.
+            _speech.UseEngine(engine);
+            if (!string.IsNullOrEmpty(voice)) _speech.SetVoice(voice);
+            _speech.SetSapiRate(rate);
+            _speech.SetVolume(vol);
+            _speech.SetOutputDevice(_selectedOutputDeviceId);
+            _speech.SetPan(PanPercentToInternal(PanSlider.Value));
+            _speech.SetEffects(EffectPresetResolver.Resolve(_db, BuildEffectSelectionFromControls()));
+            await _speech.SpeakAsync("Testing speech output. Hello from ScanMaster.", ct);
         }
         catch (OperationCanceledException) { /* user cancelled — fine */ }
         catch (Exception ex)
@@ -515,6 +603,8 @@ public partial class SpeechSettingsDialog : Window
             ElemRateValLabel.Text  = s.Rate.ToString();
             ElemVolValLabel.Text   = s.Volume.ToString();
             ElemPitchValLabel.Text = s.Pitch.ToString();
+            ElemPanSlider.Value = PanInternalToPercent(s.Pan);
+            ApplyElemEffectSelectionToControls(EffectSelection.FromJson(s.EffectsJson));
         }
         catch { ResetElemControls(); }
     }
@@ -528,6 +618,43 @@ public partial class SpeechSettingsDialog : Window
         ElemRateValLabel.Text  = "0";
         ElemVolValLabel.Text   = "100";
         ElemPitchValLabel.Text = "0";
+        ElemPanSlider.Value = 50;
+        ApplyElemEffectSelectionToControls(null);
+    }
+
+    private void ElemPanSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (ElemPanValLabel is null) return;
+        ElemPanValLabel.Text = $"{(int)Math.Round(e.NewValue)}%";
+    }
+
+    // ── Voice effects (per-style/per-voice override) ────────────────────────────
+    // See GetEffectRow/BuildEffectSelectionFromControls above -- same
+    // preset-name-only pattern, against the "Elem" row controls.
+
+    private EffectSelection BuildElemEffectSelectionFromControls()
+    {
+        var sel = EffectSelection.None;
+        foreach (var t in EffectTypeNames.All)
+        {
+            var (check, combo) = GetElemEffectRow(t);
+            string? preset = combo.SelectedIndex > 0 ? combo.SelectedItem as string : null;
+            sel = sel.With(t, new EffectSlot(check.IsChecked == true, preset));
+        }
+        return sel;
+    }
+
+    private void ApplyElemEffectSelectionToControls(EffectSelection? selection)
+    {
+        selection ??= EffectSelection.None;
+        foreach (var t in EffectTypeNames.All)
+        {
+            var (check, combo) = GetElemEffectRow(t);
+            var slot = selection.Get(t);
+            check.IsChecked = slot.Enabled;
+            int idx = slot.PresetName is not null ? combo.Items.IndexOf(slot.PresetName) : -1;
+            combo.SelectedIndex = idx >= 0 ? idx : 0;
+        }
     }
 
     private void ElemCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -576,7 +703,8 @@ public partial class SpeechSettingsDialog : Window
         try
         {
             _db.UpsertElementSpeechStyle(_currentProfileId.Value, element, voiceId,
-                (int)ElemRateSlider.Value, (int)ElemVolSlider.Value, (int)ElemPitchSlider.Value);
+                (int)ElemRateSlider.Value, (int)ElemVolSlider.Value, (int)ElemPitchSlider.Value,
+                PanPercentToInternal(ElemPanSlider.Value), EffectSelectionJsonOrNull(BuildElemEffectSelectionFromControls()));
         }
         catch (Exception ex) { ShowError(ex.Message, "Save Element Style"); return; }
         RefreshElemList();
@@ -638,6 +766,7 @@ public partial class SpeechSettingsDialog : Window
         _selectedOutputDeviceId = p.OutputDeviceId;
         SelectOutputDeviceInCombo(p.OutputDeviceId);
         PanSlider.Value = PanInternalToPercent(p.Pan);
+        ApplyEffectSelectionToControls(EffectSelection.FromJson(p.EffectsJson));
         RefreshElemList();
         if (ElemCombo.SelectedItem is string elem) LoadElemControlsFor(elem);
     }
@@ -660,7 +789,8 @@ public partial class SpeechSettingsDialog : Window
         }
         var profile = new SpeechProfile(0, name, _selectedEngine, _selectedVoice,
             (int)RateSlider.Value, (int)VolumeSlider.Value, true,
-            _selectedOutputDeviceId, PanPercentToInternal(PanSlider.Value));
+            _selectedOutputDeviceId, PanPercentToInternal(PanSlider.Value),
+            EffectSelectionJsonOrNull(BuildEffectSelectionFromControls()));
         try
         {
             _db.UpsertSpeechProfile(profile);
@@ -708,7 +838,8 @@ public partial class SpeechSettingsDialog : Window
             (int)VolumeSlider.Value,
             true,
             _selectedOutputDeviceId,
-            PanPercentToInternal(PanSlider.Value));
+            PanPercentToInternal(PanSlider.Value),
+            EffectSelectionJsonOrNull(BuildEffectSelectionFromControls()));
 
         _db.UpsertSpeechProfile(updated);
         SyncLegacyPrefsToActiveProfile(updated);
@@ -766,6 +897,7 @@ public partial class SpeechSettingsDialog : Window
         _speech.SetVolume(vol);
         _speech.SetOutputDevice(_selectedOutputDeviceId);
         _speech.SetPan(PanPercentToInternal(PanSlider.Value));
+        _speech.SetEffects(EffectPresetResolver.Resolve(_db, BuildEffectSelectionFromControls()));
 
         if (ChunkGranCombo.SelectedItem is ComboBoxItem granItem
             && int.TryParse(granItem.Tag?.ToString(), out int gran))

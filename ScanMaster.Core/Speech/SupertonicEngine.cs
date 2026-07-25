@@ -45,6 +45,8 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     private string  _voiceName = "M1";
     private float   _speed     = 1.05f;
     private double  _volume    = 1.0;
+    private float   _pan;
+    private VoiceEffectSettings? _effects;
 
     /// <summary>BCP-47 language code passed to Supertonic (default "en").</summary>
     public string Language { get; set; } = "en";
@@ -167,7 +169,8 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     }
 
     public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
-    public void SetPan(float pan) => _audioOut.SetPan(pan);
+    public void SetPan(float pan) { _pan = pan; _audioOut.SetPan(pan); }
+    public void SetEffects(VoiceEffectSettings? effects) { _effects = effects; _audioOut.SetEffects(effects); }
 
     // ── Speech — chunked pipeline ────────────────────────────────────────────
 
@@ -313,7 +316,7 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         if (string.IsNullOrEmpty(fullText)) return;
 
         // Fast path: no overrides → plain SpeakAsync (preserves global word timings).
-        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
+        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null && b.PanOverride is null && b.EffectsOverride is null))
         {
             await SpeakAsync(fullText, ct).ConfigureAwait(false);
             return;
@@ -336,6 +339,8 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
                 _speed = seg.SapiRate is not null
                     ? (float)(0.5 + (Math.Clamp(seg.SapiRate.Value, -10, 10) + 10) / 20.0 * 2.5)
                     : defaultSpeed;
+                _audioOut.SetPan(seg.PanOverride ?? _pan);
+                _audioOut.SetEffects(seg.EffectsOverride ?? _effects);
                 await SpeakAsync(seg.Text, ct).ConfigureAwait(false);
             }
         }
@@ -347,11 +352,14 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
                 _style     = null;
             }
             _speed = defaultSpeed;
+            _audioOut.SetPan(_pan);
+            _audioOut.SetEffects(_effects);
         }
     }
 
     private readonly record struct StyledSegment(string Text, int GlobalOffset,
-                                                  string? VoiceOverride, int? SapiRate);
+                                                  string? VoiceOverride, int? SapiRate,
+                                                  float? PanOverride, VoiceEffectSettings? EffectsOverride);
 
     private static List<StyledSegment> BuildSegments(string fullText,
         IReadOnlyList<StyledTextBlock> blocks)
@@ -364,14 +372,14 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
             int start = Math.Clamp(b.StartOffset, 0, fullText.Length);
             int end   = Math.Clamp(b.EndOffset,   0, fullText.Length);
             if (start > cursor)
-                result.Add(new StyledSegment(fullText[cursor..start], cursor, null, null));
+                result.Add(new StyledSegment(fullText[cursor..start], cursor, null, null, null, null));
             if (end > start)
                 result.Add(new StyledSegment(fullText[start..end], start,
-                    b.VoiceOverride, b.SapiRate));
+                    b.VoiceOverride, b.SapiRate, b.PanOverride, b.EffectsOverride));
             cursor = Math.Max(cursor, end);
         }
         if (cursor < fullText.Length)
-            result.Add(new StyledSegment(fullText[cursor..], cursor, null, null));
+            result.Add(new StyledSegment(fullText[cursor..], cursor, null, null, null, null));
         return result;
     }
 

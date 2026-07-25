@@ -167,7 +167,8 @@ public partial class PreferencesDialog : Window
         AddPage("OCR",         BuildOcrPage());
         AddPage("Cloud OCR",   BuildCloudOcrPage());
         AddPage("Scanning",    BuildScanningPage());
-        AddPage("Speech",      BuildSpeechPage());
+        AddPage("Speech",         BuildSpeechPage());
+        AddPage("Effect Presets", BuildEffectPresetsPage());
         AddPage("Keyboard",    BuildKeyboardPage());
         AddPage("Autocorrect", BuildAutocorrectPage());
         AddPage("AI",          BuildAiPage());
@@ -1286,12 +1287,13 @@ public partial class PreferencesDialog : Window
             rate,
             volume,
             true,
-            // This dialog has no output-device/pan controls of its own --
-            // carry the existing profile's values through unchanged rather
-            // than letting the record's defaults (null/0) silently wipe a
-            // device the user picked in Speech Settings.
+            // This dialog has no output-device/pan/effects controls of its
+            // own -- carry the existing profile's values through unchanged
+            // rather than letting the record's defaults (null/0) silently
+            // wipe a device/effect the user picked in Speech Settings.
             activeProfile?.OutputDeviceId,
-            activeProfile?.Pan ?? 0f);
+            activeProfile?.Pan ?? 0f,
+            activeProfile?.EffectsJson);
         _db.UpsertSpeechProfile(updatedProfile);
         _db.SetSetting("prefs.speech_read_on_move", _readOnMove.IsChecked == true);
         if (int.TryParse(_pauseSentenceBox.Text, out var ps)) _db.SetSetting("prefs.speech_pause_sentence",  ps);

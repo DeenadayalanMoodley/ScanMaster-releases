@@ -239,19 +239,34 @@ internal static class Program
         {
             ui?.Report("Renaming current app folder aside…", percent: 4);
             Log($"Renaming {appDir} → {appOld}");
-            try { Directory.Move(appDir, appOld); }
-            catch (Exception ex)
+            // ScanMaster.exe's own shutdown (Window_Closing) can still be
+            // releasing file handles for a moment after WaitForParentExit
+            // returns (process-exited != every handle closed instantly on
+            // Windows, especially with an AV scanner in the mix) — retry a
+            // few times with a short backoff before surfacing a hard error,
+            // rather than failing on the very first transient lock.
+            const int maxAttempts = 6; // ~1+2+3+4+5 = 15s of extra headroom
+            for (int attempt = 1; ; attempt++)
             {
-                // Most common cause: install lives under Program Files and the
-                // helper is not elevated. Surface a targeted message instead
-                // of a raw "Access is denied" (which looks like a bug).
-                Log($"Directory.Move FAILED: {ex}");
-                throw new InvalidOperationException(
-                    $"Could not rename the current app folder aside.\n\n" +
-                    $"This usually means ScanMaster is installed to a protected " +
-                    $"location (e.g. Program Files) and the updater is not running " +
-                    $"as administrator, OR another program is holding a file open " +
-                    $"in the app folder.\n\nOriginal error: {ex.Message}", ex);
+                try { Directory.Move(appDir, appOld); break; }
+                catch (Exception ex) when (attempt < maxAttempts)
+                {
+                    Log($"Directory.Move attempt {attempt} failed, retrying: {ex.Message}");
+                    Thread.Sleep(attempt * 1000);
+                }
+                catch (Exception ex)
+                {
+                    // Most common cause: install lives under Program Files and
+                    // the helper is not elevated. Surface a targeted message
+                    // instead of a raw "Access is denied" (which looks like a bug).
+                    Log($"Directory.Move FAILED after {attempt} attempts: {ex}");
+                    throw new InvalidOperationException(
+                        $"Could not rename the current app folder aside.\n\n" +
+                        $"This usually means ScanMaster is installed to a protected " +
+                        $"location (e.g. Program Files) and the updater is not running " +
+                        $"as administrator, OR another program is holding a file open " +
+                        $"in the app folder.\n\nOriginal error: {ex.Message}", ex);
+                }
             }
         }
 

@@ -30,6 +30,8 @@ public sealed class KokoroEngine : ISpeechEngine, IDisposable
     private string _voiceName = "af_heart";
     private float _speed = 1.0f;
     private double _volume = 1.0;
+    private float _pan;
+    private VoiceEffectSettings? _effects;
 
     private readonly AudioOutputManager _audioOut = new();
     private SynchronizationContext? _uiContext;
@@ -100,7 +102,8 @@ public sealed class KokoroEngine : ISpeechEngine, IDisposable
     }
 
     public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
-    public void SetPan(float pan) => _audioOut.SetPan(pan);
+    public void SetPan(float pan) { _pan = pan; _audioOut.SetPan(pan); }
+    public void SetEffects(VoiceEffectSettings? effects) { _effects = effects; _audioOut.SetEffects(effects); }
 
     public Task PreloadAsync()
     {
@@ -224,7 +227,7 @@ public sealed class KokoroEngine : ISpeechEngine, IDisposable
     public async Task SpeakStyledAsync(string fullText, IReadOnlyList<StyledTextBlock> blocks, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(fullText)) return;
-        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
+        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null && b.PanOverride is null && b.EffectsOverride is null))
         {
             await SpeakAsync(fullText, ct).ConfigureAwait(false);
             return;
@@ -233,17 +236,17 @@ public sealed class KokoroEngine : ISpeechEngine, IDisposable
         var defaultVoice = _voiceName;
         var defaultSpeed = _speed;
         var sorted = blocks.OrderBy(b => b.StartOffset).ToList();
-        var segments = new List<(string text, string? voice, int? rate)>();
+        var segments = new List<(string text, string? voice, int? rate, float? pan, VoiceEffectSettings? effects)>();
         int cursor = 0;
         foreach (var b in sorted)
         {
             int start = Math.Clamp(b.StartOffset, 0, fullText.Length);
             int end = Math.Clamp(b.EndOffset, 0, fullText.Length);
-            if (start > cursor) segments.Add((fullText[cursor..start], null, null));
-            if (end > start) segments.Add((fullText[start..end], b.VoiceOverride, b.SapiRate));
+            if (start > cursor) segments.Add((fullText[cursor..start], null, null, null, null));
+            if (end > start) segments.Add((fullText[start..end], b.VoiceOverride, b.SapiRate, b.PanOverride, b.EffectsOverride));
             cursor = Math.Max(cursor, end);
         }
-        if (cursor < fullText.Length) segments.Add((fullText[cursor..], null, null));
+        if (cursor < fullText.Length) segments.Add((fullText[cursor..], null, null, null, null));
 
         try
         {
@@ -253,6 +256,8 @@ public sealed class KokoroEngine : ISpeechEngine, IDisposable
                 if (seg.voice is not null) SetVoice(seg.voice);
                 else if (_voiceName != defaultVoice) _voiceName = defaultVoice;
                 SetRate(seg.rate ?? 0);
+                _audioOut.SetPan(seg.pan ?? _pan);
+                _audioOut.SetEffects(seg.effects ?? _effects);
                 await SpeakAsync(seg.text, ct).ConfigureAwait(false);
             }
         }
@@ -260,6 +265,8 @@ public sealed class KokoroEngine : ISpeechEngine, IDisposable
         {
             _voiceName = defaultVoice;
             _speed = defaultSpeed;
+            _audioOut.SetPan(_pan);
+            _audioOut.SetEffects(_effects);
         }
     }
 

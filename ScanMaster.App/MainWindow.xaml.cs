@@ -648,6 +648,8 @@ public partial class MainWindow : Window
         _speech.SetVolume(_speechVolume);
         _speech.SetOutputDevice(activeProfile?.OutputDeviceId);
         _speech.SetPan(activeProfile?.Pan ?? 0f);
+        _speech.SetEffects(ScanMaster.Core.Speech.EffectPresetResolver.Resolve(_prefs,
+            ScanMaster.Core.Speech.EffectSelection.FromJson(activeProfile?.EffectsJson)));
         var savedGran = (ScanMaster.Core.Speech.SpeechChunkGranularity)
             _prefs.GetSettingInt("prefs.speech_chunk_granularity",
                 (int)ScanMaster.Core.Speech.SpeechChunkGranularity.Sentence);
@@ -4649,18 +4651,50 @@ public partial class MainWindow : Window
     // Event handlers
     // -----------------------------------------------------------------
 
-    private void Window_Closing(object sender, CancelEventArgs e)
+    // Set by the update flow once it has already prompted to save unsaved
+    // documents itself (before handing off to the installer/update helper,
+    // which is already running and waiting for this process to exit by the
+    // time Application.Current.Shutdown() is called). Without this,
+    // Window_Closing's own dirty-document prompt fires a second time here;
+    // if the user picks Cancel at that point the in-flight update helper is
+    // left waiting forever for a process that never exits.
+    private bool _closeConfirmedByUpdateFlow;
+
+    /// <summary>
+    /// Prompts to save any dirty open documents, same as a normal window
+    /// close. Returns false if the user cancelled (nothing was closed or
+    /// discarded), true if it's safe to proceed with closing/exiting.
+    /// Used by Window_Closing and, separately, by the update flow — which
+    /// must resolve unsaved changes itself before download/hand-off starts,
+    /// since an update helper process launched afterwards has no way to wait
+    /// for a MessageBox the user might dismiss with Cancel.
+    /// </summary>
+    public bool ConfirmDirtyDocumentsForClose()
     {
-        // Check for unsaved changes first (may cancel the close).
         foreach (TabItem ti in DocumentTabs.Items)
         {
             if (ti.Content is DocumentView { Model: { IsDirty: true } model })
             {
                 var r = MessageBox.Show($"'{model.Title}' has unsaved changes. Save before exiting?",
                     "Unsaved Changes", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-                if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; }
+                if (r == MessageBoxResult.Cancel) return false;
                 if (r == MessageBoxResult.Yes) SaveModel(model, model.FilePath ?? string.Empty);
             }
+        }
+        return true;
+    }
+
+    /// <summary>Called by the update flow once it has already resolved unsaved
+    /// changes via <see cref="ConfirmDirtyDocumentsForClose"/>, so the
+    /// subsequent Application.Current.Shutdown() doesn't prompt again.</summary>
+    public void MarkCloseConfirmedByUpdateFlow() => _closeConfirmedByUpdateFlow = true;
+
+    private void Window_Closing(object sender, CancelEventArgs e)
+    {
+        if (!_closeConfirmedByUpdateFlow && !ConfirmDirtyDocumentsForClose())
+        {
+            e.Cancel = true;
+            return;
         }
 
         AppLogger.Info("App", "Window closing — releasing resources");
@@ -5756,9 +5790,15 @@ public partial class MainWindow : Window
 
             var voice = string.IsNullOrEmpty(elemStyle.VoiceId) ? null : elemStyle.VoiceId;
             int? rate = elemStyle.Rate != 0 ? elemStyle.Rate : null;
-            if (voice is null && rate is null) continue;
+            float? pan = elemStyle.Pan != 0f ? elemStyle.Pan : null;
+            var elemSelection = ScanMaster.Core.Speech.EffectSelection.FromJson(elemStyle.EffectsJson);
+            var effects = elemSelection is null
+                ? null
+                : ScanMaster.Core.Speech.EffectPresetResolver.Resolve(_prefs, elemSelection);
+            if (effects is { IsNoOp: true }) effects = null;
+            if (voice is null && rate is null && pan is null && effects is null) continue;
 
-            blocks.Add(new ScanMaster.Core.Speech.StyledTextBlock(relStart, relEnd, voice, rate));
+            blocks.Add(new ScanMaster.Core.Speech.StyledTextBlock(relStart, relEnd, voice, rate, pan, effects));
         }
         return blocks;
     }

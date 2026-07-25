@@ -40,8 +40,12 @@ public enum SpeechChunkGranularity
 /// <param name="EndOffset">One past the last character of this block.</param>
 /// <param name="VoiceOverride">SAPI voice name, or null to keep the current default voice.</param>
 /// <param name="SapiRate">Rate in SAPI −10 … +10 scale, or null to keep the current rate.</param>
+/// <param name="PanOverride">-1 (left) .. +1 (right), or null to keep the profile's default pan.</param>
+/// <param name="EffectsOverride">Reverb/echo/compression for this block's voice, or null to
+/// keep the profile's default effects (which may themselves be disabled).</param>
 public record StyledTextBlock(int StartOffset, int EndOffset,
-                               string? VoiceOverride, int? SapiRate);
+                               string? VoiceOverride, int? SapiRate,
+                               float? PanOverride = null, VoiceEffectSettings? EffectsOverride = null);
 
 public interface ISpeechEngine
 {
@@ -71,6 +75,14 @@ public interface ISpeechEngine
     /// .. 0 (center) .. +1 (full right). Only has an audible effect for
     /// mono-source engines (all current engines synthesize mono).</summary>
     void SetPan(float pan);
+
+    /// <summary>Sets the reverb/echo/compression chain applied to this
+    /// engine's speech. Null (or an all-disabled instance) means no
+    /// effects. This is the "default voice" setting -- per-block overrides
+    /// via <see cref="StyledTextBlock.EffectsOverride"/> in
+    /// <see cref="SpeakStyledAsync"/> take precedence for the duration of
+    /// that block only, then revert to whatever was last set here.</summary>
+    void SetEffects(VoiceEffectSettings? effects);
 
     Task SpeakAsync(string text, CancellationToken ct = default);
 

@@ -7,10 +7,10 @@
 // owns actual hardware playback via NAudio's WASAPI output, with real
 // per-device selection (falling back to the system default device if the
 // user's chosen device isn't present, e.g. unplugged) and a per-play pan
-// control. Reverb/echo/compression are explicitly out of scope for this
-// pass -- Pan is included because NAudio ships a ready-made
-// PanningSampleProvider; further effects are a distinct future addition
-// to the same ISampleProvider chain built here.
+// control, plus an optional reverb/echo/compression chain (see
+// ScanMaster.Core.Speech.Effects.EffectsChainBuilder -- NAudio ships no
+// built-in equivalents to any of the three, so they're hand-implemented
+// ISampleProvider wrappers chained in ahead of the pan/volume providers).
 
 using System;
 using System.Collections.Generic;
@@ -22,6 +22,7 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using ScanMaster.Core.Logging;
+using ScanMaster.Core.Speech.Effects;
 
 namespace ScanMaster.Core.Speech;
 
@@ -33,6 +34,7 @@ public sealed class AudioOutputManager : IDisposable
     private string? _requestedDeviceId;
     private float _pan;      // -1 (left) .. 0 (center) .. +1 (right)
     private float _volume = 1f; // 0..1
+    private VoiceEffectSettings? _effects;
 
     private WasapiOut? _out;
     private TaskCompletionSource<bool>? _playTcs;
@@ -71,6 +73,12 @@ public sealed class AudioOutputManager : IDisposable
     public void SetPan(float pan) { lock (_lock) { _pan = Math.Clamp(pan, -1f, 1f); } }
 
     public void SetVolume(int percent) { lock (_lock) { _volume = Math.Clamp(percent / 100f, 0f, 1f); } }
+
+    /// <summary>Sets the reverb/echo/compression chain applied to future
+    /// playback. Null (or an all-disabled instance) means "no effects" --
+    /// the sample chain built in <see cref="PlayCoreAsync"/> skips building
+    /// any DSP wrapper at all in that case.</summary>
+    public void SetEffects(VoiceEffectSettings? effects) { lock (_lock) { _effects = effects; } }
 
     private MMDevice ResolveDevice()
     {
@@ -129,8 +137,13 @@ public sealed class AudioOutputManager : IDisposable
         // WasapiOut unmodified (panning a pre-mixed stereo source isn't a
         // meaningful operation without a dedicated stereo-pan algorithm,
         // out of scope here).
-        float pan; float volume;
-        lock (_lock) { pan = _pan; volume = _volume; }
+        float pan; float volume; VoiceEffectSettings? effects;
+        lock (_lock) { pan = _pan; volume = _volume; effects = _effects; }
+
+        // Effects run on the dry (pre-pan) signal -- reverb/echo/compression
+        // are defined per-voice, not per-speaker-position, so they should
+        // sound identical regardless of where the voice is panned.
+        sampleProvider = EffectsChainBuilder.Apply(sampleProvider, effects);
 
         if (pan != 0f && source.WaveFormat.Channels == 1)
             sampleProvider = new PanningSampleProvider(sampleProvider) { Pan = pan };

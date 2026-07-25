@@ -25,6 +25,8 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     private readonly AudioOutputManager  _audioOut = new();
     private double _rate   = 1.0;   // 0.5–4.0 (normal = 1.0)
     private double _volume = 1.0;
+    private float  _pan;
+    private VoiceEffectSettings? _effects;
 
     // Word-boundary events (approximate via timer)
     public event Action<int, int, string>? WordBoundary;
@@ -86,7 +88,8 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     }
 
     public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
-    public void SetPan(float pan) => _audioOut.SetPan(pan);
+    public void SetPan(float pan) { _pan = pan; _audioOut.SetPan(pan); }
+    public void SetEffects(VoiceEffectSettings? effects) { _effects = effects; _audioOut.SetEffects(effects); }
 
     public async Task SpeakAsync(string text, CancellationToken ct = default)
     {
@@ -133,7 +136,7 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
         }
 
         // Fast path: no overrides → plain SpeakAsync.
-        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
+        if (blocks.Count == 0 || blocks.All(b => b.VoiceOverride is null && b.SapiRate is null && b.PanOverride is null && b.EffectsOverride is null))
         {
             await SpeakAsync(fullText, ct).ConfigureAwait(false);
             return;
@@ -141,7 +144,8 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
 
         _uiContext = SynchronizationContext.Current;
 
-        // Remember the default voice/rate so per-segment overrides can be restored.
+        // Remember the default voice/rate/pan/effects so per-segment overrides
+        // can be restored.
         var defaultVoice = _synth.Voice;
         var defaultRate  = _rate;
 
@@ -162,6 +166,8 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
                     _rate = defaultRate;
                     _synth.Options.SpeakingRate = _rate;
                 }
+                _audioOut.SetPan(seg.PanOverride ?? _pan);
+                _audioOut.SetEffects(seg.EffectsOverride ?? _effects);
                 await SpeakSegmentAsync(seg.Text, seg.GlobalOffset, ct).ConfigureAwait(false);
             }
         }
@@ -170,11 +176,14 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
             _synth.Voice = defaultVoice;
             _rate = defaultRate;
             _synth.Options.SpeakingRate = _rate;
+            _audioOut.SetPan(_pan);
+            _audioOut.SetEffects(_effects);
         }
     }
 
     private readonly record struct StyledSegment(string Text, int GlobalOffset,
-                                                  string? VoiceOverride, int? SapiRate);
+                                                  string? VoiceOverride, int? SapiRate,
+                                                  float? PanOverride, VoiceEffectSettings? EffectsOverride);
 
     private static List<StyledSegment> BuildSegments(string fullText,
         IReadOnlyList<StyledTextBlock> blocks)
@@ -187,14 +196,14 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
             int start = Math.Clamp(b.StartOffset, 0, fullText.Length);
             int end   = Math.Clamp(b.EndOffset,   0, fullText.Length);
             if (start > cursor)
-                result.Add(new StyledSegment(fullText[cursor..start], cursor, null, null));
+                result.Add(new StyledSegment(fullText[cursor..start], cursor, null, null, null, null));
             if (end > start)
                 result.Add(new StyledSegment(fullText[start..end], start,
-                    b.VoiceOverride, b.SapiRate));
+                    b.VoiceOverride, b.SapiRate, b.PanOverride, b.EffectsOverride));
             cursor = Math.Max(cursor, end);
         }
         if (cursor < fullText.Length)
-            result.Add(new StyledSegment(fullText[cursor..], cursor, null, null));
+            result.Add(new StyledSegment(fullText[cursor..], cursor, null, null, null, null));
         return result;
     }
 

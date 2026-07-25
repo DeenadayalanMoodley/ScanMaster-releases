@@ -78,6 +78,11 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     private int _lastBookmarkIdx;
     private TimeSpan _cumulativePlaybackTime;
     private string? _currentFullText;
+    // The profile-level "default" pan/effects, remembered so a per-block
+    // StyledTextBlock override (see RunChunkPipeline) can be reverted once
+    // that block finishes speaking, same as _lastVoice/_lastRate already are.
+    private float _pan;
+    private VoiceEffectSettings? _effects;
 
     public event Action<int, int, string>? WordBoundary;
     public event Action<int, int>?         SentenceBoundary;
@@ -182,7 +187,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
 
         // If no blocks carry any override, fall back to plain SpeakAsync —
         // zero overhead for documents without configured element styles.
-        if (styledBlocks.Count == 0 || styledBlocks.All(b => b.VoiceOverride is null && b.SapiRate is null))
+        if (styledBlocks.Count == 0 || styledBlocks.All(b => b.VoiceOverride is null && b.SapiRate is null && b.PanOverride is null && b.EffectsOverride is null))
         {
             await SpeakAsync(fullText, ct).ConfigureAwait(false);
             return;
@@ -197,9 +202,10 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         // Pre-sort blocks once for efficient range lookup.
         var sortedBlocks = styledBlocks.OrderBy(b => b.StartOffset).ToList();
 
-        var builders = await Task.Run(() =>
+        var builders = new List<PromptBuilder>(chunks.Count);
+        var blockAudio = new List<(float? pan, VoiceEffectSettings? effects)>(chunks.Count);
+        await Task.Run(() =>
         {
-            var list = new List<PromptBuilder>(chunks.Count);
             foreach (var (chunkText, offset) in chunks)
             {
                 // Find the styled block that contains this chunk's start offset.
@@ -208,17 +214,17 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
                 {
                     if (offset >= b.StartOffset && offset < b.EndOffset) { blk = b; break; }
                 }
-                list.Add(BuildPrompt(chunkText,
+                builders.Add(BuildPrompt(chunkText,
                                      globalOffset: offset,
                                      voiceOverride: blk?.VoiceOverride,
                                      sapiRate:      blk?.SapiRate).builder);
+                blockAudio.Add((blk?.PanOverride, blk?.EffectsOverride));
             }
-            return list;
         }, ct).ConfigureAwait(true);
 
         ct.ThrowIfCancellationRequested();
         _currentFullText = fullText;
-        await RunChunkPipeline(builders, fullText, ct).ConfigureAwait(false);
+        await RunChunkPipeline(builders, fullText, ct, blockAudio).ConfigureAwait(false);
     }
 
     // ── Shared pipeline ───────────────────────────────────────────────────────
@@ -309,7 +315,8 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     /// thread rather than a background producer thread, since
     /// SpeechSynthesizer cannot be called off its owning STA thread.</summary>
     private async Task RunChunkPipeline(List<PromptBuilder> builders, string fullText,
-                                         CancellationToken ct)
+                                         CancellationToken ct,
+                                         IReadOnlyList<(float? pan, VoiceEffectSettings? effects)>? blockAudio = null)
     {
         int total = builders.Count;
         if (total == 0) return;
@@ -355,6 +362,15 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
                 var wavBytes = wav.ToArray();
                 var chunkDuration = EnqueueBookmarkTimings(wavBytes, marks, _cumulativePlaybackTime);
 
+                // Per-block pan/effects override (element speech styles) --
+                // applied right before this chunk plays, reverted to the
+                // profile default once the loop/finally below finishes.
+                if (blockAudio is not null && i < blockAudio.Count)
+                {
+                    _audioOut.SetPan(blockAudio[i].pan ?? _pan);
+                    _audioOut.SetEffects(blockAudio[i].effects ?? _effects);
+                }
+
                 wav.Position = 0;
                 StartTimer();
                 try { await _audioOut.PlayWavAsync(wav, pct).ConfigureAwait(true); }
@@ -366,6 +382,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         catch (OperationCanceledException) { /* stopped by user */ }
         finally
         {
+            if (blockAudio is not null) { _audioOut.SetPan(_pan); _audioOut.SetEffects(_effects); }
             // Real bug fixed here (found via a second real repro: Stop then
             // Play reliably spoke exactly one word until pressed again).
             // If the loop above exits via cancellation, whatever chunk was
@@ -461,7 +478,8 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     public void Resume() => _audioOut.Resume();
 
     public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
-    public void SetPan(float pan) => _audioOut.SetPan(pan);
+    public void SetPan(float pan) { _pan = pan; _audioOut.SetPan(pan); }
+    public void SetEffects(VoiceEffectSettings? effects) { _effects = effects; _audioOut.SetEffects(effects); }
 
     public void Dispose()
     {
@@ -975,6 +993,10 @@ public sealed class SpeechManager : IDisposable
 
     /// <summary>Sets stereo pan (-1..0..+1) for the active engine.</summary>
     public void SetPan(float pan) => _active.SetPan(pan);
+
+    /// <summary>Sets the default-voice reverb/echo/compression chain for the
+    /// active engine. Null (or an all-disabled instance) means no effects.</summary>
+    public void SetEffects(VoiceEffectSettings? effects) => _active.SetEffects(effects);
 
     /// <summary>Enumerates available audio output devices for the Output
     /// Device picker in Speech Settings / Preferences. Device enumeration

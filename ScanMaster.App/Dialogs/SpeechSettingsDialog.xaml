@@ -60,7 +60,9 @@
                               SelectedItemChanged="VoiceTree_SelectedItemChanged"/>
 
                     <!-- Right: selected label + sliders + test -->
-                    <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel VerticalAlignment="Top" Margin="0,0,4,0">
                         <TextBlock x:Name="SelectedVoiceLabel"
                                    Text="No voice selected"
                                    FontWeight="SemiBold" TextWrapping="Wrap"
@@ -137,7 +139,57 @@
                             <TextBlock Grid.Column="1" x:Name="PanValLabel"
                                        Text="50%" VerticalAlignment="Center" Margin="4,0,0,0"/>
                         </Grid>
+
+                        <GroupBox Header="Effects" Margin="0,12,0,0"
+                                  AutomationProperties.Name="Voice effects">
+                            <StackPanel Margin="6">
+                                <TextBlock Text="Full parameter editing is in Preferences &gt; Effect Presets."
+                                           TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,6" FontSize="11"/>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <CheckBox Grid.Row="0" Grid.Column="0" x:Name="ReverbEnabledCheck" Content="_Reverb" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="0" Grid.Column="1" x:Name="ReverbPresetCombo" Margin="0,3" AutomationProperties.Name="Reverb preset"/>
+
+                                    <CheckBox Grid.Row="1" Grid.Column="0" x:Name="EchoEnabledCheck" Content="_Echo" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="1" Grid.Column="1" x:Name="EchoPresetCombo" Margin="0,3" AutomationProperties.Name="Echo preset"/>
+
+                                    <CheckBox Grid.Row="2" Grid.Column="0" x:Name="CompressionEnabledCheck" Content="_Compression" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="2" Grid.Column="1" x:Name="CompressionPresetCombo" Margin="0,3" AutomationProperties.Name="Compression preset"/>
+
+                                    <CheckBox Grid.Row="3" Grid.Column="0" x:Name="ChorusEnabledCheck" Content="C_horus" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="3" Grid.Column="1" x:Name="ChorusPresetCombo" Margin="0,3" AutomationProperties.Name="Chorus preset"/>
+
+                                    <CheckBox Grid.Row="4" Grid.Column="0" x:Name="DistortionEnabledCheck" Content="_Distortion" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="4" Grid.Column="1" x:Name="DistortionPresetCombo" Margin="0,3" AutomationProperties.Name="Distortion preset"/>
+
+                                    <CheckBox Grid.Row="5" Grid.Column="0" x:Name="FlangerEnabledCheck" Content="F_langer" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="5" Grid.Column="1" x:Name="FlangerPresetCombo" Margin="0,3" AutomationProperties.Name="Flanger preset"/>
+
+                                    <CheckBox Grid.Row="6" Grid.Column="0" x:Name="GargleEnabledCheck" Content="_Gargle" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="6" Grid.Column="1" x:Name="GarglePresetCombo" Margin="0,3" AutomationProperties.Name="Gargle preset"/>
+
+                                    <CheckBox Grid.Row="7" Grid.Column="0" x:Name="EqualizerEnabledCheck" Content="E_qualizer" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="7" Grid.Column="1" x:Name="EqualizerPresetCombo" Margin="0,3" AutomationProperties.Name="Equalizer preset"/>
+                                </Grid>
+                            </StackPanel>
+                        </GroupBox>
                     </StackPanel>
+                    </ScrollViewer>
                 </Grid>
             </TabItem>
 
@@ -199,6 +251,8 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -270,7 +324,72 @@
                                        Text="0" VerticalAlignment="Center" Margin="4,0,0,0"/>
                         </Grid>
 
-                        <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal"
+                        <Label Grid.Row="5" Grid.Column="0" Content="Pa_n:"
+                               VerticalAlignment="Center" Margin="0,0,8,4"/>
+                        <Grid Grid.Row="5" Grid.Column="1" Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="40"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="ElemPanSlider"
+                                    Minimum="0" Maximum="100" Value="50"
+                                    TickFrequency="1" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Element pan"
+                                    ValueChanged="ElemPanSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="ElemPanValLabel"
+                                       Text="50%" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
+
+                        <GroupBox Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="2"
+                                  Header="Effects" Margin="0,4,0,4"
+                                  AutomationProperties.Name="Element voice effects">
+                            <StackPanel Margin="6">
+                                <TextBlock Text="Full parameter editing is in Preferences &gt; Effect Presets."
+                                           TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,6" FontSize="11"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <CheckBox Grid.Row="0" Grid.Column="0" x:Name="ElemReverbEnabledCheck" Content="_Reverb" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="0" Grid.Column="1" x:Name="ElemReverbPresetCombo" Margin="0,3" AutomationProperties.Name="Element reverb preset"/>
+
+                                    <CheckBox Grid.Row="1" Grid.Column="0" x:Name="ElemEchoEnabledCheck" Content="_Echo" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="1" Grid.Column="1" x:Name="ElemEchoPresetCombo" Margin="0,3" AutomationProperties.Name="Element echo preset"/>
+
+                                    <CheckBox Grid.Row="2" Grid.Column="0" x:Name="ElemCompressionEnabledCheck" Content="_Compression" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="2" Grid.Column="1" x:Name="ElemCompressionPresetCombo" Margin="0,3" AutomationProperties.Name="Element compression preset"/>
+
+                                    <CheckBox Grid.Row="3" Grid.Column="0" x:Name="ElemChorusEnabledCheck" Content="C_horus" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="3" Grid.Column="1" x:Name="ElemChorusPresetCombo" Margin="0,3" AutomationProperties.Name="Element chorus preset"/>
+
+                                    <CheckBox Grid.Row="4" Grid.Column="0" x:Name="ElemDistortionEnabledCheck" Content="_Distortion" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="4" Grid.Column="1" x:Name="ElemDistortionPresetCombo" Margin="0,3" AutomationProperties.Name="Element distortion preset"/>
+
+                                    <CheckBox Grid.Row="5" Grid.Column="0" x:Name="ElemFlangerEnabledCheck" Content="F_langer" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="5" Grid.Column="1" x:Name="ElemFlangerPresetCombo" Margin="0,3" AutomationProperties.Name="Element flanger preset"/>
+
+                                    <CheckBox Grid.Row="6" Grid.Column="0" x:Name="ElemGargleEnabledCheck" Content="_Gargle" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="6" Grid.Column="1" x:Name="ElemGarglePresetCombo" Margin="0,3" AutomationProperties.Name="Element gargle preset"/>
+
+                                    <CheckBox Grid.Row="7" Grid.Column="0" x:Name="ElemEqualizerEnabledCheck" Content="E_qualizer" VerticalAlignment="Center" Margin="0,3"/>
+                                    <ComboBox  Grid.Row="7" Grid.Column="1" x:Name="ElemEqualizerPresetCombo" Margin="0,3" AutomationProperties.Name="Element equalizer preset"/>
+                                </Grid>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal"
                                     Margin="0,4,0,8">
                             <Button Content="Sa_ve Element Style" Padding="8,2"
                                     Margin="0,0,6,0" Click="ElemSave_Click"
