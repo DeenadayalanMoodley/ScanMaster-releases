@@ -163,7 +163,36 @@ public partial class App : Application
                     ImageAlt  = "A small solid red square, used to test image alt-text announcement",
                     ImageWidth = 8, ImageHeight = 8,
                 },
-                P("Paragraph after the image, to confirm reading continues correctly past it."),
+                P("Paragraph after the small image, to confirm reading continues correctly past it."),
+
+                // A realistically large PORTRAIT image -- the shape of a real
+                // book illustration. This is deliberately here because the
+                // 8x8 square above is far too small to exercise the bug that
+                // actually broke image announcement in practice: an image
+                // embedded taller than the viewport breaks RichEdit's
+                // vertical arrow-key hit-testing, so the caret can never land
+                // on it and NVDA never announces it. Arrow DOWN through this
+                // one specifically -- the caret must stop on it, not skip it
+                // or get stuck on the paragraph above.
+                P("The next image is a large portrait image. Arrow down onto it: NVDA should announce it, and you should be able to keep arrowing past it to the paragraph below."),
+                new()
+                {
+                    BlockKind = Dom.BlockType.Image,
+                    ImagePath = "images/tall-image.png",
+                    ImageAlt  = "A large portrait test image, 900 by 2400 pixels",
+                    ImageWidth = 900, ImageHeight = 2400,
+                },
+                P("Paragraph after the large portrait image. If you reached this line by arrowing down, the oversized-image navigation dead zone is gone."),
+
+                P("The next image is very wide and short."),
+                new()
+                {
+                    BlockKind = Dom.BlockType.Image,
+                    ImagePath = "images/wide-image.png",
+                    ImageAlt  = "A very wide test image, 3000 by 400 pixels",
+                    ImageWidth = 3000, ImageHeight = 400,
+                },
+                P("Paragraph after the wide image."),
 
                 new()
                 {
@@ -191,9 +220,28 @@ public partial class App : Application
             {
                 new() { Id = "fn1", Kind = "footnote", Runs = new List<Dom.Run> { new() { Text = "This is the footnote body text." } } },
             },
-            ImageData = new Dictionary<string, byte[]> { ["images/test-image.png"] = MakeRedSquarePng() },
+            ImageData = new Dictionary<string, byte[]>
+            {
+                ["images/test-image.png"] = MakeRedSquarePng(),
+                ["images/tall-image.png"] = MakeSolidPng(900, 2400, System.Drawing.Color.SteelBlue),
+                ["images/wide-image.png"] = MakeSolidPng(3000, 400, System.Drawing.Color.SeaGreen),
+            },
         };
         return doc;
+    }
+
+    /// <summary>A solid PNG at the given pixel size -- used for the large
+    /// portrait/wide cases, which exist so a human NVDA sweep actually
+    /// exercises oversized-image caret navigation rather than only the
+    /// harmless 8x8 square.</summary>
+    private static byte[] MakeSolidPng(int width, int height, System.Drawing.Color color)
+    {
+        using var bitmap = new System.Drawing.Bitmap(width, height);
+        using (var g = System.Drawing.Graphics.FromImage(bitmap))
+            g.Clear(color);
+        using var ms = new System.IO.MemoryStream();
+        bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return ms.ToArray();
     }
 
     private static byte[] MakeRedSquarePng()
