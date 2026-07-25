@@ -646,6 +646,8 @@ public partial class MainWindow : Window
         if (savedVoice is not null) _speech.SetVoice(savedVoice);
         _speech.SetRate(_speechRate);
         _speech.SetVolume(_speechVolume);
+        _speech.SetOutputDevice(activeProfile?.OutputDeviceId);
+        _speech.SetPan(activeProfile?.Pan ?? 0f);
         var savedGran = (ScanMaster.Core.Speech.SpeechChunkGranularity)
             _prefs.GetSettingInt("prefs.speech_chunk_granularity",
                 (int)ScanMaster.Core.Speech.SpeechChunkGranularity.Sentence);

@@ -115,6 +115,28 @@
                             <ComboBoxItem Tag="6" Content="Page"/>
                             <ComboBoxItem Tag="7" Content="Section"/>
                         </ComboBox>
+
+                        <Label Content="Output _device:" Target="{Binding ElementName=OutputDeviceCombo}"
+                               Margin="0,16,0,2"/>
+                        <ComboBox x:Name="OutputDeviceCombo"
+                                  AutomationProperties.Name="Output device"
+                                  SelectionChanged="OutputDeviceCombo_SelectionChanged"/>
+
+                        <Label Content="Pa_n:" Target="{Binding ElementName=PanSlider}"
+                               Margin="0,8,0,0"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="48"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider Grid.Column="0" x:Name="PanSlider"
+                                    Minimum="0" Maximum="100" Value="50"
+                                    TickFrequency="1" IsSnapToTickEnabled="True"
+                                    AutomationProperties.Name="Pan"
+                                    ValueChanged="PanSlider_Changed"/>
+                            <TextBlock Grid.Column="1" x:Name="PanValLabel"
+                                       Text="50%" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </Grid>
                     </StackPanel>
                 </Grid>
             </TabItem>

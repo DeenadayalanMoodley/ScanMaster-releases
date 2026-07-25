@@ -5,6 +5,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.20.0] - 2026-07-25
+
+### Added
+
+- **Audio output device (soundcard) selection for all speech engines**,
+  with a stereo pan control. Available in Speech Settings, persisted per
+  speech profile, with automatic fallback to the system default device if
+  the saved one is no longer present (unplugged, disabled).
+- Real architecture change behind this: every speech engine (SAPI5,
+  WinRT, Supertonic, Kokoro, Piper) now plays audio through a new shared
+  NAudio/WASAPI-based `AudioOutputManager` instead of talking to hardware
+  directly. For SAPI5 specifically (whose .NET API has no device-
+  selection support at all), this uses the same technique NVDA's own
+  SAPI5 driver uses: audio is captured into a buffer instead of played
+  directly, then played back through the shared pipeline, with real
+  per-word bookmark timing re-derived from actual playback position.
+
+### Fixed
+
+- **Rapid Stop-then-Start could leave SAPI5 speech stuck reading only one
+  word.** A chunk's synthesis, pre-started to overlap with the previous
+  chunk's playback, could be left orphaned by a Stop() call and complete
+  asynchronously after a brand-new pipeline had already started — its
+  stray completion handler would prematurely finalize the new pipeline's
+  first chunk. Fixed by properly awaiting any orphaned in-flight
+  synthesis before releasing the pipeline's lock, the same fix already
+  used for the identical class of race in the Supertonic/Kokoro/Piper
+  engines.
+
 ## [2.19.4] - 2026-07-25
 
 ### Fixed

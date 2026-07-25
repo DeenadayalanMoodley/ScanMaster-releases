@@ -54,6 +54,31 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
     private int     _generation;
     public  int     Generation => _generation;
 
+    // ── NVDA-style playback redirect (see AudioOutputManager's own doc
+    // comment for why): SAPI5's .NET API has no output-device-selection
+    // API at all, so instead of letting _synth talk to hardware directly,
+    // every chunk is synthesized into a captured WAV buffer (via
+    // SetOutputToWaveStream, the same technique this codebase's own
+    // Sapi5Renderer already uses for offline audio export), and THIS
+    // engine plays that buffer itself through AudioOutputManager, which
+    // does support real per-device selection. Because synthesis is no
+    // longer gated by real hardware playback pacing, word/sentence
+    // bookmark events -- captured as (byte offset within the chunk's WAV,
+    // mark) pairs during synthesis -- are converted to real playback-time
+    // timestamps (via the WAV's own byte rate) and re-fired from a poll
+    // timer against AudioOutputManager's actual playback position, the
+    // same pattern already proven in Supertonic/Kokoro/PiperEngine.
+    private readonly AudioOutputManager _audioOut = new();
+    private CancellationTokenSource? _pipelineCts;
+    private volatile bool _speaking;
+    private readonly SemaphoreSlim _synthLock = new(1, 1);
+    private SynchronizationContext? _uiContext;
+    private System.Threading.Timer? _pollTimer;
+    private readonly List<(TimeSpan time, string mark)> _pendingBookmarks = new();
+    private int _lastBookmarkIdx;
+    private TimeSpan _cumulativePlaybackTime;
+    private string? _currentFullText;
+
     public event Action<int, int, string>? WordBoundary;
     public event Action<int, int>?         SentenceBoundary;
     public event Action<string>?           BookmarkReached;
@@ -144,6 +169,7 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         }, ct).ConfigureAwait(true);
 
         ct.ThrowIfCancellationRequested();
+        _currentFullText = text;
         await RunChunkPipeline(builders, text, ct).ConfigureAwait(false);
     }
 
@@ -191,118 +217,275 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
         }, ct).ConfigureAwait(true);
 
         ct.ThrowIfCancellationRequested();
+        _currentFullText = fullText;
         await RunChunkPipeline(builders, fullText, ct).ConfigureAwait(false);
     }
 
     // ── Shared pipeline ───────────────────────────────────────────────────────
 
-    // SpeakCompleted fires for EACH _synth.SpeakAsync call.  On each event
-    // we queue the next sentence; SAPI5 plays them back-to-back, no gap.
-    private Task RunChunkPipeline(List<PromptBuilder> builders, string fullText,
-                                   CancellationToken ct)
+    // A chunk's WAV header is always the standard 44-byte PCM RIFF header
+    // System.Speech.Synthesis produces (confirmed against this codebase's
+    // own Sapi5Renderer, which trusts the same assumption for offline
+    // export) -- byte rate lives at a fixed offset, letting bookmark byte
+    // positions convert to real playback-time timestamps without a full
+    // WAV parser.
+    private const int WavHeaderBytes = 44;
+
+    /// <summary>Synthesizes one chunk into its own WAV buffer via
+    /// SetOutputToWaveStream (same technique Sapi5Renderer already uses
+    /// for offline export) instead of playing it directly, capturing each
+    /// bookmark's byte position in the stream as it fires. Must be called
+    /// from this engine's own STA thread -- SpeechSynthesizer is COM-STA-
+    /// bound (see this file's own top-of-file doc comment) -- but does
+    /// NOT block that thread: SpeakAsync itself is non-blocking, so the
+    /// caller can overlap this with awaiting a PREVIOUS chunk's real
+    /// playback via AudioOutputManager.</summary>
+    private Task<(MemoryStream wav, List<(long bytePos, string mark)> marks)> SynthesizeChunkAsync(
+        PromptBuilder builder, CancellationToken ct)
     {
-        int  total     = builders.Count;
-        int  nextQueue = 0;
-        int  doneCount = 0;
-        // Snapshot the engine generation BEFORE attaching handlers. If Reset()
-        // bumps the generation mid-flight, the handlers below detach themselves
-        // from a stale synth (the one we attached to) and bail rather than
-        // touching the new synth that's already running a different pipeline.
-        int  myGen     = _generation;
-        var  attachedSynth = _synth;
-        var  tcs       = new TaskCompletionSource<bool>(
-                             TaskCreationOptions.RunContinuationsAsynchronously);
+        var wav = new MemoryStream();
+        var marks = new List<(long, string)>();
+        var tcs = new TaskCompletionSource<(MemoryStream, List<(long, string)>)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
 
-        EventHandler<BookmarkReachedEventArgs>? bmHandler   = null;
-        EventHandler<SpeakCompletedEventArgs>?  doneHandler = null;
+        EventHandler<BookmarkReachedEventArgs>? bm = null;
+        EventHandler<SpeakCompletedEventArgs>?  done = null;
 
-        bmHandler = (_, e) =>
+        bm = (_, e) => marks.Add((wav.Position, e.Bookmark));
+        done = (_, args) =>
         {
-            if (_generation != myGen) return;          // synth has been Reset() under us
-            HandleBookmark(e.Bookmark, fullText);
+            _synth.BookmarkReached -= bm;
+            _synth.SpeakCompleted  -= done;
+            try { _synth.SetOutputToNull(); } catch { } // finalizes the WAV header
+            if (args.Cancelled || ct.IsCancellationRequested) tcs.TrySetCanceled();
+            else tcs.TrySetResult((wav, marks));
         };
 
-        // SpeakCompleted fires on the UI thread (SAPI5 _asyncWorkerUI captured
-        // the UI SyncContext at construction time) — calling _synth here is safe.
-        doneHandler = (_, args) =>
+        _synth.BookmarkReached += bm;
+        _synth.SpeakCompleted  += done;
+        try
         {
-            doneCount++;
-            // If Reset() ran while this pipeline was active, the original synth
-            // is already disposed. Don't touch _synth (it's the new one); just
-            // signal completion and let the next pipeline take over cleanly.
-            if (_generation != myGen)
-            {
-                try { attachedSynth.BookmarkReached -= bmHandler; } catch { }
-                try { attachedSynth.SpeakCompleted  -= doneHandler; } catch { }
-                tcs.TrySetCanceled();
-                return;
-            }
-            if (args.Cancelled || ct.IsCancellationRequested)
-            {
-                _synth.BookmarkReached -= bmHandler;
-                _synth.SpeakCompleted  -= doneHandler;
-                SpeakCompleted?.Invoke();
-                tcs.TrySetCanceled();
-                return;
-            }
-            if (nextQueue < total)
-                _synth.SpeakAsync(builders[nextQueue++]);
-            if (doneCount >= total)
-            {
-                _synth.BookmarkReached -= bmHandler;
-                _synth.SpeakCompleted  -= doneHandler;
-                SpeakCompleted?.Invoke();
-                tcs.TrySetResult(true);
-            }
-        };
-
-        _synth.BookmarkReached += bmHandler;
-        _synth.SpeakCompleted  += doneHandler;
-        ct.Register(() => _synth.SpeakAsyncCancelAll());
-
-        int seed = Math.Min(2, total);
-        for (int i = 0; i < seed; i++)
-            _synth.SpeakAsync(builders[nextQueue++]);
-
+            _synth.SetOutputToWaveStream(wav);
+            _synth.SpeakAsync(builder);
+        }
+        catch (Exception ex)
+        {
+            _synth.BookmarkReached -= bm;
+            _synth.SpeakCompleted  -= done;
+            tcs.TrySetException(ex);
+        }
         return tcs.Task;
+    }
+
+    /// <summary>Converts one chunk's captured (byte offset, mark) pairs
+    /// into real playback-time timestamps (offset from this chunk's start)
+    /// using the WAV's own byte rate, and queues them for the poll timer.
+    /// Returns the chunk's total audio duration so the caller can advance
+    /// <see cref="_cumulativePlaybackTime"/> for the next chunk.</summary>
+    private TimeSpan EnqueueBookmarkTimings(byte[] wavBytes, List<(long bytePos, string mark)> marks,
+                                             TimeSpan chunkStartTime)
+    {
+        if (wavBytes.Length < WavHeaderBytes) return TimeSpan.Zero;
+        int byteRate = BitConverter.ToInt32(wavBytes, 28);
+        if (byteRate <= 0) return TimeSpan.Zero;
+
+        foreach (var (bytePos, mark) in marks)
+        {
+            long audioBytes = Math.Max(0, bytePos - WavHeaderBytes);
+            var t = chunkStartTime + TimeSpan.FromSeconds(audioBytes / (double)byteRate);
+            _pendingBookmarks.Add((t, mark));
+        }
+        _pendingBookmarks.Sort((a, b) => a.time.CompareTo(b.time));
+
+        long dataBytes = Math.Max(0, wavBytes.Length - WavHeaderBytes);
+        return TimeSpan.FromSeconds(dataBytes / (double)byteRate);
+    }
+
+    /// <summary>Runs the chunk pipeline: synthesizes each chunk into its own
+    /// WAV buffer, then plays it through AudioOutputManager, overlapping
+    /// the NEXT chunk's synthesis with the CURRENT chunk's playback (the
+    /// same low-latency intent the original device-direct pipeline had) --
+    /// achieved here purely via sequential async/await on this single STA
+    /// thread rather than a background producer thread, since
+    /// SpeechSynthesizer cannot be called off its owning STA thread.</summary>
+    private async Task RunChunkPipeline(List<PromptBuilder> builders, string fullText,
+                                         CancellationToken ct)
+    {
+        int total = builders.Count;
+        if (total == 0) return;
+
+        _uiContext = SynchronizationContext.Current;
+        _pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pct = _pipelineCts.Token;
+        using var reg = pct.Register(() =>
+        {
+            try { _synth.SpeakAsyncCancelAll(); } catch { }
+            try { _audioOut.Stop(); } catch { }
+        });
+
+        try { await _synthLock.WaitAsync(pct).ConfigureAwait(true); }
+        catch (OperationCanceledException) { return; }
+
+        // Declared outside the try so the finally block below can see
+        // whatever chunk synthesis was still in flight (kicked off ahead
+        // to overlap with the previous chunk's playback) when a Stop()
+        // interrupted the loop.
+        Task<(MemoryStream wav, List<(long bytePos, string mark)> marks)>? nextSynthTask = null;
+        try
+        {
+            _speaking = true;
+            _cumulativePlaybackTime = TimeSpan.Zero;
+            lock (_pendingBookmarks) { _pendingBookmarks.Clear(); }
+            _lastBookmarkIdx = 0;
+
+            nextSynthTask = SynthesizeChunkAsync(builders[0], pct);
+
+            for (int i = 0; i < total; i++)
+            {
+                pct.ThrowIfCancellationRequested();
+                var (wav, marks) = await nextSynthTask.ConfigureAwait(true);
+
+                // Start synthesizing the NEXT chunk now, before awaiting
+                // THIS chunk's playback below -- SpeakAsync doesn't block,
+                // so this genuinely overlaps synthesis with playback.
+                nextSynthTask = (i + 1 < total)
+                    ? SynthesizeChunkAsync(builders[i + 1], pct)
+                    : null;
+
+                var wavBytes = wav.ToArray();
+                var chunkDuration = EnqueueBookmarkTimings(wavBytes, marks, _cumulativePlaybackTime);
+
+                wav.Position = 0;
+                StartTimer();
+                try { await _audioOut.PlayWavAsync(wav, pct).ConfigureAwait(true); }
+                finally { StopTimer(); wav.Dispose(); }
+
+                _cumulativePlaybackTime += chunkDuration;
+            }
+        }
+        catch (OperationCanceledException) { /* stopped by user */ }
+        finally
+        {
+            // Real bug fixed here (found via a second real repro: Stop then
+            // Play reliably spoke exactly one word until pressed again).
+            // If the loop above exits via cancellation, whatever chunk was
+            // synthesizing ahead of time (nextSynthTask) is left orphaned
+            // but still ACTIVE -- its BookmarkReached/SpeakCompleted
+            // handlers are still attached to the shared _synth object, and
+            // its eventual (possibly delayed) completion calls
+            // _synth.SetOutputToNull(), which finalizes whatever output
+            // stream _synth currently has -- including a BRAND NEW
+            // pipeline's first chunk, if that new pipeline managed to
+            // start (acquire _synthLock) before this orphaned task's
+            // handlers ever fired. That race is exactly what cut the new
+            // pipeline's first chunk short at one word. Awaiting the
+            // orphan here, before releasing the lock, guarantees its
+            // handlers have fully detached from _synth first -- the same
+            // fix Supertonic/Kokoro/PiperEngine already apply to the
+            // identical class of race in their own producer/consumer
+            // pipelines.
+            if (nextSynthTask is not null)
+            {
+                try
+                {
+                    var (orphanWav, _) = await nextSynthTask.ConfigureAwait(true);
+                    orphanWav.Dispose();
+                }
+                catch { /* already handled/expected: cancellation or a failure that already surfaced */ }
+            }
+            _synthLock.Release();
+            _speaking = false;
+            SpeakCompleted?.Invoke();
+        }
     }
 
     public async Task SpeakSsmlAsync(string ssml, CancellationToken ct = default)
     {
         Stop();
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        EventHandler<SpeakCompletedEventArgs>? done = null;
-        done = (_, args) =>
+        _pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pct = _pipelineCts.Token;
+        using var reg = pct.Register(() =>
         {
-            _synth.SpeakCompleted -= done;
+            try { _synth.SpeakAsyncCancelAll(); } catch { }
+            try { _audioOut.Stop(); } catch { }
+        });
+
+        try { await _synthLock.WaitAsync(pct).ConfigureAwait(true); }
+        catch (OperationCanceledException) { return; }
+
+        try
+        {
+            _speaking = true;
+            var wav = new MemoryStream();
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            EventHandler<SpeakCompletedEventArgs>? done = null;
+            done = (_, args) =>
+            {
+                _synth.SpeakCompleted -= done;
+                try { _synth.SetOutputToNull(); } catch { }
+                if (args.Cancelled || pct.IsCancellationRequested) tcs.TrySetCanceled();
+                else tcs.TrySetResult(true);
+            };
+            _synth.SpeakCompleted += done;
+            try
+            {
+                _synth.SetOutputToWaveStream(wav);
+                _synth.SpeakSsmlAsync(ssml);
+            }
+            catch (Exception ex) { _synth.SpeakCompleted -= done; tcs.TrySetException(ex); }
+
+            await tcs.Task.ConfigureAwait(true);
+            wav.Position = 0;
+            await _audioOut.PlayWavAsync(wav, pct).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) { /* stopped by user */ }
+        finally
+        {
+            _synthLock.Release();
+            _speaking = false;
             SpeakCompleted?.Invoke();
-            if (args.Cancelled) tcs.TrySetCanceled();
-            else                tcs.TrySetResult(true);
-        };
-        _synth.SpeakCompleted += done;
-        ct.Register(() => _synth.SpeakAsyncCancelAll());
-
-        try { _synth.SpeakSsmlAsync(ssml); }
-        catch (Exception ex) { _synth.SpeakCompleted -= done; tcs.TrySetException(ex); }
-
-        await tcs.Task.ConfigureAwait(false);
+        }
     }
 
-    public void Stop()   => _synth.SpeakAsyncCancelAll();
-    public void Pause()  => _synth.Pause();
-    public void Resume() => _synth.Resume();
-    public void Dispose() => _synth.Dispose();
+    public void Stop()
+    {
+        try { _pipelineCts?.Cancel(); } catch { }
+        try { _synth.SpeakAsyncCancelAll(); } catch { }
+        try { _audioOut.Stop(); } catch { }
+        StopTimer();
+        _speaking = false;
+    }
 
-    public bool IsSpeaking => _synth.State == SynthesizerState.Speaking;
+    public void Pause()  => _audioOut.Pause();
+    public void Resume() => _audioOut.Resume();
+
+    public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
+    public void SetPan(float pan) => _audioOut.SetPan(pan);
+
+    public void Dispose()
+    {
+        Stop();
+        _synthLock.Dispose();
+        _audioOut.Dispose();
+        _synth.Dispose();
+    }
+
+    /// <summary>Real, previously-confirmed bug (now superseded by this
+    /// engine no longer letting _synth talk to hardware directly at all --
+    /// see this class's own architecture comment): audible playback state
+    /// now lives entirely in AudioOutputManager, not on _synth, so there is
+    /// no more SAPI Paused-state/stale-generation ambiguity for
+    /// RobustSpeechStopper to trip over.</summary>
+    public bool IsSpeaking => _speaking || _audioOut.IsPlaying;
 
     public void Reset()
     {
         Interlocked.Increment(ref _generation);
+        try { _pipelineCts?.Cancel(); } catch { }
         try { _synth.SpeakAsyncCancelAll(); } catch { }
         try { _synth.Dispose(); } catch { }
         _synth = new SpeechSynthesizer();
-        _synth.SetOutputToDefaultAudioDevice();
         try
         {
             if (_lastVoice is not null) _synth.SelectVoice(_lastVoice);
@@ -310,6 +493,49 @@ public class Sapi5Engine : ISpeechEngine, IDisposable
             _synth.Volume = _lastVolume;
         }
         catch { }
+        try { _audioOut.Stop(); } catch { }
+        StopTimer();
+        _speaking = false;
+    }
+
+    // ── Word-boundary poll timer (bookmarks were captured during synthesis
+    // at real WAV byte offsets, now re-fired at the corresponding real
+    // playback-time timestamp — same pattern as Supertonic/Kokoro/Piper's
+    // own poll timers, just driven by exact SAPI bookmark data instead of
+    // estimated char-rate timing). ─────────────────────────────────────────
+
+    private void StartTimer()
+        => _pollTimer = new System.Threading.Timer(PollTick, null,
+            TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50));
+
+    private void StopTimer() { _pollTimer?.Dispose(); _pollTimer = null; }
+
+    private void PollTick(object? _)
+    {
+        if (!_speaking) return;
+        try
+        {
+            var pos = _cumulativePlaybackTime + TimeSpan.FromSeconds(_audioOut.CurrentPlaybackPositionSeconds);
+            var text = _currentFullText;
+            lock (_pendingBookmarks)
+            {
+                while (_lastBookmarkIdx < _pendingBookmarks.Count
+                       && _pendingBookmarks[_lastBookmarkIdx].time <= pos)
+                {
+                    var mark = _pendingBookmarks[_lastBookmarkIdx].mark;
+                    FireOnUiThread(() => HandleBookmark(mark, text ?? string.Empty));
+                    _lastBookmarkIdx++;
+                }
+            }
+        }
+        catch { /* playback can be invalid during stop */ }
+    }
+
+    private void FireOnUiThread(Action action)
+    {
+        var ctx = _uiContext;
+        if (ctx is null) { action(); return; }
+        ctx.Post(_ => action(), null);
     }
 
     // ── Text chunking ─────────────────────────────────────────────────────────
@@ -737,6 +963,25 @@ public sealed class SpeechManager : IDisposable
     }
 
     public void SetVoice(string name)  => _active.SetVoice(name);
+
+    /// <summary>Selects the audio output device for the active engine. See
+    /// <see cref="AudioOutputManager"/> for the real, per-engine device-
+    /// selection mechanism (SAPI5 included, via captured-audio redirect).
+    /// Like SetVoice/SetRate/SetVolume, this only applies to the currently
+    /// active engine -- callers that switch engines (UseEngine) must
+    /// re-apply it afterward, same as the existing voice/rate/volume
+    /// pattern.</summary>
+    public void SetOutputDevice(string? deviceId) => _active.SetOutputDevice(deviceId);
+
+    /// <summary>Sets stereo pan (-1..0..+1) for the active engine.</summary>
+    public void SetPan(float pan) => _active.SetPan(pan);
+
+    /// <summary>Enumerates available audio output devices for the Output
+    /// Device picker in Speech Settings / Preferences. Device enumeration
+    /// itself doesn't depend on which engine is active -- all engines share
+    /// the same underlying AudioOutputManager device list.</summary>
+    public IReadOnlyList<AudioDeviceInfo> EnumerateOutputDevices()
+        => new AudioOutputManager().EnumerateDevices();
 
     /// <summary>Sets speaking rate on the SAPI scale (−10 to +10, 0 = normal).
     /// Underlying engines map this to their native ranges (Sapi5 uses it

@@ -1,10 +1,13 @@
 // WinRT SpeechSynthesis engine — Microsoft neural voices (Aria, Jenny, Guy, etc.)
 // Uses Windows.Media.SpeechSynthesis WinRT API, available on Windows 10+.
-// Playback via Windows.Media.Playback.MediaPlayer.
+// Playback via AudioOutputManager (NAudio/WASAPI) instead of
+// Windows.Media.Playback.MediaPlayer, for real per-device output selection
+// (see AudioOutputManager's own doc comment for why -- MediaPlayer has no
+// clean device-selection API either).
 //
-// Word-boundary events are approximate: WinRT MediaPlayer has no per-word
-// callback, so we pre-compute word timings based on average speaking rate and
-// poll PlaybackSession.Position on a 100 ms timer.
+// Word-boundary events are approximate: there is no per-word synthesis
+// callback, so we pre-compute word timings based on average speaking rate
+// and poll AudioOutputManager's real playback position on a 100 ms timer.
 
 using System;
 using System.Collections.Generic;
@@ -12,16 +15,14 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using Windows.Media.Core;
-using Windows.Media.Playback;
 using Windows.Media.SpeechSynthesis;
 
 namespace ScanMaster.Core.Speech;
 
 public sealed class WinRtEngine : ISpeechEngine, IDisposable
 {
-    private readonly SpeechSynthesizer _synth  = new();
-    private readonly MediaPlayer       _player = new();
+    private readonly SpeechSynthesizer   _synth    = new();
+    private readonly AudioOutputManager  _audioOut = new();
     private double _rate   = 1.0;   // 0.5–4.0 (normal = 1.0)
     private double _volume = 1.0;
 
@@ -81,8 +82,11 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     public void SetVolume(int percent)
     {
         _volume = Math.Clamp(percent / 100.0, 0.0, 1.0);
-        _player.Volume = _volume;
+        _audioOut.SetVolume(percent);
     }
+
+    public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
+    public void SetPan(float pan) => _audioOut.SetPan(pan);
 
     public async Task SpeakAsync(string text, CancellationToken ct = default)
     {
@@ -109,8 +113,7 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
         if (string.IsNullOrEmpty(text)) return;
         BuildWordTimings(text, globalOffset);
         var stream = await _synth.SynthesizeTextToStreamAsync(text).AsTask(ct);
-        _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-        await PlayWithTimerAsync(ct).ConfigureAwait(false);
+        await PlayWithTimerAsync(stream.AsStreamForRead(), ct).ConfigureAwait(false);
     }
 
     /// <summary>Per-block playback: splits fullText at every StyledTextBlock
@@ -199,41 +202,32 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
     {
         Stop();
         var stream = await _synth.SynthesizeSsmlToStreamAsync(ssml).AsTask(ct);
-        _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-        await PlayWithTimerAsync(ct);
+        await PlayWithTimerAsync(stream.AsStreamForRead(), ct);
     }
 
     public void Stop()
     {
         StopTimer();
-        try { _player.Pause(); } catch { }
-        // Detach the source so a buffered stream cannot resume on its own
-        // when MediaPlayer transitions out of Paused.
-        try { _player.Source = null; } catch { }
+        try { _audioOut.Stop(); } catch { }
         _speaking = false;
     }
 
-    public void Pause()  => _player.Pause();
-    public void Resume() => _player.Play();
+    public void Pause()  => _audioOut.Pause();
+    public void Resume() => _audioOut.Resume();
 
-    public bool IsSpeaking => _speaking
-        || _player.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+    public bool IsSpeaking => _speaking || _audioOut.IsPlaying;
 
     public void Reset()
     {
         StopTimer();
-        try { _player.Pause(); } catch { }
-        try { _player.Source = null; } catch { }
-        // MediaPlayer occasionally keeps a buffer alive even after Source=null;
-        // resetting the position and a fresh empty source forces a flush.
-        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
+        try { _audioOut.Stop(); } catch { }
         _speaking = false;
     }
 
     public void Dispose()
     {
         StopTimer();
-        _player.Dispose();
+        _audioOut.Dispose();
         _synth.Dispose();
     }
 
@@ -255,27 +249,19 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
         }
     }
 
-    private async Task PlayWithTimerAsync(CancellationToken ct)
+    private async Task PlayWithTimerAsync(System.IO.Stream wavStream, CancellationToken ct)
     {
-        var tcs = new TaskCompletionSource<bool>();
-
-        void OnEnded(MediaPlayer s, object a) { tcs.TrySetResult(true); }
-        _player.MediaEnded += OnEnded;
-
-        using var reg = ct.Register(() => { Stop(); tcs.TrySetCanceled(); });
-
         _lastWordIdx = 0;
         _speaking    = true;
-        _player.Play();
         StartTimer();
 
         try
         {
-            await tcs.Task;
+            await _audioOut.PlayWavAsync(wavStream, ct).ConfigureAwait(false);
         }
         finally
         {
-            _player.MediaEnded -= OnEnded;
+            wavStream.Dispose();
             StopTimer();
             _speaking = false;
             FireOnUiThread(() => SpeakCompleted?.Invoke());
@@ -302,7 +288,7 @@ public sealed class WinRtEngine : ISpeechEngine, IDisposable
         if (!_speaking) return;
         try
         {
-            var pos = _player.PlaybackSession.Position;
+            var pos = TimeSpan.FromSeconds(_audioOut.CurrentPlaybackPositionSeconds);
             while (_lastWordIdx < _wordTimings.Count
                    && _wordTimings[_lastWordIdx].time <= pos)
             {

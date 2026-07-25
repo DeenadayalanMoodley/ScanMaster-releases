@@ -21,9 +21,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using ScanMaster.Core.Logging;
 using ScanMaster.Core.Speech;
-using Windows.Media.Core;
-using Windows.Media.Playback;
-using Windows.Storage.Streams;
 
 namespace ScanMaster.Core.Speech.Piper;
 
@@ -38,7 +35,7 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
     private float   _lengthScale = 1.0f;
     private double  _volume = 1.0;
 
-    private readonly MediaPlayer _player = new();
+    private readonly AudioOutputManager _audioOut = new();
     private SynchronizationContext? _uiContext;
     private volatile bool _speaking;
     private CancellationTokenSource? _pipelineCts;
@@ -102,8 +99,11 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
     public void SetVolume(int percent)
     {
         _volume = Math.Clamp(percent / 100.0, 0.0, 1.0);
-        _player.Volume = _volume;
+        _audioOut.SetVolume(percent);
     }
+
+    public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
+    public void SetPan(float pan) => _audioOut.SetPan(pan);
 
     public Task PreloadAsync()
     {
@@ -319,24 +319,20 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
     {
         _pipelineCts?.Cancel();
         StopTimer();
-        try { _player.Pause(); } catch { }
-        try { _player.Source = null; } catch { }
+        try { _audioOut.Stop(); } catch { }
         _speaking = false;
     }
 
-    public void Pause()  => _player.Pause();
-    public void Resume() => _player.Play();
+    public void Pause()  => _audioOut.Pause();
+    public void Resume() => _audioOut.Resume();
 
-    public bool IsSpeaking => _speaking
-        || _player.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+    public bool IsSpeaking => _speaking || _audioOut.IsPlaying;
 
     public void Reset()
     {
         try { _pipelineCts?.Cancel(); } catch { }
         StopTimer();
-        try { _player.Pause(); } catch { }
-        try { _player.Source = null; } catch { }
-        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
+        try { _audioOut.Stop(); } catch { }
         _speaking = false;
     }
 
@@ -344,7 +340,7 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
     {
         Stop();
         _synthLock.Dispose();
-        _player.Dispose();
+        _audioOut.Dispose();
         _inference?.Dispose();
     }
 
@@ -424,35 +420,13 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
         SupertonicHelper.WriteWav(mem, wav, sampleRate);
         mem.Position = 0;
 
-        var iras = new InMemoryRandomAccessStream();
-        await mem.CopyToAsync(iras.AsStreamForWrite(), ct);
-        iras.Seek(0);
-
-        try { _player.Pause();                 } catch { }
-        try { _player.Source = null;           } catch { }
-        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
-
-        var tcs = new TaskCompletionSource<bool>();
-        void OnEnded (MediaPlayer s, object a) => tcs.TrySetResult(true);
-        void OnFailed(MediaPlayer s, MediaPlayerFailedEventArgs a) =>
-            tcs.TrySetException(new InvalidOperationException(
-                $"MediaPlayer failed: {a.Error} {a.ErrorMessage}"));
-        _player.MediaEnded  += OnEnded;
-        _player.MediaFailed += OnFailed;
-
-        _player.Volume = _volume;
-        _player.Source = MediaSource.CreateFromStream(iras, "audio/wav");
-
-        using var reg = ct.Register(() => { _player.Pause(); tcs.TrySetCanceled(); });
-
         StartTimer();
-        _player.Play();
-
-        try   { await tcs.Task; }
+        try
+        {
+            await _audioOut.PlayWavAsync(mem, ct).ConfigureAwait(false);
+        }
         finally
         {
-            _player.MediaEnded  -= OnEnded;
-            _player.MediaFailed -= OnFailed;
             StopTimer();
         }
     }
@@ -523,7 +497,7 @@ public sealed class PiperEngine : ISpeechEngine, IDisposable
         if (!_speaking) return;
         try
         {
-            var pos = _cumulativePlaybackTime + _player.PlaybackSession.Position;
+            var pos = _cumulativePlaybackTime + TimeSpan.FromSeconds(_audioOut.CurrentPlaybackPositionSeconds);
             lock (_wordTimings)
             {
                 while (_lastWordIdx < _wordTimings.Count && _wordTimings[_lastWordIdx].time <= pos)

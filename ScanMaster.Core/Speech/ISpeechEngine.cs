@@ -59,6 +59,19 @@ public interface ISpeechEngine
 
     void SetVolume(int percent);
 
+    /// <summary>Selects which audio output device (soundcard) this engine's
+    /// speech is played through. Null/empty means "system default". If the
+    /// given device is not currently present (unplugged, disabled), the
+    /// engine falls back to the system default rather than throwing.
+    /// Device IDs are the same stable strings NAudio's MMDeviceEnumerator
+    /// returns (<see cref="AudioOutputManager.EnumerateDevices"/>).</summary>
+    void SetOutputDevice(string? deviceId);
+
+    /// <summary>Sets stereo pan for this engine's speech: -1 (full left)
+    /// .. 0 (center) .. +1 (full right). Only has an audible effect for
+    /// mono-source engines (all current engines synthesize mono).</summary>
+    void SetPan(float pan);
+
     Task SpeakAsync(string text, CancellationToken ct = default);
 
     /// <summary>

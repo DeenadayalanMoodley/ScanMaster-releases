@@ -24,9 +24,6 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ScanMaster.Core.Logging;
-using Windows.Media.Core;
-using Windows.Media.Playback;
-using Windows.Storage.Streams;
 
 namespace ScanMaster.Core.Speech;
 
@@ -52,9 +49,10 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     /// <summary>BCP-47 language code passed to Supertonic (default "en").</summary>
     public string Language { get; set; } = "en";
 
-    // ── Playback (WinRT MediaPlayer — same pattern as WinRtEngine) ────────────
+    // ── Playback (AudioOutputManager — NAudio/WASAPI, real per-device
+    // output selection; see AudioOutputManager's own doc comment) ────────────
 
-    private readonly MediaPlayer _player = new();
+    private readonly AudioOutputManager _audioOut = new();
     private SynchronizationContext? _uiContext;
     private volatile bool _speaking;
     private CancellationTokenSource? _pipelineCts;
@@ -165,8 +163,11 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     public void SetVolume(int percent)
     {
         _volume = Math.Clamp(percent / 100.0, 0.0, 1.0);
-        _player.Volume = _volume;
+        _audioOut.SetVolume(percent);
     }
+
+    public void SetOutputDevice(string? deviceId) => _audioOut.SetOutputDevice(deviceId);
+    public void SetPan(float pan) => _audioOut.SetPan(pan);
 
     // ── Speech — chunked pipeline ────────────────────────────────────────────
 
@@ -384,28 +385,23 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     {
         _pipelineCts?.Cancel();
         StopTimer();
-        try { _player.Pause(); } catch { }
-        try { _player.Source = null; } catch { }
+        try { _audioOut.Stop(); } catch { }
         _speaking = false;
     }
 
-    public void Pause()  => _player.Pause();
-    public void Resume() => _player.Play();
+    public void Pause()  => _audioOut.Pause();
+    public void Resume() => _audioOut.Resume();
 
-    public bool IsSpeaking => _speaking
-        || _player.PlaybackSession?.PlaybackState == MediaPlaybackState.Playing;
+    public bool IsSpeaking => _speaking || _audioOut.IsPlaying;
 
     public void Reset()
     {
-        // Hardest stop available: cancel the synth pipeline, dispose the player
-        // (Supertonic's ONNX inference can be holding a buffer the player is
-        // about to start playing), and force-clear the speaking flag. The
-        // player is reconstructed lazily on the next SpeakAsync call.
+        // Hardest stop available: cancel the synth pipeline and force-clear
+        // the speaking flag (Supertonic's ONNX inference can be holding a
+        // buffer the player is about to start playing).
         try { _pipelineCts?.Cancel(); } catch { }
         StopTimer();
-        try { _player.Pause(); } catch { }
-        try { _player.Source = null; } catch { }
-        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
+        try { _audioOut.Stop(); } catch { }
         _speaking = false;
     }
 
@@ -413,7 +409,7 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
     {
         Stop();
         _synthLock.Dispose();
-        _player.Dispose();
+        _audioOut.Dispose();
         _tts?.Dispose();
     }
 
@@ -524,44 +520,13 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         SupertonicHelper.WriteWav(mem, wav, sampleRate);
         mem.Position = 0;
 
-        var iras = new InMemoryRandomAccessStream();
-        await mem.CopyToAsync(iras.AsStreamForWrite(), ct);
-        iras.Seek(0);
-
-        // Aggressively reset the shared MediaPlayer between chunks. The
-        // previous bug was that after MediaEnded fired the player stayed
-        // in the "Ended" state; the next chunk's `Source` reassignment
-        // could then have MediaEnded re-raised immediately for the new
-        // buffer, truncating playback. Setting Source = null first forces
-        // WinRT back to "None" and rebuilds the state machine cleanly.
-        try { _player.Pause();                 } catch { }
-        try { _player.Source = null;           } catch { }
-        try { _player.PlaybackSession.Position = TimeSpan.Zero; } catch { }
-
-        // Hook MediaEnded *before* assigning Source so we never miss the
-        // event for very short chunks (the test phrase's second sentence
-        // is under half a second).
-        var tcs = new TaskCompletionSource<bool>();
-        void OnEnded (MediaPlayer s, object a) => tcs.TrySetResult(true);
-        void OnFailed(MediaPlayer s, MediaPlayerFailedEventArgs a) =>
-            tcs.TrySetException(new InvalidOperationException(
-                $"MediaPlayer failed: {a.Error} {a.ErrorMessage}"));
-        _player.MediaEnded  += OnEnded;
-        _player.MediaFailed += OnFailed;
-
-        _player.Volume = _volume;
-        _player.Source = MediaSource.CreateFromStream(iras, "audio/wav");
-
-        using var reg = ct.Register(() => { _player.Pause(); tcs.TrySetCanceled(); });
-
         StartTimer();
-        _player.Play();
-
-        try   { await tcs.Task; }
+        try
+        {
+            await _audioOut.PlayWavAsync(mem, ct).ConfigureAwait(false);
+        }
         finally
         {
-            _player.MediaEnded  -= OnEnded;
-            _player.MediaFailed -= OnFailed;
             StopTimer();
         }
     }
@@ -652,7 +617,7 @@ public sealed class SupertonicEngine : ISpeechEngine, IDisposable
         if (!_speaking) return;
         try
         {
-            var pos = _cumulativePlaybackTime + _player.PlaybackSession.Position;
+            var pos = _cumulativePlaybackTime + TimeSpan.FromSeconds(_audioOut.CurrentPlaybackPositionSeconds);
             lock (_wordTimings)
             {
                 while (_lastWordIdx < _wordTimings.Count &&

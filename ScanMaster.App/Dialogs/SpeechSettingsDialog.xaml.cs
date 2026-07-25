@@ -18,6 +18,10 @@ public partial class SpeechSettingsDialog : Window
     private string  _selectedVoice  = string.Empty;
     private string  _selectedEngine = "sapi5";
     private int?    _currentProfileId;
+    // Null = system default. See AudioOutputManager's own doc comment for
+    // why every engine (SAPI5 included) now supports real per-device
+    // output selection.
+    private string? _selectedOutputDeviceId;
 
     // All voice names across all engines; populated by BuildVoiceTree
     private List<string> _allVoiceNames = new();
@@ -71,6 +75,12 @@ public partial class SpeechSettingsDialog : Window
             RefreshPronList();
         }
         catch (Exception ex) { ShowError($"PopulateElemCombo: {ex}", "Speech Dialog Error"); return; }
+
+        try
+        {
+            PopulateOutputDeviceCombo();
+        }
+        catch (Exception ex) { ShowError($"PopulateOutputDeviceCombo: {ex}", "Speech Dialog Error"); return; }
 
         try
         {
@@ -253,6 +263,60 @@ public partial class SpeechSettingsDialog : Window
     {
         if (VolumeValLabel is not null)
             VolumeValLabel.Text = ((int)e.NewValue).ToString();
+    }
+
+    // ── Output device / pan ──────────────────────────────────────────────────
+
+    private sealed record OutputDeviceItem(string? Id, string DisplayName)
+    {
+        public override string ToString() => DisplayName;
+    }
+
+    private void PopulateOutputDeviceCombo()
+    {
+        OutputDeviceCombo.Items.Clear();
+        OutputDeviceCombo.Items.Add(new OutputDeviceItem(null, "System Default"));
+        try
+        {
+            foreach (var d in _speech.EnumerateOutputDevices())
+                OutputDeviceCombo.Items.Add(new OutputDeviceItem(d.Id, d.Name));
+        }
+        catch { /* enumeration failure just leaves System Default as the only option */ }
+        OutputDeviceCombo.SelectedIndex = 0;
+    }
+
+    /// <summary>Selects the saved device in the combo, falling back to
+    /// System Default if it's no longer present (unplugged, disabled) --
+    /// matches AudioOutputManager's own runtime fallback behavior, so the
+    /// dialog's displayed selection never lies about what's actually in
+    /// effect.</summary>
+    private void SelectOutputDeviceInCombo(string? deviceId)
+    {
+        var match = OutputDeviceCombo.Items.Cast<OutputDeviceItem>()
+            .FirstOrDefault(d => d.Id == deviceId);
+        OutputDeviceCombo.SelectedItem = match ?? OutputDeviceCombo.Items.Cast<OutputDeviceItem>().First();
+    }
+
+    private void OutputDeviceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (OutputDeviceCombo.SelectedItem is OutputDeviceItem item)
+            _selectedOutputDeviceId = item.Id;
+    }
+
+    /// <summary>PanSlider is a 0-100% user-facing scale (0% = full left,
+    /// 50% = center, 100% = full right, per the user's explicit request).
+    /// AudioOutputManager/NAudio's PanningSampleProvider use the native
+    /// -1..0..+1 range internally -- these two helpers are the ONLY place
+    /// that conversion happens, so the engine-facing API stays in NAudio's
+    /// own idiomatic range while the UI stays a plain percentage.</summary>
+    private static float PanPercentToInternal(double percent) => (float)((percent - 50.0) / 50.0);
+    private static double PanInternalToPercent(float pan) => (Math.Clamp(pan, -1f, 1f) + 1f) * 50.0;
+
+    private void PanSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (PanValLabel is null) return;
+        int pct = (int)Math.Round(e.NewValue);
+        PanValLabel.Text = $"{pct}%";
     }
 
     // ── Voice tab test ────────────────────────────────────────────────────────
@@ -571,6 +635,9 @@ public partial class SpeechSettingsDialog : Window
             SelectVoiceInTree(p.Voice, _selectedEngine);
             SelectedVoiceLabel.Text = p.Voice;
         }
+        _selectedOutputDeviceId = p.OutputDeviceId;
+        SelectOutputDeviceInCombo(p.OutputDeviceId);
+        PanSlider.Value = PanInternalToPercent(p.Pan);
         RefreshElemList();
         if (ElemCombo.SelectedItem is string elem) LoadElemControlsFor(elem);
     }
@@ -592,7 +659,8 @@ public partial class SpeechSettingsDialog : Window
             return;
         }
         var profile = new SpeechProfile(0, name, _selectedEngine, _selectedVoice,
-            (int)RateSlider.Value, (int)VolumeSlider.Value, true);
+            (int)RateSlider.Value, (int)VolumeSlider.Value, true,
+            _selectedOutputDeviceId, PanPercentToInternal(PanSlider.Value));
         try
         {
             _db.UpsertSpeechProfile(profile);
@@ -638,7 +706,9 @@ public partial class SpeechSettingsDialog : Window
             _selectedVoice,
             (int)RateSlider.Value,
             (int)VolumeSlider.Value,
-            true);
+            true,
+            _selectedOutputDeviceId,
+            PanPercentToInternal(PanSlider.Value));
 
         _db.UpsertSpeechProfile(updated);
         SyncLegacyPrefsToActiveProfile(updated);
@@ -694,6 +764,8 @@ public partial class SpeechSettingsDialog : Window
         _db.SetSetting("prefs.speech_volume",    vol);
         _speech.SetSapiRate(rate);
         _speech.SetVolume(vol);
+        _speech.SetOutputDevice(_selectedOutputDeviceId);
+        _speech.SetPan(PanPercentToInternal(PanSlider.Value));
 
         if (ChunkGranCombo.SelectedItem is ComboBoxItem granItem
             && int.TryParse(granItem.Tag?.ToString(), out int gran))
