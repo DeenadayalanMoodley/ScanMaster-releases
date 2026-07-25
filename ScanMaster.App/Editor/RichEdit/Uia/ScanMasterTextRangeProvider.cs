@@ -289,5 +289,32 @@ internal sealed class ScanMasterTextRangeProvider : ITextRangeProvider
     // side effect an AT client wouldn't expect from a pure scroll request.
     public void ScrollIntoView(bool alignToTop) { }
 
-    public IRawElementProviderSimple[]? GetChildren() => Array.Empty<IRawElementProviderSimple>();
+    // The real, confirmed root-cause fix for images never being announced
+    // by NVDA at all (this was a hard stub returning empty). Verified
+    // against NVDA's own source this session (UIATextInfo's
+    // _getTextWithFieldsForUIARange, which calls exactly
+    // ITextRangeProvider.GetChildren() to discover embedded objects within
+    // a text range during Say-All/browse-mode reading) -- not guessed.
+    // Scans the range's own plain text for RichEdit's WCH_EMBEDDING
+    // placeholder character (U+FFFC), reusing the already-built
+    // insertion-order image lookup (ScanMasterRichEditBox.GetImageAt,
+    // built for the context-menu "Describe Image" feature) rather than
+    // adding a second bookkeeping mechanism.
+    private const char EmbeddedObjectChar = '￼';
+
+    public IRawElementProviderSimple[]? GetChildren() => OnUiThread(() =>
+    {
+        string text = _owner.GetTextRange(_start, _end);
+        if (text.IndexOf(EmbeddedObjectChar) < 0) return Array.Empty<IRawElementProviderSimple>();
+
+        var children = new List<IRawElementProviderSimple>();
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != EmbeddedObjectChar) continue;
+            int absolutePos = _start + i;
+            if (_owner.GetImageAt(absolutePos) is { } img)
+                children.Add(new ScanMasterImageElementProvider(_owner, _root, absolutePos, img.AltText));
+        }
+        return children.ToArray();
+    });
 }

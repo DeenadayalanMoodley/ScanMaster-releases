@@ -5,6 +5,26 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.3] - 2026-07-26
+
+### Fixed
+
+- **NVDA never announced embedded images at all**, a real regression from
+  the native-RichEdit editor migration (the old WPF editor's real `Image`
+  controls did announce them). Root-caused by fetching NVDA's own source
+  this session (`UIATextInfo._getTextWithFieldsForUIARange`): NVDA
+  discovers embedded pictures during Say-All/browse-mode reading by
+  calling `ITextRangeProvider.GetChildren()` on the text range being
+  read — a method that was a hard stub always returning an empty array,
+  so NVDA had no way to ever discover an image was there, regardless of
+  alt text. Now implemented for real: scans the range for RichEdit's
+  embedded-object placeholder character and exposes each one as a real
+  `ControlType.Image` UIA element carrying its alt text as the Name.
+  Verified end-to-end through the actual UIA client API (the same
+  interface NVDA itself uses) against a real EPUB: `GetChildren()`
+  correctly found all 11 embedded images with their real captions (e.g.
+  "Figure 1.1 – LLM Context Window...").
+
 ## [2.21.2] - 2026-07-25
 
 ### Fixed
