@@ -5,6 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.5] - 2026-07-26
+
+### Fixed
+
+- **v2.21.4's image fix was incomplete for portrait images** — which is the
+  common shape for a book illustration, and the exact shape originally
+  reported, so that release very likely did not fix the reported problem.
+  v2.21.4 scaled a pasted image to fit the editor's *width* but capped its
+  *height* at a fixed 1400px constant unrelated to the actual viewport, so a
+  900×2400 source still embedded at 525×1400 inside a 486px-tall editing
+  area — leaving exactly the oversized-image caret dead zone it was meant to
+  remove. Images are now scaled to fit the viewport in **both** axes,
+  preserving aspect ratio.
+
+### Added
+
+- **An automated regression guard for the oversized-image bug**, in the
+  RichEdit spike suite: it embeds images across seven size/aspect cases
+  (8×8 through 2500×3200 and a pathological 300×5000) and asserts none is
+  embedded larger than the viewport. Two things this guard did that matter
+  more than its passing: it was validated by deliberately disabling the
+  scaling fix and confirming it *fails* (an earlier version of the guard,
+  built on measuring rendered layout via `EM_POSFROMCHAR`, passed even with
+  the fix completely off, because that message clamps at the viewport edge —
+  so it was thrown away rather than trusted), and it is what caught the
+  incomplete portrait-image scaling above. The pre-existing image test used
+  an 8×8 bitmap, far too small to ever expose this class of bug.
+
 ## [2.21.4] - 2026-07-26
 
 ### Fixed

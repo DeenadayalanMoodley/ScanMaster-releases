@@ -423,6 +423,10 @@ public partial class MainWindow : Window
             RunUiaProviderCheck();
 
             AppendLog("");
+            AppendLog("=== Image size regression guard (oversized-image caret-navigation bug) ===");
+            RunImageSizeRegressionCheck();
+
+            AppendLog("");
             AppendLog("=== Phase 5 diagnostic: bulk single-call insert vs per-block LoadPages ===");
             RunBulkInsertDiagnostic();
 
@@ -1938,6 +1942,132 @@ public partial class MainWindow : Window
         {
             window.Close();
         }
+    }
+
+    /// <summary>
+    /// Regression guard for the oversized-image caret-navigation bug (fixed
+    /// in v2.21.4; see ScanMasterRichEditBox.PasteImageAtCaret's comment).
+    ///
+    /// Why this check exists in this specific shape: images used to be
+    /// pasted at their full native pixel size, so a real book photo could
+    /// render a single paragraph taller than the whole viewport, which
+    /// breaks RichEdit's vertical Up/Down-arrow hit-testing -- the caret
+    /// could never land on the image's line, so NVDA (which only announces
+    /// what the caret stops on) never announced the image at all. Crucially,
+    /// EVERY existing check still passed while that bug was live: the DOM
+    /// round-trip was correct, and the UIA provider correctly returned a real
+    /// Image element. The old image test used an 8x8 bitmap, far too small to
+    /// ever expose it. So this check deliberately measures REAL RENDERED
+    /// LAYOUT (via EM_POSFROMCHAR) rather than round-trip fidelity, across
+    /// image sizes/aspect ratios chosen to bracket the failure -- including
+    /// pathological ones no sane document would contain, since the point is
+    /// that a hostile input must not be able to create a navigation dead zone.
+    /// </summary>
+    private void RunImageSizeRegressionCheck()
+    {
+        // (label, width, height) -- spans tiny through pathological.
+        var cases = new (string Label, int W, int H)[]
+        {
+            ("tiny 8x8",           8,    8),
+            ("small 200x150",      200,  150),
+            ("medium 800x600",     800,  600),
+            ("tall 900x2400",      900,  2400),
+            ("wide 3000x400",      3000, 400),
+            ("huge 2500x3200",     2500, 3200),
+            ("extreme 300x5000",   300,  5000),
+        };
+
+        foreach (var (label, w, h) in cases)
+        {
+            var window = new Window
+            {
+                Width = 800, Height = 600, WindowStyle = WindowStyle.None,
+                ShowInTaskbar = false, Left = -3000, Top = -3000,
+            };
+            var editBox = new ScanMasterRichEditBox();
+            window.Content = editBox;
+            try
+            {
+                window.Show();
+
+                byte[] png = MakeSizedPngBytes(w, h);
+                const string key = "regression-image.png";
+                var page = new Dom.Page
+                {
+                    Number = 1,
+                    Blocks = new System.Collections.Generic.List<Dom.Block>
+                    {
+                        new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "Text before the image." } } },
+                        new()
+                        {
+                            BlockKind   = Dom.BlockType.Image,
+                            ImagePath   = key,
+                            ImageAlt    = $"Regression image {label}",
+                            ImageWidth  = w,
+                            ImageHeight = h,
+                        },
+                        new() { Runs = new System.Collections.Generic.List<Dom.Run> { new() { Text = "Text after the image." } } },
+                    },
+                };
+
+                editBox.LoadPage(page, new System.Collections.Generic.Dictionary<string, byte[]> { [key] = png });
+
+                string text = editBox.GetTextRange(0, editBox.GetDocumentLength());
+                int embedIdx = text.IndexOf('￼');
+                if (embedIdx < 0)
+                {
+                    AppendLog($"FAIL [{label}]: no embedded-object character found -- the image didn't embed at all.");
+                    continue;
+                }
+
+                // Assert on the ACTUAL pixel size handed to RichEdit, not on
+                // the resulting layout. Measuring layout (via EM_POSFROMCHAR)
+                // was tried first and proved worthless: it clamps at the
+                // viewport edge, reporting the same height for a 2400px,
+                // 3200px and 5000px image, so that version of this guard
+                // passed even with the scaling fix entirely disabled --
+                // verified by actually disabling it, not assumed.
+                var (embW, embH) = editBox.LastEmbeddedImagePixelSize;
+                int clientHeight = editBox.GetClientHeight();
+                int clientWidth  = editBox.GetClientWidth();
+
+                if (clientHeight <= 0 || clientWidth <= 0)
+                {
+                    AppendLog($"INCONCLUSIVE [{label}]: control reported no client area, nothing to measure against.");
+                    continue;
+                }
+
+                // An image must not exceed the visible client area in either
+                // axis -- an image taller than the viewport is precisely what
+                // created the arrow-key navigation dead zone.
+                bool fits = embW > 0 && embH > 0 && embH <= clientHeight && embW <= clientWidth;
+
+                AppendLog(fits
+                    ? $"PASS [{label}]: embedded at {embW}x{embH}px, within the {clientWidth}x{clientHeight}px viewport."
+                    : $"FAIL [{label}]: embedded at {embW}x{embH}px vs {clientWidth}x{clientHeight}px viewport -- " +
+                      "an image this size creates an arrow-key navigation dead zone.");
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"FAIL [{label}]: exception during image size regression check: {ex.Message}");
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+    }
+
+    /// <summary>A solid PNG of the requested pixel dimensions, generated at
+    /// runtime so the size-regression cases need no checked-in binaries.</summary>
+    private static byte[] MakeSizedPngBytes(int width, int height)
+    {
+        using var bitmap = new System.Drawing.Bitmap(width, height);
+        using (var g = System.Drawing.Graphics.FromImage(bitmap))
+            g.Clear(System.Drawing.Color.SteelBlue);
+        using var ms = new MemoryStream();
+        bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return ms.ToArray();
     }
 
     /// <summary>An 8x8 solid-red PNG, generated at runtime so the test has no

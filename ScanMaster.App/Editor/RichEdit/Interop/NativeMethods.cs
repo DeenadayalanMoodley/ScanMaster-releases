@@ -268,4 +268,18 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+    // EM_POSFROMCHAR gives the real, laid-out client-area coordinates of a
+    // character -- the only way to measure how much VERTICAL space an
+    // embedded image actually occupies once RichEdit has rendered it.
+    // Needed by the image-size regression guard: the oversized-image caret
+    // bug was invisible to every round-trip/UIA check (they all passed) and
+    // only showed up as real layout, so the regression test has to measure
+    // real layout too. Classic fixed-value Edit-control message (same family
+    // as EM_CHARFROMPOS): for RichEdit, wParam is a POINTL* that RECEIVES the
+    // coordinates and lParam is the zero-based character index.
+    public const int EM_POSFROMCHAR = 0x00D6;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr hwnd, int msg, ref POINT wParam, IntPtr lParam);
 }

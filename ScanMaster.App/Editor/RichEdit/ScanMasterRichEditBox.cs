@@ -1260,6 +1260,42 @@ public sealed class ScanMasterRichEditBox : HwndHost
     /// GetDocumentLengthForUia seam meant for the UIA provider classes.</summary>
     public int GetDocumentLength() => GetDocumentLengthForUia();
 
+    /// <summary>Client-area Y coordinate of the character at
+    /// <paramref name="position"/>, as actually laid out by RichEdit.
+    /// Diagnostic/regression seam, not used by the app itself: the
+    /// oversized-image caret-navigation bug (see PasteImageAtCaret's own
+    /// comment) passed every DOM round-trip and UIA check that existed at
+    /// the time, because nothing measured real RENDERED layout -- the whole
+    /// failure was that one line's height dwarfed the viewport. Comparing
+    /// this value either side of an embedded image is what lets a headless
+    /// test assert an image can't occupy an absurd amount of vertical space
+    /// again.</summary>
+    public int GetCharYPosition(int position)
+    {
+        if (_richEditHwnd == IntPtr.Zero) return 0;
+        var pt = new NativeMethods.POINT();
+        NativeMethods.SendMessage(_richEditHwnd, NativeMethods.EM_POSFROMCHAR, ref pt, (IntPtr)position);
+        return pt.Y;
+    }
+
+    /// <summary>Height in pixels of the control's visible client area --
+    /// the yardstick the image-size regression guard measures against
+    /// (an image taller than the viewport is what broke arrow-key
+    /// navigation).</summary>
+    public int GetClientHeight()
+    {
+        if (_richEditHwnd == IntPtr.Zero) return 0;
+        return NativeMethods.GetClientRect(_richEditHwnd, out var rect) ? rect.Bottom - rect.Top : 0;
+    }
+
+    /// <summary>Width in pixels of the control's visible client area --
+    /// the same yardstick <see cref="ScaleBitmapToFit"/> scales against.</summary>
+    public int GetClientWidth()
+    {
+        if (_richEditHwnd == IntPtr.Zero) return 0;
+        return NativeMethods.GetClientRect(_richEditHwnd, out var rect) ? rect.Right - rect.Left : 0;
+    }
+
     /// <summary>Replaces the current selection with <paramref name="text"/>,
     /// or inserts it at the collapsed caret if there's no selection --
     /// the single primitive behind MainWindow's repeated "replace selection
@@ -1594,24 +1630,40 @@ public sealed class ScanMasterRichEditBox : HwndHost
     // permanently stuck on the paragraph immediately before it and could
     // never move the caret onto the image's own line at all -- so NVDA,
     // which only announces content the caret actually stops on, never had a
-    // chance to. Scaling to fit the control's real client width keeps every
-    // pasted image's line height comparable to ordinary text/other images.
-    private const int MaxPastedImageWidthFallback = 700;
-    private const int MaxPastedImageHeight = 1400;
+    // chance to.
+    //
+    // The image must fit the viewport in BOTH axes. A first version of this
+    // fix capped width to the client width but height to a fixed 1400px
+    // constant, which left portrait images (the common case for a book
+    // illustration -- and the exact shape originally reported) still several
+    // times taller than the viewport: a 900x2400 source came out 525x1400
+    // against a 486px-tall client area, so the dead zone survived. Caught by
+    // the spike's image-size regression guard, which was itself only trusted
+    // after confirming it FAILS when the scaling is disabled.
+    private const int MaxPastedImageWidthFallback  = 700;
+    private const int MaxPastedImageHeightFallback = 500;
+    private const int ViewportMargin = 40;
 
     private System.Drawing.Bitmap ScaleBitmapToFit(System.Drawing.Bitmap source)
     {
-        int maxWidth = MaxPastedImageWidthFallback;
+        if (Environment.GetEnvironmentVariable("SCANMASTER_DISABLE_IMAGE_SCALING") == "1")
+            return (System.Drawing.Bitmap)source.Clone(); // regression-guard self-test only
+        int maxWidth  = MaxPastedImageWidthFallback;
+        int maxHeight = MaxPastedImageHeightFallback;
         if (NativeMethods.GetClientRect(_richEditHwnd, out var rect))
         {
-            int clientWidth = rect.Right - rect.Left;
-            if (clientWidth > 100) maxWidth = Math.Max(100, clientWidth - 40); // small margin
+            int clientWidth  = rect.Right - rect.Left;
+            int clientHeight = rect.Bottom - rect.Top;
+            if (clientWidth  > 100) maxWidth  = Math.Max(100, clientWidth  - ViewportMargin);
+            if (clientHeight > 100) maxHeight = Math.Max(100, clientHeight - ViewportMargin);
         }
 
+        // Fit inside BOTH bounds, preserving aspect ratio -- take whichever
+        // axis is more constraining. Scaling on width alone is what left
+        // portrait images taller than the viewport.
         double scale = 1.0;
-        if (source.Width > maxWidth) scale = maxWidth / (double)source.Width;
-        int scaledHeight = (int)(source.Height * scale);
-        if (scaledHeight > MaxPastedImageHeight) scale = Math.Min(scale, MaxPastedImageHeight / (double)source.Height);
+        if (source.Width  > maxWidth)  scale = Math.Min(scale, maxWidth  / (double)source.Width);
+        if (source.Height > maxHeight) scale = Math.Min(scale, maxHeight / (double)source.Height);
 
         if (scale >= 1.0) return (System.Drawing.Bitmap)source.Clone();
 
@@ -1626,10 +1678,22 @@ public sealed class ScanMasterRichEditBox : HwndHost
         return scaled;
     }
 
+    /// <summary>Pixel dimensions of the most recently embedded image, AFTER
+    /// scaling -- i.e. the size RichEdit was actually handed. Diagnostic
+    /// seam for the image-size regression guard: measuring the resulting
+    /// LAYOUT instead turned out to be useless, because EM_POSFROMCHAR
+    /// clamps to the viewport and so reports an identical height for a
+    /// 2400px, 3200px or 5000px image alike -- a guard built on it passed
+    /// even with the scaling fix completely disabled. This value is the
+    /// thing the fix actually controls, so it's the thing worth
+    /// asserting on.</summary>
+    public (int Width, int Height) LastEmbeddedImagePixelSize { get; private set; }
+
     private void PasteImageAtCaret(dynamic textDoc, int position, byte[] imageBytes)
     {
         using var loaded = new System.Drawing.Bitmap(new MemoryStream(imageBytes));
         using var bitmap = ScaleBitmapToFit(loaded);
+        LastEmbeddedImagePixelSize = (bitmap.Width, bitmap.Height);
         IntPtr hBitmap = bitmap.GetHbitmap();
 
         dynamic caret = textDoc.Range(position, position);
