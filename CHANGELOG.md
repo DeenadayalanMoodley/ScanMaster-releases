@@ -5,6 +5,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.1] - 2026-07-25
+
+### Fixed
+
+- **Fatal crashes could lose their own stack trace from the log.** The
+  logger writes on a background thread for normal throughput, but on a
+  crash that terminates the process (`IsTerminating=True`), the CLR tears
+  the process down essentially as soon as the crash handler returns —
+  there was no guarantee the background writer thread got scheduled in
+  time to actually write and flush the exception details just queued,
+  so real crashes could show only a bare header line with the stack
+  trace silently lost (confirmed via a real crash report where exactly
+  this happened). The crash handler now forces a synchronous drain and
+  flush before returning, matching the guarantee the normal graceful-exit
+  path already had via its own explicit shutdown call.
+
 ## [2.21.0] - 2026-07-25
 
 ### Added

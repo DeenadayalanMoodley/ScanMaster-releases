@@ -97,6 +97,21 @@ public partial class App : Application
         {
             if (ex.ExceptionObject is Exception exception)
                 AppLogger.Error("App", exception, "Unhandled AppDomain exception (IsTerminating={0})", ex.IsTerminating);
+
+            // AppLogger writes on a background thread for normal throughput,
+            // but when IsTerminating=True the CLR tears the process down
+            // essentially as soon as this handler returns -- there is no
+            // guarantee the writer thread gets scheduled in time to drain
+            // and flush the entry just queued above, so the actual stack
+            // trace (the part that matters for diagnosing the crash) can be
+            // silently lost or truncated, leaving only whatever had already
+            // reached disk. Force a synchronous drain+flush here so a fatal
+            // crash's real stack trace is guaranteed to be on disk before
+            // the process dies, matching the guarantee the graceful
+            // Window_Closing shutdown path already gets from its own
+            // explicit AppLogger.Shutdown() call.
+            if (ex.IsTerminating)
+                AppLogger.Shutdown();
         };
 
         AppLogger.Info("App", "ScanMaster version  {0}",
