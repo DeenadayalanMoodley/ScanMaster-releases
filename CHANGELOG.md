@@ -5,6 +5,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.19.4] - 2026-07-25
+
+### Fixed
+
+- **Crash opening some DOCX/EPUB documents.** Two real, distinct causes
+  found via real crash logs and fixed:
+  1. EPUB import used the strict default of the underlying EPUB library,
+     which throws on common real-world non-compliance (e.g. an EPUB 2
+     cover `<meta>` referencing a manifest item ID that doesn't actually
+     exist). Switched to the library's RELAXED tolerance preset.
+  2. A table in a DOCX could make RichEdit's native table-insertion COM
+     call throw an unhandled `COMException`, crashing the entire app
+     (confirmed via two independent real crash reports with identical
+     stack traces). Now caught and degraded to a "[Table could not be
+     loaded]" placeholder instead, with a defense-in-depth catch around
+     the whole document-loading loop so no single malformed block can
+     take down the app again.
+- **Speech going permanently silent after a rapid Stop-then-Start.** A
+  silently-cancelled synthesis pipeline (from a real race between the
+  robust multi-stage Stop and a following Start) never notified the UI,
+  leaving it stuck thinking speech was still active. Fixed to correctly
+  reset on any non-successful outcome, without disturbing a genuinely
+  newer, still-playing request.
+- **Voice/engine/rate changes made in Preferences silently reverted on
+  restart.** Preferences and Speech Settings disagreed about which store
+  is authoritative for the active voice; Preferences now updates the same
+  active speech profile Speech Settings does.
+
 ## [2.19.3] - 2026-07-25
 
 ### Added

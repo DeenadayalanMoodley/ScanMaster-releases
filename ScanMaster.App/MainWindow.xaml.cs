@@ -75,6 +75,9 @@ public partial class MainWindow : Window
     // SAPI/WinRT/Supertonic pipeline, so the previous synth's stage-3 Reset()
     // cannot dispose the engine out from under the new pipeline.
     private Task?                       _stopTask;
+    // Real fix for a rapid Stop-then-Start race that left speech stuck
+    // permanently silent: see FireAndForgetSpeak's own doc comment.
+    private long                        _speakRequestId;
     private FindReplaceDialog?          _findDlg;
     private string _navigationTarget = "Page";
     // SAPI scale: −10..+10, 0 = normal. Persisted as prefs.speech_rate.
@@ -5889,11 +5892,28 @@ public partial class MainWindow : Window
     /// <summary>Schedules a Speak operation that waits for any pending Stop
     /// to settle before invoking the speak factory. Use this instead of
     /// FireAndForget(task) so the task isn't materialised (and the engine
-    /// pipeline isn't attached) until the previous synth tear-down is done.</summary>
+    /// pipeline isn't attached) until the previous synth tear-down is done.
+    ///
+    /// Real fix (found via diagnostic code reading, not guessed): a rapid
+    /// Stop-then-Start could leave speech permanently silent. Root cause --
+    /// WaitForPreviousStopAsync's 500ms timeout can fall through BEFORE
+    /// RobustSpeechStopper's stage-3 Reset() actually runs; the new pipeline
+    /// this method builds then attaches to the OLD (soon to be disposed)
+    /// synth generation. When Reset() finally fires, SpeechEngines.
+    /// RunChunkPipeline's generation-mismatch branch correctly detects the
+    /// stale pipeline and self-cancels it -- but (unlike its sibling
+    /// cancellation branch) never raises SpeakCompleted, so OnSpeechCompleted
+    /// never runs and _speechState stays stuck at Speaking forever, even
+    /// though nothing is actually playing. The fix below resets the UI state
+    /// on ANY non-successful outcome (cancelled OR faulted), not just
+    /// faulted -- but only when this is still the MOST RECENT speak request
+    /// (via _speakRequestId), so a genuinely newer, still-playing request
+    /// started after this one is never wrongly reset to Idle mid-speech.</summary>
     private void FireAndForgetSpeak(Func<Task> speakFactory)
     {
         _speechCts?.Cancel();
         _speechCts = new CancellationTokenSource();
+        long myRequestId = ++_speakRequestId;
         _ = Dispatcher.InvokeAsync(async () =>
         {
             try
@@ -5905,6 +5925,15 @@ public partial class MainWindow : Window
                     if (t.IsFaulted)
                         Dispatcher.Invoke(() =>
                             StatusFile.Text = $"Speech error: {t.Exception?.InnerException?.Message}");
+
+                    if ((t.IsFaulted || t.IsCanceled) && myRequestId == _speakRequestId)
+                    {
+                        Dispatcher.Invoke(() =>
+                        {
+                            _speechState = SpeechState.Idle;
+                            DetachNativeHighlighter();
+                        });
+                    }
                 });
             }
             catch (Exception ex)

@@ -1261,12 +1261,32 @@ public partial class PreferencesDialog : Window
         var engine = GetComboTag(_engineCombo) ?? "sapi5";
         _db.SetSetting("prefs.speech_engine", engine);
         _speech.UseEngine(engine);
+        string? voice = null;
         if (_voiceCombo.SelectedItem is ComboBoxItem vi && vi.Content is string vn)
-        { _db.SetSetting("prefs.voice", vn); _speech.SetVoice(vn); }
+        { voice = vn; _db.SetSetting("prefs.voice", vn); _speech.SetVoice(vn); }
         var rate   = (int)_rateSlider.Value;
         var volume = (int)_volumeSlider.Value;
         _db.SetSetting("prefs.speech_rate",   rate);   _speech.SetRate(rate);
         _db.SetSetting("prefs.speech_volume", volume); _speech.SetVolume(volume);
+
+        // Real fix: this block used to only write the legacy prefs.speech_*
+        // keys, but MainWindow's startup logic (since v2.15.31) treats the
+        // ACTIVE speech_profiles row as authoritative and overrides these
+        // legacy keys with it whenever one exists -- so a voice/engine/rate
+        // change made here took effect for the current session only and was
+        // silently reverted on the next restart. Updating the active profile
+        // (the same table SpeechSettingsDialog.Ok_Click writes to) keeps
+        // both dialogs consistent with the single source of truth.
+        var activeProfile = _db.GetActiveSpeechProfile();
+        var updatedProfile = new ScanMaster.Core.Preferences.SpeechProfile(
+            activeProfile?.Id ?? 0,
+            activeProfile?.Name ?? "Default",
+            engine,
+            voice ?? activeProfile?.Voice ?? "",
+            rate,
+            volume,
+            true);
+        _db.UpsertSpeechProfile(updatedProfile);
         _db.SetSetting("prefs.speech_read_on_move", _readOnMove.IsChecked == true);
         if (int.TryParse(_pauseSentenceBox.Text, out var ps)) _db.SetSetting("prefs.speech_pause_sentence",  ps);
         if (int.TryParse(_pauseParaBox.Text,     out var pp)) _db.SetSetting("prefs.speech_pause_paragraph", pp);

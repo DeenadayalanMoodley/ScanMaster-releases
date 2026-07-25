@@ -2346,9 +2346,30 @@ public sealed class ScanMasterRichEditBox : HwndHost
                 }
 
                 bool hadPendingBreakForBlock = _pendingBreakSpaceBeforeTwips > 0;
-                bool emitted = EmitBlock(textDoc, blocks[i], imageData, ref paraStart, ref firstBlockOverall,
-                    (p > 0 && firstBlockOfThisPage) ? PageBoundarySpaceBeforeTwips : 0,
-                    out int blockFirstBlockStart);
+                bool emitted;
+                int blockFirstBlockStart;
+                try
+                {
+                    emitted = EmitBlock(textDoc, blocks[i], imageData, ref paraStart, ref firstBlockOverall,
+                        (p > 0 && firstBlockOfThisPage) ? PageBoundarySpaceBeforeTwips : 0,
+                        out blockFirstBlockStart);
+                }
+                catch (Exception ex)
+                {
+                    // Defense in depth, not just EmitTable's own targeted fix:
+                    // TOM/COM calls reached via dynamic/IDispatch are a
+                    // documented source of unpredictable native failures
+                    // throughout this class. A single malformed block should
+                    // never be able to crash the whole app (see EmitTable's
+                    // own doc comment for a real, confirmed example) -- skip
+                    // just this block and keep loading the rest of the
+                    // document rather than losing everything.
+                    AppLogger.Warn("Editor",
+                        "LoadPages: emitting block kind={0} (index {1}) threw {2} -- skipping this block.",
+                        blocks[i].BlockKind, blockIndex, ex.Message);
+                    emitted = false;
+                    blockFirstBlockStart = -1;
+                }
 
                 if (emitted)
                 {
@@ -2865,7 +2886,36 @@ public sealed class ScanMasterRichEditBox : HwndHost
         int tableStart = paraStart;
         firstBlockStart = tableStart;
         dynamic insertPoint = textDoc.Range(tableStart, tableStart);
-        insertPoint.InsertTable(cols, rows, 0);
+
+        // Real, diagnostically-confirmed crash: RichEdit's TOM InsertTable
+        // (a COM call reached only via dynamic/IDispatch, per this class's
+        // established fragility) has been observed to throw a raw
+        // COMException (E_FAIL) for a real, otherwise-unremarkable
+        // DOCX-imported table -- unhandled, this propagated all the way up
+        // through WPF's dispatcher and terminated the whole process
+        // (IsTerminating=True), destroying whatever else the user had open.
+        // The exact row/col combination that triggers it isn't understood
+        // yet (RichEdit gives no useful diagnostic beyond E_FAIL), so rather
+        // than guess at a root-cause workaround, degrade to a plain-text
+        // placeholder for just this table -- a real, visible, honest
+        // indication that a table failed to load, instead of silently
+        // losing the whole document or crashing the app.
+        try
+        {
+            insertPoint.InsertTable(cols, rows, 0);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("Editor",
+                "EmitTable: InsertTable({0} cols, {1} rows) threw {2} -- inserting placeholder instead of crashing.",
+                cols, rows, ex.Message);
+            dynamic fallback = textDoc.Range(tableStart, tableStart);
+            string placeholder = "[Table could not be loaded]";
+            fallback.Text = placeholder;
+            paraStart = tableStart + placeholder.Length;
+            _skipSeparatorBeforeNextBlock = false;
+            return true;
+        }
 
         // Pristine per-row skeleton length is always cols+4: TableRowStart,
         // '\r', one TableCellMark per column, TableRowEnd, '\r' -- confirmed
@@ -2877,20 +2927,33 @@ public sealed class ScanMasterRichEditBox : HwndHost
         // already uses for the same reason.
         int rowSkeletonLen = cols + 4;
         int totalInserted = 0;
-        for (int r = rows - 1; r >= 0; r--)
+        try
         {
-            int rowStart = tableStart + r * rowSkeletonLen;
-            var rowData = block.TableRows[r];
-            for (int c = Math.Min(cols, rowData.Count) - 1; c >= 0; c--)
+            for (int r = rows - 1; r >= 0; r--)
             {
-                string cellText = ExtractFirstRunText(rowData[c]);
-                if (string.IsNullOrEmpty(cellText)) continue;
+                int rowStart = tableStart + r * rowSkeletonLen;
+                var rowData = block.TableRows[r];
+                for (int c = Math.Min(cols, rowData.Count) - 1; c >= 0; c--)
+                {
+                    string cellText = ExtractFirstRunText(rowData[c]);
+                    if (string.IsNullOrEmpty(cellText)) continue;
 
-                int cellMarkPos = rowStart + 2 + c;
-                dynamic cellRange = textDoc.Range(cellMarkPos, cellMarkPos);
-                cellRange.Text = cellText;
-                totalInserted += cellText.Length;
+                    int cellMarkPos = rowStart + 2 + c;
+                    dynamic cellRange = textDoc.Range(cellMarkPos, cellMarkPos);
+                    cellRange.Text = cellText;
+                    totalInserted += cellText.Length;
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            // The table SKELETON is already in the document at this point
+            // (InsertTable above succeeded) -- a failure here means some
+            // cell text couldn't be written, not that nothing was inserted.
+            // Log and keep going with whatever cell text did make it in,
+            // rather than losing the whole table or crashing.
+            AppLogger.Warn("Editor",
+                "EmitTable: writing cell text threw {0} -- keeping the table skeleton as-is.", ex.Message);
         }
 
         _insertedTables.Add((rows, cols));

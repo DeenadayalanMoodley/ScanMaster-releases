@@ -33,7 +33,13 @@ public class EpubImporter : IImporter
         var fi = new FileInfo(path);
         AppLogger.Info("Import", "EpubImporter: reading {0} ({1:N0} bytes)", fi.Name, fi.Length);
 
-        var book = EpubReader.ReadBook(path);
+        // RELAXED tolerates the common real-world EPUB non-compliance cases
+        // (e.g. an EPUB 2 cover <meta> referencing a manifest item ID that
+        // doesn't actually exist) that the library's default STRICT mode
+        // throws on -- confirmed via a real crash report ("Incorrect EPUB
+        // manifest: item with ID = ... referenced in EPUB 2 cover metadata
+        // is missing.") opening an otherwise-normal EPUB file.
+        var book = EpubReader.ReadBook(path, VersOne.Epub.Options.EpubReaderOptionsPreset.RELAXED);
         AppLogger.Info("Import", "EpubImporter: EpubReader.ReadBook completed in {0}ms", sw.ElapsedMilliseconds);
 
         var title  = book.Title  ?? Path.GetFileNameWithoutExtension(path);
