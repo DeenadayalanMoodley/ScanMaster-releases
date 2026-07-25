@@ -411,7 +411,17 @@ public partial class DocumentView : UserControl
         _showText   = mode is ViewMode.Text  or ViewMode.Both or ViewMode.Continuous;
         _continuous = mode == ViewMode.Continuous;
 
-        DocGrid.ColumnDefinitions[0].Width = _showImage ? new GridLength(350) : new GridLength(0);
+        // Star-sized (1*, against the editor column's 2*), not a fixed pixel
+        // width -- a fixed width doesn't scale with window size and can
+        // starve the editor column down to a sliver on a narrower window,
+        // wrapping text to one character per line (confirmed via a real
+        // repro this session: UIA measured the editor at just 246px wide
+        // against a fixed 350px image column on a modest window; a smaller
+        // window makes this materially worse). MinWidth on the editor
+        // column (see DocumentView.xaml) is the backstop for extreme cases.
+        DocGrid.ColumnDefinitions[0].Width = _showImage
+            ? new GridLength(1, GridUnitType.Star)
+            : new GridLength(0);
         ImageSplitter.Visibility = _showImage && _showText ? Visibility.Visible : Visibility.Collapsed;
         // Editor visibility (both DocEditor and DocEditorNative) is set by
         // LoadCurrentPage -> SetActiveEditorVisibility below, which respects

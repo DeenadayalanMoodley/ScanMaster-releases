@@ -5,6 +5,31 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.2] - 2026-07-25
+
+### Fixed
+
+- **EPUB images could silently vanish with no indication they were ever
+  there.** Confirmed via a real log ("Failed to open clipboard for image
+  insertion (Win32 error 0)"): embedding an image into the document uses
+  a clipboard round-trip, and `OpenClipboard` can fail transiently (a
+  clipboard manager, Windows' own clipboard history, or even another
+  thread briefly holding it) — when it did, the whole image block was
+  silently dropped, leaving neither a visual nor an accessible trace it
+  had ever existed. Two fixes: `OpenClipboard` now retries a few times
+  with a short backoff before giving up (most failures are a few
+  milliseconds of contention), and if it still fails, the image degrades
+  to a real, readable "[Image: ...]" text placeholder (carrying the alt
+  text if there is any) instead of vanishing — same instinct as the
+  existing "[Table could not be loaded]" fallback for tables.
+- **View ▸ Both could wrap text to one character per line.** The
+  scanned-page-image side panel reserved a fixed 350px regardless of
+  window size; measured via UIA at just 246px of remaining editor width
+  on a modest window, and on a narrower one the fixed reservation can
+  starve the editor down to a sliver. The image panel is now
+  proportionally (star-) sized against the editor column instead of a
+  fixed pixel width, with a minimum width on the editor as a backstop.
+
 ## [2.21.1] - 2026-07-25
 
 ### Fixed

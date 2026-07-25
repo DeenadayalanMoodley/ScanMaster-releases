@@ -1596,9 +1596,24 @@ public sealed class ScanMasterRichEditBox : HwndHost
         int hr = NativeMethods.OleGetClipboard(out IntPtr savedClipboard);
         try
         {
-            if (!NativeMethods.OpenClipboard(_richEditHwnd))
+            // OpenClipboard commonly fails transiently -- another process
+            // (a clipboard manager, Windows' own clipboard history, even
+            // another thread in this same app) can hold it open for a few
+            // milliseconds. Confirmed as a real, reproducible failure this
+            // session (bulk EPUB import silently dropping every image whose
+            // paste happened to race one of these), not a hypothetical --
+            // retry a handful of times with a short backoff before giving up,
+            // the same instinct as any other transient-resource-contention
+            // API (compare the update helper's own file-lock retry).
+            bool opened = false;
+            for (int attempt = 1; attempt <= 5 && !opened; attempt++)
+            {
+                opened = NativeMethods.OpenClipboard(_richEditHwnd);
+                if (!opened && attempt < 5) System.Threading.Thread.Sleep(15 * attempt);
+            }
+            if (!opened)
                 throw new InvalidOperationException(
-                    $"Failed to open clipboard for image insertion (Win32 error {Marshal.GetLastWin32Error()}).");
+                    $"Failed to open clipboard for image insertion after 5 attempts (Win32 error {Marshal.GetLastWin32Error()}).");
             try
             {
                 NativeMethods.EmptyClipboard();
@@ -2643,16 +2658,52 @@ public sealed class ScanMasterRichEditBox : HwndHost
             _skipSeparatorBeforeNextBlock = false;
             firstBlockStart = paraStart;
 
-            PasteImageAtCaret(textDoc, paraStart, bytes);
-            _insertedImages.Add(new ImageMeta(block.ImagePath, block.ImageAlt, block.ImageWidth, block.ImageHeight, bytes));
+            // A failed paste (e.g. clipboard contention that survives
+            // PasteImageAtCaret's own retry loop) must not make the image
+            // vanish from the document with zero trace -- that's a real,
+            // confirmed accessibility bug: NVDA users get no indication an
+            // image was ever there at all, and sighted users see nothing
+            // either. Degrade to a real, readable text placeholder instead
+            // (same instinct as EmitTable's own "[Table could not be
+            // loaded]" fallback), carrying the alt text through if there is
+            // any so the description survives even when the picture itself
+            // couldn't be embedded.
+            bool imagePasted = false;
+            try
+            {
+                PasteImageAtCaret(textDoc, paraStart, bytes);
+                imagePasted = true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Editor",
+                    "PasteImageAtCaret failed at position {0}: {1} -- inserting text placeholder instead.",
+                    paraStart, ex.Message);
+            }
+
+            int insertedLength;
+            if (imagePasted)
+            {
+                _insertedImages.Add(new ImageMeta(block.ImagePath, block.ImageAlt, block.ImageWidth, block.ImageHeight, bytes));
+                insertedLength = 1; // the embedded object occupies exactly one character position
+            }
+            else
+            {
+                string placeholder = string.IsNullOrWhiteSpace(block.ImageAlt)
+                    ? "[Image could not be loaded]"
+                    : $"[Image: {block.ImageAlt}]";
+                dynamic placeholderRange = textDoc.Range(paraStart, paraStart);
+                placeholderRange.Text = placeholder;
+                insertedLength = placeholder.Length;
+            }
 
             if (extraSpaceBeforeTwips > 0)
             {
-                dynamic imgParaRange = textDoc.Range(paraStart, paraStart + 1);
+                dynamic imgParaRange = textDoc.Range(paraStart, paraStart + insertedLength);
                 imgParaRange.Para.SpaceBefore = extraSpaceBeforeTwips;
             }
 
-            paraStart += 1; // the embedded object occupies exactly one character position
+            paraStart += insertedLength;
             return true;
         }
 
