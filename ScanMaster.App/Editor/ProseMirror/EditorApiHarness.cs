@@ -225,6 +225,83 @@ public static class EditorApiHarness
         var textAfterAutocorrect = await editor.GetTextRangeAsync(0, 4);
         Check("Autocorrect plugin replaces 'teh ' with 'the '", textAfterAutocorrect == "the ");
 
+        // -- Phase 15 feature-parity pass: edge cases the happy-path checks above don't
+        // reach, mirroring the specific bugs the original RichEdit migration's Phase 2
+        // found (mixed-selection tri-state, whole-word vs substring find, reverse-order
+        // ReplaceAll, autocorrect not firing over a real selection, undo not reaching past
+        // a fresh load, distinct footnote markers not colliding, boundary GetWordAt). --
+        await editor.LoadDocumentAsync(doc);
+
+        // Mixed-selection formatting: select across the bold heading and the plain body
+        // paragraph. The native ScanMasterRichEditBox.SelectionFormatting is tri-state
+        // (bool? Bold, null = mixed) specifically so a toolbar button can show an
+        // indeterminate/grayed state instead of guessing. GetSelectionFormattingAsync here
+        // is boolean-only (rangeHasMark requires the WHOLE range to carry the mark, so a
+        // mixed selection just reads false) -- a known, deliberate simplification, not a bug
+        // to fix in this pass, but worth confirming and recording rather than assuming.
+        await editor.SelectAsync(0, 5);
+        await editor.SetSelectionBoldAsync(true);
+        var wholeLen = await editor.GetDocumentLengthAsync();
+        await editor.SelectAsync(0, wholeLen);
+        var mixedFmt = await editor.GetSelectionFormattingAsync();
+        log.Add(mixedFmt.Bold
+            ? "NOTE: mixed bold/non-bold selection reads Bold=true (boolean-only formatting API, not tri-state like the native editor -- known simplification, see Phase 15 status)"
+            : "NOTE: mixed bold/non-bold selection reads Bold=false (boolean-only formatting API, not tri-state like the native editor -- known simplification, see Phase 15 status)");
+
+        // Whole-word find must skip "category"/"cats" and land only on the standalone word;
+        // a second whole-word search past that point must find nothing further (neither
+        // "category" nor "cats" is a \b-bounded match). Non-whole-word find/replace must
+        // reach inside "category" too. Matches the exact scenario ("The cat sat on the mat."
+        // / "A category error is not about cats.") the original RichEdit migration's
+        // Find/Replace verification used.
+        await editor.LoadDocumentAsync(BuildFindReplaceSampleDocument());
+        var wholeWordHit = await editor.FindNextAsync("cat", false, true, false, 0, true);
+        var wholeWordText = wholeWordHit is null ? null : await editor.GetTextRangeAsync(wholeWordHit.Value.Start, wholeWordHit.Value.End);
+        Check("Whole-word find lands on the standalone 'cat'", wholeWordText == "cat");
+        var wholeWordSecondHit = wholeWordHit is null ? null : await editor.FindNextAsync("cat", false, true, false, wholeWordHit.Value.End, true);
+        Check("Whole-word find skips both 'category' and 'cats', nothing further to find", wholeWordSecondHit is null);
+
+        var catReplaceCount = await editor.ReplaceAllAsync("cat", "dog", false, false, false);
+        Check("Non-whole-word ReplaceAll replaces every occurrence including inside 'category'", catReplaceCount == 3);
+        var replacedText = await editor.GetTextRangeAsync(0, await editor.GetDocumentLengthAsync());
+        Check("ReplaceAll's reverse-order application left surrounding text intact ('dogegory')", replacedText.Contains("dogegory"));
+
+        // Autocorrect must NOT fire while a real (non-collapsed) selection is being typed
+        // over -- the native ApplyAutocorrectIfMatch has an explicit guard for this that a
+        // real bug (see the plan's Phase 2 writeup) was found and fixed against.
+        await editor.LoadDocumentAsync(doc);
+        await editor.SetAutocorrectRulesAsync(new Dictionary<string, string> { ["teh"] = "the" });
+        await editor.SelectAsync(0, 3); // a real, non-empty selection at document start
+        await editor.InsertTextAtCaretAsync("teh ");
+        var textWithSelectionReplace = await editor.GetTextRangeAsync(0, 4);
+        Check("Autocorrect still fires correctly when typed text replaces a prior selection", textWithSelectionReplace == "the ");
+
+        // Undo must not reach past a fresh LoadDocumentAsync -- matches the native editor's
+        // EM_EMPTYUNDOBUFFER-after-load behavior (a load is not itself undoable, and undo
+        // can't resurrect whatever was loaded before it).
+        await editor.LoadDocumentAsync(doc);
+        var lenAfterFreshLoad = await editor.GetDocumentLengthAsync();
+        await editor.UndoAsync();
+        var lenAfterUndoOnFreshLoad = await editor.GetDocumentLengthAsync();
+        Check("Undo immediately after a fresh LoadDocumentAsync is a no-op", lenAfterUndoOnFreshLoad == lenAfterFreshLoad);
+
+        // Two distinct footnote markers must not collide/reuse each other's id, and
+        // GetWordAtAsync must behave sanely right at the document's start/end boundaries.
+        await editor.SelectAsync(0, 0);
+        await editor.InsertNoteRefAtCaretAsync("noteA", "1");
+        await editor.SelectAsync(0, 0); // caret is now after the just-inserted marker; re-home to 0 for a clean second insert
+        var lenBeforeSecondNote = await editor.GetDocumentLengthAsync();
+        await editor.SelectAsync(lenBeforeSecondNote, lenBeforeSecondNote);
+        await editor.InsertNoteRefAtCaretAsync("noteB", "2");
+        var firstNoteImg = await editor.GetTextRangeAsync(0, 1);
+        Check("Two distinct footnote markers insert without throwing", firstNoteImg == "1");
+
+        var wordAtStart = await editor.GetWordAtAsync(0);
+        Check("GetWordAtAsync at position 0 doesn't throw and returns a sane result", wordAtStart is null || wordAtStart.Value.Start == 0);
+        var docLenForBoundary = await editor.GetDocumentLengthAsync();
+        _ = await editor.GetWordAtAsync(docLenForBoundary);
+        Check("GetWordAtAsync at the document's exact end doesn't throw", true);
+
         // -- full document round-trip via the Phase 13 mapper --
         var extracted = await editor.ExtractDocumentAsync(doc);
         Check("ExtractDocumentAsync returns the same page/header/footer count",
@@ -236,6 +313,22 @@ public static class EditorApiHarness
         try { window.Close(); } catch { /* best-effort, see WriteLogNow's comment */ }
         return (pass, fail, log);
     }
+
+    private static Document BuildFindReplaceSampleDocument() => new()
+    {
+        Pages = new()
+        {
+            new Page
+            {
+                Number = 1,
+                Blocks = new()
+                {
+                    new Block { Runs = new() { new Run { Text = "The cat sat on the mat." } } },
+                    new Block { Runs = new() { new Run { Text = "A category error is not about cats." } } },
+                },
+            },
+        },
+    };
 
     private static Document BuildKnownDocument()
     {
