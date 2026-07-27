@@ -1,20 +1,44 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using Microsoft.Web.WebView2.Core;
+using ScanMaster.Core;
 
 namespace ScanMaster.App.Dialogs;
 
+// Phase 11 Step 1 (WebView2 feasibility): the content pane was a read-only
+// WPF RichTextBox relying on WPF's own UIA TextPattern for screen-reader
+// navigation. It is now a WebView2 control rendering real HTML per topic
+// (see HelpContentHtmlRenderer) -- specifically to test, against a real
+// shipping feature rather than a throwaway sandbox, whether NVDA can read
+// WebView2 content hosted in WPF at all. This is a genuinely open question:
+// Microsoft's own WebView2Feedback#2330 and microsoft-ui-xaml#8058 report
+// WebView2 as completely inaccessible to screen readers under WinUI/MAUI
+// hosting, while separate reports describe it working fine under Tauri
+// (also raw-HWND hosting, like WPF's HwndHost-based WebView2.Wpf control).
+// That contrast is inference, not a verified fact for WPF specifically --
+// this port is what actually answers it. If real NVDA testing here fails,
+// the broader idea of a WebView2-hosted document editor (the reason this
+// investigation started) is dead; the Content_*() methods below are
+// deliberately UNCHANGED (still building FlowDocument) so nothing about the
+// 78 help topics' actual text risks being mistranscribed by this port --
+// HelpContentHtmlRenderer converts the existing FlowDocument structurally.
 public partial class HelpDialog : Window
 {
     private List<HelpTopic> _allTopics = new();
     private readonly Dictionary<string, HelpTopic> _topicIndex = new();
     private readonly Dictionary<string, TreeViewItem> _treeItemIndex = new();
+
+    private bool _webViewReady;
+    private HelpTopic? _pendingTopic;
 
     private static HelpDialog? _instance;
 
@@ -67,10 +91,45 @@ public partial class HelpDialog : Window
                 tvi.Focus();
         };
 
+        _ = InitializeWebViewAsync();
+
         if (topicId is not null && _topicIndex.ContainsKey(topicId))
             NavigateToTopic(topicId);
         else
             NavigateToTopic("welcome");
+    }
+
+    /// <summary>WebView2 initialization is asynchronous (unlike the old
+    /// RichTextBox, which was ready the instant InitializeComponent
+    /// returned), so DisplayTopic may be called before CoreWebView2 exists:
+    /// the constructor's own initial NavigateToTopic("welcome") call races
+    /// this on every launch. The last topic requested before readiness is
+    /// remembered in _pendingTopic and displayed once EnsureCoreWebView2Async
+    /// completes, rather than silently dropping it.
+    ///
+    /// UserDataFolder is pointed at AppPaths.UserDataDirectory (the same
+    /// convention every other writable ScanMaster artifact already uses:
+    /// see AppPaths.cs) rather than WebView2's own default location, which
+    /// resolves next to the executable and is not writable in an installed
+    /// (Program Files) run without elevation.</summary>
+    private async Task InitializeWebViewAsync()
+    {
+        try
+        {
+            var userDataFolder = Path.Combine(AppPaths.UserDataDirectory, "webview2");
+            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: userDataFolder);
+            await ContentViewer.EnsureCoreWebView2Async(env);
+            _webViewReady = true;
+            if (_pendingTopic is { } topic) DisplayTopic(topic);
+        }
+        catch (Exception ex)
+        {
+            // WebView2 Runtime missing, or genuinely can't initialize --
+            // surface it plainly rather than leaving a permanently blank
+            // pane with no explanation.
+            ScanMaster.Core.Logging.AppLogger.Error("Help", ex,
+                "WebView2 initialization failed -- help content will not display.");
+        }
     }
 
     private void IndexTopics(List<HelpTopic> topics)
@@ -108,24 +167,26 @@ public partial class HelpDialog : Window
 
     private void DisplayTopic(HelpTopic topic)
     {
-        // Build the new FlowDocument, then transfer its Blocks into the existing
-        // RichTextBox.Document. Re-assigning Document directly does not always
-        // trigger a visual refresh when the editor is focused, so we mutate the
-        // already-mounted doc and reset the caret + scroll position.
-        var src = topic.Content is not null
+        if (!_webViewReady)
+        {
+            // Not ready yet (async init still in flight) -- remember this
+            // topic and let InitializeWebViewAsync display it once
+            // CoreWebView2 exists, rather than throwing or silently no-oping.
+            _pendingTopic = topic;
+            return;
+        }
+        _pendingTopic = null;
+
+        // Content_*() methods are unchanged from the RichTextBox era -- still
+        // build a FlowDocument. HelpContentHtmlRenderer converts its
+        // structure (Paragraph/List/Bold/Run -- the only shapes any
+        // Content_*() helper produces) into real HTML, so none of the 78
+        // topics' actual text needed to be retyped for this port.
+        var doc = topic.Content is not null
             ? topic.Content()
             : MakeSimpleDoc(topic.Title, "Select a subtopic from the tree for detailed information.");
-        var dst = ContentViewer.Document;
-        dst.Blocks.Clear();
-        // Detach each block from src before re-parenting into dst.
-        var blocks = src.Blocks.ToList();
-        foreach (var b in blocks) src.Blocks.Remove(b);
-        foreach (var b in blocks) dst.Blocks.Add(b);
-        dst.FontFamily  = src.FontFamily;
-        dst.FontSize    = src.FontSize;
-        dst.PagePadding = src.PagePadding;
-        ContentViewer.CaretPosition = dst.ContentStart;
-        ContentViewer.ScrollToHome();
+        string html = HelpContentHtmlRenderer.RenderPage(topic.Title, doc);
+        ContentViewer.CoreWebView2.NavigateToString(html);
     }
 
     public void NavigateToTopic(string topicId)

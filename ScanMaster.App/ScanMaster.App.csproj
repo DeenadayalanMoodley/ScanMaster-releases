@@ -20,9 +20,9 @@
     <Company>ScanMaster Project</Company>
     <Product>ScanMaster</Product>
     <Copyright>Copyright © 2026 Deenadayalan Moodley</Copyright>
-    <Version>2.21.5</Version>
-    <AssemblyVersion>2.21.5.0</AssemblyVersion>
-    <FileVersion>2.21.5.0</FileVersion>
+    <Version>2.21.6</Version>
+    <AssemblyVersion>2.21.6.0</AssemblyVersion>
+    <FileVersion>2.21.6.0</FileVersion>
     <NeutralLanguage>en</NeutralLanguage>
 
     <!-- Portability: store preferences next to executable, not in %APPDATA% -->
@@ -43,6 +43,19 @@
   <ItemGroup>
     <ProjectReference Include="..\ScanMaster.Core\ScanMaster.Core.csproj" />
     <ProjectReference Include="..\ScanMaster.Accessibility\ScanMaster.Accessibility.csproj" />
+  </ItemGroup>
+
+  <!-- Phase 11 Step 1: help viewer ported from a read-only WPF RichTextBox to
+       WebView2, to test (against a real shipping feature, not a throwaway)
+       whether NVDA can actually read WebView2 content hosted in WPF: a
+       genuinely open question per Microsoft's own WebView2Feedback#2330 and
+       microsoft-ui-xaml#8058 (WinUI/MAUI hosting reported completely
+       inaccessible), contrasted with reports that Tauri's raw HWND hosting
+       works fine. WPF's WebView2.Wpf control is HwndHost-based, structurally
+       closer to the Tauri case, but this has never been verified for WPF
+       specifically until this change. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
   </ItemGroup>
 
   <ItemGroup>

@@ -5,6 +5,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.21.6] - 2026-07-27
+
+### Added
+
+- **Help viewer now renders as real HTML via WebView2** instead of a
+  hand-built WPF `RichTextBox`. Confirmed with real NVDA testing: headings,
+  lists, and list items now navigate correctly, an improvement over the
+  previous viewer. All 78 help topics' content is unchanged — a new
+  structural renderer converts the existing topic data to HTML, so nothing
+  was retyped. This also served as a real-world feasibility test of whether
+  NVDA can read WebView2 content hosted in WPF at all (a genuinely open
+  question, since public reports vary by hosting framework); it can.
+
 ## [2.21.5] - 2026-07-26
 
 ### Fixed
