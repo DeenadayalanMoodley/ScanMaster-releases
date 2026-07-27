@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Phase 12.1 -- custom schema feasibility</title>
+<link rel="stylesheet" href="shared/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "prosemirror-model": "./vendor/prosemirror/prosemirror-model.mjs",
+    "prosemirror-state": "./vendor/prosemirror/prosemirror-state.mjs",
+    "prosemirror-view": "./vendor/prosemirror/prosemirror-view.mjs",
+    "prosemirror-transform": "./vendor/prosemirror/prosemirror-transform.mjs",
+    "prosemirror-schema-basic": "./vendor/prosemirror/prosemirror-schema-basic.mjs",
+    "prosemirror-schema-list": "./vendor/prosemirror/prosemirror-schema-list.mjs",
+    "prosemirror-tables": "./vendor/prosemirror/prosemirror-tables.mjs",
+    "prosemirror-commands": "./vendor/prosemirror/prosemirror-commands.mjs",
+    "prosemirror-keymap": "./vendor/prosemirror/prosemirror-keymap.mjs",
+    "prosemirror-history": "./vendor/prosemirror/prosemirror-history.mjs",
+    "w3c-keyname": "./vendor/prosemirror/w3c-keyname.mjs",
+    "orderedmap": "./vendor/prosemirror/orderedmap.mjs",
+    "rope-sequence": "./vendor/prosemirror/rope-sequence.mjs"
+  }
+}
+</script>
+</head>
+<body>
+<div id="toolbar">
+  <strong>Phase 12.1 -- schema feasibility (automated round-trip, no NVDA needed)</strong>
+  <button id="btn-run">Run round-trip check</button>
+  <span id="status"></span>
+</div>
+<div id="editor-host">
+  <div id="editor" aria-label="Phase 12 schema test document"></div>
+  <pre id="log" style="margin: 12px 24px; white-space: pre-wrap;"></pre>
+</div>
+
+<script type="module">
+// Phase 12, check 1: "custom schema feasibility". Only the hardest shapes
+// from ScanMaster.Core.Dom.DomModel.cs are exercised here, not a full
+// production schema (that's Phase 13):
+//
+//  - table_cell with content "block+" -- proving a cell can hold a LIST of
+//    blocks, matching Dom.Block.TableRows' actual shape
+//    (List<List<List<Block>>>: row -> col -> list-of-blocks), not just one
+//    paragraph per cell (which is what the Phase 11 spike's generic
+//    prosemirror-tables schema does today).
+//  - a "named_style" mark carrying a style name (Dom.Run.CharStyle /
+//    Dom.Block.Style equivalent at the mark level).
+//  - an "ssml" mark carrying tag + a JSON-stringified attrs dictionary
+//    (Dom.Run.SsmlTag / Run.SsmlAttrs).
+//  - a "note_ref" mark carrying a note id (Dom.Run.NoteRef).
+//
+// Verification is doc.toJSON() -> Node.fromJSON(schema, json), then a deep
+// string-equality check against the ORIGINAL toJSON() output (not just "it
+// didn't throw") -- this is the actual lossless-interchange contract Phase
+// 13's real mapper will depend on.
+
+import { Schema, Node } from "prosemirror-model";
+import { EditorState } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+
+const schema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: {
+      content: "inline*",
+      group: "block",
+      parseDOM: [{ tag: "p" }],
+      toDOM: () => ["p", 0],
+    },
+    text: { group: "inline" },
+    // table_cell holds block+ -- i.e. a LIST of blocks, matching
+    // Dom.Block.TableRows[row][col] being List<Block>, not a single Block.
+    table_cell: {
+      content: "block+",
+      isolating: true,
+      parseDOM: [{ tag: "td" }],
+      toDOM: () => ["td", 0],
+    },
+    table_row: {
+      content: "table_cell+",
+      parseDOM: [{ tag: "tr" }],
+      toDOM: () => ["tr", 0],
+    },
+    table: {
+      content: "table_row+",
+      group: "block",
+      parseDOM: [{ tag: "table" }],
+      toDOM: () => ["table", ["tbody", 0]],
+    },
+  },
+  marks: {
+    strong: {
+      parseDOM: [{ tag: "strong" }],
+      toDOM: () => ["strong", 0],
+    },
+    // Maps onto Dom.Run.CharStyle / Dom.Block.Style: which named style this
+    // span belongs to. Kept as a mark (not a node attr) so a run of text
+    // with a named character style can coexist with other marks (bold,
+    // ssml, note_ref) on overlapping ranges -- a node attr would force
+    // every style application to be a distinct node, which real documents
+    // (mixed formatting within one named-style paragraph) don't support.
+    named_style: {
+      attrs: { name: {} },
+      parseDOM: [{ tag: "span[data-style-name]", getAttrs(dom) {
+        return { name: dom.getAttribute("data-style-name") };
+      } }],
+      toDOM: (mark) => ["span", { "data-style-name": mark.attrs.name }, 0],
+    },
+    // Maps onto Dom.Run.SsmlTag/SsmlAttrs. attrsJson is a JSON-stringified
+    // Dictionary<string,string> -- ProseMirror mark attrs must be plain
+    // serializable values, and SsmlAttrs' shape (an open dictionary of
+    // tag-specific keys, e.g. "speed" for rate, "level" for volume) doesn't
+    // map cleanly onto a fixed attrs schema per SSML tag.
+    ssml: {
+      attrs: { tag: {}, attrsJson: { default: "{}" } },
+      parseDOM: [{ tag: "span[data-ssml-tag]", getAttrs(dom) {
+        return { tag: dom.getAttribute("data-ssml-tag"), attrsJson: dom.getAttribute("data-ssml-attrs") || "{}" };
+      } }],
+      toDOM: (mark) => ["span", { "data-ssml-tag": mark.attrs.tag, "data-ssml-attrs": mark.attrs.attrsJson }, 0],
+    },
+    // Maps onto Dom.Run.NoteRef. A mark (not a node) because the in-text
+    // marker is ordinary visible text (e.g. "1") that also needs to be
+    // superscript -- modeled as a second, independent mark in the real
+    // schema; only the note-id association is tested here.
+    note_ref: {
+      attrs: { noteId: {} },
+      parseDOM: [{ tag: "span[data-note-ref]", getAttrs(dom) {
+        return { noteId: dom.getAttribute("data-note-ref") };
+      } }],
+      toDOM: (mark) => ["span", { "data-note-ref": mark.attrs.noteId }, 0],
+    },
+  },
+});
+
+function log(text) {
+  document.getElementById("log").textContent += text + "\n";
+}
+function setStatus(text) { document.getElementById("status").textContent = text; }
+
+function buildTestDoc() {
+  const { doc, paragraph, table, table_row, table_cell } = schema.nodes;
+  const { strong, named_style, ssml, note_ref } = schema.marks;
+  // Text nodes are created via schema.text(content, marks), NOT
+  // NodeType.create -- ProseMirror's text NodeType deliberately refuses to
+  // construct text nodes directly (throws "NodeType.create can't construct
+  // text nodes"), caught by this check's first real run.
+  const t = (content, marks) => schema.text(content, marks);
+
+  // A table cell holding TWO paragraphs (proving block+ content, not just
+  // one paragraph -- the exact shape prosemirror-tables' stock schema in
+  // the Phase 11 spike does NOT support).
+  const cellWithTwoParagraphs = table_cell.create(null, [
+    paragraph.create(null, t("Cell paragraph one.")),
+    paragraph.create(null, t("Cell paragraph two -- proves block+ content.")),
+  ]);
+  const plainCell = table_cell.create(null, paragraph.create(null, t("Plain cell.")));
+
+  const tableNode = table.create(null, [
+    table_row.create(null, [cellWithTwoParagraphs, plainCell]),
+  ]);
+
+  // A paragraph mixing: plain text, a named-style span, an ssml-tagged
+  // span (rate), and a note-ref marker -- overlapping is NOT attempted
+  // here (bold+named_style together would be a reasonable follow-up but
+  // isn't required to prove the mark mechanism works).
+  const styledPara = paragraph.create(null, [
+    t("Plain text, then "),
+    t("a named style span", [named_style.create({ name: "Quote" })]),
+    t(", then "),
+    t("an ssml rate span", [ssml.create({ tag: "rate", attrsJson: JSON.stringify({ speed: "-2" }) })]),
+    t(", then a footnote marker "),
+    t("1", [note_ref.create({ noteId: "fn1" }), strong.create()]),
+    t("."),
+  ]);
+
+  return doc.create(null, [styledPara, tableNode]);
+}
+
+function deepEqualJson(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+window.runSchemaRoundTripCheck = function () {
+  document.getElementById("log").textContent = "";
+  let passCount = 0, failCount = 0;
+  function check(name, cond) {
+    if (cond) { passCount++; log(`PASS: ${name}`); }
+    else { failCount++; log(`FAIL: ${name}`); }
+  }
+
+  const original = buildTestDoc();
+  const json = original.toJSON();
+  log("doc.toJSON():");
+  log(JSON.stringify(json, null, 2));
+
+  const restored = Node.fromJSON(schema, json);
+  check("Node.fromJSON succeeded", restored != null);
+  check("round-trip JSON is deep-equal to original", deepEqualJson(restored.toJSON(), json));
+  check("restored doc has 2 top-level blocks (paragraph + table)", restored.childCount === 2);
+
+  const restoredPara = restored.child(0);
+  let foundNamedStyle = false, foundSsml = false, foundNoteRef = false;
+  restoredPara.descendants((node) => {
+    if (!node.isText) return;
+    for (const m of node.marks) {
+      if (m.type.name === "named_style" && m.attrs.name === "Quote") foundNamedStyle = true;
+      if (m.type.name === "ssml" && m.attrs.tag === "rate" && JSON.parse(m.attrs.attrsJson).speed === "-2") foundSsml = true;
+      if (m.type.name === "note_ref" && m.attrs.noteId === "fn1") foundNoteRef = true;
+    }
+  });
+  check("named_style mark survived (name=Quote)", foundNamedStyle);
+  check("ssml mark survived (tag=rate, speed=-2)", foundSsml);
+  check("note_ref mark survived (noteId=fn1)", foundNoteRef);
+
+  const restoredTable = restored.child(1);
+  const firstCell = restoredTable.child(0).child(0);
+  check("table_cell holds block+ content (2 paragraphs in first cell)", firstCell.childCount === 2);
+  check("second cell's paragraph text is correct", restoredTable.child(0).child(1).child(0).textContent === "Plain cell.");
+
+  const summary = `${passCount} passed / ${failCount} failed`;
+  log("");
+  log(summary);
+  setStatus(summary);
+
+  // Also render the restored doc into a live EditorView so this can be
+  // eyeballed/inspected (not required for the automated check, but useful
+  // for a follow-up manual look at what the marks render as).
+  const state = EditorState.create({ doc: restored, schema });
+  const host = document.getElementById("editor");
+  host.innerHTML = "";
+  new EditorView(host, { state, editable: () => false });
+
+  return { passCount, failCount };
+};
+
+document.getElementById("btn-run").addEventListener("click", () => window.runSchemaRoundTripCheck());
+window.runSchemaRoundTripCheck();
+</script>
+</body>
+</html>

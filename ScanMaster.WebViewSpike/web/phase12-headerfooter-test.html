@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Phase 12.3 -- header/footer region design</title>
+<link rel="stylesheet" href="shared/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "prosemirror-model": "./vendor/prosemirror/prosemirror-model.mjs",
+    "prosemirror-state": "./vendor/prosemirror/prosemirror-state.mjs",
+    "prosemirror-view": "./vendor/prosemirror/prosemirror-view.mjs",
+    "prosemirror-transform": "./vendor/prosemirror/prosemirror-transform.mjs",
+    "prosemirror-schema-basic": "./vendor/prosemirror/prosemirror-schema-basic.mjs",
+    "prosemirror-commands": "./vendor/prosemirror/prosemirror-commands.mjs",
+    "prosemirror-keymap": "./vendor/prosemirror/prosemirror-keymap.mjs",
+    "prosemirror-history": "./vendor/prosemirror/prosemirror-history.mjs",
+    "w3c-keyname": "./vendor/prosemirror/w3c-keyname.mjs",
+    "orderedmap": "./vendor/prosemirror/orderedmap.mjs",
+    "rope-sequence": "./vendor/prosemirror/rope-sequence.mjs"
+  }
+}
+</script>
+<style>
+  #instructions { margin: 8px 24px; max-width: 900px; }
+  .region-label { font-size: 0.8em; opacity: 0.7; margin: 0 24px; }
+  #design-a-host, #design-b-host { display: none; }
+  #design-a-host.active, #design-b-host.active { display: block; }
+  .region-box { border: 1px dashed color-mix(in srgb, CanvasText 40%, transparent); margin: 0 24px 8px; padding: 4px 8px; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <strong>Phase 12.3 -- header/footer region design (NEEDS REAL NVDA for accessibility half)</strong>
+  <button id="btn-design-a">Show Design A (separate EditorViews)</button>
+  <button id="btn-design-b">Show Design B (one schema, sibling regions)</button>
+  <span id="status"></span>
+</div>
+<div id="instructions">
+  <p><strong>What this tests:</strong> Dom.Page.Header/Footer are separate
+  <code>List&lt;Block&gt;</code> collections from Dom.Page.Blocks, repeated
+  per page -- neither fits ProseMirror's usual single-flat-document model.
+  Two candidate designs:</p>
+  <ul>
+    <li><strong>Design A</strong>: three independent <code>EditorView</code>
+      instances (header / body / footer), each its own small document.
+      Simple to implement; the open question is whether NVDA/browse-mode
+      treats three separate contenteditable regions sanely (tab order,
+      whether it's confusing to navigate between them, whether it reads as
+      three separate "documents").</li>
+    <li><strong>Design B</strong>: ONE schema/EditorView where
+      <code>header</code>, <code>body</code>, and <code>footer</code> are
+      sibling top-level node types inside one <code>doc</code>. Single
+      selection/undo history; the open question is whether NVDA can tell
+      the three regions apart when reading straight through (a header
+      immediately followed by body text, with no visual/semantic separator,
+      could read confusingly), and whether normal up/down arrow navigation
+      "leaks" from header into body without an explicit boundary.</li>
+  </ul>
+  <p><strong>With NVDA running</strong>, try each design: tab between
+  regions, arrow through content, and judge whether the region boundaries
+  are announced/perceivable at all, and whether navigation feels sane.</p>
+</div>
+
+<div id="design-a-host" class="active">
+  <div class="region-label">Header (independent EditorView)</div>
+  <div id="a-header" class="region-box" aria-label="Page header"></div>
+  <div class="region-label">Body (independent EditorView)</div>
+  <div id="a-body" class="region-box" aria-label="Page body" style="min-height: 120px;"></div>
+  <div class="region-label">Footer (independent EditorView)</div>
+  <div id="a-footer" class="region-box" aria-label="Page footer"></div>
+</div>
+
+<div id="design-b-host">
+  <div id="b-editor" class="region-box" style="min-height: 220px;" aria-label="Page with header, body, footer regions"></div>
+</div>
+
+<script type="module">
+import { Schema, DOMParser as PMDOMParser } from "prosemirror-model";
+import { EditorState } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+import { schema as basicSchema } from "prosemirror-schema-basic";
+import { baseKeymap } from "prosemirror-commands";
+import { keymap } from "prosemirror-keymap";
+import { history, undo, redo } from "prosemirror-history";
+
+function setStatus(text) { document.getElementById("status").textContent = text; }
+
+// ---------- Design A: three independent EditorViews --------------------
+const smallSchema = new Schema({ nodes: basicSchema.spec.nodes, marks: basicSchema.spec.marks });
+function makeSimpleView(hostId, html) {
+  const dom = new DOMParser().parseFromString(html, "text/html").body;
+  const doc = PMDOMParser.fromSchema(smallSchema).parse(dom);
+  const state = EditorState.create({
+    doc, schema: smallSchema,
+    plugins: [history(), keymap({ "Mod-z": undo, "Mod-y": redo }), keymap(baseKeymap)],
+  });
+  return new EditorView(document.getElementById(hostId), { state });
+}
+const viewAHeader = makeSimpleView("a-header", "<p>Document Title -- Chapter 3</p>");
+const viewABody = makeSimpleView("a-body", "<p>This is the page body content. It goes on for a while, representing the actual document text.</p><p>A second body paragraph.</p>");
+const viewAFooter = makeSimpleView("a-footer", "<p>Page 3 of 12</p>");
+
+// ---------- Design B: one schema, header/body/footer as sibling nodes --
+const regionSchema = new Schema({
+  nodes: {
+    doc: { content: "header body footer" },
+    header: { content: "paragraph+", toDOM: () => ["header", { role: "banner", "aria-label": "Page header" }, 0], parseDOM: [{ tag: "header" }] },
+    body: { content: "paragraph+", toDOM: () => ["div", { role: "main", "aria-label": "Page body" }, 0], parseDOM: [{ tag: "div.body-region" }] },
+    footer: { content: "paragraph+", toDOM: () => ["footer", { role: "contentinfo", "aria-label": "Page footer" }, 0], parseDOM: [{ tag: "footer" }] },
+    paragraph: { content: "inline*", group: "block", toDOM: () => ["p", 0], parseDOM: [{ tag: "p" }] },
+    text: { group: "inline" },
+  },
+  marks: {},
+});
+function buildRegionDoc() {
+  const { doc, header, body, footer, paragraph } = regionSchema.nodes;
+  const t = (content) => regionSchema.text(content);
+  return doc.create(null, [
+    header.create(null, paragraph.create(null, t("Document Title -- Chapter 3"))),
+    body.create(null, [
+      paragraph.create(null, t("This is the page body content. It goes on for a while, representing the actual document text.")),
+      paragraph.create(null, t("A second body paragraph.")),
+    ]),
+    footer.create(null, paragraph.create(null, t("Page 3 of 12"))),
+  ]);
+}
+const regionState = EditorState.create({
+  doc: buildRegionDoc(), schema: regionSchema,
+  plugins: [history(), keymap({ "Mod-z": undo, "Mod-y": redo }), keymap(baseKeymap)],
+});
+const viewB = new EditorView(document.getElementById("b-editor"), { state: regionState });
+
+document.getElementById("btn-design-a").addEventListener("click", () => {
+  document.getElementById("design-a-host").classList.add("active");
+  document.getElementById("design-b-host").classList.remove("active");
+  setStatus("Design A active -- three independent EditorViews (header/body/footer).");
+});
+document.getElementById("btn-design-b").addEventListener("click", () => {
+  document.getElementById("design-b-host").classList.add("active");
+  document.getElementById("design-a-host").classList.remove("active");
+  setStatus("Design B active -- one schema, header/body/footer as sibling top-level nodes.");
+});
+setStatus("Design A active -- three independent EditorViews (header/body/footer).");
+</script>
+</body>
+</html>

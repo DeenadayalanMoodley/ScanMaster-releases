@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Lexical spike</title>
+<link rel="stylesheet" href="shared/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "lexical": "./vendor/lexical/lexical.mjs",
+    "@lexical/rich-text": "./vendor/lexical/lexical-rich-text.mjs",
+    "@lexical/list": "./vendor/lexical/lexical-list.mjs",
+    "@lexical/table": "./vendor/lexical/lexical-table.mjs",
+    "@lexical/utils": "./vendor/lexical/lexical-utils.mjs",
+    "@lexical/selection": "./vendor/lexical/lexical-selection.mjs",
+    "@lexical/html": "./vendor/lexical/lexical-html.mjs",
+    "@lexical/history": "./vendor/lexical/lexical-history.mjs",
+    "@lexical/clipboard": "./vendor/lexical/lexical-clipboard.mjs",
+    "@lexical/offset": "./vendor/lexical/lexical-offset.mjs",
+    "@lexical/extension": "./vendor/lexical/lexical-extension.mjs",
+    "@lexical/dragon": "./vendor/lexical/lexical-dragon.mjs"
+  }
+}
+</script>
+</head>
+<body>
+<div id="toolbar">
+  <strong>Lexical</strong>
+  <button id="btn-reload">Reload test document</button>
+  <button id="btn-huge">Load huge doc (150,000 blocks)</button>
+  <button id="btn-page">Load realistic page (200 blocks)</button>
+  <button id="btn-html">Dump HTML to console</button>
+  <span id="status"></span>
+</div>
+<div id="editor-host">
+  <div id="editor" contenteditable="true" aria-label="Lexical test document"></div>
+</div>
+
+<script type="module">
+import {
+  createEditor, ElementNode, $getRoot, $insertNodes, $isElementNode,
+} from "lexical";
+import { HeadingNode, QuoteNode, registerRichText } from "@lexical/rich-text";
+import { ListNode, ListItemNode, registerList } from "@lexical/list";
+import { TableNode, TableRowNode, TableCellNode, registerTablePlugin } from "@lexical/table";
+import { mergeRegister } from "@lexical/utils";
+import { registerHistory, createEmptyHistoryState } from "@lexical/history";
+import { $generateHtmlFromNodes, $generateNodesFromDOM } from "@lexical/html";
+import { TEST_DOCUMENT_HTML } from "./shared/test-document.js";
+import { buildHugeDocHtml } from "./shared/perf-doc.js";
+
+// Minimal custom image node -- Lexical core ships no official image node
+// (the Playground's ImageNode example is React-specific, not published as
+// an installable package). This is deliberately a real implementation, not
+// a stub: a production ScanMaster/Lexical integration would need exactly
+// this class, so building it here is representative work for Gate D/E, not
+// a spike shortcut. Modeled on the same "void ElementNode with no text
+// children" shape Lexical's own playground uses for HorizontalRuleNode,
+// which is the documented pattern for a block-level, non-text leaf.
+class ImageNode extends ElementNode {
+  static getType() { return "image"; }
+  static clone(node) { return new ImageNode(node.__src, node.__altText, node.__key); }
+  constructor(src, altText, key) {
+    super(key);
+    this.__src = src;
+    this.__altText = altText;
+  }
+  createDOM() {
+    const img = document.createElement("img");
+    img.src = this.__src;
+    img.alt = this.__altText || "";
+    return img;
+  }
+  updateDOM() { return false; }
+  isInline() { return false; }
+  canBeEmpty() { return false; }
+  static importJSON(json) { return $createImageNode(json.src, json.altText); }
+  exportJSON() {
+    return { ...super.exportJSON(), type: "image", version: 1, src: this.__src, altText: this.__altText };
+  }
+  exportDOM() {
+    const img = document.createElement("img");
+    img.src = this.__src;
+    img.alt = this.__altText || "";
+    return { element: img };
+  }
+  static importDOM() {
+    return {
+      img: () => ({
+        conversion: (domNode) => ({ node: $createImageNode(domNode.getAttribute("src"), domNode.getAttribute("alt")) }),
+        priority: 0,
+      }),
+    };
+  }
+}
+function $createImageNode(src, altText) { return new ImageNode(src, altText); }
+
+const editor = createEditor({
+  namespace: "ScanMasterWebViewSpike-Lexical",
+  nodes: [HeadingNode, QuoteNode, ListNode, ListItemNode, TableNode, TableRowNode, TableCellNode, ImageNode],
+  onError: (e) => { console.error(e); setStatus("ERROR: " + e.message); },
+});
+editor.setRootElement(document.getElementById("editor"));
+mergeRegister(
+  registerRichText(editor),
+  registerHistory(editor, createEmptyHistoryState(), 300),
+  registerList(editor),
+  registerTablePlugin(editor),
+);
+
+function setStatus(text) { document.getElementById("status").textContent = text; }
+
+function loadHtmlInto(html) {
+  const parser = new DOMParser();
+  const dom = parser.parseFromString(html, "text/html");
+  editor.update(() => {
+    const root = $getRoot();
+    root.clear();
+    const nodes = $generateNodesFromDOM(editor, dom);
+    root.select();
+    $insertNodes(nodes);
+  }, { discrete: true });
+}
+
+function loadTestDocument() {
+  const t0 = performance.now();
+  loadHtmlInto(TEST_DOCUMENT_HTML);
+  const ms = performance.now() - t0;
+  setStatus(`Test document loaded in ${ms.toFixed(1)} ms`);
+}
+
+window.runLoadTiming = function (blockCount) {
+  const html = buildHugeDocHtml(blockCount);
+  const t0 = performance.now();
+  loadHtmlInto(html);
+  const ms = performance.now() - t0;
+  setStatus(`Loaded ${blockCount} blocks in ${ms.toFixed(1)} ms`);
+  return ms;
+};
+
+window.getHtmlOutput = function () {
+  let html = "";
+  editor.getEditorState().read(() => { html = $generateHtmlFromNodes(editor, null); });
+  return html;
+};
+
+document.getElementById("btn-reload").addEventListener("click", loadTestDocument);
+document.getElementById("btn-huge").addEventListener("click", () => window.runLoadTiming(150000));
+document.getElementById("btn-page").addEventListener("click", () => window.runLoadTiming(200));
+document.getElementById("btn-html").addEventListener("click", () => console.log(window.getHtmlOutput()));
+
+loadTestDocument();
+</script>
+</body>
+</html>

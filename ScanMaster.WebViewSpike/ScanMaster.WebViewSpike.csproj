@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Phase 11 Step 2 spike (WebView2-as-editor-surface feasibility).
+    Deliberately NOT added to ScanMaster.sln or referenced by any shipping
+    project: throwaway research code answering Gates A-E from the plan
+    before committing to anything. See README.md for what each gate checks
+    and how to run it.
+  -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The web/ folder (vendored Lexical + ProseMirror ESM bundles, the
+         two test pages, and shared test-document/perf-doc/style modules)
+         is served to WebView2 via SetVirtualHostNameToFolderMapping in
+         MainWindow.xaml.cs, not shipped as WPF Content: copy it to the
+         output directory as plain files instead. -->
+    <None Include="web\**\*" CopyToOutputDirectory="PreserveNewest" Link="web\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

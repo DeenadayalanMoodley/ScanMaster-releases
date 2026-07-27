@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Phase 12.2 -- Say-All highlighting mechanism</title>
+<link rel="stylesheet" href="shared/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "prosemirror-model": "./vendor/prosemirror/prosemirror-model.mjs",
+    "prosemirror-state": "./vendor/prosemirror/prosemirror-state.mjs",
+    "prosemirror-view": "./vendor/prosemirror/prosemirror-view.mjs",
+    "prosemirror-transform": "./vendor/prosemirror/prosemirror-transform.mjs",
+    "prosemirror-schema-basic": "./vendor/prosemirror/prosemirror-schema-basic.mjs",
+    "prosemirror-commands": "./vendor/prosemirror/prosemirror-commands.mjs",
+    "prosemirror-keymap": "./vendor/prosemirror/prosemirror-keymap.mjs",
+    "prosemirror-history": "./vendor/prosemirror/prosemirror-history.mjs",
+    "w3c-keyname": "./vendor/prosemirror/w3c-keyname.mjs",
+    "orderedmap": "./vendor/prosemirror/orderedmap.mjs",
+    "rope-sequence": "./vendor/prosemirror/rope-sequence.mjs"
+  }
+}
+</script>
+<style>
+  #instructions { margin: 8px 24px; max-width: 900px; }
+  .pm-sayall-highlight { background: Highlight; color: HighlightText; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <strong>Phase 12.2 -- Say-All highlighting (NEEDS REAL NVDA)</strong>
+  <button id="btn-a">Start Say-All -- Approach A (real Selection)</button>
+  <button id="btn-b">Start Say-All -- Approach B (Decoration overlay)</button>
+  <button id="btn-stop">Stop</button>
+  <span id="status"></span>
+</div>
+<div id="instructions">
+  <p><strong>What this tests:</strong> ScanMaster's Say-All feature speaks the
+  document paragraph-by-paragraph and visually highlights the paragraph
+  currently being spoken. The RichEdit editor does this by literally moving
+  the real text selection (<code>editor.Select(start,end)</code>) to the
+  spoken range. Two ways to do the equivalent in ProseMirror:</p>
+  <ul>
+    <li><strong>Approach A</strong> drives the browser's real
+      <code>window.getSelection()</code>/<code>Range</code> to the spoken
+      paragraph on every chunk -- same idea as RichEdit's approach, applied
+      to the DOM selection instead of a TOM range.</li>
+    <li><strong>Approach B</strong> uses a ProseMirror
+      <code>Decoration</code> (a CSS-class overlay) to visually mark the
+      spoken paragraph, while leaving the user's real caret/selection alone
+      -- so a screen-reader user reading with arrow keys during Say-All
+      wouldn't have their own cursor position hijacked.</li>
+  </ul>
+  <p><strong>With NVDA running</strong>, click each button in turn and listen/watch for:
+  browse-mode interruption, whether NVDA speaks/echoes the paragraph a
+  second time (double-announcement) on top of the Web Speech API voice,
+  whether focus is stolen from the document, and whether arrowing manually
+  during playback behaves sanely for each approach. Real speech plays via
+  the Web Speech API so the timing/interruption behavior is genuine, not
+  simulated.</p>
+</div>
+<div id="editor-host" style="top: 200px;">
+  <div id="editor" aria-label="Phase 12 Say-All test document"></div>
+</div>
+
+<script type="module">
+import { Schema, DOMParser as PMDOMParser } from "prosemirror-model";
+import { EditorState, Plugin } from "prosemirror-state";
+import { EditorView, Decoration, DecorationSet } from "prosemirror-view";
+import { schema as basicSchema } from "prosemirror-schema-basic";
+import { baseKeymap } from "prosemirror-commands";
+import { keymap } from "prosemirror-keymap";
+import { history, undo, redo } from "prosemirror-history";
+
+const mySchema = new Schema({ nodes: basicSchema.spec.nodes, marks: basicSchema.spec.marks });
+
+const SAMPLE_HTML = `
+<h1>Say-All highlighting test</h1>
+<p>Paragraph one. This is the first paragraph of the test document, spoken first.</p>
+<p>Paragraph two. This is the second paragraph, spoken second.</p>
+<p>Paragraph three. This is the third and final paragraph, spoken last.</p>
+`.trim();
+
+function setStatus(text) { document.getElementById("status").textContent = text; }
+
+function docFromHtml(html) {
+  const dom = new DOMParser().parseFromString(html, "text/html").body;
+  return PMDOMParser.fromSchema(mySchema).parse(dom);
+}
+
+// --- Approach B: a Decoration-based highlight plugin ------------------
+let currentHighlightRange = null; // {from, to} or null
+
+const highlightPluginKey = "sayAllHighlight";
+const highlightPlugin = new Plugin({
+  props: {
+    decorations(state) {
+      if (!currentHighlightRange) return DecorationSet.empty;
+      const { from, to } = currentHighlightRange;
+      return DecorationSet.create(state.doc, [
+        Decoration.inline(from, to, { class: "pm-sayall-highlight" }),
+      ]);
+    },
+  },
+});
+
+function setDecorationHighlight(view, from, to) {
+  currentHighlightRange = from == null ? null : { from, to };
+  // Force a redraw by dispatching a no-op transaction; a real production
+  // implementation would use a Plugin state + appendTransaction instead of
+  // this closure-based shortcut, but for a spike this is sufficient to
+  // prove/disprove the NVDA-facing behavior.
+  view.dispatch(view.state.tr);
+}
+
+const state = EditorState.create({
+  doc: docFromHtml(SAMPLE_HTML),
+  schema: mySchema,
+  plugins: [history(), keymap({ "Mod-z": undo, "Mod-y": redo }), keymap(baseKeymap), highlightPlugin],
+});
+const view = new EditorView(document.getElementById("editor"), { state });
+
+function collectParagraphRanges() {
+  const ranges = [];
+  view.state.doc.descendants((node, pos) => {
+    if (node.type.name === "paragraph" || node.type.name === "heading") {
+      ranges.push({ from: pos + 1, to: pos + 1 + node.content.size, text: node.textContent });
+    }
+    return true;
+  });
+  return ranges;
+}
+
+let stopRequested = false;
+
+function speak(text) {
+  return new Promise((resolve) => {
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.onend = resolve;
+    utter.onerror = resolve;
+    speechSynthesis.speak(utter);
+  });
+}
+
+async function runSayAll(mode) {
+  stopRequested = false;
+  const ranges = collectParagraphRanges();
+  for (const r of ranges) {
+    if (stopRequested) break;
+    setStatus(`Speaking (${mode}): "${r.text.slice(0, 40)}..."`);
+    if (mode === "A-selection") {
+      // Approach A: move the REAL editor selection to this paragraph,
+      // same idea as ScanMasterRichEditBox.Select(start, end) during
+      // native Say-All.
+      const tr = view.state.tr.setSelection(
+        view.state.selection.constructor.create(view.state.doc, r.from, r.to)
+      );
+      view.dispatch(tr);
+      view.focus();
+    } else {
+      // Approach B: Decoration overlay only -- selection/caret untouched.
+      setDecorationHighlight(view, r.from, r.to);
+    }
+    await speak(r.text);
+  }
+  setDecorationHighlight(view, null, null);
+  setStatus(stopRequested ? "Stopped." : "Say-All finished.");
+}
+
+document.getElementById("btn-a").addEventListener("click", () => runSayAll("A-selection"));
+document.getElementById("btn-b").addEventListener("click", () => runSayAll("B-decoration"));
+document.getElementById("btn-stop").addEventListener("click", () => { stopRequested = true; speechSynthesis.cancel(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<Window x:Class="ScanMaster.WebViewSpike.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="ScanMaster WebView2 Editor Spike (Step 2 -- throwaway, not shipped)"
+        Width="1000" Height="750"
+        AutomationProperties.Name="ScanMaster WebView2 editor spike">
+    <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8">
+            <TextBlock Text="Editor:" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <RadioButton x:Name="LexicalRadio" Content="_Lexical" GroupName="Editor" IsChecked="True"
+                         Checked="EditorRadio_Checked" Margin="0,0,12,0" VerticalAlignment="Center"
+                         AutomationProperties.Name="Lexical editor" />
+            <RadioButton x:Name="ProseMirrorRadio" Content="_ProseMirror" GroupName="Editor"
+                         Checked="EditorRadio_Checked" Margin="0,0,20,0" VerticalAlignment="Center"
+                         AutomationProperties.Name="ProseMirror editor" />
+            <Button x:Name="RunPerfButton" Content="_Run Gate C perf test (150,000 blocks)"
+                    Click="RunPerfButton_Click" Margin="0,0,12,0"
+                    AutomationProperties.Name="Run Gate C performance test" />
+            <Button x:Name="DumpHtmlButton" Content="_Dump HTML (Gate D)"
+                    Click="DumpHtmlButton_Click"
+                    AutomationProperties.Name="Dump exported HTML for Gate D" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="8,0,8,8">
+            <TextBlock Text="Phase 12 spikes:" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <RadioButton x:Name="Phase12SchemaRadio" Content="12._1 Schema round-trip" GroupName="Editor"
+                         Checked="EditorRadio_Checked" Margin="0,0,12,0" VerticalAlignment="Center"
+                         AutomationProperties.Name="Phase 12 point 1: schema feasibility" />
+            <RadioButton x:Name="Phase12SayAllRadio" Content="12._2 Say-All highlight" GroupName="Editor"
+                         Checked="EditorRadio_Checked" Margin="0,0,12,0" VerticalAlignment="Center"
+                         AutomationProperties.Name="Phase 12 point 2: Say-All highlighting mechanism" />
+            <RadioButton x:Name="Phase12HeaderFooterRadio" Content="12._3 Header/footer" GroupName="Editor"
+                         Checked="EditorRadio_Checked" Margin="0,0,12,0" VerticalAlignment="Center"
+                         AutomationProperties.Name="Phase 12 point 3: header/footer region design" />
+            <RadioButton x:Name="Phase12UiaProbeRadio" Content="12._4 Style/footnote UIA probe" GroupName="Editor"
+                         Checked="EditorRadio_Checked" VerticalAlignment="Center"
+                         AutomationProperties.Name="Phase 12 point 4: named-style/footnote UIA mapping probe" />
+        </StackPanel>
+        <!-- No AutomationProperties.Name override here deliberately: WPF's
+             TextBlock automation peer exposes its Name from the rendered
+             Text by default, and a fixed override (e.g. "Status") would
+             defeat that, so NVDA would only ever hear the static label and
+             never the actual live status message. -->
+        <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Margin="8,0,8,8"
+                   AutomationProperties.LiveSetting="Polite" />
+        <wv2:WebView2 x:Name="Browser" />
+    </DockPanel>
+</Window>

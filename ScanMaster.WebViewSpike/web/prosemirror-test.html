@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ProseMirror spike</title>
+<link rel="stylesheet" href="shared/style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "prosemirror-model": "./vendor/prosemirror/prosemirror-model.mjs",
+    "prosemirror-state": "./vendor/prosemirror/prosemirror-state.mjs",
+    "prosemirror-view": "./vendor/prosemirror/prosemirror-view.mjs",
+    "prosemirror-transform": "./vendor/prosemirror/prosemirror-transform.mjs",
+    "prosemirror-schema-basic": "./vendor/prosemirror/prosemirror-schema-basic.mjs",
+    "prosemirror-schema-list": "./vendor/prosemirror/prosemirror-schema-list.mjs",
+    "prosemirror-tables": "./vendor/prosemirror/prosemirror-tables.mjs",
+    "prosemirror-commands": "./vendor/prosemirror/prosemirror-commands.mjs",
+    "prosemirror-keymap": "./vendor/prosemirror/prosemirror-keymap.mjs",
+    "prosemirror-history": "./vendor/prosemirror/prosemirror-history.mjs",
+    "prosemirror-inputrules": "./vendor/prosemirror/prosemirror-inputrules.mjs",
+    "prosemirror-gapcursor": "./vendor/prosemirror/prosemirror-gapcursor.mjs",
+    "prosemirror-dropcursor": "./vendor/prosemirror/prosemirror-dropcursor.mjs",
+    "w3c-keyname": "./vendor/prosemirror/w3c-keyname.mjs",
+    "orderedmap": "./vendor/prosemirror/orderedmap.mjs",
+    "rope-sequence": "./vendor/prosemirror/rope-sequence.mjs"
+  }
+}
+</script>
+</head>
+<body>
+<div id="toolbar">
+  <strong>ProseMirror</strong>
+  <button id="btn-reload">Reload test document</button>
+  <button id="btn-huge">Load huge doc (150,000 blocks)</button>
+  <button id="btn-page">Load realistic page (200 blocks)</button>
+  <button id="btn-html">Dump HTML to console</button>
+  <span id="status"></span>
+</div>
+<div id="editor-host">
+  <div id="editor" aria-label="ProseMirror test document"></div>
+</div>
+
+<script type="module">
+import { Schema, DOMParser as PMDOMParser, DOMSerializer } from "prosemirror-model";
+import { EditorState } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+import { schema as basicSchema } from "prosemirror-schema-basic";
+import { addListNodes } from "prosemirror-schema-list";
+import { tableNodes, tableEditing, columnResizing, goToNextCell, fixTables } from "prosemirror-tables";
+import { baseKeymap } from "prosemirror-commands";
+import { keymap } from "prosemirror-keymap";
+import { history, undo, redo } from "prosemirror-history";
+import { gapCursor } from "prosemirror-gapcursor";
+import { dropCursor } from "prosemirror-dropcursor";
+import { TEST_DOCUMENT_HTML } from "./shared/test-document.js";
+import { buildHugeDocHtml } from "./shared/perf-doc.js";
+
+// Assembling the schema from THREE separate node-spec sources (basic +
+// list + tables) is itself a real Gate A data point: unlike Lexical, where
+// registering the same three concerns is three `nodes:[...]` array entries
+// plus three registerX(editor) calls, ProseMirror needs the node specs
+// merged into one Schema object before an EditorState can exist at all.
+const listNodes = addListNodes(basicSchema.spec.nodes, "paragraph block*", "block");
+const tblNodes = tableNodes({ tableGroup: "block", cellContent: "block+", cellAttributes: {} });
+const mySchema = new Schema({
+  nodes: listNodes.append(tblNodes),
+  marks: basicSchema.spec.marks,
+});
+
+// Note for Gate A/D: schema-basic's built-in "image" node is INLINE (group
+// "inline", like a character), not a block. Lexical has no built-in image
+// node at all and this spike's ImageNode (lexical-test.html) is a
+// deliberately block-level "void ElementNode". This is a real architectural
+// difference between the two libraries' default image handling, not a
+// spike artifact -- worth carrying into the written Gate A recommendation.
+
+function setStatus(text) { document.getElementById("status").textContent = text; }
+
+let view;
+
+function docFromHtml(html) {
+  const dom = new DOMParser().parseFromString(html, "text/html").body;
+  return PMDOMParser.fromSchema(mySchema).parse(dom);
+}
+
+function loadHtmlInto(html) {
+  const doc = docFromHtml(html);
+  const state = EditorState.create({
+    doc,
+    schema: mySchema,
+    plugins: [
+      history(),
+      keymap({ "Mod-z": undo, "Mod-y": redo, "Mod-Shift-z": redo }),
+      keymap(baseKeymap),
+      columnResizing(),
+      tableEditing(),
+      gapCursor(),
+      dropCursor(),
+    ],
+  });
+  if (view) {
+    view.updateState(state);
+  } else {
+    view = new EditorView(document.getElementById("editor"), { state });
+  }
+}
+
+function loadTestDocument() {
+  const t0 = performance.now();
+  loadHtmlInto(TEST_DOCUMENT_HTML);
+  const ms = performance.now() - t0;
+  setStatus(`Test document loaded in ${ms.toFixed(1)} ms`);
+}
+
+window.runLoadTiming = function (blockCount) {
+  const html = buildHugeDocHtml(blockCount);
+  const t0 = performance.now();
+  loadHtmlInto(html);
+  const ms = performance.now() - t0;
+  setStatus(`Loaded ${blockCount} blocks in ${ms.toFixed(1)} ms`);
+  return ms;
+};
+
+window.getHtmlOutput = function () {
+  const serializer = DOMSerializer.fromSchema(mySchema);
+  const fragment = serializer.serializeFragment(view.state.doc.content);
+  const div = document.createElement("div");
+  div.appendChild(fragment);
+  return div.innerHTML;
+};
+
+document.getElementById("btn-reload").addEventListener("click", loadTestDocument);
+document.getElementById("btn-huge").addEventListener("click", () => window.runLoadTiming(150000));
+document.getElementById("btn-page").addEventListener("click", () => window.runLoadTiming(200));
+document.getElementById("btn-html").addEventListener("click", () => console.log(window.getHtmlOutput()));
+
+loadTestDocument();
+</script>
+</body>
+</html>

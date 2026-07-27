@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Phase 12.4 -- named-style / footnote UIA mapping probe</title>
+<link rel="stylesheet" href="shared/style.css" />
+<style>
+  #instructions { margin: 8px 24px; max-width: 900px; }
+  /* Deliberately no visual styling keyed to these attributes/roles -- this
+     page tests whether ARIA/UIA machinery surfaces them, not whether they
+     look different. */
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <strong>Phase 12.4 -- named-style / footnote UIA probe (NEEDS REAL NVDA)</strong>
+  <button id="btn-uia-dump">Dump raw UIA properties for each probe element (console)</button>
+  <span id="status"></span>
+</div>
+<div id="instructions">
+  <p><strong>What this tests:</strong> two things Phase 11's generic HTML
+  spike did NOT confirm are free: (1) a named PARAGRAPH STYLE distinct from
+  semantic heading level -- e.g. "Quote" or a custom style name, the same
+  gap RichEdit's Phase 8b/8c work exists to close -- and (2) footnote/
+  annotation exposure (RichEdit's UIA provider used
+  <code>UIA_AnnotationTypesAttributeId</code>; the plausible HTML/ARIA
+  replacement is the DPUB-ARIA <code>doc-footnote</code>/<code>doc-noteref</code>
+  roles, unverified against NVDA until now).</p>
+  <p>Below are candidate markup approaches for each. <strong>With real NVDA
+  running</strong>, read through each one (arrow-key navigation, and NVDA's
+  own "report style" / "report annotations" settings if applicable) and note
+  which markup, if any, NVDA actually announces something extra for. This is
+  a probe, not a recommendation -- record whatever NVDA actually does,
+  including "nothing extra is announced for any of these."</p>
+</div>
+<div id="editor-host" style="top: 260px;">
+  <div id="editor" contenteditable="true" aria-label="Phase 12 UIA probe document">
+
+    <h2>Candidate 1: data-style-name attribute only (no ARIA role)</h2>
+    <p data-style-name="Quote">This paragraph has a plain data-style-name="Quote" attribute and nothing else. Likely announces as an ordinary paragraph.</p>
+
+    <h2>Candidate 2: ARIA role="note" + aria-label with style name</h2>
+    <p role="note" aria-label="Style: Quote">This paragraph uses role="note" with an aria-label carrying the style name.</p>
+
+    <h2>Candidate 3: native blockquote (control group, known-good baseline)</h2>
+    <blockquote>This is a real, semantic blockquote -- included as a baseline, since blockquote/"Quote" style mapping is already expected to work via native semantics, not a custom attribute.</blockquote>
+
+    <h2>Candidate 4: footnote via DPUB-ARIA doc-footnote / doc-noteref roles</h2>
+    <p>Body text with a footnote marker<a href="#fn1" role="doc-noteref" aria-describedby="fn1">1</a> right after this word.</p>
+    <p id="fn1" role="doc-footnote">This is the footnote body text, marked with role="doc-footnote".</p>
+
+    <h2>Candidate 5: footnote via plain superscript + title attribute (no ARIA)</h2>
+    <p>Body text with a plain marker<sup title="This is the footnote body text (via title attribute).">2</sup> right after this word.</p>
+
+    <h2>Candidate 6: footnote via aria-details</h2>
+    <p>Body text with a marker<sup id="fnref3" aria-details="fn3">3</sup> right after this word.</p>
+    <p id="fn3" role="note">This is the footnote body text, referenced via aria-details.</p>
+
+  </div>
+</div>
+
+<script type="module">
+function setStatus(text) { document.getElementById("status").textContent = text; }
+
+// Structural-only dump (NOT a substitute for real NVDA testing -- this can
+// only confirm the DOM/ARIA attributes exist as authored; it cannot confirm
+// what an actual screen reader announces, which is the whole point of this
+// probe).
+window.dumpUiaCandidates = function () {
+  const candidates = document.querySelectorAll("[data-style-name], [role='note'], blockquote, [role='doc-noteref'], [role='doc-footnote'], sup, [aria-details]");
+  const results = [];
+  candidates.forEach((el) => {
+    results.push({
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute("role"),
+      ariaLabel: el.getAttribute("aria-label"),
+      ariaDescribedby: el.getAttribute("aria-describedby"),
+      ariaDetails: el.getAttribute("aria-details"),
+      dataStyleName: el.getAttribute("data-style-name"),
+      text: el.textContent.trim().slice(0, 60),
+    });
+  });
+  console.table(results);
+  setStatus(`Dumped ${results.length} candidate elements to console (structural only -- real NVDA test still required).`);
+  return results;
+};
+
+document.getElementById("btn-uia-dump").addEventListener("click", () => window.dumpUiaCandidates());
+</script>
+</body>
+</html>
