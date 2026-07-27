@@ -67,6 +67,31 @@ public partial class App : Application
 
         base.OnStartup(e);
 
+        // Phase 14 throwaway verification harness (plan "cozy-sniffing-zephyr.md"):
+        // `ScanMaster.exe --editor-api-harness` runs EditorApiHarness instead of the normal
+        // app, so ScanMasterProseMirrorEditor's bridge can be verified independently of
+        // MainWindow. Deliberately checked before any other startup work.
+        if (Array.IndexOf(e.Args, "--editor-api-harness") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnLastWindowClose;
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await Editor.ProseMirror.EditorApiHarness.RunAndLogAsync();
+                }
+                catch (Exception ex)
+                {
+                    // EditorApiHarness.RunAsync already catches and logs its own InitializeAsync
+                    // failure; this is a last-resort net for anything else (e.g. a WebView2
+                    // teardown exception) so the harness process never dies with no trace.
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "scanmaster-editor-api-harness.log"), $"HARNESS CRASHED: {ex}\n");
+                }
+                Shutdown();
+            });
+            return;
+        }
+
         // Global "space typed" UIA notification for every TextBox / RichTextBox
         // in the app. See handler for rationale.
         EventManager.RegisterClassHandler(

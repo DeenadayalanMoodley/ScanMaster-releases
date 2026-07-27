@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>ScanMaster editor</title>
+<script type="importmap">
+{
+  "imports": {
+    "prosemirror-model": "./vendor/prosemirror/prosemirror-model.mjs",
+    "prosemirror-state": "./vendor/prosemirror/prosemirror-state.mjs",
+    "prosemirror-view": "./vendor/prosemirror/prosemirror-view.mjs",
+    "prosemirror-transform": "./vendor/prosemirror/prosemirror-transform.mjs",
+    "prosemirror-keymap": "./vendor/prosemirror/prosemirror-keymap.mjs",
+    "prosemirror-history": "./vendor/prosemirror/prosemirror-history.mjs",
+    "w3c-keyname": "./vendor/prosemirror/w3c-keyname.mjs",
+    "orderedmap": "./vendor/prosemirror/orderedmap.mjs",
+    "rope-sequence": "./vendor/prosemirror/rope-sequence.mjs"
+  }
+}
+</script>
+<style>
+  html, body { margin: 0; height: 100%; }
+  #editor-host { min-height: 100%; outline: none; }
+  #editor-host p, #editor-host h1, #editor-host h2, #editor-host h3,
+  #editor-host h4, #editor-host h5, #editor-host h6 { margin: 0 0 0.6em 0; }
+</style>
+</head>
+<body>
+<div id="editor-host" aria-label="Document editor"></div>
+<script type="module">
+  import "./editor-api.js";
+  // window.editorApi is now populated. C# calls window.editorApi.mount(...) once the
+  // WebView2 control's CoreWebView2 is ready, then everything else through ExecuteScriptAsync.
+  window.editorApi.mount(document.getElementById("editor-host"));
+  window.editorApiReady = true;
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage({ kind: "ready", payload: {} });
+  }
+</script>
+</body>
+</html>
