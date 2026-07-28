@@ -893,15 +893,27 @@ public partial class MainWindow : Window
     {
         var view = ActiveView;
         if (view is null) return;
-        if (view.IsContinuous)
+        try
         {
-            bool isOn = richEditCurrent(view.NativeEditor.GetSelectionFormatting()) ?? false;
-            richEditApply(!isOn);
+            if (view.IsContinuous)
+            {
+                bool isOn = richEditCurrent(view.NativeEditor.GetSelectionFormatting()) ?? false;
+                richEditApply(!isOn);
+            }
+            else
+            {
+                var fmt = await view.ProseMirrorEditor.GetSelectionFormattingAsync();
+                await proseMirrorApply(!proseMirrorCurrent(fmt));
+            }
         }
-        else
+        catch (Exception ex)
         {
-            var fmt = await view.ProseMirrorEditor.GetSelectionFormattingAsync();
-            await proseMirrorApply(!proseMirrorCurrent(fmt));
+            // Deliberately swallowed, not shown to the user: an unhandled
+            // exception here (async void -- no caller can catch it) would
+            // crash the whole app over a single formatting toggle, the same
+            // class of bug just fixed in SaveModel/ShowSplitAndConvert for
+            // the higher-stakes save path. Logged so it's still diagnosable.
+            AppLogger.Warn("Editor", "ToggleEditorFormat failed: {0}", ex.Message);
         }
     }
 
@@ -915,8 +927,16 @@ public partial class MainWindow : Window
     {
         var view = ActiveView;
         if (view is null) return;
-        if (view.IsContinuous) richEditAction(view.NativeEditor);
-        else await proseMirrorAction(view.ProseMirrorEditor);
+        try
+        {
+            if (view.IsContinuous) richEditAction(view.NativeEditor);
+            else await proseMirrorAction(view.ProseMirrorEditor);
+        }
+        catch (Exception ex)
+        {
+            // Same rationale as ToggleEditorFormat's catch above.
+            AppLogger.Warn("Editor", "RouteEditCommand failed: {0}", ex.Message);
+        }
     }
 
     /// <summary>Phase 6: the current caret's style name from the active
@@ -1521,8 +1541,20 @@ public partial class MainWindow : Window
             return;
         }
         // Flush the current visible page to DOM so the splitter sees the
-        // user's latest edits (matches the ExportAs pattern).
-        if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
+        // user's latest edits (matches the ExportAs pattern). Wrapped in
+        // try/catch same as SaveModel's own fix -- an unhandled exception in
+        // an async void method (this one) can't be caught by any caller and
+        // would otherwise crash the whole app.
+        try
+        {
+            if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not read the current page's edits:\n{ex.Message}",
+                "Split and Convert", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
         var dlg = new SplitAndConvertDialog(model.Dom, model.Title, _prefs) { Owner = this };
         dlg.ShowDialog();
     }
@@ -1535,12 +1567,20 @@ public partial class MainWindow : Window
 
         AppLogger.Info("Save", "Saving: {0}", path);
 
-        // Flush current editor content into the DOM first
-        if (ActiveView is { } view) await FlushActiveEditorToDomAsync(model, view);
-
         var ext = Path.GetExtension(path).ToLowerInvariant();
         try
         {
+            // Flush current editor content into the DOM first. Real bug fixed
+            // here: this await used to sit OUTSIDE this try/catch (before the
+            // block even started), so any exception during ProseMirror
+            // extraction was unhandled inside this async void method --
+            // crashing the whole app instead of showing the Save Error
+            // dialog every other failure path already gets. async void's
+            // exceptions can't be caught by a caller either, unlike a
+            // Task-returning method, so this method's OWN try/catch is the
+            // only place that can ever catch it.
+            if (ActiveView is { } view) await FlushActiveEditorToDomAsync(model, view);
+
             if (ext == ".smdx")
             {
                 // Native format — update the model's path and dirty state
@@ -2880,8 +2920,19 @@ public partial class MainWindow : Window
         var model = ActiveModel;
         if (model is null) return;
 
-        // Flush the current page into the DOM so the export sees the latest edits.
-        if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
+        // Flush the current page into the DOM so the export sees the latest
+        // edits. Same async-void-crashes-the-app fix as SaveModel/
+        // ShowSplitAndConvert.
+        try
+        {
+            if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not read the current page's edits:\n{ex.Message}",
+                "Save as Audio", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
 
         var dlg = new AudioExportDialog(_speech, _prefs) { Owner = this };
         if (dlg.ShowDialog() != true || dlg.Result is null) return;

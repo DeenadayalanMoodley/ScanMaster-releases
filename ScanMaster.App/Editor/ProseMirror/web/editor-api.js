@@ -25,6 +25,8 @@ import { Schema, Node } from "./vendor/prosemirror/prosemirror-model.mjs";
 import { EditorState, TextSelection, Plugin } from "./vendor/prosemirror/prosemirror-state.mjs";
 import { EditorView } from "./vendor/prosemirror/prosemirror-view.mjs";
 import { history, undo, redo } from "./vendor/prosemirror/prosemirror-history.mjs";
+import { keymap } from "./vendor/prosemirror/prosemirror-keymap.mjs";
+import { baseKeymap, toggleMark } from "./vendor/prosemirror/prosemirror-commands.mjs";
 
 // ---------------------------------------------------------------------------
 // Schema (production - mirrors ProseMirrorDocMapper.cs's node/mark catalog)
@@ -228,13 +230,35 @@ const autocorrectPlugin = new Plugin({
   },
 });
 
+// Real bug found via real usage, not caught by the Phase 14/15 harness
+// (which drives every operation directly through window.editorApi.*, never
+// through actual browser keystrokes): NO keymap plugin existed at all, so
+// Ctrl+Z/Y (undo/redo), Ctrl+B/I/U (bold/italic/underline), and ProseMirror's
+// own baseKeymap (Enter/Backspace/Delete block-boundary behavior, Mod-a
+// select-all, etc.) never reached ProseMirror's transaction pipeline via the
+// keyboard -- basic character insertion still worked (EditorView's own
+// input handling doesn't need a keymap), which is why "typing works fine"
+// masked this gap. Reported by the user as "undo and bold does not work"
+// after Phase 18 Tier 1 wired real keyboard interaction into the app for
+// the first time; the throwaway harness's window.editorApi.undo()/
+// setSelectionBold() calls (which DID work, and still pass 44/44) bypass
+// the keymap entirely, so this was invisible to every automated check.
+const editorKeymap = keymap({
+  "Mod-z": undo,
+  "Mod-y": redo,
+  "Mod-Shift-z": redo,
+  "Mod-b": toggleMark(schema.marks.bold),
+  "Mod-i": toggleMark(schema.marks.italic),
+  "Mod-u": toggleMark(schema.marks.underline),
+});
+
 function emptyDoc() {
   const region = (type) => schema.nodes[type].create(null, schema.nodes.paragraph.create(null, null));
   const page = schema.nodes.page.create(null, [region("header"), region("body"), region("footer")]);
   return schema.nodes.doc.create(null, [page]);
 }
 
-let state = EditorState.create({ schema, doc: emptyDoc(), plugins: [history(), autocorrectPlugin] });
+let state = EditorState.create({ schema, doc: emptyDoc(), plugins: [history(), editorKeymap, keymap(baseKeymap), autocorrectPlugin] });
 
 function applyTr(tr) {
   const result = state.applyTransaction(tr);
@@ -368,7 +392,7 @@ window.editorApi = {
 
   // -- document load/extract (Phase 13 mapper JSON in, mapper JSON out) --
   loadDocument(docJson) {
-    state = EditorState.create({ schema, doc: Node.fromJSON(schema, docJson), plugins: [history(), autocorrectPlugin] });
+    state = EditorState.create({ schema, doc: Node.fromJSON(schema, docJson), plugins: [history(), editorKeymap, keymap(baseKeymap), autocorrectPlugin] });
     if (view) view.updateState(state);
     dirty = false;
   },
