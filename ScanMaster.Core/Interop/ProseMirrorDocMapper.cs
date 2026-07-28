@@ -350,7 +350,7 @@ public static class ProseMirrorDocMapper
         };
 
         var docNode = json["doc"]!.AsObject();
-        foreach (var pageNode in docNode["content"]!.AsArray())
+        foreach (var pageNode in ContentArray(docNode))
             document.Pages.Add(PageFromJson(pageNode!.AsObject()));
 
         return document;
@@ -424,14 +424,24 @@ public static class ProseMirrorDocMapper
             {
                 Id = (string?)o["id"] ?? string.Empty,
                 Kind = (string?)o["kind"] ?? "footnote",
-                Runs = RunsFromJson(o["content"]!.AsArray()),
+                Runs = RunsFromJson(ContentArray(o)),
             };
         }).ToList();
+
+    // Phase 17 fix: ProseMirror's Node.toJSON() (prosemirror-model.mjs: `if (this.content.size)
+    // obj.content = ...`) OMITS the "content" key entirely for any node with zero children --
+    // not scale-specific, this is the ordinary shape for an empty header/footer, an empty
+    // paragraph, etc. Every site below that reads "content" back out must treat a missing key
+    // as an empty array, not assume it's always present -- caught via a Phase 17 perf-harness
+    // crash on a document with no Header/Footer content (NullReferenceException on
+    // header["content"]!.AsArray()), not by the Phase 13-15 test suites, whose sample documents
+    // always happened to populate Header/Footer, masking the gap.
+    private static JsonArray ContentArray(JsonObject node) => node["content"] as JsonArray ?? new JsonArray();
 
     private static Page PageFromJson(JsonObject p)
     {
         var attrs = p["attrs"]!.AsObject();
-        var content = p["content"]!.AsArray();
+        var content = ContentArray(p);
         var header = content.First(n => (string)n!["type"]! == "header")!.AsObject();
         var body = content.First(n => (string)n!["type"]! == "body")!.AsObject();
         var footer = content.First(n => (string)n!["type"]! == "footer")!.AsObject();
@@ -446,9 +456,9 @@ public static class ProseMirrorDocMapper
             ImageAlt = (string?)attrs["imageAlt"],
             Lang = (string?)attrs["lang"],
             Direction = (string?)attrs["dir"],
-            Header = BlocksFromJson(header["content"]!.AsArray()),
-            Blocks = BlocksFromJson(body["content"]!.AsArray()),
-            Footer = BlocksFromJson(footer["content"]!.AsArray()),
+            Header = BlocksFromJson(ContentArray(header)),
+            Blocks = BlocksFromJson(ContentArray(body)),
+            Footer = BlocksFromJson(ContentArray(footer)),
         };
     }
 
@@ -465,7 +475,7 @@ public static class ProseMirrorDocMapper
             var typeName = (string)obj["type"]!;
             if (typeName is "bullet_list" or "ordered_list")
             {
-                foreach (var itemNode in obj["content"]!.AsArray())
+                foreach (var itemNode in ContentArray(obj))
                     result.Add(BlockFromJson(itemNode!.AsObject()));
             }
             else
@@ -506,7 +516,7 @@ public static class ProseMirrorDocMapper
                     IsOrdered = (bool?)attrs["ordered"] ?? false,
                     ListStyle = (string?)attrs["listStyle"] ?? "bullet",
                     ListStart = (int?)attrs["listStart"] ?? 1,
-                    Runs = RunsFromJson(node["content"]!.AsArray()),
+                    Runs = RunsFromJson(ContentArray(node)),
                 };
                 break;
 
@@ -521,7 +531,7 @@ public static class ProseMirrorDocMapper
                 break;
 
             case BlockType.Table:
-                block = block with { TableRows = TableRowsFromJson(node["content"]!.AsArray()) };
+                block = block with { TableRows = TableRowsFromJson(ContentArray(node)) };
                 break;
 
             case BlockType.Break:
@@ -529,7 +539,7 @@ public static class ProseMirrorDocMapper
                 break;
 
             default:
-                block = block with { Runs = RunsFromJson(node["content"]!.AsArray()) };
+                block = block with { Runs = RunsFromJson(ContentArray(node)) };
                 break;
         }
 
@@ -537,8 +547,8 @@ public static class ProseMirrorDocMapper
     }
 
     private static List<List<List<Block>>> TableRowsFromJson(JsonArray rows) =>
-        rows.Select(row => row!.AsObject()["content"]!.AsArray()
-                .Select(cell => BlocksFromJson(cell!.AsObject()["content"]!.AsArray()))
+        rows.Select(row => ContentArray(row!.AsObject())
+                .Select(cell => BlocksFromJson(ContentArray(cell!.AsObject())))
                 .ToList())
             .ToList();
 

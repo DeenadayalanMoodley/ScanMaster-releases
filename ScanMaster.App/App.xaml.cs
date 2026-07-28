@@ -103,6 +103,28 @@ public partial class App : Application
             return;
         }
 
+        // Phase 17 performance harness (plan "cozy-sniffing-zephyr.md"): `ScanMaster.exe
+        // --editor-perf-harness` re-runs Phase 11's 150,000-block measurement against the
+        // real production mapper/schema. Automated, no human needed -- auto-closes like
+        // --editor-api-harness, unlike Phase 16's persistent NVDA-sweep harness.
+        if (Array.IndexOf(e.Args, "--editor-perf-harness") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnLastWindowClose;
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await Editor.ProseMirror.EditorPerfHarness.RunAndLogAsync();
+                }
+                catch (Exception ex)
+                {
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "scanmaster-editor-perf-harness.log"), $"HARNESS CRASHED: {ex}\n");
+                }
+                Shutdown();
+            });
+            return;
+        }
+
         // Global "space typed" UIA notification for every TextBox / RichTextBox
         // in the app. See handler for rationale.
         EventManager.RegisterClassHandler(

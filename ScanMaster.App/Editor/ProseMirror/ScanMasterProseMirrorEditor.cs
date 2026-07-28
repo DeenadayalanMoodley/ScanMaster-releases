@@ -122,6 +122,21 @@ public sealed class ScanMasterProseMirrorEditor : UserControl
         await InvokeVoidAsync($"window.editorApi.loadDocument({json})");
     }
 
+    /// <summary>Phase 17 diagnostic only: same as LoadDocumentAsync but returns how long the
+    /// C#-side ProseMirrorDocMapper.ToJson + ToJsonString call took, separately from the
+    /// ExecuteScriptAsync call, so a slow LoadDocumentAsync can be attributed to C# serialization
+    /// vs. the WebView2 IPC transfer + JS-side Node.fromJSON/render. Not part of the production
+    /// API surface.</summary>
+    internal async Task<(long SerializeMs, long ExecuteMs)> DebugLoadDocumentTimedAsync(Document document)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var json = ProseMirrorDocMapper.ToJson(document)["doc"]!.ToJsonString();
+        var serializeMs = sw.ElapsedMilliseconds;
+        sw.Restart();
+        await InvokeVoidAsync($"window.editorApi.loadDocument({json})");
+        return (serializeMs, sw.ElapsedMilliseconds);
+    }
+
     /// <summary>Extracts the live editor content back into a Document. Metadata, page
     /// layout, styles, and notes -- side data the ProseMirror doc tree itself doesn't
     /// carry -- are taken from <paramref name="metadataSource"/> (typically the Document
@@ -137,6 +152,28 @@ public sealed class ScanMasterProseMirrorEditor : UserControl
         var wrapper = ProseMirrorDocMapper.ToJson(metadataSource);
         wrapper["doc"] = JsonNode.Parse(inner);
         return ProseMirrorDocMapper.FromJson(wrapper);
+    }
+
+    /// <summary>Phase 17 diagnostic only: returns the raw, still-double-encoded JSON.stringify()
+    /// result from extractDocument() (i.e. docJson, before the double-decode ExtractDocumentAsync
+    /// performs), so callers can inspect length/shape without going through the mapper. Not part
+    /// of the ~55-member production API surface -- exists purely to diagnose a Phase 17 finding.</summary>
+    internal Task<string> DebugGetRawExtractedJsonAsync() => RawAsync("JSON.stringify(window.editorApi.extractDocument())");
+
+    /// <summary>Phase 17 diagnostic only: same as ExtractDocumentAsync but splits ExecuteScriptAsync
+    /// (JS-side extractDocument() + JSON.stringify() + IPC transfer) from C#-side JsonNode.Parse +
+    /// ProseMirrorDocMapper.FromJson, so a slow ExtractDocumentAsync can be attributed correctly.</summary>
+    internal async Task<(long ExecuteMs, long ParseMs, Document Document)> DebugExtractDocumentTimedAsync(Document metadataSource)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var docJson = await RawAsync("JSON.stringify(window.editorApi.extractDocument())");
+        var executeMs = sw.ElapsedMilliseconds;
+        sw.Restart();
+        var inner = JsonSerializer.Deserialize<string>(docJson)!;
+        var wrapper = ProseMirrorDocMapper.ToJson(metadataSource);
+        wrapper["doc"] = JsonNode.Parse(inner);
+        var document = ProseMirrorDocMapper.FromJson(wrapper);
+        return (executeMs, sw.ElapsedMilliseconds, document);
     }
 
     // -----------------------------------------------------------------

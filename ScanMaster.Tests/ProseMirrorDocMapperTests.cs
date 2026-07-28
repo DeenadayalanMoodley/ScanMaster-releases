@@ -353,6 +353,42 @@ public class ProseMirrorDocMapperTests
         Assert.Equal("Highlight", reloaded.Pages[0].Blocks[0].Runs[0].CharStyle);
     }
 
+    [Fact]
+    public void RoundTrip_EmptyHeaderFooterAndParagraph_DoesNotThrow()
+    {
+        // Phase 17 regression test: ProseMirror's Node.toJSON() omits the "content" key
+        // entirely for any node with zero children (prosemirror-model.mjs: `if (this.content.size)
+        // obj.content = ...`), so an empty Header/Footer (the common case -- most pages don't
+        // have one) or an empty paragraph produces JSON with no "content" key at all, not an
+        // empty array. Caught via a real crash in EditorPerfHarness's 150,000-block test (which,
+        // unlike every earlier Phase 13-15 test document, didn't set Header/Footer) -- this test
+        // reproduces the same shape at unit-test scale so it can't regress silently again.
+        var doc = new Document
+        {
+            Pages = new()
+            {
+                new Page
+                {
+                    Number = 1,
+                    // Header/Footer deliberately left as their default empty List<Block>.
+                    Blocks = new()
+                    {
+                        new Block { BlockKind = BlockType.Paragraph, Runs = new() }, // empty paragraph
+                        new Block { BlockKind = BlockType.Paragraph, Runs = new() { new Run { Text = "Real text" } } },
+                    },
+                },
+            },
+        };
+
+        var reloaded = RoundTrip(doc);
+
+        Assert.Empty(reloaded.Pages[0].Header);
+        Assert.Empty(reloaded.Pages[0].Footer);
+        Assert.Equal(2, reloaded.Pages[0].Blocks.Count);
+        Assert.Empty(reloaded.Pages[0].Blocks[0].Runs);
+        Assert.Equal("Real text", reloaded.Pages[0].Blocks[1].Runs[0].Text);
+    }
+
     private static Document RoundTrip(Document doc)
     {
         var json = ProseMirrorDocMapper.ToJson(doc);
