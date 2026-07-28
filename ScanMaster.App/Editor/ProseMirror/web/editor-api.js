@@ -129,9 +129,26 @@ export const schema = new Schema({
       toDOM: (m) => ["span", { "data-style-name": m.attrs.name }, 0],
       parseDOM: [{ tag: "span[data-style-name]", getAttrs: (dom) => ({ name: dom.getAttribute("data-style-name") }) }],
     },
+    // Phase 12.4 (real NVDA test) found role="doc-noteref" on the in-text
+    // marker DOES get announced usefully; a bare data-* span (the original
+    // Phase 13/14 version of this mark) does not. Applying that fix here.
+    //
+    // NOT fully closed: 12.4's winning design was the COMBINATION of
+    // doc-noteref (marker) + aria-details (marker -> destination) +
+    // doc-footnote (destination). aria-details needs a real in-document
+    // element id to point at, but Document.Notes is stored as document-level
+    // side-data (see ProseMirrorDocMapper.NotesToJson), not as inline nodes
+    // in this schema -- there is currently no rendered footnote-body element
+    // anywhere in the ProseMirror doc for aria-details/doc-footnote to
+    // target. Whether footnote bodies should become real inline/end-of-doc
+    // nodes (enabling the full combo) or stay as side-data with footnotes
+    // shown in a separate WPF-side panel (a different, still-open
+    // accessibility design of its own) is a real decision for Phase 16/18,
+    // not resolved by this change -- flagging rather than silently leaving
+    // it as "done."
     note_ref: {
       attrs: { noteId: {} },
-      toDOM: (m) => ["span", { "data-note-ref": m.attrs.noteId }, 0],
+      toDOM: (m) => ["span", { "data-note-ref": m.attrs.noteId, role: "doc-noteref" }, 0],
       parseDOM: [{ tag: "span[data-note-ref]", getAttrs: (dom) => ({ noteId: dom.getAttribute("data-note-ref") }) }],
     },
     locale: { attrs: { lang: { default: null }, dir: { default: null } }, toDOM: (m) => ["span", { lang: m.attrs.lang, dir: m.attrs.dir }, 0] },

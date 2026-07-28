@@ -340,31 +340,46 @@ being probed): a bare `data-style-name` attribute, `role="note"` +
 Structural dump done (via "Dump raw UIA properties" button — confirms all
 six candidates' DOM/ARIA attributes are authored as intended).
 
-**Result, tested with real NVDA (2026-07-27):**
+**Result, tested with real NVDA (2026-07-27, corrected 2026-07-27 — see
+correction note below):**
 
 | Candidate | Markup | NVDA announcement |
 |---|---|---|
 | A | bare `data-style-name="Quote"` | Plain paragraph text, nothing extra |
 | B | `role="note"` + `aria-label` carrying style name | Plain paragraph text, nothing extra |
-| C | native `<blockquote>` (baseline) | Plain paragraph text, nothing extra |
+| C | native `<blockquote>` (baseline) | **"block quote"** announced before its text |
 | D | DPUB-ARIA `doc-noteref` marker → `doc-footnote` destination | Marker: plain "link, 1", no special role. Destination paragraph: **"footnote"** announced before its text |
 | E | plain `<sup title="...">` | Marker character read as plain text ("2"), no superscript role, `title` never spoken |
 | F | `aria-details` linking marker to footnote paragraph | **"has details"** announced before the marker ("3"), then reads through into the linked footnote text |
 
+**Correction (2026-07-27):** the original NVDA pass recorded here had
+Candidate C (native `<blockquote>`) as a "no," matching A/B. A follow-up
+NVDA re-test found this was wrong — NVDA actually announces "block quote"
+correctly, straight from the real NVDA speech log: `block quote    This is
+a real, semantic blockquote...`. This was caught specifically because the
+retest was cross-checked against the actual speech log text rather than a
+remembered pass/fail, per this project's standing rule to verify one layer
+deeper before trusting a screen-reader claim. The table and verdict below
+are corrected accordingly; A and B remain "no" (unchanged, re-confirmed).
+
 **Verdict, two independent findings:**
 
-- **Named-style exposure (A/B/C) is a "no."** None of the three candidates
-  tested — not even a bare `role="note"`+`aria-label`, and surprisingly not
-  even the native `<blockquote>` baseline — produce any NVDA announcement
-  beyond plain paragraph text. This is a real negative result, not a markup
-  bug (structural dump confirmed all three are authored correctly). Per the
-  plan's go/no-go framing, named-style announcement **needs a fallback
-  design** for Phase 13 — candidates to evaluate then: a visually-hidden
-  text label prefix actually inserted into the DOM (guaranteed to be read,
-  at the cost of being real document content), or accepting this as a
+- **Generic markup for named-style exposure (A/B) is a "no"; native
+  semantic elements (C) are a "yes."** Neither a bare `data-*` attribute
+  nor `role="note"`+`aria-label` produce any NVDA announcement beyond
+  plain paragraph text — that finding stands. But native `<blockquote>`
+  DOES get announced ("block quote"), which is actually good news for
+  Phase 13: it confirms the general strategy of **mapping known named
+  styles onto real native HTML elements where one exists** (Quote →
+  `<blockquote>`) works with zero custom code. The real, narrower gap is
+  **arbitrary/custom style names that have no native HTML element to map
+  onto** — those still need a fallback design (a visually-hidden text
+  label prefix actually inserted into the DOM, or accepting this as a
   known gap matching native RichEdit's own hard-won, still-incomplete
-  named-style story (see [[v2-15-45-style-announcement-regression]] /
-  [[v2-15-47-style-notification-comboEnter-wordcount]]).
+  named-style story, see [[v2-15-45-style-announcement-regression]] /
+  [[v2-15-47-style-notification-comboEnter-wordcount]]) — carry that
+  narrower, corrected framing into Phase 13, not "named styles don't work
+  at all."
 - **Footnote exposure (D/F) is a "yes," and the two candidates are
   complementary, not competing.** `role="doc-footnote"` on the destination
   paragraph is the only tested markup that gets its own spoken role
@@ -379,9 +394,10 @@ six candidates' DOM/ARIA attributes are authored as intended).
   independently-verified pieces rather than one directly-tested candidate.
 
 **Gate closed:** footnotes have a clear, NVDA-verified path. Named styles
-do not — carry the fallback-design decision into Phase 13 explicitly,
-per the plan's rule against letting an unresolved "no" here get silently
-carried forward.
+have a clear path for the subset that map onto native HTML elements;
+arbitrary custom style names remain an open gap — carry that specific,
+narrower framing into Phase 13, per the plan's rule against letting an
+unresolved "no" here get silently carried forward or overstated.
 
 ### Go/no-go status — ALL FOUR CLOSED (2026-07-27)
 
