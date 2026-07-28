@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -10,6 +11,7 @@ using System.Windows.Media.Imaging;
 using ScanMaster.Core;
 using ScanMaster.Core.Dom;
 using DomPage = ScanMaster.Core.Dom.Page;
+using ProseMirrorEditorControl = ScanMaster.App.Editor.ProseMirror.ScanMasterProseMirrorEditor;
 
 namespace ScanMaster.App.Views;
 
@@ -38,6 +40,40 @@ public partial class DocumentView : UserControl
     /// was removed entirely; both single-page and continuous view modes
     /// render through this control).</summary>
     public Editor.RichEdit.ScanMasterRichEditBox NativeEditor => DocEditorNative;
+
+    /// <summary>Phase 18 Tier 1: the new WebView2/ProseMirror editor. Only
+    /// authoritative for content when <see cref="IsContinuous"/> is false --
+    /// continuous mode still edits through <see cref="NativeEditor"/> until a
+    /// later tier ports it too (deliberate, scoped deviation from the plan's
+    /// "NativeEditor repointed at the new editor" wording -- doing that in
+    /// one pass would require every one of MainWindow.xaml.cs's ~94
+    /// NativeEditor call sites to convert to async simultaneously; tiering
+    /// single-page mode first mirrors exactly how the original RichEdit
+    /// migration's own Phase 6 landed continuous-mode wiring incrementally).</summary>
+    public ProseMirrorEditorControl ProseMirrorEditor => DocEditorProseMirror;
+
+    /// <summary>True when the currently active view mode edits through
+    /// <see cref="ProseMirrorEditor"/> rather than <see cref="NativeEditor"/>.</summary>
+    public bool UsesProseMirror => !_continuous;
+
+    private Task? _proseMirrorInitTask;
+
+    /// <summary>Awaits (and caches) WebView2/editor-api.js startup. Must
+    /// complete before any ProseMirrorEditor method is called -- unlike
+    /// ScanMasterRichEditBox's synchronous HwndHost.BuildWindowCore, this is
+    /// genuinely async (CoreWebView2Environment creation + navigation).</summary>
+    private Task EnsureProseMirrorReadyAsync() => _proseMirrorInitTask ??= DocEditorProseMirror.InitializeAsync();
+
+    // Chains background load/save operations so they never overlap on the
+    // same WebView2 instance (two concurrent LoadDocumentAsync/
+    // ExtractDocumentAsync calls racing would corrupt whichever finishes
+    // second). Callers that need the operation's result to actually be
+    // visible before proceeding (Save, Export, tab close) must use the
+    // *Async methods directly and await them -- this field only sequences
+    // the fire-and-forget synchronous-signature callers (LoadCurrentPage,
+    // SaveCurrentPage) that the ~30 existing MainWindow.xaml.cs call sites
+    // still use unchanged.
+    private Task _pendingEditorOp = Task.CompletedTask;
 
     public int CurrentPageIndex           => _currentPageIndex;
     public bool IsContinuous              => _continuous;
@@ -139,10 +175,13 @@ public partial class DocumentView : UserControl
         Loaded += DocumentView_Loaded;
     }
 
-    private void DocumentView_Loaded(object sender, RoutedEventArgs e)
+    private async void DocumentView_Loaded(object sender, RoutedEventArgs e)
     {
         Loaded -= DocumentView_Loaded;
-        LoadCurrentPage();
+        // Calls the real async method directly (not the fire-and-forget
+        // LoadCurrentPage() wrapper) since this is the one call site with no
+        // pre-existing synchronous caller to stay compatible with.
+        await LoadCurrentPageAsync();
     }
 
     // -----------------------------------------------------------------
@@ -219,10 +258,30 @@ public partial class DocumentView : UserControl
 
     private void SetActiveEditorVisibility()
     {
-        DocEditorNative.Visibility = _showText ? Visibility.Visible : Visibility.Collapsed;
+        DocEditorNative.Visibility = _showText && _continuous ? Visibility.Visible : Visibility.Collapsed;
+        DocEditorProseMirror.Visibility = _showText && !_continuous ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>Fire-and-forget wrapper kept for the ~30 existing
+    /// MainWindow.xaml.cs call sites that call this synchronously and don't
+    /// need to await the result (page navigation, PDF append/import).
+    /// Chained through <see cref="_pendingEditorOp"/> so overlapping calls
+    /// don't race the same WebView2 instance. Callers that DO need the load
+    /// to have actually completed before proceeding should await
+    /// <see cref="LoadCurrentPageAsync"/> directly instead.</summary>
     public void LoadCurrentPage()
+    {
+        _pendingEditorOp = LoadCurrentPageChainedAsync();
+    }
+
+    private async Task LoadCurrentPageChainedAsync()
+    {
+        var previous = _pendingEditorOp;
+        try { await previous; } catch { /* a prior operation's own failure is its concern, not this one's */ }
+        await LoadCurrentPageAsync();
+    }
+
+    public async Task LoadCurrentPageAsync()
     {
         IsLoadingPage = true;
         try
@@ -237,7 +296,13 @@ public partial class DocumentView : UserControl
 
             if (_model.Dom.Pages.Count == 0) return;
             var page = _model.Dom.Pages[_currentPageIndex];
-            DocEditorNative.LoadPage(page, _model.Dom.ImageData);
+            await EnsureProseMirrorReadyAsync();
+            // A single-page Document wraps the one page so Metadata/PageLayout/
+            // Styles/Notes (document-level side data the mapper needs) stay
+            // correct -- ProseMirrorDocMapper only carries Pages through the
+            // live doc tree itself.
+            var singlePageDoc = _model.Dom with { Pages = new List<DomPage> { page } };
+            await DocEditorProseMirror.LoadDocumentAsync(singlePageDoc);
             LoadPageImage(page);
             RefreshNotesPanel();
         }
@@ -247,30 +312,64 @@ public partial class DocumentView : UserControl
         }
     }
 
+    /// <summary>Fire-and-forget wrapper, same rationale as
+    /// <see cref="LoadCurrentPage"/>. Save/Export/tab-close call
+    /// <see cref="SaveCurrentPageAsync"/> directly instead, since those
+    /// callers read <c>Model.Dom</c> immediately afterward and a
+    /// fire-and-forget save could still be in flight.</summary>
+    public void SaveCurrentPage()
+    {
+        _pendingEditorOp = SaveCurrentPageChainedAsync();
+    }
+
+    private async Task SaveCurrentPageChainedAsync()
+    {
+        var previous = _pendingEditorOp;
+        try { await previous; } catch { /* a prior operation's own failure is its concern, not this one's */ }
+        await SaveCurrentPageAsync();
+    }
+
     /// <summary>Extracts and saves the current page (single-page mode) or the
     /// whole document (continuous mode, via <see cref="SaveContinuousView"/>)
     /// back into the DOM model.</summary>
-    public void SaveCurrentPage()
+    public async Task SaveCurrentPageAsync()
     {
         if (_continuous) { SaveContinuousView(); return; }
         if (_model.Dom.Pages.Count == 0) return;
-        // Real bug fixed here (Tier 2, found while wiring InsertImageAtCaret):
-        // this used the ExtractPage(int) overload with no imageData out-param,
-        // so any image inserted into the live document (Insert Image, or any
-        // future live-insert feature) would extract fine in memory but its
-        // bytes would never make it into model.Dom.ImageData -- a silent
-        // "image looks fine until you save and reopen" data-loss bug.
-        var extractedPage = DocEditorNative.ExtractPage(out var imageData, _currentPageIndex + 1);
+        await EnsureProseMirrorReadyAsync();
+        // Tier 1 scope note: images aren't wired through ProseMirrorEditor
+        // yet (that's Tier 2 -- InsertImageAtCaretAsync exists but nothing
+        // calls it from MainWindow's Insert Image command in single-page
+        // mode today), so unlike the RichEdit path's imageData out-param
+        // merge, ImageData is carried forward unchanged here rather than
+        // replaced with the extracted (currently always-empty) dictionary --
+        // ProseMirrorDocMapper doesn't round-trip Document.ImageData at all
+        // (confirmed while fixing the Phase 17 content-array bug: it isn't
+        // part of ToJson's wrapper), so extractedDoc.ImageData is never
+        // populated regardless.
+        var metadataSource = _model.Dom with { Pages = new List<DomPage> { _model.Dom.Pages[_currentPageIndex] } };
+        var extractedDoc = await DocEditorProseMirror.ExtractDocumentAsync(metadataSource);
+        var extractedPage = extractedDoc.Pages[0];
         var pages = new List<DomPage>(_model.Dom.Pages) { [_currentPageIndex] = extractedPage };
-        var mergedImageData = new Dictionary<string, byte[]>(_model.Dom.ImageData);
-        foreach (var (key, bytes) in imageData) mergedImageData[key] = bytes;
         // Preserve the existing dirty state: ReplaceDocument clears dirty, so
         // if the model was already dirty (user typed something) we restore that.
         // We do NOT unconditionally MarkDirty here — page navigation alone must
         // not dirty a document the user has not edited.
         bool wasDirty = _model.IsDirty;
-        _model.ReplaceDocument(_model.Dom with { Pages = pages, ImageData = mergedImageData });
+        _model.ReplaceDocument(_model.Dom with { Pages = pages });
         if (wasDirty) _model.MarkDirty();
+    }
+
+    /// <summary>Applies the live-spellcheck and autocorrect-rules settings
+    /// once the ProseMirror editor is actually ready -- called fire-and-forget
+    /// from MainWindow.AddTab, which (unlike RichEdit's synchronous
+    /// HwndHost.BuildWindowCore) can't just set these properties immediately
+    /// after construction.</summary>
+    public async Task ConfigureProseMirrorEditorAsync(bool liveSpellCheck, IReadOnlyDictionary<string, string>? autocorrectRules)
+    {
+        await EnsureProseMirrorReadyAsync();
+        await DocEditorProseMirror.SetLiveSpellCheckAsync(liveSpellCheck);
+        await DocEditorProseMirror.SetAutocorrectRulesAsync(autocorrectRules ?? new Dictionary<string, string>());
     }
 
     // -----------------------------------------------------------------
@@ -303,7 +402,20 @@ public partial class DocumentView : UserControl
     // that WPF dispatches synchronously after command handlers complete.
     public void FocusEditor()
         => Dispatcher.BeginInvoke(
-            new Action(() => { if (_showText) DocEditorNative.Focus(); }),
+            new Action(() =>
+            {
+                if (!_showText) return;
+                if (_continuous) { DocEditorNative.Focus(); return; }
+                // Two-step, same shape as RichEdit's own Phase 0/1 focus fix:
+                // WPF-level .Focus() first (so IsKeyboardFocusWithin-based
+                // heuristics elsewhere see the right element), then push real
+                // focus into the hosted WebView2 content -- fire-and-forget
+                // since FocusEditor's own signature stays synchronous for its
+                // ~15 existing callers.
+                DocEditorProseMirror.Focus();
+                if (_proseMirrorInitTask is { IsCompletedSuccessfully: true })
+                    _ = DocEditorProseMirror.FocusNativeAsync();
+            }),
             System.Windows.Threading.DispatcherPriority.Input);
 
     /// <summary>Extracts the whole document back from the native editor's

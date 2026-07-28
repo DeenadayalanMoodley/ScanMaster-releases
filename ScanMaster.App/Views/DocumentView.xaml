@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:richedit="clr-namespace:ScanMaster.App.Editor.RichEdit"
+             xmlns:prosemirror="clr-namespace:ScanMaster.App.Editor.ProseMirror"
              AutomationProperties.Name="Document View">
 
     <DockPanel>
@@ -78,6 +79,23 @@
             <richedit:ScanMasterRichEditBox
                 x:Name="DocEditorNative"
                 Grid.Column="2" />
+
+            <!-- Phase 18 Tier 1: WebView2/ProseMirror editor, wired for
+                 SINGLE-PAGE mode only for now: continuous mode still uses
+                 DocEditorNative above (direct-cutover rollout, tiered: Tier 1
+                 lands typing/selection/save-load/undo-redo/basic formatting/
+                 dirty tracking; Tier 2+ still targets the RichEdit editor,
+                 which is why it stays in the tree rather than being removed).
+                 Same "no AutomationProperties.Name" reasoning as
+                 DocEditorNative above applies here too, once the production
+                 UIA behavior is confirmed (Phase 16 already confirmed the
+                 production schema itself is NVDA-clean; this control's own
+                 WPF-level wrapper hasn't been probed for the same
+                 peer-shadowing risk yet). -->
+            <prosemirror:ScanMasterProseMirrorEditor
+                x:Name="DocEditorProseMirror"
+                Grid.Column="2"
+                Visibility="Collapsed" />
         </Grid>
     </DockPanel>
 </UserControl>

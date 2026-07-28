@@ -335,12 +335,15 @@ public partial class MainWindow : Window
         // returns false when ActiveView itself is null, in which case
         // ActiveEditor is null too, so the fallback could never actually
         // execute anything.
-        UndoCommand      = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Undo()));
-        RedoCommand      = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Redo()));
-        CutCommand       = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Cut()));
-        CopyCommand      = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Copy()));
-        PasteCommand     = Cmd(_ => RouteEditCommandToNativeEditor(e => e.Paste()));
-        SelectAllCommand = Cmd(_ => RouteEditCommandToNativeEditor(e => e.SelectAll()));
+        // Phase 18 Tier 1: routes to ProseMirrorEditor (async) in single-page
+        // mode, NativeEditor (sync) in continuous mode -- see
+        // RouteEditCommand's own doc comment.
+        UndoCommand      = Cmd(_ => RouteEditCommand(e => e.Undo(), e => e.UndoAsync()));
+        RedoCommand      = Cmd(_ => RouteEditCommand(e => e.Redo(), e => e.RedoAsync()));
+        CutCommand       = Cmd(_ => RouteEditCommand(e => e.Cut(), e => e.CutAsync()));
+        CopyCommand      = Cmd(_ => RouteEditCommand(e => e.Copy(), e => e.CopyAsync()));
+        PasteCommand     = Cmd(_ => RouteEditCommand(e => e.Paste(), e => e.PasteAsync()));
+        SelectAllCommand = Cmd(_ => RouteEditCommand(e => e.SelectAll(), e => e.SelectAllAsync()));
         // Edit — find/replace
         FindCommand             = Cmd(_ => ShowFindReplace(replaceMode: false));
         ReplaceCommand          = Cmd(_ => ShowFindReplace(replaceMode: true));
@@ -551,13 +554,16 @@ public partial class MainWindow : Window
         // TranslateAcceleratorCore's raw-message pass-through before WPF's
         // own accelerator system ever sees them.
         CommandBindings.Add(new CommandBinding(EditingCommands.ToggleBold,
-            (_, __) => ToggleNativeEditorFormat(f => f.Bold, v => ActiveView!.NativeEditor.SetSelectionBold(v)),
+            (_, __) => ToggleEditorFormat(f => f.Bold, v => ActiveView!.NativeEditor.SetSelectionBold(v),
+                                           f => f.Bold, v => ActiveView!.ProseMirrorEditor.SetSelectionBoldAsync(v)),
             (_, e) => e.CanExecute = ActiveView is not null));
         CommandBindings.Add(new CommandBinding(EditingCommands.ToggleItalic,
-            (_, __) => ToggleNativeEditorFormat(f => f.Italic, v => ActiveView!.NativeEditor.SetSelectionItalic(v)),
+            (_, __) => ToggleEditorFormat(f => f.Italic, v => ActiveView!.NativeEditor.SetSelectionItalic(v),
+                                           f => f.Italic, v => ActiveView!.ProseMirrorEditor.SetSelectionItalicAsync(v)),
             (_, e) => e.CanExecute = ActiveView is not null));
         CommandBindings.Add(new CommandBinding(EditingCommands.ToggleUnderline,
-            (_, __) => ToggleNativeEditorFormat(f => f.Underline, v => ActiveView!.NativeEditor.SetSelectionUnderline(v)),
+            (_, __) => ToggleEditorFormat(f => f.Underline, v => ActiveView!.NativeEditor.SetSelectionUnderline(v),
+                                           f => f.Underline, v => ActiveView!.ProseMirrorEditor.SetSelectionUnderlineAsync(v)),
             (_, e) => e.CanExecute = ActiveView is not null));
 
         // Wire the page sidebar to its native Win32 ListView host. Navigation
@@ -854,53 +860,63 @@ public partial class MainWindow : Window
     /// concatenated buffer, not a windowed subset, since the continuous-view
     /// migration retired windowed buffering); single-page mode extracts just
     /// the current page and replaces that one index, as before.</summary>
-    private static void FlushActiveEditorToDom(DocumentModel model, DocumentView view)
+    /// <summary>Phase 18 Tier 1: single-page mode now extracts from
+    /// ProseMirrorEditor (the actually-visible editor), not NativeEditor --
+    /// reading NativeEditor for content the user can no longer see/edit
+    /// there would be exactly the stale-content bug this method's own
+    /// pre-Phase-18 comment already warned about for the OLD (WPF) editor.
+    /// Continuous mode is unchanged (still NativeEditor/RichEdit).</summary>
+    private static async Task FlushActiveEditorToDomAsync(DocumentModel model, DocumentView view)
     {
         if (view.IsContinuous)
         {
             var pages = view.NativeEditor.ExtractPages(out var imageData);
             model.ReplaceDocument(model.Dom with { Pages = pages, ImageData = imageData });
+            return;
         }
-        else
-        {
-            // Tier 2 fix: use the imageData-out overload -- the no-out-param
-            // version silently dropped any image inserted into the live
-            // document (bytes extract fine in memory, never reach
-            // model.Dom.ImageData), same bug just fixed in DocumentView.
-            // SaveCurrentPage.
-            var page  = view.NativeEditor.ExtractPage(out var imageData, view.CurrentPageIndex + 1);
-            var pages = new List<DomPage>(model.Dom.Pages) { [view.CurrentPageIndex] = page };
-            var mergedImageData = new Dictionary<string, byte[]>(model.Dom.ImageData);
-            foreach (var (key, bytes) in imageData) mergedImageData[key] = bytes;
-            model.ReplaceDocument(model.Dom with { Pages = pages, ImageData = mergedImageData });
-        }
+
+        // DocumentView.SaveCurrentPageAsync already does exactly this
+        // extraction + ReplaceDocument (including preserving dirty state) --
+        // reuse it instead of duplicating the logic here.
+        await view.SaveCurrentPageAsync();
     }
 
-    /// <summary>Phase 6: backs the Bold/Italic/Underline CommandBindings
+    /// <summary>Phase 6/18: backs the Bold/Italic/Underline CommandBindings
     /// registered in the constructor. Toggle semantics: a mixed (null) or
     /// false selection turns the attribute ON; a uniformly-true selection
     /// turns it OFF -- matches how a ToggleButton bound to EditingCommands.
-    /// ToggleBold behaves for the old WPF editor.</summary>
-    private void ToggleNativeEditorFormat(
-        Func<Editor.RichEdit.ScanMasterRichEditBox.SelectionFormatting, bool?> current, Action<bool> apply)
+    /// ToggleBold behaves for the old WPF editor. Routes to ProseMirrorEditor
+    /// (async) in single-page mode, NativeEditor (sync) in continuous mode.</summary>
+    private async void ToggleEditorFormat(
+        Func<Editor.RichEdit.ScanMasterRichEditBox.SelectionFormatting, bool?> richEditCurrent, Action<bool> richEditApply,
+        Func<Editor.ProseMirror.EditorSelectionFormatting, bool> proseMirrorCurrent, Func<bool, Task> proseMirrorApply)
     {
         var view = ActiveView;
         if (view is null) return;
-        bool isOn = current(view.NativeEditor.GetSelectionFormatting()) ?? false;
-        apply(!isOn);
+        if (view.IsContinuous)
+        {
+            bool isOn = richEditCurrent(view.NativeEditor.GetSelectionFormatting()) ?? false;
+            richEditApply(!isOn);
+        }
+        else
+        {
+            var fmt = await view.ProseMirrorEditor.GetSelectionFormattingAsync();
+            await proseMirrorApply(!proseMirrorCurrent(fmt));
+        }
     }
 
-    /// <summary>Phase 6: runs <paramref name="action"/> against the active
-    /// view's native editor and returns true; false only when there's no
-    /// active view at all. As of the continuous-view migration both view
-    /// modes edit through the native editor, so this always routes there
-    /// now rather than falling through to the old WPF-editor code path.</summary>
-    private bool RouteEditCommandToNativeEditor(Action<Editor.RichEdit.ScanMasterRichEditBox> action)
+    /// <summary>Phase 6/18: runs <paramref name="richEditAction"/> or
+    /// <paramref name="proseMirrorAction"/> against the active view's current
+    /// editor, depending on view mode. No-op (not even awaited) when there's
+    /// no active view.</summary>
+    private async void RouteEditCommand(
+        Action<Editor.RichEdit.ScanMasterRichEditBox> richEditAction,
+        Func<Editor.ProseMirror.ScanMasterProseMirrorEditor, Task> proseMirrorAction)
     {
         var view = ActiveView;
-        if (view is null) return false;
-        action(view.NativeEditor);
-        return true;
+        if (view is null) return;
+        if (view.IsContinuous) richEditAction(view.NativeEditor);
+        else await proseMirrorAction(view.ProseMirrorEditor);
     }
 
     /// <summary>Phase 6: the current caret's style name from the active
@@ -1455,7 +1471,7 @@ public partial class MainWindow : Window
         SaveModel(model, dlg.FileName);
     }
 
-    private void ExportAs()
+    private async void ExportAs()
     {
         var model = ActiveModel;
         if (model is null) return;
@@ -1478,7 +1494,7 @@ public partial class MainWindow : Window
         try
         {
             // Flush current page to DOM before exporting
-            if (ActiveView is { } v) FlushActiveEditorToDom(model, v);
+            if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
             ExportDispatcher.ExportFile(model.Dom, dlg.FileName);
             StatusFile.Text = $"Exported: {Path.GetFileName(dlg.FileName)}";
         }
@@ -1495,7 +1511,7 @@ public partial class MainWindow : Window
         dlg.ShowDialog();
     }
 
-    private void ShowSplitAndConvert()
+    private async void ShowSplitAndConvert()
     {
         var model = ActiveModel;
         if (model is null)
@@ -1506,12 +1522,12 @@ public partial class MainWindow : Window
         }
         // Flush the current visible page to DOM so the splitter sees the
         // user's latest edits (matches the ExportAs pattern).
-        if (ActiveView is { } v) FlushActiveEditorToDom(model, v);
+        if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
         var dlg = new SplitAndConvertDialog(model.Dom, model.Title, _prefs) { Owner = this };
         dlg.ShowDialog();
     }
 
-    private void SaveModel(DocumentModel model, string path)
+    private async void SaveModel(DocumentModel model, string path)
     {
         // Guarantee .smdx extension even if the save dialog omitted it.
         if (string.IsNullOrEmpty(Path.GetExtension(path)))
@@ -1520,7 +1536,7 @@ public partial class MainWindow : Window
         AppLogger.Info("Save", "Saving: {0}", path);
 
         // Flush current editor content into the DOM first
-        if (ActiveView is { } view) FlushActiveEditorToDom(model, view);
+        if (ActiveView is { } view) await FlushActiveEditorToDomAsync(model, view);
 
         var ext = Path.GetExtension(path).ToLowerInvariant();
         try
@@ -1627,19 +1643,38 @@ public partial class MainWindow : Window
         // there's no longer a "which editor is really active" ambiguity to
         // guard against, and no live content in the old editor to read from.
 
+        // Phase 18 Tier 1: same dirty-tracking/status-bar-sync wiring as
+        // above, for ProseMirrorEditor (active only in single-page mode).
+        // No NavigationKeyPressed/ContextMenu/NativeFocusLost equivalent
+        // exists on ScanMasterProseMirrorEditor yet -- Tier 2+ concern,
+        // flagged not silently dropped.
+        view.ProseMirrorEditor.Changed += (_, __) =>
+        {
+            if (view.IsLoadingPage) return;
+            model.MarkDirty();
+            UpdateTitle();
+            UpdateWordCountStatus();
+        };
+        view.ProseMirrorEditor.SelectionChanged += (_, __) =>
+        {
+            if (view.IsLoadingPage) return;
+            if (ActiveView != view) return;
+            UpdateLineColumn();
+        };
+
         var header = new TabItemHeader(model);
         var item   = new TabItem { Header = header, Content = view };
         DocumentTabs.Items.Add(item);
         DocumentTabs.SelectedItem = item;
-        view.NativeEditor.Focus();
+        view.FocusEditor();
         UpdateTitle();
         RefreshPageSidebar();
 
         var on    = _prefs.GetSettingBool("prefs.spell_as_you_type", false);
         view.NativeEditor.SetLiveSpellCheck(on);
-
-        view.NativeEditor.AutocorrectRules =
-            _prefs.GetSettingBool("prefs.autocorrect_enabled", true) ? _autocorrect.Rules : null;
+        var autocorrectRules = _prefs.GetSettingBool("prefs.autocorrect_enabled", true) ? _autocorrect.Rules : null;
+        view.NativeEditor.AutocorrectRules = autocorrectRules;
+        _ = view.ConfigureProseMirrorEditorAsync(on, autocorrectRules);
     }
 
     private void CloseActiveTab()
@@ -2840,13 +2875,13 @@ public partial class MainWindow : Window
     // Audio export
     // -----------------------------------------------------------------
 
-    private void SaveAsAudio()
+    private async void SaveAsAudio()
     {
         var model = ActiveModel;
         if (model is null) return;
 
         // Flush the current page into the DOM so the export sees the latest edits.
-        if (ActiveView is { } v) FlushActiveEditorToDom(model, v);
+        if (ActiveView is { } v) await FlushActiveEditorToDomAsync(model, v);
 
         var dlg = new AudioExportDialog(_speech, _prefs) { Owner = this };
         if (dlg.ShowDialog() != true || dlg.Result is null) return;
