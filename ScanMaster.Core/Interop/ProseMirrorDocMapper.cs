@@ -145,8 +145,48 @@ public static class ProseMirrorDocMapper
             new JsonObject { ["type"] = "footer", ["content"] = BlocksToJson(p.Footer) }),
     };
 
-    private static JsonArray BlocksToJson(List<Block> blocks) =>
-        new(blocks.Select(b => (JsonNode)BlockToJson(b)).ToArray());
+    // Phase 16 fix: consecutive List blocks (matching IsOrdered) are grouped into one
+    // bullet_list/ordered_list wrapper node holding multiple list_item children, instead of
+    // each becoming a standalone list_item directly in the block sequence -- the editor-api.js
+    // schema no longer allows a bare list_item outside such a wrapper (see that file's own
+    // comment: without a real <ul>/<ol> ancestor, Chromium/NVDA never exposed a List landmark,
+    // caught via a UIA structural check before Phase 16's real NVDA sweep even started).
+    // Grouping is computed live from adjacency here, matching the "no persisted ListId/group
+    // field" design already established for the RichEditBlockIndex UIA work (Phase 8) -- Level
+    // (nesting depth) is intentionally NOT used to group/split runs in this pass; nested
+    // sub-lists would need real nested wrapper nodes, a further enhancement not attempted here.
+    private static JsonArray BlocksToJson(List<Block> blocks)
+    {
+        var result = new JsonArray();
+        var i = 0;
+        while (i < blocks.Count)
+        {
+            var b = blocks[i];
+            if (b.BlockKind == BlockType.List)
+            {
+                var ordered = b.IsOrdered;
+                var items = new JsonArray();
+                while (i < blocks.Count && blocks[i].BlockKind == BlockType.List && blocks[i].IsOrdered == ordered)
+                {
+                    items.Add(BlockToJson(blocks[i]));
+                    i++;
+                }
+                var wrapper = new JsonObject
+                {
+                    ["type"] = ordered ? "ordered_list" : "bullet_list",
+                    ["content"] = items,
+                };
+                if (ordered) wrapper["attrs"] = new JsonObject { ["start"] = blocks[i - items.Count].ListStart };
+                result.Add(wrapper);
+            }
+            else
+            {
+                result.Add(BlockToJson(b));
+                i++;
+            }
+        }
+        return result;
+    }
 
     private static JsonObject BlockToJson(Block b)
     {
@@ -412,8 +452,29 @@ public static class ProseMirrorDocMapper
         };
     }
 
-    private static List<Block> BlocksFromJson(JsonArray blocks) =>
-        blocks.Select(b => BlockFromJson(b!.AsObject())).ToList();
+    // Inverse of BlocksToJson's list grouping: bullet_list/ordered_list wrapper nodes are
+    // unwrapped back into a flat run of List blocks (each list_item child becomes its own
+    // Block, matching the flat Dom.Block shape -- the wrapper itself carries no Dom-level
+    // identity, same as the RichEditBlockIndex UIA design's live-only grouping).
+    private static List<Block> BlocksFromJson(JsonArray blocks)
+    {
+        var result = new List<Block>();
+        foreach (var node in blocks)
+        {
+            var obj = node!.AsObject();
+            var typeName = (string)obj["type"]!;
+            if (typeName is "bullet_list" or "ordered_list")
+            {
+                foreach (var itemNode in obj["content"]!.AsArray())
+                    result.Add(BlockFromJson(itemNode!.AsObject()));
+            }
+            else
+            {
+                result.Add(BlockFromJson(obj));
+            }
+        }
+        return result;
+    }
 
     private static Block BlockFromJson(JsonObject node)
     {

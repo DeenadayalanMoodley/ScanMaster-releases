@@ -92,6 +92,17 @@ public partial class App : Application
             return;
         }
 
+        // Phase 16 NVDA sweep harness (plan "cozy-sniffing-zephyr.md"): `ScanMaster.exe
+        // --editor-nvda-sweep` opens a persistent window loading the production editor with
+        // a document covering every behavior Phase 16 must re-verify with real NVDA. Unlike
+        // --editor-api-harness, this does NOT auto-close -- a human needs to actually read it.
+        if (Array.IndexOf(e.Args, "--editor-nvda-sweep") >= 0)
+        {
+            ShutdownMode = ShutdownMode.OnLastWindowClose;
+            Editor.ProseMirror.EditorNvdaSweepHarness.ShowAsync();
+            return;
+        }
+
         // Global "space typed" UIA notification for every TextBox / RichTextBox
         // in the app. See handler for rationale.
         EventManager.RegisterClassHandler(

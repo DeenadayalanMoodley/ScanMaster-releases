@@ -80,10 +80,31 @@ export const schema = new Schema({
       toDOM: (n) => [`h${n.attrs.level}`, 0],
       parseDOM: [1, 2, 3, 4, 5, 6].map((l) => ({ tag: `h${l}`, attrs: { level: l } })),
     },
+    // Phase 16 fix: list_item is NOT in group "block" -- it may only appear
+    // inside a bullet_list/ordered_list wrapper (below), never directly in
+    // body/header/footer. The original version had list_item itself in
+    // group "block" with no wrapper, rendering as bare <li> elements with
+    // no surrounding <ul>/<ol> -- structurally correct HTML per element,
+    // but Chromium/NVDA never exposed a List landmark or computed
+    // ordered-vs-unordered/position-in-set info, since that requires a
+    // real list container ancestor. Caught by a UIA structural check before
+    // NVDA testing even started (0 List elements found despite 4 correct
+    // ListItem elements) -- fixed here, not deferred, per the plan's rule
+    // against carrying forward a caught gap unresolved.
     list_item: {
-      group: "block", content: "inline*",
+      content: "inline*",
       attrs: { ...commonAttrs, level: { default: 1 }, ordered: { default: false }, listStyle: { default: "bullet" }, listStart: { default: 1 } },
       toDOM: () => ["li", 0], parseDOM: [{ tag: "li" }],
+    },
+    bullet_list: {
+      group: "block", content: "list_item+",
+      toDOM: () => ["ul", 0], parseDOM: [{ tag: "ul" }],
+    },
+    ordered_list: {
+      group: "block", content: "list_item+",
+      attrs: { start: { default: 1 } },
+      toDOM: (n) => ["ol", { start: n.attrs.start !== 1 ? n.attrs.start : null }, 0],
+      parseDOM: [{ tag: "ol", getAttrs: (dom) => ({ start: dom.hasAttribute("start") ? +dom.getAttribute("start") : 1 }) }],
     },
     code_block: {
       group: "block", content: "inline*", attrs: commonAttrs, code: true,

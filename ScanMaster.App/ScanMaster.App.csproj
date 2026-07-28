@@ -63,6 +63,11 @@
          ProseMirror .mjs modules, loaded via SetVirtualHostNameToFolderMapping at runtime
          from AppContext.BaseDirectory\Editor\ProseMirror\web (see ScanMasterProseMirrorEditor.cs). -->
     <Content Include="Editor\ProseMirror\web\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Phase 16 NVDA sweep harness test asset: same 900x2400 portrait PNG used by the
+         RichEdit regression guard (scratch_regression\img_tall.png) and the Phase 11/12
+         WebViewSpike, kept as a dev-only base64 text file (not embedded in the .cs source)
+         so the file stays readable/diffable. Not part of the shipping app's real content. -->
+    <Content Include="Editor\ProseMirror\Resources\tall-image-base64.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- Copy bundled help files to the output directory's help\ folder.
          The project lives at the repo root, so help\ is one level up from ScanMaster.App. -->
     <Content Include="..\help\**\*" Link="help\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
