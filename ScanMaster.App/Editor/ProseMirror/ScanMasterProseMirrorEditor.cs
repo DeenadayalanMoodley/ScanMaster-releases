@@ -58,6 +58,20 @@ public sealed class ScanMasterProseMirrorEditor : UserControl
         var env = await CoreWebView2Environment.CreateAsync(userDataFolder: userDataFolder);
         await _webView.EnsureCoreWebView2Async(env);
 
+        // Real bug found via user testing (Phase 18 Tier 1): this profile's user-data folder
+        // is PERSISTENT across app launches, and WebView2/Chromium caches ES module responses
+        // served through SetVirtualHostNameToFolderMapping on disk the same as any other HTTP
+        // response, keyed by URL only -- there's no cache-busting query string or ETag
+        // invalidation tied to editor-api.js's actual file content. A JS fix (adding the
+        // missing undo/redo/bold keymap) landed and was confirmed present in the deployed
+        // file on disk, yet kept behaving as if it had never shipped -- every relaunch during
+        // that testing session reused the SAME profile, so Chromium kept serving the STALE
+        // pre-fix editor-api.js from its disk cache instead of re-reading the changed file.
+        // Clearing cache on every InitializeAsync() call guarantees the freshest on-disk
+        // editor-api.js/editor-host.html/vendored .mjs files are what actually runs, at the
+        // cost of a (negligible, all-local-files) cache miss on every startup.
+        await _webView.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);
+
         var webRoot = Path.Combine(AppContext.BaseDirectory, "Editor", "ProseMirror", "web");
         _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
             "scanmaster-editor.local", webRoot, CoreWebView2HostResourceAccessKind.Allow);
