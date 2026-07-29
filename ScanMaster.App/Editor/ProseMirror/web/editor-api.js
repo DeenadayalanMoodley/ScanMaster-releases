@@ -252,13 +252,43 @@ const editorKeymap = keymap({
   "Mod-u": toggleMark(schema.marks.underline),
 });
 
+// Real bug, root cause identified (not just worked around blind): Ctrl+B/I/U
+// are BROWSER-NATIVE contenteditable formatting shortcuts in Chromium (unlike
+// Ctrl+Z/Y, which are not similarly hard-wired at the browser level) -- the
+// browser fires its own native "formatBold"/"formatItalic"/"formatUnderline"
+// beforeinput command BEFORE our keymap plugin's handleKeyDown gets a
+// meaningful chance to preventDefault it, mutating the DOM directly (e.g.
+// inserting a raw <b> or inline style) outside ProseMirror's own transaction
+// system. ProseMirror's view then reconciles the DOM back to match its own
+// (unchanged) document model on the next render, silently discarding the
+// browser's native edit -- explaining exactly what was observed: menu-driven
+// Bold works (goes straight through toggleMark), keyboard Ctrl+Z/Y work
+// (not natively intercepted), but keyboard Ctrl+B/I/U appear to do nothing.
+// The standard, documented ProseMirror-community fix is to intercept the
+// "beforeinput" DOM event for these specific formatting input types and
+// call preventDefault(), so the browser never applies its own native
+// formatting and our own keymap-bound toggleMark is what actually runs.
+const nativeFormatShortcutGuard = new Plugin({
+  props: {
+    handleDOMEvents: {
+      beforeinput(_view, event) {
+        if (event.inputType === "formatBold" || event.inputType === "formatItalic" || event.inputType === "formatUnderline") {
+          event.preventDefault();
+          return true;
+        }
+        return false;
+      },
+    },
+  },
+});
+
 function emptyDoc() {
   const region = (type) => schema.nodes[type].create(null, schema.nodes.paragraph.create(null, null));
   const page = schema.nodes.page.create(null, [region("header"), region("body"), region("footer")]);
   return schema.nodes.doc.create(null, [page]);
 }
 
-let state = EditorState.create({ schema, doc: emptyDoc(), plugins: [history(), editorKeymap, keymap(baseKeymap), autocorrectPlugin] });
+let state = EditorState.create({ schema, doc: emptyDoc(), plugins: [nativeFormatShortcutGuard, history(), editorKeymap, keymap(baseKeymap), autocorrectPlugin] });
 
 function applyTr(tr) {
   const result = state.applyTransaction(tr);
@@ -392,7 +422,7 @@ window.editorApi = {
 
   // -- document load/extract (Phase 13 mapper JSON in, mapper JSON out) --
   loadDocument(docJson) {
-    state = EditorState.create({ schema, doc: Node.fromJSON(schema, docJson), plugins: [history(), editorKeymap, keymap(baseKeymap), autocorrectPlugin] });
+    state = EditorState.create({ schema, doc: Node.fromJSON(schema, docJson), plugins: [nativeFormatShortcutGuard, history(), editorKeymap, keymap(baseKeymap), autocorrectPlugin] });
     if (view) view.updateState(state);
     dirty = false;
   },
