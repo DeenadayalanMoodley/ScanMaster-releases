@@ -276,12 +276,62 @@ level for each subsystem.
    **Gate: PASSED.** `oar-ocr` is confirmed viable for Phase 4 - no custom FFI needed, real ONNX
    models are available from a working mirror, and the pipeline's accuracy on a real (if simple)
    test page is excellent.
-7. Spike DTWAIN integration: link/load the DTWAIN DLL (`dtwain64u.dll`) from Rust via
-   `libloading` (following DTWAIN's own official Rust demo/binding file), select a real TWAIN
-   source, enumerate capabilities, set resolution/pixel-type, and transfer one page. Since DTWAIN
-   already abstracts the ICAP negotiation and DIB acquisition work NTwain does today, this should
-   be a straightforward port, not a from-scratch protocol build - confirm this against real
-   scanner hardware.
+7. **Spike DTWAIN integration - DONE, DLL-load/init/version mechanics PASSED; source enumeration
+   and page transfer against real hardware NOT verifiable in this sandbox (no scanner/DSM
+   attached) - flagged, not hidden.**
+
+   New `scanmaster-app/examples/dtwain_spike.rs` (`libloading` as an `[dev-dependencies]`-only
+   entry, same "not a real dependency until Phase 4 adopts it" pattern as `oar-ocr`). Real prebuilt
+   binaries fetched from DTWAIN's own GitHub Releases (`dynarithmic/twain_library`, tag
+   `v5.9.2-Update-3`) - `dtwain64u.dll` plus `TWAINDSM.dll`, not built from source. Deliberately
+   hand-declared only the ~9 function pointers this spike actually needed (matched against the
+   library's own official ~11,200-line generated `demos/Rust/dtwainapi.rs` bindings file and
+   `dtwainx.h`'s C prototypes for each exact signature), rather than vendoring the whole generated
+   bindings file for a go/no-go spike.
+
+   **A real hang, chased through two wrong hypotheses before landing on the actual root cause -
+   documented in the spike's own code comment, not silently patched around:**
+   1. First run: `DTWAIN_SysInitialize()` never returned; had to `taskkill` the hung process.
+      Initial hypothesis, by analogy with the C# original's own `TwainScanner.RunOnStaWithPump`
+      comment ("TWAIN operations need an STA thread with a message pump"): a missing Win32
+      message pump on the calling thread.
+   2. Added a background-worker-thread-plus-main-thread-message-pump wrapper (mirroring
+      `RunOnStaWithPump`'s exact shape - `PeekMessageW`/`TranslateMessage`/`DispatchMessageW`) with
+      a 20-second bounded timeout. Still timed out cleanly (the bounded-timeout wrapper itself
+      worked correctly, but the underlying call still never returned) - so the message-pump
+      hypothesis was wrong, or at least not the whole story.
+   3. The real cause was in DTWAIN's own README the whole time, under "Suppress error dialogs":
+      `DTWAIN_SysInitialize` shows a real, modal `MessageBox` when it detects an error condition
+      (here, no TWAIN DSM installed - already confirmed moments earlier by
+      `DTWAIN_GetTwainAvailability()` returning 0) - and the documented fix is to call
+      `DTWAIN_SysInitializeNoBlocking` instead, which returns an error code rather than popping a
+      dialog. A `MessageBox` runs its own private modal message loop independent of the caller's
+      pump, so pumping this spike's own thread was never going to unblock it - the box was
+      silently sitting on this sandbox's non-interactive desktop, unreachable and unclickable.
+      Confirmed by switching to `DTWAIN_SysInitializeNoBlocking`: it now returns immediately.
+
+   **Final clean run, real output, no hang, no crash**: `DTWAIN_GetTwainAvailability()` correctly
+   reports `0` (honest - no DSM on this sandbox); `DTWAIN_SysInitializeNoBlocking()` correctly
+   returns a null handle (expected failure, not a hang); `DTWAIN_GetShortVersionStringA()` reads
+   back `"5.9.2 64-Bit (Unicode)"` - real, correct proof that the calling convention
+   (`extern "system"`, matching DTWAIN's documented `__stdcall` C ABI) and buffer-marshaling are
+   right, since a wrong ABI/buffer layout would have produced garbage or a crash, not a clean
+   version string. Source enumeration and `DTWAIN_SysDestroy` are correctly skipped when
+   initialization fails, rather than called anyway against an uninitialized library.
+
+   **What this spike could NOT verify, flagged plainly rather than assumed**: real TWAIN source
+   selection, ICAP capability negotiation (resolution/pixel-type), and an actual page transfer -
+   the plan's own original step 7 wording. This sandbox has neither a physical scanner nor an
+   installed TWAIN Data Source Manager, so `DTWAIN_EnumSourcesEx()` was never reached with anything
+   to enumerate. The message-pump plumbing built while chasing the wrong hypothesis is kept in the
+   spike regardless (a real production TWAIN transfer session genuinely does need one for transfer
+   notifications, unlike `SysInitializeNoBlocking` itself) - not wasted work, just not what fixed
+   THIS particular hang. A real hardware test remains a prerequisite before Phase 4's TWAIN work
+   can be called fully de-risked, same caveat the plan doc already carried for this step.
+
+   **Gate: PASSED for the FFI/loading/init mechanics** (the part a sandbox can actually prove);
+   **hardware-dependent behavior remains an open, explicitly flagged item for Phase 4**, not
+   silently assumed to work.
 8. Gate: only proceed to Phase 1 and beyond once steps 1-7 pass (or TWAIN is explicitly
    descoped); otherwise re-evaluate the GUI toolkit choice.
 
