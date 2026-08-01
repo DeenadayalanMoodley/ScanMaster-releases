@@ -156,11 +156,13 @@ fn css_styles(styles: &HashMap<String, Style>) -> String {
     out
 }
 
-fn esc(s: &str) -> String {
+// `pub(crate)`, not private: `epub.rs`'s chapter XHTML writer reuses these
+// rather than duplicating the same entity-escaping rules a second time.
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn esc_attr(s: &str) -> String {
+pub(crate) fn esc_attr(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 

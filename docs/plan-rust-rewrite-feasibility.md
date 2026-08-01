@@ -1299,6 +1299,82 @@ level for each subsystem.
    fallback) are all materially larger undertakings - PDF and EPUB in particular need real
    layout/reflow logic, not just format parsing.
 
+6. **EPUB 2/3 (.epub) - export and import both landed, turning out more tractable than DOCX.**
+
+   **Export is pure string building, no new dependency** - a direct port of `EpubExporter.cs`'s
+   chapter/OPF/nav/CSS writer (mimetype + `META-INF/container.xml` + one `chapterN.xhtml` per page +
+   `content.opf` + `nav.xhtml` + `style.css`). Reused `html.rs`'s existing `esc`/`esc_attr` entity-escape
+   helpers (made `pub(crate)`) rather than re-implementing the same two functions a second time - the
+   per-run formatting-tag order (bold→italic→underline→strike→super→sub→colour) is already identical
+   between `EpubExporter.cs`'s `AppendRuns` and `HtmlExporter.cs`'s own, confirmed by reading both before
+   assuming it. The one genuinely new piece: a minimal from-scratch RFC-4122-*shaped* random UUID (for
+   `dc:identifier`) and a Howard-Hinnant-algorithm Unix-timestamp→ISO-8601 conversion (for
+   `dcterms:modified`) - both hand-rolled rather than pulling in `uuid`/`chrono` for two small,
+   non-cryptographic, non-timezone-sensitive metadata fields, matching this crate's own existing
+   documented rationale (`dom.rs`'s `created_at`/`modified_at` fields) for avoiding a date/time
+   dependency.
+
+   **Import is a from-scratch minimal EPUB reader, since `VersOne.Epub` (the NuGet package
+   `EpubImporter.cs` delegates almost everything to) has no Rust equivalent.** Hand-parses
+   `META-INF/container.xml` (finds the OPF rootfile path) and the OPF package document itself
+   (metadata/manifest/spine) - both well-formed, single-rooted XML with no HTML-style mixed content, so
+   `xmltree.rs`'s existing generic tree (already used by `smdx.rs`) was reusable as-is, with no need for
+   `html.rs`'s more expensive ordered-content tree. Each spine item's actual XHTML content is then
+   delegated entirely to the already-built `html::import_html`, mirroring `EpubImporter.cs`'s own exact
+   strategy of using `HtmlImporter` per spine item rather than a bespoke EPUB-specific content parser.
+
+   **Three deliberate, explicitly flagged simplifications vs. `VersOne.Epub`** (not silently assumed
+   equivalent):
+   1. `spine/itemref[@linear="no"]` is NOT filtered out of the reading order - `VersOne.Epub`'s
+      `ReadingOrder` may exclude non-linear items; this reader includes every spine item
+      unconditionally. A narrow gap (real-world EPUBs rarely use `linear="no"` for anything but
+      supplementary content), not a claimed full-parity port.
+   2. XHTML spine content is decoded via `String::from_utf8_lossy` rather than honoring a per-file
+      encoding declaration - real-world EPUBs are overwhelmingly UTF-8 (the EPUB3 spec requires it),
+      and lossy decoding is a safer failure mode than aborting the whole import over one malformed byte
+      in one chapter.
+   3. TOC extraction (both EPUB3 `nav.xhtml` and EPUB2 NCX) uses strict XML parsing with no HTML-tolerant
+      fallback - matching `EpubImporter.cs`'s own `ExtractEpubToc`, which wraps the whole thing in a
+      try/catch and returns an empty TOC (falling back to heading-scan navigation) on ANY failure, not a
+      partial/best-effort parse. Ported that exact "give up cleanly" behavior rather than trying harder
+      than the C# original does.
+
+   **TOC extraction implemented for both EPUB generations**, not just one: EPUB3 `nav.xhtml`'s
+   `<nav epub:type="toc"><ol><li>` tree (each `<li>` holds one `<a href>` plus an optional nested `<ol>`
+   sibling - `xmltree.rs`'s plain tree is fine here too, since the only text in a well-formed nav
+   document's `<li>` is the single leaf inside `<a>`, exactly like `.smdx`'s `<run>text</run>` case) and
+   EPUB2 NCX's `<navMap><navPoint><navLabel><text>` tree, both recursive, both resolving each entry's
+   `page_index` against a `spine_page_map` built while importing spine items - mirroring
+   `BuildTocFromNavItems`/`BuildTocFromNcxPoints`'s exact recursive shape and the `#anchor`
+   vs. no-anchor `heading_text` distinction.
+
+   Image handling ported too: manifest items with `media-type` starting `image/` are read into
+   `image_data`, and each imported `Image` block's `image_path` (an `<img src>` that may be a relative
+   path with a `#fragment`/`?query`) is basename-matched against them - a direct port of
+   `ResolveImageKey`'s exact matching strategy.
+
+   6 new `#[test]`s (valid-zip-with-required-parts, mimetype-first-and-stored-uncompressed round trip
+   covering two chapters/formatting/a table, TOC-from-own-nav page-index resolution,
+   `resolve_relative`'s `../` handling, empty-document fallback page) - `scanmaster-core` suite now
+   44/44.
+
+   **Verified two ways, same rigor as DOCX.** First, independently of this crate's own reader: exported
+   a two-chapter sample via a throwaway example binary and validated it with Python's stdlib
+   `zipfile`/`xml.etree.ElementTree` - confirmed `mimetype` is genuinely the first zip entry AND stored
+   uncompressed (`compress_type == 0`, the real OCF requirement, not just present), every XML/XHTML part
+   well-formed, and `content.opf`/`chapter1.xhtml`'s actual bytes inspected directly. Second, the same
+   real cross-process round trip as every other format: the exported `.epub` opened via a real native
+   `GetOpenFileNameW` dialog (posting `WM_COMMAND`/`ID_FILE_OPEN` directly, the same Ctrl+O-doesn't-
+   reach-WebView2 workaround documented in the Markdown entry), then `Save As` to `.smdx`; direct
+   inspection of the resulting XML confirmed BOTH pages loaded correctly (not just the first, which
+   would have been a real and easy-to-miss multi-page-import bug): the heading, the paragraph's 5 runs,
+   the table's cells (flattened to plain paragraphs, matching the already-documented "no `<table>` case
+   in `parse_element`" HTML-import behavior exactly, not a surprise), a real page-break block between
+   chapters, and the second chapter's own heading.
+
+   `file_format_for` grew a seventh `FileFormat::Epub` variant (`.epub`), and the file dialog filter
+   gained an "EPUB Files (*.epub)" entry.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.
