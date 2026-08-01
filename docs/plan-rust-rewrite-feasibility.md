@@ -739,6 +739,43 @@ level for each subsystem.
    RichEdit-style line concept exposed via the bridge; both would need new infrastructure, not
    just more dialog UI.
 
+6. Real OS clipboard for Cut/Copy/Paste/Paste Plain Text.
+
+   **Status: done - a genuine, real gap found and fixed, not assumed away.** `editor-api.js`'s own
+   `cut()`/`copy()`/`paste()` (still used only by the harness's own exercise calls) round-trip
+   through a plain in-page JS variable (`let clipboardText = ""`), never the real Windows clipboard
+   - meaning Ctrl+C in this app could never paste into another program, and Ctrl+V could never paste
+   anything copied from one, even though the menu commands "worked" in the narrow sense of not
+   erroring. Fixed on the Rust side, not by touching `editor-api.js` (same file the shipping C# app
+   uses verbatim): `set_clipboard_text`/`get_clipboard_text` in `main.rs` own the real Win32
+   clipboard directly (`OpenClipboard`/`EmptyClipboard`/`SetClipboardData`/`GetClipboardData`,
+   `CF_UNICODETEXT`, the classic `GlobalAlloc(GMEM_MOVEABLE)`/`GlobalLock` dance every real Win32
+   clipboard writer uses - `SetClipboardData` takes ownership of the handle, so there's deliberately
+   no matching `GlobalFree`, not a leak), composed with bridge primitives that already existed
+   (`get_selected_text`/`get_selection`/`replace_range`/`insert_text_at_caret` - no new JS needed).
+   `Edit > Paste Plain Text` routes to the SAME real paste as `Edit > Paste`, since this editor has
+   no rich-clipboard-format distinction to strip in the first place (only `CF_UNICODETEXT` is ever
+   read) - not a missing feature, there is currently only one paste behavior. `Edit > Paste
+   Special…` stays a placeholder for the same reason: a dialog offering a choice between formats
+   that don't exist yet would be misleading UI, not a real feature.
+
+   Verified via real, independent cross-checks - the Rust app's own log was never trusted alone:
+   - **Copy → real clipboard:** selected "Heading" (7 chars, via a real Find Next) and triggered
+     `Edit > Copy`; the app logged `Edit > Copy -> 7 char(s)...`, and PowerShell's OWN `Get-Clipboard`
+     - a completely independent process, no connection to this app's code - read back the exact
+     same text, proving it's genuinely on the real OS clipboard, not just claimed.
+   - **Real clipboard → Paste:** PowerShell's `Set-Clipboard -Value "PASTED-FROM-POWERSHELL"` set the
+     real clipboard from OUTSIDE the app entirely, then `Edit > Paste` was triggered; a real `Save
+     As` immediately after, with the resulting `.smdx` inspected directly (`unzip`+raw XML, not
+     trusting any in-app report), showed the exact pasted text landed in the live document.
+   - **A real false alarm investigated and resolved, not left as a mystery:** a Find-dialog search
+     for the just-pasted text initially reported "not found," which looked alarming until traced:
+     `do_find_next` (see the Find & Replace entry above) searches FORWARD from the current
+     selection's end with no wraparound, and the caret naturally sits right after text it just
+     inserted - there is nothing left ahead of the caret to find. The authoritative check (the saved
+     XML) showed the pasted text WAS there correctly the whole time; this was a search-scope
+     limitation being exercised for the first time, not a clipboard or paste bug.
+
 ### Phase 2: Document model plus editor (depends on Phase 1; editor JS reuse can start in parallel with Phase 1 per the Phase 0 spike)
 
 1. Port `DomModel.cs` (Document/Page/Block/Run/Style) to Rust structs with serde.

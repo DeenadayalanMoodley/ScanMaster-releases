@@ -1765,6 +1765,138 @@ fn save_document_to(path: std::path::PathBuf) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Real OS clipboard for Cut/Copy/Paste - a genuine gap found while wiring
+// this up, not assumed: `editor-api.js`'s own `cut()`/`copy()`/`paste()`
+// (still used by the harness's own exercise calls, unrelated to real menu
+// commands) round-trip through a plain in-page JS variable
+// (`let clipboardText = ""`), never the real Windows clipboard - meaning
+// Ctrl+C in this app could never paste into another program, and Ctrl+V
+// could never paste anything copied from one. Fixed by having the Rust side
+// own the real Win32 clipboard (`OpenClipboard`/`SetClipboardData`/
+// `GetClipboardData`, `CF_UNICODETEXT`) directly, composed from bridge
+// primitives that already exist (`get_selected_text`/`get_selection`/
+// `replace_range`/`insert_text_at_caret`) rather than adding new JS.
+// ---------------------------------------------------------------------------
+
+/// Writes `text` to the real Windows clipboard as `CF_UNICODETEXT` - the
+/// classic `GlobalAlloc`(`GMEM_MOVEABLE`)/`GlobalLock`/`SetClipboardData`
+/// dance every real Win32 clipboard writer uses, since `SetClipboardData`
+/// takes ownership of the handle (the system frees it, not this code - no
+/// matching `GlobalFree` here is deliberate, not a leak).
+fn set_clipboard_text(hwnd: HWND, text: &str) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        OpenClipboard(Some(hwnd))?;
+        let result = (|| -> windows::core::Result<()> {
+            EmptyClipboard()?;
+            let hglobal = GlobalAlloc(GMEM_MOVEABLE, byte_len)?;
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                return Err(windows::core::Error::from(GetLastError()));
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr as *mut u16, wide.len());
+            let _ = GlobalUnlock(hglobal);
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hglobal.0)))?;
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+/// Reads `CF_UNICODETEXT` back from the real Windows clipboard, or `None` if
+/// the clipboard has no text on it (e.g. another app copied an image only).
+fn get_clipboard_text(hwnd: HWND) -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    unsafe {
+        IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).ok()?;
+        OpenClipboard(Some(hwnd)).ok()?;
+        let result = (|| -> Option<String> {
+            let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            let hglobal = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                return None;
+            }
+            let wide_ptr = ptr as *const u16;
+            let mut len = 0usize;
+            while *wide_ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(wide_ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hglobal);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+/// Real Cut: read the current selection's text, put it on the real
+/// clipboard, THEN delete it (`replace_range(start, end, "")` - there's no
+/// dedicated "delete selection" bridge primitive, but an empty-string
+/// replace over the selection's own range is exactly that). Order matters:
+/// the clipboard write happens before the delete so a failed clipboard write
+/// doesn't silently lose the user's selection.
+async fn do_cut(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
+    let text = bridge.get_selected_text().await.unwrap_or_default();
+    if text.is_empty() {
+        println!("[scanmaster-app] Edit > Cut: nothing selected");
+        return;
+    }
+    if let Err(e) = set_clipboard_text(hwnd, &text) {
+        println!("[scanmaster-app] Edit > Cut: failed to write clipboard: {e:?}");
+        return;
+    }
+    match bridge.get_selection().await {
+        Ok((start, end)) => log_result("Edit > Cut", &bridge.replace_range(start, end, "").await),
+        Err(e) => println!("[scanmaster-app] Edit > Cut: failed to read selection to delete: {e:?}"),
+    }
+}
+
+async fn do_copy(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
+    let text = bridge.get_selected_text().await.unwrap_or_default();
+    if text.is_empty() {
+        println!("[scanmaster-app] Edit > Copy: nothing selected");
+        return;
+    }
+    match set_clipboard_text(hwnd, &text) {
+        Ok(()) => println!(
+            "[scanmaster-app] Edit > Copy -> {} char(s) to the real Windows clipboard",
+            text.chars().count()
+        ),
+        Err(e) => println!("[scanmaster-app] Edit > Copy: failed to write clipboard: {e:?}"),
+    }
+}
+
+/// Real Paste: `insert_text_at_caret` replaces the current selection with
+/// the pasted text (ProseMirror's own `insertText` transaction behavior),
+/// matching normal paste-over-selection semantics for free - no separate
+/// "delete selection first" step needed here, unlike Cut.
+async fn do_paste(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
+    match get_clipboard_text(hwnd) {
+        Some(text) if !text.is_empty() => {
+            log_result("Edit > Paste", &bridge.insert_text_at_caret(&text).await);
+        }
+        _ => println!("[scanmaster-app] Edit > Paste: clipboard has no text"),
+    }
+}
+
 /// Phase 2 step 4 bridge harness: exercises `editor_bridge::EditorBridge`'s
 /// ~55-member API surface through a real running WebView2 instance, the same
 /// discipline the C# side's `EditorApiHarness.cs` used (which found 3 real
@@ -1988,9 +2120,34 @@ fn handle_command(id: usize, hwnd: HWND) {
 
         ID_EDIT_UNDO => bridge_call!("Edit > Undo", |b: editor_bridge::EditorBridge| async move { b.undo().await }),
         ID_EDIT_REDO => bridge_call!("Edit > Redo", |b: editor_bridge::EditorBridge| async move { b.redo().await }),
-        ID_EDIT_CUT => bridge_call!("Edit > Cut", |b: editor_bridge::EditorBridge| async move { b.cut().await }),
-        ID_EDIT_COPY => bridge_call!("Edit > Copy", |b: editor_bridge::EditorBridge| async move { b.copy().await }),
-        ID_EDIT_PASTE => bridge_call!("Edit > Paste", |b: editor_bridge::EditorBridge| async move { b.paste().await }),
+        ID_EDIT_CUT => {
+            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                tokio::task::spawn_local(do_cut(bridge, hwnd));
+            } else {
+                println!("[scanmaster-app] Edit > Cut ignored - editor bridge not ready yet");
+            }
+        }
+        ID_EDIT_COPY => {
+            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                tokio::task::spawn_local(do_copy(bridge, hwnd));
+            } else {
+                println!("[scanmaster-app] Edit > Copy ignored - editor bridge not ready yet");
+            }
+        }
+        // Paste Plain routes to the SAME real paste as Paste - this editor
+        // has no rich-clipboard-format distinction to strip in the first
+        // place (see `do_paste`'s doc comment: only `CF_UNICODETEXT` is ever
+        // read), so there is no separate "plain" behavior to implement.
+        ID_EDIT_PASTE | ID_EDIT_PASTE_PLAIN => {
+            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                tokio::task::spawn_local(do_paste(bridge, hwnd));
+            } else {
+                println!("[scanmaster-app] Edit > Paste ignored - editor bridge not ready yet");
+            }
+        }
         ID_EDIT_SELECT_ALL => {
             bridge_call!("Edit > Selection > Select All", |b: editor_bridge::EditorBridge| async move {
                 b.select_all().await
@@ -2063,7 +2220,7 @@ fn handle_command(id: usize, hwnd: HWND) {
 
         ID_FILE_CLOSE_TAB
         | ID_FILE_BATCH_CONVERT | ID_FILE_SPLIT_CONVERT | ID_FILE_PAGE_SETUP
-        | ID_FILE_PRINT_PREVIEW | ID_FILE_PRINT | ID_EDIT_PASTE_PLAIN | ID_EDIT_PASTE_SPECIAL
+        | ID_FILE_PRINT_PREVIEW | ID_FILE_PRINT | ID_EDIT_PASTE_SPECIAL
         | ID_EDIT_SELECT_CURRENT_PAGE | ID_EDIT_SELECT_PREV_PAGE | ID_EDIT_SELECT_NEXT_PAGE
         | ID_EDIT_SELECT_PAGE_RANGE | ID_EDIT_SELECT_ALL_PAGES | ID_EDIT_SELECT_MARKED
         | ID_EDIT_GOTO_PAGE | ID_EDIT_GOTO_LINE
