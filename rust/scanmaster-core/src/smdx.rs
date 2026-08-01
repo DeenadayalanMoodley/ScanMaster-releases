@@ -1,0 +1,713 @@
+//! Rust port of `ScanMaster.Core/Format/SmdxWriter.cs` /
+//! `ScanMaster.Core/Format/SmdxReader.cs`: reads/writes .smdx archives (a ZIP
+//! containing `document.xml` plus an `images/` folder).
+//!
+//! Element/attribute names and structure mirror the C# writer exactly
+//! (`document > metadata, page-layout, styles, page*, notes?`, etc.) so a
+//! `.smdx` file written by either implementation should be readable by the
+//! other - see `xmltree.rs`'s doc comment for the one deliberate,
+//! already-flagged simplification (namespace-unaware parsing).
+
+use std::io::{Cursor, Read, Write as _};
+
+use quick_xml::events::{BytesDecl, BytesText, Event};
+use quick_xml::writer::Writer;
+
+use crate::dom::*;
+use crate::xmltree::XmlNode;
+
+#[derive(Debug)]
+pub enum SmdxError {
+    Xml(quick_xml::Error),
+    Zip(zip::result::ZipError),
+    Io(std::io::Error),
+    Invalid(&'static str),
+}
+
+impl std::fmt::Display for SmdxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SmdxError::Xml(e) => write!(f, "xml error: {e}"),
+            SmdxError::Zip(e) => write!(f, "zip error: {e}"),
+            SmdxError::Io(e) => write!(f, "io error: {e}"),
+            SmdxError::Invalid(msg) => write!(f, "invalid .smdx: {msg}"),
+        }
+    }
+}
+impl std::error::Error for SmdxError {}
+impl From<quick_xml::Error> for SmdxError {
+    fn from(e: quick_xml::Error) -> Self {
+        SmdxError::Xml(e)
+    }
+}
+impl From<zip::result::ZipError> for SmdxError {
+    fn from(e: zip::result::ZipError) -> Self {
+        SmdxError::Zip(e)
+    }
+}
+impl From<std::io::Error> for SmdxError {
+    fn from(e: std::io::Error) -> Self {
+        SmdxError::Io(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+/// Writes `doc` as a complete .smdx archive (ZIP: `document.xml` + one entry
+/// per `doc.image_data` key under the same relative path). Mirrors
+/// `SmdxWriter.WriteStream`.
+pub fn write_smdx(doc: &Document) -> Result<Vec<u8>, SmdxError> {
+    let xml = document_to_xml_bytes(doc)?;
+
+    let mut zip_buf = Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut zip_buf);
+        let options: zip::write::FileOptions<'_, ()> =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+        zip.start_file("document.xml", options)?;
+        zip.write_all(&xml)?;
+
+        for (relative_path, data) in &doc.image_data {
+            zip.start_file(relative_path, options)?;
+            zip.write_all(data)?;
+        }
+
+        zip.finish()?;
+    }
+    Ok(zip_buf.into_inner())
+}
+
+/// Reads a complete .smdx archive back into a `Document`, including
+/// `image_data` populated from the ZIP's `images/` entries. Mirrors
+/// `SmdxReader.ReadStream`.
+pub fn read_smdx(bytes: &[u8]) -> Result<Document, SmdxError> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
+
+    let xml_bytes = {
+        let mut entry = zip
+            .by_name("document.xml")
+            .map_err(|_| SmdxError::Invalid("document.xml not found in .smdx"))?;
+        let mut buf = Vec::new();
+        entry.read_to_end(&mut buf)?;
+        buf
+    };
+
+    let mut image_data = std::collections::HashMap::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let name = entry.name().to_string();
+        if let Some(stripped) = name.strip_prefix("images/") {
+            let _ = stripped; // key stays the full "images/..." path, matching C#'s entry.FullName
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            image_data.insert(name, buf);
+        }
+    }
+
+    let root = crate::xmltree::parse(&xml_bytes)?;
+    let mut doc = parse_document(&root)?;
+    doc.image_data = image_data;
+    Ok(doc)
+}
+
+// ---------------------------------------------------------------------------
+// Document -> XML bytes
+// ---------------------------------------------------------------------------
+
+pub fn document_to_xml_bytes(doc: &Document) -> std::io::Result<Vec<u8>> {
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-8"), None)))?;
+
+    let attrs = [
+        ("xmlns".to_string(), ns::DOC.to_string()),
+        ("xmlns:ssml".to_string(), ns::SSML.to_string()),
+    ];
+
+    writer
+        .create_element("document")
+        .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .write_inner_content(|w| {
+            write_metadata(w, &doc.metadata)?;
+            write_page_layout(w, &doc.page_layout, "page-layout")?;
+            write_styles(w, &doc.styles)?;
+            for page in &doc.pages {
+                write_page(w, page)?;
+            }
+            if !doc.notes.is_empty() {
+                write_notes(w, &doc.notes)?;
+            }
+            Ok(())
+        })?;
+
+    Ok(writer.into_inner().into_inner())
+}
+
+fn write_metadata<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    m: &DocumentMetadata,
+) -> std::io::Result<()> {
+    writer
+        .create_element("metadata")
+        .write_inner_content(|w| {
+            write_text_el(w, "title", &m.title)?;
+            write_text_el(w, "author", &m.author)?;
+            write_text_el(w, "subject", &m.subject)?;
+            write_text_el(w, "keywords", &m.keywords)?;
+            write_text_el(w, "description", &m.description)?;
+            write_text_el(w, "lang", &m.lang)?;
+            write_text_el(w, "created-at", &m.created_at)?;
+            write_text_el(w, "modified-at", &m.modified_at)?;
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn write_text_el<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    local_name: &str,
+    value: &str,
+) -> std::io::Result<()> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    writer
+        .create_element(local_name)
+        .write_text_content(BytesText::new(value))?;
+    Ok(())
+}
+
+fn write_page_layout<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    l: &PageLayout,
+    tag: &str,
+) -> std::io::Result<()> {
+    let mut attrs: Vec<(String, String)> = vec![
+        ("paper-size".to_string(), l.paper_size.clone()),
+        ("width".to_string(), l.width.to_string()),
+        ("height".to_string(), l.height.to_string()),
+        ("margin-top".to_string(), l.margin_top.to_string()),
+        ("margin-bottom".to_string(), l.margin_bottom.to_string()),
+        ("margin-left".to_string(), l.margin_left.to_string()),
+        ("margin-right".to_string(), l.margin_right.to_string()),
+    ];
+    if l.landscape {
+        attrs.push(("landscape".to_string(), "true".to_string()));
+    }
+    attrs.push(("columns".to_string(), l.columns.to_string()));
+    attrs.push(("column-gap".to_string(), l.column_gap.to_string()));
+
+    writer
+        .create_element(tag)
+        .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .write_empty()?;
+    Ok(())
+}
+
+fn write_styles<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    styles: &std::collections::HashMap<String, Style>,
+) -> std::io::Result<()> {
+    writer
+        .create_element("styles")
+        .write_inner_content(|w| {
+            for s in styles.values() {
+                write_style(w, s)?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn write_style<W: std::io::Write>(writer: &mut Writer<W>, s: &Style) -> std::io::Result<()> {
+    let mut attrs: Vec<(String, String)> = vec![("name".to_string(), s.name.clone())];
+    if let Some(v) = &s.based_on {
+        attrs.push(("based-on".to_string(), v.clone()));
+    }
+    if s.style_type != "paragraph" {
+        attrs.push(("style-type".to_string(), s.style_type.clone()));
+    }
+    if let Some(v) = &s.linked_style {
+        attrs.push(("linked-style".to_string(), v.clone()));
+    }
+    if s.hidden {
+        attrs.push(("hidden".to_string(), "true".to_string()));
+    }
+    if !s.quick_style {
+        attrs.push(("quick-style".to_string(), "false".to_string()));
+    }
+    push_bool_opt(&mut attrs, "bold", s.bold);
+    push_bool_opt(&mut attrs, "italic", s.italic);
+    push_bool_opt(&mut attrs, "underline", s.underline);
+    push_str_opt(&mut attrs, "font-face", &s.font_face);
+    push_int_opt(&mut attrs, "font-size", s.font_size);
+    push_str_opt(&mut attrs, "colour", &s.colour);
+    push_str_opt(&mut attrs, "alignment", &s.alignment);
+    push_int_opt(&mut attrs, "space-before", s.space_before);
+    push_int_opt(&mut attrs, "space-after", s.space_after);
+    push_int_opt(&mut attrs, "line-spacing", s.line_spacing);
+    push_int_opt(&mut attrs, "indent-left", s.indent_left);
+    push_int_opt(&mut attrs, "indent-right", s.indent_right);
+    push_int_opt(&mut attrs, "indent-first", s.indent_first);
+
+    writer
+        .create_element("style")
+        .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .write_empty()?;
+    Ok(())
+}
+
+fn write_page<W: std::io::Write>(writer: &mut Writer<W>, p: &Page) -> std::io::Result<()> {
+    let mut attrs: Vec<(String, String)> = vec![
+        ("number".to_string(), p.number.to_string()),
+        ("number-format".to_string(), p.number_format.clone()),
+    ];
+    push_int_opt(&mut attrs, "number-start", p.number_start);
+    push_str_opt(&mut attrs, "image-path", &p.image_path);
+    push_str_opt(&mut attrs, "image-alt", &p.image_alt);
+    push_str_opt(&mut attrs, "lang", &p.lang);
+    push_str_opt(&mut attrs, "direction", &p.direction);
+
+    writer
+        .create_element("page")
+        .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .write_inner_content(|w| {
+            if let Some(layout) = &p.layout {
+                write_page_layout(w, layout, "page-layout")?;
+            }
+            if !p.header.is_empty() {
+                write_block_container(w, "header", &p.header)?;
+            }
+            if !p.footer.is_empty() {
+                write_block_container(w, "footer", &p.footer)?;
+            }
+            for b in &p.blocks {
+                write_block(w, b)?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn write_block_container<W: std::io::Write>(
+    writer: &mut Writer<W>,
+    tag: &str,
+    blocks: &[Block],
+) -> std::io::Result<()> {
+    writer
+        .create_element(tag)
+        .write_inner_content(|w| {
+            for b in blocks {
+                write_block(w, b)?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn block_tag(kind: BlockType) -> &'static str {
+    match kind {
+        BlockType::Paragraph => "paragraph",
+        BlockType::Heading => "heading",
+        BlockType::List => "list",
+        BlockType::Code => "code",
+        BlockType::Quote => "quote",
+        BlockType::Image => "image",
+        BlockType::Table => "table",
+        BlockType::Break => "break",
+    }
+}
+
+fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io::Result<()> {
+    let mut attrs: Vec<(String, String)> = vec![
+        ("style".to_string(), b.style.clone()),
+        ("alignment".to_string(), b.alignment.clone()),
+    ];
+    if b.level > 0 {
+        attrs.push(("level".to_string(), b.level.to_string()));
+    }
+    if b.indent_left != 0 {
+        attrs.push(("indent-left".to_string(), b.indent_left.to_string()));
+    }
+    if b.indent_right != 0 {
+        attrs.push(("indent-right".to_string(), b.indent_right.to_string()));
+    }
+    if b.indent_first != 0 {
+        attrs.push(("indent-first".to_string(), b.indent_first.to_string()));
+    }
+    if b.space_before != 0 {
+        attrs.push(("space-before".to_string(), b.space_before.to_string()));
+    }
+    if b.space_after != 0 {
+        attrs.push(("space-after".to_string(), b.space_after.to_string()));
+    }
+    if b.line_spacing != 0 {
+        attrs.push(("line-spacing".to_string(), b.line_spacing.to_string()));
+    }
+    push_str_opt(&mut attrs, "lang", &b.lang);
+    push_str_opt(&mut attrs, "direction", &b.direction);
+
+    if b.block_kind == BlockType::List {
+        if b.is_ordered {
+            attrs.push(("ordered".to_string(), "true".to_string()));
+        }
+        if b.list_style != "bullet" {
+            attrs.push(("list-style".to_string(), b.list_style.clone()));
+        }
+        if b.list_start != 1 {
+            attrs.push(("list-start".to_string(), b.list_start.to_string()));
+        }
+    }
+
+    if b.block_kind == BlockType::Image {
+        push_str_opt(&mut attrs, "image-path", &b.image_path);
+        push_str_opt(&mut attrs, "image-alt", &b.image_alt);
+        push_int_opt(&mut attrs, "image-width", b.image_width);
+        push_int_opt(&mut attrs, "image-height", b.image_height);
+    }
+
+    if b.block_kind == BlockType::Break {
+        attrs.push(("break-type".to_string(), b.break_type.clone()));
+    }
+
+    writer
+        .create_element(block_tag(b.block_kind))
+        .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .write_inner_content(|w| {
+            if b.block_kind == BlockType::Table {
+                if let Some(rows) = &b.table_rows {
+                    for row in rows {
+                        w.create_element("tr")
+                            .write_inner_content(|w| {
+                                for cell in row {
+                                    w.create_element("td")
+                                        .write_inner_content(|w| {
+                                            for cb in cell {
+                                                write_block(w, cb)?;
+                                            }
+                                            Ok(())
+                                        })?;
+                                }
+                                Ok(())
+                            })?;
+                    }
+                }
+            }
+            for run in &b.runs {
+                write_run(w, run)?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn write_run<W: std::io::Write>(writer: &mut Writer<W>, r: &Run) -> std::io::Result<()> {
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    push_str_opt(&mut attrs, "char-style", &r.char_style);
+    push_str_opt(&mut attrs, "note-ref", &r.note_ref);
+    if r.bold {
+        attrs.push(("bold".to_string(), "true".to_string()));
+    }
+    if r.italic {
+        attrs.push(("italic".to_string(), "true".to_string()));
+    }
+    if r.underline {
+        attrs.push(("underline".to_string(), "true".to_string()));
+    }
+    if r.strikethrough {
+        attrs.push(("strikethrough".to_string(), "true".to_string()));
+    }
+    if r.superscript {
+        attrs.push(("superscript".to_string(), "true".to_string()));
+    }
+    if r.subscript {
+        attrs.push(("subscript".to_string(), "true".to_string()));
+    }
+    push_str_opt(&mut attrs, "font-face", &r.font_face);
+    push_int_opt(&mut attrs, "font-size", r.font_size);
+    push_str_opt(&mut attrs, "colour", &r.colour);
+    push_str_opt(&mut attrs, "highlight", &r.highlight);
+    push_str_opt(&mut attrs, "lang", &r.lang);
+    push_str_opt(&mut attrs, "direction", &r.direction);
+    if let Some(tag) = &r.ssml_tag {
+        attrs.push(("ssml-tag".to_string(), tag.clone()));
+        if let Some(ssml_attrs) = &r.ssml_attrs {
+            for (k, v) in ssml_attrs {
+                attrs.push((format!("ssml-{k}"), v.clone()));
+            }
+        }
+    }
+
+    writer
+        .create_element("run")
+        .with_attributes(attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .write_text_content(BytesText::new(&r.text))?;
+    Ok(())
+}
+
+fn write_notes<W: std::io::Write>(writer: &mut Writer<W>, notes: &[Note]) -> std::io::Result<()> {
+    writer
+        .create_element("notes")
+        .write_inner_content(|w| {
+            for n in notes {
+                w.create_element("note")
+                    .with_attributes([("id", n.id.as_str()), ("kind", n.kind.as_str())])
+                    .write_inner_content(|w| {
+                        for run in &n.runs {
+                            write_run(w, run)?;
+                        }
+                        Ok(())
+                    })?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn push_str_opt(attrs: &mut Vec<(String, String)>, name: &str, value: &Option<String>) {
+    if let Some(v) = value {
+        attrs.push((name.to_string(), v.clone()));
+    }
+}
+fn push_int_opt(attrs: &mut Vec<(String, String)>, name: &str, value: Option<i32>) {
+    if let Some(v) = value {
+        attrs.push((name.to_string(), v.to_string()));
+    }
+}
+fn push_bool_opt(attrs: &mut Vec<(String, String)>, name: &str, value: Option<bool>) {
+    if let Some(v) = value {
+        attrs.push((name.to_string(), if v { "true" } else { "false" }.to_string()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// XmlNode -> Document
+// ---------------------------------------------------------------------------
+
+pub fn parse_document(root: &XmlNode) -> Result<Document, SmdxError> {
+    let metadata = root.child("metadata").map(parse_metadata).unwrap_or_default();
+    let page_layout = root
+        .child("page-layout")
+        .map(parse_page_layout)
+        .unwrap_or_default();
+    let styles = root.child("styles").map(parse_styles).unwrap_or_else(crate::builtin_styles::create_default);
+
+    let pages = root.children_named("page").map(parse_page).collect();
+    let notes = root.child("notes").map(parse_notes).unwrap_or_default();
+
+    Ok(Document {
+        metadata,
+        page_layout,
+        styles,
+        pages,
+        notes,
+        ..Default::default()
+    })
+}
+
+fn parse_notes(container: &XmlNode) -> Vec<Note> {
+    container
+        .children_named("note")
+        .map(|ne| Note {
+            id: ne.attr("id").unwrap_or_default().to_string(),
+            kind: ne.attr("kind").unwrap_or("footnote").to_string(),
+            runs: parse_runs(ne),
+        })
+        .collect()
+}
+
+fn parse_metadata(e: &XmlNode) -> DocumentMetadata {
+    DocumentMetadata {
+        title: e.child("title").map(|c| c.text.clone()).unwrap_or_default(),
+        author: e.child("author").map(|c| c.text.clone()).unwrap_or_default(),
+        subject: e.child("subject").map(|c| c.text.clone()).unwrap_or_default(),
+        keywords: e.child("keywords").map(|c| c.text.clone()).unwrap_or_default(),
+        description: e.child("description").map(|c| c.text.clone()).unwrap_or_default(),
+        lang: e.child("lang").map(|c| c.text.clone()).unwrap_or_else(|| "en".to_string()),
+        created_at: e.child("created-at").map(|c| c.text.clone()).unwrap_or_default(),
+        modified_at: e.child("modified-at").map(|c| c.text.clone()).unwrap_or_default(),
+    }
+}
+
+fn parse_page_layout(e: &XmlNode) -> PageLayout {
+    PageLayout {
+        paper_size: e.attr("paper-size").unwrap_or("A4").to_string(),
+        width: attr_int(e, "width", 11906),
+        height: attr_int(e, "height", 16838),
+        margin_top: attr_int(e, "margin-top", 1440),
+        margin_bottom: attr_int(e, "margin-bottom", 1440),
+        margin_left: attr_int(e, "margin-left", 1800),
+        margin_right: attr_int(e, "margin-right", 1800),
+        landscape: attr_bool(e, "landscape"),
+        columns: attr_int(e, "columns", 1),
+        column_gap: attr_int(e, "column-gap", 720),
+        gutter: 0,
+        facing_pages: false,
+    }
+}
+
+fn parse_styles(e: &XmlNode) -> std::collections::HashMap<String, Style> {
+    let mut dict = crate::builtin_styles::create_default();
+    for se in e.children_named("style") {
+        let name = match se.attr("name") {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => continue,
+        };
+        dict.insert(
+            name.clone(),
+            Style {
+                name,
+                based_on: se.attr("based-on").map(str::to_string),
+                style_type: se.attr("style-type").unwrap_or("paragraph").to_string(),
+                linked_style: se.attr("linked-style").map(str::to_string),
+                hidden: attr_bool(se, "hidden"),
+                quick_style: se.attr("quick-style") != Some("false"),
+                bold: attr_bool_opt(se, "bold"),
+                italic: attr_bool_opt(se, "italic"),
+                underline: attr_bool_opt(se, "underline"),
+                font_face: se.attr("font-face").map(str::to_string),
+                font_size: attr_int_opt(se, "font-size"),
+                colour: se.attr("colour").map(str::to_string),
+                alignment: se.attr("alignment").map(str::to_string),
+                space_before: attr_int_opt(se, "space-before"),
+                space_after: attr_int_opt(se, "space-after"),
+                line_spacing: attr_int_opt(se, "line-spacing"),
+                indent_left: attr_int_opt(se, "indent-left"),
+                indent_right: attr_int_opt(se, "indent-right"),
+                indent_first: attr_int_opt(se, "indent-first"),
+            },
+        );
+    }
+    dict
+}
+
+fn parse_page(e: &XmlNode) -> Page {
+    Page {
+        number: attr_int(e, "number", 1),
+        number_format: e.attr("number-format").unwrap_or("arabic").to_string(),
+        number_start: attr_int_opt(e, "number-start"),
+        layout: e.child("page-layout").map(parse_page_layout),
+        image_path: e.attr("image-path").map(str::to_string),
+        image_alt: e.attr("image-alt").map(str::to_string),
+        lang: e.attr("lang").map(str::to_string),
+        direction: e.attr("direction").map(str::to_string),
+        header: e.child("header").map(parse_blocks).unwrap_or_default(),
+        footer: e.child("footer").map(parse_blocks).unwrap_or_default(),
+        blocks: parse_blocks(e),
+    }
+}
+
+fn parse_blocks(container: &XmlNode) -> Vec<Block> {
+    container
+        .children
+        .iter()
+        .filter_map(parse_block)
+        .collect()
+}
+
+fn block_kind_from_tag(tag: &str) -> Option<BlockType> {
+    Some(match tag {
+        "paragraph" => BlockType::Paragraph,
+        "heading" => BlockType::Heading,
+        "list" => BlockType::List,
+        "code" => BlockType::Code,
+        "quote" => BlockType::Quote,
+        "image" => BlockType::Image,
+        "table" => BlockType::Table,
+        "break" => BlockType::Break,
+        _ => return None,
+    })
+}
+
+fn parse_block(e: &XmlNode) -> Option<Block> {
+    let kind = block_kind_from_tag(&e.name)?;
+
+    let table_rows = if kind == BlockType::Table {
+        Some(
+            e.children_named("tr")
+                .map(|row_el| row_el.children_named("td").map(parse_blocks).collect())
+                .collect(),
+        )
+    } else {
+        None
+    };
+
+    Some(Block {
+        block_kind: kind,
+        style: e.attr("style").unwrap_or("Normal").to_string(),
+        level: attr_int(e, "level", 1),
+        alignment: e.attr("alignment").unwrap_or("left").to_string(),
+        indent_left: attr_int(e, "indent-left", 0),
+        indent_right: attr_int(e, "indent-right", 0),
+        indent_first: attr_int(e, "indent-first", 0),
+        space_before: attr_int(e, "space-before", 0),
+        space_after: attr_int(e, "space-after", 0),
+        line_spacing: attr_int(e, "line-spacing", 0),
+        is_ordered: attr_bool(e, "ordered"),
+        list_style: e.attr("list-style").unwrap_or("bullet").to_string(),
+        list_start: attr_int(e, "list-start", 1),
+        lang: e.attr("lang").map(str::to_string),
+        direction: e.attr("direction").map(str::to_string),
+        image_path: e.attr("image-path").map(str::to_string),
+        image_alt: e.attr("image-alt").map(str::to_string),
+        image_width: attr_int_opt(e, "image-width"),
+        image_height: attr_int_opt(e, "image-height"),
+        table_rows,
+        break_type: e.attr("break-type").unwrap_or("page").to_string(),
+        runs: parse_runs(e),
+    })
+}
+
+fn parse_runs(block_el: &XmlNode) -> Vec<Run> {
+    block_el.children_named("run").map(parse_run).collect()
+}
+
+fn parse_run(e: &XmlNode) -> Run {
+    let ssml_tag = e.attr("ssml-tag").map(str::to_string);
+    let ssml_attrs = ssml_tag.as_ref().map(|_| {
+        e.attrs
+            .iter()
+            .filter(|(k, _)| k.starts_with("ssml-") && k != "ssml-tag")
+            .map(|(k, v)| (k["ssml-".len()..].to_string(), v.clone()))
+            .collect::<std::collections::HashMap<_, _>>()
+    });
+
+    Run {
+        text: e.text.clone(),
+        char_style: e.attr("char-style").map(str::to_string),
+        note_ref: e.attr("note-ref").map(str::to_string),
+        bold: attr_bool(e, "bold"),
+        italic: attr_bool(e, "italic"),
+        underline: attr_bool(e, "underline"),
+        strikethrough: attr_bool(e, "strikethrough"),
+        superscript: attr_bool(e, "superscript"),
+        subscript: attr_bool(e, "subscript"),
+        font_face: e.attr("font-face").map(str::to_string),
+        font_size: attr_int_opt(e, "font-size"),
+        colour: e.attr("colour").map(str::to_string),
+        highlight: e.attr("highlight").map(str::to_string),
+        lang: e.attr("lang").map(str::to_string),
+        direction: e.attr("direction").map(str::to_string),
+        ssml_tag,
+        ssml_attrs,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Attribute helpers (mirror SmdxReader.cs's IntAttr/NullInt/BoolAttr/NullBool)
+// ---------------------------------------------------------------------------
+
+fn attr_int(e: &XmlNode, name: &str, fallback: i32) -> i32 {
+    e.attr(name).and_then(|v| v.parse().ok()).unwrap_or(fallback)
+}
+fn attr_int_opt(e: &XmlNode, name: &str) -> Option<i32> {
+    e.attr(name).and_then(|v| v.parse().ok())
+}
+fn attr_bool(e: &XmlNode, name: &str) -> bool {
+    e.attr(name).map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false)
+}
+fn attr_bool_opt(e: &XmlNode, name: &str) -> Option<bool> {
+    e.attr(name).map(|v| v.eq_ignore_ascii_case("true"))
+}

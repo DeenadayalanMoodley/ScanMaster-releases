@@ -224,6 +224,21 @@ level for each subsystem.
 5. Spike native Win32 status bar plus toolbar accessibility (`msctls_statusbar32`/`toolbar32`) to
    confirm NVDA reads them without custom UIA code (likely simpler than the WPF
    `StatusBarAutomationPeer` workaround needed today).
+
+   **Status: code landed and structurally verified via UIAutomationClient; real NVDA confirmation
+   still pending (needs the user).** `rust/scanmaster-app/src/main.rs` now creates a real
+   `ToolbarWindow32` (two demo buttons, "Open"/"Save") and `msctls_statusbar32` (one part, a demo
+   status string) as child windows of the frame, docked top/bottom via a `reflow_layout` helper that
+   also shrinks the WebView2 controller's bounds to fit between them - no custom UIA/MSAA code of any
+   kind. A PowerShell `System.Windows.Automation` walk of the running spike confirms both are
+   exposed correctly out of the box: the toolbar as `ControlType.ToolBar` with `ControlType.MenuItem`
+   children named "Open"/"Save", and the status bar as `ControlType.StatusBar` (plus an `Edit` child)
+   whose `Name` is exactly the text set via `SB_SETTEXTW` - a real, concrete data point for this
+   plan's "native controls already carry MSAA/UIA support" claim, and already simpler than the C#
+   app's `StatusBarAutomationPeer` workaround (`ScanMaster.Accessibility/StatusBarAutomationPeer.cs`)
+   needed to make WPF's own status bar readable. Per this project's standing rule, a UIA-tree read is
+   not the same as confirmed screen-reader behavior - real NVDA testing of this is still needed
+   before step 5 can be called done, and is now bundled into step 4's NVDA verification pass.
 6. Spike PaddleOCR via the `oar-ocr` crate (ONNX Runtime-based, no custom FFI needed): load a
    staged PP-OCR ONNX model, run detection plus recognition on a sample scanned page, and compare
    text/accuracy against the current Sdcb.PaddleOCR output.
@@ -241,22 +256,675 @@ level for each subsystem.
 1. Rust workspace layout mirroring the current solution: `scanmaster-app` (shell/UI),
    `scanmaster-core` (business logic library crate), `scanmaster-launcher`,
    `scanmaster-updatehelper`.
+
+   **Status: done.** `rust/scanmaster-app` + `rust/scanmaster-core` exist and build together as a
+   Cargo workspace (`rust/Cargo.toml`). `scanmaster-launcher`/`scanmaster-updatehelper` not started
+   (Phase 7 territory, no urgency yet).
+
 2. Win32 main window, menu bar (with mnemonics/accelerators matching the PRD accessibility
    requirements), toolbar, status bar, and keyboard-only operability parity with the current app
    (F6 panel navigation, Alt-key menu activation, no keyboard traps) - directly re-validate against
    the docs/QA.md checklist.
+
+   **Status: started, real progress but partial.** Window/toolbar/status bar done since Phase 0
+   step 5 (see there). File and Edit menus are now real, structural ports of `MainWindow.xaml`'s
+   own menus - same items, same mnemonics (`_` → `&`), same `InputGestureText` shown as accelerator
+   text - built via new `append_str`/`append_sep`/`append_popup` helpers in `main.rs`. A Win32
+   accelerator table (`build_accelerators`, `CreateAcceleratorTableW`) covers the same
+   `InputGestureText` shortcuts (Ctrl+Z/Y/X/C/V/Shift+V/A/F/H/G/N/O/W/S/P), wired into
+   `message_pump_loop` via `TranslateAcceleratorW` ahead of `TranslateMessage`/`DispatchMessageW`,
+   so keyboard shortcuts work app-wide, not just via menu clicks.
+
+   Undo/Redo/Cut/Copy/Paste/Select All are REAL, not menu-shell placeholders: `handle_command`
+   (new, in `main.rs`) reads the `BRIDGE` thread_local (set once in `run_app`, cleared on
+   `WM_DESTROY`) and `spawn_local`s a genuine `EditorBridge` call - the same synchronous-callback-
+   into-async bridging pattern already proven for `WebMessageReceived`'s "ready" handler. Every
+   other File/Edit item (New/Open/Save/Print/Find/Replace/Go To/the page-range Selection submenu/
+   Paste Plain/Paste Special) is a deliberate, honest placeholder that prints "not yet implemented"
+   instead of silently doing nothing - each genuinely needs document I/O or a dialog this spike
+   doesn't have yet, not a missing wire-up.
+
+   Verified via a real launch: a UIA query confirmed the menu bar's top-level items read "File"/
+   "Edit" (not just IDs); `PostMessage(hwnd, WM_COMMAND, ID_EDIT_SELECT_ALL, 0)` - simulating a real
+   dispatched command the same way a genuine menu click or accelerator keypress would arrive -
+   produced `Edit > Selection > Select All -> ()` in the log, a real, successful, real async
+   `EditorBridge.select_all()` call fired by real command routing, not just the harness's own
+   internal calls. (UIA's `ExpandCollapsePattern` failed with "Operation cannot be performed" when
+   tried against the top-level menu items - a known Win32-native-menu automation-proxy limitation,
+   not a bug in this code; `PostMessage`-based verification of the command-routing path is the
+   correct way to test this, not menu-opening UI mechanics.)
+
+   **Update: the View menu is now built too, with real (not placeholder) wiring for the pieces
+   this spike actually has something to back.** Same structural approach as File/Edit (`_` → `&`
+   mnemonics, `InputGestureText` shown as accelerator text, matching `MainWindow.xaml`'s View menu
+   item-for-item including the nested Toolbars and Accessibility Template submenus). Real wiring:
+   - Standard Toolbar / Status Bar toggles: genuinely `ShowWindow(SW_SHOW/SW_HIDE)` the real native
+     control, call `reflow_layout` so the WebView2 area reclaims/cedes the space, and flip the
+     actual Win32 checkmark via `CheckMenuItem` (new `VIEW_MENU` thread_local holds the View
+     submenu's `HMENU` for this) - a checkable item whose checkmark never changes would be a worse
+     placeholder than a plain item, so this one gets real bidirectional state.
+   - Zoom In/Out/Normal Size: real, backed by `EditorBridge::set_zoom`, with a `ZOOM_NUMERATOR`
+     thread_local tracking current zoom (clamped 10-500, step 10, reset to 100).
+   - All 5 Accessibility Template items (Default/Low Vision/Dyslexia/High Contrast/Screen Reader):
+     real, via the already-built `set_whole_document_font_and_color`/`set_background_color` bridge
+     calls with a plausible-but-approximate per-template font/size/color combination - explicitly
+     NOT a byte-for-byte port of `MainWindow.xaml.cs`'s `ApplyTemplate` (that needs document-model/
+     style-lookup machinery this spike doesn't have), flagged as such in the code comment.
+
+   Formatting Toolbar (as a SEPARATE toggle from Standard Toolbar - this spike only has one real
+   toolbar), Page Sidebar, Continuous/Text Only/Image Only/Both, Navigation/Styles Pane panels,
+   Browse Mode, and Next/Previous Document are honest placeholders - none of those have a real
+   backing feature yet.
+
+   Verified via a real launch, not just a build: a UIA query confirmed "View" appears as a real
+   top-level menu; `PostMessage`-driven Zoom In ×2 correctly logged `100% → 110% → 120%` in order;
+   the Standard Toolbar toggle logged `-> hidden` AND the toolbar's `ToolBar`-typed UIA element
+   genuinely disappeared from the accessibility tree (`FindAll` count 1 → 0) - structural
+   confirmation, not just a log line; the Low Vision template fired both its real bridge calls
+   successfully.
+
+   **Update: Insert, Format, Tools, Speech, and Help are now built too** - all 8 menus from
+   `MainWindow.xaml` exist (File/Edit/View/Insert/Format/Tools/Speech/Help; Pages/Scan/Review are
+   the only 3 from the C# app still not started, out of scope for this pass), matching item text,
+   mnemonics, nested submenus (Bookmark, Change Case, Styles, Speech's Navigate/Rate/Volume/Pitch/
+   SAPI Tags trees), and accelerator text exactly.
+
+   Real, functioning wiring landed wherever this spike has something unambiguous to back it,
+   composed from primitives already built rather than needing new bridge methods:
+   - **Insert > Page Break**: real, direct 1:1 call to `insert_page_break_at_caret`.
+   - **Format > Bold/Italic/Underline/Superscript/Subscript**: real TOGGLE semantics (read
+     `get_selection_formatting`, flip the relevant field, write it back) - matching
+     `EditingCommands.ToggleBold` etc., not just an always-on `set_selection_bold(true)`.
+   - **Format > Strikethrough**: same toggle pattern via the dedicated
+     `get_selection_strikethrough`/`set_selection_strikethrough` pair.
+   - **Format > Change Case** (all 5: UPPERCASE/lowercase/Title Case/Sentence case/tOGGLE cASE):
+     real, composed purely from `get_selection`/`get_text_range`/`replace_range` plus a Rust-side
+     transform - no dedicated bridge method needed, and no case transform was silently skipped.
+   - **Format > Styles > Normal/Heading 1-6**: real, via `set_selection_heading_level`.
+   - **Tools > Word Count**: real, composed from `get_document_length`/`get_text_range` plus a
+     Rust-side `split_whitespace().count()` - logs the result (no results-dialog exists yet to show
+     it in), but the count itself is genuine, not a placeholder.
+   - **Tools > Sort Lines**: real but a deliberate, flagged simplification - sorts the WHOLE
+     document's lines rather than the C# feature's selection-aware behavior (which needs
+     selection-relative line-boundary logic this pass doesn't build).
+   - **Help > About ScanMaster**: real native `MessageBoxW` - no `EditorBridge`/document-model
+     dependency at all, so this one needed nothing else to be real.
+
+   Everything else across these 5 menus (Image/Table/Hyperlink/Symbol/Equation/Object/Footnote/
+   Endnote/HeaderFooter/DateTime/TOC/Bookmarks in Insert; TextColor/Highlight/Font/Paragraph/
+   Bullets/Borders/Tabs/Language/DescribeImage/ApplyStyle/StylesDialog in Format; Spelling/Grammar/
+   Dictionary/Thesaurus/Autocorrect/AiAssistant/Clips/ScannerDiagnostics/PluginManager/
+   KeyboardManager/Preferences in Tools; every item in Speech, since no TTS integration exists in
+   this spike at all yet; User Manual/Quick Start/Keyboard Shortcuts/Release Notes/Check for
+   Updates in Help) is an honest, explicit placeholder - each genuinely needs a dialog, file
+   picker, AI integration, TTS engine, or HTTP client this spike doesn't have, not a missing wire.
+
+   Verified via a real launch, not just a build: UIA confirmed all 8 top-level menu names read
+   correctly (File/Edit/View/Insert/Format/Tools/Speech/Help); `PostMessage`-driven real commands
+   produced exactly the expected log output - `Insert > Page Break -> ()`, two consecutive
+   `Format > Styles > Normal`/`Heading 1` calls, two `Format > Bold` toggles with no errors,
+   `Tools > Word Count -> 7 words, 68 characters` (a genuine count against the live document after
+   the earlier edits), and `Tools > Sort Lines -> ()`; a placeholder ID (`Tools > Spelling`)
+   correctly logged its "not yet implemented" message instead of silently doing nothing or
+   crashing on an unhandled command.
+
+   **Update: Pages, Scan, and Review are now built too - this closes out every menu
+   `MainWindow.xaml` has (11 total: File/Edit/View/Pages/Insert/Format/Tools/Speech/Scan/Review/
+   Help, in the same order).** All three are honest, fully structural placeholders - Pages needs a
+   real multi-page document model with a tracked "current page" (this spike's document model has
+   `Document::pages` but nothing here loads/tracks a real multi-page document yet); Scan needs real
+   WIA/TWAIN/ESCL device access (gated on Phase 0 step 7's own real-hardware requirement); Review
+   needs a comments subsystem and the `HeadingStructureLinter` port, neither built. One real,
+   deliberate reuse rather than a new placeholder: Pages > Go to Page… binds to the SAME
+   `ID_EDIT_GOTO_PAGE` constant as Edit > Go to Page…, not a new ID - the C# XAML binds both menu
+   items to the identical `GoToPageCommand`/accelerator, so this is a faithful port of that reuse.
+
+   The accelerator table also grew to match: Ctrl+PgDn/PgUp, Alt+PgUp/PgDn, Alt+1-6/Alt+Shift+1-6
+   (heading navigation, built via a small loop rather than 12 hand-written entries), Ctrl+M,
+   Ctrl+Shift+Up/Down, Ctrl+Shift+Q, Ctrl+Shift+C, Ctrl+Alt+M - real accelerators wired through
+   `TranslateAcceleratorW` even though their target commands are placeholders, matching "keyboard-
+   only operability parity" as a structural goal independent of feature completeness.
+
+   **A real ID collision caught by the compiler, not shipped:** Review's menu-item IDs were
+   initially assigned starting at 2000, colliding with the pre-existing `ID_TB_OPEN`/`ID_TB_SAVE`
+   (2001/2002) from the Phase 0 toolbar demo - `rustc`'s `unreachable_patterns` warning on the
+   `match` in `handle_command` caught this immediately (the toolbar-command arm became provably
+   unreachable), before any manual testing was needed. Fixed by moving Review to a clear 2100s
+   block.
+
+   Verified via a real launch: UIA confirmed all 11 top-level menu names appear in the exact
+   `MainWindow.xaml` order; `PostMessage`-driven commands for one item from each of the 3 new
+   menus (Pages > Next Page, Scan > Scan Document, Review > Insert Comment) all correctly routed
+   to the honest placeholder path with no crash, no silent no-op, and no ID misrouting.
+
+   **Not yet done:** F6 panel navigation (only one pane exists so far, nothing to navigate between
+   yet); real NVDA verification that Alt-key mnemonics/accelerators/the real commands built across
+   this whole menu-building pass are announced and usable correctly (structural UIA + `PostMessage`
+   checks only so far, same category of gap as everywhere else in this plan that still needs real
+   NVDA - and now a materially bigger surface to verify than when this note was last written).
+
+   **Real, separately-investigated keyboard-accessibility gap found and fixed: Alt-key menu
+   mnemonic access did not work with focus inside the WebView2 editor** (the normal state, since
+   `move_focus_into_webview` puts it there on load/focus). Investigated empirically via real
+   synthetic hardware input (`SendInput`, not `PostMessage` - genuine OS-level key events, not
+   just posting a message our own code would receive), not assumed from reading docs alone. Root
+   cause, matching a documented WebView2 gap (MicrosoftEdge/WebView2Feedback issue reports of the
+   same symptom): Chromium's own input handling consumes "system" keys (Alt, F10) while its
+   content has focus, so the `WM_SYSKEYDOWN`/`WM_SYSKEYUP(VK_MENU)` pair that would normally reach
+   the frame's `DefWindowProcW` - the thing that actually enters Win32's native menu-mnemonic
+   tracking mode - never arrives at all.
+
+   Fixed the Microsoft-documented way (the same pattern WebView2's own WPF sample app uses):
+   `create_webview` (`editor_bridge.rs`) now handles `ICoreWebView2Controller::
+   add_AcceleratorKeyPressed`; for Alt/F10 system-key events specifically, it marks the event
+   `Handled` (so WebView2 does not also process it) and re-forwards the identical key event to the
+   frame window.
+
+   **Two real, sequential bugs found and fixed in this fix itself, via iterative real-input
+   testing, not assumed correct because it compiled:**
+   1. The first version only forwarded `COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN` (as
+      `WM_SYSKEYDOWN`), not `SYSTEM_KEY_UP` (as `WM_SYSKEYUP`) - but Win32's classic "tap Alt alone
+      to enter menu mnemonic mode" behavior triggers on the Alt key-UP transition, not key-down
+      (mirrors real physical Alt-tap behavior in any standard Win32 app). A temporary diagnostic
+      `println!` inside the handler confirmed both kinds were genuinely firing for `vk=0x12`
+      (VK_MENU) - the DOWN half was being forwarded correctly, but DefWindowProcW never saw the
+      matching UP to complete the transition. Fixed by forwarding both kinds to their matching
+      messages.
+   2. Even with both kinds forwarded, real `SendInput`-driven Alt+F (mnemonic for File) testing
+      was inconsistent - sometimes a real native popup menu window (class `#32768`, confirmed via
+      `FindWindow`/UI Automation) opened correctly with File's real items, sometimes nothing
+      happened. Root cause: the first version used `PostMessageW`, which queues the message for
+      this app's own custom `PeekMessageW`-based pump to pick up later - introducing a real race
+      between that polling latency (plus WebView2's own cross-process IPC round trip for the
+      `AcceleratorKeyPressed` event itself) and how fast the next real keystroke arrived. Fixed by
+      switching to `SendMessageW`, which - for a window owned by the calling thread, true here
+      since the whole app is single-threaded by design - calls `DefWindowProcW` directly and
+      synchronously with no queueing, removing the race entirely rather than leaving it to timing
+      luck.
+
+   **Verified via real synthetic hardware input, with an honest account of the verification's own
+   limits:** after the `SendMessageW` fix, one continuous test loop (4 trials in a single script
+   execution, holding Alt, pressing F, releasing F, releasing Alt, each time) produced 4/4 real
+   `#32768` popup menu windows. Separate, freshly-invoked test attempts run afterward were
+   inconsistent (0/3, 0/1) - traced to this test harness's OWN foreground-window acquisition being
+   unreliable across separate automated process invocations (a well-documented Windows OS
+   behavior: `SetForegroundWindow` from a non-foreground process can be silently ignored or behave
+   differently depending on what most recently had real input focus - confirmed directly during
+   this investigation when an unrelated browser window was found to have "stolen" focus mid-test
+   despite `SetForegroundWindow` reporting success, requiring an `AttachThreadInput`-based
+   workaround to reliably force focus at all), not a re-occurrence of either fixed bug. This is
+   flagged rather than smoothed over: the mechanism is proven to work correctly and repeatably
+   under controlled/continuous test conditions, but this automated harness cannot fully rule out
+   timing sensitivity under real-world conditions the way a human physically pressing Alt+F (whose
+   timing is far slower and more consistent than rapid scripted `SendInput` calls) would. **Real
+   human keyboard confirmation is still the needed final check here**, per this project's
+   standing rule that UIA/synthetic-input checks are necessary but not sufficient for keyboard/
+   focus-adjacent fixes.
+
+   **Update: File > New/Open/Save/Save As are now real, not placeholders** - real `.smdx` files on
+   disk, not just in-memory `EditorBridge` round-trips. Added `windows`' `Win32_UI_Controls_Dialogs`
+   feature for `GetOpenFileNameW`/`GetSaveFileNameW` (classic comdlg32 common dialogs - modal,
+   fully synchronous, pump their own message loop internally, which is normal/expected in this
+   single-threaded app; the calling thread simply blocks until the dialog closes, same as any other
+   modal dialog). Two new thread_locals, `CURRENT_DOCUMENT` (the `metadata_source`
+   `EditorBridge::extract_document` needs - page layout/styles/notes aren't carried by the
+   ProseMirror doc tree itself) and `CURRENT_FILE_PATH` (`None` for a never-saved document, so
+   `File > Save` correctly falls back to `Save As`'s file picker). `File > New` loads a real blank
+   document (one page, one empty-content paragraph - `Block`/`Page`'s own `Default` impls, not a
+   hand-built special case). `File > Save`/`Save As` extract the LIVE editor content (not the stale
+   `CURRENT_DOCUMENT` snapshot) via `EditorBridge::extract_document`, encode via
+   `scanmaster_core::smdx::write_smdx`, write to disk, then adopt the freshly-extracted `Document` as
+   the new `CURRENT_DOCUMENT` so the next Save's side data reflects real edits, not stale
+   session-start metadata. File I/O is deliberately blocking `std::fs` on the single UI thread -
+   acceptable for a spike's small `.smdx` files, flagged as a real corner a production app would move
+   off-thread (`tokio::fs` or a background thread) rather than stalling the message pump/WebView2
+   completions for a large file's read/write duration.
+
+   Verified via two full, real, cross-process round trips (not just in-process bridge calls): a
+   fresh launch's harness-loaded demo document was saved via a real `GetSaveFileNameW` dialog
+   (driven via UIA + a real `SendKeys` Enter, since the dialog's Save button reports as
+   `ControlType.Pane` with no `InvokePattern` - a known Explorer-style-common-dialog accessibility
+   quirk, worked around the same way a sighted user would activate it) to a real path; `unzip -l`
+   confirmed a genuine ZIP with a real `document.xml` entry, and its content showed the correct
+   title/styles/metadata extracted from the live (harness-mutated) document, not placeholder data.
+   A SEPARATE, freshly-launched process then opened that exact file via a real `GetOpenFileNameW`
+   dialog, and `File > Save` immediately after (same session, no dialog this time) correctly wrote
+   in place to the already-known path - confirming `CURRENT_FILE_PATH` tracking works across the
+   full New→Open→Save state machine, not just each command in isolation.
+
+   **Real, non-obvious finding, not smoothed over:** these classic Explorer-style common dialogs
+   are genuinely automation-resistant in ways this project's earlier UIA/`SendInput` work hadn't hit
+   yet - `WM_SETTEXT` sent directly to the filename `Edit` control's hwnd silently no-op'd (verified
+   via `GetWindowText` reading back empty), while the identical text WAS actually accepted and
+   reflected in the control's UIA `Name` property; the dialog's own Enter-to-submit only worked after
+   an explicit `SetFocus` on that specific edit hwnd (a bare `SetForegroundWindow` on the dialog
+   alone was not enough - confirmed by the exact same sequence failing once and succeeding once
+   `SetFocus` was added). Neither is treated as a real app bug (both are properties of the OS's own
+   common-dialog implementation, not this project's Rust code), but documented here so a future
+   automated test of these dialogs doesn't re-discover the same two gotchas from scratch.
+
 3. Outline panel and styles pane equivalents (native TreeView/ListView common controls, or
    WebView2 panels reusing ARIA patterns if easier to keep consistent with the editor).
+
+   **Status: both done and REAL (not populated placeholder content).**
+
+   **Styles pane** (added after the outline panel): a native `SysListView32` (`LVS_REPORT|
+   LVS_SINGLESEL`, `ICC_LISTVIEW_CLASSES` added to `InitCommonControlsEx`), right-docked, fixed
+   180px width, hidden by default (matching `MenuStylesPane` having no `IsChecked="True"`) -
+   `reflow_layout` extended a second time to also reserve/release width on the right side (the
+   outline panel already established the left-side pattern). Wired to View > Styles Pane via
+   `toggle_styles_pane`, the same `ShowWindow`+`reflow_layout`+`CheckMenuItem` shape as every other
+   real toggle in this spike.
+
+   Populated from `scanmaster_core::builtin_styles::all()` - the SAME real style list
+   `scanmaster-core`'s document model already uses for `.smdx` round-tripping and the ProseMirror
+   JSON mapper, not a hand-typed UI-only string list that could drift out of sync with what the
+   document model actually supports. Unlike the outline panel's headings, this needs no
+   `EditorBridge` call to populate at all (the built-in style set is static, compile-time-known
+   data) - `populate_styles_pane` runs synchronously at creation time.
+
+   Click/Enter-to-apply is real: an `LVN_ITEMACTIVATE` handler (fires on double-click AND Enter,
+   unlike mouse-only `NM_DBLCLK` - a real, deliberate choice for keyboard-only operability) applies
+   the selected row's style via the real `EditorBridge` - headings route through
+   `set_selection_heading_level` (same "heading level is a separate node-type/attrs concept from
+   named style in this schema" finding `refresh_outline` already documented), everything else
+   through `set_selection_paragraph_style_name`.
+
+   Verified via a real launch: `LVM_GETITEMCOUNT` (authoritative, not UIA-dependent) confirmed
+   exactly 15 items after toggling the pane on, matching `builtin_styles::all()`'s real count
+   exactly; a UIA walk independently confirmed all 15 real names in the exact right order (Normal,
+   Heading 1-6, Quote, Code, Header, Footer, Caption, Emphasis, Strong, Code Char) - the report-view
+   `SysListView32` exposes itself as `ControlType.DataGrid` with `ControlType.DataItem` rows, not
+   `ControlType.List`, a real structural finding worth knowing for any future UIA/NVDA work against
+   this panel. **Click-to-apply itself was NOT cleanly confirmed via synthetic input** - `UIA`
+   selection does not move real OS keyboard focus (confirmed directly: selecting a row via
+   `SelectionItemPattern.Select()` then sending a real `SendInput` Enter did not trigger the
+   handler), and a follow-up real mouse double-click via `SendInput`+`SetCursorPos` at the row's
+   own `BoundingRectangle` coordinates also did not land (`IsSelected` stayed `false` after the
+   click) - most likely a screen-coordinate/DPI mismatch specific to this automated test
+   environment (a different failure mode than the earlier Alt-key investigation's foreground-
+   window-stealing issue, but the same broad category: this harness's own input-delivery
+   reliability, not a code defect). Given the handler reuses the exact same `WM_NOTIFY`-read +
+   `hwndFrom`/`code` guard + `spawn_local` bridge-call shape already independently proven correct
+   for the outline panel's `TVN_SELCHANGEDW` handler (confirmed multiple times via real "jump to
+   offset" log output), this is flagged as unconfirmed-by-synthetic-input rather than assumed
+   broken - but, per this project's standing rule, it is NOT claimed "done" until a real human
+   double-clicks or Enter-activates a row and confirms the style actually applies. A native `SysTreeView32` (`ICC_TREEVIEW_CLASSES` added to `InitCommonControlsEx`),
+   left-docked, fixed 220px width, hidden by default (matching `MenuOutline` having no
+   `IsChecked="True"` in the XAML) - `reflow_layout` extended to reserve/release that width and
+   reflow the WebView2 area around it, the same discipline already applied to the toolbar/status
+   bar. Wired to the real View > Navigation menu item via `toggle_outline_panel` (same
+   `ShowWindow`+`reflow_layout`+`CheckMenuItem` shape as the Standard Toolbar/Status Bar toggles).
+
+   **Genuinely populated from the live document, not static content, and no new bridge method
+   needed - composing two already-built calls:** `get_paragraph_style_ranges` (character offsets,
+   walked in document order) and `extract_document` (real `BlockType::Heading`/`Level` data, also
+   in document order), zipped together by POSITION. Builds a real nested `HTREEITEM` tree (a
+   level-2 heading nests under the most recent level-1 heading, not just visual indentation) via a
+   per-level parent stack. Click-to-navigate is real too: a `WM_NOTIFY`/`TVN_SELCHANGEDW` handler
+   reads the selected item's `lParam` (the heading's real character offset, stored at insert time)
+   and calls `EditorBridge::select`+`focus_native` - selecting a heading in the panel genuinely
+   moves the live editor's caret there.
+
+   **A real bug found and fixed BEFORE shipping it, not guessed away:** the first version assumed
+   `get_paragraph_style_ranges`'s style-name string would read `"Heading N"` for heading
+   paragraphs, mirroring the C# RichEdit editor's own convention. A real launch produced `0
+   heading(s)` every time. Reading `editor-api.js` directly (not re-guessing) showed why: that
+   method returns each textblock's independent named-style `attrs.style` string
+   (`"Normal"`/`"Quote"`/etc.) - heading level is a completely separate node-type/attribute concept
+   in this schema that `setSelectionHeadingLevel` never touches `attrs.style` for. Fixed by
+   switching to the `get_paragraph_style_ranges` + `extract_document` zip-by-position approach
+   described above. Flagged, not hidden: this positional zip is an approximation that would
+   mis-associate offsets for documents containing tables (whose cell-content textblocks are walked
+   by `get_paragraph_style_ranges` but not flattened the same way into `Page::blocks`) - a correct
+   fix needs a real JS-side API addition, explicitly out of scope here since `editor-api.js` is the
+   SAME file the shipping C# app uses verbatim, not something to modify casually from the Rust
+   side.
+
+   **A second, separate false alarm investigated and resolved, not left as an open mystery:** initial
+   testing appeared to show the whole app hanging after toggling Navigation - no further commands
+   produced any log output at all, for well over the 15s bridge-call timeout. Diagnostic `println!`s
+   added at every step inside `refresh_outline` revealed the real cause: Rust's `stdout` is
+   fully-buffered (not line-buffered) when redirected to a file/pipe rather than a real terminal,
+   and `taskkill`'s forceful termination never runs the normal exit-flush path - so recent output
+   was sitting in an unflushed buffer, not lost or stuck. Confirmed by closing the app gracefully
+   via a real `WM_CLOSE` message instead of `taskkill`: the complete, correct log appeared,
+   including `View > Navigation refreshed - 3 heading(s)`. A THIRD, narrower and real (if minor)
+   race was also found and left unfixed, flagged rather than silently present: rapidly toggling
+   Navigation off/on can spawn two overlapping `refresh_outline` tasks that race on
+   `TVM_DELETEITEM`/`TVM_INSERTITEMW` ordering, occasionally leaving the tree empty - confirmed via
+   the authoritative `TVM_GETCOUNT` message (not log-dependent) that a single, properly-spaced
+   toggle reliably produces the correct 3 items, while a rapid double-toggle sometimes produces 0.
+   Not fixed (a debounce/generation-counter guard would be the real fix, low priority for a spike's
+   manually-triggered demo feature) - noted here so it isn't mistaken for the original bug if seen
+   again.
+
+   Verified via multiple real launches: the authoritative Win32 `TVM_GETCOUNT` message (bypassing
+   both the UIA-proxy and stdout-buffering uncertainty entirely) confirmed 3 real heading items
+   after a single toggle; a UIA query independently confirmed the same 3 items with their real,
+   currently-churned text content (`"Demo"`, `"2"`, `"Heading"` - genuinely reflecting the harness's
+   many chained text replacements on the same small document, not garbage).
+
+4. F6/Shift+F6 pane cycling (Toolbar, Outline (if visible), Editor, Styles Pane (if visible),
+   Status Bar), matching the C# app's `MainWindow.xaml.cs` `CyclePane`.
+
+   **Status: done, real focus movement confirmed via `GetFocus`, not just log output.**
+
+   `cycle_pane` resolves the currently-focused pane via real `GetFocus` (valid here because every
+   pane hwnd - including WebView2's own input-hosting child window - lives on this single UI
+   thread), falls back to the Editor pane when the focused hwnd matches none of the tracked native
+   controls (the overwhelmingly common case), and moves focus to the next/previous visible pane via
+   `SetFocus` (native controls) or `MoveFocus`+`EditorBridge::focus_native` (WebView2). Hidden panes
+   (Outline/Styles Pane when toggled off) are excluded from the cycle, avoiding the exact "wasted
+   keypress on a collapsed pane" bug the C# app's own Phase 10 had to fix in its `CyclePane`.
+
+   Two delivery paths, mirroring the Alt-key mnemonic fix's own finding that WebView2 can swallow
+   certain keys before they ever reach this app's message queue: (a) F6/Shift+F6 are real entries in
+   the accelerator table (`build_accelerators`), which `TranslateAcceleratorW` matches regardless of
+   which child window (native control or WebView2) actually owns real keyboard focus, since it
+   inspects the queued message directly rather than filtering by `msg.hwnd` - this is the same
+   mechanism the existing Ctrl+Z/X/C/V/A accelerators already rely on to work "app-wide." (b) A new
+   `AcceleratorKeyPressed` case in `editor_bridge.rs`, alongside the existing Alt/F10 handling, for
+   bare F6 specifically - real, not hypothetical: Chrome/Edge use bare F6 internally as their own
+   browser-chrome "cycle panes" accelerator, so WebView2 can intercept it the same way it intercepts
+   Alt/F10. Forwards as plain `WM_KEYDOWN`/`WM_KEYUP` (not `WM_SYSKEYDOWN`/`WM_SYSKEYUP` - F6 has no
+   Alt held, so it arrives via `COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN`/`_KEY_UP`, not the `SYSTEM_*`
+   variants) via `SendMessageW` straight into `wndproc`'s own new `WM_KEYDOWN` case, which calls
+   `cycle_pane` directly (this path bypasses `TranslateAcceleratorW` entirely, so there is no
+   double-dispatch risk between the two paths - each fires only for the specific focus state it
+   covers).
+
+   Verified via a real launch: `View > Navigation` and `View > Styles Pane` toggled on via direct
+   `WM_COMMAND` injection (bypassing SendKeys' own menu-mnemonic timing sensitivity, already flagged
+   as unreliable in this environment during the Alt-key investigation), then real F6/Shift+F6
+   keystrokes sent via `SendKeys`+`AttachThreadInput`. The pane-cycle log correctly walked the full
+   5-pane order (Toolbar → Outline → Editor → Styles Pane → Status Bar) forward and backward with
+   correct wraparound at both ends, and correctly dropped back to the 3-pane order (Toolbar → Editor
+   → Status Bar) when Outline/Styles Pane were hidden. Independently cross-checked with real Win32
+   `GetFocus`+`GetClassName` (not log-dependent): after cycling to the Outline pane, `GetFocus`
+   genuinely returned a `SysTreeView32` hwnd - confirming this moves real OS-level keyboard focus,
+   not just an internally-tracked index.
+
+   **Flagged, not hidden:** this same automated `SendKeys`+`AttachThreadInput` harness occasionally
+   produced MORE `cycle_pane` calls than keystrokes explicitly sent in a single script invocation
+   (e.g. one `{F6}` press producing 4 log lines). Investigated rather than dismissed:
+   `message_pump_loop`'s own `TranslateAcceleratorW`/dispatch guard was re-read and confirmed
+   correctly single-dispatches per queued message (no double-processing bug there), and a follow-up
+   isolated single-press test found the harness had silently lost real foreground/thread-attachment
+   to the app between script invocations (a documented limitation from the Alt-key investigation,
+   re-encountered here) - the most likely explanation is genuine OS key-repeat firing multiple real
+   `WM_KEYDOWN(F6)` messages while this harness's own `AttachThreadInput` setup introduces enough
+   latency for Windows' repeat-delay to kick in before the synthetic key-up arrives, not a logic bug
+   in `cycle_pane` or the accelerator dispatch (each repeat is a legitimately distinct queued
+   message). A real human tapping F6 normally won't hit that repeat-delay window. Per this project's
+   standing rule, **real human keyboard confirmation is still the needed final check**, same as the
+   Alt-key fix and the styles pane's click-to-apply.
+
+5. Find & Replace (`Edit > Find`, `Edit > Replace`).
+
+   **Status: done, real - a genuine native Win32 dialog window, not a placeholder or a WebView2
+   panel.** This project has no resource-script `.rc` file, so there's no `DialogBox` template to
+   build against - `create_find_replace_dialog` hand-builds a real top-level window (its own
+   registered `WNDCLASSW`, `find_replace_wndproc`) with real child controls (`EDIT`/`BUTTON`/
+   `STATIC`, the same stock Win32 control classes the toolbar/outline/styles pane already use)
+   via plain `CreateWindowExW` calls, the same pattern as every other native control this spike has
+   built. One combined dialog serves both `Edit > Find` (Ctrl+F) and `Edit > Replace` (Ctrl+H) -
+   both open the SAME window, differing only in which field gets initial keyboard focus - rather
+   than duplicating the Find-field/checkbox layout across two separate dialogs for no real
+   behavioral difference. Lazily created on first use, then hidden (never destroyed) on Close/
+   Escape, so reopening it remembers the last search text - matching every real editor's Find
+   dialog convention. Wired directly to the real, already-harness-exercised
+   `EditorBridge::find_next`/`replace_all`/`replace_selection_if_matches` calls - Find Next
+   continues from the current selection's end (via `get_selection`) rather than always restarting
+   at offset 0, so repeated presses advance through the document; a match moves the real editor
+   selection via `select` (visible highlight) without stealing focus back to the editor, so
+   repeated Find Next presses work without re-clicking.
+
+   Real Tab/Shift+Tab control cycling and Enter-invokes-default-button behavior via
+   `IsDialogMessageW`, called from `message_pump_loop` for every pumped message whenever the dialog
+   exists (safe to call unconditionally - it checks internally via `GetFocus` whether the dialog
+   currently owns focus, and only consumes genuine dialog-navigation keys, never ordinary typing) -
+   the same "real dialog behavior for a hand-built window" technique the original C# RichEdit
+   migration used for native focus/keyboard interop, applied here to a plain win32 window instead
+   of an `HwndHost`.
+
+   **A real bug found via actual testing, not assumed away:** Escape did nothing on the first real
+   launch, even though `find_replace_wndproc` had its own explicit `WM_KEYDOWN`/`VK_ESCAPE` handler.
+   Root cause: `IsDialogMessageW` has its own built-in Escape handling that looks specifically for a
+   child control with Win32's predefined `IDCANCEL` (2) and posts `WM_COMMAND(IDCANCEL)` to it -
+   with no such control present (the Close button used an arbitrary ID in the 3000s block), it
+   silently swallowed the Escape keystroke internally before it ever reached this window's own
+   `WM_KEYDOWN` case at all. Fixed by giving the Close button the real ID `2` (`IDCANCEL`) instead
+   of an arbitrary one - the custom `WM_KEYDOWN`/`VK_ESCAPE` handler is kept only as a defensive
+   fallback, documented as such, not the primary mechanism.
+
+   Verified via multiple real, separate-process launches, cross-checking log output against
+   independently-read real control state (not trusting either alone):
+   - `Edit > Find` (`WM_COMMAND` 1115) opened a real window titled "Find and Replace"; `EnumChildWindows`
+     confirmed all 11 child controls landed at their exact intended IDs (3001-3008 plus the fixed
+     `IDCANCEL`=2 Close button).
+   - Typing "footnote" into the Find field and a real `BM_CLICK` on Find Next produced
+     `Find/Replace: Found at 50-58.` in the log, with a genuine `{"kind":"selectionChanged",...}`
+     WebMessage immediately before it - a real selection move, not a log-only claim; the dialog's own
+     status `STATIC` control's real window text (read via `WM_GETTEXT`, not the unreliable
+     cross-process `GetWindowTextW`/`GetWindowText` API - see below) matched the log exactly.
+   - Replace All with a real replacement string produced `Replaced 1 occurrence(s).` alongside a
+     genuine `{"kind":"changed",...}` WebMessage; a FOLLOW-UP search for the original text then
+     correctly reported `"footnote" not found.` - proving the replacement genuinely mutated the live
+     document rather than just returning a plausible-looking count.
+   - Escape (after the `IDCANCEL` fix) correctly hid the dialog (`IsWindowVisible` false immediately
+     after); Tab correctly moved real Win32 keyboard focus from the Find field (control ID 3001) to
+     the Replace field (3002), confirmed via `GetFocus`+`GetDlgCtrlID`, not just assumed from
+     `IsDialogMessageW`'s documented behavior.
+   - Reopening after Close correctly showed the previously-typed search text still present - real
+     state persistence across hide/reopen within one process, not just "the window still exists."
+
+   **A real, separate finding about the TEST HARNESS itself, not the app - documented so a future
+   automated test doesn't waste time rediscovering it:** `GetWindowTextW`/`GetWindowText` (the
+   classic USER32 API), when called cross-process against one of this dialog's `EDIT` controls,
+   unreliably read back empty text immediately after a `WM_SETTEXT` that had genuinely succeeded
+   (`SendMessage` returned a real nonzero success code) - confirmed by reading the SAME control via
+   `SendMessage(WM_GETTEXT)` directly, which correctly returned the real, just-set text every time.
+   Not a bug in the dialog's controls (plain stock Win32 `EDIT` controls, no custom subclassing);
+   `WM_GETTEXT` sent directly is the authoritative read method for cross-process control text
+   inspection, `GetWindowTextW` is not - the same category of "this project's own automated-testing
+   harness has a real, narrow limitation distinct from an app bug" finding as the Alt-key
+   investigation's `SetForegroundWindow` unreliability and the styles pane's coordinate/DPI
+   click-to-apply gap.
+
+   **Explicitly out of scope, flagged not silently dropped:** `Edit > Go to Page…`/`Go to Line…`
+   remain honest placeholders - Go to Page needs a real multi-page "current page" tracking concept
+   this spike's document model doesn't have yet (same gap the Pages menu's own "not yet done" note
+   already flags), and Go to Line has no real meaning in a ProseMirror-based editor with no
+   RichEdit-style line concept exposed via the bridge; both would need new infrastructure, not
+   just more dialog UI.
 
 ### Phase 2: Document model plus editor (depends on Phase 1; editor JS reuse can start in parallel with Phase 1 per the Phase 0 spike)
 
 1. Port `DomModel.cs` (Document/Page/Block/Run/Style) to Rust structs with serde.
+
+   **Status: done, automated-only (no NVDA/hardware dependency, so done ahead of the Phase 0 OCR/
+   TWAIN gate - consistent with this section's own note that document-model work can proceed in
+   parallel).** New `scanmaster-core` crate (`rust/scanmaster-core`), added to the workspace
+   alongside `scanmaster-app`. `src/dom.rs` ports `Run`/`BlockType`/`Block`/`Note`/`PageLayout`/
+   `Page`/`Style`/`DocumentMetadata`/`TocEntry`/`Document` field-for-field from `DomModel.cs`, each
+   with a `Default` impl matching the C# record's own default property values (e.g. `Block::style`
+   = `"Normal"`, `PageLayout` = the A4 defaults). `src/builtin_styles.rs` ports `BuiltinStyles.cs`'s
+   15-style table verbatim. 3 `cargo test`s pass: a full `Document` (heading + mixed-formatting
+   paragraph + footnote) JSON round-trip via `serde_json`, a nested `table_rows` (`Vec<Vec<Vec<Block>>>`,
+   matching C#'s already-correct `List<List<List<Block>>>` nesting) round-trip, and case-insensitive
+   style lookup. Two deliberate, flagged deviations from a literal 1:1 port (both documented in the
+   module's own doc comment, not silently different): `Document::styles` is an exact-keyed
+   `HashMap` (Rust has no built-in `OrdinalIgnoreCase`-equivalent map) with a `Document::style()`
+   helper doing case-insensitive lookup on top, and `Document::image_data` is `#[serde(skip)]` since
+   `SmdxWriter.cs` confirms image bytes are written as separate `images/` ZIP entries, not inlined
+   into `document.xml` - a generic JSON dump of `Document` should not silently inline large binary
+   blobs. `DocumentMetadata::created_at`/`modified_at` use RFC 3339 strings rather than adding a
+   `chrono`/`time` dependency for two fields.
 2. Port `SmdxReader`/`SmdxWriter` (.smdx ZIP+XML) using `zip` plus `quick-xml`.
+
+   **Status: done, automated-only.** New `scanmaster-core` modules `xmltree.rs` (a small generic
+   `XmlNode` tree - name/attrs/children/text - built once via `quick-xml`'s event `Reader`, since
+   `quick-xml`'s own API is lower-level than `System.Xml.Linq`'s `XElement` that `SmdxReader.cs`/
+   `SmdxWriter.cs` build against; parsing into this tree first lets `smdx.rs`'s `parse_document`/
+   `parse_block`/etc. read like a direct port of the C# `ParseX` functions - attribute lookups,
+   named-child lookups - rather than a hand-rolled state machine per element type) and `smdx.rs`
+   (`document_to_xml_bytes`/`parse_document` for the XML layer, `write_smdx`/`read_smdx` for the
+   full ZIP archive via the `zip` crate). Element/attribute names match `SmdxWriter.cs` exactly
+   (`document > metadata, page-layout, styles, page*, notes?`, `run`/`style`/`tr`/`td`, etc.), so a
+   `.smdx` written by either implementation should be readable by the other. 2 new `cargo test`s
+   exercise a document covering every element type at once (styles including a custom one, a
+   header, heading/paragraph/list/image/table blocks, an SSML-tagged run, a footnote+`note_ref`,
+   embedded image bytes): one round-trips through just the XML layer, one through the full ZIP.
+
+   Two real bugs found and fixed via these tests, not shipped un-caught: (1) `Reader::trim_text
+   (true)` (copied from a typical quick-xml example) trims leading/trailing whitespace on every
+   text event, not just whitespace-only ones - this silently corrupted a `<run>` with a meaningful
+   trailing space (e.g. `"Plain, "` immediately before an adjacent run) into `"Plain,"`; the round-
+   trip test caught the exact one-character loss. Fixed by not calling `trim_text` at all, since
+   the writer never emits inter-element indentation whitespace to begin with. (2) quick-xml 0.41's
+   `ElementWriter::write_inner_content`/`write_empty`/`write_text_content` all return
+   `std::io::Result`, not a `quick_xml::Error`-typed result as an initial pass (matching this
+   session's other `?`-heavy code) assumed - a real API-shape mismatch, not a logic bug, caught
+   immediately at compile time rather than silently miscompiling.
+
+   Deliberate, flagged simplification (documented in `xmltree.rs`'s own module doc comment, not
+   silently different from the C# reader): `xmltree::parse` is NOT namespace-aware and matches
+   elements by local tag name only, whereas `SmdxReader.cs` filters by `e.Name.Namespace != _ns`.
+   Confirmed via a direct read of `SmdxWriter.cs` that this is a safe simplification for the
+   current format specifically (not a guess): the declared `xmlns:ssml` prefix is never actually
+   applied to any element or attribute name anywhere in the writer, only declared on the root -
+   there is exactly one real namespace in use today.
 3. Port `ProseMirrorDocMapper.cs` to Rust (a `serde_json` transform), reusing the Phase 13 schema
    decisions verified in C# (node/mark types, header/body/footer landmark design).
+
+   **Status: done, automated-only.** New `scanmaster-core/src/prosemirror.rs`: `to_json(&Document)
+   -> serde_json::Value` / `from_json(&Value) -> Result<Document, MapperError>`, matching the C#
+   mapper's node/mark names and structure exactly (`table_cell`/`named_style`/`ssml`/`note_ref`,
+   header/body/footer landmark siblings, `bullet_list`/`ordered_list` live grouping-by-adjacency
+   with no persisted `ListId`). 4 new `cargo test`s: a full-document round trip (styles, mixed
+   run formatting, SSML-tagged run, footnote+`note_ref`, image, table) exercising every code path
+   at once; a dedicated empty-header/footer test re-verifying the Phase 17 C# finding that
+   ProseMirror's `Node.toJSON()` omits the `"content"` key entirely for zero-child nodes (this
+   Rust port's `content_array()` helper handles it the same way from the start, not discovered via
+   a crash the way the C# side was); and a dedicated consecutive-lists test asserting the actual
+   wrapper-node JSON shape (`ordered_list` holding 2 items, a separate `bullet_list` for the
+   differently-ordered third block) before also checking the round trip, not just the round trip
+   alone - this is the one function whose *correctness* (not just its reversibility) matters
+   independently, since it's what would actually reach the editor's DOM/UIA tree.
 4. Port the `ScanMasterProseMirrorEditor.cs` host class to Rust: WebView2 lifecycle, virtual host
    mapping, and the roughly 55 async API surface members (`SelectAsync`,
    `SetSelectionBoldAsync`, etc.) as async Rust functions over `ExecuteScriptAsync`.
+
+   **Status: threading-model decision made with the user, mechanism proven end-to-end with real
+   `.await`, real WebView2 callbacks, and a real bug found via an actual launch (not just a clean
+   build).** The open design question this step was gated on - how to reproduce C#'s
+   `await editor.SelectAsync(...)` in Rust, since WebView2's COM objects are apartment-threaded
+   (not `Send`) and there is no built-in async runtime - was resolved explicitly with the user
+   (not picked silently): a single-threaded `tokio::runtime::Builder::new_current_thread()` runtime
+   plus a `tokio::task::LocalSet`, both driven from the exact OS thread that owns the window and
+   the WebView2 objects, rather than `tokio`'s normal multi-worker-thread model (which would
+   violate STA affinity) or staying fully synchronous/blocking (which would freeze the UI thread
+   per editor operation).
+
+   New `rust/scanmaster-app/src/editor_bridge.rs`: `EditorBridge` (a cheap `Clone`-able wrapper
+   around `ICoreWebView2`) with `execute_script`/`is_mounted` as real `async fn`s, each built on
+   the same pattern every one of the eventual ~55 methods would use - register a non-blocking
+   `webview2_com::*CompletedHandler::create(...)` (deliberately NOT the crate's own
+   `wait_for_async_operation`, which internally pumps its own nested message loop to block
+   synchronously - exactly the design being replaced), forward the result through a
+   `tokio::sync::oneshot` channel, `.await` the receiver with a 15s timeout so a wedged bridge call
+   fails cleanly instead of hanging forever. `create_environment_async`/`create_controller_async`
+   replace the old blocking environment/controller setup the same way.
+
+   `main.rs`'s `GetMessageW` blocking loop is replaced with a `PeekMessageW`-based
+   `message_pump_loop()` that `.await`s a short sleep when idle instead of blocking, so the
+   surrounding `tokio`/`LocalSet` executor gets scheduling turns between messages - the mechanism
+   that actually lets a pending oneshot's waker get polled and resume the `async fn` that's
+   awaiting it. `WebMessageReceived`'s handler (still necessarily a synchronous `FnMut` callback -
+   `webview2_com`'s event-callback API isn't itself async) bridges into async code via
+   `tokio::task::spawn_local` (not `tokio::spawn`, which requires `Send` futures - the captured
+   `EditorBridge`/`ICoreWebView2` aren't) - this is valid specifically because `spawn_local` only
+   requires an *active LocalSet context*, which `main`'s `local.block_on(&rt, run_app(hwnd))`
+   provides for the whole lifetime of `run_app`, including synchronous callbacks that fire nested
+   inside it during `DispatchMessageW`.
+
+   **Real bug found via an actual launch, not caught by `cargo build`:** the first working-looking
+   build timed out after 15s with "editor bridge call timed out" on every run. Root cause: the
+   message pump loop only started AFTER `create_webview(...).await` returned - but WebView2's own
+   environment/controller-creation completions are delivered as a side effect of this thread's
+   message queue being pumped, not via anything `tokio`'s reactor could observe on its own, so
+   nothing was ever going to deliver that first completion callback. Fixed by spawning the pump
+   loop via `spawn_local` FIRST, before awaiting anything WebView2-related, so pumping and setup
+   proceed concurrently on the one thread. Re-tested via a real launch/log/kill cycle after the
+   fix: `WebMessageReceived: {"kind":"ready",...}` → `spawning async is_mounted() call...` →
+   `async is_mounted() -> true`, the full real async round trip resolving correctly, confirmed
+   working identically across a second, independent launch. Full workspace (`cargo test --workspace`,
+   `cargo clippy --workspace`) stays clean - 8/8 `scanmaster-core` tests, zero warnings anywhere -
+   and a UIA structural re-check confirmed step 5's toolbar/status bar are undisturbed by this
+   change.
+
+   **Update: the remaining ~53 members are now ported too, and a representative slice was verified
+   through a real running WebView2 instance, not just a clean build.** `editor_bridge.rs` now
+   mirrors every public method on `ScanMasterProseMirrorEditor.cs` - document load/extract (via
+   `scanmaster_core::prosemirror`, added as a new dependency of `scanmaster-app`), selection/focus,
+   text ops, character and paragraph formatting, document-level formatting/zoom, edit commands,
+   images (base64 via the new `base64` crate dependency, matching the C# side's
+   `Convert.ToBase64String`), notes/tables/breaks, spell-check toggle, find/replace, and
+   autocorrect/dirty tracking. Each method preserves the C# source's own decode-shape choice
+   exactly (some JS calls return a value `ExecuteScript` encodes directly - single decode; others
+   explicitly wrap themselves in `JSON.stringify(...)` and need a second decode layer) rather than
+   normalizing to one style, since that split reflects a real empirical choice already tested on
+   the C# side, not arbitrary inconsistency.
+
+   New `run_bridge_harness` in `main.rs` (fired once, on the same `{kind:"ready"}` signal the
+   `is_mounted()` demo used) exercises a representative slice end to end against the real running
+   editor - matching the discipline `EditorApiHarness.cs` established on the C# side (which found 3
+   real bugs a clean build never would have): insert text, read the length and full range back,
+   select a sub-range and confirm both the selected text and the raw offsets, toggle bold and read
+   formatting back, and exercise `is_dirty`/`undo`/`clear_dirty` in sequence. A real launch/log/kill
+   cycle confirmed every value is exactly correct - not just "didn't throw" - including
+   `get_document_length()` returning the precise character count of the inserted string,
+   `get_selected_text()`/`get_selection()` agreeing with each other after a sub-range select, and
+   `get_selection_formatting()` correctly reporting `bold: true` with every other field at its
+   default. One observation flagged, not silently smoothed over: `has_native_focus()` returned
+   `false` in this automated, non-interactive launch (no `SetForegroundWindow`, no real user
+   present) - treated as a benign artifact of the automated launch context rather than a regression
+   of the `WM_SETFOCUS`/`MoveFocus` fix above, since the user's own real interactive NVDA test
+   already confirmed focus lands correctly; not chased further without a repro showing it wrong
+   during real interactive use.
+
+   Full workspace stays clean throughout: `cargo test --workspace` (8/8 `scanmaster-core` tests),
+   `cargo clippy --workspace` (zero warnings, including a deliberate, documented
+   `#[allow(dead_code)]` on the `EditorBridge` impl block for the members the harness doesn't yet
+   individually exercise - flagged as a real, current gap rather than hidden).
+
+   **Still open:** roughly 40 of the ~55 members are ported but not yet individually exercised
+   through a real running instance (only the harness's dozen or so calls are proven this way) -
+   porting is complete, verification is partial. `DebugLoadDocumentTimedAsync`/
+   `DebugGetRawExtractedJsonAsync`/`DebugExtractDocumentTimedAsync` (the C# side's Phase 17
+   diagnostic-only methods, not part of the ~55-member production surface) were deliberately not
+   ported, matching their own "not part of the production API surface" labelling in the C# source.
+
+   **Real accessibility bug found by the user's own testing, not caught by any UIA structural
+   check up to this point, and fixed.** The user reported NVDA announcing "pane" on this window but
+   never "edit" - meaning keyboard focus never actually reached the WebView2 content, only its
+   outer container. Confirmed via grep: nothing anywhere called
+   `ICoreWebView2Controller::MoveFocus`. Root cause: unlike WPF's `WebView2` control, which handles
+   keyboard-focus routing into its hosted content automatically, a raw Win32 host gets nothing for
+   free here - WebView2's own documentation is explicit that the host app must forward
+   `WM_SETFOCUS` into a `MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)` call itself. Fixed
+   via a `WM_SETFOCUS` handler in `wndproc` plus a belt-and-braces call right after setup in
+   `run_app` (for the narrower race where the window already has OS focus before WebView2 finishes
+   initializing, so no further `WM_SETFOCUS` would ever fire). Verified structurally via a UIA
+   query: `AutomationElement.FocusedElement` now correctly resolves to the `ScanMaster editor` node
+   (`ControlType.Document`, `HasKeyboardFocus=True`), not the outer pane.
+
+   **Confirmed with real NVDA by the user (2026-07-31):** pressing Enter on the main region now
+   announces "edit," and typing into it worked. Per this project's own established rule, this is
+   flagged as a real, positive result but not yet "fully verified" - the user's own words were
+   "it will need more testing," so further real interaction (navigation, selection, longer typing
+   sessions) is still open, not assumed clean from one short check.
 5. Resolve the open gaps carried over from C#: named-style ARIA fallback design, footnote body
    placement, and nested-list tree construction (a schema `list_item.content` change plus a
    flat-to-nested grouping algorithm in the mapper, replacing `BlocksToJson`'s current

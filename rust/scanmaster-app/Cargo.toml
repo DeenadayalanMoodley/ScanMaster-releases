@@ -10,6 +10,9 @@ name = "scanmaster-app"
 path = "src/main.rs"
 
 [dependencies]
+scanmaster-core = { path = "../scanmaster-core" }
+serde = "1"
+base64 = "0.22"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
@@ -17,6 +20,14 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
 ] }
 webview2-com = "0.39"
 serde_json = "1"
+# `rt` (not `rt-multi-thread`) + a manually-built `current_thread` Builder,
+# driven together with `task::LocalSet`, deliberately: WebView2's COM objects
+# are STA/apartment-threaded (not Send), so the async editor bridge must run
+# on the exact OS thread that owns the Win32 message pump, never on a tokio
+# worker thread pool. See editor_bridge.rs's module doc comment.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
