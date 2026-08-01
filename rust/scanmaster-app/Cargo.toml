@@ -22,6 +22,10 @@ serde_json = "1"
 # on the exact OS thread that owns the Win32 message pump, never on a tokio
 # worker thread pool. See editor_bridge.rs's module doc comment.
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+oar-ocr = { version = "0.6.3", features = ["download-binaries"] }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["download-binaries"] }
+image = "0.25.6"
+ureq = "3.3.0"
 
 [dev-dependencies]
 libloading = "0.8.9"

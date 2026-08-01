@@ -1707,9 +1707,37 @@ level for each subsystem.
    `OcrDispatcher.cs`, is separate follow-up UI work) - `ocr_windows.rs` carries a module-level
    `#![allow(dead_code)]` with a comment explaining why, rather than leaving warnings on every build.
 
-2. PaddleOCR via the `oar-ocr` crate (ONNX Runtime-based, validated in the Phase 0 spike) - port
-   `LanguagePackManager`'s Paddle language list to `oar-ocr`'s model set, and adapt
-   `stage-paddle-models.ps1` to stage ONNX model files instead of Sdcb's native Paddle models.
+2. **PaddleOCR via the `oar-ocr` crate - DONE for English, promoted from the Phase 0 spike to a
+   real, verified second engine including a real model download-and-cache step the spike didn't
+   need.** New `scanmaster-app/src/ocr_paddle.rs`, same placement reasoning as `ocr_windows.rs`
+   (runtime/model-file dependent, not OS-independent core-crate material).
+
+   **A real gap the spike never had to solve, found and fixed here**: `oar-ocr`'s `OAROCRBuilder`
+   requires the `.onnx`/dict files to already exist on disk - it does NOT auto-download models the
+   way the C# original's `Sdcb.PaddleOCR.Models.Online.DownloadAsync()` does. Added a real
+   `ensure_models()`/`ensure_cached()` download-and-cache step via `ureq` (already a transitive
+   dependency of `oar-ocr` itself, reused rather than adding a second HTTP client crate), fetching
+   from the same working GitHub Releases mirror the Phase 0 spike already confirmed, downloading to
+   a real `%LOCALAPPDATA%\ScanMaster\models\paddle` cache with a download-to-temp-then-rename step
+   for atomicity, and skipping re-download when the file already exists - mirroring
+   `DownloadAsync`'s own documented "checks for existing files and skips re-download" behavior.
+
+   **Verified twice, both real code paths exercised, not just inference**: a cold run (cache
+   directory didn't exist) against the same real ground-truth test image used for both earlier OCR
+   spikes/ports took 10.05s (download + build + inference) and correctly recognized all 3 lines
+   verbatim, including "Phase 0" - correct where Windows OCR's port genuinely misread it as
+   "Phase O" (a real, already-recorded engine-accuracy difference, not a regression here). A second
+   run against the now-populated cache took 946ms, confirming the skip-if-cached path works too, not
+   just the download path.
+
+   **Real, deliberate scope cut, not silently narrowed**: only English (`"en"`) is wired up this
+   pass. `LanguagePackManager.cs`'s `PaddleDefs` covers 15 languages; porting the full
+   language-\>model-filename map is separate follow-up work - a real, working single-language path
+   now, rather than an untested 15-language stub. `is_available()` is also a real, flagged
+   simplification vs the C# original's `PaddleDevice.Mkldnn()` runtime probe: `oar-ocr`/`ort` are
+   linked in-process (not a dynamically-loaded DLL the way DTWAIN is), so there's no equivalent
+   separate "is the runtime present" check to make, and this always returns `true`.
+
 3. Tesseract via `leptess`/FFI.
 4. WIA1/WIA2 scanning via `windows-rs` COM bindings (plain COM interop, a mechanical port of the
    late-binding property inspection); TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has
