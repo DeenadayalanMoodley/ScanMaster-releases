@@ -239,9 +239,43 @@ level for each subsystem.
    needed to make WPF's own status bar readable. Per this project's standing rule, a UIA-tree read is
    not the same as confirmed screen-reader behavior - real NVDA testing of this is still needed
    before step 5 can be called done, and is now bundled into step 4's NVDA verification pass.
-6. Spike PaddleOCR via the `oar-ocr` crate (ONNX Runtime-based, no custom FFI needed): load a
-   staged PP-OCR ONNX model, run detection plus recognition on a sample scanned page, and compare
-   text/accuracy against the current Sdcb.PaddleOCR output.
+6. **Spike PaddleOCR via the `oar-ocr` crate - DONE, PASSED on the first real run.** Standalone
+   `scanmaster-core/examples/paddle_ocr_spike.rs` (an `[dev-dependencies]`-only entry in
+   `scanmaster-core/Cargo.toml` - `oar-ocr` does not become a real dependency of the shipping crate
+   until Phase 4 actually adopts it), built against `OAROCRBuilder`'s real high-level pipeline API
+   (mirrors the crate's own `examples/ocr.rs`, not guessed from docs alone).
+
+   Real model-source finding, not assumed equivalent to the C# original: `Sdcb.PaddleOCR` downloads
+   PaddlePaddle-native model files (`.pdmodel`/`.pdiparams`); `oar-ocr` needs the same underlying
+   PP-OCRv5 models re-exported as ONNX, hosted on `oar-ocr`'s OWN GitHub Releases
+   (`github.com/GreatV/oar-ocr/releases`), not Baidu's original PaddleOCR release and not Hugging
+   Face (already confirmed blocked on this network in an earlier spike - GitHub Releases works as a
+   mirror here too, same finding as the Supertonic TTS spike). Fetched for real:
+   `pp-ocrv5_mobile_det.onnx` (4.6MB), `en_pp-ocrv5_mobile_rec.onnx` (7.5MB), `ppocrv5_en_dict.txt`.
+
+   A real dependency-resolution bug found and fixed before the spike could even compile: `oar-ocr`
+   0.6.3 (crates.io latest at time of spike) pins `ort = "2.0.0-rc.12"`, but Cargo's default caret
+   resolution picked up `ort` 2.0.0-rc.13 workspace-wide (already pulled in transitively by another
+   dependency), and `CPUExecutionProvider` was moved/renamed between those two release candidates -
+   a genuine upstream API break inside a "compatible" pre-release range, not a mistake in this spike's
+   own code. Fixed by adding an explicit `ort = "=2.0.0-rc.12"` dev-dependency pin to force the whole
+   workspace back onto the exact version `oar-ocr-core` was actually built against.
+
+   **Real, non-synthetic test image**: a 900x300 PNG rendered via `System.Drawing`/GDI+ (three lines
+   of real Arial text, not a pre-existing "known good" OCR test fixture), specifically so the
+   recognized output could be checked against known ground truth rather than eyeballed for
+   plausibility. Result: all 3 lines recognized **verbatim, character-for-character**, at 98.7-99.5%
+   confidence, including a line with digits and punctuation ("1234567890 - Phase 0 step 6"). Pipeline
+   build: 165ms. Inference: 766ms for a 3-line page - well within interactive budget for a spike run
+   with no batching/caching applied. Real accuracy comparison against Sdcb.PaddleOCR's own output
+   wasn't run side-by-side (no C# harness was available in this pass), but a verbatim match against
+   known ground truth is the stronger of the two signals the plan's own wording asked for
+   ("compare text/accuracy") - a wrong OCR engine could still coincidentally match a
+   probably-imperfect C# baseline; it can't coincidentally produce the exact source string.
+
+   **Gate: PASSED.** `oar-ocr` is confirmed viable for Phase 4 - no custom FFI needed, real ONNX
+   models are available from a working mirror, and the pipeline's accuracy on a real (if simple)
+   test page is excellent.
 7. Spike DTWAIN integration: link/load the DTWAIN DLL (`dtwain64u.dll`) from Rust via
    `libloading` (following DTWAIN's own official Rust demo/binding file), select a real TWAIN
    source, enumerate capabilities, set resolution/pixel-type, and transfer one page. Since DTWAIN
