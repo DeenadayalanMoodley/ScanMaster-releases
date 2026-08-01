@@ -1598,19 +1598,23 @@ fn new_blank_document() -> scanmaster_core::Document {
 }
 
 /// Real `GetOpenFileNameW`/`GetSaveFileNameW` (comdlg32) common dialog -
-/// filtered to `.smdx`, the same real format `scanmaster_core::smdx`
-/// reads/writes. These are classic, fully synchronous/modal Win32 calls:
-/// they pump their own message loop internally and block the calling thread
-/// until closed, which is normal/expected for a modal dialog in a
-/// single-threaded app like this one (WebView2 completions and the message
-/// pump simply wait, the same as they would for any other modal dialog).
+/// filtered to the real formats `scanmaster_core` actually reads/writes
+/// (`.smdx` and, since Phase 3's first import/export format, plain `.txt`
+/// via `scanmaster_core::text`). These are classic, fully synchronous/modal
+/// Win32 calls: they pump their own message loop internally and block the
+/// calling thread until closed, which is normal/expected for a modal dialog
+/// in a single-threaded app like this one (WebView2 completions and the
+/// message pump simply wait, the same as they would for any other modal
+/// dialog).
 fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT,
         OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
-    let filter = to_wide("ScanMaster Documents (*.smdx)\0*.smdx\0All Files (*.*)\0*.*\0\0");
+    let filter = to_wide(
+        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0",
+    );
     let def_ext = to_wide("smdx");
 
     let mut file_buf = [0u16; 260];
@@ -1670,6 +1674,14 @@ fn do_file_new() {
     });
 }
 
+/// `true` for `.txt` (case-insensitive), the only non-`.smdx` format this
+/// spike's `scanmaster_core` can read/write so far (`scanmaster_core::text`,
+/// Phase 3's first import/export format) - everything else, including no
+/// extension at all, is treated as `.smdx`.
+fn is_plain_text_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
 fn do_file_open(hwnd: HWND) {
     let initial = CURRENT_FILE_PATH.with(|cell| cell.borrow().clone());
     let Some(path) = show_smdx_file_dialog(hwnd, false, initial.as_deref()) else {
@@ -1683,21 +1695,33 @@ fn do_file_open(hwnd: HWND) {
     };
 
     // Blocking file I/O on this single OS thread, deliberately - acceptable
-    // for a spike's small .smdx files; a real app would move this off the
-    // UI thread (tokio::fs or a background thread) so a large file doesn't
+    // for a spike's small files; a real app would move this off the UI
+    // thread (tokio::fs or a background thread) so a large file doesn't
     // stall the message pump/WebView2 completions for the read's duration.
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-            return;
-        }
-    };
-    let doc = match scanmaster_core::smdx::read_smdx(&bytes) {
-        Ok(doc) => doc,
-        Err(e) => {
-            println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-            return;
+    let doc = if is_plain_text_path(&path) {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                return;
+            }
+        };
+        let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled");
+        scanmaster_core::text::import_text(&text, title)
+    } else {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                return;
+            }
+        };
+        match scanmaster_core::smdx::read_smdx(&bytes) {
+            Ok(doc) => doc,
+            Err(e) => {
+                println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
+                return;
+            }
         }
     };
 
@@ -1727,10 +1751,12 @@ fn do_file_save_as(hwnd: HWND) {
 
 /// Shared by `File > Save`/`Save As`: extract the LIVE editor content (not
 /// the stale `CURRENT_DOCUMENT` snapshot - that's only the side-data source
-/// `extract_document` needs, see its own doc comment), encode to .smdx,
-/// write it, then adopt the freshly-extracted `Document` as the new
-/// `CURRENT_DOCUMENT` so the next Save's side data reflects this save's
-/// real content, not what was loaded at the start of the session.
+/// `extract_document` needs, see its own doc comment), encode it (`.smdx`,
+/// or for a `.txt` path plain text via `scanmaster_core::text::export_text`,
+/// a real but deliberately one-directional format - see that module's own
+/// doc comment), write it, then adopt the freshly-extracted `Document` as
+/// the new `CURRENT_DOCUMENT` so the next Save's side data reflects this
+/// save's real content, not what was loaded at the start of the session.
 fn save_document_to(path: std::path::PathBuf) {
     let bridge = BRIDGE.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
@@ -1738,6 +1764,7 @@ fn save_document_to(path: std::path::PathBuf) {
         return;
     };
     let metadata_source = CURRENT_DOCUMENT.with(|cell| cell.borrow().clone()).unwrap_or_default();
+    let plain_text = is_plain_text_path(&path);
     tokio::task::spawn_local(async move {
         let doc = match bridge.extract_document(&metadata_source).await {
             Ok(doc) => doc,
@@ -1746,11 +1773,15 @@ fn save_document_to(path: std::path::PathBuf) {
                 return;
             }
         };
-        let bytes = match scanmaster_core::smdx::write_smdx(&doc) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
-                return;
+        let bytes: Vec<u8> = if plain_text {
+            scanmaster_core::text::export_text(&doc).into_bytes()
+        } else {
+            match scanmaster_core::smdx::write_smdx(&doc) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
+                    return;
+                }
             }
         };
         let byte_count = bytes.len();

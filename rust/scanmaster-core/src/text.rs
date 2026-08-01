@@ -1,0 +1,141 @@
+//! Plain-text import/export - Rust port of `ScanMaster.Core/Import/
+//! PlainTextImporter.cs` / `ScanMaster.Core/Export/PlainTextExporter.cs`.
+
+use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page, Run};
+
+/// Matches `ImportOptions.LinesPerPage`'s C# default (50), auto-bumped to
+/// 200 for very large documents (over 10,000 lines) the same way the C#
+/// importer does, so a huge text file doesn't produce thousands of
+/// single-page-worth-of-lines pages.
+pub fn import_text(text: &str, title: &str) -> Document {
+    let all_lines: Vec<&str> = text.lines().collect();
+
+    let mut lpp = 50usize;
+    if all_lines.len() > 10_000 && lpp < 200 {
+        lpp = 200;
+    }
+
+    let mut pages = Vec::new();
+    let mut page_num = 1i32;
+    let mut start = 0usize;
+    while start < all_lines.len() {
+        let end = (start + lpp).min(all_lines.len());
+        let blocks: Vec<Block> = all_lines[start..end]
+            .iter()
+            .map(|line| Block {
+                block_kind: BlockType::Paragraph,
+                style: "Normal".to_string(),
+                runs: vec![Run { text: (*line).to_string(), ..Default::default() }],
+                ..Default::default()
+            })
+            .collect();
+        pages.push(Page { number: page_num, blocks, ..Default::default() });
+        start = end;
+        page_num += 1;
+    }
+
+    if pages.is_empty() {
+        pages.push(Page::default());
+    }
+
+    Document {
+        metadata: DocumentMetadata { title: title.to_string(), ..Default::default() },
+        pages,
+        ..Default::default()
+    }
+}
+
+/// One line per block's concatenated run text, a form-feed between pages -
+/// same shape as `PlainTextExporter`'s output (a real page separator
+/// convention, not just a blank line, so a downstream reader can tell pages
+/// apart).
+pub fn export_text(doc: &Document) -> String {
+    let mut out = String::new();
+    for page in &doc.pages {
+        for block in &page.blocks {
+            for run in &block.runs {
+                out.push_str(&run.text);
+            }
+            out.push('\n');
+        }
+        out.push_str("\x0C\n");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_builds_one_paragraph_per_line() {
+        let doc = import_text("First line\nSecond line\n\nFourth line", "My Doc");
+        assert_eq!(doc.metadata.title, "My Doc");
+        assert_eq!(doc.pages.len(), 1);
+        let blocks = &doc.pages[0].blocks;
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0].runs[0].text, "First line");
+        assert_eq!(blocks[2].runs[0].text, "");
+        assert_eq!(blocks[3].runs[0].text, "Fourth line");
+    }
+
+    #[test]
+    fn import_paginates_at_50_lines() {
+        let text = (0..120).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let doc = import_text(&text, "Big");
+        assert_eq!(doc.pages.len(), 3); // 50 + 50 + 20
+        assert_eq!(doc.pages[0].blocks.len(), 50);
+        assert_eq!(doc.pages[2].blocks.len(), 20);
+        assert_eq!(doc.pages[1].blocks[0].runs[0].text, "line 50");
+    }
+
+    #[test]
+    fn import_empty_text_produces_one_empty_page() {
+        let doc = import_text("", "Empty");
+        assert_eq!(doc.pages.len(), 1);
+        assert!(doc.pages[0].blocks.is_empty());
+    }
+
+    #[test]
+    fn export_joins_run_text_and_separates_pages_with_form_feed() {
+        let doc = Document {
+            pages: vec![
+                Page {
+                    blocks: vec![Block {
+                        runs: vec![
+                            Run { text: "Hello, ".to_string(), ..Default::default() },
+                            Run { text: "world.".to_string(), ..Default::default() },
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Page {
+                    blocks: vec![Block {
+                        runs: vec![Run { text: "Page two.".to_string(), ..Default::default() }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let text = export_text(&doc);
+        assert!(text.contains("Hello, world.\n"));
+        assert!(text.contains('\x0C'));
+        assert!(text.contains("Page two.\n"));
+    }
+
+    // Plain text is a real, deliberately one-directional format - notes,
+    // formatting, styles, images etc. have nothing to round-trip through
+    // it, unlike .smdx. Only line TEXT is expected to survive.
+    #[test]
+    fn import_export_round_trip_preserves_line_text() {
+        let original = "Alpha\nBeta\nGamma";
+        let doc = import_text(original, "RT");
+        let exported = export_text(&doc);
+        for line in original.lines() {
+            assert!(exported.contains(line), "missing line {line:?} in exported text");
+        }
+    }
+}

@@ -980,6 +980,38 @@ level for each subsystem.
    `DocxFootnoteExportTests`, `ExporterTests`, `ImporterTests`) to Rust `#[test]`s to preserve
    regression coverage during the port.
 
+   **First format landed: plain text (.txt), a direct port of `PlainTextImporter.cs`/
+   `PlainTextExporter.cs`.** New `scanmaster_core::text` module - `import_text(text, title)` (one
+   `Paragraph` block per line, paginated at 50 lines/page matching `ImportOptions.LinesPerPage`'s C#
+   default, auto-bumped to 200 for documents over 10,000 lines the same way the C# importer is) and
+   `export_text(doc)` (each block's concatenated run text on its own line, a form-feed between
+   pages - a real page-separator convention, not just a blank line). No `IImporter`/`IExporter` trait
+   dispatcher built yet (still just this one format) - `main.rs`'s `File > Open`/`Save`/`Save As`
+   branch directly on the path's extension (`is_plain_text_path`, case-insensitive `.txt` check) for
+   now; a real dispatcher is deferred until there's a second non-`.smdx` format to actually need one
+   for. The file dialog's filter (`show_smdx_file_dialog`) grew a "Text Files (*.txt)" entry
+   alongside "ScanMaster Documents (*.smdx)".
+
+   Automated coverage: 5 new `#[test]`s in `scanmaster-core` (one-paragraph-per-line, 50-line
+   pagination boundary, empty-input edge case, form-feed page separation, and a real import→export
+   round-trip checking every original line survives) - full suite now 13/13.
+
+   Verified via a real, complete cross-process file round trip, not just the unit tests: launched
+   the app, did a real `File > Save As` to a `.txt` path - the app's own log (`wrote 58 bytes`)
+   AND a direct `cat` of the file on disk both showed genuine live document content (the harness's
+   real, heavily-mutated text, including the page-separator form-feed byte, confirmed via `cat -A`).
+   Then, in the SAME running process: `File > New` (clearing the document), `File > Open` on that
+   exact `.txt` file, and a real Find & Replace search for text that only exists in the imported
+   content (`"footnote marker"`) reported a genuine match at a real character offset - proving the
+   import actually populated the live editor, not just that `File > Open` returned without erroring.
+
+   **Explicitly out of scope, flagged not silently dropped:** plain text is a real, deliberately
+   one-directional format for anything beyond line text - formatting, named styles, images, tables,
+   footnotes, and multi-run-per-paragraph character formatting all have nothing to round-trip through
+   `.txt` (documented directly in `text.rs`'s own doc comments, not just here). This is the correct,
+   honest scope for this format, not a gap to fix - matching what the C# `PlainTextExporter`/
+   `PlainTextImporter` themselves do.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.

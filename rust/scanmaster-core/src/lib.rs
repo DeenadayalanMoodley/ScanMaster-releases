@@ -7,6 +7,7 @@ pub mod builtin_styles;
 pub mod dom;
 pub mod prosemirror;
 pub mod smdx;
+pub mod text;
 pub mod xmltree;
 
 pub use dom::*;
