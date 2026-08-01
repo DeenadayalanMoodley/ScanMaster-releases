@@ -1,0 +1,856 @@
+//! HTML export/import - Rust port of `ScanMaster.Core/Export/HtmlExporter.cs`
+//! and `ScanMaster.Core/Import/HtmlImporter.cs`. Both are real, but
+//! deliberately lossy formats, matching the C# originals exactly: export
+//! only emits a handful of `Run`/`Block` fields (bold/italic/underline/
+//! strikethrough/superscript/subscript/colour; no font face/size, no
+//! highlight, no named styles beyond synthesized heading CSS, no notes/SSML/
+//! table-of-contents), and import only recognizes a fixed set of tags
+//! (headings, paragraphs, images, blockquote, pre/code, lists, figcaption) -
+//! anything else is either skipped or recursed into looking for those tags.
+//! This is the project's own already-accepted scope for this format (see
+//! `docs/plan-rust-rewrite-feasibility.md`'s own notes on `HtmlExporter`/
+//! `HtmlImporter` being deliberately lossy where `.smdx` is the lossless
+//! format), not a gap introduced by this port.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::reader::Reader;
+use regex::{Captures, Regex};
+
+use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page, Run, Style};
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+/// Direct port of `HtmlExporter.Export`/`AppendBlock`/`AppendRuns`/
+/// `CssStyles`.
+pub fn export_html(doc: &Document) -> String {
+    let mut out = String::new();
+    out.push_str("<!DOCTYPE html>\n");
+    out.push_str(&format!("<html lang=\"{}\">\n", esc_attr(&doc.metadata.lang)));
+    out.push_str("<head>\n");
+    out.push_str("<meta charset=\"UTF-8\" />\n");
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n");
+    out.push_str(&format!("<title>{}</title>\n", esc(&doc.metadata.title)));
+    out.push_str("<style>\n");
+    out.push_str(&css_styles(&doc.styles));
+    out.push_str("</style>\n");
+    out.push_str("</head><body>\n");
+
+    for page in &doc.pages {
+        out.push_str("<!-- page -->\n");
+        for block in &page.blocks {
+            append_block(&mut out, block);
+        }
+    }
+
+    out.push_str("</body></html>\n");
+    out
+}
+
+fn append_block(out: &mut String, b: &Block) {
+    match b.block_kind {
+        BlockType::Heading => {
+            let htag = format!("h{}", b.level);
+            out.push_str(&format!("<{htag}>"));
+            append_runs(out, &b.runs);
+            out.push_str(&format!("</{htag}>\n"));
+        }
+        BlockType::Quote => {
+            out.push_str("<blockquote>");
+            append_runs(out, &b.runs);
+            out.push_str("</blockquote>\n");
+        }
+        BlockType::Code => {
+            out.push_str("<pre><code>");
+            append_runs(out, &b.runs);
+            out.push_str("</code></pre>\n");
+        }
+        BlockType::List => {
+            let ltag = if b.is_ordered { "ol" } else { "ul" };
+            out.push_str(&format!("<{ltag}><li>"));
+            append_runs(out, &b.runs);
+            out.push_str(&format!("</li></{ltag}>\n"));
+        }
+        BlockType::Break => {
+            out.push_str("<hr />\n");
+        }
+        BlockType::Table if b.table_rows.is_some() => {
+            out.push_str("<table border=\"1\">\n");
+            for row in b.table_rows.as_ref().unwrap() {
+                out.push_str("<tr>");
+                for cell in row {
+                    out.push_str("<td>");
+                    for cb in cell {
+                        append_block(out, cb);
+                    }
+                    out.push_str("</td>");
+                }
+                out.push_str("</tr>\n");
+            }
+            out.push_str("</table>\n");
+        }
+        _ => {
+            // Paragraph (also the fallback for Image/Table-without-rows,
+            // matching the C# switch's own `default:` behavior).
+            let align = match b.alignment.as_str() {
+                "center" => " style=\"text-align:center\"",
+                "right" => " style=\"text-align:right\"",
+                "justify" => " style=\"text-align:justify\"",
+                _ => "",
+            };
+            out.push_str(&format!("<p{align}>"));
+            append_runs(out, &b.runs);
+            out.push_str("</p>\n");
+        }
+    }
+}
+
+fn append_runs(out: &mut String, runs: &[Run]) {
+    for r in runs {
+        let mut t = esc(&r.text);
+        if r.bold {
+            t = format!("<strong>{t}</strong>");
+        }
+        if r.italic {
+            t = format!("<em>{t}</em>");
+        }
+        if r.underline {
+            t = format!("<u>{t}</u>");
+        }
+        if r.strikethrough {
+            t = format!("<s>{t}</s>");
+        }
+        if r.superscript {
+            t = format!("<sup>{t}</sup>");
+        }
+        if r.subscript {
+            t = format!("<sub>{t}</sub>");
+        }
+        if let Some(colour) = &r.colour {
+            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
+        }
+        out.push_str(&t);
+    }
+}
+
+fn css_styles(styles: &HashMap<String, Style>) -> String {
+    let mut out = String::new();
+    out.push_str("body { font-family: 'Times New Roman', serif; font-size: 12pt; margin: 2em; }\n");
+    for s in styles.values() {
+        if let Some(lvl_str) = s.name.strip_prefix("Heading ") {
+            if let Ok(lvl) = lvl_str.parse::<i32>() {
+                let size = s.font_size.map(|fs| format!("font-size:{}pt;", fs as f64 / 2.0)).unwrap_or_default();
+                let face = s.font_face.as_ref().map(|f| format!("font-family:'{f}';")).unwrap_or_default();
+                let bold = if s.bold == Some(true) { "font-weight:bold;" } else { "" };
+                let ital = if s.italic == Some(true) { "font-style:italic;" } else { "" };
+                out.push_str(&format!("h{lvl} {{ {face}{size}{bold}{ital} }}\n"));
+            }
+        }
+    }
+    out.push_str("blockquote { font-style:italic; margin-left:2em; color:#555; }\n");
+    out.push_str("pre { background:#f4f4f4; padding:8px; }\n");
+    out
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn esc_attr(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+// ---------------------------------------------------------------------------
+// Import - ordered-content mini XML tree (text/element interleaving matters
+// for `CollectRuns`, unlike `xmltree.rs`'s `XmlNode`, which merges all direct
+// text into one field and is fine for .smdx's `<run>text</run>`-only leaves
+// but would silently scramble HTML's mixed content like `<p>a <b>b</b> c</p>`
+// - a real, deliberate reason this format gets its own small parser instead
+// of reusing `xmltree.rs`).
+// ---------------------------------------------------------------------------
+
+enum HtmlNode {
+    Text(String),
+    Element { name: String, attrs: Vec<(String, String)>, children: Vec<HtmlNode> },
+}
+
+/// An open element on the parse stack: (tag name, attributes, children so far).
+type OpenElement = (String, Vec<(String, String)>, Vec<HtmlNode>);
+
+fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
+    let mut reader = Reader::from_reader(Cursor::new(xml));
+    let mut root: Option<HtmlNode> = None;
+    let mut stack: Vec<OpenElement> = Vec::new();
+    let mut buf = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf)? {
+            Event::Start(e) => {
+                let (name, attrs) = start_name_attrs(&e)?;
+                stack.push((name, attrs, Vec::new()));
+            }
+            Event::Empty(e) => {
+                let (name, attrs) = start_name_attrs(&e)?;
+                let node = HtmlNode::Element { name, attrs, children: Vec::new() };
+                attach(&mut stack, &mut root, node);
+            }
+            Event::Text(t) => {
+                // `decode()` already performs XML entity unescaping (a real,
+                // non-obvious finding from testing - passing its output
+                // through `quick_xml::escape::unescape` AGAIN silently
+                // corrupted already-unescaped text like `&#x00E9;` -> "é"
+                // into nothing, since unescape() treats stray `&`/`#`/`;`
+                // in already-decoded text as broken entity syntax).
+                let text = t.decode()?.into_owned();
+                if let Some((_, _, children)) = stack.last_mut() {
+                    if !text.is_empty() {
+                        push_text(children, &text);
+                    }
+                }
+            }
+            // A real, non-obvious finding: quick-xml 0.41 emits entity
+            // references (`&#x00E9;`, `&amp;`, ...) as their OWN event, NOT
+            // merged into the surrounding `Event::Text` - an earlier version
+            // of this parser silently dropped every entity in the document
+            // by not handling this case at all (caught by a real test:
+            // `Caf&eacute;` round-tripped as `"Caf"`, entity vanished
+            // entirely, no error). `resolve_char_ref` handles numeric
+            // references directly; the 5 XML-predefined named entities
+            // (everything else is converted to numeric by `normalize_html`
+            // before this ever runs) need their own small match.
+            Event::GeneralRef(r) => {
+                let resolved = match r.resolve_char_ref() {
+                    Ok(Some(c)) => Some(c),
+                    _ => match r.decode().ok().as_deref() {
+                        Some("amp") => Some('&'),
+                        Some("lt") => Some('<'),
+                        Some("gt") => Some('>'),
+                        Some("quot") => Some('"'),
+                        Some("apos") => Some('\''),
+                        _ => None,
+                    },
+                };
+                if let Some(c) = resolved {
+                    if let Some((_, _, children)) = stack.last_mut() {
+                        push_text(children, &c.to_string());
+                    }
+                }
+            }
+            Event::End(_) => {
+                let (name, attrs, children) = stack.pop().expect("End event with no matching Start");
+                let node = HtmlNode::Element { name, attrs, children };
+                attach(&mut stack, &mut root, node);
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    root.ok_or_else(|| {
+        quick_xml::Error::Io(std::sync::Arc::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "no root element found",
+        )))
+    })
+}
+
+fn attach(stack: &mut [OpenElement], root: &mut Option<HtmlNode>, node: HtmlNode) {
+    if let Some((_, _, children)) = stack.last_mut() {
+        children.push(node);
+    } else {
+        *root = Some(node);
+    }
+}
+
+/// Appends to the last child if it's already a `Text` node, else pushes a
+/// new one - keeps text that arrived as a mix of real `Event::Text` and
+/// resolved `Event::GeneralRef` entities (e.g. `"Caf"` + `'é'` + `" & Bar"`)
+/// as ONE contiguous run in `collect_runs`, not artificially fragmented at
+/// every entity boundary.
+fn push_text(children: &mut Vec<HtmlNode>, s: &str) {
+    if let Some(HtmlNode::Text(last)) = children.last_mut() {
+        last.push_str(s);
+    } else {
+        children.push(HtmlNode::Text(s.to_string()));
+    }
+}
+
+fn start_name_attrs(e: &BytesStart) -> Result<(String, Vec<(String, String)>), quick_xml::Error> {
+    let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+    let local_name = name.rsplit(':').next().unwrap_or(&name).to_string();
+    let mut attrs = Vec::new();
+    for attr in e.attributes() {
+        let attr = attr?;
+        let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
+        if key == "xmlns" || key.starts_with("xmlns:") {
+            continue;
+        }
+        #[allow(deprecated)]
+        let value = attr.unescape_value()?.into_owned();
+        attrs.push((key, value));
+    }
+    Ok((local_name, attrs))
+}
+
+fn try_parse(html: &str) -> Option<HtmlNode> {
+    if let Ok(node) = parse_ordered(html.as_bytes()) {
+        return Some(node);
+    }
+    let wrapped = format!("<html>{html}</html>");
+    parse_ordered(wrapped.as_bytes()).ok()
+}
+
+/// `XElement.Value` equivalent: all descendant text, concatenated, ignoring
+/// element boundaries entirely.
+fn element_value(node: &HtmlNode) -> String {
+    let mut out = String::new();
+    fn walk(n: &HtmlNode, out: &mut String) {
+        match n {
+            HtmlNode::Text(t) => out.push_str(t),
+            HtmlNode::Element { children, .. } => {
+                for c in children {
+                    walk(c, out);
+                }
+            }
+        }
+    }
+    walk(node, &mut out);
+    out
+}
+
+/// `Descendants().FirstOrDefault(name)` equivalent - inclusive of `node`
+/// itself, depth-first, document order.
+fn find_named_inclusive<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a HtmlNode> {
+    if let HtmlNode::Element { name: n, .. } = node {
+        if n == name {
+            return Some(node);
+        }
+    }
+    if let HtmlNode::Element { children, .. } = node {
+        for c in children {
+            if let Some(found) = find_named_inclusive(c, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// `el.Descendants().Where(IsImg)` equivalent.
+fn find_descendants_named<'a>(node: &'a HtmlNode, name: &str, out: &mut Vec<&'a HtmlNode>) {
+    if let HtmlNode::Element { name: n, children, .. } = node {
+        if n.eq_ignore_ascii_case(name) {
+            out.push(node);
+        }
+        for c in children {
+            find_descendants_named(c, name, out);
+        }
+    }
+}
+
+/// `el.Elements("li")` equivalent - direct children only, not descendants.
+fn direct_children_named<'a>(node: &'a HtmlNode, name: &str) -> Vec<&'a HtmlNode> {
+    match node {
+        HtmlNode::Element { children, .. } => children
+            .iter()
+            .filter(|c| matches!(c, HtmlNode::Element { name: n, .. } if n == name))
+            .collect(),
+        HtmlNode::Text(_) => Vec::new(),
+    }
+}
+
+fn attr_of<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a str> {
+    if let HtmlNode::Element { attrs, .. } = node {
+        attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    } else {
+        None
+    }
+}
+
+fn make_image_block(el: &HtmlNode) -> Block {
+    Block {
+        block_kind: BlockType::Image,
+        image_path: Some(attr_of(el, "src").unwrap_or("").to_string()),
+        image_alt: Some(attr_of(el, "alt").unwrap_or("").to_string()),
+        ..Default::default()
+    }
+}
+
+fn collect_runs(el: &HtmlNode, runs: &mut Vec<Run>, bold: bool, italic: bool, underline: bool) {
+    let HtmlNode::Element { children, .. } = el else { return };
+    for node in children {
+        match node {
+            HtmlNode::Text(t) => {
+                if !t.is_empty() {
+                    runs.push(Run { text: t.clone(), bold, italic, underline, ..Default::default() });
+                }
+            }
+            HtmlNode::Element { name, .. } => {
+                let tag = name.to_lowercase();
+                let b = bold || tag == "b" || tag == "strong";
+                let i = italic || tag == "i" || tag == "em";
+                let u = underline || tag == "u";
+                collect_runs(node, runs, b, i, u);
+            }
+        }
+    }
+}
+
+fn parse_children(parent: &HtmlNode, blocks: &mut Vec<Block>) {
+    if let HtmlNode::Element { children, .. } = parent {
+        for node in children {
+            if matches!(node, HtmlNode::Element { .. }) {
+                parse_element(node, blocks);
+            }
+        }
+    }
+}
+
+fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
+    let HtmlNode::Element { name, .. } = el else { return };
+    let tag = name.to_lowercase();
+    match tag.as_str() {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let level: i32 = tag[1..].parse().unwrap_or(1);
+            blocks.push(Block {
+                block_kind: BlockType::Heading,
+                level,
+                style: format!("Heading {level}"),
+                runs: vec![Run { text: element_value(el), ..Default::default() }],
+                ..Default::default()
+            });
+        }
+        "p" => {
+            let mut imgs = Vec::new();
+            find_descendants_named(el, "img", &mut imgs);
+            for img in imgs {
+                blocks.push(make_image_block(img));
+            }
+            let mut runs = Vec::new();
+            collect_runs(el, &mut runs, false, false, false);
+            if !runs.is_empty() {
+                blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
+            }
+        }
+        "img" => blocks.push(make_image_block(el)),
+        "figcaption" => {
+            let mut runs = Vec::new();
+            collect_runs(el, &mut runs, false, false, false);
+            if !runs.is_empty() {
+                blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
+            }
+        }
+        "blockquote" => blocks.push(Block {
+            block_kind: BlockType::Quote,
+            style: "Quote".to_string(),
+            runs: vec![Run { text: element_value(el), ..Default::default() }],
+            ..Default::default()
+        }),
+        "pre" | "code" => blocks.push(Block {
+            block_kind: BlockType::Code,
+            style: "Code".to_string(),
+            runs: vec![Run { text: element_value(el), ..Default::default() }],
+            ..Default::default()
+        }),
+        "ul" | "ol" => {
+            for li in direct_children_named(el, "li") {
+                blocks.push(Block {
+                    block_kind: BlockType::List,
+                    is_ordered: tag == "ol",
+                    style: "Normal".to_string(),
+                    runs: vec![Run { text: element_value(li), ..Default::default() }],
+                    ..Default::default()
+                });
+            }
+        }
+        "br" => {}
+        "head" | "title" | "meta" | "link" | "style" | "script" | "noscript" | "nav" => {}
+        _ => parse_children(el, blocks),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Regex-based fallback - used when strict XML parsing fails entirely (very
+// common for real-world HTML: unclosed `<br>`/`<img>`, unescaped `&`, etc.)
+// ---------------------------------------------------------------------------
+
+/// Real, deliberate scope reduction vs. `HttpUtility.HtmlDecode`'s full
+/// 253-entry HTML4 named-entity table: covers the ~60 most common named
+/// entities plus the 5 XML built-ins and numeric (`&#NNN;`/`&#xHHH;`)
+/// entities. An unrecognized named entity is left as-is (not silently
+/// dropped/mangled) - flagged here rather than pretending full parity with
+/// the C# original.
+fn decode_named_entity(name: &str) -> Option<char> {
+    Some(match name {
+        "nbsp" => '\u{00A0}',
+        "copy" => '\u{00A9}',
+        "reg" => '\u{00AE}',
+        "trade" => '\u{2122}',
+        "mdash" => '\u{2014}',
+        "ndash" => '\u{2013}',
+        "hellip" => '\u{2026}',
+        "lsquo" => '\u{2018}',
+        "rsquo" => '\u{2019}',
+        "ldquo" => '\u{201C}',
+        "rdquo" => '\u{201D}',
+        "times" => '\u{00D7}',
+        "divide" => '\u{00F7}',
+        "plusmn" => '\u{00B1}',
+        "deg" => '\u{00B0}',
+        "euro" => '\u{20AC}',
+        "pound" => '\u{00A3}',
+        "yen" => '\u{00A5}',
+        "cent" => '\u{00A2}',
+        "sect" => '\u{00A7}',
+        "para" => '\u{00B6}',
+        "middot" => '\u{00B7}',
+        "laquo" => '\u{00AB}',
+        "raquo" => '\u{00BB}',
+        "iexcl" => '\u{00A1}',
+        "iquest" => '\u{00BF}',
+        "bull" => '\u{2022}',
+        "dagger" => '\u{2020}',
+        "Dagger" => '\u{2021}',
+        "frac12" => '\u{00BD}',
+        "frac14" => '\u{00BC}',
+        "frac34" => '\u{00BE}',
+        "aacute" => '\u{00E1}',
+        "eacute" => '\u{00E9}',
+        "iacute" => '\u{00ED}',
+        "oacute" => '\u{00F3}',
+        "uacute" => '\u{00FA}',
+        "ntilde" => '\u{00F1}',
+        "uuml" => '\u{00FC}',
+        "ouml" => '\u{00F6}',
+        "auml" => '\u{00E4}',
+        "szlig" => '\u{00DF}',
+        "agrave" => '\u{00E0}',
+        "egrave" => '\u{00E8}',
+        "ograve" => '\u{00F2}',
+        "ugrave" => '\u{00F9}',
+        "ecirc" => '\u{00EA}',
+        "ocirc" => '\u{00F4}',
+        "acirc" => '\u{00E2}',
+        "ccedil" => '\u{00E7}',
+        _ => return None,
+    })
+}
+
+fn decode_entities(s: &str) -> String {
+    let re = Regex::new(r"&(#x?[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);").expect("valid regex");
+    re.replace_all(s, |caps: &Captures| {
+        let body = &caps[1];
+        if let Some(hex) = body.strip_prefix('#').and_then(|b| b.strip_prefix(['x', 'X'])) {
+            if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                if let Some(c) = char::from_u32(cp) {
+                    return c.to_string();
+                }
+            }
+            return caps[0].to_string();
+        }
+        if let Some(dec) = body.strip_prefix('#') {
+            if let Ok(cp) = dec.parse::<u32>() {
+                if let Some(c) = char::from_u32(cp) {
+                    return c.to_string();
+                }
+            }
+            return caps[0].to_string();
+        }
+        match body {
+            "amp" => "&".to_string(),
+            "lt" => "<".to_string(),
+            "gt" => ">".to_string(),
+            "quot" => "\"".to_string(),
+            "apos" => "'".to_string(),
+            _ => decode_named_entity(body).map(|c| c.to_string()).unwrap_or_else(|| caps[0].to_string()),
+        }
+    })
+    .into_owned()
+}
+
+/// Direct port of `ExtractBlocksByRegex` - the sentinel-based heading
+/// extraction (`\x01level\x02text\x03`) preserves heading level through the
+/// tag-stripping pass exactly as the C# version does.
+fn extract_blocks_by_regex(html: &str) -> Vec<Block> {
+    let script_style_head_re =
+        Regex::new(r"(?is)<(?:script|style|head)\b[^>]*>[\s\S]*?</(?:script|style|head)>").expect("valid regex");
+    let mut html = script_style_head_re.replace_all(html, "").into_owned();
+
+    let any_tag_re = Regex::new(r"<[^>]+>").expect("valid regex");
+    // Rust's `regex` crate deliberately has no backreference support (it
+    // guarantees linear-time matching, unlike .NET's `Regex` which the C#
+    // original's single `<(h[1-6])\b[^>]*>([\s\S]*?)</\1>` pattern relies
+    // on) - real finding, not assumed, caught by `Regex::new` returning a
+    // genuine parse error at runtime the first time this path actually ran.
+    // Six separate per-level patterns (no backreference needed since each
+    // is hardcoded to its own level) produce the identical result.
+    for level in 1..=6u8 {
+        let heading_re = Regex::new(&format!(r"(?is)<h{level}\b[^>]*>([\s\S]*?)</h{level}>")).expect("valid regex");
+        html = heading_re
+            .replace_all(&html, |caps: &Captures| {
+                let inner = any_tag_re.replace_all(&caps[1], "");
+                let decoded = decode_entities(&inner);
+                format!("\u{1}{level}\u{2}{}\u{3}\n", decoded.trim())
+            })
+            .into_owned();
+    }
+
+    let block_end_re =
+        Regex::new(r"(?is)</(?:p|div|li|td|th|dt|dd|blockquote|pre|tr)\b[^>]*>|<br\s*/?>").expect("valid regex");
+    html = block_end_re.replace_all(&html, "\n").into_owned();
+
+    html = any_tag_re.replace_all(&html, " ").into_owned();
+    html = decode_entities(&html);
+
+    let whitespace_re = Regex::new(r"\s+").expect("valid regex");
+    let mut blocks = Vec::new();
+    for line in html.split('\n') {
+        let text = whitespace_re.replace_all(line, " ").trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() >= 4 && chars[0] == '\u{1}' && chars[2] == '\u{2}' {
+            let level = ((chars[1] as u32).saturating_sub('0' as u32) as i32).clamp(1, 6);
+            let htext: String = chars[3..].iter().collect::<String>();
+            let htext = htext.trim_end_matches('\u{3}').trim().to_string();
+            if !htext.is_empty() {
+                blocks.push(Block {
+                    block_kind: BlockType::Heading,
+                    level,
+                    style: format!("Heading {level}"),
+                    runs: vec![Run { text: htext, ..Default::default() }],
+                    ..Default::default()
+                });
+            }
+        } else {
+            blocks.push(Block {
+                block_kind: BlockType::Paragraph,
+                style: "Normal".to_string(),
+                runs: vec![Run { text, ..Default::default() }],
+                ..Default::default()
+            });
+        }
+    }
+    blocks
+}
+
+/// Direct port of `NormalizeHtml`: strips DOCTYPE/XML declarations/IE
+/// conditional comments, converts HTML named entities to numeric XML
+/// entities (XML only predefines 5), and self-closes void elements so
+/// strict XML parsing has a chance of succeeding on ordinary HTML4/5.
+fn normalize_html(html: &str) -> String {
+    let mut s = html.to_string();
+
+    if let Some(idx) = find_ci(&s, "<!DOCTYPE") {
+        if let Some(end) = s[idx..].find('>') {
+            s.replace_range(idx..idx + end + 1, "");
+        }
+    }
+
+    let xml_decl_re = Regex::new(r"(?is)<\?xml[^?]*\?>").expect("valid regex");
+    s = xml_decl_re.replace_all(&s, "").into_owned();
+
+    let ie_re = Regex::new(r"(?is)<!--\[if[^\]]*\]>[\s\S]*?<!\[endif\]-->").expect("valid regex");
+    s = ie_re.replace_all(&s, "").into_owned();
+
+    let named_re = Regex::new(r"&([A-Za-z][A-Za-z0-9]*);").expect("valid regex");
+    s = named_re
+        .replace_all(&s, |caps: &Captures| {
+            let name = &caps[1];
+            if matches!(name, "amp" | "lt" | "gt" | "quot" | "apos") {
+                caps[0].to_string()
+            } else if let Some(ch) = decode_named_entity(name) {
+                format!("&#x{:04X};", ch as u32)
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+
+    let void_re = Regex::new(
+        r"(?is)<(area|base|basefont|br|col|frame|hr|img|input|isindex|link|meta|param|embed|source|track|wbr)(\b[^>]*)>",
+    )
+    .expect("valid regex");
+    s = void_re
+        .replace_all(&s, |caps: &Captures| {
+            let attrs = &caps[2];
+            if attrs.trim_end().ends_with('/') {
+                caps[0].to_string()
+            } else {
+                format!("<{}{}/>", &caps[1], attrs)
+            }
+        })
+        .into_owned();
+
+    s
+}
+
+fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let haystack_lower = haystack.to_lowercase();
+    let needle_lower = needle.to_lowercase();
+    haystack_lower.find(&needle_lower)
+}
+
+/// Direct port of `HtmlImporter.ImportHtml`.
+pub fn import_html(html: &str, title: &str) -> Document {
+    let cleaned = normalize_html(html);
+
+    let blocks = match try_parse(&cleaned) {
+        Some(root) => {
+            let body = find_named_inclusive(&root, "body").unwrap_or(&root);
+            let mut blocks = Vec::new();
+            parse_children(body, &mut blocks);
+            blocks
+        }
+        None => extract_blocks_by_regex(&cleaned),
+    };
+
+    Document {
+        metadata: DocumentMetadata { title: title.to_string(), ..Default::default() },
+        pages: vec![Page { number: 1, blocks, ..Default::default() }],
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dom::BlockType;
+
+    #[test]
+    fn export_wraps_headings_paragraphs_and_inline_formatting() {
+        let doc = Document {
+            pages: vec![Page {
+                blocks: vec![
+                    Block {
+                        block_kind: BlockType::Heading,
+                        level: 1,
+                        runs: vec![Run { text: "Title".to_string(), bold: true, ..Default::default() }],
+                        ..Default::default()
+                    },
+                    Block {
+                        runs: vec![Run { text: "plain and ".to_string(), ..Default::default() }, Run {
+                            text: "italic".to_string(),
+                            italic: true,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = export_html(&doc);
+        assert!(html.contains("<h1>"));
+        assert!(html.contains("<strong>Title</strong>"));
+        assert!(html.contains("<em>italic</em>"));
+        assert!(html.starts_with("<!DOCTYPE html>"));
+    }
+
+    #[test]
+    fn export_escapes_html_special_characters() {
+        let doc = Document {
+            pages: vec![Page {
+                blocks: vec![Block {
+                    runs: vec![Run { text: "<script>&\"".to_string(), ..Default::default() }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = export_html(&doc);
+        assert!(html.contains("&lt;script&gt;&amp;&quot;"));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn import_parses_well_formed_html_headings_and_paragraphs() {
+        let html = "<html><body><h2>Section</h2><p>Some <b>bold</b> text.</p></body></html>";
+        let doc = import_html(html, "Doc");
+        let blocks = &doc.pages[0].blocks;
+        assert_eq!(blocks[0].block_kind, BlockType::Heading);
+        assert_eq!(blocks[0].level, 2);
+        assert_eq!(blocks[0].runs[0].text, "Section");
+        assert_eq!(blocks[1].block_kind, BlockType::Paragraph);
+        assert_eq!(blocks[1].runs[0].text, "Some ");
+        assert!(!blocks[1].runs[0].bold);
+        assert_eq!(blocks[1].runs[1].text, "bold");
+        assert!(blocks[1].runs[1].bold);
+    }
+
+    #[test]
+    fn import_handles_lists_and_images() {
+        let html = "<html><body><ul><li>One</li><li>Two</li></ul><img src=\"pic.png\" alt=\"A pic\"/></body></html>";
+        let doc = import_html(html, "Doc");
+        let blocks = &doc.pages[0].blocks;
+        assert_eq!(blocks[0].block_kind, BlockType::List);
+        assert!(!blocks[0].is_ordered);
+        assert_eq!(blocks[0].runs[0].text, "One");
+        assert_eq!(blocks[1].runs[0].text, "Two");
+        assert_eq!(blocks[2].block_kind, BlockType::Image);
+        assert_eq!(blocks[2].image_path.as_deref(), Some("pic.png"));
+        assert_eq!(blocks[2].image_alt.as_deref(), Some("A pic"));
+    }
+
+    #[test]
+    fn import_falls_back_to_regex_for_malformed_html() {
+        // Unclosed <br>, no root element - real-world HTML4/CHM-style
+        // markup that strict XML parsing genuinely cannot handle even
+        // after normalization's void-element self-closing (multiple
+        // top-level siblings with mismatched tags below trigger the
+        // fallback).
+        let html = "<h1>Title</h1><p>First <b>para</p><p>Second para</p>";
+        let doc = import_html(html, "Doc");
+        let blocks = &doc.pages[0].blocks;
+        assert_eq!(blocks[0].block_kind, BlockType::Heading);
+        assert_eq!(blocks[0].runs[0].text, "Title");
+        assert!(blocks.iter().any(|b| b.runs.iter().any(|r| r.text.contains("First"))));
+        assert!(blocks.iter().any(|b| b.runs.iter().any(|r| r.text.contains("Second para"))));
+    }
+
+    #[test]
+    fn import_decodes_named_and_numeric_entities() {
+        let html = "<html><body><p>Caf&eacute; &amp; Bar &#8212; &#x2014;</p></body></html>";
+        let doc = import_html(html, "Doc");
+        let text: String = doc.pages[0].blocks[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(text.contains('\u{00E9}'), "text was: {text:?}");
+        assert!(text.contains('&'));
+        assert!(text.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn import_export_round_trip_preserves_heading_and_paragraph_text() {
+        let doc = Document {
+            pages: vec![Page {
+                blocks: vec![
+                    Block {
+                        block_kind: BlockType::Heading,
+                        level: 1,
+                        runs: vec![Run { text: "My Title".to_string(), ..Default::default() }],
+                        ..Default::default()
+                    },
+                    Block {
+                        runs: vec![Run { text: "My paragraph text.".to_string(), ..Default::default() }],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let html = export_html(&doc);
+        let reimported = import_html(&html, "Doc");
+        let blocks = &reimported.pages[0].blocks;
+        assert!(blocks.iter().any(|b| b.runs.iter().any(|r| r.text == "My Title")));
+        assert!(blocks.iter().any(|b| b.runs.iter().any(|r| r.text == "My paragraph text.")));
+    }
+}

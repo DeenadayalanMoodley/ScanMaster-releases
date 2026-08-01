@@ -1613,7 +1613,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     };
 
     let filter = to_wide(
-        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0All Files (*.*)\0*.*\0\0",
+        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -1677,20 +1677,22 @@ fn do_file_new() {
 /// Which format `File > Open`/`Save`/`Save As` uses for a given path,
 /// decided purely by extension (case-insensitive) - everything else,
 /// including no extension at all, is treated as `.smdx`, the native format.
-/// Grows by one variant per Phase 3 format landed (`.txt` then `.rtf` so
-/// far); no dispatcher trait yet, see the plan doc's own note on why that's
-/// deferred until there's enough formats to actually need one.
+/// Grows by one variant per Phase 3 format landed (`.txt`, `.rtf`, `.html`
+/// so far); no dispatcher trait yet, see the plan doc's own note on why
+/// that's deferred until there's enough formats to actually need one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileFormat {
     Smdx,
     PlainText,
     Rtf,
+    Html,
 }
 
 fn file_format_for(path: &std::path::Path) -> FileFormat {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case("txt") => FileFormat::PlainText,
         Some(ext) if ext.eq_ignore_ascii_case("rtf") => FileFormat::Rtf,
+        Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => FileFormat::Html,
         _ => FileFormat::Smdx,
     }
 }
@@ -1903,6 +1905,16 @@ fn do_file_open(hwnd: HWND) {
             };
             import_rtf_via_richedit(&bytes, &title)
         }
+        FileFormat::Html => {
+            let html = match std::fs::read_to_string(&path) {
+                Ok(html) => html,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                    return;
+                }
+            };
+            scanmaster_core::html::import_html(&html, &title)
+        }
         FileFormat::Smdx => {
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -1974,6 +1986,7 @@ fn save_document_to(path: std::path::PathBuf) {
         let bytes: Vec<u8> = match format {
             FileFormat::PlainText => scanmaster_core::text::export_text(&doc).into_bytes(),
             FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
+            FileFormat::Html => scanmaster_core::html::export_html(&doc).into_bytes(),
             FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
                 Ok(bytes) => bytes,
                 Err(e) => {

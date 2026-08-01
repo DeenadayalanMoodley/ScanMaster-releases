@@ -1087,6 +1087,81 @@ level for each subsystem.
    distinguish - still no `IImporter`/`IExporter` trait dispatcher, deferred for the same reason
    noted under plain text above.
 
+3. **HTML (.html/.htm) - export and import both landed, the most involved Phase 3 format yet.**
+
+   **Export: pure string-building, a direct port of `HtmlExporter.cs`'s `AppendBlock`/`AppendRuns`/
+   `CssStyles`.** Same per-`BlockType` tag mapping (headings → `h{level}`, quote → `blockquote`,
+   code → `pre><code`, list → `ul`/`ol`+`li`, table → real `<table>`/`<tr>`/`<td>` - unlike RTF/plain
+   text, HTML export DOES preserve real table structure since the format has a native `<table>`
+   element), same inline-formatting nesting order for runs (bold→italic→underline→strike→super→sub→
+   colour, each wrapping the previous), same synthesized per-heading-level CSS from the document's
+   own `Heading N` styles.
+
+   **Import: the most involved piece landed this session** - `HtmlImporter.cs`'s own two-tier
+   design, both tiers ported for real, not just the easy strict-XML path: (1) `normalize_html`
+   (strip DOCTYPE/`<?xml?>`/IE conditional comments, convert HTML named entities to numeric XML
+   entities since XML only predefines 5, self-close void elements) then attempt strict XML parsing;
+   (2) if that fails entirely (very common for real-world HTML - unclosed tags, mismatched nesting),
+   fall back to the C# version's own sentinel-based regex extraction (`\x01level\x02text\x03` marks
+   headings before all tags are stripped, preserving heading level through the strip). A real,
+   necessary NEW piece not present in `xmltree.rs` (the existing generic XML tree parser `smdx.rs`
+   already uses): a small ordered-content mini tree (`HtmlNode::Text`/`Element`) that preserves
+   text/element INTERLEAVING in document order - `xmltree.rs`'s own `XmlNode` merges all direct text
+   into one field regardless of position, fine for `.smdx`'s `<run>text</run>`-only leaves but would
+   silently scramble HTML's mixed content like `<p>a <b>b</b> c</p>` into "a c" if reused as-is - a
+   real, deliberate reason this format gets its own parser rather than extending the SMDX one.
+
+   **Two real, non-obvious `quick-xml` bugs found via testing, not assumed away, both fixed:**
+   1. Entity references (`&#x00E9;`, `&amp;`, ...) are emitted by `quick-xml` 0.41 as their OWN event
+      (`Event::GeneralRef`), NOT merged into the surrounding `Event::Text` the way `xmltree.rs`'s own
+      code (which only handles `Event::Text`) assumes. The first version of this parser's `_ => {}`
+      catch-all silently dropped every entity in a document, caught by a real test:
+      `Caf&eacute;` round-tripped as `"Caf"` with the é vanishing entirely, no error raised anywhere.
+      Fixed by handling `Event::GeneralRef` explicitly - `BytesRef::resolve_char_ref()` handles
+      numeric references directly; the 5 XML-predefined named entities (everything else is already
+      converted to numeric by `normalize_html` before this ever runs) get their own small match.
+   2. `BytesText::decode()` ALREADY performs XML entity unescaping in this version - the first fix
+      attempt piped its output through `quick_xml::escape::unescape()` AGAIN (mirroring the pattern
+      `xmltree.rs` uses), which silently corrupted already-unescaped text: `&#x00E9;` decoded once
+      became `"é"`, then unescaping AGAIN treated the literal `é` character's absence-of-entity-syntax
+      as nothing to do, but somehow produced empty output for the whole affected span - found by
+      isolating with a temporary probe test that printed the tree at each stage, not by guessing.
+      Fixed by removing the redundant second unescape call.
+
+   A related real bug in Rust's `regex` crate usage, also found via testing: the direct port of the
+   C# heading-extraction regex (`<(h[1-6])\b[^>]*>([\s\S]*?)</\1>`, using a backreference to match the
+   SAME heading level's closing tag) fails to even COMPILE under Rust's `regex` crate, which
+   deliberately has no backreference support (a real design tradeoff for guaranteed linear-time
+   matching, unlike .NET's backtracking `Regex`) - caught as a genuine `Regex::new` parse error the
+   first time the fallback path actually ran, not a silent behavior difference. Fixed by using six
+   separate per-level patterns (`<h1>...</h1>`, `<h2>...</h2>`, ...) in sequence instead of one
+   backreferencing pattern - produces the identical result since each pattern is already hardcoded to
+   its own level, no backreference needed.
+
+   6 new `#[test]`s (export formatting/escaping, well-formed-HTML parsing, lists+images, malformed-
+   HTML regex fallback, entity decoding, import→export round trip) - `scanmaster-core` suite now
+   25/25.
+
+   Verified end-to-end via a real cross-process round trip, the same rigor as every other format
+   landed this session: the harness's live document was real-`Save As`'d to `.html`; direct
+   inspection of the file on disk showed genuine, well-formed HTML5 (real `<style>` block with
+   synthesized per-heading CSS, a real `<table>` with all 4 cells, inline formatting tags correctly
+   nested). In a FRESH process, `File > New` then `File > Open` on that exact file, then a real Find
+   & Replace search for imported text reported a genuine match. A follow-up search for a table cell's
+   text (`"R2C2"`) reported "not found" - initially concerning, but resolved the same way as the RTF
+   entry's own false alarm above: `do_find_next` searches forward-only from the caret with no
+   wraparound, and the caret had already moved past that position from the earlier search. The
+   authoritative check - `Save As` to `.smdx` and direct XML inspection - confirmed `"R2C2"` (and
+   every other real block) was genuinely present the whole time. That same inspection also confirmed
+   a real, faithful (not a bug) match to the C# original's behavior: table CELLS import as flat
+   paragraphs, not a real table structure, because `HtmlImporter.cs`'s own `ParseElement` switch has
+   no explicit `<table>`/`<tr>`/`<td>` case at all - unmatched tags fall to the `default:` arm and
+   recurse via `ParseChildren`, so cell content survives but the table's shape does not. Documented
+   plainly, not silently "fixed" beyond what the C# importer itself does.
+
+   `file_format_for` grew a fourth `FileFormat::Html` variant (`.html`/`.htm`, both recognized), and
+   the file dialog filter gained an "HTML Files (*.html;*.htm)" entry.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.

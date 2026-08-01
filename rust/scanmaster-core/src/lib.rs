@@ -5,6 +5,7 @@
 
 pub mod builtin_styles;
 pub mod dom;
+pub mod html;
 pub mod prosemirror;
 pub mod rtf;
 pub mod smdx;
