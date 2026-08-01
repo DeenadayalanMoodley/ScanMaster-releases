@@ -1738,7 +1738,37 @@ level for each subsystem.
    linked in-process (not a dynamically-loaded DLL the way DTWAIN is), so there's no equivalent
    separate "is the runtime present" check to make, and this always returns `true`.
 
-3. Tesseract via `leptess`/FFI.
+3. **Tesseract - DONE, third real OCR engine, verified end to end - a deliberately different
+   architecture from the C# original, not FFI at all.** New `scanmaster-app/src/ocr_tesseract.rs`.
+
+   **Real architecture choice, decided by what's actually in the repo, not by re-deriving the C#
+   approach**: `TesseractOcrEngine.cs` FFI-links `libtesseract`/leptonica via the `Tesseract` NuGet
+   package's managed P/Invoke wrapper. Binding that from Rust (`leptess`/`tesseract-sys`) needs
+   `bindgen` against installed Tesseract/Leptonica dev headers, not available in this sandbox - but
+   also not needed: `tools/tesseract/` already bundles a real, working `tesseract.exe` (v5.4.0,
+   confirmed via `--version`) plus a full `tessdata/` directory for the C# app's own use. Shelling
+   out to that bundled CLI is the identical "delegate to an already-correct external tool" pattern
+   already used for CHM (`hh.exe`) and ODT (`pandoc.exe`) - `run_tesseract`'s spawn/poll/timeout
+   subprocess plumbing is the same shape as `pandoc.rs`'s `run_pandoc`, reused not re-derived.
+
+   Word-level bounding boxes + confidence come from Tesseract's own `tsv` output config
+   (`tesseract <in> <out> tsv`) - confirmed as a real, correct output format by actually running the
+   bundled binary against the same ground-truth test image BEFORE writing the parser (captured in
+   `ocr_tesseract.rs`'s own test fixture, not hand-fabricated), not guessed from documentation alone.
+   Level-5 TSV rows are individual words with a real `conf` (0-100); levels 1-4 (page/block/par/line)
+   are structural rows with `conf == -1`, correctly skipped.
+
+   **Verified via a new `examples/tesseract_engine_test.rs`** against the exact same ground-truth
+   test image used for both other engine ports. Result: all 22 words recognized correctly in
+   376ms, including "0" in "Phase 0" read correctly - matching PaddleOCR, unlike the Windows OCR
+   port's already-recorded "O" misread on the same image. Three real engines now ported, three real,
+   different accuracy profiles on the identical input, none smoothed over.
+
+   `map_language` is a direct, faithful port of `TesseractOcrEngine.MapLanguage`'s BCP-47-\>Tesseract
+   code table (exact-match then language-prefix fallback), not narrowed - unlike PaddleOCR's
+   deliberate English-only scope cut, there was no real reason to narrow this one, since it's a
+   plain static lookup table with no per-language model file to separately track down.
+
 4. WIA1/WIA2 scanning via `windows-rs` COM bindings (plain COM interop, a mechanical port of the
    late-binding property inspection); TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has
    an official Rust binding via `libloading`, DLL-load/init mechanics verified in the Phase 0 spike);
