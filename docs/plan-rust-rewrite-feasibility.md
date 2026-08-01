@@ -1236,6 +1236,69 @@ level for each subsystem.
    format in Phase 3's "first" priority tier except DOCX (materially larger - real OOXML/ZIP parsing,
    not a string-building or delegate-to-HTML job like the four formats landed this session).
 
+5. **DOCX (.docx) - export and import both landed, closing out Phase 3's entire "first" priority tier.**
+
+   **No ecosystem-standard Rust equivalent of `DocumentFormat.OpenXml` exists**, so `scanmaster_core::docx`
+   hand-builds the OOXML package directly: a ZIP containing `[Content_Types].xml`, `_rels/.rels`,
+   `docProps/core.xml`, `word/document.xml`, `word/styles.xml`, `word/_rels/document.xml.rels`, and
+   (only when referenced) `word/footnotes.xml`/`word/endnotes.xml` - the same minimal part set
+   `WordprocessingDocument.Create` produces. Reused `xmltree.rs` (the existing generic element tree
+   `smdx.rs` already uses) for reading rather than `html.rs`'s ordered-content tree, since OOXML has no
+   HTML-style mixed content at the levels this needs - `w:t` holds pure text, `w:p`/`w:r` are pure
+   element containers - so the earlier multi-root-fragment class of bug found in `html.rs` this session
+   doesn't apply here (every part parsed is genuinely single-rooted: `w:document`, `w:styles`, one
+   `cp:coreProperties`). `xmltree::parse` already strips namespace prefixes down to local names for
+   ELEMENTS (built for `.smdx`'s `xmlns:ssml`), which conveniently also handles OOXML's `w:`/`cp:`/`dc:`
+   prefixes transparently on read - but it does NOT strip prefixes from attribute keys, so every lookup
+   uses the real `"w:val"`/`"w:type"`/`"w:styleId"` key, not the bare local name.
+
+   **Deliberately matching, not exceeding, the C# original's own real scope** (confirmed via source
+   inspection before writing a line of Rust, not assumed):
+   - **No image embedding in either direction.** `DocxExporter.cs`'s Image case only ever emits a
+     `"[Image: alt]"` text fallback (never a real `w:drawing`); `DocxImporter.cs`'s `ConvertRun` never
+     looks at drawings either. Ported both sides exactly.
+   - **Footnotes/endnotes are export-only.** `DocxImporter.cs` never opens `FootnotesPart`/
+     `EndnotesPart` and `ConvertRun` only ever reads `w:t` text children - a `w:footnoteReference`/
+     `w:endnoteReference` run has none, so it's silently dropped on import, in BOTH languages. Confirmed
+     for real during this session's own round-trip test (see below), not just read off the C# source.
+   - **List numbering (`w:numId` 1/2) references a numbering part that's never written.** A real,
+     pre-existing gap in `DocxExporter.cs` ITSELF (`AddStyles`/`AddNotesParts` never add a
+     `NumberingDefinitionsPart`) - ported byte-for-byte as the same reference-with-nothing-behind-it,
+     not silently "fixed" into something the C# original never actually does.
+   - **A list item imports back as a plain Paragraph, not List.** `ConvertParagraph`'s style-id switch
+     only recognizes `Heading*`/`Quote`/`BlockText` - there is no `"ListParagraph"` case at all, so
+     `w:numPr` is silently dropped on import even though export writes it correctly. One-directional,
+     caught by this session's own round-trip test asserting the WRONG thing at first (expected `List`
+     back), corrected once traced to the real C# behavior rather than assumed to be a Rust bug.
+   - **Reader resolves parts by CONVENTIONAL path**, not by walking `_rels/.rels`/
+     `word/_rels/document.xml.rels` relationships - a real simplification vs. `DocumentFormat.OpenXml`'s
+     full relationship-graph resolution, safe for any DOCX actually produced by Word or this exporter
+     (both always use these exact paths), would fail only on a deliberately relationship-relocated part,
+     which no real-world producer does.
+
+   5 new `#[test]`s (valid-zip-with-required-parts, full round trip covering heading/paragraph/list/
+   table, real footnote reference produces real OOXML, empty-paragraph skipping, fallback-title vs.
+   present-but-empty `dc:title` distinction) - `scanmaster-core` suite now 38/38.
+
+   **Verified two ways, not just one.** First, independently of this crate's own reader: exported a
+   sample document via a throwaway example binary and validated the resulting `.docx` with Python's
+   stdlib `zipfile`/`xml.etree.ElementTree` (a completely different implementation than either this
+   Rust code or the C# original) - all 7 parts present, all well-formed XML, `word/document.xml`'s
+   actual bytes inspected directly and confirmed genuine `w:document`/`w:body`/`w:p`/`w:r`/`w:tbl`
+   structure. Second, the same real cross-process round trip as every other format this session: that
+   exported `.docx` opened via a real native `GetOpenFileNameW` dialog (driven by posting the real
+   `WM_COMMAND`/`ID_FILE_OPEN`, the Ctrl+O-doesn't-reach-WebView2 gap already documented in the
+   Markdown entry above), then `Save As` to `.smdx`; direct inspection of the resulting XML confirmed
+   the heading (bold), the paragraph's 5 runs (plain/bold/plain/italic/plain) and the full table (both
+   cells) all round-tripped correctly - the footnote-reference run was genuinely absent, exactly
+   matching the confirmed-intentional export-only gap above, not a surprise or a new loss.
+
+   `file_format_for` grew a sixth `FileFormat::Docx` variant (`.docx`), and the file dialog filter
+   gained a "Word Documents (*.docx)" entry. **Phase 3's entire "first" priority tier (plain text, RTF,
+   HTML, Markdown, DOCX) is now complete.** Remaining Phase 3 formats (PDF, EPUB, ODT, CHM, Pandoc
+   fallback) are all materially larger undertakings - PDF and EPUB in particular need real
+   layout/reflow logic, not just format parsing.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.

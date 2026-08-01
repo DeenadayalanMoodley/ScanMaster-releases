@@ -5,6 +5,7 @@
 
 pub mod builtin_styles;
 pub mod dom;
+pub mod docx;
 pub mod html;
 pub mod markdown;
 pub mod prosemirror;

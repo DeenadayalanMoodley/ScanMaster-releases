@@ -1613,7 +1613,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     };
 
     let filter = to_wide(
-        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0All Files (*.*)\0*.*\0\0",
+        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -1687,6 +1687,7 @@ enum FileFormat {
     Rtf,
     Html,
     Markdown,
+    Docx,
 }
 
 fn file_format_for(path: &std::path::Path) -> FileFormat {
@@ -1695,6 +1696,7 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("rtf") => FileFormat::Rtf,
         Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => FileFormat::Html,
         Some(ext) if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") => FileFormat::Markdown,
+        Some(ext) if ext.eq_ignore_ascii_case("docx") => FileFormat::Docx,
         _ => FileFormat::Smdx,
     }
 }
@@ -1927,6 +1929,22 @@ fn do_file_open(hwnd: HWND) {
             };
             scanmaster_core::markdown::import_markdown(&md, &title)
         }
+        FileFormat::Docx => {
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                    return;
+                }
+            };
+            match scanmaster_core::docx::read_docx(&bytes, &title) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
+                    return;
+                }
+            }
+        }
         FileFormat::Smdx => {
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -2000,6 +2018,13 @@ fn save_document_to(path: std::path::PathBuf) {
             FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
             FileFormat::Html => scanmaster_core::html::export_html(&doc).into_bytes(),
             FileFormat::Markdown => scanmaster_core::markdown::export_markdown(&doc).into_bytes(),
+            FileFormat::Docx => match scanmaster_core::docx::write_docx(&doc) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Save failed to encode .docx: {e}");
+                    return;
+                }
+            },
             FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
                 Ok(bytes) => bytes,
                 Err(e) => {
