@@ -243,6 +243,22 @@ fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
             Event::End(_) => {
                 let (name, attrs, children) = stack.pop().expect("End event with no matching Start");
                 let node = HtmlNode::Element { name, attrs, children };
+                // A closing tag at the top level (stack now empty) when
+                // `root` is already set means the input has more than one
+                // root element (e.g. pulldown-cmark's raw multi-root
+                // fragment output `<h1>...</h1><p>...</p>`) - real, valid
+                // XML requires exactly one. `attach` would otherwise
+                // silently overwrite `root` with just this last element,
+                // discarding everything before it with no error at all.
+                // Erroring here instead sends the caller (`try_parse`) to
+                // its wrapped-in-`<html>` fallback, which is exactly the
+                // mechanism that already exists for this case.
+                if stack.is_empty() && root.is_some() {
+                    return Err(quick_xml::Error::Io(std::sync::Arc::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "multiple root elements",
+                    ))));
+                }
                 attach(&mut stack, &mut root, node);
             }
             Event::Eof => break,
@@ -298,9 +314,16 @@ fn start_name_attrs(e: &BytesStart) -> Result<(String, Vec<(String, String)>), q
 }
 
 fn try_parse(html: &str) -> Option<HtmlNode> {
-    if let Ok(node) = parse_ordered(html.as_bytes()) {
-        return Some(node);
-    }
+    // Always wrap in a synthetic root rather than trying a raw parse first.
+    // A raw parse of a *single*-root fragment with no `<html>`/`<body>`
+    // wrapper (e.g. `<ul>...</ul>`, pulldown-cmark's typical output) would
+    // "succeed" with that element itself as root - but `import_html`'s
+    // `parse_children(body)` call iterates the root's CHILDREN, not the
+    // root itself, so a fragment whose root IS the one block-level element
+    // (the `<ul>`) would have that element silently skipped entirely
+    // (real bug, caught by testing Markdown import of a bare list). Always
+    // wrapping means `parse_children` is always iterating real sibling
+    // block elements, whether the input had 1 or many top-level tags.
     let wrapped = format!("<html>{html}</html>");
     parse_ordered(wrapped.as_bytes()).ok()
 }
@@ -770,6 +793,21 @@ mod tests {
         let html = export_html(&doc);
         assert!(html.contains("&lt;script&gt;&amp;&quot;"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn import_parses_multi_root_fragment_without_dropping_earlier_elements() {
+        // No enclosing <html>/<body> at all - e.g. pulldown-cmark's raw
+        // output. Real regression: `parse_ordered`'s root-overwrite bug
+        // silently kept only the LAST top-level element here.
+        let html = "<h1>Title</h1>\n<p>Some body text.</p>\n";
+        let doc = import_html(html, "Doc");
+        let blocks = &doc.pages[0].blocks;
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].block_kind, BlockType::Heading);
+        assert_eq!(blocks[0].runs[0].text, "Title");
+        assert_eq!(blocks[1].block_kind, BlockType::Paragraph);
+        assert_eq!(blocks[1].runs[0].text, "Some body text.");
     }
 
     #[test]

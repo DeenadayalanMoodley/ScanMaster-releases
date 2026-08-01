@@ -1162,6 +1162,80 @@ level for each subsystem.
    `file_format_for` grew a fourth `FileFormat::Html` variant (`.html`/`.htm`, both recognized), and
    the file dialog filter gained an "HTML Files (*.html;*.htm)" entry.
 
+4. **Markdown (.md/.markdown) - export and import both landed, the last "first-tier" Phase 3 format.**
+
+   **Import follows the C# original's own strategy exactly, not a hand-rolled parser**:
+   `MarkdownImporter.cs` uses Markdig to convert Markdown → HTML, then delegates entirely to
+   `HtmlImporter`. `scanmaster_core::markdown::import_markdown` does the equivalent with the
+   `pulldown-cmark` crate (tables/strikethrough/footnotes/task-lists extensions enabled, matching
+   Markdig's `UseAdvancedExtensions()`), then calls straight into the already-built
+   `crate::html::import_html`. Export is a direct structural port of `MarkdownExporter.cs`'s
+   `AppendBlock`/`AppendInline`/`AppendTable` CommonMark writer (YAML front-matter for title/author,
+   `#`-heading levels, `**bold**`/`*italic*`/`~~strike~~`/`^sup^`/`~sub~` inline markers, GFM pipe
+   tables, `---` page separators) - no new dependency needed for export, it's pure string building.
+
+   **Two real, previously-latent bugs in `html.rs` itself found and fixed** - both existed before this
+   format was added but were never exercised, because every earlier HTML/RTF test fed single-root
+   `<html>...</html>` input, never a bare fragment (exactly what `pulldown-cmark` emits: no `<html>`/
+   `<body>` wrapper at all):
+   1. **Multi-root fragments silently kept only the LAST top-level element.** `parse_ordered`'s
+      `attach()` helper writes into `root` unconditionally whenever the element stack is empty (i.e.
+      at every top-level closing tag) - for genuinely multi-rooted input like pulldown-cmark's
+      `<h1>Title</h1>\n<p>Some body text.</p>` this overwrites `root` a second time with just the
+      `<p>`, discarding the `<h1>` with no error anywhere. Caught by a real test
+      (`import_parses_heading_and_paragraph`) that returned zero heading blocks. Fixed by detecting
+      the second top-level closing tag and returning `Err` instead of silently overwriting, which
+      sends the caller (`try_parse`) into its existing wrapped-in-`<html>` fallback path.
+   2. **Even a SINGLE-root fragment with no wrapper lost its own top-level element entirely.**
+      After fixing (1), a bare `<ul><li>...</li></ul>` fragment (also pulldown-cmark's real output for
+      a Markdown list, no wrapper needed since it's already one root) still produced zero blocks.
+      Root cause: `try_parse`'s raw-parse-first strategy succeeds immediately for a single-root
+      fragment, so `root` becomes the `<ul>` element itself; `import_html`'s `body = find_named_inclusive(root, "body").unwrap_or(&root)` then falls back to that same `<ul>` (no `<body>` to find), and
+      `parse_children(body)` iterates `body`'s CHILDREN (the `<li>`s), never calling `parse_element`
+      on `body` itself - so the one case where the fragment's root IS the meaningful block-level
+      element (list, single paragraph, etc.) was silently skipped. Fixed the general way: `try_parse`
+      now ALWAYS wraps in a synthetic `<html>` root rather than trying raw parsing first, so
+      `parse_children` is always iterating real sibling block elements regardless of whether the
+      original input had 1 or many top-level tags. Both fixes benefit HTML import too, not just
+      Markdown - a new `html::tests::import_parses_multi_root_fragment_without_dropping_earlier_elements`
+      regression test locks in fix (1) for `html.rs` directly.
+
+   **Real, deliberate scope match confirmed, not silently exceeded or reduced**: Markdown tables and
+   `~~strikethrough~~` both survive `pulldown-cmark`'s HTML output correctly, but the round trip loses
+   them anyway - confirmed via source inspection that this is genuine parity with the C# original, not
+   a new Rust-side gap. `HtmlImporter.cs`'s `ParseElement`-equivalent switch (and this Rust port's
+   `parse_element`) has no `<table>`/`<tr>`/`<td>` case at all (same finding as the HTML entry above,
+   for ScanMaster's own `<p>`-wrapped table export - but GFM tables use bare text directly inside
+   `<td>`, which falls into the default `parse_children` recursion and is silently dropped since bare
+   text isn't an `HtmlNode::Element`). `CollectRuns`/`collect_runs` also only track bold/italic/
+   underline in both languages - no `<s>`/`<del>`/`<strike>` case exists in either. Left as-is,
+   documented plainly rather than widened beyond the ported original's own scope.
+
+   7 new `#[test]`s (export block/formatting/escaping/table, import heading+paragraph, import list
+   items, import→export round trip) plus the 1 new `html.rs` regression test above -
+   `scanmaster-core` suite now 33/33.
+
+   Verified end-to-end via a real cross-process round trip, same rigor as the other three formats -
+   with a real, pre-existing app-level finding along the way: **Ctrl+O/Ctrl+S/Ctrl+F keyboard
+   accelerators don't reach the host at all while focus is inside the WebView2 editor** (only Alt/F10/
+   F6 are forwarded via `editor_bridge.rs`'s documented `AcceleratorKeyPressed` handler - confirmed via
+   `EnumWindows` after sending `Ctrl+O` that no dialog ever opened). Not a Markdown-format bug, and not
+   fixed here (pre-existing, out of scope for this format's work) - verification proceeded instead by
+   posting `WM_COMMAND` directly with the real `ID_FILE_OPEN`/`ID_FILE_SAVE_AS` command IDs (the exact
+   message a working accelerator or menu click would also produce), which reliably opened the real
+   native Open/Save dialogs. A hand-written `test.md` (heading, bold/italic paragraph, second heading,
+   two-item list, one table) was opened, then `Save As` to `.smdx`; direct inspection of the real file
+   on disk confirmed the heading, the bold/italic paragraph correctly split into 5 runs, the second
+   heading, and both list items all round-tripped correctly - the table and strikethrough word were
+   absent, exactly matching the confirmed-intentional scope gap above, not a surprise. In a FRESH
+   process, `File > Open` on that exact `.smdx` file completed with no parse error, confirming the
+   written file is itself valid.
+
+   `file_format_for` grew a fifth `FileFormat::Markdown` variant (`.md`/`.markdown`, both recognized),
+   and the file dialog filter gained a "Markdown Files (*.md;*.markdown)" entry. This closes out every
+   format in Phase 3's "first" priority tier except DOCX (materially larger - real OOXML/ZIP parsing,
+   not a string-building or delegate-to-HTML job like the four formats landed this session).
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.
