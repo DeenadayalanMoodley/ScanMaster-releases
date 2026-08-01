@@ -1672,15 +1672,50 @@ level for each subsystem.
 
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
-1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.
+1. **Windows OCR via the `windows-rs` WinRT projection - DONE, verified end to end with real
+   recognition.** New `scanmaster-core/src/ocr.rs` (plain `OcrResult`/`OcrWord` data types, no OS
+   dependency - mirrors `IOcrEngine.cs`'s own records) plus `scanmaster-app/src/ocr_windows.rs`
+   (the actual `Windows.Media.Ocr` engine, OS-specific so lives in `scanmaster-app` matching this
+   project's established `chm.rs`/`pandoc.rs` placement rule). Deliberately the first OCR engine
+   ported, ahead of PaddleOCR/Tesseract: it's built into Windows 10+ with no extra install and no
+   model download, so unlike the Phase 0 PaddleOCR spike it's fully verifiable in this sandbox with
+   zero network access.
+
+   **A real API-shape difference from the C# original, found while porting, not assumed**:
+   `windows` 0.62 / `windows-future` 0.3 does NOT expose the blocking `IAsyncOperation::get()` that
+   older `windows-rs` releases had - confirmed by reading `windows-future`'s own source, where the
+   blocking `Async::join()` trait lives in a private (`mod`, not `pub mod`) module and is never
+   re-exported. The only externally-reachable way to drive a WinRT async operation to completion is
+   `.await` via the `IntoFuture` impl. `recognize()` is therefore a genuine `async fn`, with
+   `recognize_blocking()` as a thin wrapper spinning up a throwaway single-threaded Tokio runtime
+   for callers on a plain worker thread (the WinRT `Completed` handler still correctly wakes that
+   executor from a background OS thread). Two smaller real fixes along the way, both caught by the
+   compiler, not guessed: `Language::new` doesn't exist, the real constructor is
+   `Language::CreateLanguage`; `SoftwareBitmap::Convert` takes only `(source, format)` in this
+   version - premultiplied-alpha conversion needs the separate `ConvertWithAlpha(source, format,
+   alpha)` overload.
+
+   **Verified via a new `examples/windows_ocr_test.rs`** against the exact same real (GDI+-rendered,
+   ground-truth-known) test image used for the Phase 0 PaddleOCR spike - not a different, easier
+   fixture. Result: all 22 words recognized, correct reading order, real per-word bounding boxes. One
+   genuine, honest OCR difference worth recording (not a bug in this port): Windows OCR misread the
+   digit "0" in "Phase 0" as the letter "O", where PaddleOCR's ONNX model got the same image exactly
+   right - real engines have real, different accuracy characteristics on the same input, and this
+   port surfaces that difference rather than smoothing over it.
+
+   Not yet wired into any menu/command (Scan dialog's OCR-engine dropdown, matching
+   `OcrDispatcher.cs`, is separate follow-up UI work) - `ocr_windows.rs` carries a module-level
+   `#![allow(dead_code)]` with a comment explaining why, rather than leaving warnings on every build.
+
 2. PaddleOCR via the `oar-ocr` crate (ONNX Runtime-based, validated in the Phase 0 spike) - port
    `LanguagePackManager`'s Paddle language list to `oar-ocr`'s model set, and adapt
    `stage-paddle-models.ps1` to stage ONNX model files instead of Sdcb's native Paddle models.
-3. WIA1/WIA2 scanning via `windows-rs` COM bindings (plain COM interop, a mechanical port of the
+3. Tesseract via `leptess`/FFI.
+4. WIA1/WIA2 scanning via `windows-rs` COM bindings (plain COM interop, a mechanical port of the
    late-binding property inspection); TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has
-   an official Rust binding via `libloading`); ESCL network scanning via `reqwest` plus
-   `mdns-sd`.
-4. Image preprocessing (rotate/deskew/contrast) via the `opencv` crate or `image` plus
+   an official Rust binding via `libloading`, DLL-load/init mechanics verified in the Phase 0 spike);
+   ESCL network scanning via `reqwest` plus `mdns-sd`.
+5. Image preprocessing (rotate/deskew/contrast) via the `opencv` crate or `image` plus
    `imageproc`.
 
 ### Phase 5: Speech/TTS and audio export (independent of Phase 3/4, depends on the Phase 1 shell for UI)

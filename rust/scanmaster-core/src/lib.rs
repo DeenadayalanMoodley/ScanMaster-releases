@@ -9,6 +9,7 @@ pub mod docx;
 pub mod epub;
 pub mod html;
 pub mod markdown;
+pub mod ocr;
 pub mod pdf;
 pub mod prosemirror;
 pub mod rtf;

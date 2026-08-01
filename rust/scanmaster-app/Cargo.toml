@@ -13,20 +13,7 @@ path = "src/main.rs"
 scanmaster-core = { path = "../scanmaster-core" }
 serde = "1"
 base64 = "0.22"
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Com",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_Graphics_Gdi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Controls",
-    "Win32_UI_Controls_Dialogs",
-    "Win32_System_DataExchange",
-    "Win32_System_Memory",
-    "Win32_System_Ole",
-    "Win32_UI_Controls_RichEdit",
-] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Controls_RichEdit", "Media_Ocr", "Graphics_Imaging", "Globalization", "Storage_Streams", "Foundation_Collections"] }
 webview2-com = "0.39"
 serde_json = "1"
 # `rt` (not `rt-multi-thread`) + a manually-built `current_thread` Builder,

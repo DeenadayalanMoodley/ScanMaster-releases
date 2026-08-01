@@ -27,6 +27,7 @@
 
 mod chm;
 mod editor_bridge;
+mod ocr_windows;
 mod pandoc;
 
 use std::cell::RefCell;
