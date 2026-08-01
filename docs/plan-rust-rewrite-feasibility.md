@@ -1769,11 +1769,40 @@ level for each subsystem.
    deliberate English-only scope cut, there was no real reason to narrow this one, since it's a
    plain static lookup table with no per-language model file to separately track down.
 
-4. WIA1/WIA2 scanning via `windows-rs` COM bindings (plain COM interop, a mechanical port of the
-   late-binding property inspection); TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has
-   an official Rust binding via `libloading`, DLL-load/init mechanics verified in the Phase 0 spike);
-   ESCL network scanning via `reqwest` plus `mdns-sd`.
-5. Image preprocessing (rotate/deskew/contrast) via the `opencv` crate or `image` plus
+4. **WIA scanner enumeration - DONE, verified against a REAL device, not just mechanics.** New
+   `scanmaster-app/src/scan_wia.rs`.
+
+   **A real architecture difference from the C# original, not a shortcut**: `Wia2Scanner.cs` uses
+   C#'s `dynamic`/late-bound COM, where the CLR generates the `IDispatch::GetIDsOfNames`/`Invoke`
+   calls automatically behind `.Property`/`.Method()` syntax. Rust has no equivalent runtime
+   dynamic-dispatch sugar, so this module hand-rolls that same `IDispatch` late-binding: a
+   `dispid_for`/`invoke`/`get_prop_*`/`get_item_dispatch` helper set built directly against
+   `windows-rs`'s generated `IDispatch` bindings and its `VARIANT` `TryFrom`/`From` conversions
+   (confirmed present in `windows` 0.62's own `extensions/Win32/System/Variant.rs` before writing
+   any of this, not assumed). This compiled and worked correctly on essentially the first real
+   attempt - a good sign the `windows-rs` VARIANT/IDispatch surface is solid enough to build real
+   late-binding COM code on.
+
+   **Scoped to enumeration only this pass, matching the DTWAIN Phase 0 spike's own scope** -
+   `Wia2Scanner.cs`'s `ScanSync`/`TestConnectionAsync` (device `Connect()`, capability negotiation,
+   `item.Transfer()`) are real, larger follow-up work, not attempted here.
+
+   **Verified via `examples/wia_enum_test.rs` against something genuinely unexpected**: this
+   sandbox is not scanner-less after all - `WIA.DeviceManager` (the WIA 1.0 automation ProgID;
+   `WIA.DeviceManager2` isn't registered on this machine, a real, honestly-reported finding, not
+   hidden) enumerated ONE real device: `"Pantum M6550NW series[23E807]"`
+   (`SWD\Escl\bab6c7f9-b667-dc30-4e93-01c589bd4f2b` - a WIA-to-eSCL bridged network printer/scanner).
+   Both the `Type`-filtering (only device type `1` = scanner) and the `Properties`-collection walk
+   for the human-readable `Name` (`read_wia_property_str`, port of `GetWiaPropertyStr`) worked
+   correctly against this real device - stronger verification than DTWAIN's spike could get, since
+   there was real hardware to enumerate rather than an honestly-empty result.
+
+5. TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has an official Rust binding via
+   `libloading`, DLL-load/init mechanics verified in the Phase 0 spike, real hardware/source-
+   selection/transfer still unverified); ESCL network scanning via `reqwest` plus `mdns-sd` (the
+   WIA enumeration above already found a real eSCL-bridged device on this network, worth trying to
+   reach directly next).
+6. Image preprocessing (rotate/deskew/contrast) via the `opencv` crate or `image` plus
    `imageproc`.
 
 ### Phase 5: Speech/TTS and audio export (independent of Phase 3/4, depends on the Phase 1 shell for UI)

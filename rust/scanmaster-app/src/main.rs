@@ -31,6 +31,7 @@ mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
 mod pandoc;
+mod scan_wia;
 
 use std::cell::RefCell;
 use std::time::Duration;
