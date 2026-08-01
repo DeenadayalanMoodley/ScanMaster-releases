@@ -1012,6 +1012,81 @@ level for each subsystem.
    honest scope for this format, not a gap to fix - matching what the C# `PlainTextExporter`/
    `PlainTextImporter` themselves do.
 
+2. **RTF (.rtf) - export and import both landed.**
+
+   **Export: pure string-building, a direct field-for-field port of `RtfExporter.cs`'s `BuildRtf`.**
+   New `scanmaster_core::rtf::export_rtf(doc)` - same font table, same 9-entry stylesheet (Normal/
+   Heading 1-6/Quote/Code), same per-`BlockType` formatting (heading uses `\s{level}`+bold, quote/
+   code/list/table/break each their own shape, paragraph the default arm - Image blocks fall to the
+   paragraph default too, matching the C# switch's own `default:` behavior since it has no explicit
+   `Image` case). One known, DELIBERATELY-preserved gap, not silently fixed beyond what the C#
+   version does: run colour is read but never emitted (`AppendRuns`' own comment already says
+   "simplified: ignore for now" - ported as-is). 5 new `#[test]`s (header/stylesheet wrapping,
+   heading style-index+bold, backslash/brace/non-ASCII escaping, multi-page `\page` separation,
+   table `\trowd`/`\cellx`/cell-content) - `scanmaster-core` suite now 18/18.
+
+   **Import: off-screen `RICHEDIT50W` via `EM_STREAMIN`, the same real approach `RtfImporter.cs`
+   uses** (real Windows RTF parsing, battle-tested, not a hand-rolled tokenizer) - a genuine Win32/UI
+   dependency, so this lives in `scanmaster-app` (`import_rtf_via_richedit`), not the UI-agnostic
+   `scanmaster-core` crate. Matches the C# importer's own actual, honestly-scoped behavior exactly:
+   PLAIN TEXT ONLY is extracted (the C# class's own comment already defers full `EM_GETCHARFORMAT`
+   character-formatting extraction as "complex; plain-text fallback is sufficient") - one paragraph
+   block per non-empty line, a single page, no `LinesPerPage` pagination (a real, deliberate
+   difference from `scanmaster_core::text::import_text`, matching the C# version's own shape, not an
+   oversight).
+
+   **A real, serious bug found and FIXED here, not carried over from the C# original:** a fresh real
+   launch importing the harness's own real (table-bearing, multi-page) RTF export returned only
+   `"Demo"` - the very first heading's text - and nothing else, no matter how the text was read back.
+   Investigated methodically rather than guessed at: temporary diagnostics confirmed `EM_STREAMIN`
+   itself reported full, error-free consumption of every one of the source file's 771 bytes (ruling
+   out a stream-I/O bug), and a large-fixed-buffer `WM_GETTEXT` read confirmed the CONTROL ITSELF
+   only had 4 characters stored (ruling out a read-back bug) - the truncation was happening inside
+   RichEdit's own live state, not in how this code talked to it. Bisected with a minimal,
+   hand-written 3-paragraph RTF file (no tables, no complex formatting) reproducing the identical
+   symptom (`"First paragraph."` only) - proving it wasn't specific to the generated RTF's own
+   content. Root cause: the off-screen control was missing `ES_MULTILINE` - without it, `RICHEDIT50W`
+   silently behaves as a single-line control and truncates at the FIRST paragraph break, full stop.
+   **The C# `RtfImporter.cs` this is ported from has this exact same gap** (its own `CreateWindowEx`
+   call also omits `ES_MULTILINE`) - not reproduced here; this is a real fix over the C# original,
+   not just a port, found only because this port was actually tested end-to-end against real
+   multi-paragraph content rather than trusted to compile and match the C# source line-for-line.
+
+   **A second, narrower gap found via the same real testing, investigated and then deliberately left
+   unfixed, flagged rather than silently hidden:** with `ES_MULTILINE` fixed, content AFTER a table
+   in the source RTF is still lost. Isolated with a second minimal RTF (`"Before Table"` + a real
+   `\trowd`/`\cellx`/`\intbl`/`\row` table + `"After Table"`) reproducing the loss in isolation -
+   `"After Table"` never appears in the extracted text at all - while an equivalent test substituting
+   a `\page` break for the table (no table involved) round-trips every character correctly, isolating
+   the cause to table parsing specifically, not page breaks or general multi-block content. This
+   points at `msftedit.dll`'s own RTF table-handling behavior in an off-screen, never-shown/
+   never-really-laid-out control, not at this function's streaming/read-back code (already isolated
+   and fixed above via the `ES_MULTILINE` bisection). A real, narrow limitation of the
+   already-deliberately-scoped-down "plain text fallback" approach - chasing it further would mean
+   debugging `msftedit.dll` internals, disproportionate to an importer whose own stated scope,
+   inherited from the C# original, stops at plain text.
+
+   Also found and fixed along the way, real but minor: `WM_GETTEXTLENGTH` can over-report versus what
+   `WM_GETTEXT` actually copies back (seen directly: 47 vs. 37 real characters on one real test
+   document) - would have left stray trailing NUL characters baked into the last extracted paragraph
+   if trusted. Fixed by reading into a generously-sized fixed buffer and trusting `WM_GETTEXT`'s own
+   return value (the real copied-character count) as authoritative instead.
+
+   Verified end-to-end via real, separate-process file round trips, the same rigor as every other
+   format landed this session: the harness's live (heavily-mutated, table-bearing) document was
+   real-`Save As`'d to `.rtf`; `head -c`/direct inspection of the file on disk showed a genuine,
+   well-formed RTF document (real font table, stylesheet, heading/table/footnote-marker content).
+   In a FRESH process, `File > New` (clearing the document) then `File > Open` on that exact `.rtf`
+   file, followed by a real Find & Replace search for real table-cell text (`"R2C2"`) that could only
+   be present if both the `ES_MULTILINE` fix AND table content up to that point survived, reported a
+   genuine match at a real character offset - not just "Open didn't error."
+
+   The file dialog filter (`show_smdx_file_dialog`) gained a "Rich Text Format (*.rtf)" entry, and
+   `main.rs`'s extension-based format dispatch grew from a two-way `is_plain_text_path` bool check
+   into a real `FileFormat` enum (`Smdx`/`PlainText`/`Rtf`) now that there are three formats to
+   distinguish - still no `IImporter`/`IExporter` trait dispatcher, deferred for the same reason
+   noted under plain text above.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.

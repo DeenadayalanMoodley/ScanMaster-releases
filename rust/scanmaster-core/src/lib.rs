@@ -6,6 +6,7 @@
 pub mod builtin_styles;
 pub mod dom;
 pub mod prosemirror;
+pub mod rtf;
 pub mod smdx;
 pub mod text;
 pub mod xmltree;

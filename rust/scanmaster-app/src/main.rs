@@ -1613,7 +1613,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     };
 
     let filter = to_wide(
-        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0",
+        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -1674,12 +1674,195 @@ fn do_file_new() {
     });
 }
 
-/// `true` for `.txt` (case-insensitive), the only non-`.smdx` format this
-/// spike's `scanmaster_core` can read/write so far (`scanmaster_core::text`,
-/// Phase 3's first import/export format) - everything else, including no
-/// extension at all, is treated as `.smdx`.
-fn is_plain_text_path(path: &std::path::Path) -> bool {
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+/// Which format `File > Open`/`Save`/`Save As` uses for a given path,
+/// decided purely by extension (case-insensitive) - everything else,
+/// including no extension at all, is treated as `.smdx`, the native format.
+/// Grows by one variant per Phase 3 format landed (`.txt` then `.rtf` so
+/// far); no dispatcher trait yet, see the plan doc's own note on why that's
+/// deferred until there's enough formats to actually need one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileFormat {
+    Smdx,
+    PlainText,
+    Rtf,
+}
+
+fn file_format_for(path: &std::path::Path) -> FileFormat {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("txt") => FileFormat::PlainText,
+        Some(ext) if ext.eq_ignore_ascii_case("rtf") => FileFormat::Rtf,
+        _ => FileFormat::Smdx,
+    }
+}
+
+/// State the `EDITSTREAM` callback below reads/mutates through the raw
+/// `dwCookie` pointer - the classic pattern this exact Win32 streaming API
+/// requires (it has no closure-capture mechanism of its own).
+struct RtfStreamInState<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+/// Called repeatedly by `EM_STREAMIN` to pull the next chunk of RTF bytes -
+/// `pb_buff`/`cb` name the destination buffer and its size; writing `0` to
+/// `*pcb` (or returning non-zero) tells RichEdit the stream is done.
+unsafe extern "system" fn rtf_stream_in_callback(
+    dw_cookie: usize,
+    pb_buff: *mut u8,
+    cb: i32,
+    pcb: *mut i32,
+) -> u32 {
+    unsafe {
+        let state = &mut *(dw_cookie as *mut RtfStreamInState);
+        let remaining = state.data.len() - state.pos;
+        let to_copy = remaining.min(cb.max(0) as usize);
+        if to_copy > 0 {
+            std::ptr::copy_nonoverlapping(state.data[state.pos..].as_ptr(), pb_buff, to_copy);
+            state.pos += to_copy;
+        }
+        *pcb = to_copy as i32;
+        0
+    }
+}
+
+/// Real port of `RtfImporter.cs`'s own actual scope, not an idealized one:
+/// the C# importer streams RTF into an off-screen `RICHEDIT50W` control
+/// (`EM_STREAMIN`) and reads back PLAIN TEXT ONLY - full character-formatting
+/// extraction via `EM_GETCHARFORMAT` is real work the C# class's own comment
+/// explicitly defers ("complex; plain-text fallback is sufficient"). This
+/// mirrors that exactly: real Windows RTF parsing (battle-tested, not a
+/// hand-rolled tokenizer), but only the resulting plain text feeds the DOM -
+/// one paragraph block per non-empty line, a single page, matching the C#
+/// version's own shape (no `LinesPerPage` pagination, unlike
+/// `scanmaster_core::text::import_text` - a real, deliberate difference from
+/// that module, not an oversight).
+///
+/// **A real bug found and fixed here, not carried over from the C# original:**
+/// the off-screen control needs `ES_MULTILINE` - without it, RichEdit
+/// silently behaves as single-line and truncates at the FIRST paragraph
+/// break, no matter how the text is read back. Confirmed via real testing
+/// with a minimal 3-paragraph RTF file: `EM_STREAMIN` itself reported full,
+/// error-free consumption of every byte (proving the RTF and the streaming
+/// I/O were both fine), yet only the first paragraph's text was ever
+/// retrievable - a large-fixed-buffer `WM_GETTEXT` confirmed the CONTROL
+/// itself only had that much stored, not a read-back bug. The C# importer
+/// this is ported from has this exact same gap (its own `CreateWindowEx`
+/// call also omits `ES_MULTILINE`) - not reproduced here, a real fix over
+/// the C# original.
+///
+/// **A second, narrower gap found via the same real testing, left unfixed
+/// and flagged rather than silently hidden:** any content AFTER a table in
+/// the source RTF is lost - confirmed in isolation with a minimal
+/// `"Before Table" + real \trowd/\cellx/\intbl/\row table + "After Table"`
+/// RTF file, where "After Table" never appears in the extracted text at
+/// all, while an equivalent test with a `\page` break (no table) round-trips
+/// every character correctly. This points at `msftedit.dll`'s own RTF
+/// table-parsing behavior in an off-screen, never-shown/never-sized-for-real
+/// control, not at this function's streaming/read-back code (already
+/// isolated and fixed above) - a real, narrow limitation of the
+/// already-deliberately-scoped-down "plain text fallback" approach, not
+/// something to chase further within that scope.
+fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Document {
+    use windows::Win32::UI::Controls::RichEdit::{EDITSTREAM, EM_STREAMIN, SF_RTF};
+    use windows::Win32::UI::WindowsAndMessaging::{ES_MULTILINE, WM_GETTEXT, WS_POPUP};
+
+    let empty_doc = || scanmaster_core::Document {
+        metadata: scanmaster_core::DocumentMetadata { title: title.to_string(), ..Default::default() },
+        ..Default::default()
+    };
+
+    unsafe {
+        let lib_name = to_wide("msftedit.dll");
+        if windows::Win32::System::LibraryLoader::LoadLibraryW(PCWSTR(lib_name.as_ptr())).is_err() {
+            println!("[scanmaster-app] RTF import: failed to load msftedit.dll");
+            return empty_doc();
+        }
+
+        let class_name = to_wide("RICHEDIT50W");
+        // ES_MULTILINE is REQUIRED - without it the control silently
+        // behaves as single-line and truncates at the first paragraph
+        // break, found via real testing (a minimal 3-paragraph RTF only
+        // ever returned the first paragraph's text no matter how the
+        // read-back was done - EM_STREAMIN itself reported full, error-free
+        // consumption of every byte, proving the truncation was RichEdit's
+        // own single-line behavior, not a stream/read bug). The C# RTF
+        // importer this is ported from has this exact same gap (its own
+        // `CreateWindowEx` call also omits `ES_MULTILINE`) - not carried
+        // forward here, a real fix over the C# original, not just a port.
+        let style = WS_POPUP | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_MULTILINE as u32);
+        let hwnd = match CreateWindowExW(
+            Default::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            style,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        ) {
+            Ok(hwnd) => hwnd,
+            Err(e) => {
+                println!("[scanmaster-app] RTF import: failed to create an off-screen RICHEDIT50W control: {e:?}");
+                return empty_doc();
+            }
+        };
+
+        let mut state = RtfStreamInState { data: rtf_bytes, pos: 0 };
+        let mut stream = EDITSTREAM {
+            dwCookie: &mut state as *mut RtfStreamInState as usize,
+            dwError: 0,
+            pfnCallback: Some(rtf_stream_in_callback),
+        };
+        SendMessageW(
+            hwnd,
+            EM_STREAMIN,
+            Some(WPARAM(SF_RTF as usize)),
+            Some(LPARAM(&mut stream as *mut EDITSTREAM as isize)),
+        );
+
+        // A generously-sized fixed buffer, trusting `WM_GETTEXT`'s own
+        // return value (the real copied character count) as authoritative -
+        // NOT `WM_GETTEXTLENGTH` first. Found via real testing: on this
+        // control, `WM_GETTEXTLENGTH` can over-report versus what
+        // `WM_GETTEXT` actually copies back (e.g. 47 vs. 37 real characters
+        // on one real test document), which would otherwise leave stray
+        // trailing NUL characters baked into the last extracted line.
+        let mut buf = vec![0u16; 65536];
+        let copied = SendMessageW(
+            hwnd,
+            WM_GETTEXT,
+            Some(WPARAM(buf.len())),
+            Some(LPARAM(buf.as_mut_ptr() as isize)),
+        )
+        .0;
+        let doc = if copied <= 0 {
+            empty_doc()
+        } else {
+            let full_text = String::from_utf16_lossy(&buf[..copied as usize]);
+            let blocks: Vec<scanmaster_core::Block> = full_text
+                .split(['\r', '\n'])
+                .filter(|line| !line.is_empty())
+                .map(|line| scanmaster_core::Block {
+                    block_kind: scanmaster_core::BlockType::Paragraph,
+                    style: "Normal".to_string(),
+                    runs: vec![scanmaster_core::Run { text: line.to_string(), ..Default::default() }],
+                    ..Default::default()
+                })
+                .collect();
+            scanmaster_core::Document {
+                metadata: scanmaster_core::DocumentMetadata { title: title.to_string(), ..Default::default() },
+                pages: vec![scanmaster_core::Page { number: 1, blocks, ..Default::default() }],
+                ..Default::default()
+            }
+        };
+
+        let _ = DestroyWindow(hwnd);
+        doc
+    }
 }
 
 fn do_file_open(hwnd: HWND) {
@@ -1698,29 +1881,42 @@ fn do_file_open(hwnd: HWND) {
     // for a spike's small files; a real app would move this off the UI
     // thread (tokio::fs or a background thread) so a large file doesn't
     // stall the message pump/WebView2 completions for the read's duration.
-    let doc = if is_plain_text_path(&path) {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) => {
-                println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                return;
-            }
-        };
-        let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled");
-        scanmaster_core::text::import_text(&text, title)
-    } else {
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                return;
-            }
-        };
-        match scanmaster_core::smdx::read_smdx(&bytes) {
-            Ok(doc) => doc,
-            Err(e) => {
-                println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                return;
+    let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    let doc = match file_format_for(&path) {
+        FileFormat::PlainText => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                    return;
+                }
+            };
+            scanmaster_core::text::import_text(&text, &title)
+        }
+        FileFormat::Rtf => {
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                    return;
+                }
+            };
+            import_rtf_via_richedit(&bytes, &title)
+        }
+        FileFormat::Smdx => {
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                    return;
+                }
+            };
+            match scanmaster_core::smdx::read_smdx(&bytes) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
+                    return;
+                }
             }
         }
     };
@@ -1751,12 +1947,14 @@ fn do_file_save_as(hwnd: HWND) {
 
 /// Shared by `File > Save`/`Save As`: extract the LIVE editor content (not
 /// the stale `CURRENT_DOCUMENT` snapshot - that's only the side-data source
-/// `extract_document` needs, see its own doc comment), encode it (`.smdx`,
-/// or for a `.txt` path plain text via `scanmaster_core::text::export_text`,
-/// a real but deliberately one-directional format - see that module's own
-/// doc comment), write it, then adopt the freshly-extracted `Document` as
-/// the new `CURRENT_DOCUMENT` so the next Save's side data reflects this
-/// save's real content, not what was loaded at the start of the session.
+/// `extract_document` needs, see its own doc comment), encode it per
+/// `file_format_for`'s extension check (`.smdx` natively, or `.txt`/`.rtf`
+/// via `scanmaster_core::text`/`rtf` - both real but deliberately
+/// one-directional formats for anything beyond text/basic formatting, see
+/// their own module doc comments), write it, then adopt the
+/// freshly-extracted `Document` as the new `CURRENT_DOCUMENT` so the next
+/// Save's side data reflects this save's real content, not what was loaded
+/// at the start of the session.
 fn save_document_to(path: std::path::PathBuf) {
     let bridge = BRIDGE.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
@@ -1764,7 +1962,7 @@ fn save_document_to(path: std::path::PathBuf) {
         return;
     };
     let metadata_source = CURRENT_DOCUMENT.with(|cell| cell.borrow().clone()).unwrap_or_default();
-    let plain_text = is_plain_text_path(&path);
+    let format = file_format_for(&path);
     tokio::task::spawn_local(async move {
         let doc = match bridge.extract_document(&metadata_source).await {
             Ok(doc) => doc,
@@ -1773,10 +1971,10 @@ fn save_document_to(path: std::path::PathBuf) {
                 return;
             }
         };
-        let bytes: Vec<u8> = if plain_text {
-            scanmaster_core::text::export_text(&doc).into_bytes()
-        } else {
-            match scanmaster_core::smdx::write_smdx(&doc) {
+        let bytes: Vec<u8> = match format {
+            FileFormat::PlainText => scanmaster_core::text::export_text(&doc).into_bytes(),
+            FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
+            FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
                 Ok(bytes) => bytes,
                 Err(e) => {
                     println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
