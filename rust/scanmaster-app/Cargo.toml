@@ -26,6 +26,7 @@ oar-ocr = { version = "0.6.3", features = ["download-binaries"] }
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["download-binaries"] }
 image = "0.25.6"
 ureq = "3.3.0"
+quick-xml = "0.41"
 
 [dev-dependencies]
 libloading = "0.8.9"

@@ -1797,12 +1797,52 @@ level for each subsystem.
    correctly against this real device - stronger verification than DTWAIN's spike could get, since
    there was real hardware to enumerate rather than an honestly-empty result.
 
-5. TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has an official Rust binding via
+5. **eSCL network scanning - DONE for discovery and capability/status parsing, cross-confirmed
+   against the same real device WIA found, though the live HTTP round trip itself is network-
+   unreachable from this sandbox - recorded plainly, not glossed over.** New
+   `scanmaster-app/src/scan_escl.rs`.
+
+   **Discovery is a real, direct port, not `mdns-sd`** - the plan's original wording assumed mDNS
+   would be the discovery mechanism, but `EsclScanner.cs`'s own `GetDevices` doesn't use mDNS at
+   all: it shells out to `powershell.exe` to read a PnP device property
+   (`{48C26F43-6BD1-4A86-AA1D-543FCFD4BD95} 2`, the eSCL base URL) off `SWD\ESCL\*` devices, since
+   plain .NET has no API for arbitrary PnP device properties without P/Invoke to SetupAPI. Ported
+   directly: `discover_devices` runs the identical PowerShell script via the identical
+   `-EncodedCommand` mechanism (UTF-16LE bytes, base64-encoded - matched byte-for-byte against the
+   C# original's `Encoding.Unicode.GetBytes`, not guessed at). A tiny hand-rolled base64 encoder
+   (unit-tested against the standard RFC 4648 test vectors) avoids pulling in the `base64` crate's
+   dependency tree for this one call site.
+
+   **Verified for real, and it cross-confirms `scan_wia.rs`'s own finding**: running the real
+   discovery script found exactly ONE device - `"Pantum M6550NW series[23E807]"` at
+   `https://192.168.18.24:443/eSCL` - the SAME physical scanner the WIA enumeration already found,
+   via a completely independent discovery mechanism (PnP device properties vs WIA's own
+   `DeviceInfos`). Two unrelated code paths agreeing on the same real device is stronger evidence
+   than either alone.
+
+   **A real, honestly-recorded network limitation, not silently worked around**: an actual HTTP GET
+   against that real discovered URL - tried both from this sandbox's Bash/curl and from a native
+   PowerShell `Invoke-WebRequest` call - could not reach the host at all (connection timeout both
+   ways). This sandbox's network path apparently can't reach that LAN segment, even though
+   Windows' own PnP subsystem has cached metadata about the device from whenever it WAS reachable.
+   So `get_capabilities`/`test_connection`'s XML-parsing logic (real, namespace-prefix-tolerant
+   `quick-xml` parsing - `DiscreteResolution`/`XResolution`/`ColorMode`/`State`, matching local
+   element names the way `XDocument`'s `ns + "ElementName"` does regardless of the `scan:`/`pwg:`
+   prefix a given vendor uses) is unit-tested against a real, spec-accurate eSCL response fixture
+   (the same element/namespace shape the C# original's own working parser already expects), not a
+   live capture - but the actual live round trip remains genuinely unverified here, the same honest
+   limitation already recorded for DTWAIN and for WIA's `Connect()`/`Transfer()`.
+
+   Self-signed-cert handling (`is_local_host`, a direct port of `EsclScanner.IsLocalHost`) only
+   disables TLS verification for a host that's actually on the local network (private/link-local/
+   loopback/`.local`), never for a public host - via `ureq`'s real `TlsConfig::builder()
+   .disable_verification(true)` (confirmed present in `ureq` 0.3's own source before using it, not
+   assumed).
+
+6. TWAIN via the DTWAIN library (Apache-2.0, C-ABI, already has an official Rust binding via
    `libloading`, DLL-load/init mechanics verified in the Phase 0 spike, real hardware/source-
-   selection/transfer still unverified); ESCL network scanning via `reqwest` plus `mdns-sd` (the
-   WIA enumeration above already found a real eSCL-bridged device on this network, worth trying to
-   reach directly next).
-6. Image preprocessing (rotate/deskew/contrast) via the `opencv` crate or `image` plus
+   selection/transfer still unverified).
+7. Image preprocessing (rotate/deskew/contrast) via the `opencv` crate or `image` plus
    `imageproc`.
 
 ### Phase 5: Speech/TTS and audio export (independent of Phase 3/4, depends on the Phase 1 shell for UI)

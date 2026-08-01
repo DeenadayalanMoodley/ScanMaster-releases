@@ -2926,6 +2926,7 @@ dependencies = [
  "libloading",
  "oar-ocr",
  "ort",
+ "quick-xml",
  "scanmaster-core",
  "serde",
  "serde_json",
