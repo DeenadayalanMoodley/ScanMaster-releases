@@ -1449,6 +1449,67 @@ level for each subsystem.
    format" message rather than attempting to write anything, matching the C# original having no
    `ChmExporter` to call in the first place.
 
+8. **ODT (import + export) and DOC (import only) - both Pandoc-backed, the most tractable Phase 3
+   format yet.**
+
+   **A real, useful finding before writing any code**: `OdtExporter.cs` doesn't hand-write ODT XML at
+   all - it shells out to an external `pandoc` binary (`pandoc <html> -f html -t odt -o <output>`), and
+   `PandocImporter.cs` (used for both `.odt` and `.doc` per `ImportDispatcher.cs`'s own switch) does the
+   reverse (`pandoc <input> -t html5 --no-highlight -o <html>`, then delegates to `HtmlImporter`). This
+   IS the plan's own long-standing "Pandoc fallback" entry, not a separate thing to build later - and it
+   made the Rust port the simplest of any format this session: no new zip/binary-format parsing at all,
+   just `std::process::Command` plumbing (already proven out by `chm.rs`'s `hh.exe` use) plus the
+   already-built `html::export_html`/`html::import_html`.
+
+   **A real, deliberate deviation from `OdtExporter.cs`, found by reading the whole method rather than
+   assumed equivalent by function name alone**: the C# original ALSO writes a temp `.smdx` file
+   (`SmdxWriter.WriteFile(doc, tmpSmdx)`) before the HTML step - but that file is never read again by
+   anything; `RunPandoc` is called with the HTML temp path, not the `.smdx` one. It's written, then
+   deleted in a `finally` block, contributing nothing to the actual conversion - a genuinely dead/
+   vestigial step in the C# original itself. Not ported: faithfully reproducing a provably-inert side
+   effect isn't "matching behavior," it's just extra disk I/O for no observable difference, and porting
+   it anyway would have been cargo-culting a bug rather than the real feature.
+
+   Lives in `scanmaster-app` (new `mod pandoc;`), same reasoning as `chm.rs`: real external-process/
+   Windows-tool-location dependency, not something the OS-independent `scanmaster-core` crate should
+   own. `find_pandoc`'s search order is a real, explicitly flagged simplification of `AppPaths.FindTool`'s
+   three-tier lookup (`tools/<name>/<name>.exe`, `tools/<name>.exe`, bare name on `PATH`) - ported
+   directly, but rooted at the running executable's own directory rather than `AppPaths.HomeDirectory`'s
+   portable/installed-mode distinction, which this spike has no equivalent of yet.
+
+   A real architectural adaptation, not just a straight port: `main.rs`'s `save_document_to` has a
+   uniform shape (each format encodes to an in-memory `Vec<u8>`, then one shared `std::fs::write` call
+   writes it) - but Pandoc itself only knows how to write files, not return bytes. `export_odt_via_pandoc`
+   resolves this by having Pandoc write to a TEMP `.odt` path, then reading those bytes back into the
+   `Vec<u8>` the shared code expects, rather than special-casing ODT with its own direct-to-target-path
+   write - keeps every format's dispatch arm looking the same shape, at the cost of one redundant
+   temp-file round trip that's invisible in practice.
+
+   2 new `#[test]`s in `scanmaster-app` (`find_pandoc` fallback-to-bare-name behavior, `is_pandoc_available`
+   correctly returns false for a nonexistent binary) - deliberately kept pure/dependency-free, same
+   discipline as `chm.rs`'s tests not depending on `hh.exe` being present; real-Pandoc verification (see
+   below) was done manually, not committed as an automated test that would fail wherever `pandoc.exe`
+   isn't installed.
+
+   **Verified against the REAL bundled `pandoc.exe`** (`tools/pandoc.exe`, already present in this repo
+   for the C# app - pandoc 3.9.0.2, confirmed via `--version`), both directions, through the actual
+   running app - not mocked. Export: `File > Save As` to `.odt` through a real native dialog produced a
+   genuine 7,317-byte file; independent Python `zipfile` inspection (a third implementation, not this
+   Rust code or the C# original) confirmed a real OpenDocument package (`mimetype` =
+   `application/vnd.oasis.opendocument.text`, real `content.xml`/`styles.xml`/`meta.xml` parts, real
+   OASIS XML namespaces). Import: GUI dialog automation for the re-import step proved flaky in this
+   session's harness (a real, session-specific automation limitation, not an app bug - the same
+   `WM_COMMAND`/`SendKeys` mechanism worked reliably for every other format this session), so import was
+   instead verified by calling `import_via_pandoc` directly against that same real, pandoc-produced
+   `.odt` file - genuinely exercising the real subprocess spawn/wait/timeout logic and the real
+   `html::import_html` delegation, just without the GUI dialog layer in between. Result: all 5 original
+   blocks came back correctly, including the exact paragraph text, headings, and the footnote-marker
+   paragraph's 3 separate runs - a real, content-correct round trip through actual Pandoc.
+
+   `file_format_for` grew a ninth (`FileFormat::Odt`) and tenth (`FileFormat::Doc`, import-only,
+   matching `ExportDispatcher.cs` having no `.doc` case) variant, and the file dialog filter gained
+   "OpenDocument Text (*.odt)" and "Legacy Word Documents (*.doc)" entries.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.
