@@ -1615,7 +1615,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     };
 
     let filter = to_wide(
-        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0All Files (*.*)\0*.*\0\0",
+        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -1697,6 +1697,7 @@ enum FileFormat {
     /// new PandocImporter("doc")` case - there is no `.doc` case in
     /// `ExportDispatcher.cs` at all.
     Doc,
+    Pdf,
 }
 
 fn file_format_for(path: &std::path::Path) -> FileFormat {
@@ -1710,6 +1711,7 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("chm") => FileFormat::Chm,
         Some(ext) if ext.eq_ignore_ascii_case("odt") => FileFormat::Odt,
         Some(ext) if ext.eq_ignore_ascii_case("doc") => FileFormat::Doc,
+        Some(ext) if ext.eq_ignore_ascii_case("pdf") => FileFormat::Pdf,
         _ => FileFormat::Smdx,
     }
 }
@@ -1988,6 +1990,22 @@ fn do_file_open(hwnd: HWND) {
                 return;
             }
         },
+        FileFormat::Pdf => {
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
+                    return;
+                }
+            };
+            match scanmaster_core::pdf::import_pdf(&bytes, &title) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
+                    return;
+                }
+            }
+        }
         FileFormat::Smdx => {
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -2097,6 +2115,13 @@ fn save_document_to(path: std::path::PathBuf) {
                 println!("[scanmaster-app] File > Save failed: .doc export is not supported (import-only format)");
                 return;
             }
+            FileFormat::Pdf => match scanmaster_core::pdf::export_pdf(&doc) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    println!("[scanmaster-app] File > Save failed to encode .pdf: {e}");
+                    return;
+                }
+            },
             FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
                 Ok(bytes) => bytes,
                 Err(e) => {

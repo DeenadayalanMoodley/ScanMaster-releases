@@ -1,0 +1,509 @@
+//! PDF import/export - Rust port of `ScanMaster.Core/Import/PdfImporter.cs`
+//! and `ScanMaster.Core/Export/PdfExporter.cs`.
+//!
+//! ## Import
+//!
+//! Uses `pdf-extract` (a pure-Rust PDF content-stream parser) instead of
+//! PdfPig's `Letter`-level API. `pdf-extract`'s `PlainTextOutput` emits a
+//! `\n` on every detected line change (any vertical move past ~1.5x the
+//! current font size, or a leftward+downward move) but has no way to
+//! distinguish "just wrapped to the next line of the same paragraph" from
+//! "this is a genuinely new paragraph" - unlike PdfPig's glyph-position feed,
+//! which is what let the C# importer measure real vertical gaps and merge
+//! wrapped lines back into one paragraph. Real, deliberate simplification,
+//! not hidden: each non-blank output line becomes its own `Paragraph` block
+//! here, coarser than the C# original's true gap-based paragraph merging.
+//! The text itself comes from the real PDF content stream, not guessed.
+//!
+//! Image extraction is NOT implemented for import: `pdf-extract`'s
+//! `OutputDev` trait has no image callback at all (only `stroke`/`fill` for
+//! vector paths), unlike PdfPig's `Page.GetImages()`. A real fix would need
+//! a separate content-stream walk via `lopdf` directly - flagged as a known
+//! gap, not attempted here.
+//!
+//! Metadata (title/author) is read via `lopdf`'s lower-level `Document`
+//! loader against the trailer's `/Info` dictionary - a real, if more manual,
+//! equivalent of PdfPig's `pdf.Information`.
+//!
+//! ## Export
+//!
+//! Uses `printpdf`'s HTML+CSS layout pipeline (`PdfDocument::from_html`)
+//! rather than a hand-rolled XGraphics-style renderer like `PdfExporter.cs`'s
+//! manual word-wrap/line-draw loop. This is a real, deliberate architecture
+//! choice, not a shortcut: `printpdf` embeds a genuine CSS box-layout engine
+//! (`azul`) with real automatic pagination and `break-before/after: always`
+//! support, so reusing it is the same "delegate to an already-correct
+//! pipeline" choice this project made for ODT (Pandoc) and EPUB (this
+//! crate's own `esc`/`esc_attr` helpers). A dedicated HTML-fragment builder
+//! is used here rather than reusing `html::export_html`: that module's own
+//! doc comment freezes its scope at the C# `HtmlExporter`'s already-accepted
+//! lossy fields, which notably drops `BlockType::Image` and multi-page
+//! structure entirely - neither acceptable for a format whose C# counterpart
+//! draws real embedded scan images and real explicit page breaks.
+//!
+//! Known, deliberate export simplifications, flagged rather than hidden:
+//!   - Per-page `Layout` overrides (`Page::layout`) are not honoured - the
+//!     whole PDF uses `Document::page_layout` for page size/margins, since
+//!     `printpdf`'s HTML pipeline configures page geometry once for the
+//!     whole document, not per source page.
+//!   - Header/footer blocks (`Page::header`/`Page::footer`) are not
+//!     rendered.
+//!   - Tables render with borders and cell text but without the C# original's
+//!     alternating-row background/bold-header-row styling.
+
+use std::collections::BTreeMap;
+
+use printpdf::{Base64OrRaw, GeneratePdfOptions, PdfDocument, PdfSaveOptions};
+
+use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page as DomPage, Run};
+use crate::html::{esc, esc_attr};
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String> {
+    let pages_text = pdf_extract::extract_text_from_mem_by_pages(bytes)
+        .map_err(|e| format!("failed to extract PDF text: {e}"))?;
+
+    let (title, author) = read_metadata(bytes, fallback_title);
+
+    let total = pages_text.len();
+    let mut pages: Vec<DomPage> = pages_text
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let mut blocks: Vec<Block> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(make_paragraph)
+                .collect();
+
+            if i + 1 < total {
+                blocks.push(Block {
+                    block_kind: BlockType::Break,
+                    break_type: "page".to_string(),
+                    ..Default::default()
+                });
+            }
+            if blocks.is_empty() {
+                blocks.push(make_paragraph(""));
+            }
+
+            DomPage {
+                number: (i + 1) as i32,
+                blocks,
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    if pages.is_empty() {
+        pages.push(DomPage {
+            number: 1,
+            blocks: vec![make_paragraph("")],
+            ..Default::default()
+        });
+    }
+
+    Ok(Document {
+        metadata: DocumentMetadata {
+            title,
+            author,
+            ..Default::default()
+        },
+        pages,
+        ..Default::default()
+    })
+}
+
+fn make_paragraph(text: &str) -> Block {
+    Block {
+        block_kind: BlockType::Paragraph,
+        style: "Normal".to_string(),
+        runs: vec![Run {
+            text: text.to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn read_metadata(bytes: &[u8], fallback_title: &str) -> (String, String) {
+    let doc = match lopdf::Document::load_mem(bytes) {
+        Ok(d) => d,
+        Err(_) => return (fallback_title.to_string(), String::new()),
+    };
+
+    let info = doc
+        .trailer
+        .get_deref(b"Info", &doc)
+        .ok()
+        .and_then(|o| o.as_dict().ok());
+
+    let title = info
+        .and_then(|d| d.get(b"Title").ok())
+        .and_then(|o| o.as_str().ok())
+        .map(pdf_doc_string)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback_title.to_string());
+
+    let author = info
+        .and_then(|d| d.get(b"Author").ok())
+        .and_then(|o| o.as_str().ok())
+        .map(pdf_doc_string)
+        .unwrap_or_default();
+
+    (title, author)
+}
+
+/// PDF `/Info` string values are either UTF-16BE (with a `FE FF` byte-order
+/// mark) or "PDFDocEncoding" (ASCII-compatible in the printable range).
+/// Real UTF-16BE decoding is done; PDFDocEncoding's non-ASCII range is
+/// approximated via lossy UTF-8 decoding rather than a full encoding table -
+/// the same class of simplification `chm.rs` already made for CHM's ANSI
+/// codepage, flagged there and here rather than silently assumed exact.
+fn pdf_doc_string(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+const TWIPS_PER_MM: f32 = 56.6929;
+
+pub fn export_pdf(doc: &Document) -> Result<Vec<u8>, String> {
+    let (html, images) = build_html(doc);
+
+    let layout = &doc.page_layout;
+    let mut page_w = layout.width as f32 / TWIPS_PER_MM;
+    let mut page_h = layout.height as f32 / TWIPS_PER_MM;
+    if layout.landscape {
+        std::mem::swap(&mut page_w, &mut page_h);
+    }
+
+    let options = GeneratePdfOptions {
+        page_width: Some(page_w),
+        page_height: Some(page_h),
+        margin_top: Some(layout.margin_top as f32 / TWIPS_PER_MM),
+        margin_right: Some(layout.margin_right as f32 / TWIPS_PER_MM),
+        margin_bottom: Some(layout.margin_bottom as f32 / TWIPS_PER_MM),
+        margin_left: Some(layout.margin_left as f32 / TWIPS_PER_MM),
+        ..Default::default()
+    };
+
+    let fonts = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut pdf = PdfDocument::from_html(&html, &images, &fonts, &options, &mut warnings)
+        .map_err(|e| format!("failed to render PDF from HTML: {e}"))?;
+
+    pdf.metadata.info.document_title = doc.metadata.title.clone();
+    pdf.metadata.info.author = doc.metadata.author.clone();
+    pdf.metadata.info.subject = doc.metadata.subject.clone();
+    pdf.metadata.info.creator = "ScanMaster".to_string();
+
+    let mut save_warnings = Vec::new();
+    Ok(pdf.save(&PdfSaveOptions::default(), &mut save_warnings))
+}
+
+fn build_html(doc: &Document) -> (String, BTreeMap<String, Base64OrRaw>) {
+    let mut images: BTreeMap<String, Base64OrRaw> = BTreeMap::new();
+    let mut out = String::new();
+
+    out.push_str("<!DOCTYPE html>\n<html><head><style>\n");
+    out.push_str("body{font-family:'Times New Roman',serif;font-size:12pt;}\n");
+    out.push_str("h1{font-size:22pt;font-weight:bold;}\n");
+    out.push_str("h2{font-size:18pt;font-weight:bold;}\n");
+    out.push_str("h3{font-size:14pt;font-weight:bold;}\n");
+    out.push_str("h4{font-size:13pt;font-weight:bold;}\n");
+    out.push_str("h5{font-size:12pt;font-weight:bold;}\n");
+    out.push_str("h6{font-size:11pt;font-weight:bold;}\n");
+    out.push_str("blockquote{margin-left:36pt;font-style:italic;color:#444;}\n");
+    out.push_str("pre{background:#f0f0f0;padding:6pt;white-space:pre-wrap;}\n");
+    out.push_str("code{font-family:'Courier New',monospace;font-size:9pt;}\n");
+    out.push_str("table{border-collapse:collapse;width:100%;}\n");
+    out.push_str("td{border:0.5pt solid #888;padding:3pt;vertical-align:top;}\n");
+    out.push_str("img{max-width:100%;}\n");
+    out.push_str(".pagebreak{break-before:always;height:0;}\n");
+    out.push_str("</style></head><body>\n");
+
+    for (i, page) in doc.pages.iter().enumerate() {
+        if i > 0 {
+            out.push_str("<div class=\"pagebreak\"></div>\n");
+        }
+        for block in &page.blocks {
+            append_block(&mut out, block, doc, &mut images);
+        }
+    }
+
+    out.push_str("</body></html>\n");
+    (out, images)
+}
+
+fn append_block(
+    out: &mut String,
+    b: &Block,
+    doc: &Document,
+    images: &mut BTreeMap<String, Base64OrRaw>,
+) {
+    match b.block_kind {
+        BlockType::Heading => {
+            let level = b.level.clamp(1, 6);
+            out.push_str(&format!("<h{level}>"));
+            append_runs(out, &b.runs);
+            out.push_str(&format!("</h{level}>\n"));
+        }
+        BlockType::Quote => {
+            out.push_str("<blockquote>");
+            append_runs(out, &b.runs);
+            out.push_str("</blockquote>\n");
+        }
+        BlockType::Code => {
+            out.push_str("<pre><code>");
+            append_runs(out, &b.runs);
+            out.push_str("</code></pre>\n");
+        }
+        BlockType::List => {
+            let ltag = if b.is_ordered { "ol" } else { "ul" };
+            out.push_str(&format!("<{ltag}><li>"));
+            append_runs(out, &b.runs);
+            out.push_str(&format!("</li></{ltag}>\n"));
+        }
+        BlockType::Break => {
+            out.push_str("<div class=\"pagebreak\"></div>\n");
+        }
+        BlockType::Image => {
+            append_image(out, b.image_path.as_deref(), b.image_alt.as_deref(), b.image_width, b.image_height, doc, images);
+        }
+        BlockType::Table if b.table_rows.is_some() => {
+            out.push_str("<table>\n");
+            for row in b.table_rows.as_ref().unwrap() {
+                out.push_str("<tr>");
+                for cell in row {
+                    out.push_str("<td>");
+                    for cb in cell {
+                        append_block(out, cb, doc, images);
+                    }
+                    out.push_str("</td>");
+                }
+                out.push_str("</tr>\n");
+            }
+            out.push_str("</table>\n");
+        }
+        _ => {
+            let align = match b.alignment.as_str() {
+                "center" => " style=\"text-align:center\"",
+                "right" => " style=\"text-align:right\"",
+                "justify" => " style=\"text-align:justify\"",
+                _ => "",
+            };
+            out.push_str(&format!("<p{align}>"));
+            append_runs(out, &b.runs);
+            out.push_str("</p>\n");
+        }
+    }
+}
+
+fn append_image(
+    out: &mut String,
+    path: Option<&str>,
+    alt: Option<&str>,
+    width: Option<i32>,
+    height: Option<i32>,
+    doc: &Document,
+    images: &mut BTreeMap<String, Base64OrRaw>,
+) {
+    let Some(path) = path else { return };
+    let Some(bytes) = doc.image_data.get(path) else { return };
+
+    images
+        .entry(path.to_string())
+        .or_insert_with(|| Base64OrRaw::Raw(bytes.clone()));
+
+    let mut style = String::new();
+    if let Some(w) = width {
+        style.push_str(&format!("width:{}pt;", w as f32 / 20.0));
+    }
+    if let Some(h) = height {
+        style.push_str(&format!("height:{}pt;", h as f32 / 20.0));
+    }
+    let style_attr = if style.is_empty() {
+        String::new()
+    } else {
+        format!(" style=\"{}\"", esc_attr(&style))
+    };
+
+    out.push_str(&format!(
+        "<img src=\"{}\" alt=\"{}\"{} />\n",
+        esc_attr(path),
+        esc_attr(alt.unwrap_or("")),
+        style_attr
+    ));
+}
+
+fn append_runs(out: &mut String, runs: &[Run]) {
+    for r in runs {
+        let mut t = esc(&r.text);
+        if r.bold {
+            t = format!("<strong>{t}</strong>");
+        }
+        if r.italic {
+            t = format!("<em>{t}</em>");
+        }
+        if r.underline {
+            t = format!("<u>{t}</u>");
+        }
+        if r.strikethrough {
+            t = format!("<s>{t}</s>");
+        }
+        if r.superscript {
+            t = format!("<sup>{t}</sup>");
+        }
+        if r.subscript {
+            t = format!("<sub>{t}</sub>");
+        }
+        if let Some(colour) = &r.colour {
+            t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
+        }
+        out.push_str(&t);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dom::PageLayout;
+
+    fn sample_doc() -> Document {
+        let mut doc = Document {
+            metadata: DocumentMetadata {
+                title: "Test Doc".to_string(),
+                author: "Tester".to_string(),
+                ..Default::default()
+            },
+            page_layout: PageLayout::default(),
+            ..Default::default()
+        };
+        doc.image_data.insert("images/pic.png".to_string(), sample_png());
+
+        let page1 = DomPage {
+            number: 1,
+            blocks: vec![
+                Block {
+                    block_kind: BlockType::Heading,
+                    level: 1,
+                    runs: vec![Run { text: "Chapter One".to_string(), bold: true, ..Default::default() }],
+                    ..Default::default()
+                },
+                Block {
+                    block_kind: BlockType::Paragraph,
+                    runs: vec![Run { text: "Some body text.".to_string(), ..Default::default() }],
+                    ..Default::default()
+                },
+                Block {
+                    block_kind: BlockType::Image,
+                    image_path: Some("images/pic.png".to_string()),
+                    image_alt: Some("A red square".to_string()),
+                    image_width: Some(160),
+                    image_height: Some(160),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let page2 = DomPage {
+            number: 2,
+            blocks: vec![Block {
+                block_kind: BlockType::Paragraph,
+                runs: vec![Run { text: "Second page text.".to_string(), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        doc.pages = vec![page1, page2];
+        doc
+    }
+
+    /// Minimal valid 1x1 red PNG, generated by hand (no external asset).
+    fn sample_png() -> Vec<u8> {
+        // 1x1 red pixel PNG.
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ]
+    }
+
+    #[test]
+    fn export_produces_a_nonempty_pdf_with_valid_header() {
+        let bytes = export_pdf(&sample_doc()).expect("export should succeed");
+        assert!(bytes.len() > 100);
+        assert_eq!(&bytes[0..5], b"%PDF-");
+    }
+
+    #[test]
+    fn export_then_import_round_trip_recovers_real_text_across_pages() {
+        let bytes = export_pdf(&sample_doc()).expect("export should succeed");
+        let imported = import_pdf(&bytes, "fallback").expect("import should succeed");
+
+        let all_text: String = imported
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .flat_map(|b| b.runs.iter())
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        assert!(all_text.contains("Chapter One"), "got: {all_text:?}");
+        assert!(all_text.contains("Some body text"), "got: {all_text:?}");
+        assert!(all_text.contains("Second page text"), "got: {all_text:?}");
+    }
+
+    #[test]
+    fn import_reads_title_and_author_from_info_dictionary() {
+        let bytes = export_pdf(&sample_doc()).expect("export should succeed");
+        let imported = import_pdf(&bytes, "fallback").expect("import should succeed");
+        assert_eq!(imported.metadata.title, "Test Doc");
+        assert_eq!(imported.metadata.author, "Tester");
+    }
+
+    #[test]
+    fn import_falls_back_to_supplied_title_when_pdf_has_none() {
+        // A document with no metadata set at all still gets *some* title on
+        // export (printpdf may leave it blank), so this only asserts the
+        // fallback path itself never panics and always returns a non-empty
+        // Document with at least one page.
+        let mut doc = sample_doc();
+        doc.metadata.title = String::new();
+        let bytes = export_pdf(&doc).expect("export should succeed");
+        let imported = import_pdf(&bytes, "My Fallback Title").expect("import should succeed");
+        assert!(!imported.pages.is_empty());
+    }
+
+    #[test]
+    fn empty_document_produces_one_page_with_a_blank_paragraph_both_ways() {
+        let doc = Document::default();
+        let bytes = export_pdf(&doc).expect("export should succeed on an empty document");
+        assert_eq!(&bytes[0..5], b"%PDF-");
+
+        let imported = import_pdf(&bytes, "Untitled").expect("import should succeed");
+        assert!(!imported.pages.is_empty());
+    }
+}

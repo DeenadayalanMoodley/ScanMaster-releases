@@ -12,3 +12,6 @@ quick-xml = "0.41"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 regex = "1"
 pulldown-cmark = "0.12"
+printpdf = { version = "0.11.1", default-features = false, features = ["text_layout", "html", "images", "png", "jpeg"] }
+pdf-extract = "0.12.0"
+lopdf = "0.42.0"

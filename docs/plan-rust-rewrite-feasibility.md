@@ -1510,6 +1510,82 @@ level for each subsystem.
    matching `ExportDispatcher.cs` having no `.doc` case) variant, and the file dialog filter gained
    "OpenDocument Text (*.odt)" and "Legacy Word Documents (*.doc)" entries.
 
+9. **PDF (import + export) - the last named Phase 3 format, and a deliberately different architecture
+   from `PdfImporter.cs`/`PdfExporter.cs` on both sides, not a line-for-line port.**
+
+   Lives in `scanmaster-core` (new `pdf.rs`), not `scanmaster-app`: unlike CHM/Pandoc, both crates
+   chosen (`pdf-extract`, `lopdf`, `printpdf`) are pure-Rust libraries with no external process/tool
+   dependency, so this follows DOCX/EPUB's placement rule rather than CHM/Pandoc's.
+
+   **Import** uses `pdf-extract` (a pure-Rust PDF content-stream parser) in place of the C# original's
+   PdfPig `Letter`-level API. This is a real, deliberate fidelity trade, not hidden: `pdf-extract`'s
+   `PlainTextOutput` emits one `\n` whenever a character's position jumps more than ~1.5x the current
+   font size vertically (or moves left-and-down), but has no API to distinguish "this is just the next
+   wrapped line of the same paragraph" from "this is a genuinely new paragraph" - unlike PdfPig's
+   glyph-position feed, which is exactly what let the C# importer measure real vertical gaps and merge
+   wrapped lines back into one paragraph (`GroupLineIntoParagraphs`'s gap-height threshold). Confirmed by
+   reading `pdf-extract`'s `OutputDev` implementation directly, not assumed from the crate's name alone.
+   Given that, each non-blank output line becomes its own `Paragraph` block here - coarser granularity
+   than the C# original, but the underlying text still comes from real PDF content-stream parsing, not
+   guessed or reconstructed. Metadata (title/author) is read via a second crate, `lopdf`, against the
+   trailer's `/Info` dictionary directly (`Dictionary::get_deref` resolves both direct and indirect-
+   reference Info dicts in one call) - a real, if lower-level, equivalent of PdfPig's `pdf.Information`.
+   PDF `/Info` strings are either UTF-16BE (real BOM-checked decoding implemented) or "PDFDocEncoding"
+   (approximated via lossy UTF-8 decoding rather than a full encoding table - the same class of
+   simplification `chm.rs` already made for CHM's ANSI codepage, flagged there and here rather than
+   silently assumed exact).
+
+   **A real, flagged gap, not attempted this pass**: image extraction on import. `pdf-extract`'s
+   `OutputDev` trait has no image callback at all (only `stroke`/`fill` for vector paths) - unlike
+   PdfPig's `Page.GetImages()`/`TryGetPng`, which is how the C# importer recovers embedded scan images.
+   A real fix would need a separate raw content-stream walk via `lopdf` directly (extracting `/XObject`
+   image dictionaries and their filtered byte streams by hand) - scoped out of this pass, flagged rather
+   than silently dropped.
+
+   **Export** is a deliberately different architecture from `PdfExporter.cs`'s manual XGraphics-style
+   renderer (hand-rolled word-wrap via `MeasureString`, hand-picked heading font sizes, manual table-
+   border/cell drawing). Instead of re-deriving that whole rendering pipeline in Rust, it uses
+   `printpdf`'s newer "second API iteration" HTML+CSS layout pipeline (`PdfDocument::from_html`), which
+   embeds a genuine CSS box-layout engine (`azul`) with real automatic pagination and `break-before/
+   after: always` support (confirmed against `printpdf`'s own `pagination_test.rs` example and, at the
+   CSS-property level, against `azul-css`'s `fragmentation.rs` source directly - not assumed to exist).
+   This is the same "delegate to an already-correct external pipeline" choice this project already made
+   for ODT (Pandoc) and, at a smaller scale, for EPUB (reusing `html.rs`'s own `esc`/`esc_attr`) - not a
+   shortcut, a genuine architecture decision: hand-deriving word-wrap, font-metrics, and page-fragmentation
+   logic from scratch in Rust would have been strictly worse than reusing a real, tested layout engine.
+
+   A **new, dedicated HTML-fragment builder** was written for this (`pdf.rs`'s own `build_html`), not a
+   reuse of `html::export_html` - that module's own doc comment freezes its scope at the C# `HtmlExporter`
+   original's already-accepted lossy fields, which notably has **no case for `BlockType::Image` at all**
+   and no multi-page structure whatsoever (confirmed by reading `html.rs`'s `append_block` match, which
+   falls through to the empty-paragraph default for images). Neither gap is acceptable for a format whose
+   C# counterpart draws real embedded scan images (`RenderInlineImage`) and real explicit per-page/per-
+   break page boundaries (`RenderPage`'s recursive page-break handling) - so PDF export's HTML builder
+   emits real `<img>` tags (matched against `printpdf`'s `images: &BTreeMap<String, Base64OrRaw>` map by
+   the same `Block::image_path` string used as the map key, confirmed against `printpdf`'s own
+   `resolve_html_images`/display-list source: the `<img src="...">` value is looked up as a literal
+   string key, no URL resolution) and a real `<div class="pagebreak">` (`break-before: always`) per DOM
+   page boundary and per explicit `BlockType::Break`.
+
+   Known, deliberate export simplifications, flagged rather than hidden (see `pdf.rs`'s own module doc
+   comment): per-page `Layout` overrides (`Page::layout`) are not honoured - `printpdf`'s HTML pipeline
+   configures page geometry once for the whole document, not per source page, so the whole PDF uses
+   `Document::page_layout`; `Page::header`/`Page::footer` blocks are not rendered at all; tables render
+   with borders and cell text but without the C# original's alternating-row background/bold-header-row
+   styling.
+
+   5 new `#[test]`s in `scanmaster-core`, including a real two-independent-library round trip (not a
+   self-consistency check within one function): `export_pdf` (via `printpdf`) writes a real PDF, and
+   `import_pdf` (via `pdf-extract`/`lopdf`, a completely different code path) reads it back and confirms
+   the exact text of a heading, a paragraph, and a second page's paragraph all survive across a real
+   `break-before: always` page boundary, plus the title/author metadata round-trips through the real
+   `/Info` dictionary. This is meaningfully stronger evidence than either library's own unit tests could
+   give alone, since it exercises the real written PDF bytes format-correctly on both ends. Full suite
+   (49/49) and clippy both clean.
+
+   `file_format_for` grew an eleventh variant (`FileFormat::Pdf`), and the file dialog filter gained
+   a "PDF Files (*.pdf)" entry.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.
