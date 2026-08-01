@@ -1375,6 +1375,80 @@ level for each subsystem.
    `file_format_for` grew a seventh `FileFormat::Epub` variant (`.epub`), and the file dialog filter
    gained an "EPUB Files (*.epub)" entry.
 
+7. **CHM (Compiled HTML Help) - import only, matching the C# original exactly (no `ChmExporter.cs`
+   exists either - CHM compilation needs the separate HTML Help Workshop compiler, not something this
+   app has ever written).**
+
+   **The real CHM binary format (ITSF/ITSS container, LZX compression) is never parsed by either
+   language** - `ChmImporter.cs`'s whole strategy is to shell out to Windows' own built-in `hh.exe`
+   (`hh.exe -decompile <dir> <chmFile>`, ships with every Windows install) to decompile the archive to
+   a temp folder, then parse the resulting `.hhc` Table-of-Contents file and import each extracted HTML
+   page through `HtmlImporter` - the same "spine items + nav structure" treatment as the EPUB importer.
+   This made the actual Rust port far more tractable than DOCX/EPUB: no new zip/binary-format code at
+   all, just `std::process::Command`, filesystem walking, and a delegate to the already-built
+   `html::import_html`.
+
+   **Lives in `scanmaster-app`, not `scanmaster-core`** - real, Windows-only, external-process-dependent
+   logic (shells out to `hh.exe`, manages a temp directory), the same class of Windows-API dependency
+   that already keeps RTF import (`RICHEDIT50W`) in the app crate rather than the OS-independent core
+   crate. A new `mod chm;` (`scanmaster-app/src/chm.rs`), following the existing `mod editor_bridge;`
+   precedent.
+
+   **The `.hhc` TOC file is NOT valid XML** (unclosed `<param>` tags, no well-formedness guarantees at
+   all) - `ChmImporter.cs`'s own parser is a hand-rolled forward character scan (find `<`, read the tag
+   name, track `<UL>`/`</UL>` nesting depth as the TOC level, extract `<OBJECT type="text/sitemap">`
+   blocks' `Name`/`Local` `<param>` values via regex), ported as the same character-by-character scan
+   rather than any XML parser - reusing `xmltree.rs` here would have been actively wrong, not just
+   unavailable. `Local`/`value` attribute extraction uses plain substring scanning instead of pulling in
+   the `regex` crate (not a dependency of `scanmaster-app` at all) for one narrow, very regular shape.
+
+   A genuine data-structure difference from every other TOC builder ported this session (EPUB's NCX/nav,
+   which both build a real nested tree via ordinary recursive mutable references): `BuildTocHierarchy`'s
+   C# original holds a `List<(int Level, MutableToc Node)>` stack of live REFERENCES to ancestor nodes
+   it mutates in place as it walks the flat entry list. Rust can't hold a live mutable reference to an
+   ancestor while also creating and attaching a new child under it (the classic tree-of-mutable-
+   references-in-a-stack shape doesn't translate directly) - solved with a flat arena
+   (`Vec<MutableToc>` indexed by `usize`, children stored as index lists, the stack holding `(level,
+   arena-index)` pairs instead of live references) and a final recursive walk to assemble the real,
+   owned `TocEntry` tree from the arena once building is complete. Same end result, different mechanism,
+   flagged as a deliberate technique substitution rather than left unexplained.
+
+   **Two deliberate, explicitly flagged simplifications**, not silently matched or assumed: `.hhc` files
+   are decoded via `String::from_utf8_lossy` rather than the system's default ANSI code page
+   (`Encoding.Default` in the C# original) - most modern-authored `.hhc` files are plain ASCII/UTF-8 in
+   practice, a legacy non-English `.hhc` in a local ANSI codepage is the narrow real gap; and the
+   30-second decompile timeout kills only the immediate `hh.exe` process, not a full process tree
+   (`Process.Kill(entireProcessTree: true)` in C#) - `hh.exe` doesn't spawn children in practice, so
+   this is narrower than a claimed full-parity port, not a silently dropped safety measure.
+
+   5 new `#[test]`s in `scanmaster-app` (attribute-extraction case-insensitivity, `.hhc` parsing into
+   correctly-leveled/anchored flat entries against real temp files, TOC-hierarchy nesting from a
+   synthetic flat list, direct-path and filename-fallback path resolution, alphabetical HTML-file
+   fallback listing) - none need `hh.exe` or a real `.chm`, all exercise the pure parsing/tree-building
+   logic directly.
+
+   **Verified against a real, large, external, non-ScanMaster-authored `.chm`** - Inno Setup's own
+   shipped help file (`C:\Program Files\Inno Setup 7\ISetup.chm`, 754 KB) - not a synthetic sample, the
+   most convincing test available for a format this session couldn't hand-author a valid binary file
+   for at all (no HTML Help Workshop compiler installed to build a fresh `.chm`, and `hhc.exe`
+   deliberately isn't shipped by default Windows the way the decompiler `hh.exe` is). Opened via the
+   real native `GetOpenFileNameW` dialog (same `WM_COMMAND`/`ID_FILE_OPEN` posting workaround as every
+   other format this session, needed because Ctrl+O doesn't reach the host from inside WebView2), then
+   `Save As` to `.smdx`; direct inspection of the resulting XML confirmed genuinely correct, large-scale
+   real-world import: 249 pages, 298 headings, 1576 paragraphs, and image references (`images/
+   extlink.png`) all present, title correctly taken from the `.chm`'s own filename (`ISetup`, matching
+   `BuildDocument`'s exact "always filename, never an internal title field" behavior - CHM genuinely has
+   no equivalent to EPUB's/DOCX's `dc:title`/`dc:identifier`). Confirmed the real decompile-to-temp-
+   folder round trip actually ran (not a cached/fallback path) and that `TempDirGuard`'s `Drop`-based
+   cleanup left no `sm_chm_*` directories behind and no orphaned `hh.exe` process after the import
+   completed.
+
+   `file_format_for` grew an eighth `FileFormat::Chm` variant (`.chm`), and the file dialog filter
+   gained a "CHM Help Files (*.chm)" entry - added to both Open and Save dialogs (one shared filter
+   string), but `save_document_to`'s `FileFormat::Chm` arm deliberately fails with a clear "import-only
+   format" message rather than attempting to write anything, matching the C# original having no
+   `ChmExporter` to call in the first place.
+
 ### Phase 4: OCR and scanning (depends on the Phase 0 PaddleOCR spike; otherwise independent of Phase 3)
 
 1. Tesseract via `leptess`/FFI; Windows OCR via the `windows-rs` WinRT projection.

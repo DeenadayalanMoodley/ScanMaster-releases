@@ -25,6 +25,7 @@
 // full threading-model reasoning) instead of the earlier steps' blocking
 // `wait_for_async_operation`/`mpsc::recv()` calls.
 
+mod chm;
 mod editor_bridge;
 
 use std::cell::RefCell;
@@ -1613,7 +1614,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     };
 
     let filter = to_wide(
-        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0All Files (*.*)\0*.*\0\0",
+        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -1689,6 +1690,7 @@ enum FileFormat {
     Markdown,
     Docx,
     Epub,
+    Chm,
 }
 
 fn file_format_for(path: &std::path::Path) -> FileFormat {
@@ -1699,6 +1701,7 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") => FileFormat::Markdown,
         Some(ext) if ext.eq_ignore_ascii_case("docx") => FileFormat::Docx,
         Some(ext) if ext.eq_ignore_ascii_case("epub") => FileFormat::Epub,
+        Some(ext) if ext.eq_ignore_ascii_case("chm") => FileFormat::Chm,
         _ => FileFormat::Smdx,
     }
 }
@@ -1963,6 +1966,13 @@ fn do_file_open(hwnd: HWND) {
                 }
             }
         }
+        FileFormat::Chm => match chm::import_chm(&path, &title) {
+            Ok(doc) => doc,
+            Err(e) => {
+                println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
+                return;
+            }
+        },
         FileFormat::Smdx => {
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
@@ -2050,6 +2060,14 @@ fn save_document_to(path: std::path::PathBuf) {
                     return;
                 }
             },
+            // CHM is import-only, matching `ChmImporter.cs`'s own scope -
+            // there is no `ChmExporter.cs` in the C# original either (CHM
+            // compilation needs the HTML Help Workshop compiler, not
+            // something this app has ever written).
+            FileFormat::Chm => {
+                println!("[scanmaster-app] File > Save failed: .chm export is not supported (import-only format)");
+                return;
+            }
             FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
                 Ok(bytes) => bytes,
                 Err(e) => {
