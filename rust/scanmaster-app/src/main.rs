@@ -35,6 +35,7 @@ mod kokoro_inference;
 mod pandoc;
 mod piper_espeak;
 mod piper_inference;
+mod preferences_db;
 mod sapi5;
 mod scan_escl;
 mod scan_image;

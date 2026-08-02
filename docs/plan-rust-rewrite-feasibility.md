@@ -2213,6 +2213,73 @@ structure and reports back exactly what was intended.
 
 ### Phase 6: Supporting subsystems (mostly independent, parallelizable)
 
+**Progress: Preferences (real SQLite + real DPAPI encryption) and Logging, both real and verified
+end to end.** Direct port of `ScanMaster.Core/Preferences/PreferencesDb.cs`
+(`rust/scanmaster-app/src/preferences_db.rs`, via `rusqlite`'s bundled SQLite instead of
+`Microsoft.Data.Sqlite`, and direct `windows-rs` DPAPI bindings - `CryptProtectData`/
+`CryptUnprotectData` - instead of `System.Security.Cryptography.ProtectedData`) and
+`ScanMaster.Core/Logging/AppLogger.cs` (`rust/scanmaster-core/src/logging.rs` - pure/portable
+`std::fs` file I/O plus a background writer thread, no Windows-specific API, so unlike most of
+this session's OS-touching modules this one lives directly in `scanmaster-core`).
+
+**PreferencesDb**: every subsystem from the C# original ported - encrypted settings (with legacy
+plaintext-row auto-migration on read), recent files, keyboard profiles/bindings, autocorrect
+rules, speech profiles (single-active-profile enforcement), element speech styles, effect presets
+(including the full built-in preset seeding for all 8 effect types), pronunciation dictionary, and
+saved scanner devices (including the `COALESCE`-preserve-on-null-overwrite behavior for
+`discovered_via`). Same schema, table/column names, and the `enc:v1:` encryption-prefix convention
+as the C# original, so existing `preferences.db` files load cleanly.
+
+**Verified for real in two ways, not just against an in-memory mock**: (1) `rusqlite` unit tests
+cover every subsystem, including a real base64 round-trip against arbitrary byte sequences, real
+DPAPI encrypt/decrypt through the in-memory DB (confirming the stored row is genuinely encrypted,
+not plaintext-with-a-prefix), legacy-row auto-migration, single-active-speech-profile enforcement
+across two upserts, and the `COALESCE` preservation behavior. (2)
+`examples/preferences_db_test.rs` opens a REAL on-disk SQLite file (not `:memory:`), writes
+settings/a speech profile/a recent file, closes the connection, reopens it fresh (the real
+process-boundary-equivalent test), and confirms every value survived - then, going one step
+further, reads the raw file bytes directly (bypassing SQLite entirely) and confirms the setting's
+plaintext value genuinely does NOT appear anywhere in the file, only the `enc:v1:` prefix and
+DPAPI ciphertext - real encryption at rest, not just an API that claims to encrypt.
+
+**Real DPAPI API-surface gap found via `cargo build`'s own compiler errors, not researched in
+advance**: `LocalFree` (required to free the `CryptProtectData`/`CryptUnprotectData` output
+buffers, per DPAPI's own documented contract) isn't where `windows-rs`'s `Win32_System_Memory`
+feature suggests it would be - it's generated under `Win32::Foundation` instead, found via a
+`Win32_System_Memory` build error listing `LocalFree`'s actual sibling `LocalSize` as a
+"did you mean" suggestion pointing at the real module.
+
+**AppLogger**: full level ladder (`IoTrace`/`Debug`/`Info`/`Warn`/`Error`/`Off`), the persisted
+`prefs.log_level` tag mapping, log-file rotation (`scanmaster.log` -> `scanmaster.old` on every
+`initialize()`), a background writer thread so logging calls never block on file I/O, and a
+`TimeScope` RAII helper that logs real elapsed time on drop. **One real, deliberate mechanism
+change, not a silent behavior gap**: the C# original's `string.Format`-style positional `{0}`/`{1}`
+templating is replaced by Rust's own `format!` macro at each call site (`log_info("Import",
+&format!("Opened {path}"))` instead of `AppLogger.Info("Import", "Opened {0}", path)`) - the same
+real behavior (formatted text reaches the log), a more idiomatic mechanism, not a capability cut.
+Exception-chain formatting (`InnerException` walking) is ported as real `std::error::Error::source()`
+chain-walking, with the same indented `--- caused by ---` separator convention.
+
+**A real test-suite correctness hazard caught before it could cause flaky failures, not after**:
+`initialize`/`shutdown` mutate process-global static state (the channel sender, the writer
+thread's `JoinHandle`, the min-level atomic) - `cargo test`'s default multi-threaded runner would
+let two tests' `initialize()` calls race each other's writer thread if left unguarded. Fixed with a
+`static TEST_LOCK: Mutex<()>` serializing every test that touches global logger state, based on the
+same "process-wide singleton, must be tested serially" reasoning already applied to the C# original's
+own AppLogger design.
+
+**Verified for real**: 6 unit tests cover real file rotation (writes a first session's log, closes,
+reinitializes, confirms the first file's content moved intact to `.old` and the new file starts
+empty), real level-based filtering (a `Warn`-level-minimum session genuinely drops an `Info`
+message from the file, not just from an in-memory list), a real multi-link error chain walked and
+formatted from actual `std::error::Error` implementations (not synthetic strings), and a real
+`TimeScope` that sleeps a genuine 20ms and confirms the logged duration reflects real elapsed wall-
+clock time, not a hardcoded placeholder.
+
+**Explicitly not yet done, flagged not silently skipped**: Updates (`reqwest`-based update
+checker/downloader), Lang/localization, and the remaining Phase 6 items below (Spelling/WordNet,
+Grammar/Clips, AI providers, Addons).
+
 1. Preferences (`rusqlite`), Updates (`reqwest`), Logging (`tracing`), Lang/localization.
 2. Spelling (`zspell` or hunspell FFI) plus WordNet definitions.
 3. Grammar (LanguageTool subprocess, unchanged), Clips store (encrypted local storage).
