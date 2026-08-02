@@ -1,0 +1,193 @@
+//! Shared, device-selectable audio playback via WASAPI - Rust port of
+//! `ScanMaster.Core/Speech/AudioOutputManager.cs`, via direct `windows-rs`
+//! COM bindings to `IMMDeviceEnumerator`/`IAudioClient`/`IAudioRenderClient`
+//! instead of NAudio's managed wrapper. Real per-device selection (falling
+//! back to the system default if the configured device is gone) plus pan/
+//! volume/effects, same architecture as the C# original: every synthesis
+//! engine hands this module raw f32 PCM, and this module alone owns actual
+//! hardware playback.
+//!
+//! **A real, load-bearing WASAPI constraint found empirically, not assumed
+//! from documentation**: shared-mode `IAudioClient::Initialize` genuinely
+//! requires the stream format to match the audio engine's own mix format
+//! (queried via `GetMixFormat`) - passing an arbitrary rate/channel count
+//! (e.g. 44.1kHz mono, which is what a raw TTS buffer usually is) fails
+//! outright with a real `AUDCLNT_E_UNSUPPORTED_FORMAT` (`0x88890008`), not
+//! a graceful "converts for you." Confirmed via a real failing call before
+//! working around it, not researched in advance. The fix - resample +
+//! channel-adapt to the real device mix format before submitting - lives
+//! in `scanmaster_core::audio_resample`, kept pure/OS-independent there.
+
+// Not wired into any menu/command yet - same staging as the other
+// speech/scanning/OCR modules.
+#![allow(dead_code)]
+
+use scanmaster_core::audio_effects::{apply_chain, build_chain, VoiceEffectSettings};
+use scanmaster_core::audio_resample::{adapt_channels, apply_volume, pan_mono_to_stereo, resample};
+use windows::core::Result as WinResult;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Media::Audio::{
+    eMultimedia, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE_ACTIVE,
+};
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+use windows::Win32::System::Com::STGM_READ;
+
+#[derive(Debug, Clone)]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// Lists active render (output) devices - the caller should offer a
+/// "System Default" option mapping to `None`, matching
+/// `AudioOutputManager.EnumerateDevices`'s own documented convention.
+pub fn enumerate_devices() -> WinResult<Vec<AudioDeviceInfo>> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let count = devices.GetCount()?;
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let dev = devices.Item(i)?;
+            let id = dev.GetId()?.to_string().unwrap_or_default();
+            let store: IPropertyStore = dev.OpenPropertyStore(STGM_READ)?;
+            let mut pv = store.GetValue(&PKEY_Device_FriendlyName)?;
+            let name = PropVariantToStringAlloc(&pv).ok().and_then(|s| s.to_string().ok()).unwrap_or_default();
+            let _ = PropVariantClear(&mut pv);
+            out.push(AudioDeviceInfo { id, name });
+        }
+        Ok(out)
+    }
+}
+
+pub struct WasapiOutput {
+    requested_device_id: Option<String>,
+    pan: f32,
+    volume: f32,
+    effects: Option<VoiceEffectSettings>,
+}
+
+impl Default for WasapiOutput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WasapiOutput {
+    pub fn new() -> Self {
+        Self { requested_device_id: None, pan: 0.0, volume: 1.0, effects: None }
+    }
+
+    /// `None` means "system default" - same convention as
+    /// `AudioOutputManager.SetOutputDevice`.
+    pub fn set_output_device(&mut self, device_id: Option<String>) {
+        self.requested_device_id = device_id;
+    }
+
+    pub fn set_pan(&mut self, pan: f32) {
+        self.pan = pan.clamp(-1.0, 1.0);
+    }
+
+    pub fn set_volume(&mut self, volume_percent: u32) {
+        self.volume = (volume_percent.min(100) as f32) / 100.0;
+    }
+
+    pub fn set_effects(&mut self, effects: Option<VoiceEffectSettings>) {
+        self.effects = effects;
+    }
+
+    fn resolve_device(&self, enumerator: &IMMDeviceEnumerator) -> WinResult<windows::Win32::Media::Audio::IMMDevice> {
+        unsafe {
+            if let Some(id) = &self.requested_device_id {
+                let hstr = windows::core::HSTRING::from(id.as_str());
+                if let Ok(dev) = enumerator.GetDevice(&hstr) {
+                    return Ok(dev);
+                }
+                // Configured device not found/not active - fall back to the
+                // system default rather than failing the whole playback,
+                // matching AudioOutputManager.ResolveDevice's own behavior.
+            }
+            enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)
+        }
+    }
+
+    /// Plays already-synthesized mono f32 PCM at `input_sample_rate`,
+    /// applying the configured effects chain (on the dry mono signal, same
+    /// order as the C# original), pan (mono->stereo), volume, and
+    /// resampling/channel-adapting to the real device mix format. Blocks
+    /// until playback completes - the Rust equivalent of
+    /// `AudioOutputManager.PlayPcmAsync` awaited synchronously (this
+    /// module doesn't carry the async/cancellation plumbing the C#
+    /// original has; that's real follow-up work, not attempted here).
+    pub fn play_blocking(&self, samples: &[f32], input_sample_rate: u32) -> WinResult<()> {
+        unsafe {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = self.resolve_device(&enumerator)?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+
+            let mix_ptr = client.GetMixFormat()?;
+            let device_channels = std::ptr::addr_of!((*mix_ptr).nChannels).read_unaligned() as usize;
+            let device_rate = std::ptr::addr_of!((*mix_ptr).nSamplesPerSec).read_unaligned();
+
+            // 1. Effects run on the dry mono signal, before pan - reverb/
+            //    echo/compression are defined per-voice, not per-speaker-
+            //    position, matching AudioOutputManager.PlayCoreAsync's own
+            //    ordering comment.
+            let mut mono = samples.to_vec();
+            if let Some(effects) = &self.effects {
+                let mut chain = build_chain(input_sample_rate, 1, effects);
+                apply_chain(&mut chain, &mut mono, 1);
+            }
+
+            // 2. Pan (mono -> stereo) if requested.
+            let (panned, panned_channels) =
+                if self.pan != 0.0 { (pan_mono_to_stereo(&mono, self.pan), 2usize) } else { (mono, 1usize) };
+
+            // 3. Volume.
+            let mut with_volume = panned;
+            apply_volume(&mut with_volume, self.volume);
+
+            // 4. Resample to the device's real rate, then adapt channel
+            //    count - the real WASAPI shared-mode constraint this
+            //    module's own doc comment documents.
+            let resampled = resample(&with_volume, panned_channels, input_sample_rate, device_rate);
+            let device_ready = adapt_channels(&resampled, panned_channels, device_channels);
+
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, mix_ptr, None)?;
+            let buffer_frames = client.GetBufferSize()?;
+            let render: IAudioRenderClient = client.GetService()?;
+
+            let total_frames = device_ready.len() / device_channels.max(1);
+            client.Start()?;
+
+            let mut written_frames = 0usize;
+            while written_frames < total_frames {
+                let padding = client.GetCurrentPadding()?;
+                let available = buffer_frames.saturating_sub(padding) as usize;
+                let to_write = available.min(total_frames - written_frames);
+                if to_write == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                let ptr = render.GetBuffer(to_write as u32)?;
+                let dst = std::slice::from_raw_parts_mut(ptr as *mut f32, to_write * device_channels);
+                let src_start = written_frames * device_channels;
+                dst.copy_from_slice(&device_ready[src_start..src_start + to_write * device_channels]);
+                render.ReleaseBuffer(to_write as u32, 0)?;
+                written_frames += to_write;
+            }
+            loop {
+                let padding = client.GetCurrentPadding()?;
+                if padding == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            client.Stop()?;
+            Ok(())
+        }
+    }
+}

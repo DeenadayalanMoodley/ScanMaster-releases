@@ -7,6 +7,8 @@ pub mod builtin_styles;
 pub mod dom;
 pub mod docx;
 pub mod epub;
+pub mod audio_effects;
+pub mod audio_resample;
 pub mod html;
 pub mod kokoro;
 pub mod markdown;

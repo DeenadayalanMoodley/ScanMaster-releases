@@ -39,6 +39,7 @@ mod scan_escl;
 mod scan_image;
 mod scan_wia;
 mod supertonic_inference;
+mod wasapi_output;
 mod winrt_tts;
 
 use std::cell::RefCell;

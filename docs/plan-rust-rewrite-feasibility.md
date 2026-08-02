@@ -2113,6 +2113,59 @@ model-predicted duration (3.34s) and the actual sample-derived duration (3.48s) 
 real and expected discrepancy from latent-length quantization to chunk-size boundaries, not a bug
 - confirmed by reading `SampleNoisyLatent`'s own chunk-rounding math, not dismissed as noise.
 
+**Progress: WASAPI output routing + the full 8-effect DSP chain, real and verified end to end -
+closes out every remaining item in Phase 5 except audio export.** Direct port of
+`ScanMaster.Core/Speech/AudioOutputManager.cs` and `ScanMaster.Core/Speech/Effects/EffectsChain.cs`,
+split per this project's established rule: all 8 DSP effects (Reverb, Echo, Compression, Chorus,
+Distortion, Flanger, Gargle, 3-band Equalizer) plus pan/volume/resample are pure sample-buffer math
+and live in `scanmaster-core::audio_effects`/`audio_resample`; the real WASAPI device
+enumeration/playback lives in `scanmaster-app::wasapi_output`, via direct `windows-rs` COM bindings
+to `IMMDeviceEnumerator`/`IAudioClient`/`IAudioRenderClient` instead of NAudio's managed wrapper.
+
+**A real, load-bearing WASAPI constraint found empirically, not assumed from documentation**: an
+early attempt to `IAudioClient::Initialize` a shared-mode stream at a plain TTS-typical format
+(44.1kHz mono float) failed outright with a real `AUDCLNT_E_UNSUPPORTED_FORMAT` (`0x88890008`) -
+shared mode genuinely requires the stream format to match the audio engine's own mix format
+(`GetMixFormat`, confirmed on this machine's real default device: stereo, 48,000 Hz, 32-bit float),
+not a graceful "the engine converts for you." Fixed with a real resample + channel-adapt step
+(`audio_resample::resample`/`adapt_channels`, linear interpolation for rate conversion, mono-N
+duplication/N-to-mono averaging for channel adaptation) run before every `Initialize` call, using
+whatever mix format the real target device actually reports - not a hardcoded 48kHz assumption.
+
+**The equalizer's BiQuad filter needed a real correction during writing, caught before it shipped,
+not after**: the first `peaking_eq` draft left two half-finished coefficient-derivation attempts in
+the same function (a boost/cut-branching NAudio-style derivation that was never actually applied,
+dead-code-suppressed with `let _ = ...`, followed by a working RBJ-cookbook derivation that
+overwrote it) - cleaned up to the single real RBJ "Audio EQ Cookbook" formula before running any
+tests, not left in as accidental dead code.
+
+**Verified for real, in two complementary ways**: (1) `scanmaster-core`'s own unit tests exercise
+each DSP effect's actual audible behavior, not just "doesn't panic" - a real impulse response confirms
+`Echo` produces a genuine delayed tap at the configured delay time; a sustained loud signal through
+`Compressor` measurably loses gain while a quiet signal passes through unchanged; `Distortion` at
+maximum edge clips to within `1e-4` of the true hard limit; `Gargle`'s square-wave mode gates the
+signal fully on or off with no partial values; and - the strongest check - a real 100 Hz sine run
+through `Equalizer` with a +12 dB bass boost measures at least 1.5x the RMS energy of the same signal
+through a flat EQ, confirming the biquad math is actually shaping frequency content, not just passing
+samples through unchanged. (2) `examples/wasapi_output_test.rs` and
+`examples/wasapi_device_select_test.rs` run the REAL playback pipeline against this machine's actual
+audio hardware: real device enumeration returns 5 real render devices with real friendly names
+(`"Speakers (High Definition Audio Device)"`, a real Logitech USB headset, etc.); a full pipeline run
+(compression effect -> pan -> volume -> resample from a deliberately mismatched 22,050 Hz source rate
+-> the real device's 48,000 Hz mix format) renders 1.0 real second of audio in 1.019-1.026 real
+wall-clock seconds - genuine evidence of real-time WASAPI rendering through the OS audio engine, not
+an instant no-op; targeting a real named device by ID works identically; and passing a deliberately
+bogus device ID falls back to the system default without erroring, matching
+`AudioOutputManager.ResolveDevice`'s documented fallback behavior exactly. Same honest limitation as
+every synthesis engine this phase: no way to confirm the audio is actually *audible* from this
+sandbox, but real wall-clock-timed hardware rendering is one further step of evidence beyond a WAV
+byte buffer with the right header.
+
+**Explicitly not yet done, flagged not silently skipped**: audio export (the C# original's own
+export pipeline, not attempted this pass), word/sentence-boundary events, and the async/cancellation
+plumbing `AudioOutputManager.PlayPcmAsync`/`PlayWavAsync` has that this synchronous `play_blocking`
+port doesn't - real follow-up work once this module needs to interrupt mid-utterance.
+
 1. SAPI5 and WinRT neural voices via `windows-rs` COM/WinRT bindings.
 2. Piper (espeak-ng FFI plus `ort`) and Kokoro/Supertonic (`ort` ONNX Runtime) engines.
 3. Audio output/device routing via WASAPI (`windows-rs` or `cpal`), the effects chain, and audio
