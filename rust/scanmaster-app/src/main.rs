@@ -27,6 +27,7 @@
 
 mod chm;
 mod editor_bridge;
+mod ffmpeg;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;

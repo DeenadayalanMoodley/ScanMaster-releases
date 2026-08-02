@@ -8,6 +8,7 @@ pub mod dom;
 pub mod docx;
 pub mod epub;
 pub mod audio_effects;
+pub mod audio_export;
 pub mod audio_resample;
 pub mod html;
 pub mod kokoro;
