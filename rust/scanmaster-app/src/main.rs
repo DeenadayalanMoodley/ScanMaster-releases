@@ -32,6 +32,7 @@ mod ocr_tesseract;
 mod ocr_windows;
 mod pandoc;
 mod scan_escl;
+mod scan_image;
 mod scan_wia;
 
 use std::cell::RefCell;
