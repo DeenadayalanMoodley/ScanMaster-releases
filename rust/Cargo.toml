@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "scanmaster-app",
     "scanmaster-core",
+    "scanmaster-launcher",
+    "scanmaster-updatehelper",
 ]
 
 [workspace.package]

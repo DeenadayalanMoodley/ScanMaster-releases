@@ -1,0 +1,13 @@
+[package]
+name = "scanmaster-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "ScanMaster Rust rewrite - thin native launcher, port of ScanMaster.Launcher/Program.cs"
+
+[[bin]]
+name = "scanmaster-launcher"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }

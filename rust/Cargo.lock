@@ -3145,6 +3145,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "scanmaster-launcher"
+version = "0.0.1"
+dependencies = [
+ "windows",
+]
+
+[[package]]
+name = "scanmaster-updatehelper"
+version = "0.0.1"
+dependencies = [
+ "scanmaster-core",
+ "serde_json",
+ "windows",
+ "zip",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"

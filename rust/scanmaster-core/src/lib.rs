@@ -12,6 +12,7 @@ pub mod audio_export;
 pub mod addon_catalog;
 pub mod addon_models;
 pub mod ai;
+pub mod app_paths;
 pub mod audio_resample;
 pub mod download_verify;
 pub mod html;
@@ -28,6 +29,7 @@ pub mod smdx;
 pub mod speech;
 pub mod supertonic;
 pub mod text;
+pub mod update_swap;
 pub mod wordnet;
 pub mod xmltree;
 

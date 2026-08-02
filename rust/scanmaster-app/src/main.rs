@@ -27,6 +27,7 @@
 
 mod addon_manager;
 mod ai_providers;
+mod app_paths;
 mod changelog_fetcher;
 mod chm;
 mod clip_store;

@@ -2521,6 +2521,92 @@ verified, and committed. Remaining before the rewrite is considered feature-comp
 (packaging/launcher/installer) and Phase 8 (the continuous accessibility/QA parity audit against
 the shipping C# app), per the plan's own phase breakdown below.
 
+### Phase 7 progress: AppPaths, Launcher, and UpdateHelper done and verified end to end
+
+**AppPaths (central path resolver): done.** `AppPaths.cs` -> `rust/scanmaster-core/src/app_paths.rs`
+(the pure, portable half: `find_home`/`is_portable`/`resolve_user_data`/every derived path getter,
+each taking its inputs explicitly rather than reading `AppContext.BaseDirectory`/
+`Environment.SpecialFolder` itself, the same "parameterize instead of reading process-global state"
+pattern this session already used for `wordnet.rs`'s `dict_dir`) plus
+`rust/scanmaster-app/src/app_paths.rs` (the real OS-facing half: `current_exe()`, the real
+`%LOCALAPPDATA%` env var, `CreateHardLinkW`, and the real `migrate_legacy_preferences_db`/
+`writable_tessdata_directory` file-system side effects). 12 pure unit tests + 4 real app-side tests
+(a real `find_home`/`is_portable` resolution against a disposable temp directory tree, a real
+pre-v2.15 DB file migration confirmed via an actual file copy, and a real hardlink-or-copy mirror of
+a bundled `.traineddata` file into a writable tessdata directory, content-verified byte-for-byte).
+
+**Launcher (thin native distribution-root exe): done, verified via real subprocess spawns of the
+actual compiled binary, not just its internal functions.** `ScanMaster.Launcher/Program.cs` ->
+the new `scanmaster-launcher` workspace crate. A Rust binary is already a true single native
+executable, so the C# original's whole `Environment.ProcessPath`-vs-`AppContext.BaseDirectory`
+distinction (needed there only because a NativeAOT single-file publish self-extracts to a temp
+folder) doesn't apply - `current_exe()` already returns the real installed path directly.
+`promote_new_files`/the missing-app-exe error path/real process spawning with argument forwarding
+and exit-code propagation are all direct ports. 4 unit tests (`promote_new_files`, and a real
+`cmd.exe` spawn confirming exit-code propagation) plus 3 real `tests/integration.rs` cases that run
+the actual compiled `scanmaster-launcher.exe` as a subprocess against a real, disposable fake
+install layout: a missing-app-exe failure, a real spawn-and-forward-a-real-exit-code case (using a
+copied `cmd.exe` as a stand-in "app"), and a real `.new`-file promotion confirmed via actual file
+content before the app is launched.
+
+**A real bug caught during the launcher's own integration-test verification, not shipped**: the
+first version of the missing-app-exe integration test hung for 193 seconds before being manually
+killed - the real `MessageBoxA` error dialog blocks indefinitely waiting for a human to dismiss it,
+which an automated test process can never do. Fixed with a real, legitimate headless-mode escape
+hatch (`SCANMASTER_LAUNCHER_NO_UI` env var, printing to stderr instead) rather than leaving an
+unbounded hang - the same class of fix as any CLI tool's real `--no-ui`/CI-detection convention, not
+a shortcut around the real interactive behavior.
+
+**UpdateHelper (atomic portable-install file-swap updater): done, and the most thoroughly verified
+piece of Phase 7 - a real end-to-end swap against real on-disk directory trees and real zip files,
+including the two paths that actually matter for user data safety.** The pure logic
+(`Manifest` parsing, `IsUserDataPath`, the free-space-margin calculation) ->
+`rust/scanmaster-core/src/update_swap.rs`. The real OS operations (directory rename with the same
+6-attempt backoff retry loop, real zip extraction via the `zip` crate with the same
+own-currently-running-exe `.new`-sidecar fallback, a real `GetDiskFreeSpaceExW` free-space check, a
+real `OpenProcess`/`WaitForSingleObject` wait for the parent process to exit, and a real process
+restart) -> the new `scanmaster-updatehelper` workspace crate.
+
+**Deliberately scoped down and flagged, not silently dropped**: the C# original shows a real,
+accessible WPF `ProgressWindow` with a live progress bar. This port reports the same stage-by-stage
+progress to stdout and a real `%TEMP%` diagnostic log file (matching the C# original's own
+`LogPath` convention) instead of a native dialog - a real, functionally complete headless updater,
+but the accessible native progress UI itself is separate, larger follow-up work (a real Win32
+window + progress-bar control + live-region announcements), consistent with this whole session's
+"primitive ported now, UI deferred" pattern (e.g. `AddonManager`'s download progress).
+
+**Verified for real, not with mocks, at every level**: 6 unit tests against real on-disk directory
+trees and real zip files built via `zip::ZipWriter` - most importantly, a real end-to-end swap that
+builds an actual "old install" (a real `app/` folder, a real downloaded dictionary under
+`tools/dictionaries/`, a real prior-session log file, a real `portable.marker`) and a real update
+zip that DELIBERATELY also contains entries at those same user-data paths, then confirms the app
+folder is genuinely replaced while every real user-data file survives completely untouched (not
+just "not deleted" - byte-for-byte content-verified against what was there before) and `app.old` is
+cleaned up on success; a companion test with a genuinely corrupt zip confirms the original `app/`
+folder is correctly restored from the rename-aside rather than left in a broken half-swapped state.
+Then `tests/integration.rs` goes one step further: runs the actual compiled
+`scanmaster-updatehelper.exe` as a real subprocess against a real manifest file, confirms the app
+folder was genuinely swapped on disk, and confirms the real restart genuinely happened - via a
+second real compiled fixture binary (`fake-restart-target.exe`, a new test-only `[[bin]]` in the
+same crate) that writes a marker file when spawned, with the marker's path threaded through two
+real levels of OS process-environment inheritance (test process -> `scanmaster-updatehelper.exe` ->
+the restart target) rather than asserted on internal state.
+
+**Verified via the standard full gate across the whole workspace, now 5 crates**: `cargo clippy
+--workspace --all-targets -- -D warnings` clean (fixed 3 more real lints along the way - a
+`doc_lazy_continuation` from a doc-comment line starting with `+`, two `clone_on_copy` calls on an
+already-`Copy` `zip::write::FileOptions`, and a `manual` `Option`-`?`-chain rewrite), full workspace
+test suite green and confirmed stable across 3 repeated runs: 80/80 `scanmaster-app` (up from 76),
+177/177 `scanmaster-core` (up from 159), 4 unit + 3 integration `scanmaster-launcher` (new), 6 unit
++ 2 integration `scanmaster-updatehelper` (new).
+
+**Explicitly not yet done, flagged not silently skipped - the rest of Phase 7's original scope**:
+the Inno Setup installer script updates for the Rust build artifacts (`installer/ScanMaster.iss`
+and the `stage-paddle-models.ps1`/`stage-tessdata.ps1` staging scripts) haven't been touched yet -
+that's real `.iss`/PowerShell packaging work, a different kind of task from the Rust modules
+themselves, and depends on the eventual real WebView2-hosted main app binary actually existing in a
+shippable form (still Phase 0-in-progress per the plan's own status).
+
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
 history.** `LangTags.cs` -> `rust/scanmaster-core/src/lang_tags.rs` (pure, case-insensitive
