@@ -17,7 +17,7 @@ fn launcher_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_scanmaster-launcher"))
 }
 
-/// A real, spawnable stand-in for `app\scanmaster-app.exe`: a copy of
+/// A real, spawnable stand-in for `app\ScanMaster.exe`: a copy of
 /// `cmd.exe` (always present on Windows), which the test drives with
 /// `/C exit N` to produce a real, known exit code and confirm real process
 /// spawning + working-directory + exit-code propagation through the
@@ -26,7 +26,7 @@ fn install_stub_app(root: &std::path::Path, exit_code: u32) {
     let app_dir = root.join("app");
     std::fs::create_dir_all(&app_dir).unwrap();
     let cmd_exe = std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string());
-    std::fs::copy(&cmd_exe, app_dir.join("scanmaster-app.exe")).expect("copying cmd.exe as a stub app should succeed");
+    std::fs::copy(&cmd_exe, app_dir.join("ScanMaster.exe")).expect("copying cmd.exe as a stub app should succeed");
     // The launcher spawns with no args when none are given; write a batch
     // file the copied cmd.exe reads via a trick isn't available (it's a
     // raw copy, not associated with .bat), so instead this test drives the
@@ -43,7 +43,7 @@ fn real_launcher_reports_a_clean_failure_when_the_app_exe_is_missing() {
     std::fs::copy(launcher_exe(), &launcher).unwrap();
 
     let status = Command::new(&launcher).env("SCANMASTER_LAUNCHER_NO_UI", "1").current_dir(&root).status().expect("real launcher process should spawn");
-    assert!(!status.success(), "launcher should exit non-zero when app/scanmaster-app.exe is missing");
+    assert!(!status.success(), "launcher should exit non-zero when app/ScanMaster.exe is missing");
     let _ = std::fs::remove_dir_all(&root);
 }
 

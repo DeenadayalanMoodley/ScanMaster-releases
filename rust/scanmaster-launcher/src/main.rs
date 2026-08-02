@@ -1,5 +1,5 @@
 //! Thin native launcher: sits at the distribution root and starts
-//! `app\scanmaster-app.exe` - direct port of `ScanMaster.Launcher/Program.cs`.
+//! `app\ScanMaster.exe` - direct port of `ScanMaster.Launcher/Program.cs`.
 //! Unlike the C# original (a NativeAOT single-file publish, needed because
 //! plain-.NET single-file self-extracts to a temp folder), a Rust binary
 //! IS already a true single native executable with no extraction step -
@@ -11,11 +11,16 @@ use std::ffi::CString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-/// The Rust rewrite's own main-app binary name (this workspace's
-/// `scanmaster-app` crate), not the C# original's `ScanMaster.exe` - the
-/// distribution-root/`app/`-subfolder layout convention itself is
-/// preserved exactly.
-const APP_EXE_NAME: &str = "scanmaster-app.exe";
+/// The staged inner-app binary name. Deliberately kept identical to the C#
+/// original's `ScanMaster.exe` (rather than this workspace's own
+/// `scanmaster-app` crate/binary name) so `installer/ScanMaster.iss` and
+/// `AppPaths`'s hardcoded expectations need no changes across the C#-to-
+/// Rust transition - `build-release-rust.ps1` renames the built
+/// `scanmaster-app.exe`/`scanmaster-launcher.exe`/`scanmaster-updatehelper.exe`
+/// to their C#-convention names (`app\ScanMaster.exe`, `ScanMaster.exe`,
+/// `ScanMaster.UpdateHelper.exe`) at staging time, matching the existing
+/// installer's expectations exactly rather than forking it.
+const APP_EXE_NAME: &str = "ScanMaster.exe";
 
 fn main() -> ExitCode {
     let exe = match std::env::current_exe() {

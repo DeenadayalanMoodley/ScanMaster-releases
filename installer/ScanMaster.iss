@@ -2,7 +2,8 @@
 ; Requires Inno Setup 7+
 ;
 ; Build:  iscc installer\ScanMaster.iss
-; Input:  dist\ScanMaster\  (produced by build-release.ps1)
+; Input:  dist\ScanMaster\  (produced by build-release.ps1 [C#] or
+;         build-release-rust.ps1 -DistDir dist\ScanMaster [Rust rewrite])
 ; Output: installer\Output\ScanMasterSetup-2.15.9.exe
 ;
 ; PREREQUISITES (run before building the installer):
@@ -11,6 +12,17 @@
 ; Both stage into dist\ScanMaster\tools\... so the [Files] section below can
 ; bundle them. Only eng.traineddata + osd.traineddata ship with the default
 ; build-release.ps1 output; PaddleOCR ships no models by default.
+;
+; C#-vs-Rust build note: this script is deliberately build-agnostic. Both
+; build-release.ps1 (C#, dotnet publish) and build-release-rust.ps1 (Rust
+; rewrite, cargo build --release) produce byte-identical dist\ScanMaster\
+; layouts and file names (ScanMaster.exe at root and under app\,
+; ScanMaster.UpdateHelper.exe at root, help\, tools\) - see
+; build-release-rust.ps1's own header comment for the staging/renaming
+; logic that keeps this true. No [Files]/[Icons]/[Registry] path changes
+; are needed to target either build; only [InstallDelete] below is
+; specifically a C#-only-artifact cleanup, now vestigial-but-harmless for
+; a from-scratch Rust install (see that section's own comment).
 
 #define MyAppName "ScanMaster"
 #define MyAppVersion "2.21.6"
@@ -342,6 +354,14 @@ Name: "fileassoc_smf"; Description: "Associate .smf files with ScanMaster"; Chec
 ; Without this cleanup an upgrade leaves the old loose DLLs behind, and
 ; the new single-file launcher's bundled .NET host picks up the stale
 ; hostfxr.dll from the install directory and fails to start.
+;
+; Rust-rewrite note: none of these files are ever produced by a Rust build
+; (a Rust binary is a true single native exe with no CLR host/loose runtime
+; DLLs at all) - this section stays purely for upgrade-compatibility with
+; installs from old C# releases and is a harmless no-op (Type: files
+; silently matches nothing) on a fresh Rust install or a Rust-to-Rust
+; upgrade. Not removed, since real users upgrading from a pre-v2.15.25 C#
+; install still need it.
 [InstallDelete]
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\ScanMaster.deps.json"

@@ -2600,12 +2600,61 @@ test suite green and confirmed stable across 3 repeated runs: 80/80 `scanmaster-
 177/177 `scanmaster-core` (up from 159), 4 unit + 3 integration `scanmaster-launcher` (new), 6 unit
 + 2 integration `scanmaster-updatehelper` (new).
 
-**Explicitly not yet done, flagged not silently skipped - the rest of Phase 7's original scope**:
-the Inno Setup installer script updates for the Rust build artifacts (`installer/ScanMaster.iss`
-and the `stage-paddle-models.ps1`/`stage-tessdata.ps1` staging scripts) haven't been touched yet -
-that's real `.iss`/PowerShell packaging work, a different kind of task from the Rust modules
-themselves, and depends on the eventual real WebView2-hosted main app binary actually existing in a
-shippable form (still Phase 0-in-progress per the plan's own status).
+### Phase 7 continued: installer scripts, done and verified with a real build + real launch
+
+**`build-release-rust.ps1` (new, repo root): a Rust-equivalent of `build-release.ps1`, done and
+verified with a real `cargo build --release` + real staged distribution.** Rather than fork
+`installer/ScanMaster.iss` into a parallel Rust-specific script, this new PowerShell script builds
+the same output SHAPE `ScanMaster.iss`/`AppPaths` already expect: it renames the 3 Rust binaries at
+staging time (`scanmaster-launcher.exe` -> `ScanMaster.exe`, `scanmaster-updatehelper.exe` ->
+`ScanMaster.UpdateHelper.exe`, `scanmaster-app.exe` -> `app\ScanMaster.exe`) to match the C#
+original's file-name convention exactly. `scanmaster-launcher`'s own `APP_EXE_NAME` constant was
+updated from `"scanmaster-app.exe"` to `"ScanMaster.exe"` to match (a real, deliberate naming
+decision, not an oversight - documented in the module's own doc comment) - re-verified all 7
+launcher tests (4 unit + 3 integration) still pass after the rename. `help\`/`CHANGELOG.md` staging
+reuses `build-release.ps1`'s own logic verbatim (content-format-agnostic). `tools\` staging
+deliberately reuses an existing `dist\ScanMaster\tools\` from a prior C# build when present (real,
+already-downloaded tessdata/dictionaries/languagetool/JRE - avoiding a wasteful ~1 GB re-download
+for every Rust build), falling back to the same `tools-src\`/`tools\` scaffolding
+`build-release.ps1` uses otherwise. Deliberately targets a SEPARATE `dist\ScanMaster-rust\`
+directory by default (not `dist\ScanMaster\` itself) so a developer's real existing C# build output
+is never destructively touched - `-DistDir` overrides this once the Rust app is what's actually
+being shipped.
+
+**Verified for real, not just "should work"**: ran `build-release-rust.ps1` for real (PowerShell 7
+required - Windows PowerShell 5.1 rejects the script's `#Requires -Version 7`, confirmed via a real
+attempt with `powershell.exe` before switching to `pwsh.exe`). A real, complete `cargo build
+--release` (all 3 binaries + `scanmaster-core`, ~4.5 minutes, no cached debug artifacts reused)
+produced a real, complete `dist\ScanMaster-rust\` tree with the exact expected file names, reusing
+70+ real staged asset folders from the existing C# `dist\ScanMaster\tools\`. Then a real smoke
+test: launched the staged `ScanMaster.exe` (with `SCANMASTER_LAUNCHER_NO_UI=1`), confirmed via both
+a real WMI parent-child process query AND a real running-process-by-path lookup that the launcher
+genuinely spawned `app\ScanMaster.exe` (not just claimed to), which stayed alive for the full 3-second
+observation window (no immediate crash) before being cleaned up.
+
+**`installer/ScanMaster.iss`: updated with real, honest documentation, deliberately NOT a
+functional rewrite.** Confirmed the file's own existing `[Files]`/`[Icons]`/`[Registry]` sections
+already reference exactly `ScanMaster.exe`/`ScanMaster.UpdateHelper.exe`/`app\*` - the same names
+`build-release-rust.ps1` now stages - so building the distribution shape to match the installer
+(rather than forking the installer to match a Rust-native naming scheme) meant the `.iss` needed
+zero functional changes, confirmed via `git diff` showing purely comment-only additions: a header
+note that either build script can produce `.iss`'s input, and a note on `[InstallDelete]` (the
+old C#-loose-DLL-cleanup section) explaining it's now vestigial-but-harmless for a from-scratch
+Rust install and is kept only for real upgrade-compatibility with pre-v2.15.25 C# installs, not
+removed. `package-portable-zip.ps1`/`stage-tessdata.ps1`/`stage-paddle-models.ps1` needed no changes
+at all - all three operate purely on the `dist\ScanMaster\` directory shape and real download
+manifests, entirely format-agnostic to what produced the binaries inside it.
+
+**Explicitly flagged, not silently glossed over**: `iscc` (the Inno Setup compiler) is not
+installed in this environment, so the `.iss` change could NOT be verified via a real compile - the
+diff was instead confirmed comment-only via `git diff` (structurally safe, but not the same as a
+real `iscc` syntax-check pass). This should be re-verified with a real `iscc` compile the next time
+this is touched on a machine that has Inno Setup installed. Also still open: a real Inno Setup
+INSTALL (not just a build-directory smoke test) of the Rust distribution hasn't been run, and the
+Rust `scanmaster-app` binary itself is still Phase-0-spike-stage, not yet a feature-complete
+replacement for the shipping C# app - this phase's packaging plumbing is real and verified, but
+shipping an actual Rust-based installer to users is still gated on the rest of this plan's earlier
+phases (the WebView2 editor migration, Phase 4/5/8's accessibility work) being complete.
 
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
