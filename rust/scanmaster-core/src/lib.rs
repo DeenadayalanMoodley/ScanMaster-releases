@@ -11,6 +11,7 @@ pub mod audio_effects;
 pub mod audio_export;
 pub mod addon_catalog;
 pub mod addon_models;
+pub mod ai;
 pub mod audio_resample;
 pub mod download_verify;
 pub mod html;

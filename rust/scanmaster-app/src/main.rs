@@ -26,6 +26,7 @@
 // `wait_for_async_operation`/`mpsc::recv()` calls.
 
 mod addon_manager;
+mod ai_providers;
 mod changelog_fetcher;
 mod chm;
 mod clip_store;

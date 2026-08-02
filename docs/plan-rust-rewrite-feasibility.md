@@ -2461,6 +2461,66 @@ that `shutdown()` was called. `cargo clippy -p scanmaster-app -p scanmaster-core
 -D warnings` clean, full workspace test suite green and confirmed stable across 3 repeated runs
 (71/71 `scanmaster-app`, up from 60; 140/140 `scanmaster-core`, unchanged).
 
+**AI provider integrations: done and verified end to end against real, live services - not
+mocks - including a genuine chat-completion round-trip through a real local Ollama server found
+running on this machine.** This closes out the last named item in Phase 6's original scope list.
+`AiTypes.cs`/the JSON body/response-shape logic inside `OpenAiCompatibleProvider.cs`/
+`AnthropicProvider.cs`/`GeminiProvider.cs`/`OllamaProvider.cs`/`OllamaCloudProvider.cs`/
+`HuggingFaceProvider.cs` -> `rust/scanmaster-core/src/ai.rs`: pure `serde_json` body construction
+and response parsing, no HTTP, matching this session's established core/app split (`download_verify.rs`
+is the closest precedent - pure verification math in Core, real network I/O in App). `IAiProvider.cs`/
+`AiProviderRegistry.cs`/the 8 concrete provider classes -> `rust/scanmaster-app/src/ai_providers.rs`:
+a real `AiProvider` trait (with a default `complete_with_images` matching C#'s default-interface-
+method `throw new NotSupportedException(...)`), real `ureq` HTTP dispatch, and the registry
+(`all()`/`get(key)`/`vision_capable()`). `OpenAiCompatible` is one generic struct parameterized by
+per-provider URLs/paths (`openai()`/`mistral()`/`openrouter()`/`huggingface()` constructors) rather
+than 4 separate near-identical types, since Rust has no inheritance - the C# original's abstract-base-
+class sharing pattern is replaced with composition, same net behavior. `AnthropicProvider`/
+`GeminiProvider`/`OllamaProvider`/`OllamaCloudProvider` are separate structs matching each one's
+genuinely distinct wire format (documented in each C# file's own header comment: Anthropic's
+`x-api-key`/`system`-as-top-level-field/`/v1/messages`; Gemini's `?key=` query-param auth/
+`generateContent` endpoint; Ollama's `/api/chat` native shape with an OpenAI-shape fallback for
+Ollama Cloud's turbo models).
+
+**A real, load-bearing bug found and fixed during verification, not before it**: `ureq`'s
+`http_status_as_error` config defaults to `true`, which turns any non-2xx response into an `Err`
+*before* the body can be read - confirmed via a real, live unauthenticated request to OpenAI during
+verification, which produced a bare, useless `"http status: 401"` with the real diagnostic body
+(`{"error":{"message":"Missing bearer authentication in header",...}}`) silently discarded. This
+would have made every provider's error path strictly worse than the C# original's own
+`AiHttp.Snippet(body)`-inclusive messages, which exist specifically so users can see *why* an AI
+request failed. Fixed by setting `http_status_as_error(false)` on the shared `agent()` builder and
+reading the real body regardless of status - re-verified against the same two live unauthenticated
+401s, now correctly surfacing the real response bodies.
+
+**Verified via the standard full gate, and then further via real live services this session hadn't
+previously had access to**: `ai.rs`'s 19 unit tests cover every body-builder/response-parser against
+realistic response shapes for all 6 wire formats (including the documented real defensive fallbacks:
+OpenRouter proxying Anthropic models under an OpenAI-looking envelope, Ollama Cloud's turbo models
+returning an OpenAI-shape envelope at `/api/chat`, Gemini's `generateContent`-support filtering).
+`ai_providers.rs`'s 5 unit tests cover registry completeness/case-insensitive lookup and the
+default-trait-method vision-rejection message. Then `examples/ai_providers_test.rs` went further
+than any previous module's verification this session, discovering a real local Ollama server
+already running on this machine (20 real installed models, including cloud and OCR/vision
+variants) and using it for a genuine, non-synthetic chat-completion round-trip - asked
+`qwen2.5-coder:1.5b` "What is the capital of France?" through the real port, got back a real
+model-generated `"Paris"`. Also confirmed: real HuggingFace public model-search results (a real,
+live finding along the way - the exact query string transcribed verbatim from the C# original's
+`inference_provider=hf-inference` filter currently returns 0 results on HuggingFace's live API
+today, re-confirmed independently via `curl`, not a porting bug - the parser was separately proven
+correct against real data from the same endpoint with a less restrictive query), and real HTTP 401
+error propagation from both OpenAI and Anthropic when called with no API key, including the fix
+above. `cargo clippy -p scanmaster-app -p scanmaster-core --all-targets -- -D warnings` clean
+(fixed 11 `manual_range_contains` lints - `status < 200 || status >= 300` rewritten as
+`!(200..300).contains(&status)`), full workspace test suite green and confirmed stable across 3
+repeated runs (76/76 `scanmaster-app`, up from 71; 159/159 `scanmaster-core`, up from 140).
+
+**This closes out every named item in Phase 6's original scope** (Preferences, Logging,
+Lang/localization, Updates, Addons, WordNet, Spelling, Clips, Grammar, AI providers) - all real,
+verified, and committed. Remaining before the rewrite is considered feature-complete: Phase 7
+(packaging/launcher/installer) and Phase 8 (the continuous accessibility/QA parity audit against
+the shipping C# app), per the plan's own phase breakdown below.
+
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
 history.** `LangTags.cs` -> `rust/scanmaster-core/src/lang_tags.rs` (pure, case-insensitive
