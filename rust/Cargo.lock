@@ -2932,6 +2932,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "unicode-normalization",
  "ureq",
  "webview2-com",
  "windows",

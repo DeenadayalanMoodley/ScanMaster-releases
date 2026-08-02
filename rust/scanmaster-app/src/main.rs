@@ -31,6 +31,8 @@ mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
 mod pandoc;
+mod piper_espeak;
+mod piper_inference;
 mod sapi5;
 mod scan_escl;
 mod scan_image;
