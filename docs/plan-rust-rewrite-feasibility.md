@@ -2330,6 +2330,69 @@ need this function to run on a background thread, since none of this session's `
 modules are async); wiring the Plugin Manager UI itself (this is the same "primitive ported,
 orchestration/UI deferred" pattern applied to every other engine this session).
 
+**WordNet (Dictionary tool query service): done and verified end to end against the real, full
+WordNet 3.x database checked into `tools/wordnet/dict` - not a synthetic file, not a mock.**
+`WordNetLookup.cs` -> `rust/scanmaster-core/src/wordnet.rs`, a direct, mechanical port: pure
+`std::fs`/byte-offset-seek file parsing with no OS/runtime dependency, so this lives in
+`scanmaster-core` alongside `logging.rs`/`preferences_db.rs`/`lexicon_data.rs` (the same "portable
+`std::fs` I/O is acceptable in Core" precedent those modules already established). `Pos`/`Sense`/
+`WordEntry` mirror the C# records field-for-field; `WordNetLookup::new(dict_dir)` only considers
+the directory valid if `index.noun` is actually present (matching the C# original's own
+availability check), and lazily builds an in-memory lemma index (`OnceLock<Mutex<LemmaIndex>>`,
+`LemmaIndex = HashMap<String, Vec<(Pos, u64)>>` - the offset list per lemma, across all 4
+parts-of-speech index files) on first real lookup rather than eagerly at construction, same laziness
+as the C# original's `EnsureIndex`. `read_sense`/`read_first_word`/`read_sense_line` replicate the
+real WordNet synset-line grammar exactly: hex `w_cnt` parsing, pointer-symbol resolution (`!`
+antonym, `@`/`@i` hypernym, `~`/`~i` hyponym, `&` similar-to folded into synonyms), and the
+gloss-vs-examples split on `;` with quote-stripping.
+
+**Verified twice**: 5 unit tests against a small, hand-built-but-byte-accurate WordNet-format
+fixture (a real two-synset "car"/"sedan" index+data file pair, with a real cross-synset hyponym
+pointer whose target byte offset is computed from the actual written bytes rather than guessed -
+confirmed necessary the hard way, see below) covering synonym/hyponym/definition/example
+extraction, case-insensitivity, and an unknown-word `None` result. Then a second, real pass via
+`examples/wordnet_test.rs` against the actual ~30 MB WordNet database already checked into the repo
+(`tools/wordnet/dict`) - not the small fixture - confirming `lookup("car")` returns 5 real senses
+whose first noun definition and gloss text match this module's own doc-comment example verbatim,
+real hyponyms (`ambulance`, `beach wagon`, `bus`, `cab`, `compact`, ...), `lookup("good")` returning
+27 real senses with a real antonym (`bad`), `lookup("run")` resolving a real verb sense among its 57,
+and a nonsense word correctly returning `None`.
+
+**Two real, honest test-authoring mistakes caught by the test run itself, not by inspection - both
+in the test fixture, not the ported logic**: (1) the fixture's hyponym pointer initially hardcoded a
+literal `"00000060"` byte offset that didn't actually match where the real `sedan` synset line ended
+up in the written file - the pointer resolved to garbage and silently returned no hyponym (matching
+the C# original's own "one malformed synset shouldn't break the whole lookup" swallow-and-skip
+behavior, which is *correct* production behavior but meant the test bug looked like a lookup
+failure rather than an obviously-wrong offset). Fixed by computing the real offset from the actual
+written bytes (exploiting that the offset field is always zero-padded to a fixed 8-digit width, so a
+placeholder of the same width doesn't change the line's own length - one pass, not circular, not
+guessed). (2) the fixture's gloss deliberately included two `;`-separated clauses to mimic a real
+WordNet gloss, and the test's *expected* value assumed only the quoted final clause becomes an
+"example" - but the real, correctly-ported algorithm (matching `WordNetLookup.cs`'s own
+`ReadSense`) treats every `;`-separated segment after the first as an example, quotes stripped or
+not. The ported code was right; the test's assumption was wrong - fixed by simplifying the fixture
+gloss to the unambiguous one-semicolon shape real WordNet glosses actually use for this pattern
+("definition; \"example\""), not by loosening the assertion.
+
+**A real, separate test-isolation bug also caught and fixed, unrelated to WordNet's own logic**:
+the fixture-building tests all built their fixture directory from `std::process::id()` alone -
+since all of `cargo test`'s tests in one binary share one process ID, every fixture-based test
+raced on the exact same temp directory (one test's `remove_dir_all` cleanup could delete files
+while a concurrently-running test was still reading them), producing an intermittent, non-
+deterministic failure only visible when running the *full* suite (`cargo test --workspace`), not
+when running any single failing test in isolation - confirmed by re-running the full suite 3
+times consecutively with zero failures after the fix, specifically because the first "fixed"
+version passed once by luck and needed to be proven stable, not just re-run once. Fixed by giving
+each fixture-building test its own named subdirectory.
+
+**Verified via the standard full gate**: `cargo clippy -p scanmaster-app -p scanmaster-core
+--all-targets -- -D warnings` clean (also caught and fixed two real lint issues along the way - a
+`type_complexity` warning on the nested `OnceLock<Mutex<HashMap<...>>>` field, fixed via a
+`LemmaIndex` type alias, and a `doc_lazy_continuation` warning on an unindented doc-comment
+continuation line), full workspace test suite green and confirmed stable across repeated runs
+(53/53 `scanmaster-app`, 140/140 `scanmaster-core`, up from 135).
+
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
 history.** `LangTags.cs` -> `rust/scanmaster-core/src/lang_tags.rs` (pure, case-insensitive

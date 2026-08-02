@@ -27,6 +27,7 @@ pub mod smdx;
 pub mod speech;
 pub mod supertonic;
 pub mod text;
+pub mod wordnet;
 pub mod xmltree;
 
 pub use dom::*;
