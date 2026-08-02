@@ -1922,7 +1922,7 @@ DTWAIN/eSCL's hardware-dependent halves.
 
 **Explicitly not yet done, flagged not silently skipped**: word/sentence-boundary events (SAPI
 notification requires a window-message or callback sink, real work beyond this spike-level port),
-the Supertonic ONNX engine, WASAPI output routing/effects chain, and audio export.
+WASAPI output routing/effects chain, and audio export.
 
 **Progress: WinRT neural-voice TTS, real and verified (`rust/scanmaster-app/src/winrt_tts.rs`).**
 Direct `windows-rs` WinRT projection for `Windows.Media.SpeechSynthesis` (features
@@ -2064,6 +2064,54 @@ the model's real 24kHz output rate. The ONNX model's actual reported I/O signatu
 espeak-ng out-of-vocabulary fallback, matching the C# original's own documented scope cut; word/
 sentence-boundary timing and the `KokoroEngine.cs`-level chunking/playback orchestration, same
 category of "primitive ported, playback layer deferred" as SAPI5/WinRT/Piper.
+
+**Progress: Supertonic neural TTS, real and verified end to end - the most structurally complex
+engine in Phase 5 (4 chained ONNX models with an iterative diffusion-denoising loop, vs. Piper/
+Kokoro's single-model inference)** (`rust/scanmaster-core/src/supertonic.rs`:
+text preprocessing/normalization, sentence/paragraph chunking, voice-style + config JSON parsing,
+the unicode-codepoint text indexer; `rust/scanmaster-app/src/supertonic_inference.rs`: the 4
+`ort::Session`s - duration predictor, text encoder, vector estimator, vocoder - plus the
+iterative-denoising loop). Direct port of the non-ONNX-Session parts of
+`ScanMaster.Core/Speech/SupertonicInference.cs` (itself a port of Supertone Inc.'s MIT-licensed
+`csharp` reference implementation), split per the same OS-dependent/pure rule as Piper/Kokoro.
+Ported: NFKD normalization, emoji stripping (real Unicode range tables, not a library), smart-quote/
+dash/symbol substitution, the `<lang>text</lang>` wrapping convention, sentence/paragraph-aware text
+chunking with abbreviation-aware sentence-boundary detection (`Mr.`/`Dr.`/`etc.` don't count as
+sentence ends), the NPZ-adjacent `.npy`-free unicode-codepoint indexer (a flat 65,536-entry
+BMP-codepoint -> token-id table), voice-style JSON parsing (3D-array flattening to row-major
+tensors), and the real 4-stage inference pipeline (duration prediction -> text encoding -> Box-Muller
+Gaussian latent sampling + iterative denoising -> vocoding), scoped to batch-size-1 throughout (the
+only path `SupertonicEngine.cs` actually exercises - the C# original's batch-N generality is real
+but unused code, not carried forward as unnecessary surface).
+
+**A second real regex-engine limitation found, on top of Kokoro's - both fixed the same way**:
+Supertonic's sentence-boundary regex uses variable-length negative lookbehind
+(`(?<!Mr\.|Mrs\.|...)(?<!\b[A-Z]\.)(?<=[.!?])\s+`), which the plain `regex` crate rejects outright
+- `fancy-regex` (already added for Kokoro) handles it directly, including its
+explicitly-advertised `variable-lookbehinds` feature, verified against a real `"Mr. Smith. How are
+you?"` test string before trusting it in production code.
+
+**All 4 ONNX models' real I/O signatures verified against the actual downloaded files before
+writing `supertonic_inference.rs`**, not assumed from the C# comment: `duration_predictor`
+(`text_ids`/`style_dp`/`text_mask` -> `duration`), `text_encoder` (`text_ids`/`style_ttl`/
+`text_mask` -> `text_emb`), `vector_estimator` (`noisy_latent`/`text_emb`/`style_ttl`/
+`latent_mask`/`text_mask`/`current_step`/`total_step` -> `denoised_latent`), `vocoder` (`latent` ->
+`wav_tts`) - all matched exactly, and the `vector_estimator`'s real 144-channel latent dimension
+independently confirmed the config's `latent_dim (24) * chunk_compress_factor (6) = 144`
+derivation is correct, not just plausible.
+
+**Verified against real downloaded assets from this project's own GitHub release mirror**
+(`ScanMaster-releases`, the same one `AddonCatalog.cs`'s `BuildSupertonic()` downloads from) -
+`duration_predictor.onnx` (3.7 MB), `text_encoder.onnx` (36.4 MB), `vector_estimator.onnx`
+(256.5 MB), `vocoder.onnx` (101.4 MB), `tts.json`, `unicode_indexer.json`, and a real voice style
+(`F1.json`) - `examples/supertonic_engine_test.rs` runs the complete real pipeline: real
+preprocessing, real duration prediction, real text encoding, 8 real iterative-denoising steps
+through the vector estimator, and real vocoding, producing 153,600 samples (3.48s at the model's
+real 44,100 Hz output rate) of genuinely RIFF/WAVE-tagged 16-bit PCM audio for a real test
+sentence - verified byte-for-byte (`RIFF`/`WAVE` tags, `44100` Hz sample-rate field). The
+model-predicted duration (3.34s) and the actual sample-derived duration (3.48s) differ slightly, a
+real and expected discrepancy from latent-length quantization to chunk-size boundaries, not a bug
+- confirmed by reading `SampleNoisyLatent`'s own chunk-rounding math, not dismissed as noise.
 
 1. SAPI5 and WinRT neural voices via `windows-rs` COM/WinRT bindings.
 2. Piper (espeak-ng FFI plus `ort`) and Kokoro/Supertonic (`ort` ONNX Runtime) engines.

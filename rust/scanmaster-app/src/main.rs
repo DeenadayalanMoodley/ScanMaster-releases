@@ -38,6 +38,7 @@ mod sapi5;
 mod scan_escl;
 mod scan_image;
 mod scan_wia;
+mod supertonic_inference;
 mod winrt_tts;
 
 use std::cell::RefCell;

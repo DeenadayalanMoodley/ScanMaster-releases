@@ -2954,6 +2954,7 @@ dependencies = [
  "oar-ocr",
  "ort",
  "quick-xml",
+ "rand 0.9.5",
  "scanmaster-core",
  "serde",
  "serde_json",
@@ -2979,6 +2980,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "zip",
 ]
 

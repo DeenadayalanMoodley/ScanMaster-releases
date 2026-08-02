@@ -17,6 +17,7 @@ pub mod prosemirror;
 pub mod rtf;
 pub mod smdx;
 pub mod speech;
+pub mod supertonic;
 pub mod text;
 pub mod xmltree;
 
