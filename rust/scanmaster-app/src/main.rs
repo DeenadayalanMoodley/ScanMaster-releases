@@ -42,6 +42,7 @@ mod sapi5;
 mod scan_escl;
 mod scan_image;
 mod scan_wia;
+mod spell_checker;
 mod supertonic_inference;
 mod update_checker;
 mod wasapi_output;

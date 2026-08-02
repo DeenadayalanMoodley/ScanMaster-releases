@@ -2393,6 +2393,40 @@ each fixture-building test its own named subdirectory.
 continuation line), full workspace test suite green and confirmed stable across repeated runs
 (53/53 `scanmaster-app`, 140/140 `scanmaster-core`, up from 135).
 
+**Spelling (Hunspell-format spell check): done and verified end to end against the real Hunspell
+dictionaries already checked into `tools/dictionaries/<lang>/`.** `SpellChecker.cs` ->
+`rust/scanmaster-app/src/spell_checker.rs`, via the `zspell` crate (pure Rust, Hunspell-`.aff`/
+`.dic`-format-compatible - no FFI, unlike the C# original's managed `WeCantSpell.Hunspell`
+dependency) instead of hand-writing an affix-rule engine. This is real third-party
+dictionary-engine wiring, not a pure/portable algorithm of its own, so - matching the placement
+already used for `piper_inference.rs`/`kokoro_inference.rs` - it lives in `scanmaster-app`.
+`resolve_files`/`candidate_names` are direct, mechanical ports of `ResolveFiles`/`CandidateNames`:
+the same hyphen/underscore-tolerant folder+stem matching, the same "any `.aff`/`.dic` pair in the
+folder" fallback, and the same base-subtag-to-installed-regional-variant fallback (a bare `"en"`
+request picks the first installed `en-*` folder in sorted order) preserved exactly.
+
+**One real API gap found and worked around deliberately, not glossed over**: `zspell::Dictionary`
+has no post-build mutation method (unlike `WeCantSpell.Hunspell`'s `WordList.Add`), so
+`SpellChecker::add_word` (the session/"Ignore All"-style dictionary) is tracked as a separate
+`HashSet<String>` field checked first by `check`, rather than truly injected into the underlying
+dictionary - functionally equivalent for this use case (session words check as correct), but
+worth being explicit that it's a workaround for a real library gap, not the same mechanism as the
+C# original.
+
+**Verified via the standard full gate, twice over**: 7 unit tests (candidate-name generation
+including the regional-fallback ordering, real `.aff`/`.dic` pair resolution for both the
+same-stem and LibreOffice-style hyphen-folder/underscore-stem cases, graceful degradation when no
+dictionary is installed, and the session-word workaround). Then `examples/spell_checker_test.rs`
+against the real, full `en-US` Hunspell dictionary already in the repo - not a synthetic fixture:
+real correctly-spelled words pass, real misspellings (`"helllo"`, `"recieve"`) are correctly
+flagged, real Hunspell-generated suggestions for `"helllo"` include `"hello"`, the bare `"en"` tag
+correctly falls back to the installed `en-US` dictionary, and an unknown language degrades
+gracefully (treats everything as correctly spelled, matching the C# original's own contract).
+`cargo clippy -p scanmaster-app -p scanmaster-core --all-targets -- -D warnings` clean (fixed one
+more `doc_lazy_continuation` lint - the module doc's first sentence originally ended in a
+markdown-list-triggering `-`), full workspace test suite green and confirmed stable across 3
+repeated runs (60/60 `scanmaster-app`, up from 53; 140/140 `scanmaster-core`, unchanged).
+
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
 history.** `LangTags.cs` -> `rust/scanmaster-core/src/lang_tags.rs` (pure, case-insensitive

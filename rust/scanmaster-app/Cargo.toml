@@ -33,3 +33,4 @@ unicode-normalization = "0.1"
 rand = "0.9"
 rusqlite = { version = "0.40", features = ["bundled"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
+zspell = { version = "0.5.5", features = ["unstable-suggestions"] }
