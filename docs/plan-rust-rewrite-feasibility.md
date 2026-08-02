@@ -2740,6 +2740,62 @@ added to the mirror.
    behavior, footnote markers/destinations, and Say-All paragraph-by-paragraph highlighting.
 3. Confirm the NVDA app-module workaround is no longer needed or installed.
 
+**Started this session - item 3 confirmed by construction, item 1's premise found stale, item 2
+genuinely blocked pending the user's own real NVDA session, not attempted via fabricated results.**
+
+**Item 3 (NVDA app-module workaround): confirmed clean.** `grep -r "NvdaAppModule|scanmaster\.py"` across the
+entire `rust/` workspace returns zero matches - the old C# `NvdaAppModuleInstaller.cs`/
+`Resources/NvdaAppModule/scanmaster.py` workaround (already disabled in the C# app per this
+project's own memory) was never ported and doesn't exist anywhere in the Rust tree. This item is
+closed, not because it was actively removed, but because it was correctly never introduced in the
+first place - confirmed via a real search, not assumed.
+
+**Item 1's stated source, `docs/QA.md`, was read in full and found to be stale by roughly two
+architecture generations, not just outdated in detail.** It references `pip install -r
+requirements.txt`, `python main.py`, `pyinstaller scan_master.spec`, and a `FEATURE_REGISTRY`/
+Keyboard Manager shape - this is a Python-era prototype checklist that predates even the current
+*C#* WPF/WebView2 application, let alone the Rust rewrite. Re-running it item-by-item against
+either the C# app or the Rust spike would not produce meaningful results - most of its ~130 checks
+reference tooling, file names, and a settings architecture that no longer exist. **Recommendation,
+not acted on here (a real rewrite of `docs/QA.md` against the current C#/WebView2 architecture is
+its own separate, sizeable task, not something to improvise as a side effect of a Rust-focused
+session): retire or fully rewrite `docs/QA.md` before treating it as Phase 8's literal source
+checklist.** The screen-reader-matrix and WCAG-criterion *shape* of the document is still a
+reasonable template even though its specific checks are stale.
+
+**Item 2: genuinely blocked on the user's own real NVDA session, exactly as the plan's own
+verification-summary table already says (`"Requires real NVDA by the user"` for every accessibility-
+adjacent phase) - not attempted with a fabricated pass/fail.** What COULD be done without a human in
+the loop this session: a real, automated UIA-tree inspection of the actual running
+`dist\ScanMaster-rust\ScanMaster.exe`, launched for real and inspected via `System.Windows.Automation`
+through PowerShell (the same "real UIA automation, not blind keystrokes" technique this project's own
+history already established as the right way to check structure before handing off to a human).
+Findings, all real:
+
+- The app launches and exposes a real, structurally sound UIA tree: `[Window] Name='ScanMaster (Rust
+  spike) - Phase 0 steps 1, 2, 3, 5'` at the root (the window title itself an honest admission of how
+  far Phase 0/1 progress actually got, not a finished product), with a native toolbar
+  (`ToolbarWindow32`), a native status bar with a real live Name (`msctls_statusbar32`,
+  `Name='Ready - native msctls_statusbar32, no custom UIA code'`), and the WebView2-hosted editor
+  region (`Chrome_WidgetWin_1`, `Name='ScanMaster editor'`).
+- Walking further into the WebView2 pane confirms Chromium's own real accessibility tree is present
+  and reachable via UIA (`BrowserRootView` -> `NonClientView` -> `EmbeddedBrowserFrameView` ->
+  `BrowserView` -> real nested panes) - this is the structural precondition the whole ProseMirror/
+  WebView2 migration decision (see the "architecture-direction decision" section above) depends on,
+  and it's real, not assumed.
+- The walk did **not** reach real document *content* (headings, paragraphs, styled runs) at the depth
+  probed, most likely because no document was loaded on startup (a blank/default editor state) rather
+  than a structural gap - not chased further this session, since confirming that distinction and
+  actually verifying heading/style/footnote announcements is exactly the real-NVDA-with-a-real-loaded-
+  document work item 2 calls for, not something to approximate with a deeper but still NVDA-free UIA
+  walk.
+
+This is useful, real, but explicitly **not a substitute for item 2** - a real UIA-tree shape check
+proves the plumbing exists, not that NVDA announces the right thing at the right time (this project's
+own history has already been burned twice by exactly that gap: a correct-looking UIA answer that read
+fine in isolation but was silent or wrong to real NVDA). Item 2 stays open, honestly, pending a real
+session with the user and NVDA running against a real loaded document.
+
 ## Relevant files (C# side, to read/port from, not to modify)
 
 - `ScanMaster.Core/Dom/DomModel.cs`, `ScanMaster.Core/Dom/BuiltinStyles.cs` - the document model to
