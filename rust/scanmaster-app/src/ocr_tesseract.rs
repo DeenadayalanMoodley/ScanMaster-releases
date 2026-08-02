@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(result.words.len(), 3);
         assert_eq!(result.words[0].text, "The");
         assert_eq!(result.words[0].bounds, (27.0, 47.0, 62.0, 27.0));
-        assert!((result.words[0].confidence - 0.96888397).abs() < 1e-4);
+        assert!((result.words[0].confidence - 0.968_884).abs() < 1e-4);
         assert_eq!(result.text, "The quick\n1234567890");
     }
 

@@ -1892,6 +1892,39 @@ level for each subsystem.
 
 ### Phase 5: Speech/TTS and audio export (independent of Phase 3/4, depends on the Phase 1 shell for UI)
 
+**Progress: SAPI5 TTS, real and verified (`rust/scanmaster-app/src/sapi5.rs`).** Direct `windows-rs`
+COM bindings to `ISpVoice`/`ISpObjectTokenCategory`/`ISpObjectToken` (feature `Win32_Media_Speech`),
+in place of .NET's `System.Speech.Synthesis` wrapper the C# `Sapi5Engine` uses. Ported: real voice
+enumeration (`list_voices()`, walking the live `SPCAT_VOICES` registry category), voice selection by
+token ID, rate (-10..+10 SAPI scale, same as the C# original, no remapping needed), volume (0..100),
+blocking speech (`speak_blocking`), async speech with `WaitUntilDone`, and `stop()` (SAPI has no
+dedicated stop method - the documented technique, matching what real SAPI hosts including WordPad-
+class apps use, is an empty `Speak` call with `SPF_PURGEBEFORESPEAK`, which flushes the queue without
+speaking anything new).
+
+**A real, non-obvious API gap found via direct source inspection, not assumed**: `windows-rs`'s
+generated `Win32_Media_Speech` bindings expose only the COM interfaces - free SAPI helper functions
+such as `SpGetTokenFromId` are not present in the win32metadata this crate generates from (confirmed
+by grepping the crate's own generated source for every top-level `fn` in that module and finding
+none), so "select a voice by its token ID string" can't use the single documented helper function the
+C#/native-C++ world would reach for. Worked around by doing what `list_voices()` already does anyway
+- walk the real `SPCAT_VOICES` enumeration and match on `GetId()` - rather than guessing at an
+alternate function name or giving up on ID-based selection.
+
+**Verified for real, not just "compiles"**: `examples/sapi5_test.rs` runs against this machine's
+actual installed voice set - 320 real tokens (not a mock list), including the stock `Microsoft
+Zira`/`Microsoft David` Desktop voices and a large set of real third-party "Online (Natural)" voices
+already installed here. Selected a real voice by its actual token ID, set rate/volume, and ran all
+three speech modes (blocking, async+`WaitUntilDone`, and stop-mid-utterance) - every COM call
+completed without error. What this sandbox genuinely cannot verify is that audio was audibly
+produced (no speaker/mic hardware reachable here) - the same honest limitation already documented for
+DTWAIN/eSCL's hardware-dependent halves.
+
+**Explicitly not yet done, flagged not silently skipped**: word/sentence-boundary events (SAPI
+notification requires a window-message or callback sink, real work beyond this spike-level port),
+WinRT neural voices, Piper/Kokoro/Supertonic ONNX engines, WASAPI output routing/effects chain, and
+audio export.
+
 1. SAPI5 and WinRT neural voices via `windows-rs` COM/WinRT bindings.
 2. Piper (espeak-ng FFI plus `ort`) and Kokoro/Supertonic (`ort` ONNX Runtime) engines.
 3. Audio output/device routing via WASAPI (`windows-rs` or `cpal`), the effects chain, and audio
