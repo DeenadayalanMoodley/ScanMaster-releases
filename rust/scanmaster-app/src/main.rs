@@ -49,6 +49,7 @@ mod scan_wia;
 mod spell_checker;
 mod supertonic_inference;
 mod update_checker;
+mod update_installer;
 mod wasapi_output;
 mod winrt_tts;
 

@@ -37,6 +37,26 @@ pub fn parse_manifest(json: &str) -> Result<Manifest, String> {
     })
 }
 
+/// Serializes a `Manifest` to the exact JSON shape `parse_manifest` reads -
+/// the write side, used by `scanmaster-app::update_installer` when writing
+/// a real manifest for `scanmaster-updatehelper` to consume, matching
+/// `UpdateInstaller.cs`'s own anonymous-object `JsonSerializer.Serialize`
+/// call.
+pub fn manifest_to_json(m: &Manifest) -> String {
+    serde_json::json!({
+        "sourceZip": path_to_json_string(&m.source_zip),
+        "targetRoot": path_to_json_string(&m.target_root),
+        "restartExe": path_to_json_string(&m.restart_exe),
+        "pid": m.pid,
+        "version": m.version,
+    })
+    .to_string()
+}
+
+fn path_to_json_string(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
 /// Direct port of `Program.IsUserDataPath`: paths whose CONTENT must never
 /// be overwritten by an update if a local copy already exists (user
 /// preferences DB, downloaded language packs, log files, the portable
@@ -90,6 +110,26 @@ mod tests {
         assert_eq!(m.pid, 12345);
         assert_eq!(m.version, "2.16.0");
         assert_eq!(m.target_root, PathBuf::from("C:\\ScanMaster"));
+    }
+
+    #[test]
+    fn manifest_to_json_then_parse_manifest_round_trips() {
+        let original = Manifest { source_zip: PathBuf::from(r"C:\Update\ScanMaster-portable-2.16.0.zip"), target_root: PathBuf::from(r"C:\ScanMaster"), restart_exe: PathBuf::from(r"C:\ScanMaster\ScanMaster.exe"), pid: 54321, version: "2.16.0".to_string() };
+        let json = manifest_to_json(&original);
+        let parsed = parse_manifest(&json).unwrap();
+        assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn manifest_to_json_produces_the_exact_field_names_the_c_sharp_original_used() {
+        let m = Manifest { source_zip: PathBuf::from("a.zip"), target_root: PathBuf::from("root"), restart_exe: PathBuf::from("restart.exe"), pid: 1, version: "1.0".to_string() };
+        let json = manifest_to_json(&m);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("sourceZip").is_some());
+        assert!(value.get("targetRoot").is_some());
+        assert!(value.get("restartExe").is_some());
+        assert!(value.get("pid").is_some());
+        assert!(value.get("version").is_some());
     }
 
     #[test]

@@ -140,14 +140,26 @@ fn download_file(url: &str, dest_path: &Path, pinned_sha256: Option<&str>, user_
         std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).build().into();
+    // `accept_encoding(None)` disables ureq's default automatic gzip
+    // negotiation. Real root cause confirmed via a real request during this
+    // session's `update_installer.rs` work: with the default enabled, a
+    // server response that a plain `curl` confirms DOES carry a real
+    // `Content-Length` header still made `Body::content_length()` return
+    // `None`, exactly matching that method's own documented behavior
+    // ("after transparent decompression, the original Content-Length no
+    // longer reflects the actual body size, so we return None"). Also
+    // switched `.headers().get("content-length")` (which never worked
+    // right for this, decompressing or not - it reads the generic header
+    // map, not the framing ureq actually used) to the real, documented
+    // `Body::content_length()` accessor.
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).accept_encoding(ureq::config::AutoHeaderValue::None).build().into();
     let mut response = agent
         .get(url)
         .header("User-Agent", user_agent)
         .call()
         .map_err(|e| format!("download failed for {url}: {e}"))?;
 
-    let content_length: Option<u64> = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
+    let content_length = response.body().content_length();
 
     let etag_values: Vec<String> = response
         .headers()

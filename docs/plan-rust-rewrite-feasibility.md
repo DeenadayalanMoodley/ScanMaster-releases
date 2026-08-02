@@ -2281,6 +2281,54 @@ download-and-run-the-installer orchestration - the check/fetch primitives below 
 install step isn't), and the remaining Phase 6 items below (Spelling/WordNet, Grammar/Clips, AI
 providers).
 
+**Update (later session): `UpdateInstaller.cs` is now done too, verified end to end including a
+real, genuine bug found via that verification.** `UpdateInstaller.cs` -> `rust/scanmaster-app/src/
+update_installer.rs`: `run_installed` (download the Setup exe, launch it with `/SILENT
+/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`, fire-and-forget) and `run_portable` (download the zip,
+write a manifest via the new `scanmaster_core::update_swap::manifest_to_json` - the write-side
+symmetric partner to `parse_manifest`, which `scanmaster-updatehelper` already reads - copy the
+helper to `%TEMP%` since it can't overwrite its own running exe, spawn it) are both direct,
+mechanical ports. `download_with_progress` reuses the streamed-download-with-progress shape already
+established by `addon_manager.rs`'s `download_file`.
+
+**A real, load-bearing bug found via real verification, not shipped**: the first version's progress
+reporting relied on `response.headers().get("content-length")`, which a real download against the
+live mirror repo showed silently returning `None` even when the server genuinely sends a
+`Content-Length` header (independently confirmed via `curl -I` on the same URL). Root cause,
+confirmed by reading `ureq`'s own `Body::content_length()` doc comment: ureq's default automatic
+gzip negotiation (`Accept-Encoding`) means the server may respond compressed/chunked, and
+`content_length()` deliberately returns `None` after transparent decompression since the original
+header no longer reflects the real body size - genuine, documented behavior, not a bug in ureq
+itself. Fixed by (a) switching to the real, documented `Body::content_length()` accessor instead of
+manually parsing the header map, and (b) disabling automatic gzip via
+`accept_encoding(AutoHeaderValue::None)` so the server sends an uncompressed response with a real,
+preserved `Content-Length` - re-verified via a real download reaching `content_length() ==
+Some(603)` for the same real 603-byte file that previously returned `None`.
+
+**The exact same latent bug was found to already be silently present in `addon_manager.rs`'s own
+`download_file`, shipped earlier this session** - its byte-count completeness check
+(`if let Some(expected) = content_length`) was a real, silent no-op the whole time, since the same
+wrong header-map lookup always returned `None`, meaning a truncated/incomplete addon download would
+never have been caught. Fixed the same way (real `Body::content_length()` accessor +
+`accept_encoding(None)`), re-verified via the existing `addon_manager_test.rs`/unit tests, both
+still passing with the fix - a real regression silently closed by discovering it in a different
+module, not something that would have been caught without this session's own "verify for real"
+discipline.
+
+**Verified via the standard full gate, plus a genuine multi-process real end-to-end chain**: 5 new
+unit tests (`run` returning `Ok(false)` cleanly when a URL is absent in either mode, a real error
+when the update helper exe is missing, a real download against the live mirror repo confirming
+progress genuinely reaches ~1.0, and a real 404 correctly leaving no partial file behind). Then
+`examples/update_installer_test.rs` exercises the real, full portable-mode chain: a real download,
+a real manifest written to a real staging directory (content-verified), and a real spawn of the
+actual, already-built `scanmaster-updatehelper.exe` - which (correctly, not a failure) reported a
+real error and rolled back, since the stand-in "zip" used for this test is a real downloaded file
+but not a real ZIP archive; `scanmaster-updatehelper`'s own existing real-zip tests already prove the
+swap itself works, so this deliberately wasn't re-proven here with a fake archive. `cargo clippy
+--workspace --all-targets -- -D warnings` clean, full workspace test suite green and confirmed
+stable across 3 repeated runs (85/85 `scanmaster-app`, up from 80; 179/179 `scanmaster-core`, up
+from 177).
+
 **Addons (speech engine/voice downloader): done and verified end to end against the real, live
 mirror repo - not a mock.** `AddonModels.cs` -> `rust/scanmaster-core/src/addon_models.rs` (pure
 data: `AddonCategory`, `AddonStatus`, `AddonFile`, `AddonDescriptor`, unchanged shape).
