@@ -12,6 +12,7 @@ pub mod audio_export;
 pub mod audio_resample;
 pub mod html;
 pub mod kokoro;
+pub mod lang_tags;
 pub mod logging;
 pub mod markdown;
 pub mod ocr;

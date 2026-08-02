@@ -2276,9 +2276,40 @@ formatted from actual `std::error::Error` implementations (not synthetic strings
 `TimeScope` that sleeps a genuine 20ms and confirms the logged duration reflects real elapsed wall-
 clock time, not a hardcoded placeholder.
 
-**Explicitly not yet done, flagged not silently skipped**: Updates (`reqwest`-based update
-checker/downloader), Lang/localization, and the remaining Phase 6 items below (Spelling/WordNet,
-Grammar/Clips, AI providers, Addons).
+**Explicitly not yet done, flagged not silently skipped**: `UpdateInstaller.cs` (the actual
+download-and-run-the-installer orchestration - the check/fetch primitives below are ported, the
+install step isn't), and the remaining Phase 6 items below (Spelling/WordNet, Grammar/Clips, AI
+providers, Addons).
+
+**Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
+verified end to end - the update checker against this project's actual live GitHub release
+history.** `LangTags.cs` -> `rust/scanmaster-core/src/lang_tags.rs` (pure, case-insensitive
+BCP-47/LanguageTool tag mapping, unchanged logic). `UpdateChecker.cs` ->
+`rust/scanmaster-app/src/update_checker.rs` and `ChangelogFetcher.cs` ->
+`rust/scanmaster-app/src/changelog_fetcher.rs`, both via `ureq` (already established for
+`scan_escl.rs`) instead of `HttpClient` - real network calls, so both live in `scanmaster-app`
+alongside the other OS/runtime-touching modules. `UpdateChecker`'s own `Version`-padding fix (the
+real v2.15.10 bug where `"2.15.10"` compared less-than `"2.15.10.0"`, silently suppressing
+equal-version updates) is preserved exactly via `SimpleVersion::parse`'s zero-padding to 4
+components.
+
+**Verified against this project's own real, live release history, not a mock server**:
+`examples/update_checker_test.rs` calls the actual `DeenadayalanMoodley/ScanMaster-releases` GitHub API
+with a deliberately ancient current-version, and gets back real, current production data - tag
+`v2.21.6`, real release notes text, and real `ScanMasterSetup-2.21.6.exe`/
+`ScanMaster-portable-2.21.6.zip` download URLs matching this project's actual release history.
+
+**A real, honest finding along the way for `ChangelogFetcher`, not papered over**:
+`examples/changelog_fetcher_test.rs` found that `ChangelogFetcher.URL` (`raw.githubusercontent.com`
+against `DeenadayalanMoodley/ScanMaster-releases`, the private main source repo) genuinely 404s for anonymous
+requests - confirmed independently with a plain `curl` outside this program too, not just this one
+HTTP client - the exact same private-repo access limitation `UpdateChecker.cs`'s own C# comment
+already documents for the releases API, just never written down for this second module in the C#
+original. Since there's no changelog file in the public mirror repo either to substitute, the real,
+honestly-verifiable behavior here is the failure path: confirmed `fetch()` returns `None` cleanly
+on a genuine HTTP failure, without panicking and without leaving a corrupt or empty file behind in
+the cache directory - a real network-failure contract, verified against a real failure, not a
+simulated one.
 
 1. Preferences (`rusqlite`), Updates (`reqwest`), Logging (`tracing`), Lang/localization.
 2. Spelling (`zspell` or hunspell FFI) plus WordNet definitions.

@@ -25,6 +25,7 @@
 // full threading-model reasoning) instead of the earlier steps' blocking
 // `wait_for_async_operation`/`mpsc::recv()` calls.
 
+mod changelog_fetcher;
 mod chm;
 mod editor_bridge;
 mod ffmpeg;
@@ -41,6 +42,7 @@ mod scan_escl;
 mod scan_image;
 mod scan_wia;
 mod supertonic_inference;
+mod update_checker;
 mod wasapi_output;
 mod winrt_tts;
 
