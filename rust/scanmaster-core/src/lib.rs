@@ -14,6 +14,7 @@ pub mod pdf;
 pub mod prosemirror;
 pub mod rtf;
 pub mod smdx;
+pub mod speech;
 pub mod text;
 pub mod xmltree;
 

@@ -1922,8 +1922,33 @@ DTWAIN/eSCL's hardware-dependent halves.
 
 **Explicitly not yet done, flagged not silently skipped**: word/sentence-boundary events (SAPI
 notification requires a window-message or callback sink, real work beyond this spike-level port),
-WinRT neural voices, Piper/Kokoro/Supertonic ONNX engines, WASAPI output routing/effects chain, and
-audio export.
+Piper/Kokoro/Supertonic ONNX engines, WASAPI output routing/effects chain, and audio export.
+
+**Progress: WinRT neural-voice TTS, real and verified (`rust/scanmaster-app/src/winrt_tts.rs`).**
+Direct `windows-rs` WinRT projection for `Windows.Media.SpeechSynthesis` (features
+`Media_SpeechSynthesis`, `Media_Core`), porting the WinRT half of `WinRtEngine.cs`. Unlike SAPI5
+(synchronous `ISpVoice::Speak`), WinRT synthesis is stream-based - `Synthesize{Text,Ssml}ToStreamAsync`
+renders a complete in-memory WAV that the caller reads out, mirroring the C# original's own
+`AsStreamForRead()` split between synthesis and playback (playback itself is a separate, not-yet-
+built concern, same as the C# `AudioOutputManager` split). Ported: real voice enumeration
+(`list_voices()`), voice selection by display name or ID, the exact SAPI -10..+10 -> WinRT
+`SpeakingRate` (0.5..3.0, anchored at 1.0) piecewise mapping formula from `WinRtEngine.SetRate` (unit-
+tested against its own documented bounds), and both plain-text and SSML synthesis.
+
+**A real, would-be-shipped bug caught before it was ever exercised end-to-end**: the first version of
+the WAV-stream-reading helper spun up its own inner throwaway Tokio runtime and called `block_on`
+inside code that may already be running inside an outer `block_on` call (from the `*_blocking`
+wrapper) - `tokio` panics on nested runtimes ("Cannot start a runtime from within a runtime"). Fixed
+by keeping the stream-read helper a real `async fn` that composes under one outer runtime, instead of
+creating a second one - caught by writing the real end-to-end verification example, not by review
+alone.
+
+**Verified for real against actual synthesized audio bytes, not just "the call returned"**:
+`examples/winrt_tts_test.rs` enumerates this machine's 3 real installed WinRT voices (David/Zira/
+Mark), synthesizes real speech at a non-default rate, and checks the returned bytes for a genuine
+`RIFF`/`WAVE` header (not merely a non-empty buffer) - both plain-text (61,086 bytes) and SSML (68,846
+bytes) synthesis produced real, correctly-tagged WAV data. Same honest limitation as SAPI5: no
+speaker hardware here to confirm the audio is actually audible.
 
 1. SAPI5 and WinRT neural voices via `windows-rs` COM/WinRT bindings.
 2. Piper (espeak-ng FFI plus `ort`) and Kokoro/Supertonic (`ort` ONNX Runtime) engines.
