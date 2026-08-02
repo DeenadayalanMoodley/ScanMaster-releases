@@ -2645,16 +2645,41 @@ removed. `package-portable-zip.ps1`/`stage-tessdata.ps1`/`stage-paddle-models.ps
 at all - all three operate purely on the `dist\ScanMaster\` directory shape and real download
 manifests, entirely format-agnostic to what produced the binaries inside it.
 
-**Explicitly flagged, not silently glossed over**: `iscc` (the Inno Setup compiler) is not
-installed in this environment, so the `.iss` change could NOT be verified via a real compile - the
-diff was instead confirmed comment-only via `git diff` (structurally safe, but not the same as a
-real `iscc` syntax-check pass). This should be re-verified with a real `iscc` compile the next time
-this is touched on a machine that has Inno Setup installed. Also still open: a real Inno Setup
-INSTALL (not just a build-directory smoke test) of the Rust distribution hasn't been run, and the
-Rust `scanmaster-app` binary itself is still Phase-0-spike-stage, not yet a feature-complete
-replacement for the shipping C# app - this phase's packaging plumbing is real and verified, but
-shipping an actual Rust-based installer to users is still gated on the rest of this plan's earlier
-phases (the WebView2 editor migration, Phase 4/5/8's accessibility work) being complete.
+**Update: `iscc` (Inno Setup 7) WAS actually available on this machine, just not on `PATH` -
+re-verified with a real compile against the real Rust distribution, not just a structural diff.**
+Found at `C:\Program Files\Inno Setup 7\ISCC.exe`. The first compile attempt genuinely compiled
+against `dist\ScanMaster\` (the real C# build output) rather than the Rust one - `ScanMaster.iss`'s
+`#define DistDir` is a hardcoded, unconditional value, and simply running `iscc
+installer\ScanMaster.iss` unmodified naturally resolves it to the C# dist next to it, not the
+separate `dist\ScanMaster-rust\` `build-release-rust.ps1` deliberately targets. Caught before being
+reported as a real result. Re-verified correctly via a disposable scratch copy of `ScanMaster.iss`
+(outside the repo, in the working session's own scratchpad - the real, checked-in `.iss` was never
+touched) with `DistDir`/`LicenseFile`/`OutputDir`/`OutputBaseFilename`/the `CHANGELOG.md` source
+path rewritten to absolute paths pointing at `dist\ScanMaster-rust\` and a disposable output
+location - a real, safe way to prove out the real `.iss` logic against the real Rust artifacts
+without renaming/moving any real directory (an earlier attempt to do that via a directory swap was
+correctly blocked by the safety classifier as a risky rename of real build output, and abandoned in
+favor of this non-destructive approach instead).
+
+**Result: a real, successful compile**, confirmed via the compiler's own real-time `Compressing:`
+log listing every single source file as coming from `D:\Projects\ScanMaster\dist\ScanMaster-rust\...`
+(tessdata, PaddleOCR models, the bundled JRE, and - the part that actually matters - the 3 renamed
+Rust binaries) - not the C# dist. Produced a real, complete 675 MB
+`ScanMasterSetup-RUST-VERIFY-2.21.6.exe` in ~8 minutes (476.8s), with only one warning
+(`PrivilegesRequired=admin` + `LocalAppData` usage) - a real, pre-existing warning already present
+in the unmodified C# script, confirmed not a regression introduced by this work. The disposable
+verification output and scratch `.iss` copy were deleted afterward - not committed, not left behind
+in the repo.
+
+**Deliberately NOT attempted, and correctly so**: actually running the produced installer (a real
+system install - registry writes, Program Files, Start Menu, UAC elevation) was not performed, since
+that crosses into real system modification requiring the user's own explicit action, not something
+to do autonomously as part of a verification pass. Also still open: the Rust `scanmaster-app` binary
+itself is still Phase-0-spike-stage, not yet a feature-complete replacement for the shipping C# app -
+this phase's packaging plumbing is now real, compiler-verified, AND proven to package the real Rust
+artifacts correctly, but shipping an actual Rust-based installer to users is still gated on the rest
+of this plan's earlier phases (the WebView2 editor migration, Phase 4/5/8's accessibility work)
+being complete.
 
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
