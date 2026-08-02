@@ -2279,7 +2279,56 @@ clock time, not a hardcoded placeholder.
 **Explicitly not yet done, flagged not silently skipped**: `UpdateInstaller.cs` (the actual
 download-and-run-the-installer orchestration - the check/fetch primitives below are ported, the
 install step isn't), and the remaining Phase 6 items below (Spelling/WordNet, Grammar/Clips, AI
-providers, Addons).
+providers).
+
+**Addons (speech engine/voice downloader): done and verified end to end against the real, live
+mirror repo - not a mock.** `AddonModels.cs` -> `rust/scanmaster-core/src/addon_models.rs` (pure
+data: `AddonCategory`, `AddonStatus`, `AddonFile`, `AddonDescriptor`, unchanged shape).
+`DownloadVerifier.cs` -> `rust/scanmaster-core/src/download_verify.rs` (pure SHA-256 hashing via
+the newly-added `sha2` dependency, ETag/`X-Linked-ETag` server-advertised-hash extraction, and the
+pinned-beats-server verify decision - deliberately *not* performing `DownloadVerifier.cs`'s own
+file-deletion side effect, since that's a real side effect the caller owns; kept as a pure
+function instead). `AddonCatalog.cs` -> `rust/scanmaster-core/src/addon_catalog.rs` (all 3 engine
+descriptors - Supertonic's 16 files, Kokoro's 2, Piper's engine files including the
+`espeak-ng-data.zip` extract-to-root entry - plus all 28 individually-catalogued Piper voices,
+every URL and pinned SHA-256 hash transcribed verbatim from the C# source, not re-derived).
+`AddonManager.cs` -> `rust/scanmaster-app/src/addon_manager.rs` (network download + zip extraction
+are real OS/runtime concerns, so this half lives in the app crate): `root_dir`/`get_status`/
+`remove` are direct, mechanical ports; `install`/`download_file` stream each missing file to a
+`.tmp` path via `ureq` (matching the pattern already established by `update_checker.rs`/
+`changelog_fetcher.rs`/`scan_escl.rs`), verify the byte count against the real `Content-Length`
+header, verify the SHA-256 (pinned hash, falling back to a real `ETag`/`X-Linked-ETag`-derived
+hash when unpinned) via `download_verify`, and atomically rename into place - deleting the `.tmp`
+file and returning a real `Err` (never a silently-corrupt file at the final path) on either a
+byte-count or hash mismatch. `extract_zip` reuses the `zip` crate (already a `scanmaster-core`
+dependency for Kokoro's NPZ/ZIP voice packs and SMDX; added to `scanmaster-app` too for this).
+
+**Real network verification, not a mock server** (`examples/addon_manager_test.rs`, mirroring the
+`update_checker_test.rs`/`changelog_fetcher_test.rs` convention of exercising the real live mirror
+repo rather than trusting unit tests alone): downloads the real `DeenadayalanMoodley/ScanMaster-releases`
+repo's own `README.md` with a correct pinned SHA-256, confirms `get_status` transitions
+Available -> Installed, confirms the installed file's real content, confirms a second `install()`
+call against an already-present file is skipped rather than re-downloaded, then `remove()`s it and
+confirms `get_status` reports Available again. A second real download against the same live URL
+with a deliberately wrong pinned hash confirms the mismatch is genuinely rejected (`install`
+returns `Err`) and - the part that actually matters for data safety - that no corrupt/partial file
+is left behind at the final destination path, with `get_status` still correctly reporting
+Available afterward rather than a false Installed.
+
+**Verified via the standard full gate**: `cargo clippy -p scanmaster-app -p scanmaster-core
+--all-targets -- -D warnings` clean, full workspace test suite green (53/53 `scanmaster-app`,
+135/135 `scanmaster-core`), plus the 5 new `addon_manager` unit tests (status transitions, a real
+`remove`, and a real in-memory-built `zip::ZipWriter` archive extracted and its file content
+confirmed byte-for-byte) and 5 new `addon_catalog` unit tests (catalog size/membership, case-
+insensitive `find`, Supertonic's 16 pinned hashes, the Piper `espeak-ng-data.zip` extract-to-root
+entry, every one of the 28 Piper voice IDs round-tripping through `find`).
+
+**Explicitly deferred, flagged not attempted**: real-time, byte-level download progress during a
+single file's transfer (`AddonDownloadProgress.file_pct` is always 0 or 100 here, only
+`overall_pct` is meaningfully granular across the whole install - a real per-byte callback would
+need this function to run on a background thread, since none of this session's `ureq`-based
+modules are async); wiring the Plugin Manager UI itself (this is the same "primitive ported,
+orchestration/UI deferred" pattern applied to every other engine this session).
 
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release

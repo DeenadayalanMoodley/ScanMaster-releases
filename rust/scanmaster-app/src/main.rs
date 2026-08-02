@@ -25,6 +25,7 @@
 // full threading-model reasoning) instead of the earlier steps' blocking
 // `wait_for_async_operation`/`mpsc::recv()` calls.
 
+mod addon_manager;
 mod changelog_fetcher;
 mod chm;
 mod editor_bridge;

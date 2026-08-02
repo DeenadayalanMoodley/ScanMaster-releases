@@ -3039,6 +3039,7 @@ dependencies = [
  "ureq",
  "webview2-com",
  "windows",
+ "zip",
 ]
 
 [[package]]
@@ -3056,6 +3057,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "unicode-normalization",
  "zip",
 ]
