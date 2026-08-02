@@ -30,6 +30,7 @@ mod editor_bridge;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
+mod kokoro_inference;
 mod pandoc;
 mod piper_espeak;
 mod piper_inference;

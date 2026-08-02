@@ -1922,7 +1922,7 @@ DTWAIN/eSCL's hardware-dependent halves.
 
 **Explicitly not yet done, flagged not silently skipped**: word/sentence-boundary events (SAPI
 notification requires a window-message or callback sink, real work beyond this spike-level port),
-Kokoro/Supertonic ONNX engines, WASAPI output routing/effects chain, and audio export.
+the Supertonic ONNX engine, WASAPI output routing/effects chain, and audio export.
 
 **Progress: WinRT neural-voice TTS, real and verified (`rust/scanmaster-app/src/winrt_tts.rs`).**
 Direct `windows-rs` WinRT projection for `Windows.Media.SpeechSynthesis` (features
@@ -2003,6 +2003,67 @@ sentence, a plausible duration for its length. Same honest limitation as SAPI5/W
 hardware here to confirm the audio is audible, though the WAV file itself is real and byte-valid,
 one step further than the SAPI5/WinRT verification could go (a file that can be opened and played
 back outside this sandbox, not just a byte buffer with the right header).
+
+**Progress: Kokoro neural TTS, real and verified end to end - the largest single unit this
+session, and the first genuine algorithmic port rather than a thin wrapper over an existing C API**
+(`rust/scanmaster-core/src/kokoro/*.rs`: `number_words`, `vocab`, `token`, `pos_tagger`,
+`lexicon_data`, `lexicon`, `g2p`, `voice_pack`; `rust/scanmaster-app/src/kokoro_inference.rs`).
+Direct, from-scratch port of `ScanMaster.Core/Speech/Kokoro/*.cs`'s own from-scratch port of
+misaki's English G2P phonemizer - number-to-words conversion, the phoneme vocabulary, misaki's
+`SUBTOKEN_REGEX` tokenizer, a rule-based POS-tagger approximation (the C# original's own honestly-
+documented, deliberate simplification of spaCy's statistical tagger - carried forward as-is, not
+re-litigated), the full `Lexicon` class (stress placement, tag-dependent pronunciations, -s/-ed/-ing
+stemming, number/currency expansion), the `G2P` orchestration class (tokenize/retokenize/resolve
+main loop), and the NPZ/`.npy` voice-pack binary parser - split per this project's established
+OS-dependent/pure rule: everything above is pure and lives in `scanmaster-core::kokoro`; only the
+ONNX `Session` call lives in `scanmaster-app::kokoro_inference`, mirroring the Piper split exactly.
+
+**A real, load-bearing regex-engine limitation discovered partway through, not assumed in
+advance**: `misaki`'s `SUBTOKEN_REGEX` genuinely needs lookahead (`\p{Lu}(?=\p{Lu}\p{Ll})` etc.),
+and a separate lexicon regex genuinely needs a backreference (`([bcdgklmnprstvxz])\1ing$`) - the
+`regex` crate already used elsewhere in this workspace is deliberately backtracking-free/linear-
+time and supports neither, confirmed by trying both against it first and hitting real, specific
+"look-around is not supported" / "backreferences are not supported" parse errors, not researched
+ahead of time. Added `fancy-regex` (a real backtracking engine, PCRE-like) for just those two
+regexes; every other regex in this port (POS-tagger word/digit patterns, the `vs.` special case,
+the numeric suffix pattern) needed no lookaround/backreferences and stayed on the plain `regex`
+crate.
+
+**A real, load-bearing logic bug found via the round-trip test, not shipped silently**:
+`append_currency`'s first Rust draft used `let currency = currency?;` to unwrap the `Option`
+argument - which, for a token with NO currency (the overwhelmingly common case - every plain word,
+not just prices), made the *entire function* return `None` via early-exit, silently discarding the
+real phonemes that had already been resolved. `phonemize("Hello, world.")` came back as `", ."` -
+both real words vanished, only punctuation survived - traced via a small standalone debug binary
+that called `resolve()`/`get_word()` directly and bisected exactly where the phonemes were lost
+(`get_word` returned the correct `"wˈɜːld"`; `resolve()` still returned `""`). The C# original
+returns `ps` UNCHANGED when there's no currency (`if (currency is null) return ps;`) - fixed by
+matching that exactly instead of using `?`-propagation, which conflates "no currency" with
+"discard everything."
+
+**Verified twice, at two different real scales**: first, `examples/kokoro_g2p_test.rs` runs the
+G2P phonemizer alone against the actual bundled `us_gold.json`/`us_silver.json` misaki lexicons
+(2.9 MB / 5.0 MB, copied verbatim from `ScanMaster.Core/Speech/Kokoro/data/`, not a mock or a
+trimmed fixture) across several real sentences, producing plausible real IPA/misaki-notation
+output for ordinary prose (`"The quick brown fox jumps over the lazy dog."` →
+`"ðə kwˈɪk bɹˈWn fˈɑks ʤˈʌmps ˈOvəɹ ðə lˈAzi dˈɔɡ."`) and correct handling of numbers/currency
+(`"forty two dollars and fifty cents"`, `"1999"` → `"nˌIntˈin nˈIndi nˈIn"`, i.e. "nineteen ninety
+nine") - and confirms a genuinely out-of-vocabulary proper noun ("Kokoro" itself, not in the
+dictionary) correctly renders the `❓` unknown-word marker rather than silently guessing, matching
+upstream's own documented `fallback=None` behavior. Second, `examples/kokoro_engine_test.rs` runs
+the FULL pipeline against the real downloaded `kokoro-v1.0.onnx` (325,532,387 bytes) and
+`voices-v1.0.bin` (28,214,398 bytes) - both byte-for-byte matching the sizes already pinned in the
+C# `AddonCatalog.cs` comment, fetched fresh from `thewh1teagle/kokoro-onnx`'s real GitHub release,
+not assumed unchanged - confirming a real 54-voice pack loads correctly, selecting the real
+`af_heart` voice, and producing 2.70 real seconds of genuinely RIFF/WAVE-tagged 16-bit PCM audio at
+the model's real 24kHz output rate. The ONNX model's actual reported I/O signature
+(`tokens`/`style`/`speed` -> `audio`) was verified against the real model file before writing
+`kokoro_inference.rs`, matching the C# comment's transcription exactly, same discipline as Piper.
+
+**Explicitly out of scope, flagged not silently dropped**: GB (British) English support and the
+espeak-ng out-of-vocabulary fallback, matching the C# original's own documented scope cut; word/
+sentence-boundary timing and the `KokoroEngine.cs`-level chunking/playback orchestration, same
+category of "primitive ported, playback layer deferred" as SAPI5/WinRT/Piper.
 
 1. SAPI5 and WinRT neural voices via `windows-rs` COM/WinRT bindings.
 2. Piper (espeak-ng FFI plus `ort`) and Kokoro/Supertonic (`ort` ONNX Runtime) engines.
