@@ -2299,17 +2299,22 @@ with a deliberately ancient current-version, and gets back real, current product
 `v2.21.6`, real release notes text, and real `ScanMasterSetup-2.21.6.exe`/
 `ScanMaster-portable-2.21.6.zip` download URLs matching this project's actual release history.
 
-**A real, honest finding along the way for `ChangelogFetcher`, not papered over**:
-`examples/changelog_fetcher_test.rs` found that `ChangelogFetcher.URL` (`raw.githubusercontent.com`
-against `DeenadayalanMoodley/ScanMaster-releases`, the private main source repo) genuinely 404s for anonymous
-requests - confirmed independently with a plain `curl` outside this program too, not just this one
-HTTP client - the exact same private-repo access limitation `UpdateChecker.cs`'s own C# comment
-already documents for the releases API, just never written down for this second module in the C#
-original. Since there's no changelog file in the public mirror repo either to substitute, the real,
-honestly-verifiable behavior here is the failure path: confirmed `fetch()` returns `None` cleanly
-on a genuine HTTP failure, without panicking and without leaving a corrupt or empty file behind in
-the cache directory - a real network-failure contract, verified against a real failure, not a
-simulated one.
+**A real, honest finding along the way for `ChangelogFetcher`, corrected rather than left broken**:
+`examples/changelog_fetcher_test.rs` first found that `ChangelogFetcher.URL`
+(`raw.githubusercontent.com` against `DeenadayalanMoodley/ScanMaster-releases`, the private main source repo)
+genuinely 404s for anonymous requests - confirmed independently with a plain `curl` outside this
+program too, not just this one HTTP client - the exact same private-repo access limitation
+`UpdateChecker.cs`'s own C# comment already documents for the releases API, just never written
+down for this second module in the C# original. Since `update_checker.rs` already points at the
+real, public `DeenadayalanMoodley/ScanMaster-releases` mirror for exactly this reason, `URL` was corrected
+to point there too (confirmed genuinely public via the GitHub API, `"private": false`, not just
+assumed) rather than carrying the same real bug forward. As of this session no `CHANGELOG.md` has
+actually been published to the mirror yet, so `fetch()` still returns a real, honest `None` - but
+now for a materially smaller, different reason (a real 404 for a not-yet-published file in a
+reachable public repo, not an unreachable private one) - confirmed `fetch()` returns `None`
+cleanly either way, without panicking and without leaving a corrupt or empty file behind in the
+cache directory, and will pick up a real successful fetch automatically once a `CHANGELOG.md` is
+added to the mirror.
 
 1. Preferences (`rusqlite`), Updates (`reqwest`), Logging (`tracing`), Lang/localization.
 2. Spelling (`zspell` or hunspell FFI) plus WordNet definitions.

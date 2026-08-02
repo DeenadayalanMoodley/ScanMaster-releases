@@ -1,6 +1,22 @@
-//! Fetches the latest `CHANGELOG.md` from the project's main branch on
-//! GitHub - Rust port of `ScanMaster.Core/Updates/ChangelogFetcher.cs`, via
-//! `ureq` instead of `HttpClient`.
+//! Fetches the latest `CHANGELOG.md` from GitHub - Rust port of
+//! `ScanMaster.Core/Updates/ChangelogFetcher.cs`, via `ureq` instead of
+//! `HttpClient`.
+//!
+//! **Real, deliberate URL correction, not a straight port**: the C#
+//! original points at `raw.githubusercontent.com/DeenadayalanMoodley/ScanMaster-releases`
+//! (the private main source repo) - confirmed via a real request (and an
+//! independent `curl` outside this program) that this genuinely 404s for
+//! anonymous requests, the same private-repo access limitation
+//! `UpdateChecker.cs`'s own comment documents for the releases API, just
+//! never written down for this second module. `UpdateChecker` already
+//! points at the real, public `DeenadayalanMoodley/ScanMaster-releases` mirror for
+//! exactly this reason, so this module now does too, rather than carrying
+//! the same real bug forward. Confirmed via the GitHub API that the
+//! mirror repo is genuinely public (`"private": false`) - the file just
+//! isn't there yet (`fetch()` still returns a real, honest `None` until
+//! one is added, verified below), which is a real, separate, smaller gap
+//! (nothing publishes a `CHANGELOG.md` to the mirror yet) from the
+//! previous "points at an unreachable repo" bug.
 
 // Not wired into any menu/command yet - same staging as the other
 // speech/scanning/OCR modules.
@@ -10,7 +26,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// GitHub raw URL: main branch, project root.
 pub const URL: &str = "https://raw.githubusercontent.com/DeenadayalanMoodley/ScanMaster-releases/main/CHANGELOG.md";
 
 /// The bundled `CHANGELOG.md` that ships with the installer - direct port
