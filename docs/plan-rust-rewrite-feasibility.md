@@ -2427,6 +2427,40 @@ more `doc_lazy_continuation` lint - the module doc's first sentence originally e
 markdown-list-triggering `-`), full workspace test suite green and confirmed stable across 3
 repeated runs (60/60 `scanmaster-app`, up from 53; 140/140 `scanmaster-core`, unchanged).
 
+**Clips (reusable text-snippet store) and Grammar (bundled offline LanguageTool server): both done
+and verified end to end against real DPAPI encryption and the real bundled JRE/LanguageTool jar -
+not mocks.** `ClipStore.cs` -> `rust/scanmaster-app/src/clip_store.rs`: real `Clip` DPAPI-encrypted
+JSON persistence, direct port of `Load`/`Save`/`Add`/`Remove`/`Update`/`Search`/`ByCategory`/
+`Categories`, including the exact same plaintext-JSON-migrates-to-encrypted-on-next-save behavior
+for pre-encryption files. Reuses the same `CryptProtectData`/`CryptUnprotectData`-with-a-prefix-tag
+pattern `preferences_db.rs` already established for its own encrypted settings values (a fresh,
+separate `CLIPS_ENTROPY` constant, matching `ClipsEntropy` - base64/DPAPI helpers duplicated rather
+than shared, same precedent as `civil_from_days`/base64 being duplicated across
+`preferences_db.rs`/`logging.rs` earlier this session).
+
+`LanguageToolServer.cs` -> `rust/scanmaster-app/src/language_tool_server.rs`: real subprocess
+management (`std::process::Command` spawning `tools/jre/bin/java.exe` on
+`tools/languagetool/languagetool-server.jar`'s `HTTPServer` main class) + real HTTP readiness
+polling via `ureq` against `/v2/languages`, synchronous rather than `async`/`await` (matching this
+session's non-async `ureq`-module convention throughout), with the same 40-second startup deadline,
+same-port-instance-reuse check, and `Drop`-based shutdown (kills the child process if still owned
+when the struct is dropped, in addition to the explicit `shutdown()` the C# original exposes).
+
+**Verified via the standard full gate, both modules real end to end**: `clip_store.rs`'s 7 unit
+tests include a real DPAPI encrypt/decrypt round-trip confirming the plaintext is genuinely absent
+from the ciphertext, a real add-then-close-then-reopen persistence check, a real multi-clip CRUD
+sequence (search/by-category/update/remove) re-verified via a fresh reopen (not just in-memory
+state), and the real plaintext-to-encrypted migration path. `language_tool_server.rs`'s 4 unit
+tests cover the missing-bundle degrade-gracefully path and real path construction; then
+`examples/language_tool_server_test.rs` goes further, against the real bundled JRE and LanguageTool
+6.6 jar already in the repo - not a stub: starts the actual JVM, sends a real grammar-check HTTP
+request for `"a a repeated word"`, confirms LanguageTool's real response genuinely flags it (1 real
+match), confirms reusing the already-running instance is near-instant (~5ms, no restart), then
+shuts the real process down and confirms the port is genuinely unreachable afterward - not just
+that `shutdown()` was called. `cargo clippy -p scanmaster-app -p scanmaster-core --all-targets --
+-D warnings` clean, full workspace test suite green and confirmed stable across 3 repeated runs
+(71/71 `scanmaster-app`, up from 60; 140/140 `scanmaster-core`, unchanged).
+
 **Progress: Lang/localization, and Updates (release checking + changelog fetching), all real and
 verified end to end - the update checker against this project's actual live GitHub release
 history.** `LangTags.cs` -> `rust/scanmaster-core/src/lang_tags.rs` (pure, case-insensitive

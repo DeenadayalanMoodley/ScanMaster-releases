@@ -28,12 +28,14 @@
 mod addon_manager;
 mod changelog_fetcher;
 mod chm;
+mod clip_store;
 mod editor_bridge;
 mod ffmpeg;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
 mod kokoro_inference;
+mod language_tool_server;
 mod pandoc;
 mod piper_espeak;
 mod piper_inference;
