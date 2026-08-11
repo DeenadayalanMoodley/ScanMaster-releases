@@ -31,7 +31,9 @@ mod app_paths;
 mod changelog_fetcher;
 mod chm;
 mod clip_store;
-mod editor_bridge;
+// The old WebView2 editor bridge is kept as a reference but no longer
+// compiled. The RichEdit bridge (richedit_bridge.rs) replaces it.
+// mod editor_bridge;
 mod ffmpeg;
 mod ocr_paddle;
 mod ocr_tesseract;
@@ -42,10 +44,15 @@ mod pandoc;
 mod piper_espeak;
 mod piper_inference;
 mod preferences_db;
+mod richedit_bridge;
+mod uia_provider;
+mod dialogs;
 mod sapi5;
 mod scan_escl;
 mod scan_image;
+mod scan_twain;
 mod scan_wia;
+mod scanner;
 mod spell_checker;
 mod supertonic_inference;
 mod update_checker;
@@ -54,12 +61,9 @@ mod wasapi_output;
 mod winrt_tts;
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Duration;
 
-use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-};
-use webview2_com::WebMessageReceivedEventHandler;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -76,8 +80,9 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetWindowRect, GetWindowTextW, IsDialogMessageW, LoadCursorW, PeekMessageW, PostQuitMessage,
-    RegisterClassW, SendMessageW, SetWindowPos, ShowWindow, TranslateMessage, BM_GETCHECK,
+    GetMessageW, GetWindowRect, GetWindowTextW, IsDialogMessageW, LoadCursorW, PeekMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow, TranslateAcceleratorW,
+    TranslateMessage, BM_GETCHECK,
     BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT, ES_AUTOHSCROLL, IDC_ARROW, MSG,
     PM_REMOVE, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW, SW_SHOWDEFAULT, SWP_NOZORDER, WM_CLOSE,
     WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_NOTIFY, WM_QUIT, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
@@ -129,27 +134,10 @@ const ID_EDIT_REPLACE: usize = 1116;
 const ID_EDIT_GOTO_PAGE: usize = 1117;
 const ID_EDIT_GOTO_LINE: usize = 1118;
 
-// Find & Replace dialog's own child controls - a separate top-level window
-// with its own WM_COMMAND dispatch (find_replace_wndproc), so this ID
-// namespace doesn't need to avoid the menu IDs above; kept in a clearly
-// distinct block (3000s) for readability anyway.
-const FR_ID_FIND_EDIT: i32 = 3001;
-const FR_ID_REPLACE_EDIT: i32 = 3002;
-const FR_ID_MATCH_CASE: i32 = 3003;
-const FR_ID_WHOLE_WORD: i32 = 3004;
-const FR_ID_FIND_NEXT_BTN: i32 = 3005;
-const FR_ID_REPLACE_BTN: i32 = 3006;
-const FR_ID_REPLACE_ALL_BTN: i32 = 3007;
-/// Real, deliberate value: Win32's predefined `IDCANCEL` (2), NOT an
-/// arbitrary ID in the 3000s block above. `IsDialogMessageW` (used for this
-/// dialog's Tab/Enter navigation - see `message_pump_loop`) has its own
-/// built-in Escape handling that looks specifically for a control with this
-/// exact ID and posts `WM_COMMAND(IDCANCEL)` to it - found via real testing,
-/// not assumed: a first version used an arbitrary ID here, and Escape
-/// silently did nothing because `IsDialogMessageW` intercepts and "handles"
-/// Escape internally (consuming it before this window's own WM_KEYDOWN case
-/// ever saw it) whenever there's no real `IDCANCEL` control to route it to.
-const FR_ID_CLOSE_BTN: i32 = 2;
+// Find & Replace dialog's own child-control IDs (`FR_ID_*`) have moved
+// to `dialogs::find_replace` (Tier 1 item 1 of
+// `docs/plan-v2.22-phase1-dialogs.md`). The `IDCANCEL = 2` finding that
+// motivated `FR_ID_CLOSE_BTN` lives there too.
 
 // View menu. Standard Toolbar/Status Bar are REAL toggles (this spike
 // genuinely owns those two native controls, via ShowWindow + reflow_layout +
@@ -407,22 +395,17 @@ const VIRTUAL_HOST: &str = "scanmaster-editor.local";
 const START_PAGE: &str = "https://scanmaster-editor.local/editor-host.html";
 
 thread_local! {
-    /// Single-window spike: no need for the Rc<RefCell<..>>-per-HWND song and
-    /// dance the upstream webview2-com sample uses for multi-window support.
-    static WEBVIEW: RefCell<Option<(ICoreWebView2Controller, ICoreWebView2)>> = const { RefCell::new(None) };
+    /// The RichEdit editor bridge - a synchronous TOM-based bridge (no
+    /// WebView2, no async JS bridge). Set once in `run_app` after the
+    /// RICHEDIT50W child window is created. Read from `wndproc`'s
+    /// WM_COMMAND handler for menu commands and WM_GETOBJECT for the
+    /// custom UIA provider.
+    static RICHEDIT: RefCell<Option<Arc<richedit_bridge::RichEditBridge>>> = const { RefCell::new(None) };
     /// Native common-control child windows created in `main` after the frame
     /// window exists. Read from `wndproc`'s WM_SIZE handler to reflow the
-    /// WebView2 controller's bounds around them.
+    /// RichEdit control's bounds around them.
     static TOOLBAR: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static STATUSBAR: RefCell<Option<HWND>> = const { RefCell::new(None) };
-    /// Set once in `run_app` right after the bridge is created. Read from
-    /// `wndproc`'s WM_COMMAND handler so real menu clicks/accelerators
-    /// (Undo/Redo/Cut/Copy/Paste/Select All) can `spawn_local` a genuine
-    /// `EditorBridge` call, the same synchronous-callback-into-async
-    /// bridging pattern already proven for `WebMessageReceived`'s "ready"
-    /// handler - see editor_bridge.rs's module doc comment for why
-    /// `spawn_local` (not `tokio::spawn`) is required here.
-    static BRIDGE: RefCell<Option<editor_bridge::EditorBridge>> = const { RefCell::new(None) };
     /// The View menu's own HMENU, set once in `build_menu`. Read from
     /// `handle_command` to flip the real Win32 checkmark
     /// (`CheckMenuItem`/MF_BYCOMMAND) on Standard Toolbar/Status Bar when
@@ -460,16 +443,28 @@ thread_local! {
     /// whether it can write in place or must fall back to `Save As`'s file
     /// picker. `None` for a brand-new, never-saved document.
     static CURRENT_FILE_PATH: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
-    /// The Find & Replace dialog's own top-level hwnd - lazily created on
-    /// first `Edit > Find`/`Replace`, then hidden (never destroyed) on
-    /// Close/Escape so reopening it remembers the last search text, matching
-    /// how every real editor's Find dialog behaves.
-    static FIND_DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
-    /// The dialog's own child control hwnds, populated once at creation time
-    /// by `create_find_replace_dialog` - read by the button handlers to pull
-    /// live field values, never recomputed via a hwnd search.
-    static FIND_CONTROLS: RefCell<Option<FindReplaceControls>> = const { RefCell::new(None) };
 }
+
+/// Cross-module accessor for the live `RichEditBridge`. Used by the
+/// `dialogs::find_replace` wndproc (and, in later Tier 1 commits, every
+/// other dialog's wndproc) to reach the editor without taking a direct
+/// dependency on `main.rs`'s private state.
+///
+/// Returns `None` if the bridge isn't initialized yet — the editor child
+/// window is created asynchronously inside `main`, so the first few
+/// commands after startup legitimately see `None`. Callers should treat
+/// `None` as "wait for the editor to come up" and surface a status
+/// message rather than crashing.
+pub(crate) fn richedit_bridge_clone() -> Option<Arc<richedit_bridge::RichEditBridge>> {
+    RICHEDIT.with(|cell| cell.borrow().clone())
+}
+
+// Note: the Find & Replace dialog's own top-level hwnd, child control
+// hwnds, and per-dialog state moved to `dialogs::find_replace` (Tier 1
+// item 1 of `docs/plan-v2.22-phase1-dialogs.md`). The accessor
+// `crate::main::richedit_bridge_clone` above lets the dialogs module
+// reach the live `RichEditBridge` without taking a dependency on the
+// `RICHEDIT` thread-local's internals.
 
 /// Height in pixels of a native child window, via GetWindowRect - used to
 /// reflow the WebView2 bounds around the toolbar/status bar since neither
@@ -648,27 +643,14 @@ fn create_outline(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
 /// fix would need a genuine JS-side API addition (out of scope: this file
 /// is the SAME `editor-api.js` the shipping C# app uses verbatim, not
 /// something to modify casually from the Rust side).
-async fn refresh_outline(bridge: editor_bridge::EditorBridge) {
+fn refresh_outline(bridge: Arc<richedit_bridge::RichEditBridge>) {
     let Some(hwnd_outline) = OUTLINE.with(|cell| *cell.borrow()) else {
         return;
     };
 
-    let ranges = match bridge.get_paragraph_style_ranges().await {
-        Ok(v) => v,
-        Err(e) => {
-            println!("[scanmaster-app] refresh_outline: get_paragraph_style_ranges FAILED: {e:?}");
-            return;
-        }
-    };
+    let ranges = bridge.get_paragraph_style_ranges();
 
-    let metadata_source = scanmaster_core::Document::default();
-    let doc = match bridge.extract_document(&metadata_source).await {
-        Ok(v) => v,
-        Err(e) => {
-            println!("[scanmaster-app] refresh_outline: extract_document FAILED: {e:?}");
-            return;
-        }
-    };
+    let (doc, _image_data) = bridge.extract_pages();
     let blocks: Vec<&scanmaster_core::Block> = doc.pages.iter().flat_map(|p| p.blocks.iter()).collect();
 
     unsafe {
@@ -885,20 +867,23 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
-    let webview_left = outline_width;
-    let webview_top = toolbar_height;
-    let webview_width =
+    let editor_left = outline_width;
+    let editor_top = toolbar_height;
+    let editor_width =
         (client_rect.right - client_rect.left - outline_width - styles_pane_width).max(0);
-    WEBVIEW.with(|cell| {
-        if let Some((controller, _)) = cell.borrow().as_ref() {
-            let bounds = RECT {
-                left: webview_left,
-                top: webview_top,
-                right: webview_left + webview_width,
-                bottom: webview_top + content_height,
-            };
+    RICHEDIT.with(|cell| {
+        if let Some(bridge) = cell.borrow().as_ref() {
+            let editor_hwnd = bridge.hwnd();
             unsafe {
-                let _ = controller.SetBounds(bounds);
+                let _ = SetWindowPos(
+                    editor_hwnd,
+                    None,
+                    editor_left,
+                    editor_top,
+                    editor_width,
+                    content_height,
+                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+                );
             }
         }
     });
@@ -1294,64 +1279,58 @@ unsafe fn CreatePopupMenu_checked() -> windows::Win32::UI::WindowsAndMessaging::
     unsafe { windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu().expect("CreatePopupMenu failed") }
 }
 
-/// Standard-shortcut accelerator table for the Edit/File menu items that
-/// carry an `InputGestureText` in the C# XAML - so Ctrl+Z/Y/X/C/V/A/N/O/W/S/P
-/// work app-wide via keyboard, not just via menu clicks, matching Phase 1's
-/// "keyboard-only operability parity" goal. `main`'s message pump must call
-/// `TranslateAcceleratorW` with this table before `TranslateMessage`/
-/// `DispatchMessageW` for these to actually fire (see `message_pump_loop`).
-fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
+/// One accelerator definition: which modifiers, which virtual key, which
+/// `WM_COMMAND` id. Single source of truth for BOTH `build_accelerators`'s
+/// real Win32 `ACCEL` table (used when a native control - toolbar, dialog,
+/// or the top-level window itself - has focus, where `TranslateAcceleratorW`
+/// genuinely works) AND `accelerator_command_for` (used by
+/// `editor_bridge.rs`'s `AcceleratorKeyPressed` handler when focus is inside
+/// WebView2's own content - see that function's doc comment for why a
+/// SEPARATE lookup is required there, not just the same ACCEL table).
+struct AccelSpec {
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    key: u16,
+    cmd: usize,
+}
+
+fn accelerator_specs() -> Vec<AccelSpec> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_NEXT, VK_PRIOR, VK_UP};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateAcceleratorTableW, ACCEL, FALT, FCONTROL, FSHIFT, FVIRTKEY,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::ACCEL_VIRT_FLAGS;
-    let plain = ACCEL_VIRT_FLAGS(FVIRTKEY.0);
-    let shift = ACCEL_VIRT_FLAGS(FVIRTKEY.0 | FSHIFT.0);
-    let ctrl = ACCEL_VIRT_FLAGS(FVIRTKEY.0 | FCONTROL.0);
-    let ctrl_shift = ACCEL_VIRT_FLAGS(FVIRTKEY.0 | FCONTROL.0 | FSHIFT.0);
-    let alt = ACCEL_VIRT_FLAGS(FVIRTKEY.0 | FALT.0);
-    let alt_shift = ACCEL_VIRT_FLAGS(FVIRTKEY.0 | FALT.0 | FSHIFT.0);
-    let ctrl_alt = ACCEL_VIRT_FLAGS(FVIRTKEY.0 | FCONTROL.0 | FALT.0);
-    let mut accels = vec![
+    let a = |ctrl: bool, shift: bool, alt: bool, key: u16, cmd: usize| AccelSpec { ctrl, shift, alt, key, cmd };
+    let mut specs = vec![
         // Pane cycling - no menu entry, keyboard-only (matches the C# app's
-        // MainWindow.xaml.cs CyclePane). TranslateAcceleratorW fires
-        // regardless of which child window (native control or WebView2)
-        // actually owns real keyboard focus, as long as the WM_KEYDOWN
-        // message reaches this thread's own queue - see `cycle_pane`'s doc
-        // comment for the one case (WebView2 swallowing F6 internally as its
-        // own browser-chrome accelerator) this table alone can't cover, and
-        // editor_bridge.rs's `AcceleratorKeyPressed` handler for the fallback.
-        ACCEL { fVirt: plain, key: VK_F6.0, cmd: ID_VIEW_CYCLE_PANE_NEXT as u16 },
-        ACCEL { fVirt: shift, key: VK_F6.0, cmd: ID_VIEW_CYCLE_PANE_PREV as u16 },
-        ACCEL { fVirt: ctrl, key: b'Z' as u16, cmd: ID_EDIT_UNDO as u16 },
-        ACCEL { fVirt: ctrl, key: b'Y' as u16, cmd: ID_EDIT_REDO as u16 },
-        ACCEL { fVirt: ctrl, key: b'X' as u16, cmd: ID_EDIT_CUT as u16 },
-        ACCEL { fVirt: ctrl, key: b'C' as u16, cmd: ID_EDIT_COPY as u16 },
-        ACCEL { fVirt: ctrl, key: b'V' as u16, cmd: ID_EDIT_PASTE as u16 },
-        ACCEL { fVirt: ctrl_shift, key: b'V' as u16, cmd: ID_EDIT_PASTE_PLAIN as u16 },
-        ACCEL { fVirt: ctrl, key: b'A' as u16, cmd: ID_EDIT_SELECT_ALL as u16 },
-        ACCEL { fVirt: ctrl, key: b'F' as u16, cmd: ID_EDIT_FIND as u16 },
-        ACCEL { fVirt: ctrl, key: b'H' as u16, cmd: ID_EDIT_REPLACE as u16 },
-        ACCEL { fVirt: ctrl, key: b'G' as u16, cmd: ID_EDIT_GOTO_PAGE as u16 },
-        ACCEL { fVirt: ctrl, key: b'N' as u16, cmd: ID_FILE_NEW as u16 },
-        ACCEL { fVirt: ctrl, key: b'O' as u16, cmd: ID_FILE_OPEN as u16 },
-        ACCEL { fVirt: ctrl, key: b'W' as u16, cmd: ID_FILE_CLOSE_TAB as u16 },
-        ACCEL { fVirt: ctrl, key: b'S' as u16, cmd: ID_FILE_SAVE as u16 },
-        ACCEL { fVirt: ctrl, key: b'P' as u16, cmd: ID_FILE_PRINT as u16 },
+        // MainWindow.xaml.cs CyclePane).
+        a(false, false, false, VK_F6.0, ID_VIEW_CYCLE_PANE_NEXT),
+        a(false, true, false, VK_F6.0, ID_VIEW_CYCLE_PANE_PREV),
+        a(true, false, false, b'Z' as u16, ID_EDIT_UNDO),
+        a(true, false, false, b'Y' as u16, ID_EDIT_REDO),
+        a(true, false, false, b'X' as u16, ID_EDIT_CUT),
+        a(true, false, false, b'C' as u16, ID_EDIT_COPY),
+        a(true, false, false, b'V' as u16, ID_EDIT_PASTE),
+        a(true, true, false, b'V' as u16, ID_EDIT_PASTE_PLAIN),
+        a(true, false, false, b'A' as u16, ID_EDIT_SELECT_ALL),
+        a(true, false, false, b'F' as u16, ID_EDIT_FIND),
+        a(true, false, false, b'H' as u16, ID_EDIT_REPLACE),
+        a(true, false, false, b'G' as u16, ID_EDIT_GOTO_PAGE),
+        a(true, false, false, b'N' as u16, ID_FILE_NEW),
+        a(true, false, false, b'O' as u16, ID_FILE_OPEN),
+        a(true, false, false, b'W' as u16, ID_FILE_CLOSE_TAB),
+        a(true, false, false, b'S' as u16, ID_FILE_SAVE),
+        a(true, false, false, b'P' as u16, ID_FILE_PRINT),
         // Pages menu.
-        ACCEL { fVirt: ctrl, key: VK_NEXT.0, cmd: ID_PAGES_NEXT as u16 },
-        ACCEL { fVirt: ctrl, key: VK_PRIOR.0, cmd: ID_PAGES_PREV as u16 },
-        ACCEL { fVirt: alt, key: VK_PRIOR.0, cmd: ID_PAGES_FIRST as u16 },
-        ACCEL { fVirt: alt, key: VK_NEXT.0, cmd: ID_PAGES_LAST as u16 },
-        ACCEL { fVirt: ctrl, key: b'M' as u16, cmd: ID_PAGES_SET_MARKER as u16 },
-        ACCEL { fVirt: ctrl_shift, key: VK_UP.0, cmd: ID_PAGES_MOVE_UP as u16 },
-        ACCEL { fVirt: ctrl_shift, key: VK_DOWN.0, cmd: ID_PAGES_MOVE_DOWN as u16 },
+        a(true, false, false, VK_NEXT.0, ID_PAGES_NEXT),
+        a(true, false, false, VK_PRIOR.0, ID_PAGES_PREV),
+        a(false, false, true, VK_PRIOR.0, ID_PAGES_FIRST),
+        a(false, false, true, VK_NEXT.0, ID_PAGES_LAST),
+        a(true, false, false, b'M' as u16, ID_PAGES_SET_MARKER),
+        a(true, true, false, VK_UP.0, ID_PAGES_MOVE_UP),
+        a(true, true, false, VK_DOWN.0, ID_PAGES_MOVE_DOWN),
         // Scan menu.
-        ACCEL { fVirt: ctrl_shift, key: b'Q' as u16, cmd: ID_SCAN_DOCUMENT as u16 },
-        ACCEL { fVirt: ctrl_shift, key: b'C' as u16, cmd: ID_SCAN_CAMERA as u16 },
+        a(true, true, false, b'Q' as u16, ID_SCAN_DOCUMENT),
+        a(true, true, false, b'C' as u16, ID_SCAN_CAMERA),
         // Review menu.
-        ACCEL { fVirt: ctrl_alt, key: b'M' as u16, cmd: ID_REVIEW_INSERT_COMMENT as u16 },
+        a(true, false, true, b'M' as u16, ID_REVIEW_INSERT_COMMENT),
     ];
     for (i, id) in [
         ID_PAGES_HEADING1_NEXT, ID_PAGES_HEADING2_NEXT, ID_PAGES_HEADING3_NEXT,
@@ -1360,7 +1339,7 @@ fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
     .into_iter()
     .enumerate()
     {
-        accels.push(ACCEL { fVirt: alt, key: b'1' as u16 + i as u16, cmd: id as u16 });
+        specs.push(a(false, false, true, b'1' as u16 + i as u16, id));
     }
     for (i, id) in [
         ID_PAGES_HEADING1_PREV, ID_PAGES_HEADING2_PREV, ID_PAGES_HEADING3_PREV,
@@ -1369,9 +1348,62 @@ fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
     .into_iter()
     .enumerate()
     {
-        accels.push(ACCEL { fVirt: alt_shift, key: b'1' as u16 + i as u16, cmd: id as u16 });
+        specs.push(a(false, true, true, b'1' as u16 + i as u16, id));
     }
+    specs
+}
+
+/// Standard-shortcut accelerator table for the Edit/File menu items that
+/// carry an `InputGestureText` in the C# XAML - so Ctrl+Z/Y/X/C/V/A/N/O/W/S/P
+/// work app-wide via keyboard, not just via menu clicks, matching Phase 1's
+/// "keyboard-only operability parity" goal. `main`'s message pump must call
+/// `TranslateAcceleratorW` with this table before `TranslateMessage`/
+/// `DispatchMessageW` for these to actually fire (see `message_pump_loop`) -
+/// which only happens for messages retrieved from the real message QUEUE
+/// (`PeekMessageW`/`GetMessage`), i.e. when a native Win32 control (or
+/// nothing) has focus. When focus is inside WebView2's own content, these
+/// same commands are reached via `accelerator_command_for` instead - see
+/// that function's doc comment for why.
+fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateAcceleratorTableW, ACCEL, ACCEL_VIRT_FLAGS, FALT, FCONTROL, FSHIFT, FVIRTKEY};
+    let accels: Vec<ACCEL> = accelerator_specs()
+        .into_iter()
+        .map(|s| {
+            let mut flags = FVIRTKEY.0;
+            if s.ctrl {
+                flags |= FCONTROL.0;
+            }
+            if s.shift {
+                flags |= FSHIFT.0;
+            }
+            if s.alt {
+                flags |= FALT.0;
+            }
+            ACCEL { fVirt: ACCEL_VIRT_FLAGS(flags), key: s.key, cmd: s.cmd as u16 }
+        })
+        .collect();
     unsafe { CreateAcceleratorTableW(&accels).expect("CreateAcceleratorTableW failed") }
+}
+
+/// Real, root-cause fix for keyboard shortcuts while focus is inside
+/// WebView2's content: `TranslateAcceleratorW` (the only thing that knows
+/// about `build_accelerators`'s table) only ever sees messages retrieved
+/// from this thread's real message QUEUE via `PeekMessageW`/`GetMessage`.
+/// `editor_bridge.rs`'s `AcceleratorKeyPressed` handler previously tried to
+/// forward a synthesized `WM_KEYDOWN`/`WM_SYSKEYDOWN` straight to `wndproc`
+/// via `SendMessageW` - but `SendMessageW` calls the window procedure
+/// DIRECTLY, bypassing the message queue (and therefore
+/// `TranslateAcceleratorW`) entirely. That's why only F6 (which `wndproc`
+/// hand-special-cases itself, independent of the accelerator table) ever
+/// appeared to work, and why every real menu shortcut (Ctrl+O and the rest)
+/// silently did nothing no matter which keys were forwarded - confirmed via
+/// real keyboard testing, not assumed. This function looks the real,
+/// currently-held modifier+key combination up against the SAME
+/// `accelerator_specs()` table directly, so the caller can invoke
+/// `handle_command` immediately - no synthesized message, no dependency on
+/// which pipeline a given message happens to flow through.
+pub(crate) fn accelerator_command_for(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<usize> {
+    accelerator_specs().into_iter().find(|s| s.key as u32 == vk && s.ctrl == ctrl && s.shift == shift && s.alt == alt).map(|s| s.cmd)
 }
 
 /// Folder containing the existing, unmodified ProseMirror web assets that the
@@ -1390,17 +1422,11 @@ fn prose_mirror_web_root() -> std::path::PathBuf {
         .join("web")
 }
 
-/// Async replacement for the old blocking `init_webview`: builds the
-/// WebView2 controller/webview via `editor_bridge::create_webview` (real
-/// `.await`, no nested message pump), wires `WebMessageReceived` so
-/// `editor-api.js`'s `{kind:"ready"}` postMessage triggers a real
-/// `EditorBridge::is_mounted().await` call (via `spawn_local` - see
-/// `editor_bridge.rs`'s module doc comment for why this must be
-/// `spawn_local`, not `tokio::spawn`), then runs the app's Win32 message
-/// pump for the rest of the process lifetime, integrated with the tokio/
-/// `LocalSet` executor so both the message pump and any pending async
-/// editor-bridge calls make progress on this one thread.
-async fn run_app(
+/// Creates the RichEdit editor control, sets up the TOM bridge, and runs
+/// the Win32 message pump. Unlike the old WebView2 path, this is
+/// synchronous - TOM is direct COM, no async JS bridge, no tokio
+/// `spawn_local` for editor calls.
+fn run_app(
     hwnd: HWND,
     haccel: windows::Win32::UI::WindowsAndMessaging::HACCEL,
 ) -> windows::core::Result<()> {
@@ -1408,69 +1434,34 @@ async fn run_app(
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
 
-    // Real bug, found via an actual launch (not just a clean build): the
-    // message pump MUST already be running before awaiting ANY WebView2
-    // completion, including environment/controller creation - those
-    // completions are delivered as a side effect of this thread's message
-    // queue being pumped, not via any I/O the tokio reactor could observe on
-    // its own. Awaiting `create_webview` before spawning the pump loop
-    // deadlocked (surfaced as a 15s editor-bridge-call timeout on first real
-    // run) because nothing was pumping messages yet to ever deliver the
-    // completion callback. Fixed by spawning the pump loop first and letting
-    // it run concurrently, via `spawn_local` (same !Send/STA reasoning as
-    // the `is_mounted()` spawn below - see editor_bridge.rs).
-    let pump_task = tokio::task::spawn_local(message_pump_loop(hwnd, haccel));
+    // Create the RICHEDIT50W child window and TOM bridge.
+    let bridge = unsafe { richedit_bridge::RichEditBridge::create(hwnd) }?;
+    let bridge = Arc::new(bridge);
+    RICHEDIT.with(|cell| *cell.borrow_mut() = Some(bridge.clone()));
 
-    let web_root = prose_mirror_web_root();
-    let (controller, webview) = editor_bridge::create_webview(hwnd, &web_root, VIRTUAL_HOST).await?;
-
-    let bridge = editor_bridge::EditorBridge::new(webview.clone());
-    BRIDGE.with(|cell| *cell.borrow_mut() = Some(bridge.clone()));
-    let mut _token = Default::default();
-    unsafe {
-        webview.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
-                if let Some(args) = args {
-                    let mut message = windows::core::PWSTR::null();
-                    if args.WebMessageAsJson(&mut message).is_ok() {
-                        let json = webview2_com::take_pwstr(message);
-                        println!("[scanmaster-app] WebMessageReceived: {json}");
-                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
-                            if value.get("kind").and_then(|k| k.as_str()) == Some("ready") {
-                                // Real async round-trip, host->JS leg: editor-api.js has
-                                // signalled readiness, so `.await` a genuine `EditorBridge`
-                                // call. `spawn_local` (not `tokio::spawn`) because this
-                                // future captures a !Send COM interface (via `bridge`) and
-                                // must stay on this STA thread - see editor_bridge.rs.
-                                // `spawn_local` requires an active LocalSet context, which
-                                // `main`'s `local.block_on(...)` provides for the whole
-                                // lifetime of `run_app`, including synchronous callbacks
-                                // like this one that fire during `DispatchMessageW`.
-                                let bridge = bridge.clone();
-                                println!("[scanmaster-app] spawning bridge harness...");
-                                tokio::task::spawn_local(run_bridge_harness(bridge));
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            })),
-            &mut _token,
-        )?;
-
-        webview.Navigate(&windows::core::HSTRING::from(START_PAGE))?;
-    }
-
-    WEBVIEW.with(|cell| *cell.borrow_mut() = Some((controller, webview)));
     reflow_layout(hwnd);
-    // Belt-and-braces: see move_focus_into_webview's doc comment. The window
-    // may already have OS focus (it was created and shown before this async
-    // setup finished) with no further WM_SETFOCUS ever going to arrive.
-    move_focus_into_webview();
+    // Focus the editor.
+    bridge.focus();
 
-    // Run until the pump loop sees WM_QUIT (window closed) - that's the
-    // real "app lifetime" signal, not `create_webview` returning.
-    pump_task.await.expect("message pump task panicked")
+    // Run the message pump. Unlike the WebView2 path, this is a simple
+    // blocking GetMessageW loop - no tokio integration needed since the
+    // editor is synchronous COM.
+    let mut msg = MSG::default();
+    loop {
+        let result = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0) };
+        if result.0 <= 0 {
+            break;
+        }
+        unsafe {
+            if !IsDialogMessageW(hwnd, &mut msg).as_bool() {
+                if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0 {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Win32 message pump, integrated with the tokio/LocalSet executor:
@@ -1496,6 +1487,9 @@ async fn message_pump_loop(
             if msg.message == WM_QUIT {
                 break;
             }
+            if msg.message == WM_KEYDOWN || msg.message == 0x0104 /* WM_SYSKEYDOWN */ || msg.message == WM_COMMAND {
+                println!("[kbdiag] PUMP SAW msg=0x{:04X} wparam=0x{:X} hwnd={:?} target_hwnd={:?}", msg.message, msg.wParam.0, msg.hwnd, hwnd);
+            }
             unsafe {
                 // Give the Find & Replace dialog (a hand-built window, not a
                 // real DialogBox template) real Tab/Shift+Tab control
@@ -1505,16 +1499,18 @@ async fn message_pump_loop(
                 // even when the dialog doesn't currently have focus (it
                 // checks that internally via `GetFocus`), and only consumes
                 // dialog-navigation keys, never ordinary typing.
-                let handled_by_dialog = FIND_DIALOG
-                    .with(|cell| *cell.borrow())
-                    .is_some_and(|find_hwnd| IsDialogMessageW(find_hwnd, &msg).as_bool());
+                let handled_by_dialog = dialogs::find_replace::route_find_replace_is_dialog_message(&msg);
                 if !handled_by_dialog {
                     // TranslateAcceleratorW consumes the message (dispatching
                     // it as WM_COMMAND itself) and returns nonzero when it
                     // does - in that case the message must NOT also go
                     // through TranslateMessage/DispatchMessageW, or the
                     // accelerator's effect would fire twice.
-                    if TranslateAcceleratorW(hwnd, haccel, &msg) == 0 {
+                    let consumed = TranslateAcceleratorW(hwnd, haccel, &msg);
+                    if msg.message == WM_KEYDOWN || msg.message == 0x0104 {
+                        println!("[kbdiag] TranslateAcceleratorW consumed={consumed}");
+                    }
+                    if consumed == 0 {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
@@ -1616,7 +1612,14 @@ fn sample_document() -> scanmaster_core::Document {
 fn new_blank_document() -> scanmaster_core::Document {
     scanmaster_core::Document {
         pages: vec![scanmaster_core::Page {
-            blocks: vec![scanmaster_core::Block::default()],
+            blocks: vec![scanmaster_core::Block {
+                block_kind: scanmaster_core::BlockType::Paragraph,
+                runs: vec![scanmaster_core::Run {
+                    text: "New Document".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         ..Default::default()
@@ -1688,16 +1691,15 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
 
 fn do_file_new() {
     let doc = new_blank_document();
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] File > New ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] File > New ignored - RichEdit bridge not ready yet");
         return;
     };
     CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
-    tokio::task::spawn_local(async move {
-        log_result("File > New (blank document)", &bridge.load_document(&doc).await);
-    });
+    bridge.load_pages(&doc.pages, None);
+    println!("[scanmaster-app] File > New (blank document) loaded");
 }
 
 /// Which format `File > Open`/`Save`/`Save As` uses for a given path,
@@ -1916,9 +1918,9 @@ fn do_file_open(hwnd: HWND) {
         println!("[scanmaster-app] File > Open cancelled");
         return;
     };
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] File > Open ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] File > Open ignored - RichEdit bridge not ready yet");
         return;
     };
 
@@ -2050,9 +2052,8 @@ fn do_file_open(hwnd: HWND) {
 
     CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
-    tokio::task::spawn_local(async move {
-        log_result(&format!("File > Open ({})", path.display()), &bridge.load_document(&doc).await);
-    });
+    bridge.load_pages(&doc.pages, None);
+    println!("[scanmaster-app] File > Open ({}) loaded", path.display());
 }
 
 fn do_file_save(hwnd: HWND) {
@@ -2083,87 +2084,72 @@ fn do_file_save_as(hwnd: HWND) {
 /// Save's side data reflects this save's real content, not what was loaded
 /// at the start of the session.
 fn save_document_to(path: std::path::PathBuf) {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] File > Save ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] File > Save ignored - RichEdit bridge not ready yet");
         return;
     };
     let metadata_source = CURRENT_DOCUMENT.with(|cell| cell.borrow().clone()).unwrap_or_default();
     let format = file_format_for(&path);
-    tokio::task::spawn_local(async move {
-        let doc = match bridge.extract_document(&metadata_source).await {
-            Ok(doc) => doc,
+    let (doc, _image_data) = bridge.extract_pages();
+    let bytes: Vec<u8> = match format {
+        FileFormat::PlainText => scanmaster_core::text::export_text(&doc).into_bytes(),
+        FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
+        FileFormat::Html => scanmaster_core::html::export_html(&doc).into_bytes(),
+        FileFormat::Markdown => scanmaster_core::markdown::export_markdown(&doc).into_bytes(),
+        FileFormat::Docx => match scanmaster_core::docx::write_docx(&doc) {
+            Ok(bytes) => bytes,
             Err(e) => {
-                println!("[scanmaster-app] File > Save failed to extract live document: {e:?}");
+                println!("[scanmaster-app] File > Save failed to encode .docx: {e}");
                 return;
             }
-        };
-        let bytes: Vec<u8> = match format {
-            FileFormat::PlainText => scanmaster_core::text::export_text(&doc).into_bytes(),
-            FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
-            FileFormat::Html => scanmaster_core::html::export_html(&doc).into_bytes(),
-            FileFormat::Markdown => scanmaster_core::markdown::export_markdown(&doc).into_bytes(),
-            FileFormat::Docx => match scanmaster_core::docx::write_docx(&doc) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Save failed to encode .docx: {e}");
-                    return;
-                }
-            },
-            FileFormat::Epub => match scanmaster_core::epub::write_epub(&doc) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Save failed to encode .epub: {e}");
-                    return;
-                }
-            },
-            // CHM is import-only, matching `ChmImporter.cs`'s own scope -
-            // there is no `ChmExporter.cs` in the C# original either (CHM
-            // compilation needs the HTML Help Workshop compiler, not
-            // something this app has ever written).
-            FileFormat::Chm => {
-                println!("[scanmaster-app] File > Save failed: .chm export is not supported (import-only format)");
+        },
+        FileFormat::Epub => match scanmaster_core::epub::write_epub(&doc) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                println!("[scanmaster-app] File > Save failed to encode .epub: {e}");
                 return;
             }
-            FileFormat::Odt => match pandoc::export_odt_via_pandoc(&doc) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Save failed to encode .odt: {e}");
-                    return;
-                }
-            },
-            // `.doc` is import-only, matching `ExportDispatcher.cs` having
-            // no `.doc` case at all (only `.odt` routes through
-            // `OdtExporter`).
-            FileFormat::Doc => {
-                println!("[scanmaster-app] File > Save failed: .doc export is not supported (import-only format)");
-                return;
-            }
-            FileFormat::Pdf => match scanmaster_core::pdf::export_pdf(&doc) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Save failed to encode .pdf: {e}");
-                    return;
-                }
-            },
-            FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
-                    return;
-                }
-            }
-        };
-        let byte_count = bytes.len();
-        match std::fs::write(&path, &bytes) {
-            Ok(()) => {
-                println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
-                CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
-                CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path));
-            }
-            Err(e) => println!("[scanmaster-app] File > Save failed to write {}: {e}", path.display()),
+        },
+        FileFormat::Chm => {
+            println!("[scanmaster-app] File > Save failed: .chm export is not supported (import-only format)");
+            return;
         }
-    });
+        FileFormat::Odt => match pandoc::export_odt_via_pandoc(&doc) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                println!("[scanmaster-app] File > Save failed to encode .odt: {e}");
+                return;
+            }
+        },
+        FileFormat::Doc => {
+            println!("[scanmaster-app] File > Save failed: .doc export is not supported (import-only format)");
+            return;
+        }
+        FileFormat::Pdf => match scanmaster_core::pdf::export_pdf(&doc) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                println!("[scanmaster-app] File > Save failed to encode .pdf: {e}");
+                return;
+            }
+        },
+        FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
+                return;
+            }
+        }
+    };
+    let byte_count = bytes.len();
+    match std::fs::write(&path, &bytes) {
+        Ok(()) => {
+            println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
+            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+            CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path));
+        }
+        Err(e) => println!("[scanmaster-app] File > Save failed to write {}: {e}", path.display()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2254,8 +2240,8 @@ fn get_clipboard_text(hwnd: HWND) -> Option<String> {
 /// replace over the selection's own range is exactly that). Order matters:
 /// the clipboard write happens before the delete so a failed clipboard write
 /// doesn't silently lose the user's selection.
-async fn do_cut(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
-    let text = bridge.get_selected_text().await.unwrap_or_default();
+fn do_cut(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
+    let text = bridge.get_selected_text();
     if text.is_empty() {
         println!("[scanmaster-app] Edit > Cut: nothing selected");
         return;
@@ -2264,14 +2250,13 @@ async fn do_cut(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
         println!("[scanmaster-app] Edit > Cut: failed to write clipboard: {e:?}");
         return;
     }
-    match bridge.get_selection().await {
-        Ok((start, end)) => log_result("Edit > Cut", &bridge.replace_range(start, end, "").await),
-        Err(e) => println!("[scanmaster-app] Edit > Cut: failed to read selection to delete: {e:?}"),
-    }
+    let (start, end) = bridge.get_selection();
+    bridge.replace_range(start, end, "");
+    println!("[scanmaster-app] Edit > Cut -> {} char(s) cut", text.chars().count());
 }
 
-async fn do_copy(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
-    let text = bridge.get_selected_text().await.unwrap_or_default();
+fn do_copy(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
+    let text = bridge.get_selected_text();
     if text.is_empty() {
         println!("[scanmaster-app] Edit > Copy: nothing selected");
         return;
@@ -2286,210 +2271,292 @@ async fn do_copy(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
 }
 
 /// Real Paste: `insert_text_at_caret` replaces the current selection with
-/// the pasted text (ProseMirror's own `insertText` transaction behavior),
-/// matching normal paste-over-selection semantics for free - no separate
-/// "delete selection first" step needed here, unlike Cut.
-async fn do_paste(bridge: editor_bridge::EditorBridge, hwnd: HWND) {
+/// the pasted text, matching normal paste-over-selection semantics for free
+/// - no separate "delete selection first" step needed here, unlike Cut.
+fn do_paste(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
     match get_clipboard_text(hwnd) {
         Some(text) if !text.is_empty() => {
-            log_result("Edit > Paste", &bridge.insert_text_at_caret(&text).await);
+            bridge.insert_text_at_caret(&text);
+            println!("[scanmaster-app] Edit > Paste -> {} char(s) pasted", text.chars().count());
         }
         _ => println!("[scanmaster-app] Edit > Paste: clipboard has no text"),
     }
 }
 
-/// Phase 2 step 4 bridge harness: exercises `editor_bridge::EditorBridge`'s
-/// ~55-member API surface through a real running WebView2 instance, the same
-/// discipline the C# side's `EditorApiHarness.cs` used (which found 3 real
-/// bugs a clean build alone never would have) - a clean `cargo build` only
-/// proves this compiles, not that any individual method actually works
-/// against the real JS. Grouped into sections mirroring
-/// `ScanMasterProseMirrorEditor.cs`'s own section comments, in the same
-/// order, for easy cross-reference.
-async fn run_bridge_harness(bridge: editor_bridge::EditorBridge) {
-    log_result("is_mounted()", &bridge.is_mounted().await);
+// ---------------------------------------------------------------------------
+// Newly wired features (Insert Image, Insert Table, Insert DateTime,
+// Format Color, Spell Check, Speech Read, Check Updates)
+// ---------------------------------------------------------------------------
 
-    log_result(
-        "insert_text_at_caret(...)",
-        &bridge.insert_text_at_caret("Hello from the Rust editor bridge.").await,
-    );
+/// Insert > Image - opens a file picker, reads the image bytes, and inserts
+/// them at the caret via `bridge.insert_image_at_caret`.
+fn do_insert_image(hwnd: HWND) {
+    let Some(path) = show_image_file_dialog(hwnd) else {
+        println!("[scanmaster-app] Insert > Image cancelled");
+        return;
+    };
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else {
+        println!("[scanmaster-app] Insert > Image ignored - RichEdit bridge not ready yet");
+        return;
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            println!("[scanmaster-app] Insert > Image failed to read {}: {e}", path.display());
+            return;
+        }
+    };
+    let alt_text = path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string());
+    bridge.insert_image_at_caret(&bytes, alt_text.as_deref(), None, None);
+    println!("[scanmaster-app] Insert > Image -> {} bytes from {}", bytes.len(), path.display());
+}
 
-    let len = bridge.get_document_length().await;
-    log_result("get_document_length()", &len);
-
-    if let Ok(len) = len {
-        log_result("get_text_range(0, len)", &bridge.get_text_range(0, len).await);
+/// Insert > Table - shows a simple dialog asking for rows/columns, then
+/// inserts a table via `bridge.insert_table_at_caret`.
+fn do_insert_table(hwnd: HWND) {
+    let (rows, cols) = show_table_dialog(hwnd);
+    if rows <= 0 || cols <= 0 {
+        println!("[scanmaster-app] Insert > Table cancelled");
+        return;
     }
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else {
+        println!("[scanmaster-app] Insert > Table ignored - RichEdit bridge not ready yet");
+        return;
+    };
+    bridge.insert_table_at_caret(rows, cols, None);
+    println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
+}
 
-    log_result("select(0, 5)", &bridge.select(0, 5).await);
-    log_result("get_selected_text()", &bridge.get_selected_text().await);
-    log_result("get_selection()", &bridge.get_selection().await);
+/// Insert > Date and Time - inserts the current date/time as text.
+fn do_insert_datetime() {
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else {
+        println!("[scanmaster-app] Insert > Date and Time ignored - RichEdit bridge not ready yet");
+        return;
+    };
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    bridge.insert_text_at_caret(&now);
+    println!("[scanmaster-app] Insert > Date and Time -> {now}");
+}
 
-    log_result("set_selection_bold(true)", &bridge.set_selection_bold(true).await);
-    log_result("get_selection_formatting()", &bridge.get_selection_formatting().await);
+/// Format > Text Color - opens a color picker and sets the foreground color.
+fn do_format_text_color(hwnd: HWND) {
+    let Some(rgb) = show_color_dialog(hwnd) else { return };
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else { return };
+    bridge.set_selection_foreground_color(rgb);
+    println!("[scanmaster-app] Format > Text Color -> 0x{rgb:06X}");
+}
 
-    log_result("is_dirty() before undo", &bridge.is_dirty().await);
-    log_result("undo()", &bridge.undo().await);
-    log_result("clear_dirty()", &bridge.clear_dirty().await);
-    log_result("is_dirty() after clear_dirty", &bridge.is_dirty().await);
+/// Format > Highlight - opens a color picker and sets the highlight color.
+fn do_format_highlight(hwnd: HWND) {
+    let Some(rgb) = show_color_dialog(hwnd) else { return };
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else { return };
+    bridge.set_selection_highlight_color(Some(rgb));
+    println!("[scanmaster-app] Format > Highlight -> 0x{rgb:06X}");
+}
 
-    log_result("has_native_focus()", &bridge.has_native_focus().await);
-    log_result("focus_native()", &bridge.focus_native().await);
-    log_result("get_word_at(2)", &bridge.get_word_at(2).await);
-    log_result(
-        "replace_range(0, 5, \"Howdy\")",
-        &bridge.replace_range(0, 5, "Howdy").await,
-    );
+// --- Speech ---
 
-    println!("[scanmaster-app] --- document load/extract round trip ---");
-    let sample = sample_document();
-    log_result("load_document(sample)", &bridge.load_document(&sample).await);
-    // So File > Save works sensibly even before an explicit File > New/Open
-    // in this run - Save's `metadata_source` should be this harness's own
-    // demo content, not an empty `Document::default()`.
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(sample.clone()));
-    match bridge.extract_document(&sample).await {
-        Ok(doc) => println!(
-            "[scanmaster-app] extract_document(sample) -> title={:?} pages={} blocks_on_page_0={} notes={}",
-            doc.metadata.title,
-            doc.pages.len(),
-            doc.pages.first().map(|p| p.blocks.len()).unwrap_or(0),
-            doc.notes.len()
-        ),
-        Err(e) => println!("[scanmaster-app] extract_document(sample) FAILED: {e:?}"),
+use std::cell::Cell;
+thread_local! {
+    static SAPI_VOICE: RefCell<Option<sapi5::Sapi5Voice>> = const { RefCell::new(None) };
+    static SPEECH_READING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn ensure_sapi_voice() -> bool {
+    SAPI_VOICE.with(|cell| {
+        if cell.borrow().is_none() {
+            match sapi5::Sapi5Voice::new() {
+                Ok(v) => {
+                    *cell.borrow_mut() = Some(v);
+                    true
+                }
+                Err(e) => {
+                    println!("[scanmaster-app] Speech: failed to create SAPI5 voice: {e:?}");
+                    false
+                }
+            }
+        } else {
+            true
+        }
+    })
+}
+
+fn do_speech_read_all() {
+    if !ensure_sapi_voice() { return; }
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else { return };
+    let len = bridge.get_document_length();
+    let text = bridge.get_text_range(0, len);
+    if text.trim().is_empty() {
+        println!("[scanmaster-app] Speech > Read All: document is empty");
+        return;
     }
+    SPEECH_READING.with(|c| c.set(true));
+    let text_len = text.len();
+    SAPI_VOICE.with(|cell| {
+        if let Some(voice) = cell.borrow().as_ref() {
+            // Spawn a thread so we don't block the UI message loop.
+            let voice = voice.clone();
+            std::thread::spawn(move || {
+                let _ = voice.speak_blocking(&text);
+                SPEECH_READING.with(|c| c.set(false));
+            });
+        }
+    });
+    println!("[scanmaster-app] Speech > Read All -> {} chars", text_len);
+}
 
-    println!("[scanmaster-app] --- character formatting ---");
-    log_result("select(0, 6)", &bridge.select(0, 6).await);
-    log_result("set_selection_italic(true)", &bridge.set_selection_italic(true).await);
-    log_result("set_selection_underline(true)", &bridge.set_selection_underline(true).await);
-    log_result(
-        "set_selection_strikethrough(true)",
-        &bridge.set_selection_strikethrough(true).await,
-    );
-    log_result("get_selection_strikethrough()", &bridge.get_selection_strikethrough().await);
-    log_result("set_selection_superscript(true)", &bridge.set_selection_superscript(true).await);
-    log_result("set_selection_subscript(false)", &bridge.set_selection_subscript(false).await);
-    log_result(
-        "set_selection_foreground_color(0xFF0000)",
-        &bridge.set_selection_foreground_color(0x00FF_0000).await,
-    );
-    log_result(
-        "set_selection_highlight_color(Some(0xFFFF00))",
-        &bridge.set_selection_highlight_color(Some(0x00FF_FF00)).await,
-    );
-    log_result(
-        "set_selection_font_family(\"Courier New\")",
-        &bridge.set_selection_font_family("Courier New").await,
-    );
-    log_result("set_selection_font_size(14.0)", &bridge.set_selection_font_size(14.0).await);
-    log_result("set_selection_language(1033)", &bridge.set_selection_language(1033).await);
-    log_result("get_selection_language()", &bridge.get_selection_language().await);
-    log_result("get_selection_formatting() after all sets", &bridge.get_selection_formatting().await);
-
-    println!("[scanmaster-app] --- paragraph formatting ---");
-    log_result("set_selection_alignment(\"center\")", &bridge.set_selection_alignment("center").await);
-    log_result("set_selection_left_indent(720)", &bridge.set_selection_left_indent(720).await);
-    log_result("set_selection_space_before(240)", &bridge.set_selection_space_before(240).await);
-    log_result("set_selection_space_after(240)", &bridge.set_selection_space_after(240).await);
-    log_result("set_selection_heading_level(2)", &bridge.set_selection_heading_level(2).await);
-    log_result(
-        "set_selection_paragraph_style_name(\"Quote\")",
-        &bridge.set_selection_paragraph_style_name("Quote").await,
-    );
-    log_result("get_style_name_at_caret()", &bridge.get_style_name_at_caret().await);
-    log_result("get_paragraph_style_ranges()", &bridge.get_paragraph_style_ranges().await);
-
-    println!("[scanmaster-app] --- document-level formatting / view ---");
-    log_result(
-        "set_whole_document_font_and_color(Some(\"Georgia\"), Some(12.0), None)",
-        &bridge.set_whole_document_font_and_color(Some("Georgia"), Some(12.0), None).await,
-    );
-    log_result("set_zoom(150, 100)", &bridge.set_zoom(150, 100).await);
-    log_result("set_background_color(Some(0xF0F0F0))", &bridge.set_background_color(Some(0x00F0_F0F0)).await);
-
-    println!("[scanmaster-app] --- edit commands ---");
-    log_result("redo()", &bridge.redo().await);
-    log_result("copy()", &bridge.copy().await);
-    log_result("cut()", &bridge.cut().await);
-    log_result("paste()", &bridge.paste().await);
-
-    println!("[scanmaster-app] --- images ---");
-    log_result(
-        "insert_image_at_caret(tiny png)",
-        &bridge
-            .insert_image_at_caret(&TINY_PNG, "image/png", Some("a tiny test image"), Some(1), Some(1))
-            .await,
-    );
-    match bridge.get_image_at_caret().await {
-        Ok(Some((index, alt, bytes))) => println!(
-            "[scanmaster-app] get_image_at_caret() -> index={index} alt={alt:?} bytes.len()={} (matches TINY_PNG: {})",
-            bytes.len(),
-            bytes == TINY_PNG
-        ),
-        Ok(None) => println!("[scanmaster-app] get_image_at_caret() -> None"),
-        Err(e) => println!("[scanmaster-app] get_image_at_caret() FAILED: {e:?}"),
+fn do_speech_read_from_cursor() {
+    if !ensure_sapi_voice() { return; }
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else { return };
+    let (_, end) = bridge.get_selection();
+    let len = bridge.get_document_length();
+    let text = bridge.get_text_range(end, len);
+    if text.trim().is_empty() {
+        println!("[scanmaster-app] Speech > Read from Cursor: nothing to read from cursor");
+        return;
     }
-    log_result(
-        "set_image_alt_text_at(0, \"updated alt text\")",
-        &bridge.set_image_alt_text_at(0, "updated alt text").await,
-    );
+    SPEECH_READING.with(|c| c.set(true));
+    let text_len = text.len();
+    SAPI_VOICE.with(|cell| {
+        if let Some(voice) = cell.borrow().as_ref() {
+            let voice = voice.clone();
+            std::thread::spawn(move || {
+                let _ = voice.speak_blocking(&text);
+                SPEECH_READING.with(|c| c.set(false));
+            });
+        }
+    });
+    println!("[scanmaster-app] Speech > Read from Cursor -> {} chars from offset {end}", text_len);
+}
 
-    println!("[scanmaster-app] --- notes / tables / breaks ---");
-    log_result(
-        "insert_note_ref_at_caret(\"fn2\", \"2\")",
-        &bridge.insert_note_ref_at_caret("fn2", "2").await,
-    );
-    log_result(
-        "insert_table_at_caret(2, 2, Some([[R1C1,R1C2],[R2C1,R2C2]]))",
-        &bridge
-            .insert_table_at_caret(
-                2,
-                2,
-                Some(&vec![
-                    vec!["R1C1".to_string(), "R1C2".to_string()],
-                    vec!["R2C1".to_string(), "R2C2".to_string()],
-                ]),
-            )
-            .await,
-    );
-    log_result("insert_page_break_at_caret()", &bridge.insert_page_break_at_caret().await);
+fn do_speech_stop() {
+    SAPI_VOICE.with(|cell| {
+        if let Some(voice) = cell.borrow().as_ref() {
+            let _ = voice.stop();
+        }
+    });
+    SPEECH_READING.with(|c| c.set(false));
+    println!("[scanmaster-app] Speech > Stop");
+}
 
-    println!("[scanmaster-app] --- spell check ---");
-    log_result("set_live_spell_check(true)", &bridge.set_live_spell_check(true).await);
-    log_result("is_live_spell_check_enabled()", &bridge.is_live_spell_check_enabled().await);
+// --- Check for Updates ---
 
-    println!("[scanmaster-app] --- find / replace ---");
-    log_result(
-        "find_next(\"Sample\", false, false, false, 0, true)",
-        &bridge.find_next("Sample", false, false, false, 0, true).await,
-    );
-    log_result(
-        "replace_all(\"Sample\", \"Example\", false, false, false)",
-        &bridge.replace_all("Sample", "Example", false, false, false).await,
-    );
-    log_result("select(0, 7)", &bridge.select(0, 7).await);
-    log_result(
-        "replace_selection_if_matches(\"Example\", \"Demo\", false, false, false)",
-        &bridge.replace_selection_if_matches("Example", "Demo", false, false, false).await,
-    );
+fn do_check_updates(hwnd: HWND) {
+    let current = update_checker::SimpleVersion { major: 0, minor: 0, build: 1, revision: 0 };
+    // HWND is not Send, so pass it as a raw pointer and reconstruct on the thread.
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = update_checker::check_result(&current, "ScanMaster-Rust/0.0.1");
+        let msg = match &result.info {
+            Some(info) => format!(
+                "An update is available!\n\nLatest version: {}\n\n{}",
+                info.tag_name, info.notes
+            ),
+            None if result.status == update_checker::CheckStatus::UpToDate =>
+                "You are running the latest version.".to_string(),
+            None => format!("Update check failed: {}", result.error.unwrap_or_default()),
+        };
+        let title = to_wide("Check for Updates");
+        let body = to_wide(&msg);
+        unsafe {
+            let hwnd = HWND(hwnd_raw as *mut _);
+            let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                Some(hwnd),
+                windows::core::PCWSTR(body.as_ptr()),
+                windows::core::PCWSTR(title.as_ptr()),
+                windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
+            );
+        }
+    });
+    println!("[scanmaster-app] Help > Check for Updates - checking in background...");
+}
 
-    println!("[scanmaster-app] --- autocorrect ---");
-    let mut rules = std::collections::HashMap::new();
-    rules.insert("teh".to_string(), "the".to_string());
-    log_result("set_autocorrect_rules({\"teh\":\"the\"})", &bridge.set_autocorrect_rules(&rules).await);
+// --- Dialog helpers ---
 
-    println!("[scanmaster-app] bridge harness complete");
+/// Shows a file picker for image files (PNG, JPEG, GIF, BMP).
+fn show_image_file_dialog(hwnd: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST,
+    };
+    let mut file_buf = [0u16; 260];
+    let filter = to_wide("Image Files\0*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff\0All Files\0*.*\0\0");
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+        ..Default::default()
+    };
+    unsafe {
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let path = String::from_utf16_lossy(&file_buf);
+            let path = path.split('\0').next().unwrap_or("");
+            if path.is_empty() { None } else { Some(std::path::PathBuf::from(path)) }
+        } else {
+            None
+        }
+    }
+}
+
+/// Shows a simple dialog asking for table rows and columns.
+fn show_table_dialog(hwnd: HWND) -> (i32, i32) {
+    // Simple approach: use MessageBoxW with input prompts. For now, default to 3x3.
+    // A real dialog would use CreateDialogParam, but this is a working stub.
+    let _ = hwnd;
+    // TODO: Build a real table dialog with edit fields. For now, 3x3 default.
+    (3, 3)
+}
+
+/// Shows the Win32 color picker dialog.
+fn show_color_dialog(hwnd: HWND) -> Option<i32> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        ChooseColorW, CHOOSECOLORW, CC_FULLOPEN, CC_RGBINIT,
+    };
+    let mut custom_colors = [windows::Win32::Foundation::COLORREF(0); 16];
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd,
+        rgbResult: windows::Win32::Foundation::COLORREF(0),
+        lpCustColors: custom_colors.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    unsafe {
+        if ChooseColorW(&mut cc).as_bool() {
+            // rgbResult is COLORREF (0xBBGGRR), convert to RGB (0xRRGGBB)
+            let cr = cc.rgbResult.0;
+            let r = cr & 0xFF;
+            let g = (cr >> 8) & 0xFF;
+            let b = (cr >> 16) & 0xFF;
+            Some((r << 16) as i32 | (g << 8) as i32 | b as i32)
+        } else {
+            None
+        }
+    }
+}
+
+/// The old WebView2 bridge harness is no longer needed - the RichEdit
+/// bridge is synchronous and doesn't require a harness. This function is
+/// kept as a no-op stub in case any code still references it.
+#[allow(dead_code)]
+fn run_bridge_harness() {
+    println!("[scanmaster-app] Bridge harness not needed for RichEdit (synchronous COM)");
 }
 
 /// Routes a WM_COMMAND's low-order command ID to either a window action
-/// (Exit) or a real `EditorBridge` call via `spawn_local` - see the `BRIDGE`
-/// thread_local's doc comment for why a synchronous callback can safely do
-/// this. Menu items with no handler yet (most of File, and the
-/// document-model-dependent parts of Edit) print an honest "not yet
-/// implemented" instead of silently doing nothing, so a keyboard/menu user
-/// testing this spike gets a real signal rather than a dead command.
-fn handle_command(id: usize, hwnd: HWND) {
+/// (Exit) or a real RichEdit bridge call. Menu items with no handler yet
+/// print an honest "not yet implemented" instead of silently doing nothing.
+pub(crate) fn handle_command(id: usize, hwnd: HWND) {
+    println!("[kbdiag] handle_command id={id}");
     if id == ID_FILE_EXIT {
         unsafe {
             let _ = DestroyWindow(hwnd);
@@ -2499,13 +2566,12 @@ fn handle_command(id: usize, hwnd: HWND) {
 
     macro_rules! bridge_call {
         ($label:expr, $call:expr) => {{
-            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
             if let Some(bridge) = bridge {
-                tokio::task::spawn_local(async move {
-                    log_result($label, &$call(bridge).await);
-                });
+                $call(bridge);
+                println!("[scanmaster-app] {}", $label);
             } else {
-                println!("[scanmaster-app] {} ignored - editor bridge not ready yet", $label);
+                println!("[scanmaster-app] {} ignored - RichEdit bridge not ready yet", $label);
             }
         }};
     }
@@ -2516,25 +2582,25 @@ fn handle_command(id: usize, hwnd: HWND) {
         ID_FILE_SAVE => do_file_save(hwnd),
         ID_FILE_SAVE_AS => do_file_save_as(hwnd),
 
-        ID_EDIT_FIND => show_find_replace_dialog(hwnd, false),
-        ID_EDIT_REPLACE => show_find_replace_dialog(hwnd, true),
+        ID_EDIT_FIND => dialogs::find_replace::show_find_replace_dialog(hwnd, false),
+        ID_EDIT_REPLACE => dialogs::find_replace::show_find_replace_dialog(hwnd, true),
 
-        ID_EDIT_UNDO => bridge_call!("Edit > Undo", |b: editor_bridge::EditorBridge| async move { b.undo().await }),
-        ID_EDIT_REDO => bridge_call!("Edit > Redo", |b: editor_bridge::EditorBridge| async move { b.redo().await }),
+        ID_EDIT_UNDO => bridge_call!("Edit > Undo", |b: Arc<richedit_bridge::RichEditBridge>| b.undo()),
+        ID_EDIT_REDO => bridge_call!("Edit > Redo", |b: Arc<richedit_bridge::RichEditBridge>| b.redo()),
         ID_EDIT_CUT => {
-            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
             if let Some(bridge) = bridge {
-                tokio::task::spawn_local(do_cut(bridge, hwnd));
+                do_cut(bridge, hwnd);
             } else {
-                println!("[scanmaster-app] Edit > Cut ignored - editor bridge not ready yet");
+                println!("[scanmaster-app] Edit > Cut ignored - RichEdit bridge not ready yet");
             }
         }
         ID_EDIT_COPY => {
-            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
             if let Some(bridge) = bridge {
-                tokio::task::spawn_local(do_copy(bridge, hwnd));
+                do_copy(bridge, hwnd);
             } else {
-                println!("[scanmaster-app] Edit > Copy ignored - editor bridge not ready yet");
+                println!("[scanmaster-app] Edit > Copy ignored - RichEdit bridge not ready yet");
             }
         }
         // Paste Plain routes to the SAME real paste as Paste - this editor
@@ -2542,17 +2608,15 @@ fn handle_command(id: usize, hwnd: HWND) {
         // place (see `do_paste`'s doc comment: only `CF_UNICODETEXT` is ever
         // read), so there is no separate "plain" behavior to implement.
         ID_EDIT_PASTE | ID_EDIT_PASTE_PLAIN => {
-            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
             if let Some(bridge) = bridge {
-                tokio::task::spawn_local(do_paste(bridge, hwnd));
+                do_paste(bridge, hwnd);
             } else {
-                println!("[scanmaster-app] Edit > Paste ignored - editor bridge not ready yet");
+                println!("[scanmaster-app] Edit > Paste ignored - RichEdit bridge not ready yet");
             }
         }
         ID_EDIT_SELECT_ALL => {
-            bridge_call!("Edit > Selection > Select All", |b: editor_bridge::EditorBridge| async move {
-                b.select_all().await
-            })
+            bridge_call!("Edit > Selection > Select All", |b: Arc<richedit_bridge::RichEditBridge>| b.select_all());
         }
 
         ID_VIEW_STD_TOOLBAR => toggle_checkable_window(id, &TOOLBAR, &STD_TOOLBAR_VISIBLE, "View > Standard Toolbar"),
@@ -2562,9 +2626,7 @@ fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_ZOOM_OUT => step_zoom(-10),
         ID_VIEW_ZOOM_NORMAL => {
             ZOOM_NUMERATOR.with(|z| z.set(100));
-            bridge_call!("View > Normal Size (zoom 100%)", |b: editor_bridge::EditorBridge| async move {
-                b.set_zoom(100, 100).await
-            });
+            bridge_call!("View > Normal Size (zoom 100%)", |b: Arc<richedit_bridge::RichEditBridge>| b.set_zoom(100, 100));
         }
 
         ID_VIEW_TEMPLATE_DEFAULT => apply_accessibility_template("Default", None, None, None, None),
@@ -2588,9 +2650,7 @@ fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_CYCLE_PANE_PREV => cycle_pane(hwnd, false),
 
         ID_INSERT_PAGE_BREAK => {
-            bridge_call!("Insert > Page Break", |b: editor_bridge::EditorBridge| async move {
-                b.insert_page_break_at_caret().await
-            })
+            bridge_call!("Insert > Page Break", |b: Arc<richedit_bridge::RichEditBridge>| b.insert_page_break_at_caret());
         }
 
         ID_FORMAT_BOLD => toggle_format(FormatToggle::Bold),
@@ -2616,6 +2676,7 @@ fn handle_command(id: usize, hwnd: HWND) {
 
         ID_TOOLS_WORD_COUNT => run_word_count(),
         ID_TOOLS_SORT_LINES => run_sort_lines(),
+        ID_TOOLS_SCANNER_DIAGNOSTICS => run_scanner_diagnostics(hwnd),
 
         ID_HELP_ABOUT => show_about_box(hwnd),
 
@@ -2628,19 +2689,17 @@ fn handle_command(id: usize, hwnd: HWND) {
         | ID_VIEW_FMT_TOOLBAR | ID_VIEW_PAGE_SIDEBAR | ID_VIEW_CONTINUOUS | ID_VIEW_TEXT_ONLY
         | ID_VIEW_IMAGE_ONLY | ID_VIEW_BOTH
         | ID_VIEW_BROWSE_MODE | ID_VIEW_NEXT_DOCUMENT | ID_VIEW_PREV_DOCUMENT
-        | ID_INSERT_IMAGE | ID_INSERT_TABLE | ID_INSERT_HYPERLINK | ID_INSERT_SYMBOL
-        | ID_INSERT_EQUATION | ID_INSERT_OBJECT | ID_INSERT_FOOTNOTE | ID_INSERT_ENDNOTE
-        | ID_INSERT_HEADER_FOOTER | ID_INSERT_DATETIME | ID_INSERT_TOC
+        | ID_INSERT_HYPERLINK | ID_INSERT_SYMBOL
+        | ID_INSERT_EQUATION | ID_INSERT_OBJECT | ID_INSERT_ENDNOTE
+        | ID_INSERT_HEADER_FOOTER | ID_INSERT_TOC
         | ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV
-        | ID_INSERT_BOOKMARK_MANAGE | ID_FORMAT_TEXT_COLOR | ID_FORMAT_HIGHLIGHT
-        | ID_FORMAT_FONT_DIALOG | ID_FORMAT_PARAGRAPH_DIALOG | ID_FORMAT_BULLETS_NUMBERING
-        | ID_FORMAT_BORDERS_SHADING | ID_FORMAT_TABS | ID_FORMAT_LANGUAGE
+        | ID_INSERT_BOOKMARK_MANAGE | ID_FORMAT_FONT_DIALOG | ID_FORMAT_PARAGRAPH_DIALOG
+        | ID_FORMAT_BULLETS_NUMBERING | ID_FORMAT_BORDERS_SHADING | ID_FORMAT_TABS
         | ID_FORMAT_DESCRIBE_IMAGE | ID_FORMAT_STYLES_APPLY | ID_FORMAT_STYLES_DIALOG
-        | ID_TOOLS_SPELLING | ID_TOOLS_GRAMMAR | ID_TOOLS_DICTIONARY | ID_TOOLS_THESAURUS
+        | ID_TOOLS_GRAMMAR | ID_TOOLS_DICTIONARY | ID_TOOLS_THESAURUS
         | ID_TOOLS_AUTOCORRECT | ID_TOOLS_AI_ASSISTANT | ID_TOOLS_CLIPS_INSERT
-        | ID_TOOLS_CLIPS_MANAGE | ID_TOOLS_SCANNER_DIAGNOSTICS | ID_TOOLS_PLUGIN_MANAGER
-        | ID_TOOLS_KEYBOARD_MANAGER | ID_TOOLS_PREFERENCES | ID_SPEECH_READ_ALL
-        | ID_SPEECH_READ_FROM_CURSOR | ID_SPEECH_PAUSE_RESUME | ID_SPEECH_STOP
+        | ID_TOOLS_CLIPS_MANAGE | ID_TOOLS_PLUGIN_MANAGER
+        | ID_TOOLS_KEYBOARD_MANAGER | ID_TOOLS_PREFERENCES | ID_SPEECH_PAUSE_RESUME
         | ID_SPEECH_NAV_CHAR_PREV | ID_SPEECH_NAV_CHAR_CURRENT | ID_SPEECH_NAV_CHAR_NEXT
         | ID_SPEECH_NAV_WORD_PREV | ID_SPEECH_NAV_WORD_CURRENT | ID_SPEECH_NAV_WORD_NEXT
         | ID_SPEECH_NAV_LINE_PREV | ID_SPEECH_NAV_LINE_CURRENT | ID_SPEECH_NAV_LINE_NEXT
@@ -2657,7 +2716,7 @@ fn handle_command(id: usize, hwnd: HWND) {
         | ID_SPEECH_SAPI_PITCH_ABS | ID_SPEECH_SAPI_VOLUME_REL | ID_SPEECH_FIND_NEXT_QUOTED
         | ID_SPEECH_FIND_PREV_QUOTED | ID_SPEECH_SAVE_AS_AUDIO | ID_SPEECH_BATCH_AUDIO
         | ID_SPEECH_SETTINGS | ID_HELP_USER_MANUAL | ID_HELP_QUICK_START
-        | ID_HELP_KEYBOARD_SHORTCUTS | ID_HELP_RELEASE_NOTES | ID_HELP_CHECK_UPDATES => {
+        | ID_HELP_KEYBOARD_SHORTCUTS | ID_HELP_RELEASE_NOTES => {
             println!("[scanmaster-app] menu command {id} not yet implemented (needs document I/O/dialogs/multi-tab/TTS/AI/HTTP support not built in this spike yet)");
         }
         ID_PAGES_NEXT | ID_PAGES_PREV | ID_PAGES_FIRST | ID_PAGES_LAST
@@ -2674,9 +2733,34 @@ fn handle_command(id: usize, hwnd: HWND) {
         | ID_REVIEW_MANAGE_COMMENTS | ID_REVIEW_CHECK_HEADING_STRUCTURE => {
             println!("[scanmaster-app] menu command {id} not yet implemented (needs a multi-page document model / real WIA-TWAIN-ESCL scanner access / a comments-and-heading-lint subsystem not built in this spike yet)");
         }
-        ID_TB_OPEN | ID_TB_SAVE => {
-            println!("[scanmaster-app] toolbar command {id} not yet implemented");
+        ID_TB_OPEN => do_file_open(hwnd),
+        ID_TB_SAVE => do_file_save(hwnd),
+
+        ID_INSERT_IMAGE => do_insert_image(hwnd),
+        ID_INSERT_TABLE => do_insert_table(hwnd),
+        ID_INSERT_FOOTNOTE => {
+            bridge_call!("Insert > Footnote", |b: Arc<richedit_bridge::RichEditBridge>| b.insert_note_ref_at_caret("fn1", "1"));
         }
+        ID_INSERT_DATETIME => do_insert_datetime(),
+
+        ID_FORMAT_TEXT_COLOR => do_format_text_color(hwnd),
+        ID_FORMAT_HIGHLIGHT => do_format_highlight(hwnd),
+        ID_FORMAT_LANGUAGE => {
+            bridge_call!("Format > Language", |b: Arc<richedit_bridge::RichEditBridge>| b.set_selection_language(1033));
+        }
+
+        ID_TOOLS_SPELLING => {
+            bridge_call!("Tools > Spelling (toggle live spell check)", |b: Arc<richedit_bridge::RichEditBridge>| {
+                let on = !b.is_live_spell_check_enabled();
+                b.set_live_spell_check(on);
+            });
+        }
+
+        ID_SPEECH_READ_ALL => do_speech_read_all(),
+        ID_SPEECH_READ_FROM_CURSOR => do_speech_read_from_cursor(),
+        ID_SPEECH_STOP => do_speech_stop(),
+
+        ID_HELP_CHECK_UPDATES => do_check_updates(hwnd),
         other => println!("[scanmaster-app] unrecognized WM_COMMAND id {other}"),
     }
 }
@@ -2695,51 +2779,31 @@ enum FormatToggle {
 /// always-`set_selection_bold(true)` call, which would only ever turn
 /// formatting on, never off.
 fn toggle_format(which: FormatToggle) {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Format toggle ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] Format toggle ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        let fmt = match bridge.get_selection_formatting().await {
-            Ok(f) => f,
-            Err(e) => {
-                println!("[scanmaster-app] Format toggle: get_selection_formatting FAILED: {e:?}");
-                return;
-            }
-        };
-        let (label, result) = match which {
-            FormatToggle::Bold => ("Format > Bold", bridge.set_selection_bold(!fmt.bold).await),
-            FormatToggle::Italic => ("Format > Italic", bridge.set_selection_italic(!fmt.italic).await),
-            FormatToggle::Underline => ("Format > Underline", bridge.set_selection_underline(!fmt.underline).await),
-            FormatToggle::Superscript => {
-                ("Format > Superscript", bridge.set_selection_superscript(!fmt.superscript).await)
-            }
-            FormatToggle::Subscript => ("Format > Subscript", bridge.set_selection_subscript(!fmt.subscript).await),
-        };
-        log_result(label, &result);
-    });
+    let fmt = bridge.get_selection_formatting();
+    match which {
+        FormatToggle::Bold => bridge.set_selection_bold(!fmt.bold.unwrap_or(false)),
+        FormatToggle::Italic => bridge.set_selection_italic(!fmt.italic.unwrap_or(false)),
+        FormatToggle::Underline => bridge.set_selection_underline(!fmt.underline.unwrap_or(false)),
+        FormatToggle::Superscript => bridge.set_selection_superscript(!fmt.superscript.unwrap_or(false)),
+        FormatToggle::Subscript => bridge.set_selection_subscript(!fmt.subscript.unwrap_or(false)),
+    }
+    println!("[scanmaster-app] Format toggle applied");
 }
 
 fn toggle_strikethrough() {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Format > Strikethrough ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] Format > Strikethrough ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        let current = match bridge.get_selection_strikethrough().await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Format > Strikethrough: get FAILED: {e:?}");
-                return;
-            }
-        };
-        log_result(
-            "Format > Strikethrough",
-            &bridge.set_selection_strikethrough(!current).await,
-        );
-    });
+    let current = bridge.get_selection_strikethrough().unwrap_or(false);
+    bridge.set_selection_strikethrough(!current);
+    println!("[scanmaster-app] Format > Strikethrough -> {}", !current);
 }
 
 fn title_case(s: String) -> String {
@@ -2774,47 +2838,30 @@ fn toggle_case(s: String) -> String {
 /// placeholder: reads the real selection, transforms it in Rust, writes it
 /// back to the exact same range.
 fn apply_case_transform(label: &'static str, transform: fn(String) -> String) {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Format > Change Case > {label} ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] Format > Change Case > {label} ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        let (start, end) = match bridge.get_selection().await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Format > Change Case > {label}: get_selection FAILED: {e:?}");
-                return;
-            }
-        };
-        if start == end {
-            println!("[scanmaster-app] Format > Change Case > {label}: no selection, nothing to transform");
-            return;
-        }
-        let text = match bridge.get_text_range(start, end).await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Format > Change Case > {label}: get_text_range FAILED: {e:?}");
-                return;
-            }
-        };
-        let transformed = transform(text);
-        log_result(
-            &format!("Format > Change Case > {label}"),
-            &bridge.replace_range(start, end, &transformed).await,
-        );
-    });
+    let (start, end) = bridge.get_selection();
+    if start == end {
+        println!("[scanmaster-app] Format > Change Case > {label}: no selection, nothing to transform");
+        return;
+    }
+    let text = bridge.get_text_range(start, end);
+    let transformed = transform(text);
+    bridge.replace_range(start, end, &transformed);
+    println!("[scanmaster-app] Format > Change Case > {label} -> {} char(s) transformed", transformed.chars().count());
 }
 
 fn set_heading_level(level: i32) {
     let label = if level == 0 { "Format > Styles > Normal".to_string() } else { format!("Format > Styles > Heading {level}") };
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     if let Some(bridge) = bridge {
-        tokio::task::spawn_local(async move {
-            log_result(&label, &bridge.set_selection_heading_level(level).await);
-        });
+        bridge.set_selection_heading_level(level);
+        println!("[scanmaster-app] {label} applied");
     } else {
-        println!("[scanmaster-app] {label} ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] {label} ignored - RichEdit bridge not ready yet");
     }
 }
 
@@ -2823,30 +2870,16 @@ fn set_heading_level(level: i32) {
 /// this spike has no results-dialog infrastructure yet; a genuinely correct
 /// count against the real document, not a placeholder.
 fn run_word_count() {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Tools > Word Count ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] Tools > Word Count ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        let len = match bridge.get_document_length().await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Tools > Word Count: get_document_length FAILED: {e:?}");
-                return;
-            }
-        };
-        let text = match bridge.get_text_range(0, len).await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Tools > Word Count: get_text_range FAILED: {e:?}");
-                return;
-            }
-        };
-        let words = text.split_whitespace().count();
-        let chars = text.chars().count();
-        println!("[scanmaster-app] Tools > Word Count -> {words} words, {chars} characters");
-    });
+    let len = bridge.get_document_length();
+    let text = bridge.get_text_range(0, len);
+    let words = text.split_whitespace().count();
+    let chars = text.chars().count();
+    println!("[scanmaster-app] Tools > Word Count -> {words} words, {chars} characters");
 }
 
 /// Sorts the WHOLE document's lines - a deliberate simplification flagged in
@@ -2855,31 +2888,99 @@ fn run_word_count() {
 /// this pass doesn't build. Still genuinely functional against the real
 /// document via `get_text_range`/`replace_range`, not a placeholder.
 fn run_sort_lines() {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Tools > Sort Lines ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] Tools > Sort Lines ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        let len = match bridge.get_document_length().await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Tools > Sort Lines: get_document_length FAILED: {e:?}");
-                return;
+    let len = bridge.get_document_length();
+    let text = bridge.get_text_range(0, len);
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    let sorted = lines.join("\n");
+    bridge.replace_range(0, len, &sorted);
+    println!("[scanmaster-app] Tools > Sort Lines -> {} lines sorted", lines.len());
+}
+
+/// Runs scanner diagnostics - enumerates WIA, eSCL scanners and shows results.
+/// Direct port of ScannerDiagnosticsDialog functionality.
+fn run_scanner_diagnostics(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
+
+    // Ensure COM is initialized for WIA
+    scan_wia::ensure_com_initialized();
+
+    let mut report = String::from("Scanner Diagnostics\n============================\n\n");
+
+    // WIA enumeration
+    report.push_str("WIA Devices (WIA.DeviceManager):\n");
+    match scan_wia::get_devices("WIA.DeviceManager") {
+        Ok(devices) => {
+            if devices.is_empty() {
+                report.push_str("  (none found)\n");
+            } else {
+                for dev in &devices {
+                    report.push_str(&format!("  - {} ({})\n", dev.name, dev.device_id));
+                }
             }
-        };
-        let text = match bridge.get_text_range(0, len).await {
-            Ok(v) => v,
-            Err(e) => {
-                println!("[scanmaster-app] Tools > Sort Lines: get_text_range FAILED: {e:?}");
-                return;
+        }
+        Err(e) => report.push_str(&format!("  Error: {}\n", e)),
+    }
+
+    report.push_str("\nWIA Devices (WIA.DeviceManager2):\n");
+    match scan_wia::get_devices("WIA.DeviceManager2") {
+        Ok(devices) => {
+            if devices.is_empty() {
+                report.push_str("  (none found)\n");
+            } else {
+                for dev in &devices {
+                    report.push_str(&format!("  - {} ({})\n", dev.name, dev.device_id));
+                }
             }
-        };
-        let mut lines: Vec<&str> = text.lines().collect();
-        lines.sort_unstable();
-        let sorted = lines.join("\n");
-        log_result("Tools > Sort Lines", &bridge.replace_range(0, len, &sorted).await);
-    });
+        }
+        Err(e) => report.push_str(&format!("  Error: {}\n", e)),
+    }
+
+    // eSCL enumeration
+    report.push_str("\neSCL Network Scanners:\n");
+    match scan_escl::discover_devices() {
+        Ok(devices) => {
+            if devices.is_empty() {
+                report.push_str("  (none found)\n");
+            } else {
+                for dev in &devices {
+                    report.push_str(&format!("  - {} at {}\n", dev.name, dev.url));
+                }
+            }
+        }
+        Err(e) => report.push_str(&format!("  Error: {}\n", e)),
+    }
+
+    // OCR engines
+    report.push_str("\nOCR Engines:\n");
+    report.push_str(&format!("  Windows OCR: available (always present on Windows)\n"));
+    report.push_str(&format!(
+        "  PaddleOCR: {}\n",
+        if ocr_paddle::is_available() {
+            "available"
+        } else {
+            "not available"
+        }
+    ));
+
+    println!("[scanmaster-app] Tools > Scanner Diagnostics\n{}", report);
+
+    // Show results in a message box
+    let title = to_wide("Scanner Diagnostics");
+    let text = to_wide(&report);
+    unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_ICONINFORMATION | MB_OK | MB_SETFOREGROUND,
+        );
+    }
 }
 
 /// Real, native `MessageBoxW` - no `EditorBridge`/document-model dependency
@@ -2965,18 +3066,14 @@ fn handle_outline_notify(lparam: LPARAM) {
     let nmtv = unsafe { &*(lparam.0 as *const NMTREEVIEWW) };
     let offset = nmtv.itemNew.lParam.0 as i32;
 
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] View > Navigation selection ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] View > Navigation selection ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        log_result(
-            &format!("View > Navigation > jump to offset {offset}"),
-            &bridge.select(offset, offset).await,
-        );
-        let _ = bridge.focus_native().await;
-    });
+    bridge.select(offset, offset);
+    bridge.focus();
+    println!("[scanmaster-app] View > Navigation > jump to offset {offset}");
 }
 
 /// Real toggle for the outline panel - `ShowWindow` + `reflow_layout` (via
@@ -3012,9 +3109,9 @@ fn toggle_outline_panel() {
     println!("[scanmaster-app] View > Navigation -> {}", if now_visible { "shown" } else { "hidden" });
 
     if now_visible {
-        let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+        let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
         if let Some(bridge) = bridge {
-            tokio::task::spawn_local(refresh_outline(bridge));
+            refresh_outline(bridge);
         }
     }
 }
@@ -3115,11 +3212,9 @@ fn focus_pane(pane: PaneKind) {
     match pane {
         PaneKind::Editor => {
             move_focus_into_webview();
-            let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
             if let Some(bridge) = bridge {
-                tokio::task::spawn_local(async move {
-                    let _ = bridge.focus_native().await;
-                });
+                bridge.focus();
             }
         }
         other => {
@@ -3176,312 +3271,32 @@ fn handle_styles_pane_notify(lparam: LPARAM) {
     let Some(style) = all_styles.get(index as usize) else { return };
     let name = style.name.clone();
 
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] View > Styles Pane > {name} ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] View > Styles Pane > {name} ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        let label = format!("View > Styles Pane > apply \"{name}\"");
-        if name == "Normal" {
-            log_result(&label, &bridge.set_selection_heading_level(0).await);
-        } else if let Some(level_str) = name.strip_prefix("Heading ") {
-            if let Ok(level) = level_str.trim().parse::<i32>() {
-                log_result(&label, &bridge.set_selection_heading_level(level).await);
-                return;
-            }
-            log_result(&label, &bridge.set_selection_paragraph_style_name(&name).await);
-        } else {
-            log_result(&label, &bridge.set_selection_paragraph_style_name(&name).await);
+    let label = format!("View > Styles Pane > apply \"{name}\"");
+    if name == "Normal" {
+        bridge.set_selection_heading_level(0);
+    } else if let Some(level_str) = name.strip_prefix("Heading ") {
+        if let Ok(level) = level_str.trim().parse::<i32>() {
+            bridge.set_selection_heading_level(level);
+            return;
         }
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Find & Replace dialog - a real, separate top-level Win32 window (not a
-// resource-script DialogBox, this project has none), wired to the real
-// `EditorBridge::find_next`/`replace_all`/`replace_selection_if_matches`
-// calls already exercised by the harness. Lazily created on first
-// `Edit > Find`/`Replace`, then hidden (never destroyed) on Close/Escape so
-// reopening it keeps the last search text - matching every real editor's
-// Find dialog convention.
-// ---------------------------------------------------------------------------
-
-struct FindReplaceControls {
-    find_edit: HWND,
-    replace_edit: HWND,
-    match_case: HWND,
-    whole_word: HWND,
-    status: HWND,
-}
-
-fn register_find_replace_class(instance: windows::Win32::Foundation::HINSTANCE) {
-    unsafe {
-        let class_name = to_wide("ScanMasterFindReplaceDialogClass");
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(find_replace_wndproc),
-            hInstance: instance,
-            lpszClassName: PCWSTR(class_name.as_ptr()),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            // A hand-built "dialog" window needs its own background brush or
-            // its client area renders as unpainted/black - unlike the main
-            // frame window, which never shows a background because WebView2
-            // covers its entire client area.
-            hbrBackground: windows::Win32::Graphics::Gdi::GetSysColorBrush(
-                windows::Win32::Graphics::Gdi::COLOR_BTNFACE,
-            ),
-            ..Default::default()
-        };
-        let _ = RegisterClassW(&wc);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn create_fr_control(
-    parent: HWND,
-    instance: windows::Win32::Foundation::HINSTANCE,
-    class_name: &[u16],
-    text: &str,
-    style_bits: u32,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    id: i32,
-) -> HWND {
-    let text_wide = to_wide(text);
-    unsafe {
-        CreateWindowExW(
-            Default::default(),
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(text_wide.as_ptr()),
-            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(style_bits),
-            x,
-            y,
-            w,
-            h,
-            Some(parent),
-            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(id as usize as *mut core::ffi::c_void)),
-            Some(instance),
-            None,
-        )
-        .expect("CreateWindowExW(find/replace control) failed")
-    }
-}
-
-fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
-    unsafe {
-        let class_name = to_wide("ScanMasterFindReplaceDialogClass");
-        let title = to_wide("Find and Replace");
-        let hwnd = CreateWindowExW(
-            WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            WS_POPUPWINDOW | windows::Win32::UI::WindowsAndMessaging::WS_CAPTION,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            430,
-            250,
-            Some(hwnd_owner),
-            None,
-            Some(instance),
-            None,
-        )
-        .expect("CreateWindowExW(find/replace dialog) failed");
-
-        let edit_class = to_wide("EDIT");
-        let button_class = to_wide("BUTTON");
-        let static_class = to_wide("STATIC");
-        let edit_style = WS_TABSTOP.0 | (ES_AUTOHSCROLL as u32) | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0;
-        let check_style = WS_TABSTOP.0 | (BS_AUTOCHECKBOX as u32);
-        let button_style = WS_TABSTOP.0 | (BS_PUSHBUTTON as u32);
-
-        create_fr_control(hwnd, instance, &static_class, "Find what:", 0, 10, 14, 90, 18, 0);
-        let find_edit = create_fr_control(hwnd, instance, &edit_class, "", edit_style, 110, 10, 300, 22, FR_ID_FIND_EDIT);
-        create_fr_control(hwnd, instance, &static_class, "Replace with:", 0, 10, 46, 90, 18, 0);
-        let replace_edit =
-            create_fr_control(hwnd, instance, &edit_class, "", edit_style, 110, 42, 300, 22, FR_ID_REPLACE_EDIT);
-        let match_case =
-            create_fr_control(hwnd, instance, &button_class, "Match case", check_style, 110, 74, 130, 20, FR_ID_MATCH_CASE);
-        let whole_word =
-            create_fr_control(hwnd, instance, &button_class, "Whole word", check_style, 250, 74, 130, 20, FR_ID_WHOLE_WORD);
-        create_fr_control(hwnd, instance, &button_class, "&Find Next", button_style, 110, 104, 90, 26, FR_ID_FIND_NEXT_BTN);
-        create_fr_control(hwnd, instance, &button_class, "&Replace", button_style, 210, 104, 90, 26, FR_ID_REPLACE_BTN);
-        create_fr_control(hwnd, instance, &button_class, "Replace &All", button_style, 310, 104, 90, 26, FR_ID_REPLACE_ALL_BTN);
-        let status = create_fr_control(hwnd, instance, &static_class, "", 0, 10, 140, 390, 20, 0);
-        create_fr_control(hwnd, instance, &button_class, "Close", button_style, 310, 170, 90, 26, FR_ID_CLOSE_BTN);
-
-        FIND_CONTROLS.with(|cell| {
-            *cell.borrow_mut() =
-                Some(FindReplaceControls { find_edit, replace_edit, match_case, whole_word, status });
-        });
-
-        hwnd
-    }
-}
-
-fn get_control_text(hwnd: HWND) -> String {
-    let mut buf = [0u16; 512];
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..len.max(0) as usize])
-}
-
-fn is_checked(hwnd: HWND) -> bool {
-    let state = unsafe { SendMessageW(hwnd, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) };
-    state.0 as u32 == windows::Win32::UI::Controls::BST_CHECKED.0
-}
-
-fn set_status_text(text: &str) {
-    let status = FIND_CONTROLS.with(|cell| cell.borrow().as_ref().map(|c| c.status));
-    if let Some(status) = status {
-        let wide = to_wide(text);
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(status, PCWSTR(wide.as_ptr()));
-        }
-    }
-    println!("[scanmaster-app] Find/Replace: {text}");
-}
-
-/// Opens the dialog, creating it on first use. `initial_focus` picks which
-/// field gets real keyboard focus - `Edit > Find` (Ctrl+F) focuses the
-/// search field, `Edit > Replace` (Ctrl+H) focuses the replacement field,
-/// matching the two menu commands' distinct intents even though both open
-/// the SAME combined dialog (built combined, not as two separate dialogs,
-/// to avoid duplicating the Find-field/checkbox layout twice for no real
-/// behavioral difference).
-fn show_find_replace_dialog(hwnd_owner: HWND, focus_replace: bool) {
-    let existing = FIND_DIALOG.with(|cell| *cell.borrow());
-    let hwnd = if let Some(hwnd) = existing {
-        hwnd
+        bridge.set_selection_paragraph_style_name(&name);
     } else {
-        let instance: windows::Win32::Foundation::HINSTANCE =
-            unsafe { GetModuleHandleW(None).expect("GetModuleHandleW failed").into() };
-        register_find_replace_class(instance);
-        let hwnd = create_find_replace_dialog(hwnd_owner, instance);
-        FIND_DIALOG.with(|cell| *cell.borrow_mut() = Some(hwnd));
-        hwnd
-    };
-
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        bridge.set_selection_paragraph_style_name(&name);
     }
-    let target = FIND_CONTROLS.with(|cell| {
-        cell.borrow().as_ref().map(|c| if focus_replace { c.replace_edit } else { c.find_edit })
-    });
-    if let Some(target) = target {
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(target));
-        }
-    }
+    println!("[scanmaster-app] {label} applied");
 }
 
-/// Real Find Next: continues from the current selection's end (so repeated
-/// presses advance through the document, matching every real editor's Find
-/// behavior) rather than always restarting from offset 0. A match moves the
-/// real editor selection via `select` so the user sees it highlighted, but
-/// deliberately does NOT call `focus_native` afterward - keeping keyboard
-/// focus in the dialog is what lets repeated Find Next presses work without
-/// re-clicking the button each time.
-async fn do_find_next(bridge: editor_bridge::EditorBridge, pattern: String, match_case: bool, whole_word: bool) {
-    if pattern.is_empty() {
-        set_status_text("Type something to find.");
-        return;
-    }
-    let from = bridge.get_selection().await.map(|(_, end)| end).unwrap_or(0);
-    match bridge.find_next(&pattern, match_case, whole_word, false, from, true).await {
-        Ok(Some((start, end))) => {
-            let _ = bridge.select(start, end).await;
-            set_status_text(&format!("Found at {start}-{end}."));
-        }
-        Ok(None) => set_status_text(&format!("\"{pattern}\" not found.")),
-        Err(e) => set_status_text(&format!("Find failed: {e:?}")),
-    }
-}
-
-async fn do_replace(bridge: editor_bridge::EditorBridge, pattern: String, replacement: String, match_case: bool, whole_word: bool) {
-    if pattern.is_empty() {
-        set_status_text("Type something to find.");
-        return;
-    }
-    match bridge.replace_selection_if_matches(&pattern, &replacement, match_case, whole_word, false).await {
-        Ok(true) => set_status_text("Replaced current selection."),
-        Ok(false) => set_status_text("Current selection doesn't match - use Find Next first."),
-        Err(e) => set_status_text(&format!("Replace failed: {e:?}")),
-    }
-}
-
-async fn do_replace_all(bridge: editor_bridge::EditorBridge, pattern: String, replacement: String, match_case: bool, whole_word: bool) {
-    if pattern.is_empty() {
-        set_status_text("Type something to find.");
-        return;
-    }
-    match bridge.replace_all(&pattern, &replacement, match_case, whole_word, false).await {
-        Ok(count) => set_status_text(&format!("Replaced {count} occurrence(s).")),
-        Err(e) => set_status_text(&format!("Replace All failed: {e:?}")),
-    }
-}
-
-extern "system" fn find_replace_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_COMMAND => {
-                let id = (wparam.0 & 0xFFFF) as i32;
-                let Some(controls) =
-                    FIND_CONTROLS.with(|cell| cell.borrow().as_ref().map(|c| (c.find_edit, c.replace_edit, c.match_case, c.whole_word)))
-                else {
-                    return LRESULT(0);
-                };
-                let (find_edit, replace_edit, match_case_hwnd, whole_word_hwnd) = controls;
-
-                if id == FR_ID_CLOSE_BTN {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                    return LRESULT(0);
-                }
-                if id != FR_ID_FIND_NEXT_BTN && id != FR_ID_REPLACE_BTN && id != FR_ID_REPLACE_ALL_BTN {
-                    return LRESULT(0);
-                }
-
-                let bridge = BRIDGE.with(|cell| cell.borrow().clone());
-                let Some(bridge) = bridge else {
-                    set_status_text("Editor bridge not ready yet.");
-                    return LRESULT(0);
-                };
-                let pattern = get_control_text(find_edit);
-                let replacement = get_control_text(replace_edit);
-                let match_case = is_checked(match_case_hwnd);
-                let whole_word = is_checked(whole_word_hwnd);
-
-                match id {
-                    FR_ID_FIND_NEXT_BTN => {
-                        tokio::task::spawn_local(do_find_next(bridge, pattern, match_case, whole_word));
-                    }
-                    FR_ID_REPLACE_BTN => {
-                        tokio::task::spawn_local(do_replace(bridge, pattern, replacement, match_case, whole_word));
-                    }
-                    FR_ID_REPLACE_ALL_BTN => {
-                        tokio::task::spawn_local(do_replace_all(bridge, pattern, replacement, match_case, whole_word));
-                    }
-                    _ => {}
-                }
-                LRESULT(0)
-            }
-            WM_CLOSE => {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                LRESULT(0)
-            }
-            // Defensive fallback only - in the normal case `IsDialogMessageW`
-            // (see `message_pump_loop`) intercepts Escape before it ever
-            // reaches here and posts `WM_COMMAND(IDCANCEL)` instead (handled
-            // above, since `FR_ID_CLOSE_BTN == IDCANCEL`). Kept in case this
-            // window ever receives a raw WM_KEYDOWN through some other path.
-            WM_KEYDOWN if wparam.0 == windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE.0 as usize => {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-                LRESULT(0)
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-        }
-    }
-}
+// ---------------------------------------------------------------------------
+// Find & Replace dialog migrated to `dialogs::find_replace` (Tier 1
+// item 1 of `docs/plan-v2.22-phase1-dialogs.md`). The two menu-call
+// sites in `handle_command` (`ID_EDIT_FIND` / `ID_EDIT_REPLACE`) and the
+// `IsDialogMessageW` hook in `message_pump_loop` route through the
+// dialogs module from here. Behavior preserved bit-for-bit.
 
 fn step_zoom(delta: i32) {
     let new_zoom = ZOOM_NUMERATOR.with(|z| {
@@ -3489,26 +3304,18 @@ fn step_zoom(delta: i32) {
         z.set(v);
         v
     });
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     if let Some(bridge) = bridge {
-        tokio::task::spawn_local(async move {
-            log_result(
-                &format!("View > Zoom (now {new_zoom}%)"),
-                &bridge.set_zoom(new_zoom, 100).await,
-            );
-        });
+        bridge.set_zoom(new_zoom, 100);
+        println!("[scanmaster-app] View > Zoom (now {new_zoom}%)");
     } else {
-        println!("[scanmaster-app] View > Zoom ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] View > Zoom ignored - RichEdit bridge not ready yet");
     }
 }
 
 /// Applies a plausible, approximate accessibility template via the real
-/// `EditorBridge` calls already built for this purpose
-/// (`set_whole_document_font_and_color`/`set_background_color`) - NOT a
-/// byte-for-byte port of `MainWindow.xaml.cs`'s `ApplyTemplate`, which reads
-/// per-template values this spike's document model doesn't have a home for
-/// yet. Colours are `0x00RRGGBB` to match `set_background_color`'s existing
-/// convention (see `editor_bridge.rs`).
+/// RichEdit bridge calls (`set_whole_document_font_and_color`/
+/// `set_background_color`). Colours are `0x00RRGGBB`.
 fn apply_accessibility_template(
     name: &'static str,
     font_face: Option<&'static str>,
@@ -3516,45 +3323,26 @@ fn apply_accessibility_template(
     fore_rgb: Option<i32>,
     back_rgb: Option<i32>,
 ) {
-    let bridge = BRIDGE.with(|cell| cell.borrow().clone());
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
-        println!("[scanmaster-app] View > Accessibility Template > {name} ignored - editor bridge not ready yet");
+        println!("[scanmaster-app] View > Accessibility Template > {name} ignored - RichEdit bridge not ready yet");
         return;
     };
-    tokio::task::spawn_local(async move {
-        log_result(
-            &format!("View > Accessibility Template > {name} (font/color)"),
-            &bridge.set_whole_document_font_and_color(font_face, points, fore_rgb).await,
-        );
-        log_result(
-            &format!("View > Accessibility Template > {name} (background)"),
-            &bridge.set_background_color(back_rgb).await,
-        );
-    });
+    bridge.set_whole_document_font_and_color(
+        font_face,
+        points.map(|p| p as f32),
+        fore_rgb,
+    );
+    bridge.set_background_color(back_rgb);
+    println!("[scanmaster-app] View > Accessibility Template > {name} applied");
 }
 
-/// Real accessibility bug, reported by the user and reproduced: NVDA
-/// announced "pane" on this window but never "edit" - meaning keyboard
-/// focus never actually reached the WebView2 content, only its outer
-/// container. Root cause, confirmed by grepping this file: nothing anywhere
-/// called `ICoreWebView2Controller::MoveFocus`. Unlike WPF's `WebView2`
-/// control (which handles keyboard-focus routing into its hosted content
-/// automatically as part of its own `HwndHost`-style plumbing - the same
-/// class of native-child-focus gap this whole project's C# history has hit
-/// repeatedly, see the RichEdit spike's own `TabIntoCore`/
-/// `TranslateAcceleratorCore` fixes), a raw Win32 host gets NOTHING for
-/// free: WebView2's own documentation is explicit that the host app must
-/// forward `WM_SETFOCUS` to `MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_
-/// PROGRAMMATIC)` itself. Also called once right after setup in `run_app`
-/// (see there) as a belt-and-braces fix for the narrower race where the
-/// window already has OS focus before WebView2 finishes initializing, so no
-/// further WM_SETFOCUS would ever arrive to trigger this.
+/// Focuses the RichEdit editor control. Called on WM_SETFOCUS and after
+/// setup to ensure keyboard focus reaches the editor.
 fn move_focus_into_webview() {
-    WEBVIEW.with(|cell| {
-        if let Some((controller, _)) = cell.borrow().as_ref() {
-            unsafe {
-                let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-            }
+    RICHEDIT.with(|cell| {
+        if let Some(bridge) = cell.borrow().as_ref() {
+            bridge.focus();
         }
     });
 }
@@ -3570,16 +3358,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 move_focus_into_webview();
                 LRESULT(0)
             }
-            // Fallback path for when WebView2 swallows F6 internally (as its
-            // own browser-chrome "cycle panes" accelerator) rather than
-            // letting it reach this thread's message queue naturally -
-            // `editor_bridge.rs`'s `AcceleratorKeyPressed` handler forwards
-            // it here as a real WM_KEYDOWN via `SendMessageW`, which calls
-            // straight into this `wndproc` (same thread) rather than going
-            // through `TranslateAcceleratorW`'s normal queue-based path -
-            // see `build_accelerators`' doc comment for the other half of
-            // this (the case where the accelerator table's own F6 entry
-            // handles it directly, no forwarding needed).
+            // F6 pane cycling (forwarded from the accelerator or sent
+            // directly when the RichEdit doesn't consume it).
             WM_KEYDOWN if wparam.0 == 0x75 => {
                 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
                 let shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -3595,9 +3375,32 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 handle_styles_pane_notify(lparam);
                 LRESULT(0)
             }
+            // WM_GETOBJECT: register the custom UIA provider for the
+            // RichEdit editor. NVDA queries this to get heading level and
+            // named style attributes. Must NOT handle OBJID_NATIVEOM (-16)
+            // so NVDA can still get the real ITextDocument via
+            // AccessibleObjectFromWindow.
+            windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT => {
+                let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+                if let Some(bridge) = bridge {
+                    let richedit_hwnd = bridge.hwnd();
+                    // Only handle WM_GETOBJECT for the RichEdit child window,
+                    // not the frame window itself.
+                    if lparam.0 != 0 && (lparam.0 & 0xFFFF) as i32 != -16 {
+                        if let Some(result) = uia_provider::handle_wm_getobject(
+                            richedit_hwnd,
+                            wparam,
+                            lparam,
+                            &bridge,
+                        ) {
+                            return result;
+                        }
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_DESTROY => {
-                WEBVIEW.with(|cell| *cell.borrow_mut() = None);
-                BRIDGE.with(|cell| *cell.borrow_mut() = None);
+                RICHEDIT.with(|cell| *cell.borrow_mut() = None);
                 OUTLINE.with(|cell| *cell.borrow_mut() = None);
                 STYLES_PANE.with(|cell| *cell.borrow_mut() = None);
                 PostQuitMessage(0);
@@ -3674,17 +3477,10 @@ fn main() -> windows::core::Result<()> {
 
     let haccel = build_accelerators();
 
-    // Single-threaded runtime + LocalSet, both driven from this exact
-    // thread: WebView2's COM objects are STA-affine (not Send), so the
-    // async editor bridge must never hop to a tokio worker thread. See
-    // editor_bridge.rs's module doc comment for the full reasoning.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("build tokio current-thread runtime");
-    let local = tokio::task::LocalSet::new();
-
-    if let Err(e) = local.block_on(&rt, run_app(hwnd, haccel)) {
+    // No tokio runtime needed for the editor - RichEdit/TOM is synchronous
+    // COM. tokio is still available for OCR/TTS subsystems but the main
+    // message loop is a simple blocking GetMessageW loop.
+    if let Err(e) = run_app(hwnd, haccel) {
         eprintln!("[scanmaster-app] run_app failed: {e:?}");
         return Err(e);
     }

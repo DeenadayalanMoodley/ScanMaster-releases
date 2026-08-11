@@ -1,0 +1,196 @@
+//! Shared scaffolding for every Win32 dialog built by the ScanMaster Rust
+//! rewrite. Lifted out of `main.rs` so each dialog stops open-coding the same
+//! `CreateWindowExW` + thread_local + `IsDialogMessageW` boilerplate.
+//!
+//! Conventions enforced (every dialog follows these — see
+//! `plan-v2.22-phase1-dialogs.md` Tier 1 item 1):
+//!
+//! - `WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT` extended style — makes the
+//!   dialog behave correctly with `IsDialogMessageW` (Tab/Enter/Escape).
+//! - One "Close" / "Cancel" button with `id == IDCANCEL (2)` — the only value
+//!   for which `IsDialogMessageW` routes Escape correctly. `find_replace` was
+//!   the original test case; see the explicit IDCANCEL comment in its wndproc.
+//! - `hbrBackground = GetSysColorBrush(COLOR_BTNFACE)` — a hand-built dialog
+//!   without a background brush renders as unpainted/black. Same finding
+//!   `main.rs::register_find_replace_class` documents.
+//! - Lazily create once, then `ShowWindow(SW_HIDE)` on Close/Escape — never
+//!   destroy — so reopening keeps the last search text. Use `LazyDialog`.
+//!
+//! Per-dialog state structs (control handles, per-session data) live in the
+//! dialog's own file with a private `thread_local!` so the wndproc can read
+//! them. `LazyDialog` handles only the window handle itself.
+
+use std::cell::OnceCell;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::BST_CHECKED;
+use windows::Win32::UI::WindowsAndMessaging::{
+    BM_GETCHECK, CreateWindowExW, GetWindowTextW, HMENU, SendMessageW, SetWindowTextW,
+    WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+};
+
+/// Convert a `&str` to a null-terminated UTF-16 buffer for Win32 wide APIs.
+/// Duplicated from `main.rs::to_wide` (also a 3-line helper) to keep this
+/// module self-contained; the two copies are trivial and not worth a
+/// `pub(crate)` cross-module dependency for the dialog framework's sake.
+pub(crate) fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Result of `BM_GETCHECK` translated to a real bool. Lifted from
+/// `main.rs::is_checked` — every checkbox in every dialog uses this.
+pub(crate) fn is_checked(hwnd: HWND) -> bool {
+    let state = unsafe { SendMessageW(hwnd, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) };
+    state.0 as u32 == BST_CHECKED.0 as u32
+}
+
+/// Read an `EDIT`/`STATIC` control's text. Lifted from
+/// `main.rs::get_control_text`.
+pub(crate) fn get_control_text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+/// Write text to a `STATIC`/`EDIT` control. The 512-char buffer in
+/// `get_control_text` is a deliberate mirror of the C# app's Find dialog
+/// `MaxLength="512"` — search/replacement strings are typed by humans, not
+/// pasted, so 512 is plenty.
+pub(crate) fn set_control_text(hwnd: HWND, text: &str) {
+    let wide = to_wide(text);
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
+}
+
+/// Set the keyboard-checked state of a checkbox control.
+pub(crate) fn set_checked(hwnd: HWND, on: bool) {
+    let cmd = if on { BST_CHECKED.0 as usize } else { 1 }; // 1 = BST_UNCHECKED on every supported Windows build; documented to remain stable since Win2000
+    unsafe {
+        let _ = SendMessageW(
+            hwnd,
+            BM_GETCHECK,
+            Some(WPARAM(cmd)),
+            Some(LPARAM(0)),
+        );
+    }
+}
+
+/// Lazily create a dialog on first use, then hide (never destroy) on
+/// subsequent Close/Escape events. The same shape every real editor's Find
+/// dialog uses — reopening preserves the user's last search text, focus
+/// state, and window position.
+///
+/// `create` is called exactly once across the application's lifetime. It
+/// must register its `WNDCLASSW` first (one class per dialog file), create
+/// the top-level window via `CreateWindowExW`, populate the per-dialog
+/// state struct (the dialog's own file owns its `thread_local!`), and
+/// return the dialog's `HWND`.
+pub(crate) struct LazyDialog {
+    cell: OnceCell<HWND>,
+    create: Box<dyn Fn() -> HWND>,
+}
+
+impl LazyDialog {
+    /// Build a new `LazyDialog`. `create` is the one-shot factory (must
+    /// register the window class, create the window, populate state).
+    pub(crate) fn new(create: impl Fn() -> HWND + 'static) -> Self {
+        Self { cell: OnceCell::new(), create: Box::new(create) }
+    }
+
+    /// Get the dialog's `HWND`, creating it on first call. Does NOT show
+    /// the window — callers compose with `show_dialog` so the focus target
+    /// can be set in the same step.
+    pub(crate) fn get_or_create(&self) -> HWND {
+        *self.cell.get_or_init(|| (self.create)())
+    }
+
+    /// Get the `HWND` if the dialog has already been created (e.g. inside
+    /// `IsDialogMessageW` dispatch, where the message pump must not create
+    /// a window that isn't already visible).
+    pub(crate) fn get(&self) -> Option<HWND> {
+        self.cell.get().copied()
+    }
+
+    /// Hide the dialog (used by `WM_CLOSE`, `WM_KEYDOWN(VK_ESCAPE)`, and
+    /// the IDCANCEL command).
+    pub(crate) fn hide(&self) {
+        if let Some(hwnd) = self.cell.get() {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                let _ = ShowWindow(*hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+/// Build a child control (EDIT, BUTTON, STATIC, COMBOBOX) as a child of
+/// the given parent. Lifted verbatim from `main.rs::create_fr_control` —
+/// the parameter list is identical so every existing call site is a
+/// drop-in for `framework::control` once their `crate::create_fr_control`
+/// symbol is renamed.
+///
+/// `id` is the child-window control ID (stored in the `HMENU` slot, the
+/// same way every Win32 dialog author does it — there's no separate ID
+/// allocator in the standard controls).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn control(
+    parent: HWND,
+    instance: windows::Win32::Foundation::HINSTANCE,
+    class_name: &[u16],
+    text: &str,
+    style_bits: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    id: i32,
+) -> HWND {
+    let text_wide = to_wide(text);
+    unsafe {
+        CreateWindowExW(
+            Default::default(),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(text_wide.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style_bits),
+            x,
+            y,
+            w,
+            h,
+            Some(parent),
+            Some(HMENU(id as *mut _)),
+            Some(instance),
+            None,
+        )
+        .expect("CreateWindowExW(dialog control) failed")
+    }
+}
+
+/// Resolve the module handle for the current process — used as the
+/// `HINSTANCE` argument to `control`/`CreateWindowExW`. Lifted from
+/// `show_find_replace_dialog` so every dialog uses the same lookup pattern.
+pub(crate) fn module_handle() -> windows::Win32::Foundation::HINSTANCE {
+    unsafe {
+        GetModuleHandleW(None)
+            .expect("GetModuleHandleW failed")
+            .into()
+    }
+}
+
+/// Convenience: combined `EDIT` style (tab-stop, single-line autohscroll,
+/// thin border) every text input in every dialog uses. Mirrors the
+/// `edit_style` value `main.rs::create_find_replace_dialog` built inline.
+pub(crate) const EDIT_STYLE: u32 =
+    WS_TABSTOP.0 | 0x0080 /* ES_AUTOHSCROLL */ | WS_BORDER.0;
+
+/// Convenience: combined `BUTTON` checkbox style (`BS_AUTOCHECKBOX` +
+/// tab-stop). Mirrors the `check_style` value in
+/// `main.rs::create_find_replace_dialog`.
+pub(crate) const CHECKBOX_STYLE: u32 = WS_TABSTOP.0 | 0x0003; // BS_AUTOCHECKBOX
+
+/// Convenience: combined `BUTTON` push-button style (`BS_PUSHBUTTON` +
+/// tab-stop). Mirrors the `button_style` value in
+/// `main.rs::create_find_replace_dialog`.
+pub(crate) const PUSHBUTTON_STYLE: u32 = WS_TABSTOP.0 | 0x0001; // BS_PUSHBUTTON

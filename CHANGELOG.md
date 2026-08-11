@@ -5,6 +5,39 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Phase 1 dialog framework landed: F/R dialog migrated out of
+  `main.rs` into a new `rust/scanmaster-app/src/dialogs/` module.**
+  Tier 1 item 1 of `docs/plan-v2.22-phase1-dialogs.md`. Behavior
+  preserved bit-for-bit (the `ScanMasterFindReplaceDialogClass`
+  window-class name, the `FR_ID_*` child-control IDs, the
+  `IDCANCEL == 2` close-button finding that makes `IsDialogMessageW`
+  route Escape correctly, and the `Edit > Find` / `Edit > Replace`
+  menu dispatch all unchanged). `main.rs` shrinks by 287 lines
+  (3772 → 3485). Three new files: `dialogs/mod.rs`,
+  `dialogs/framework.rs` (shared `control` factory, `LazyDialog`,
+  `is_checked`/`get_control_text`/`set_control_text`/`set_checked`/
+  `to_wide`/`module_handle` helpers, the `EDIT_STYLE`/
+  `CHECKBOX_STYLE`/`PUSHBUTTON_STYLE` style-bit constants),
+  `dialogs/find_replace.rs` (the migrated dialog), and
+  `dialogs/find_replace_constants.rs` (constants split out so the
+  example test can import them without dragging in the
+  `crate::main`-dependent parts of `find_replace.rs`).
+  `main.rs` exposes a new `pub(crate) fn richedit_bridge_clone()` so
+  the dialogs module can reach the live `RichEditBridge`. New
+  structural check `examples/find_replace_dialog_test.rs` asserts
+  every constant the F/R dialog depends on (class name, title, 8
+  child IDs, 3 style-bit masks, `to_wide` output) is identical to
+  the pre-migration values. Tier 2-3 dialogs (Spelling, Speech
+  Settings, Preferences, Font, Paragraph, …) will reuse this
+  framework instead of repeating the `WNDCLASSW`/`thread_local!`/
+  `IsDialogMessageW` boilerplate.
+
+---
+
 ## [2.21.6] - 2026-07-27
 
 ### Added
