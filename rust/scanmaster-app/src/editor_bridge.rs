@@ -35,9 +35,9 @@
 use std::time::Duration;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2_3,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Settings3,
+    ICoreWebView2_3, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
@@ -46,7 +46,7 @@ use webview2_com::{
 use windows::core::Interface;
 use windows::Win32::Foundation::{E_FAIL, E_POINTER, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, SendMessageW, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    GetClientRect, PostMessageW, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// One editor-bridge call's worth of round-trip timeout. WebView2 completion
@@ -708,6 +708,34 @@ pub async fn create_webview(
 
     let webview: ICoreWebView2 = unsafe { controller.CoreWebView2()? };
 
+    // Real, confirmed bug (reported by real testing, not caught by any
+    // automated check this project has run so far): Ctrl+O/Ctrl+P/Ctrl+F/
+    // Ctrl+S and friends never reached this app's own accelerator table at
+    // all while focus was inside the WebView2 content. Root cause:
+    // Chromium's browser-chrome keyboard shortcuts (WebView2's
+    // `AreBrowserAcceleratorKeysEnabled`, true by default) intercept and
+    // fully consume these combinations itself - as real "open/print/find/
+    // save the current page" browser commands - before they ever generate
+    // the WM_KEYDOWN/WM_SYSKEYDOWN this app's own `TranslateAcceleratorW`
+    // loop (`main.rs::message_pump_loop`) or the `AcceleratorKeyPressed`
+    // Alt/F10/F6 forwarding above needs to see. This is the SAME class of
+    // problem the Alt/F10/F6 fix already documents (WebView2 swallowing a
+    // key before the host ever sees it), just for a much larger set of
+    // keys that don't route through `AcceleratorKeyPressed` at all -
+    // disabling this setting is the documented Microsoft fix (the WebView2
+    // sample apps that host their own menu/accelerator system do the same)
+    // rather than trying to special-case every affected combination
+    // through the SYSTEM_KEY forwarding path above.
+    unsafe {
+        let settings3: ICoreWebView2Settings3 = webview.Settings()?.cast()?;
+        settings3.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        {
+            let mut check = Default::default();
+            let _ = settings3.AreBrowserAcceleratorKeysEnabled(&mut check);
+            println!("[kbdiag] AreBrowserAcceleratorKeysEnabled after disable = {check:?}");
+        }
+    }
+
     let web_root_str = web_root.to_string_lossy().to_string();
     unsafe {
         webview
@@ -761,63 +789,105 @@ pub async fn create_webview(
                 args.KeyEventKind(&mut kind)?;
                 args.VirtualKey(&mut vk)?;
                 args.KeyEventLParam(&mut lparam_raw)?;
-                const VK_MENU: u32 = 0x12;
-                const VK_F10: u32 = 0x79;
-                // F6 (pane cycling - see main.rs's `cycle_pane`): real
-                // finding from Chromium's own behavior, not assumed -
-                // Chrome/Edge use bare F6 internally as a browser-chrome
-                // "cycle panes" accelerator, the same class of key WebView2
-                // intercepts before it ever reaches this app's own message
-                // queue (see the Alt/F10 case above, a proven instance of
-                // exactly this). Unlike Alt/F10, F6 is NOT a system key (no
-                // Alt held), so it arrives via
-                // COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN/_KEY_UP, not the
-                // SYSTEM_* variants, and gets forwarded as plain
-                // WM_KEYDOWN/WM_KEYUP - which `wndproc`'s own WM_KEYDOWN case
-                // handles directly (unlike Alt/F10's WM_SYSKEYDOWN, which
-                // only needs to reach `DefWindowProcW` to enter Win32's
-                // built-in menu-mnemonic tracking).
-                const VK_F6: u32 = 0x75;
-                if vk != VK_MENU && vk != VK_F10 && vk != VK_F6 {
-                    return Ok(());
+                {
+                    println!("[kbdiag] AcceleratorKeyPressed kind={kind:?} vk=0x{vk:X}");
                 }
-                let msg = if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
-                    Some(WM_SYSKEYDOWN)
-                } else if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP {
-                    Some(WM_SYSKEYUP)
-                } else if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && vk == VK_F6 {
-                    Some(WM_KEYDOWN)
-                } else if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP && vk == VK_F6 {
-                    Some(WM_KEYUP)
-                } else {
-                    None
+                const VK_MENU: u32 = 0x12;
+
+                // Real root cause, found via the user's own real keyboard
+                // testing after two earlier attempts at this handler both
+                // still failed for them: the PREVIOUS version of this fix
+                // forwarded a synthesized WM_KEYDOWN/WM_SYSKEYDOWN straight
+                // to `wndproc` via `SendMessageW` - but `SendMessageW` calls
+                // the window procedure DIRECTLY, bypassing this thread's real
+                // message QUEUE entirely. `TranslateAcceleratorW` (the only
+                // thing that knows about `main.rs`'s accelerator table) ONLY
+                // ever sees messages retrieved from that real queue via
+                // `PeekMessageW`/`GetMessage` - a `SendMessageW`-delivered
+                // message never reaches it, no matter which key is
+                // forwarded. That's why F6 (which `wndproc` hand-special-
+                // cases for itself, independent of the accelerator table)
+                // appeared to work in earlier testing while every other real
+                // shortcut (Ctrl+O and the rest) silently did nothing -
+                // confirmed by adding temporary diagnostic logging and
+                // having the user run it with a real keyboard, not assumed
+                // or re-guessed a third time.
+                //
+                // Real fix: skip message synthesis entirely for anything
+                // that maps to a real app command. Look the current
+                // modifier+key combination up directly against
+                // `main::accelerator_specs()` (the exact same source of
+                // truth `build_accelerators()`'s real `ACCEL` table uses)
+                // and invoke `handle_command` immediately - no dependency on
+                // which Win32 pipeline a given message happens to flow
+                // through.
+                let ctrl_held = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0 as i32) < 0;
+                let shift_held = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0;
+                let alt_held = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(VK_MENU as i32) < 0;
+                let is_key_down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                if is_key_down {
+                    if let Some(cmd) = crate::accelerator_command_for(vk, ctrl_held, shift_held, alt_held) {
+                        args.SetHandled(true)?;
+                        crate::handle_command(cmd, hwnd);
+                        return Ok(());
+                    }
+                }
+
+                // Real, second-round gap found via the user's own real
+                // testing (Alt+F - a menu MNEMONIC, not an accelerator - did
+                // nothing even after the direct-dispatch fix above): bare Alt
+                // and F10 aren't the only system-key events with no
+                // corresponding command id. Menu-mnemonic letters (Alt+F for
+                // File, Alt+E for Edit, ...) are NOT accelerator-table
+                // entries at all in Win32 - the underlined-letter mnemonic
+                // system is separate machinery, triggered by DefWindowProcW
+                // receiving a genuine WM_SYSCHAR for the letter while Alt is
+                // held. The previous version only forwarded vk==VK_MENU/F10
+                // specifically, so every OTHER system-key event (any real
+                // Alt+<letter> mnemonic) fell through both branches and was
+                // silently dropped - args.SetHandled was never even called,
+                // so WebView2 was free to swallow it some other way too.
+                //
+                // A second attempt at this same fallback (broadening the vk
+                // filter and manually calling `TranslateMessage`+
+                // `DispatchMessageW` on a hand-built `MSG`) was STILL wrong,
+                // confirmed via the user's own real testing + diagnostic
+                // logging: it worked when real focus was on `StatusBar` (an
+                // ordinary Win32 control, whose Alt keys travel through this
+                // thread's genuine message queue and `message_pump_loop`'s
+                // own `PeekMessageW` retrieval), but NOT when focus was in
+                // WebView2, using this exact same `TranslateMessage`/
+                // `DispatchMessageW` fallback. The difference: Win32's
+                // "tap Alt alone to enter/highlight the menu bar" behavior is
+                // tracked by an OS-level mechanism tied to messages actually
+                // being retrieved from the thread's real queue via
+                // `PeekMessageW`/`GetMessage` - calling `TranslateMessage`/
+                // `DispatchMessageW` directly on a hand-built `MSG`, without
+                // ever putting it through that retrieval step, does not
+                // participate in that tracking, even though it reaches the
+                // exact same `wndproc`/`DefWindowProcW` code. This is the
+                // same class of "which Win32 pipeline stage a message
+                // actually flows through matters, not just which function
+                // eventually sees it" lesson as the original
+                // `SendMessageW`-bypasses-`TranslateAcceleratorW` bug above,
+                // just one stage further down.
+                //
+                // Real fix: use `PostMessageW`, which genuinely enqueues onto
+                // this thread's real message queue - `message_pump_loop`'s
+                // own `PeekMessageW` loop then retrieves it exactly like a
+                // real hardware keystroke, running it through the same
+                // `TranslateAcceleratorW` -> `TranslateMessage` ->
+                // `DispatchMessageW` sequence already proven (via the
+                // `StatusBar` case in this same log) to make bare-Alt/
+                // mnemonic tracking work correctly.
+                let sys_msg = match kind {
+                    k if k == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => Some(WM_SYSKEYDOWN),
+                    k if k == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP => Some(WM_SYSKEYUP),
+                    _ => None,
                 };
-                if let Some(msg) = msg {
+                if let Some(message) = sys_msg {
                     args.SetHandled(true)?;
-                    // SendMessageW, not PostMessageW: this handler runs on
-                    // the SAME thread that owns `hwnd` (the whole app is
-                    // single-threaded by design - see this module's own
-                    // top-of-file doc comment), so SendMessageW calls
-                    // DefWindowProcW directly and synchronously rather than
-                    // queuing the message for our own custom
-                    // `PeekMessageW`-based pump to pick up later. Real
-                    // finding from testing, not a guess: an earlier
-                    // `PostMessageW`-based version worked in some manual
-                    // synthetic-input trials but not others - a real,
-                    // synthetic-input-specific timing race, most likely
-                    // between our own pump's polling latency (plus
-                    // WebView2's own cross-process IPC round trip for this
-                    // very event) and how fast the next key arrives. Since
-                    // human keyboard timing is much slower than either of
-                    // those, this was unlikely to be a problem for a real
-                    // user - but making the forward synchronous removes the
-                    // race entirely rather than leaving it to timing luck.
-                    let _ = SendMessageW(
-                        hwnd,
-                        msg,
-                        Some(WPARAM(vk as usize)),
-                        Some(LPARAM(lparam_raw as isize)),
-                    );
+                    let _ = PostMessageW(Some(hwnd), message, WPARAM(vk as usize), LPARAM(lparam_raw as isize));
                 }
                 Ok(())
             })),

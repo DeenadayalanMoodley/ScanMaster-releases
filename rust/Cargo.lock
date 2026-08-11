@@ -528,7 +528,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "wasm-bindgen",
  "windows-link",
 ]
 
@@ -3104,6 +3106,7 @@ name = "scanmaster-app"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "image",
  "imageproc",
  "libloading",
@@ -3111,6 +3114,7 @@ dependencies = [
  "ort",
  "quick-xml",
  "rand 0.9.5",
+ "regex",
  "rusqlite",
  "scanmaster-core",
  "serde",
@@ -3118,8 +3122,8 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "ureq",
- "webview2-com",
  "windows",
+ "windows-core",
  "zip",
  "zspell",
 ]
@@ -4031,40 +4035,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "webview2-com"
-version = "0.39.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f89fca7a704cee10dcb3654c1dbb8941d1783132f1917358af75bec37a7d7e6"
-dependencies = [
- "webview2-com-macros",
- "webview2-com-sys",
- "windows",
- "windows-core",
-]
-
-[[package]]
-name = "webview2-com-macros"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67a921c1b6914c367b2b823cd4cde6f96beec77d30a939c8199bb377cf9b9b54"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "webview2-com-sys"
-version = "0.39.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
-dependencies = [
- "thiserror 2.0.19",
- "windows",
- "windows-core",
 ]
 
 [[package]]

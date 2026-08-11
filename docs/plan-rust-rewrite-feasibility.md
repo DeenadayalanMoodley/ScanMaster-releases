@@ -8,12 +8,22 @@ artifact, not an approved roadmap.
 
 - Deliverable: full production rewrite plan (phased), not just a spike.
 - Platform: Windows-only (no Linux/macOS goal). Keep native Win32 and UIA (COM) via `windows-rs`.
-- Editor engine: not native RichEdit. The C# app already pivoted away from RICHEDIT50W because TOM
-  has no concept of heading level or named style, so NVDA could never announce them without a
-  fragile custom UIA provider and NVDA app-module hack. The C# codebase already built and
-  NVDA-validated a replacement: WebView2 + ProseMirror, rendering the document as semantic
-  HTML/ARIA and relying on Chromium's built-in UIA tree (which NVDA reads natively, with zero
-  custom accessibility code). The Rust rewrite should carry this same architecture forward.
+- Editor engine: native RichEdit (RICHEDIT50W) with a custom server-side UIA provider. The
+  earlier rejection of RichEdit (based on the claim that NVDA hardcodes RichEdit windows and never
+  queries a custom UIA provider for heading/style) was overturned by real NVDA testing in the C#
+  app: CHANGELOG v2.19.1 (2026-07-18) confirms "Real named-style and heading-level announcement now
+  works with NVDA... Confirmed with real NVDA testing." The C# custom UIA provider
+  (`ScanMasterUiaRootProvider`, `ScanMasterTextRangeProvider`,
+  `ScanMasterParagraphElementProvider`, `ScanMasterImageElementProvider`) exposes the exact UIA
+  attributes NVDA's source reads: `UIA_HeadingLevelPropertyId` (30173) via
+  `ScanMasterParagraphElementProvider`, and `UIA_StyleIdAttributeId` (40034) with
+  `StyleId_Heading1..9` (70001-70009) plus `UIA_StyleNameAttributeId` (40033) via
+  `ScanMasterTextRangeProvider`. The final blocker was a cross-thread COM safety fix (NVDA queries
+  the provider from its own background UIA thread, so all TOM access must marshal onto the UI
+  thread), resolved in v2.19.1. The Rust rewrite carries this architecture forward: host
+  RICHEDIT50W via `windows-rs` and port the custom UIA provider via `windows-rs` `#[implement]`.
+  No NVDA app module is needed. The WebView2 plus ProseMirror path (the C# app's single-page mode)
+  is dropped from the Rust rewrite entirely.
 - Feature scope: full feature-by-feature feasibility pass across all ScanMaster.Core/App
   subsystems.
 - New constraint: minimize footprint for low-end hardware. The rewritten app should be as
@@ -30,119 +40,121 @@ artifact, not an approved roadmap.
   AccessKit" - confirmed via accesskit.dev/github's "Platform adapters" section.
 - `windows-rs` (Microsoft's official crate) supports implementing custom COM interfaces via
   `#[implement]`, and has full generated bindings for UIA (`IRawElementProviderSimple`,
-  `ITextProvider`, `ITextRangeProvider`), TOM (`ITextDocument2` etc.), and Win32 common controls.
-  This is what would be needed if any native-control custom UIA work remains (for example a native
-  status bar).
-- `webview2-com` (crates.io, 15M+ downloads, maintained, MIT) is a full 1:1 Rust binding of the
-  WebView2 COM API - the same API surface the C# WPF app uses via Microsoft.Web.WebView2. It
-  supports virtual host mapping, `ExecuteScriptAsync`, `postMessage`/`WebMessageReceived`, and host
-  objects - everything `ScanMasterProseMirrorEditor.cs` uses today. `wry` (Tauri's cross-platform
-  webview crate) is a higher-level alternative but pulls in cross-platform abstractions that are
-  unnecessary for a Windows-only app; recommend `webview2-com` for parity/control, matching the
-  proven C# design 1:1.
-- The JS/HTML/CSS editor layer is language-agnostic and directly reusable: the ProseMirror schema,
-  `editor-api.js`, `editor-host.html`, and all the ARIA/landmark design decisions (header/body/
-  footer landmark roles, `doc-noteref`/`aria-details`/`doc-footnote` for footnotes, native
-  `<blockquote>` for named styles) transfer to the Rust app unchanged. Only the host side (the C#
-  class hosting WebView2 and the JSON mapper) needs porting to Rust. This is the single biggest
-  risk-reducer for the whole rewrite.
-- Three known unresolved gaps are inherited from the C# effort (not Rust-specific, still need
+  `IRawElementProviderFragment`, `IRawElementProviderFragmentRoot`, `ITextProvider`,
+  `ITextRangeProvider`), TOM (`ITextDocument`, `ITextDocument2`, `ITextRange`, `ITextFont`,
+  `ITextPara`), and Win32 common controls. This is exactly what the editor needs: a custom
+  server-side UIA provider (porting the C# `ScanMasterUiaRootProvider` and friends) plus TOM
+  interop for the RichEdit control's text model.
+- The C# custom UIA provider is NVDA-validated and is the accessibility mechanism for the Rust
+  rewrite. The provider classes in `ScanMaster.App/Editor/RichEdit/Uia/` expose the exact UIA
+  attributes NVDA's source (`NVDAObjects/UIA/__init__.py` `_getFormatFieldHeadings`) reads:
+  `UIA_HeadingLevelPropertyId` (30173) as an element property via
+  `ScanMasterParagraphElementProvider`, and `UIA_StyleIdAttributeId` (40034) with
+  `StyleId_Heading1..9` (70001-70009) plus `UIA_StyleNameAttributeId` (40033) as text-range
+  attributes via `ScanMasterTextRangeProvider`. CHANGELOG v2.19.1 (2026-07-18) confirms this works
+  with real NVDA after a cross-thread COM safety fix (all TOM access marshals onto the UI thread via
+  `Dispatcher.Invoke`; the Rust equivalent is `PostMessageW` to the owner HWND or a channel-based
+  marshal). This is the single biggest risk-reducer for the whole rewrite: the accessibility
+  architecture is proven, not speculative.
+- The existing `import_rtf_via_richedit` function in `rust/scanmaster-app/src/main.rs` (line ~1876)
+  already loads `msftedit.dll` via `LoadLibraryW` and creates an off-screen `RICHEDIT50W` control
+  with `EM_STREAMIN`/`SF_RTF`. This proves the RichEdit hosting mechanics work from Rust and can be
+  extended to a visible editor control - a real head start for the revert.
+- `webview2-com` is no longer needed for the editor. The only remaining WebView2 use case is the
+  help viewer (see the feature table's Help viewer row), which is a separate decision. If the help
+  viewer also moves off WebView2 (for example to the native HtmlHelp API), `webview2-com` can be
+  dropped entirely.
+- Two known unresolved gaps are inherited from the C# effort (not Rust-specific, still need
   solving):
-  1. Arbitrary/custom named paragraph styles with no native HTML equivalent are not announced by
-     NVDA (native elements like `<blockquote>` work; `data-*`/`role="note"` do not).
+  1. Arbitrary/custom named paragraph styles with no native TOM heading-style equivalent: the C#
+     provider exposes `StyleName` (40033) for these, but NVDA's "report style" setting gates
+     whether it is spoken. This is the same behavior as the WebView2 path's `data-*`/`role="note"`
+     gap - neither approach fully solves custom-style announcement for styles with no semantic
+     equivalent. The outline panel (native `SysTreeView32`) remains the fallback navigation aid.
   2. Footnote body rendering location (inline end-of-document nodes vs. separate panel) is
-     undecided.
-  3. Nested lists: confirmed via a direct code read of `ProseMirrorDocMapper.cs` and
-     `editor-api.js` that multi-level nested lists (for example a bullet nested under another
-     bullet) do not currently round-trip as a real nested structure. Two concrete causes, both
-     already flagged in the C# code's own comments as deliberately deferred:
-     - `editor-api.js`'s `list_item` node has `content: "inline*"` only - it cannot contain a
-       child `bullet_list`/`ordered_list`, unlike the vendored `prosemirror-schema-list.mjs`'s own
-       recommended `itemContent` shape, which supports this.
-     - `ProseMirrorDocMapper.BlocksToJson` groups only consecutive same-type List blocks into one
-       flat wrapper and states in its own comment that `Level` (nesting depth) is "intentionally
-       NOT used to group/split runs in this pass; nested sub-lists would need real nested wrapper
-       nodes, a further enhancement not attempted here."
+     undecided. The C# RichEdit path uses inline `note_ref` markers with `AnnotationType_Footnote`
+     (60010) via `UIA_AnnotationTypesAttributeId` (40031); the body placement question is a product
+     decision independent of the editor engine.
 
-     The DOM model itself does not need redesigning for this. `Block.Level` (an integer, list
-     nesting 1-9) is already the right, Word/OOXML-idiomatic representation (it matches `w:ilvl`)
-     and ports to a Rust struct field unchanged. What needs building is a flat-list-to-nested-tree
-     algorithm in the mapper (grouping a sequence of Level-tagged List blocks into a proper nested
-     `bullet_list > list_item > bullet_list` tree, a well-understood problem, for example via a
-     level-tracking stack) plus the schema change to allow it. Table nesting, by contrast, already
-     works correctly today: `Block.TableRows` is `List<List<List<Block>>>` (rows, then columns,
-     then cell content) and `TableRowsToJson` already recurses `BlocksToJson` per cell, so nested
-     tables and lists-in-cells already round-trip correctly (aside from the same multi-level-list
-     caveat within a cell). This is a pre-existing C# gap, not new to the Rust rewrite - fixing it
-     once (ideally in C# first, since the JS/HTML assets are reused verbatim by the Rust app)
-     benefits both efforts; the mapper logic gets ported to Rust either way, so there is no extra
-     Rust-specific cost either way.
+  Note: the nested-list gap that affected the ProseMirror path (JS schema `list_item.content`
+  limited to `inline*`, plus the mapper's flat-only grouping) does not apply to the RichEdit path.
+  RichEdit/TOM represents list nesting via `ITextPara.ListLevel` (an integer 1-9, matching
+  `Block.Level`), which is inherently flat-and-level-based - the same representation the DOM model
+  already uses. No flat-to-nested-tree algorithm is needed.
 
-## Editor engine verification: no native control beats WebView2 plus ProseMirror
+## Editor engine: native RichEdit with a custom UIA provider
 
-The user asked whether a native Windows rich-text control (a Word-365 equivalent) could replace
-WebView2 plus ProseMirror, preferring native controls for accessibility. This was researched and
-ruled out:
+The user asked whether a native Windows rich-text control could replace WebView2 plus ProseMirror,
+preferring native controls for accessibility and footprint. This was researched, initially ruled
+out, and then re-evaluated after the C# app's custom UIA provider was proven with real NVDA:
 
 - Classic RichEdit (`RICHEDIT50W`): TOM does define heading-style constants
-  (`tomParaStyleHeading1..9`), so the data exists, but NVDA hardcodes RichEdit windows into its own
-  `RichEdit50` object class, which never queries heading/style from a custom UIA provider - this is
-  the exact wall ScanMaster already hit, hence the NVDA app-module hack.
+  (`tomParaStyleHeading1..9`), so the data exists. The original concern was that NVDA hardcodes
+  RichEdit windows into its own `RichEdit50` object class and never queries heading/style from a
+  custom UIA provider. This was disproven by the C# app: `ScanMasterParagraphElementProvider`
+  exposes `UIA_HeadingLevelPropertyId` (30173) and `ScanMasterTextRangeProvider` exposes
+  `UIA_StyleIdAttributeId` (40034) with `StyleId_Heading1..9` - exactly the attributes NVDA's
+  source reads. CHANGELOG v2.19.1 confirms real NVDA testing passed after a cross-thread COM safety
+  fix. The custom UIA provider overrides the OS's generic Win32 RichEdit proxy via
+  `WM_GETOBJECT` + `UiaReturnRawElementProvider`, which the RichEditSpike already proved works
+  (Phase 0, Check 5: "the server-side plumbing is sound").
 - WinUI 3/UWP `RichEditBox`: confirmed via Microsoft Learn docs that it is the same TOM/RichEdit
-  engine under a XAML wrapper (the `Document`/`TextDocument` property is `ITextDocument`).
-  `RichEditBoxAutomationPeer` does not override `GetHeadingLevelCore()` (no heading-level reporting
-  at all), and its `TextPattern`/`ITextRangeProvider` implementation is native, sealed code -
-  explicitly not extensible or overridable. This is actually less fixable than classic RichEdit,
-  where ScanMaster could at least build a fully custom UIA provider from scratch. It also cannot be
-  hosted in a `ContentDialog`, and hosting via XAML Islands from a Rust/Win32 shell has no real
-  precedent.
-- Word itself: not a redistributable or embeddable control for third parties; the old
-  OLE Word-document embedding approach requires Word to be installed, breaking the
+  engine under a XAML wrapper. `RichEditBoxAutomationPeer` does not override
+  `GetHeadingLevelCore()` and its `TextPattern`/`ITextRangeProvider` is sealed - less fixable than
+  classic RichEdit, where ScanMaster builds a fully custom UIA provider from scratch. Not
+  hostable from a Rust/Win32 shell without XAML Islands (no real precedent). Ruled out; the Rust
+  rewrite uses classic `RICHEDIT50W` directly.
+- Word itself: not a redistributable or embeddable control for third parties; the old OLE
+  Word-document embedding approach requires Word to be installed, breaking the
   portable/no-dependency requirement.
 
-Conclusion: WebView2 plus ProseMirror remains the correct choice. WebView2 hosts Chromium's own
-native, OS-serviced accessibility tree (the same one every browser tab uses), which reports
-headings/ARIA/text-attributes correctly with zero custom UIA code - already proven by
-`ScanMaster.WebViewSpike`. No native Win32/WinUI control offers this without reinventing a full
-custom UIA text provider, which is exactly the fragile approach being abandoned. This finding
-removes the editor-engine approach as an open question for the plan.
+Conclusion: native RichEdit (`RICHEDIT50W`) with a custom server-side UIA provider is the correct
+choice. It is NVDA-validated (v2.19.1), avoids the Chromium/WebView2 memory floor entirely (a major
+footprint win for low-end hardware), uses TOM directly (synchronous COM, no async JS bridge), and
+the C# implementation is a complete, verified reference for the Rust port. The WebView2 plus
+ProseMirror path is dropped from the Rust rewrite.
 
 ## Low-end hardware and footprint considerations
 
 - Where Rust genuinely helps: replacing WPF/.NET's CLR (JIT warm-up, GC pauses, larger baseline
   idle memory even for a minimal WPF window) with a native Win32 app shell removes a real, constant
-  overhead source unrelated to features - this benefits every subsystem except the editor/help
-  viewer (see below). Startup time and idle memory usage for the app shell, dialogs, and
-  OCR/scanning/TTS glue code should all improve meaningfully over the current .NET build just from
-  the language/runtime switch.
-- Where it does not change anything: the WebView2-hosted editor and help viewer. WebView2's memory
-  floor is set by the embedded Chromium engine itself (browser, renderer, and GPU process), which
-  is the same cost regardless of whether the host process is C#/.NET or Rust. This is the accepted
-  cost of keeping the NVDA-validated ProseMirror editor architecture - not a new trade-off, just
-  worth being explicit that the rewrite does not shrink this particular cost.
+  overhead source unrelated to features - this benefits every subsystem. Startup time and idle
+  memory usage for the app shell, editor, dialogs, and OCR/scanning/TTS glue code should all
+  improve meaningfully over the current .NET build just from the language/runtime switch.
+- Where the RichEdit revert is a major footprint win: the editor no longer hosts WebView2/Chromium
+  at all. The previous plan accepted WebView2's memory floor (browser, renderer, and GPU process)
+  as the cost of keeping the NVDA-validated ProseMirror editor. With native RichEdit, there is no
+  Chromium process for the editor - the editor is a single Win32 common control with negligible
+  marginal memory cost, the same as the status bar or toolbar. This is a significant improvement
+  for the low-end-hardware goal, not an accepted cost. The only remaining WebView2 use case is the
+  help viewer, which renders per-topic HTML pages on demand (a standard treeview-plus-HTML-pane help
+  system). It is a single optional instance opened on demand, not a permanent baseline process.
 - Resolves the open dialogs question: given this constraint, prefer native Win32 dialogs (via
-  `windows-rs`) over WebView2/HTML for the 60+ custom in-app dialogs. Every additional WebView2
-  instance/renderer process adds real memory overhead on top of the one already needed for the
-  editor; native Win32 common controls (edit boxes, combo boxes, list views, radio/check buttons)
-  have negligible marginal cost and keep the low-end-hardware story intact for the bulk of the
-  app's UI surface. WebView2/HTML dialogs remain an option only if faster authoring is later judged
-  worth the added memory/process cost - the default recommendation is native Win32.
+  `windows-rs`) over WebView2/HTML for the 60+ custom in-app dialogs. Native Win32 common controls
+  (edit boxes, combo boxes, list views, radio/check buttons) have negligible marginal memory cost
+  and keep the low-end-hardware story intact for the bulk of the app's UI surface. With the editor
+  itself now native RichEdit, there is no baseline WebView2 process at all - native Win32 dialogs
+  are the natural, consistent choice. WebView2/HTML dialogs remain an option only if faster
+  authoring is later judged worth the added memory/process cost - the default recommendation is
+  native Win32.
 - Packaging/build guidance: tune the release profile for size (`opt-level = "z"` or `"s"`,
   `lto = true`, `codegen-units = 1`, `strip = true`), and consider `panic = "abort"` where
   acceptable (this loses unwind-based cleanup, so evaluate against error-handling needs first).
   Continue the existing on-demand Addons download pattern for large ONNX models/voices/language
   packs rather than bundling them in the base install - this already keeps baseline disk/RAM low
-  and needs no change. Consider lazy-initializing the WebView2 environment on first editor/help
-  open rather than at app startup, so a session that never touches those features keeps the lower
-  native-only memory floor.
+  and needs no change. If the help viewer keeps WebView2 (Option A), lazy-initialize the WebView2
+  environment on first help open rather than at app startup, so a session that never opens help
+  keeps the lower native-only memory floor. If the help viewer also moves off WebView2 (Option B),
+  there is no WebView2 environment to lazy-init at all.
 
 ## Current C# architecture summary (source of truth to port)
 
 - `ScanMaster.App` (WPF/.NET 8 UI), `ScanMaster.Core` (business logic), `ScanMaster.Accessibility`
   (custom UIA peers for status bar/main window), `ScanMaster.Launcher` (NativeAOT thin launcher),
-  `ScanMaster.UpdateHelper` (silent updater), `ScanMaster.RichEditSpike` (superseded/legacy spike,
-  can be dropped), `ScanMaster.WebViewSpike` (validates WebView2 plus ProseMirror NVDA
-  accessibility - keep as reference), `ScanMaster.Tests` (xUnit).
+  `ScanMaster.UpdateHelper` (silent updater), `ScanMaster.RichEditSpike` (Phase 0 spike that
+  proved RichEdit hosting plus custom UIA provider - keep as reference for the Rust port),
+  `ScanMaster.WebViewSpike` (validates WebView2 plus ProseMirror NVDA accessibility - historical
+  reference only, not the Rust rewrite's editor path), `ScanMaster.Tests` (xUnit).
 - Document model: `Document > Page > Block > Run` records in `ScanMaster.Core/Dom/DomModel.cs`,
   named styles in `BuiltinStyles.cs`. Native file format `.smdx` is a ZIP containing document.xml
   plus images/, handled via `SmdxReader`/`SmdxWriter`.
@@ -150,12 +162,14 @@ removes the editor-engine approach as an open question for the plan.
 - Full subsystem list (Core): Ai, Addons, Audio, Clips, Documents, Dom, Export, Format, Grammar,
   Help, Import, Interop, Lang, Logging, Net, Ocr, Preferences, Scanning, Speech, Spelling, Updates,
   Accessibility (HeadingStructureLinter).
-- Full subsystem list (App): Controls, Converters, Dialogs (60+), Editor (legacy RichEdit plus
-  ProseMirror/WebView2), Input, Printing, Speech, Themes, Views (DocumentView/OutlinePanel/
-  StylesPane).
-- Native interop used today: `RICHEDIT50W`/TOM (being retired), user32/gdi32/kernel32/ole32
-  P/Invoke, and an NVDA app-module Python script (scratchpad-installed) - this can be deleted once
-  the WebView2 editor ships, since Chromium's UIA tree needs no NVDA overrides.
+- Full subsystem list (App): Controls, Converters, Dialogs (60+), Editor (native RICHEDIT50W plus
+  custom UIA provider as the primary/continuous-mode editor; ProseMirror/WebView2 for single-page
+  mode - the Rust rewrite ports only the RichEdit path), Input, Printing, Speech, Themes, Views
+  (DocumentView/OutlinePanel/StylesPane).
+- Native interop used today: `RICHEDIT50W`/TOM (the editor engine, ported to Rust), custom UIA
+  provider (`Editor/RichEdit/Uia/` - ported to Rust via `windows-rs` `#[implement]`),
+  user32/gdi32/kernel32/ole32 P/Invoke. The NVDA app-module Python script is deleted in the Rust
+  port (not needed; the custom UIA provider is NVDA-validated without it).
 
 ## Feature-by-feature Rust feasibility
 
@@ -165,7 +179,7 @@ level for each subsystem.
 | Subsystem | C# today | Rust approach | Risk |
 |---|---|---|---|
 | App shell/window/menu/toolbar/status bar | WPF plus custom AutomationPeers | Native Win32 common controls (toolbar/menu/status bar/list view) via `windows-rs`; native controls already carry MSAA/UIA support recognized by NVDA - likely less custom accessibility code than WPF needs | Low-Med |
-| Editor | WebView2 plus ProseMirror (already built, NVDA-validated) | Same: host WebView2 via `webview2-com`, reuse JS/HTML assets unchanged, port `ScanMasterProseMirrorEditor.cs` host class and `ProseMirrorDocMapper.cs` to Rust (serde_json) | Low (architecture proven) |
+| Editor | Native RICHEDIT50W (msftedit.dll) plus custom server-side UIA provider (NVDA-validated v2.19.1) | Same: host RICHEDIT50W via `windows-rs` (`CreateWindowExW`, `LoadLibraryW` msftedit.dll); port `ScanMasterRichEditBox.cs` TOM interop (`ITextDocument`/`ITextRange`/`ITextFont`/`ITextPara` via early-bound COM, not `dynamic`/IDispatch) and the 4 UIA provider classes (`ScanMasterUiaRootProvider`, `ScanMasterTextRangeProvider`, `ScanMasterParagraphElementProvider`, `ScanMasterImageElementProvider`) via `windows-rs` `#[implement]`; handle `WM_GETOBJECT` with `UiaReturnRawElementProvider`; marshal all TOM access onto the UI thread (NVDA queries from a background thread) | Med (real COM work, but the C# implementation is a complete, NVDA-verified reference) |
 | Document model (Dom) | C# records | Rust structs/enums (serde Serialize/Deserialize), mirroring Document/Page/Block/Run/Style | Low |
 | Native format (.smdx) | ZIP+XML via System.IO.Compression | `zip` plus `quick-xml`/`serde-xml-rs` crates | Low |
 | DOCX import/export | DocumentFormat.OpenXml | No single crate does both directions well. `docx-rs` (bokuweb, 2.95M downloads, actively maintained) is write-only but has a solid feature set matching ScanMaster's needs (paragraph/run formatting, footnote, header/footer, table, image, style, TOC, section). `docx-rust` (cstkingkey/notedge fork) does read plus write, has 140 dependents, and supports images/headers-footers-with-page-fields/SVG, but is less proven for round-trip fidelity than the OpenXml SDK and its footnote read support is unconfirmed. Options: pair `docx-rs` for export with `docx-rust` for import (two dependencies, uneven fidelity), or hand-roll a custom OOXML reader/writer via `zip` plus `quick-xml` for full control - the same approach already used for `.smdx`; OOXML is a well-documented open format, so this is tractable, just real work | Med-High |
@@ -175,7 +189,7 @@ level for each subsystem.
 | EPUB | VersOne.Epub | `epub` crate (read) plus a custom ZIP/XHTML writer (export) | Low-Med |
 | Markdown | Markdig | `pulldown-cmark` (mature, CommonMark) | Low |
 | CHM import | `hh.exe -decompile` subprocess | Same approach (external subprocess), unaffected by language | Low |
-| RTF import (legacy) | `EM_STREAMIN` via RichEdit | Only needed for legacy RTF ingestion; can shell to a small custom RTF parser or keep minimal `RICHEDIT50W` usage purely as an offscreen RTF-to-text converter (not the visible editor) | Med |
+| RTF import (legacy) | `EM_STREAMIN` via RichEdit | Native: the editor IS RichEdit, so RTF import is `EM_STREAMIN`/`SF_RTF` into the visible control (or the existing off-screen `import_rtf_via_richedit` helper for batch import). No separate RTF parser needed | Low |
 | Pandoc fallback | Subprocess | Same (external binary), unaffected | Low |
 | OCR - Tesseract | Tesseract NuGet | `leptess`/`tesseract-rs` bindings (libtesseract), or shell to the `tesseract` CLI | Low |
 | OCR - PaddleOCR | Sdcb.PaddleOCR (wraps the PaddleInference C API) | Do not bind PaddleInference's C API at all. Use the `oar-ocr` crate (Apache-2.0, 260K+ downloads, actively maintained, updated within days), which runs the same PP-OCR model family (v3-v6 DB detection plus CTC/SVTR recognition) via ONNX Runtime through the `ort` crate - the same ONNX Runtime binding already needed for Piper/Kokoro TTS, so this is a dependency the Rust rewrite needs anyway. `oar-ocr`'s documented recognition-language coverage (Chinese Simplified/Traditional, English, Japanese, Korean, Arabic, Latin, Cyrillic, Devanagari, Greek, Tamil, Telugu, Thai, Georgian, Eastern Slavic) matches ScanMaster's current `LanguagePackManager` Paddle language list almost 1:1 (only Kannada needs checking). Models are downloaded as ONNX files (auto-download from ModelScope or bundled via `include_bytes!`), which slots into the existing `stage-paddle-models.ps1` model-staging pattern with a different model source. Alternative crates exist too if `oar-ocr` does not fit (`ppocr-rs`, `paddleocr_rs`, `pure-onnx-ocr`), so there is no single-point-of-failure dependency risk | Low-Med |
@@ -197,30 +211,42 @@ level for each subsystem.
 | Addons (speech engine/voice downloader) | Custom catalog/installer - not a third-party plugin API, purely an internal declarative file-download manager for speech engines/voices (35 hardcoded descriptors, no MEF/`Assembly.Load`/dynamic instantiation) | Direct port: SHA256-verified download, zip extraction, atomic move-to-final-location. Any language can do this; the real complexity (ONNX inference for Supertonic/Piper/Kokoro) is tracked separately under the TTS rows | Low |
 | AI providers | HTTP clients (Anthropic/Gemini/OpenAI/etc.) | `reqwest` plus provider-specific request/response structs | Low |
 | Logging | Custom rotating file logger | `tracing` plus `tracing-appender` (rolling file) | Low |
-| Help viewer | WebView2 (already NVDA-validated) | Same `webview2-com` approach, reuse HTML help content unchanged | Low |
+| Help viewer | WebView2 (already NVDA-validated) | Standard help system: a native Win32 treeview (`SysTreeView32`) of topics on the left, with an HTML page per topic rendered on the right. The existing `help/` folder already contains per-topic HTML pages (`index.html`, `getting_started.html`, `keyboard_shortcuts.html`, `preferences.html`, `scanning_ocr.html`, `speech_navigation.html`, etc.) plus a `scan_master.hhc` contents file and `scan_master.hhp` project file. Render the HTML topic pages via WebView2 (`webview2-com`) - this is the only remaining WebView2 use case (not the editor), opened on demand when the user opens Help. The treeview is a native Win32 common control (negligible memory cost, carries its own MSAA/UIA accessibility). WebView2 is needed only because the topic content is HTML; it is lazy-initialized on first Help open, not at app startup. This matches the standard help-system pattern found in most desktop applications (treeview plus HTML content pane) | Low |
 | Common dialogs (File Open/Save, Print, MessageBox) | `Microsoft.Win32.OpenFileDialog`/`SaveFileDialog` (wraps the native `IFileOpenDialog`/`IFileSaveDialog` COM API), `System.Windows.Controls.PrintDialog` (native Windows print dialog), `MessageBox.Show` (native `MessageBoxW`) | `rfd` crate (wraps the same native Common Item Dialog COM API plus native message boxes, widely used in production Rust GUI apps) for Open/Save/MessageBox; `windows-rs` COM bindings to the native print dialog API for Print | Low |
 | Custom in-app dialogs (60+: Font, Paragraph, Table, Tabs, Bullets/Numbering, Borders/Shading, Symbol, Styles, Find/Replace, Spell Check, Preferences, etc.) | Custom WPF XAML windows - none of these wrap a native Windows common dialog, since Windows has no OS-level Font/Paragraph/Table/Styles dialogs (`PageSetupDialog.xaml.cs`'s own comment confirms it replaced an earlier stand-in that opened the native `PrintDialog`, and is now fully custom) | Native Win32 dialogs via `windows-rs` (dialog templates plus common controls) - this avoids adding 60+ potential extra WebView2/Chromium renderer processes on top of the one already needed for the editor; native controls have negligible marginal memory cost and carry their own MSAA/UIA accessibility | Med (volume of mechanical work, not a technical blocker) |
 | Launcher | NativeAOT single-file executable | Rust naturally produces small single native executables; trivial port | Low |
 | UpdateHelper | Silent updater, `.new` file promotion | Direct port, Win32 file operations via `std::fs`/`windows-rs` | Low |
 | Installer | Inno Setup (.iss) | Keep Inno Setup (the packaging tool is language-agnostic) or move to `cargo-wix`; recommend keeping Inno Setup to minimize change | Low |
-| NVDA app module | Python scratchpad script for RichEdit TOM override | Delete entirely - not needed once the editor is WebView2-hosted | Not applicable (removed) |
+| NVDA app module | Python scratchpad script for RichEdit TOM override | Delete entirely - not needed; the custom UIA provider exposes heading level and named style directly, NVDA-validated in v2.19.1 | Not applicable (removed) |
 
 ## Steps
 
 ### Phase 0: Rust feasibility spike (de-risk before committing)
 
 1. Stand up a minimal Rust Win32 app shell (window, menu, message loop) using `windows-rs` -
-   equivalent to what `RichEditSpike` proved for C#.
-2. Host WebView2 via `webview2-com` inside that shell; load the existing, unmodified
-   `ScanMaster.App/Editor/ProseMirror/web/` assets (`editor-host.html`, `editor-api.js`, `web/
-   vendor/`). Confirms the JS/ARIA layer truly needs zero changes.
-3. Implement a minimal Rust `ExecuteScriptAsync`/`postMessage` bridge (mirroring
-   `ScanMasterProseMirrorEditor.cs`) - round-trip a small document: load JSON, mutate via JS,
-   extract JSON back.
-4. Re-run the real-NVDA checks already validated in C# (Phase 12.1-12.4 in
-   `ScanMaster.WebViewSpike/README.md`) against the Rust-hosted WebView2, to confirm parity:
-   heading/style announcements, Say-All caret follow, header/body/footer landmark reading, and
-   footnote `doc-noteref`/`aria-details`/`doc-footnote` announcement.
+   equivalent to what `RichEditSpike` proved for C#. Already done: the current
+   `rust/scanmaster-app/src/main.rs` has a full Win32 shell (~3770 lines).
+2. Host a visible RICHEDIT50W control in the Rust Win32 shell: `LoadLibraryW` msftedit.dll,
+   `CreateWindowExW` with the `RICHEDIT50W` class, `EM_SETTEXTMODE`. The existing
+   `import_rtf_via_richedit` function in `main.rs` (line ~1876) already loads msftedit.dll and
+   creates an off-screen RICHEDIT50W with `EM_STREAMIN`/`SF_RTF` - extend this to a visible,
+   focusable editor child window.
+3. Port the custom UIA provider to Rust: implement `IRawElementProviderSimple`,
+   `IRawElementProviderFragment`, `IRawElementProviderFragmentRoot`, and `ITextProvider` via
+   `windows-rs` `#[implement]` (mirroring `ScanMasterUiaRootProvider`). Implement
+   `ITextRangeProvider` (mirroring `ScanMasterTextRangeProvider`) exposing
+   `UIA_StyleNameAttributeId` (40033), `UIA_StyleIdAttributeId` (40034) with
+   `StyleId_Heading1..9` (70001-70009), and `UIA_AnnotationTypesAttributeId` (40031) with
+   `AnnotationType_Footnote` (60010). Implement `ScanMasterParagraphElementProvider`-equivalent
+   exposing `UIA_HeadingLevelPropertyId` (30173). Handle `WM_GETOBJECT` with
+   `UiaReturnRawElementProvider` to register the server-side provider (the RichEditSpike already
+   proved this plumbing works).
+4. Verify with real NVDA: heading level and named style announced correctly when navigating by
+   caret (re-run the v2.19.1 validation against the Rust-hosted RichEdit). Confirm the
+   cross-thread marshal works: NVDA calls provider methods from its own background UIA thread, so
+   all TOM access (via `EM_GETOLEINTERFACE` to get `ITextDocument`) must marshal onto the UI
+   thread. The C# fix uses `Dispatcher.Invoke`; the Rust equivalent is `PostMessageW` to the owner
+   HWND or a channel-based marshal onto the message-pump thread.
 5. Spike native Win32 status bar plus toolbar accessibility (`msctls_statusbar32`/`toolbar32`) to
    confirm NVDA reads them without custom UIA code (likely simpler than the WPF
    `StatusBarAutomationPeer` workaround needed today).
@@ -332,8 +358,9 @@ level for each subsystem.
    **Gate: PASSED for the FFI/loading/init mechanics** (the part a sandbox can actually prove);
    **hardware-dependent behavior remains an open, explicitly flagged item for Phase 4**, not
    silently assumed to work.
-8. Gate: only proceed to Phase 1 and beyond once steps 1-7 pass (or TWAIN is explicitly
-   descoped); otherwise re-evaluate the GUI toolkit choice.
+8. Gate: only proceed to Phase 1 and beyond once steps 1-7 pass (the RichEdit plus UIA provider
+   NVDA validation in step 4 is the critical gate; TWAIN in step 7 may be explicitly descoped);
+   otherwise re-evaluate the editor engine choice.
 
 ### Phase 1: Application shell (depends on the Phase 0 gate)
 
@@ -587,8 +614,8 @@ level for each subsystem.
    common-dialog implementation, not this project's Rust code), but documented here so a future
    automated test of these dialogs doesn't re-discover the same two gotchas from scratch.
 
-3. Outline panel and styles pane equivalents (native TreeView/ListView common controls, or
-   WebView2 panels reusing ARIA patterns if easier to keep consistent with the editor).
+3. Outline panel and styles pane equivalents (native TreeView/ListView common controls - the
+   current Rust app already has `SysTreeView32` outline and `SysListView32` styles pane).
 
    **Status: both done and REAL (not populated placeholder content).**
 
@@ -860,7 +887,7 @@ level for each subsystem.
      XML) showed the pasted text WAS there correctly the whole time; this was a search-scope
      limitation being exercised for the first time, not a clipboard or paste bug.
 
-### Phase 2: Document model plus editor (depends on Phase 1; editor JS reuse can start in parallel with Phase 1 per the Phase 0 spike)
+### Phase 2: Document model plus editor (depends on Phase 1; RichEdit hosting can start in parallel with Phase 1 per the Phase 0 spike)
 
 1. Port `DomModel.cs` (Document/Page/Block/Run/Style) to Rust structs with serde.
 
@@ -916,143 +943,33 @@ level for each subsystem.
    current format specifically (not a guess): the declared `xmlns:ssml` prefix is never actually
    applied to any element or attribute name anywhere in the writer, only declared on the root -
    there is exactly one real namespace in use today.
-3. Port `ProseMirrorDocMapper.cs` to Rust (a `serde_json` transform), reusing the Phase 13 schema
-   decisions verified in C# (node/mark types, header/body/footer landmark design).
-
-   **Status: done, automated-only.** New `scanmaster-core/src/prosemirror.rs`: `to_json(&Document)
-   -> serde_json::Value` / `from_json(&Value) -> Result<Document, MapperError>`, matching the C#
-   mapper's node/mark names and structure exactly (`table_cell`/`named_style`/`ssml`/`note_ref`,
-   header/body/footer landmark siblings, `bullet_list`/`ordered_list` live grouping-by-adjacency
-   with no persisted `ListId`). 4 new `cargo test`s: a full-document round trip (styles, mixed
-   run formatting, SSML-tagged run, footnote+`note_ref`, image, table) exercising every code path
-   at once; a dedicated empty-header/footer test re-verifying the Phase 17 C# finding that
-   ProseMirror's `Node.toJSON()` omits the `"content"` key entirely for zero-child nodes (this
-   Rust port's `content_array()` helper handles it the same way from the start, not discovered via
-   a crash the way the C# side was); and a dedicated consecutive-lists test asserting the actual
-   wrapper-node JSON shape (`ordered_list` holding 2 items, a separate `bullet_list` for the
-   differently-ordered third block) before also checking the round trip, not just the round trip
-   alone - this is the one function whose *correctness* (not just its reversibility) matters
-   independently, since it's what would actually reach the editor's DOM/UIA tree.
-4. Port the `ScanMasterProseMirrorEditor.cs` host class to Rust: WebView2 lifecycle, virtual host
-   mapping, and the roughly 55 async API surface members (`SelectAsync`,
-   `SetSelectionBoldAsync`, etc.) as async Rust functions over `ExecuteScriptAsync`.
-
-   **Status: threading-model decision made with the user, mechanism proven end-to-end with real
-   `.await`, real WebView2 callbacks, and a real bug found via an actual launch (not just a clean
-   build).** The open design question this step was gated on - how to reproduce C#'s
-   `await editor.SelectAsync(...)` in Rust, since WebView2's COM objects are apartment-threaded
-   (not `Send`) and there is no built-in async runtime - was resolved explicitly with the user
-   (not picked silently): a single-threaded `tokio::runtime::Builder::new_current_thread()` runtime
-   plus a `tokio::task::LocalSet`, both driven from the exact OS thread that owns the window and
-   the WebView2 objects, rather than `tokio`'s normal multi-worker-thread model (which would
-   violate STA affinity) or staying fully synchronous/blocking (which would freeze the UI thread
-   per editor operation).
-
-   New `rust/scanmaster-app/src/editor_bridge.rs`: `EditorBridge` (a cheap `Clone`-able wrapper
-   around `ICoreWebView2`) with `execute_script`/`is_mounted` as real `async fn`s, each built on
-   the same pattern every one of the eventual ~55 methods would use - register a non-blocking
-   `webview2_com::*CompletedHandler::create(...)` (deliberately NOT the crate's own
-   `wait_for_async_operation`, which internally pumps its own nested message loop to block
-   synchronously - exactly the design being replaced), forward the result through a
-   `tokio::sync::oneshot` channel, `.await` the receiver with a 15s timeout so a wedged bridge call
-   fails cleanly instead of hanging forever. `create_environment_async`/`create_controller_async`
-   replace the old blocking environment/controller setup the same way.
-
-   `main.rs`'s `GetMessageW` blocking loop is replaced with a `PeekMessageW`-based
-   `message_pump_loop()` that `.await`s a short sleep when idle instead of blocking, so the
-   surrounding `tokio`/`LocalSet` executor gets scheduling turns between messages - the mechanism
-   that actually lets a pending oneshot's waker get polled and resume the `async fn` that's
-   awaiting it. `WebMessageReceived`'s handler (still necessarily a synchronous `FnMut` callback -
-   `webview2_com`'s event-callback API isn't itself async) bridges into async code via
-   `tokio::task::spawn_local` (not `tokio::spawn`, which requires `Send` futures - the captured
-   `EditorBridge`/`ICoreWebView2` aren't) - this is valid specifically because `spawn_local` only
-   requires an *active LocalSet context*, which `main`'s `local.block_on(&rt, run_app(hwnd))`
-   provides for the whole lifetime of `run_app`, including synchronous callbacks that fire nested
-   inside it during `DispatchMessageW`.
-
-   **Real bug found via an actual launch, not caught by `cargo build`:** the first working-looking
-   build timed out after 15s with "editor bridge call timed out" on every run. Root cause: the
-   message pump loop only started AFTER `create_webview(...).await` returned - but WebView2's own
-   environment/controller-creation completions are delivered as a side effect of this thread's
-   message queue being pumped, not via anything `tokio`'s reactor could observe on its own, so
-   nothing was ever going to deliver that first completion callback. Fixed by spawning the pump
-   loop via `spawn_local` FIRST, before awaiting anything WebView2-related, so pumping and setup
-   proceed concurrently on the one thread. Re-tested via a real launch/log/kill cycle after the
-   fix: `WebMessageReceived: {"kind":"ready",...}` → `spawning async is_mounted() call...` →
-   `async is_mounted() -> true`, the full real async round trip resolving correctly, confirmed
-   working identically across a second, independent launch. Full workspace (`cargo test --workspace`,
-   `cargo clippy --workspace`) stays clean - 8/8 `scanmaster-core` tests, zero warnings anywhere -
-   and a UIA structural re-check confirmed step 5's toolbar/status bar are undisturbed by this
-   change.
-
-   **Update: the remaining ~53 members are now ported too, and a representative slice was verified
-   through a real running WebView2 instance, not just a clean build.** `editor_bridge.rs` now
-   mirrors every public method on `ScanMasterProseMirrorEditor.cs` - document load/extract (via
-   `scanmaster_core::prosemirror`, added as a new dependency of `scanmaster-app`), selection/focus,
-   text ops, character and paragraph formatting, document-level formatting/zoom, edit commands,
-   images (base64 via the new `base64` crate dependency, matching the C# side's
-   `Convert.ToBase64String`), notes/tables/breaks, spell-check toggle, find/replace, and
-   autocorrect/dirty tracking. Each method preserves the C# source's own decode-shape choice
-   exactly (some JS calls return a value `ExecuteScript` encodes directly - single decode; others
-   explicitly wrap themselves in `JSON.stringify(...)` and need a second decode layer) rather than
-   normalizing to one style, since that split reflects a real empirical choice already tested on
-   the C# side, not arbitrary inconsistency.
-
-   New `run_bridge_harness` in `main.rs` (fired once, on the same `{kind:"ready"}` signal the
-   `is_mounted()` demo used) exercises a representative slice end to end against the real running
-   editor - matching the discipline `EditorApiHarness.cs` established on the C# side (which found 3
-   real bugs a clean build never would have): insert text, read the length and full range back,
-   select a sub-range and confirm both the selected text and the raw offsets, toggle bold and read
-   formatting back, and exercise `is_dirty`/`undo`/`clear_dirty` in sequence. A real launch/log/kill
-   cycle confirmed every value is exactly correct - not just "didn't throw" - including
-   `get_document_length()` returning the precise character count of the inserted string,
-   `get_selected_text()`/`get_selection()` agreeing with each other after a sub-range select, and
-   `get_selection_formatting()` correctly reporting `bold: true` with every other field at its
-   default. One observation flagged, not silently smoothed over: `has_native_focus()` returned
-   `false` in this automated, non-interactive launch (no `SetForegroundWindow`, no real user
-   present) - treated as a benign artifact of the automated launch context rather than a regression
-   of the `WM_SETFOCUS`/`MoveFocus` fix above, since the user's own real interactive NVDA test
-   already confirmed focus lands correctly; not chased further without a repro showing it wrong
-   during real interactive use.
-
-   Full workspace stays clean throughout: `cargo test --workspace` (8/8 `scanmaster-core` tests),
-   `cargo clippy --workspace` (zero warnings, including a deliberate, documented
-   `#[allow(dead_code)]` on the `EditorBridge` impl block for the members the harness doesn't yet
-   individually exercise - flagged as a real, current gap rather than hidden).
-
-   **Still open:** roughly 40 of the ~55 members are ported but not yet individually exercised
-   through a real running instance (only the harness's dozen or so calls are proven this way) -
-   porting is complete, verification is partial. `DebugLoadDocumentTimedAsync`/
-   `DebugGetRawExtractedJsonAsync`/`DebugExtractDocumentTimedAsync` (the C# side's Phase 17
-   diagnostic-only methods, not part of the ~55-member production surface) were deliberately not
-   ported, matching their own "not part of the production API surface" labelling in the C# source.
-
-   **Real accessibility bug found by the user's own testing, not caught by any UIA structural
-   check up to this point, and fixed.** The user reported NVDA announcing "pane" on this window but
-   never "edit" - meaning keyboard focus never actually reached the WebView2 content, only its
-   outer container. Confirmed via grep: nothing anywhere called
-   `ICoreWebView2Controller::MoveFocus`. Root cause: unlike WPF's `WebView2` control, which handles
-   keyboard-focus routing into its hosted content automatically, a raw Win32 host gets nothing for
-   free here - WebView2's own documentation is explicit that the host app must forward
-   `WM_SETFOCUS` into a `MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)` call itself. Fixed
-   via a `WM_SETFOCUS` handler in `wndproc` plus a belt-and-braces call right after setup in
-   `run_app` (for the narrower race where the window already has OS focus before WebView2 finishes
-   initializing, so no further `WM_SETFOCUS` would ever fire). Verified structurally via a UIA
-   query: `AutomationElement.FocusedElement` now correctly resolves to the `ScanMaster editor` node
-   (`ControlType.Document`, `HasKeyboardFocus=True`), not the outer pane.
-
-   **Confirmed with real NVDA by the user (2026-07-31):** pressing Enter on the main region now
-   announces "edit," and typing into it worked. Per this project's own established rule, this is
-   flagged as a real, positive result but not yet "fully verified" - the user's own words were
-   "it will need more testing," so further real interaction (navigation, selection, longer typing
-   sessions) is still open, not assumed clean from one short check.
-5. Resolve the open gaps carried over from C#: named-style ARIA fallback design, footnote body
-   placement, and nested-list tree construction (a schema `list_item.content` change plus a
-   flat-to-nested grouping algorithm in the mapper, replacing `BlocksToJson`'s current
-   same-level-only grouping) - these are product/logic decisions, worth doing once, and benefit
-   both the C# and Rust efforts.
-6. Reuse JS assets verbatim (`editor-api.js`, `editor-host.html`, the ProseMirror vendor bundle) -
-   no port needed here, just relocate them into the Rust app's resource bundling.
+3. Port `ScanMasterRichEditBox.cs` TOM interop to Rust: `ITextDocument`/`ITextRange`/
+   `ITextFont`/`ITextPara` via `windows-rs` COM. Use early-bound interface declarations (not
+   `dynamic`/IDispatch late-binding - the RichEditSpike README explicitly warned against carrying
+   `dynamic` into production). `ITextRange` alone has roughly 90 members, so verify vtable
+   signatures carefully against the TOM IDL (the spike README cross-checked against Wine's
+   `tom.idl`).
+4. Port the 4 custom UIA provider classes to Rust via `windows-rs` `#[implement]`:
+   `ScanMasterUiaRootProvider` (`IRawElementProviderSimple` +
+   `IRawElementProviderFragment` + `IRawElementProviderFragmentRoot` + `ITextProvider`),
+   `ScanMasterTextRangeProvider` (`ITextRangeProvider` with StyleName/StyleId/AnnotationTypes
+   attribute exposure), `ScanMasterParagraphElementProvider` (per-paragraph element with
+   `HeadingLevel`), `ScanMasterImageElementProvider` (image element UIA).
+5. Port the `WM_GETOBJECT` handler and `UiaReturnRawElementProvider` registration so the custom
+   provider overrides the OS's generic Win32 RichEdit proxy.
+6. Port the cross-thread marshal: NVDA queries the provider from its own background UIA thread,
+   not the UI thread that owns the RichEdit HWND and its TOM COM apartment. The C# fix uses
+   `Dispatcher.Invoke`; the Rust equivalent is `PostMessageW` to the owner HWND (a custom message
+   processed by the message pump) or a channel-based marshal onto the `LocalSet` thread.
+7. Port the roughly 69 synchronous public API members of `ScanMasterRichEditBox` (the Rust
+   `EditorBridge` currently has roughly 55 async methods for the ProseMirror path; the RichEdit
+   API is synchronous since TOM is direct COM, no JS bridge). This includes character/paragraph
+   formatting, selection, text ops, images, notes/tables/breaks, find/replace, spell check,
+   autocorrect, and dirty-flag management.
+8. Remove the ProseMirror-specific code from the Rust data path: delete
+   `rust/scanmaster-core/src/prosemirror.rs` (the editor-specific JSON mapper) and
+   `rust/scanmaster-app/src/editor_bridge.rs` (the WebView2 bridge). RichEdit uses TOM directly -
+   no JSON intermediate is needed between the document model and the editor.
 
 ### Phase 3: Import/export (depends on the Phase 2 document model; formats can be built in parallel)
 
@@ -2784,9 +2701,11 @@ added to the mirror.
 1. Re-run every check in docs/QA.md (the screen reader matrix: Narrator/NVDA/JAWS; WCAG 2.1 AA:
    1.3.1, 1.4.3, 2.1.1, 2.1.2, 2.4.3, 2.4.7, 4.1.2) against the Rust app.
 2. Explicitly verify style-change reporting end to end: caret navigation announces heading level,
-   named style (for elements with native HTML equivalents), bold/italic/font, mixed-selection
-   behavior, footnote markers/destinations, and Say-All paragraph-by-paragraph highlighting.
-3. Confirm the NVDA app-module workaround is no longer needed or installed.
+   named style, bold/italic/font, mixed-selection behavior, footnote markers/destinations, and
+   Say-All paragraph-by-paragraph highlighting. This re-validates the v2.19.1 NVDA validation
+   against the Rust-hosted RichEdit plus custom UIA provider.
+3. Confirm the NVDA app-module workaround is no longer needed or installed (the custom UIA
+   provider exposes heading/style directly).
 
 **Started this session - item 3 confirmed by construction, item 1's premise found stale, item 2
 genuinely blocked pending the user's own real NVDA session, not attempted via fabricated results.**
@@ -2849,54 +2768,86 @@ session with the user and NVDA running against a real loaded document.
 - `ScanMaster.Core/Dom/DomModel.cs`, `ScanMaster.Core/Dom/BuiltinStyles.cs` - the document model to
   port.
 - `ScanMaster.Core/Format/SmdxReader.cs`, `SmdxWriter.cs` - the native file format.
-- `ScanMaster.Core/Interop/ProseMirrorDocMapper.cs` - the DOM-to-ProseMirror JSON mapping to port.
-- `ScanMaster.App/Editor/ProseMirror/ScanMasterProseMirrorEditor.cs` - the WebView2 host class to
-  port.
-- `ScanMaster.App/Editor/ProseMirror/web/editor-api.js`, `editor-host.html`, `web/vendor/` - reuse
-  verbatim, no port needed.
-- `ScanMaster.WebViewSpike/README.md` - the authoritative source of NVDA validation results and
-  decisions (Gates A-E, Phase 12.1-12.4) to re-verify against the Rust host.
+- `ScanMaster.App/Editor/RichEdit/ScanMasterRichEditBox.cs` - the native RICHEDIT50W host class
+  (roughly 69 public members) to port to Rust.
+- `ScanMaster.App/Editor/RichEdit/Interop/NativeMethods.cs` - Win32/TOM P/Invoke signatures to
+  port to `windows-rs` COM bindings.
+- `ScanMaster.App/Editor/RichEdit/Uia/ScanMasterUiaRootProvider.cs` - the root UIA provider
+  (`IRawElementProviderSimple` + `IRawElementProviderFragment` + `IRawElementProviderFragmentRoot`
+  + `ITextProvider`) to port via `windows-rs` `#[implement]`.
+- `ScanMaster.App/Editor/RichEdit/Uia/ScanMasterTextRangeProvider.cs` - `ITextRangeProvider` with
+  `UIA_StyleNameAttributeId` (40033), `UIA_StyleIdAttributeId` (40034) with `StyleId_Heading1..9`,
+  and `UIA_AnnotationTypesAttributeId` (40031) with `AnnotationType_Footnote` (60010).
+- `ScanMaster.App/Editor/RichEdit/Uia/ScanMasterParagraphElementProvider.cs` - per-paragraph
+  element exposing `UIA_HeadingLevelPropertyId` (30173).
+- `ScanMaster.App/Editor/RichEdit/Uia/ScanMasterImageElementProvider.cs` - image element UIA.
+- `ScanMaster.RichEditSpike/README.md` - Phase 0 spike results (RichEdit hosting, TOM2
+  queryability, custom UIA provider override plumbing) - reference for the Rust Phase 0 spike.
+- `ScanMaster.WebViewSpike/README.md` - historical reference for the WebView2/ProseMirror path
+  (not the Rust rewrite's editor path, but documents the NVDA validation methodology).
 - `ScanMaster.Accessibility/StatusBarAutomationPeer.cs` - a reference for what the native status
   bar must replicate (or avoid needing, if a native Win32 status bar control suffices).
 - `ScanMaster.App/NvdaAppModuleInstaller.cs`,
-  `ScanMaster.App/Resources/NvdaAppModule/scanmaster.py` - to be deleted in the Rust port, since it
-  is no longer needed with the WebView2 editor.
+  `ScanMaster.App/Resources/NvdaAppModule/scanmaster.py` - to be deleted in the Rust port, since
+  the custom UIA provider exposes heading/style directly (NVDA-validated v2.19.1, no app module
+  needed).
 - `docs/PRD.md`, `docs/QA.md` - requirements and the accessibility test checklist to satisfy.
 - `installer/ScanMaster.iss`, `installer/stage-paddle-models.ps1`,
   `installer/stage-tessdata.ps1` - packaging to adapt for Rust build outputs.
 - `ScanMaster.Tests/*` - regression test fixtures to port to Rust `#[test]`s.
 
+## Relevant files (Rust side, current state to modify)
+
+- `rust/scanmaster-app/src/main.rs` - the Win32 shell; `import_rtf_via_richedit` (line ~1876)
+  already proves RICHEDIT50W hosting works from Rust. The current WebView2 editor wiring (menu
+  commands routed to `EditorBridge`) needs replacing with RichEdit/TOM calls.
+- `rust/scanmaster-app/src/editor_bridge.rs` - the current WebView2 bridge (roughly 55 async
+  methods). To be replaced by a synchronous RichEdit/TOM bridge plus the UIA provider.
+- `rust/scanmaster-core/src/prosemirror.rs` - the editor-specific JSON mapper. To be removed from
+  the data path (RichEdit uses TOM directly, no JSON intermediate).
+- `rust/scanmaster-app/Cargo.toml` - currently depends on `webview2-com` (0.39). Keep
+  `webview2-com` for the help viewer only (renders per-topic HTML pages). The `windows` crate's
+  `Win32_UI_Controls_RichEdit` feature is already enabled; add `Win32_UI_Accessibility` and
+  `Win32_System_Com` for the UIA provider.
+
 ## Verification
 
-1. Phase 0 spike: manual NVDA testing checklist mirroring `ScanMaster.WebViewSpike/README.md`
-   Phase 12.1-12.4 (schema round-trip, Say-All, header/footer landmarks, named-style/footnote
-   probes) - must reach parity before Phase 1 starts.
+1. Phase 0 spike: manual NVDA testing checklist mirroring the v2.19.1 validation (heading level
+   and named style announced correctly via the custom UIA provider on a Rust-hosted RICHEDIT50W)
+   - must reach parity before Phase 1 starts. Also verify the cross-thread COM marshal (NVDA
+   queries from a background thread; all TOM access marshals onto the UI thread).
 2. Per phase: port existing xUnit test fixtures to Rust `#[test]` (`cargo test`), especially
-   `SmdxRoundTripTests`, `DocxFootnoteExportTests`, `ExporterTests`, `ImporterTests`, and
-   `ProseMirrorDocMapperTests`.
+   `SmdxRoundTripTests`, `DocxFootnoteExportTests`, `ExporterTests`, `ImporterTests`. The
+   `ProseMirrorDocMapperTests` are not ported (the mapper is removed from the Rust data path).
 3. Phase 8 final gate: a full docs/QA.md checklist re-run with real NVDA/JAWS/Narrator, with all
    WCAG 2.1 AA criteria re-verified and no regressions vs. the current C# app's accessibility
    behavior.
-4. Performance: re-run the 150K-block load benchmark (currently ProseMirror 2,606 ms cold vs.
-   RichEdit's roughly 2,700 ms baseline) against the Rust-hosted WebView2 to confirm no
-   regression.
+4. Performance: re-run the 150K-block load benchmark against the Rust-hosted RichEdit. The C#
+   RichEdit baseline loads a 700-page/150K-block document in roughly 3 seconds (CHANGELOG v2.19.0);
+   the Rust port should match or beat this since TOM is synchronous COM with no JS bridge overhead.
 
 ## Decisions
 
 - Windows-only scope; no cross-platform accessibility work (AT-SPI/NSAccessibility) is planned.
-- Editor equals WebView2 plus ProseMirror (not native RichEdit, not a custom Rust text engine, and
-  not an AccessKit-based Rust GUI toolkit) - this carries forward the existing architecture pivot
-  and its NVDA-validated accessibility design.
-- JS/HTML/ARIA editor assets are reused unmodified; only the native host (the WebView2 embedding
-  plus JSON bridge) is ported to Rust.
-- `webview2-com` is chosen over `wry` for the editor/help-viewer hosting, since the Windows-only
-  scope makes `wry`'s cross-platform abstraction unnecessary and `webview2-com` gives 1:1 API
-  parity with the proven C# design.
-- The NVDA custom app-module is retired entirely in the Rust rewrite.
-- RichEdit/TOM interop is deprecated; `ScanMaster.RichEditSpike` becomes historical reference only.
-- Low-end hardware/minimal footprint is now an explicit cross-cutting goal. The 60+ custom dialogs
-  are native Win32 (not WebView2/HTML) specifically for this reason - see "Low-end hardware and
-  footprint considerations" above.
+- Editor equals native RichEdit (RICHEDIT50W) with a custom server-side UIA provider (not WebView2
+  plus ProseMirror, not a custom Rust text engine, and not an AccessKit-based Rust GUI toolkit).
+  This carries forward the C# app's NVDA-validated RichEdit architecture (v2.19.1) and its custom
+  UIA provider, ported to Rust via `windows-rs` `#[implement]`.
+- The WebView2 plus ProseMirror path (the C# app's single-page mode) is dropped from the Rust
+  rewrite entirely. The ProseMirror JSON mapper (`prosemirror.rs`) is removed from the Rust data
+  path; RichEdit uses TOM directly with no JSON intermediate.
+- `webview2-com` is no longer needed for the editor. It remains a dependency for the help viewer
+  only, which renders per-topic HTML pages on demand (a standard treeview-plus-HTML-pane help
+  system, matching the pattern found in most desktop applications).
+- The NVDA custom app-module is retired entirely in the Rust rewrite (the custom UIA provider
+  exposes heading/style directly, NVDA-validated without it).
+- RichEdit/TOM interop is the editor engine (not deprecated); `ScanMaster.RichEditSpike` is a
+  reference for the Phase 0 spike. TOM interop uses early-bound COM via `windows-rs` (not
+  `dynamic`/IDispatch late-binding, which the spike README explicitly warned against for
+  production).
+- Low-end hardware/minimal footprint is now an explicit cross-cutting goal. The editor is native
+  RichEdit (no Chromium process), and the 60+ custom dialogs are native Win32 (not WebView2/HTML)
+  - see "Low-end hardware and footprint considerations" above.
 
 ## Further considerations
 
@@ -2937,32 +2888,25 @@ session with the user and NVDA running against a real loaded document.
    cleanly to the `rfd` crate plus `windows-rs`). There is no "free" native-dialog shortcut for the
    bulk of the app's UI surface either way - every one of the 60+ dialogs must be rebuilt
    regardless of approach. Resolved in favor of native Win32 dialogs via `windows-rs` - the
-   low-end-hardware goal means avoiding any additional WebView2/Chromium renderer processes beyond
-   the one already needed for the editor. Native common controls have negligible marginal memory
-   cost. Trade-off accepted: more mechanical per-dialog work than HTML forms would be, but this is
-   a one-time development cost vs. a permanent per-session memory cost.
-5. Named-style ARIA fallback for arbitrary custom styles: still unresolved even in the C# effort.
-   Recommend deciding this once (for example a visually-hidden `<span>` announcement via a live
-   region, or accepting the gap and documenting it) since it blocks full "report all style changes"
-   parity regardless of host language.
-6. Nested lists: the DOM model does not need redesigning; the gap is in the mapper plus the JS
-   schema. Read `DomModel.cs`, `ProseMirrorDocMapper.cs`, and `editor-api.js` directly to check.
-   Finding: `Block.Level` (an integer, 1-9) is already the correct representation for list nesting
-   depth - it mirrors Word/OOXML's `w:ilvl` and is a flat, paragraph-based model, not a tree; this
-   is fine and needs no change, and it ports to a Rust struct field unchanged. The actual gap,
-   already documented in the C# code's own comments as a deliberately deferred limitation, is that
-   the JS `list_item` schema node only allows `content: "inline*"` (it cannot nest a child
-   `bullet_list`/`ordered_list`), and `ProseMirrorDocMapper.BlocksToJson` only groups consecutive
-   same-type List blocks into one flat wrapper and explicitly does not use `Level` to build real
-   nested wrapper nodes. Table nesting already works correctly today (`TableRows` is
-   `List<List<List<Block>>>` and `TableRowsToJson` recurses `BlocksToJson` per cell), so this gap
-   is specific to multi-level lists, not a general nesting problem. The fix is two-part: extend the
-   JS schema to allow an optional nested list after a list_item's inline content, and implement a
-   flat-level-to-nested-tree grouping algorithm in the mapper (in both directions: flattening back
-   to Level-tagged Blocks when reading from ProseMirror). Recommend fixing this once in C# (since
-   the JS/HTML assets are reused verbatim) before or during the Rust port - there is no extra
-   Rust-specific cost either way, since `ProseMirrorDocMapper.cs`'s logic is already scheduled for
-   porting regardless (Phase 2).
+   low-end-hardware goal means avoiding any WebView2/Chromium renderer processes. Native common
+   controls have negligible marginal memory cost. Trade-off accepted: more mechanical per-dialog
+   work than HTML forms would be, but this is a one-time development cost vs. a permanent
+   per-session memory cost.
+5. Named-style announcement for arbitrary custom styles: the C# custom UIA provider exposes
+   `StyleName` (40033) for all named styles, but NVDA's "report style" setting gates whether it
+   is spoken. Styles with a native TOM heading-style equivalent (Heading 1 through 6) are
+   announced via `UIA_StyleIdAttributeId` (40034) with `StyleId_Heading1..9`. Arbitrary custom
+   styles (Quote, Code, Title, etc.) rely on `StyleName` and the user's NVDA "report style"
+   setting. This is the same behavior the WebView2 path had (native HTML elements like
+   `<blockquote>` work; `data-*`/`role="note"` do not). The outline panel (native `SysTreeView32`)
+   remains the fallback navigation aid for custom styles. Recommend documenting this as a known
+   limitation rather than a blocker.
+6. Nested lists: the ProseMirror path had a nested-list gap (JS schema `list_item.content`
+   limited to `inline*`, plus the mapper's flat-only grouping). This gap does not apply to the
+   RichEdit path. RichEdit/TOM represents list nesting via `ITextPara.ListLevel` (an integer 1-9,
+   matching `Block.Level`), which is inherently flat-and-level-based - the same representation the
+   DOM model already uses. No flat-to-nested-tree algorithm is needed; `Block.Level` ports to a
+   Rust struct field unchanged and maps directly to `ITextPara.ListLevel`.
 
 ## How long this will take
 
@@ -2973,8 +2917,8 @@ plan. Relative effort by phase, from smallest to largest:
 - Phase 7 (packaging) and Phase 0 (spike) are the smallest, most contained efforts.
 - Phase 1 (app shell), Phase 5 (speech/TTS and audio), and Phase 6 (supporting subsystems) are
   medium efforts, and Phase 6 is highly parallelizable.
-- Phase 2 (document model and editor) is medium-large: the biggest architectural surface, but
-  capped by JS/HTML/ARIA reuse.
+- Phase 2 (document model and editor) is medium-large: the biggest architectural surface, capped by
+  the C# RichEdit plus UIA provider being a complete, verified reference.
 - Phase 4 (OCR and scanning) is large, gated on real-hardware validation.
 - Phase 3 (import/export) is the largest single phase, driven mainly by DOCX round-trip fidelity.
 - Phase 8 (accessibility/QA parity) is medium-large and continuous - it recurs after every phase,

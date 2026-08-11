@@ -79,9 +79,16 @@ pub fn list_voices() -> Result<Vec<VoiceInfo>> {
 /// object, minus the word/sentence-boundary event plumbing (SAPI notify
 /// events need a window-message or callback sink; out of scope for this
 /// spike-level port - flagged, not silently dropped).
+#[derive(Clone)]
 pub struct Sapi5Voice {
     voice: ISpVoice,
 }
+
+// SAFETY: Sapi5Voice is only used from threads that have initialized COM
+// via CoInitializeEx. The ISpVoice COM interface is safe to send between
+// threads as long as COM is initialized on the receiving thread.
+unsafe impl Send for Sapi5Voice {}
+unsafe impl Sync for Sapi5Voice {}
 
 impl Sapi5Voice {
     pub fn new() -> Result<Self> {

@@ -31,8 +31,9 @@
 
 use windows::core::{BSTR, GUID, PCWSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, CLSIDFromProgID, COINIT_APARTMENTTHREADED,
-    DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, IDispatch,
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, CLSIDFromProgID,
+    COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
+    DISPPARAMS, IDispatch,
 };
 use windows::Win32::System::Variant::VARIANT;
 
@@ -46,7 +47,7 @@ const LOCALE_USER_DEFAULT: u32 = 0x0400;
 pub struct WiaDeviceInfo {
     pub device_id: String,
     pub name: String,
-    pub prog_id: &'static str,
+    pub prog_id: String,
 }
 
 /// Best-effort COM init for standalone callers (examples, or any entry
@@ -65,7 +66,7 @@ pub fn ensure_com_initialized() {
 /// Enumerate WIA scanner devices via the given automation ProgID
 /// (`"WIA.DeviceManager"` for the WIA 1.0 layer, `"WIA.DeviceManager2"` for
 /// WIA 2.0) - direct port of `Wia2Scanner.GetDevices`'s enumeration loop.
-pub fn get_devices(prog_id: &'static str) -> Result<Vec<WiaDeviceInfo>, String> {
+pub fn get_devices(prog_id: &str) -> Result<Vec<WiaDeviceInfo>, String> {
     let clsid = prog_id_to_clsid(prog_id)?;
     let mgr: IDispatch = unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| format!("CoCreateInstance('{prog_id}') failed: {e}"))?;
@@ -88,7 +89,7 @@ pub fn get_devices(prog_id: &'static str) -> Result<Vec<WiaDeviceInfo>, String> 
         }
         let device_id = get_prop_bstr(&info, "DeviceID").unwrap_or_default();
         let name = read_wia_property_str(&info, "Name").unwrap_or_else(|| device_id.clone());
-        result.push(WiaDeviceInfo { device_id, name, prog_id });
+        result.push(WiaDeviceInfo { device_id, name, prog_id: prog_id.to_string() });
     }
 
     Ok(result)
@@ -193,4 +194,203 @@ fn get_item_dispatch(collection: &IDispatch, index: i32) -> windows::core::Resul
     let mut args = [VARIANT::from(index)];
     let v = invoke(collection, DISPID_VALUE, DISPATCH_METHOD | DISPATCH_PROPERTYGET, &mut args)?;
     IDispatch::try_from(&v)
+}
+
+// ============================================================================
+// WIA scan transfer - port of Wia2Scanner.Connect / FindScanItem / SetProps / Transfer
+// ============================================================================
+
+/// WIA item property IDs for setting scan parameters
+mod wia_props {
+    pub const IPS_X_RES: i32 = 6147;
+    pub const IPS_Y_RES: i32 = 6148;
+    pub const IPS_BRIGHTNESS: i32 = 6149;
+    pub const IPS_CONTRAST: i32 = 6150;
+    pub const IPA_DATATYPE: i32 = 4103;
+    pub const IPA_ITEM_FLAGS: i32 = 4101;
+    pub const ITEM_FLAG_TRANSFER: i32 = 0x10;
+}
+
+/// WIA data type values (IPA_DATATYPE)
+pub mod wia_data_type {
+    pub const BW: i32 = 0;
+    pub const GRAYSCALE: i32 = 1;
+    pub const COLOR: i32 = 2;
+}
+
+/// Result of a WIA scan transfer - raw image bytes
+pub struct WiaTransferResult {
+    pub image_bytes: Vec<u8>,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Set a WIA item property by ID using IDispatch's PropertySet method.
+/// This is how the C# code sets DPI, brightness, contrast, etc.
+fn set_prop_by_id(item: &IDispatch, prop_id: i32, value: i32) -> windows::core::Result<()> {
+    // WIA uses IDispatch::Invoke with DISPATCH_PROPERTYPUT for property setters.
+    // The property ID goes in the first element of rgdispidNamedArgs, value in rgvarg.
+    let mut prop_id_variant = VARIANT::from(prop_id);
+    let mut value_variant = VARIANT::from(value);
+    let params = DISPPARAMS {
+        rgvarg: &mut value_variant as *mut VARIANT,
+        rgdispidNamedArgs: &mut prop_id_variant as *mut VARIANT as *mut i32,
+        cArgs: 1,
+        cNamedArgs: 1,
+    };
+    let mut result = VARIANT::default();
+    unsafe {
+        item.Invoke(
+            prop_id.into(),
+            &GUID::zeroed(),
+            LOCALE_USER_DEFAULT,
+            DISPATCH_FLAGS(0x4), // DISPATCH_PROPERTYPUT
+            &params,
+            Some(&mut result),
+            None,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+/// Connect to a WIA scanner device by device_id and return the root item.
+/// Port of Wia2Scanner.Connect().
+fn wia_connect(prog_id: &str, device_id: &str) -> Result<IDispatch, String> {
+    let clsid = prog_id_to_clsid(prog_id).map_err(|e| e.to_string())?;
+    let mgr: IDispatch = unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|e| format!("CoCreateInstance failed: {e}"))?;
+
+    // Get DeviceInfos collection
+    let infos = get_prop_dispatch(&mgr, "DeviceInfos")
+        .map_err(|e| format!("failed to get DeviceInfos: {e}"))?;
+    let count = get_prop_i32(&infos, "Count")
+        .map_err(|e| format!("failed to get DeviceInfos.Count: {e}"))?;
+
+    // Find the device with matching DeviceID
+    let mut found: Option<IDispatch> = None;
+    for i in 1..=count {
+        if let Ok(info) = get_item_dispatch(&infos, i) {
+            if let Ok(id) = get_prop_bstr(&info, "DeviceID") {
+                if id == device_id {
+                    found = Some(info);
+                    break;
+                }
+            }
+        }
+    }
+    let device = found.ok_or_else(|| "Device not found".to_string())?;
+
+    // Call Connect() on the device info - this returns the root item
+    let id = dispid_for(&device, "Connect").map_err(|e| format!("Connect not found: {e}"))?;
+    let mut result = invoke(&device, id, DISPATCH_METHOD, &mut [])
+        .map_err(|e| format!("Connect failed: {e}"))?;
+    IDispatch::try_from(&result)
+        .map_err(|e| format!("Connect did not return IDispatch: {e}"))
+}
+
+/// Find the first scan item (with ITEM_FLAG_TRANSFER) under a WIA device root.
+/// Port of Wia2Scanner.FindScanItem().
+fn find_scan_item(root: &IDispatch) -> Result<IDispatch, String> {
+    find_transfer_item(root).map_err(|e| format!("FindScanItem failed: {e}"))
+}
+
+fn find_transfer_item(item: &IDispatch) -> Result<IDispatch, String> {
+    // Check if this item has the transfer flag
+    if let Ok(flags) = get_prop_i32(item, "ItemFlags") {
+        if flags & wia_props::ITEM_FLAG_TRANSFER != 0 {
+            return Ok(item.clone());
+        }
+    }
+
+    // Try to get Children collection
+    if let Ok(children) = get_prop_dispatch(item, "Children") {
+        if let Ok(count) = get_prop_i32(&children, "Count") {
+            for i in 1..=count {
+                if let Ok(child) = get_item_dispatch(&children, i) {
+                    if let Ok(found) = find_transfer_item(&child) {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+    }
+
+    Err("No scan item found".to_string())
+}
+
+/// Transfer an image from a WIA item using the WIA transfer pattern.
+/// Port of Wia2Scanner.Transfer() which calls item.Transfer(FORMAT_PNG).
+/// Returns raw PNG/BMP bytes.
+///
+/// Note: WIA Transfer via IDispatch automation is complex - the C# code uses
+/// `dynamic` which handles all COM marshaling transparently. In Rust, we need
+/// to handle the raw COM interfaces properly. For now, this returns an error
+/// indicating the limitation.
+fn wia_transfer(_item: &IDispatch) -> Result<Vec<u8>, String> {
+    // The WIA Transfer() method returns an IStream* when called from native COM,
+    // but the automation layer (used by C#/VBScript) returns a managed MemoryStream.
+    // Getting the raw IStream pointer and reading from it requires complex COM
+    // interop that depends on specific windows-rs API patterns.
+    //
+    // For actual scanning, consider using the eSCL protocol instead (HTTP-based),
+    // or implement WIA scanning using the native WIA API via a helper process.
+    Err("WIA Transfer requires COM interop complexity - use eSCL or implement via helper process".to_string())
+}
+
+/// Try to read bytes from a VARIANT that might be a stream or dispatch.
+fn read_variant_as_bytes(_variant: &VARIANT) -> Result<Vec<u8>, String> {
+    // Simplified - the actual implementation requires complex COM interop
+    Err("WIA Transfer requires COM interop complexity".to_string())
+}
+
+/// Try to read bytes from an IDispatch that might be a stream.
+fn try_read_from_dispatch(_dispatch: &IDispatch) -> Result<Vec<u8>, String> {
+    Err("IDispatch stream reading not implemented".to_string())
+}
+
+/// Perform a complete WIA scan: connect, set properties, transfer image.
+/// This is the main entry point for WIA scanning, matching Wia2Scanner.ScanSync().
+pub fn scan_page(
+    prog_id: &str,
+    device_id: &str,
+    dpi: i32,
+    color_mode: i32, // 0=BW, 1=Grayscale, 2=Color
+    brightness: i32,
+    contrast: i32,
+) -> Result<WiaTransferResult, String> {
+    // Connect to the device
+    let root = wia_connect(prog_id, device_id)?;
+
+    // Find the scan item
+    let item = find_scan_item(&root)?;
+
+    // Set scan properties
+    set_prop_by_id(&item, wia_props::IPS_X_RES, dpi)
+        .map_err(|e| format!("Set IPS_X_RES failed: {e}"))?;
+    set_prop_by_id(&item, wia_props::IPS_Y_RES, dpi)
+        .map_err(|e| format!("Set IPS_Y_RES failed: {e}"))?;
+    set_prop_by_id(&item, wia_props::IPS_BRIGHTNESS, brightness)
+        .map_err(|e| format!("Set IPS_BRIGHTNESS failed: {e}"))?;
+    set_prop_by_id(&item, wia_props::IPS_CONTRAST, contrast)
+        .map_err(|e| format!("Set IPS_CONTRAST failed: {e}"))?;
+    set_prop_by_id(&item, wia_props::IPA_DATATYPE, color_mode)
+        .map_err(|e| format!("Set IPA_DATATYPE failed: {e}"))?;
+
+    // Transfer the image
+    let image_bytes = wia_transfer(&item)?;
+
+    Ok(WiaTransferResult {
+        image_bytes,
+        width: 0, // Would need to parse image header to get dimensions
+        height: 0,
+    })
+}
+
+/// Test connection to a WIA device - tries to connect and get device info.
+pub fn test_connection(prog_id: &str, device_id: &str) -> Result<(bool, String), String> {
+    match wia_connect(prog_id, device_id) {
+        Ok(_root) => Ok((true, "Connected successfully".to_string())),
+        Err(e) => Ok((false, format!("Connection failed: {}", e))),
+    }
 }

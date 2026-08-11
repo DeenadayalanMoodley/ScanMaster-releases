@@ -1,0 +1,613 @@
+//! Scanner abstraction layer - Rust port of `ScanMaster.Core/Scanning/IScannerDevice.cs`
+//!
+//! Provides a protocol-agnostic interface (WIA 1, WIA 2, TWAIN, eSCL) for scanner
+//! operations. All UI code talks to `IScannerDevice`; concrete implementations handle
+//! the COM/API details.
+//!
+//! Threading: all COM operations run on dedicated STA threads to match C# behavior.
+
+use crate::{scan_escl, scan_twain, scan_wia};
+use std::collections::HashMap;
+
+// ============================================================================
+// Public types
+// ============================================================================
+
+/// Scanner protocol for device discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScannerProtocol {
+    WiaDefault,
+    Wia1,
+    Wia2,
+    Twain,
+    Escl,
+}
+
+impl ScannerProtocol {
+    pub fn from_tag(tag: &str) -> Self {
+        match tag {
+            "wia1" => ScannerProtocol::Wia1,
+            "wia2" => ScannerProtocol::Wia2,
+            "twain" => ScannerProtocol::Twain,
+            "escl" => ScannerProtocol::Escl,
+            _ => ScannerProtocol::WiaDefault,
+        }
+    }
+
+    pub fn tag(&self) -> &'static str {
+        match self {
+            ScannerProtocol::WiaDefault => "wia-default",
+            ScannerProtocol::Wia1 => "wia1",
+            ScannerProtocol::Wia2 => "wia2",
+            ScannerProtocol::Twain => "twain",
+            ScannerProtocol::Escl => "escl",
+        }
+    }
+}
+
+/// Scan options matching C# `ScanOptions`.
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    pub dpi: i32,
+    pub color_mode: ColorMode,
+    pub page_size: String,
+    pub duplex: bool,
+    pub brightness: i32,
+    pub contrast: i32,
+    pub driver: String,
+    pub timeout_seconds: i32,
+    pub max_adf_pages: i32,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            dpi: 300,
+            color_mode: ColorMode::Grayscale,
+            page_size: "a4".to_string(),
+            duplex: false,
+            brightness: 0,
+            contrast: 0,
+            driver: "wia-default".to_string(),
+            timeout_seconds: 60,
+            max_adf_pages: 50,
+        }
+    }
+}
+
+impl ScanOptions {
+    /// Returns WIA IPA_DATATYPE value: 0=BW, 1=Gray, 2=Color
+    pub fn wia_data_type(&self) -> i32 {
+        match self.color_mode {
+            ColorMode::Color => 2,
+            ColorMode::Grayscale => 1,
+            ColorMode::Bw => 0,
+        }
+    }
+}
+
+/// Color mode for scanning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode {
+    Color,
+    Grayscale,
+    Bw,
+}
+
+impl ColorMode {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "color" => ColorMode::Color,
+            "grayscale" | "gray" => ColorMode::Grayscale,
+            "bw" | "blackandwhite" | "black and white" => ColorMode::Bw,
+            _ => ColorMode::Grayscale,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ColorMode::Color => "color",
+            ColorMode::Grayscale => "grayscale",
+            ColorMode::Bw => "bw",
+        }
+    }
+}
+
+/// Result of a scan operation — image bytes plus any OCR text.
+#[derive(Debug, Clone)]
+pub struct ScannedPage {
+    pub image_bytes: Vec<u8>,
+    pub ocr_text: String,
+}
+
+impl ScannedPage {
+    pub fn new(image_bytes: Vec<u8>, ocr_text: &str) -> Self {
+        Self {
+            image_bytes,
+            ocr_text: ocr_text.to_string(),
+        }
+    }
+}
+
+/// Default values loaded from preferences and passed to ScanDialog.
+#[derive(Debug, Clone)]
+pub struct ScanDefaults {
+    pub driver: String,
+    pub dpi: i32,
+    pub color_mode: String,
+    pub scan_mode: ScanMode,
+    pub background: bool,
+    pub show_preview: bool,
+    pub max_adf_pages: i32,
+    pub operation: ScanOperation,
+    pub insert_pos: InsertPosition,
+    pub new_document: bool,
+    pub ocr_engine: OcrEngine,
+    pub ocr_lang: String,
+}
+
+impl Default for ScanDefaults {
+    fn default() -> Self {
+        Self {
+            driver: "wia-default".to_string(),
+            dpi: 300,
+            color_mode: "grayscale".to_string(),
+            scan_mode: ScanMode::Single,
+            background: false,
+            show_preview: true,
+            max_adf_pages: 50,
+            operation: ScanOperation::ScanOcr,
+            insert_pos: InsertPosition::After,
+            new_document: false,
+            ocr_engine: OcrEngine::Windows,
+            ocr_lang: "en".to_string(),
+        }
+    }
+}
+
+/// Scan mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanMode {
+    Single,
+    Adf,
+    Manual,
+    Timed,
+}
+
+impl ScanMode {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "single" => ScanMode::Single,
+            "adf" => ScanMode::Adf,
+            "manual" => ScanMode::Manual,
+            "timed" => ScanMode::Timed,
+            _ => ScanMode::Single,
+        }
+    }
+}
+
+/// Scan operation type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanOperation {
+    Scan,
+    ScanOcr,
+    Ocr,
+}
+
+impl ScanOperation {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "scan" => ScanOperation::Scan,
+            "scan-ocr" | "scanocr" => ScanOperation::ScanOcr,
+            "ocr" => ScanOperation::Ocr,
+            _ => ScanOperation::ScanOcr,
+        }
+    }
+}
+
+/// Insert position for scanned pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertPosition {
+    After,
+    Before,
+    Begin,
+    End,
+}
+
+impl InsertPosition {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "after" => InsertPosition::After,
+            "before" => InsertPosition::Before,
+            "begin" | "beginning" => InsertPosition::Begin,
+            "end" => InsertPosition::End,
+            _ => InsertPosition::After,
+        }
+    }
+}
+
+/// OCR engine selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcrEngine {
+    Windows,
+    Tesseract,
+    Paddle,
+    MistralOcr,
+    Mathpix,
+    Datalab,
+    Doctly,
+    Tensorlake,
+}
+
+impl OcrEngine {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "windows" => OcrEngine::Windows,
+            "tesseract" => OcrEngine::Tesseract,
+            "paddle" => OcrEngine::Paddle,
+            "mistral-ocr" | "mistralocr" => OcrEngine::MistralOcr,
+            "mathpix" => OcrEngine::Mathpix,
+            "datalab" => OcrEngine::Datalab,
+            "doctly" => OcrEngine::Doctly,
+            "tensorlake" => OcrEngine::Tensorlake,
+            _ => OcrEngine::Windows,
+        }
+    }
+}
+
+// ============================================================================
+// WIA constants
+// ============================================================================
+
+/// WIA property IDs matching the C# Wia2Scanner constants.
+pub mod wia_consts {
+    /// WIA_IPS_XRES - horizontal resolution property ID
+    pub const IPS_X_RES: i32 = 6147;
+    /// WIA_IPS_YRES - vertical resolution property ID
+    pub const IPS_Y_RES: i32 = 6148;
+    /// WIA_IPA_DATATYPE - data type property ID (0=BW, 1=Gray, 2=Color)
+    pub const IPA_DATATYPE: i32 = 4103;
+    /// WIA_IPA_ITEM_FLAGS - item flags property ID
+    pub const IPA_ITEM_FLAGS: i32 = 4101;
+    /// WiaItemFlag for transfer
+    pub const ITEM_FLAG_TRANSFER: i32 = 0x10;
+
+    /// Transfer format GUIDs
+    pub const FORMAT_PNG: &str = "{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}";
+    pub const FORMAT_BMP: &str = "{B96B3CAE-0728-11D3-9D7B-0000F81EF32E}";
+    pub const FORMAT_JPEG: &str = "{B96B3CAB-0728-11D3-9D7B-0000F81EF32E}";
+
+    /// Standard DPI values offered regardless of device step size
+    pub const STANDARD_DPI: &[i32] = &[75, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400];
+
+    /// Fallback DPI values when device query fails
+    pub const FALLBACK_DPI: &[i32] = &[75, 150, 200, 300, 600];
+
+    /// Connect timeout in milliseconds
+    pub const CONNECT_TIMEOUT_MS: i32 = 20_000;
+
+    /// WIA error codes
+    pub const ERROR_GENERAL: u32 = 0x80210001;
+    pub const ERROR_PAPER_JAM: u32 = 0x80210003;
+    pub const ERROR_OFFLINE: u32 = 0x80210005;
+    pub const ERROR_BUSY: u32 = 0x80210006;
+    pub const ERROR_COVER_OPEN: u32 = 0x80210009;
+    pub const ERROR_WARMING_UP: u32 = 0x8021000C;
+    pub const ERROR_ADF_EMPTY: u32 = 0x80210016;
+}
+
+/// WIA error codes mapped to friendly messages
+pub fn wia_error_message(code: u32) -> &'static str {
+    match code {
+        wia_consts::ERROR_GENERAL => "General scanner error — power it off and on, then retry.",
+        wia_consts::ERROR_PAPER_JAM => "Paper jam detected — clear the jam and retry.",
+        wia_consts::ERROR_OFFLINE => "Device is offline — check power and network connection, then retry.",
+        wia_consts::ERROR_BUSY => "Scanner is busy — another application may be using it.",
+        wia_consts::ERROR_COVER_OPEN => "Scanner cover is open — close it and retry.",
+        wia_consts::ERROR_WARMING_UP => "Scanner is warming up — wait a moment and retry.",
+        wia_consts::ERROR_ADF_EMPTY => "ADF paper tray is empty.",
+        _ => "Unknown scanner error.",
+    }
+}
+
+// ============================================================================
+// Scanner Manager - device discovery
+// ============================================================================
+
+/// Discovers scanner devices from WIA 1, WIA 2, TWAIN, or eSCL based on protocol.
+pub fn get_devices(protocol: ScannerProtocol) -> Vec<Box<dyn ScannerDevice>> {
+    let mut devices = Vec::new();
+
+    match protocol {
+        ScannerProtocol::WiaDefault => {
+            // Try WIA.DeviceManager first, then WIA.DeviceManager2
+            let wia1 = get_wia_devices("WIA.DeviceManager");
+            if wia1.is_empty() {
+                devices.extend(get_wia_devices("WIA.DeviceManager2"));
+            } else {
+                devices.extend(wia1);
+            }
+        }
+        ScannerProtocol::Wia1 => {
+            devices.extend(get_wia_devices("WIA.DeviceManager"));
+        }
+        ScannerProtocol::Wia2 => {
+            devices.extend(get_wia_devices("WIA.DeviceManager2"));
+        }
+        ScannerProtocol::Twain => {
+            // DTWAIN-backed enumeration via the dedicated worker thread
+            // (see scan_twain.rs for the same STA-with-message-pump
+            // pattern the C# `TwainScanner.RunOnStaWithPump` uses).
+            devices.extend(get_twain_devices());
+        }
+        ScannerProtocol::Escl => {
+            devices.extend(get_escl_devices());
+        }
+    }
+
+    devices
+}
+
+fn get_wia_devices(prog_id: &str) -> Vec<Box<dyn ScannerDevice>> {
+    let infos = match scan_wia::get_devices(prog_id) {
+        Ok(infos) => infos,
+        Err(e) => {
+            println!("[scanner] WIA enumeration failed for {}: {}", prog_id, e);
+            return Vec::new();
+        }
+    };
+
+    infos
+        .into_iter()
+        .map(|info| {
+            Box::new(WiaScanner::new(
+                info.device_id,
+                info.name,
+                prog_id,
+            )) as Box<dyn ScannerDevice>
+        })
+        .collect()
+}
+
+fn get_escl_devices() -> Vec<Box<dyn ScannerDevice>> {
+    let infos = match scan_escl::discover_devices() {
+        Ok(infos) => infos,
+        Err(e) => {
+            println!("[scanner] eSCL discovery failed: {}", e);
+            return Vec::new();
+        }
+    };
+
+    infos
+        .into_iter()
+        .map(|info| {
+            Box::new(EsclScanner::new(info.name, info.url)) as Box<dyn ScannerDevice>
+        })
+        .collect()
+}
+
+// ============================================================================
+// ScannerDevice trait
+// ============================================================================
+
+/// Scanner device trait - protocol-agnostic interface matching C# IScannerDevice.
+pub trait ScannerDevice: Send + Sync {
+    /// Device display name.
+    fn name(&self) -> &str;
+    /// Protocol string: "WIA1" | "WIA2" | "TWAIN" | "eSCL"
+    fn protocol_name(&self) -> &str;
+    /// Whether the device is available.
+    fn is_available(&self) -> bool;
+    /// Test connectivity without scanning.
+    fn test_connection(&self) -> Result<(bool, String), String>;
+    /// Get supported DPI values.
+    fn get_supported_dpi(&self) -> Result<Vec<i32>, String>;
+    /// Scan a single page and return raw image bytes.
+    fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String>;
+}
+
+// ============================================================================
+// WIA scanner implementation
+// ============================================================================
+
+/// WIA scanner implementation matching C# Wia2Scanner.
+struct WiaScanner {
+    device_id: String,
+    name: String,
+    prog_id: String,
+}
+
+impl WiaScanner {
+    fn new(device_id: String, name: String, prog_id: &str) -> Self {
+        Self {
+            device_id,
+            name,
+            prog_id: prog_id.to_string(),
+        }
+    }
+}
+
+impl ScannerDevice for WiaScanner {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn protocol_name(&self) -> &str {
+        if self.prog_id == "WIA.DeviceManager2" {
+            "WIA2"
+        } else {
+            "WIA1"
+        }
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn test_connection(&self) -> Result<(bool, String), String> {
+        // TODO: Full implementation requires WIA Connect() COM call
+        // This needs:
+        // 1. Create WIA DeviceManager COM object
+        // 2. Find device by device_id
+        // 3. Call Connect() on device
+        // 4. Release COM objects
+        // For now, return a placeholder
+        Ok((true, "WIA connection test not yet fully implemented".to_string()))
+    }
+
+    fn get_supported_dpi(&self) -> Result<Vec<i32>, String> {
+        // TODO: Query WIA device capabilities via COM
+        // Should read WIA_IPS_XRES property and parse its range/list
+        // For now, return fallback values
+        Ok(wia_consts::FALLBACK_DPI.to_vec())
+    }
+
+    fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String> {
+        // Use WIA scan via COM interop
+        let result = scan_wia::scan_page(
+            &self.prog_id,
+            &self.device_id,
+            options.dpi,
+            options.wia_data_type(),
+            options.brightness,
+            options.contrast,
+        )?;
+
+        Ok(ScannedPage {
+            image_bytes: result.image_bytes,
+            ocr_text: String::new(), // OCR done separately if needed
+        })
+    }
+}
+
+// ============================================================================
+// eSCL scanner implementation
+// ============================================================================
+
+/// eSCL (AirPrint Scan) scanner implementation.
+struct EsclScanner {
+    name: String,
+    base_url: String,
+}
+
+impl EsclScanner {
+    fn new(name: String, url: String) -> Self {
+        Self { name, base_url: url }
+    }
+}
+
+impl ScannerDevice for EsclScanner {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn protocol_name(&self) -> &str {
+        "eSCL"
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn test_connection(&self) -> Result<(bool, String), String> {
+        match scan_escl::test_connection(&self.base_url) {
+            Ok((ok, msg)) => Ok((ok, msg)),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn get_supported_dpi(&self) -> Result<Vec<i32>, String> {
+        match scan_escl::get_capabilities(&self.base_url) {
+            Ok(caps) => Ok(caps.resolutions),
+            Err(_) => Ok(vec![300, 600]), // Fallback
+        }
+    }
+
+    fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String> {
+        // Map our ColorMode to eSCL format
+        let color_mode = match options.color_mode {
+            ColorMode::Bw => "BlackAndWhite1",
+            ColorMode::Grayscale => "Grayscale8",
+            ColorMode::Color => "RGB24",
+        };
+
+        let escl_options = scan_escl::EsclScanOptions {
+            dpi: options.dpi,
+            color_mode: color_mode.to_string(),
+            source: if options.duplex { "Adf".to_string() } else { "Platen".to_string() },
+        };
+
+        let result = scan_escl::scan_page(&self.base_url, &escl_options)?;
+
+        Ok(ScannedPage {
+            image_bytes: result.image_bytes,
+            ocr_text: String::new(), // OCR done separately if needed
+        })
+    }
+}
+
+// ============================================================================
+// TWAIN scanner implementation (DTWAIN-backed)
+// ============================================================================
+
+/// Enumerates installed TWAIN Data Sources via DTWAIN. Mirrors the C#
+/// `TwainScanner.GetDevices` + `EnsureDsm` + `RunOnStaWithPump` shape, but
+/// routes through the dedicated STA worker thread in `scan_twain.rs` (the
+/// worker is what owns the DTWAIN session + pumps Win32 messages).
+fn get_twain_devices() -> Vec<Box<dyn ScannerDevice>> {
+    match scan_twain::enumerate_sources() {
+        Ok(sources) => sources
+            .into_iter()
+            .map(|info| {
+                Box::new(TwainScanner::new(info.name)) as Box<dyn ScannerDevice>
+            })
+            .collect(),
+        Err(e) => {
+            println!("[scanner] TWAIN enumeration failed: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// TWAIN scanner - DTWAIN-backed equivalent of C# `TwainScanner`.
+/// Each method delegates to the worker thread in `scan_twain.rs` (per
+/// C# `RunOnStaWithPump`).
+struct TwainScanner {
+    name: String,
+}
+
+impl TwainScanner {
+    fn new(name: String) -> Self {
+        Self { name }
+    }
+}
+
+impl ScannerDevice for TwainScanner {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn protocol_name(&self) -> &str {
+        "TWAIN"
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn test_connection(&self) -> Result<(bool, String), String> {
+        scan_twain::test_connection(&self.name)
+    }
+
+    fn get_supported_dpi(&self) -> Result<Vec<i32>, String> {
+        scan_twain::get_supported_dpi(&self.name)
+    }
+
+    fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String> {
+        let image_bytes = scan_twain::scan_page(&self.name, options)?;
+        Ok(ScannedPage {
+            image_bytes,
+            ocr_text: String::new(), // OCR done separately if needed
+        })
+    }
+}

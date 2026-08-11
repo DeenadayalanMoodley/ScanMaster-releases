@@ -190,6 +190,35 @@ fn http_get_text(url: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// HTTP POST with string body.
+fn http_post_text(url: &str, body: &str, content_type: &str) -> Result<String, String> {
+    use std::io::Read;
+    let mut response = ureq::post(url)
+        .header("Content-Type", content_type)
+        .send(body.as_bytes())
+        .map_err(|e| format!("HTTP POST to {url} failed: {e}"))?;
+    let mut text = String::new();
+    response
+        .body_mut()
+        .as_reader()
+        .read_to_string(&mut text)
+        .map_err(|e| format!("failed to read response body: {e}"))?;
+    Ok(text)
+}
+
+/// HTTP GET returning raw bytes.
+fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let agent = agent_for(&host_of(url));
+    let mut response = agent.get(url).call().map_err(|e| format!("HTTP GET from {url} failed: {e}"))?;
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read response body: {e}"))?;
+    Ok(bytes)
+}
+
 // ---------------------------------------------------------------------------
 // XML parsing - namespace-prefix-tolerant, matching `XDocument`'s own
 // `ns + "ElementName"` local-name matching (the real eSCL/PWG namespace
@@ -415,4 +444,162 @@ mod tests {
     fn parse_state_extracts_state_text_regardless_of_namespace_prefix() {
         assert_eq!(parse_state(SAMPLE_STATUS_XML), Some("Idle".to_string()));
     }
+}
+
+// ============================================================================
+// eSCL scanning - HTTP POST/GET/DELETE for scan jobs
+// ============================================================================
+
+/// Scan options for eSCL
+#[derive(Debug, Clone)]
+pub struct EsclScanOptions {
+    pub dpi: i32,
+    pub color_mode: String, // "BlackAndWhite1", "Grayscale8", "RGB24"
+    pub source: String,     // "Platen" or "Adf"
+}
+
+/// Result of an eSCL scan - raw image bytes
+pub struct EsclScanResult {
+    pub image_bytes: Vec<u8>,
+    pub content_type: String,
+}
+
+/// Map color mode to eSCL format
+fn map_color_mode(mode: &str) -> &'static str {
+    match mode {
+        "bw" | "blackandwhite" | "BlackAndWhite1" => "BlackAndWhite1",
+        "grayscale" | "gray" | "Grayscale8" => "Grayscale8",
+        "color" | "RGB24" => "RGB24",
+        _ => "Grayscale8",
+    }
+}
+
+/// Create a scan job and get the scanned image via eSCL.
+/// This is the main entry point for eSCL scanning.
+pub fn scan_page(base_url: &str, options: &EsclScanOptions) -> Result<EsclScanResult, String> {
+    // 1. Create scan job
+    let job_uri = create_scan_job(base_url, options)?;
+
+    // 2. Get the scanned image
+    let (image_bytes, content_type) = get_scan_image(&job_uri)?;
+
+    // 3. Delete the scan job to clean up
+    let _ = delete_scan_job(&job_uri);
+
+    Ok(EsclScanResult { image_bytes, content_type })
+}
+
+/// POST to /eSCL/ScanJobs to create a new scan job.
+fn create_scan_job(base_url: &str, options: &EsclScanOptions) -> Result<String, String> {
+    let uri = join_url(base_url, "ScanJobs");
+
+    // Build eSCL scan request XML
+    let request_body = build_scan_request(options);
+
+    let response_text = http_post_text(&uri, &request_body, "application/xml")?;
+
+    // Parse Location from response body - eSCL returns the job URI in the response
+    // Look for the JobUUID or use a default pattern
+    // The response is XML like: <scan:ScanJob xmlns:scan="...">...</scan:ScanJob>
+    // with a Location header being the standard way, but some scanners embed it
+
+    // For now, construct the job URI from the base - eSCL convention
+    // is typically base_url/ScanJobs/<uuid>
+    let job_uuid = extract_job_uuid_from_response(&response_text)
+        .unwrap_or_else(|| "scan1".to_string());
+
+    let job_uri = format!("{}/ScanJobs/{}", base_url.trim_end_matches('/'), job_uuid);
+
+    Ok(job_uri)
+}
+
+/// Extract job UUID from eSCL ScanJob response XML.
+fn extract_job_uuid_from_response(xml: &str) -> Option<String> {
+    // Look for JobUUID element in the response
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut in_uuid = false;
+    let mut buf = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if local_name(&name) == "JobUUID" {
+                    in_uuid = true;
+                }
+            }
+            Ok(Event::Text(t)) if in_uuid => {
+                let text = decode_text(&t);
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                if local_name(&name) == "JobUUID" {
+                    in_uuid = false;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    None
+}
+
+/// Build eSCL scan request XML body.
+fn build_scan_request(options: &EsclScanOptions) -> String {
+    let color = map_color_mode(&options.color_mode);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<scan:ScanJob xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03"
+              xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">
+  <scan:ScanParameters>
+    <scan:XResolution>{dpi}</scan:XResolution>
+    <scan:YResolution>{dpi}</scan:YResolution>
+    <scan:ColorMode>{color}</scan:ColorMode>
+    <scan:Source>{source}</scan:Source>
+  </scan:ScanParameters>
+</scan:ScanJob>"#,
+        dpi = options.dpi,
+        color = color,
+        source = &options.source
+    )
+}
+
+/// GET the scanned image from the scan job.
+fn get_scan_image(job_uri: &str) -> Result<(Vec<u8>, String), String> {
+    // Append /NextDocument to get the image
+    let image_uri = format!("{}/NextDocument", job_uri.trim_end_matches('/'));
+
+    let bytes = http_get_bytes(&image_uri)?;
+
+    // Determine content type from URI extension or default to JPEG
+    let content_type = if image_uri.contains(".png") {
+        "image/png".to_string()
+    } else if image_uri.contains(".tiff") || image_uri.contains(".tif") {
+        "image/tiff".to_string()
+    } else {
+        "image/jpeg".to_string()
+    };
+
+    Ok((bytes, content_type))
+}
+
+/// DELETE the scan job to clean up.
+fn delete_scan_job(job_uri: &str) -> Result<(), String> {
+    let uri = job_uri.trim_end_matches('/');
+
+    // Use agent_for since we need to handle TLS for local hosts
+    let agent = agent_for(&host_of(uri));
+    let response = agent.delete(uri).call().map_err(|e| format!("DELETE scan job failed: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!("DELETE scan job failed: HTTP {}", response.status()));
+    }
+
+    Ok(())
 }

@@ -15,6 +15,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.Tests", "ScanMas
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ScanMaster.UpdateHelper", "ScanMaster.UpdateHelper\ScanMaster.UpdateHelper.csproj", "{DB8B9D6E-B739-4755-A383-AAC51972FB40}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "installer", "installer", "{F870D902-ED81-4DBE-86D4-F80A4645509F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "stage-dtwain", "installer\stage-dtwain\stage-dtwain.csproj", "{12ABBA67-E2A5-4AEE-81DE-7DDBD8C72483}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -48,5 +52,12 @@ Global
 		{DB8B9D6E-B739-4755-A383-AAC51972FB40}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{DB8B9D6E-B739-4755-A383-AAC51972FB40}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{DB8B9D6E-B739-4755-A383-AAC51972FB40}.Release|Any CPU.Build.0 = Release|Any CPU
+		{12ABBA67-E2A5-4AEE-81DE-7DDBD8C72483}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{12ABBA67-E2A5-4AEE-81DE-7DDBD8C72483}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{12ABBA67-E2A5-4AEE-81DE-7DDBD8C72483}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{12ABBA67-E2A5-4AEE-81DE-7DDBD8C72483}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{12ABBA67-E2A5-4AEE-81DE-7DDBD8C72483} = {F870D902-ED81-4DBE-86D4-F80A4645509F}
 	EndGlobalSection
 EndGlobal

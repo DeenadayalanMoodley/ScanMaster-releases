@@ -5,6 +5,7 @@
 
 pub mod builtin_styles;
 pub mod dom;
+pub mod document_splitter;
 pub mod docx;
 pub mod epub;
 pub mod audio_effects;
@@ -23,7 +24,6 @@ pub mod markdown;
 pub mod ocr;
 pub mod pdf;
 pub mod piper;
-pub mod prosemirror;
 pub mod rtf;
 pub mod smdx;
 pub mod speech;
@@ -276,83 +276,6 @@ mod tests {
         // responsible for.
         round_tripped.image_data = doc.image_data.clone();
 
-        assert_eq!(round_tripped, doc);
-    }
-
-    #[test]
-    fn prosemirror_json_round_trip_matches_original() {
-        let mut doc = sample_document_for_smdx();
-        // image_data isn't part of the ProseMirror doc JSON (images are
-        // referenced by path/alt only, same as the live C# editor bridge -
-        // actual bytes flow through Document.ImageData out-of-band) - zero
-        // it on both sides so the comparison below only exercises what
-        // to_json/from_json are actually responsible for.
-        doc.image_data.clear();
-
-        let json = prosemirror::to_json(&doc);
-        let round_tripped = prosemirror::from_json(&json).expect("from_json");
-
-        assert_eq!(round_tripped, doc);
-    }
-
-    #[test]
-    fn prosemirror_empty_header_footer_does_not_panic() {
-        // Phase 17's real C# bug, re-verified here: ProseMirror's own
-        // Node.toJSON() omits the "content" key entirely for a zero-child
-        // node (not scale-specific - just the ordinary shape of an empty
-        // Header/Footer). content_array() must treat that as [], not panic.
-        let doc = Document {
-            pages: vec![Page::default()],
-            ..Default::default()
-        };
-        let json = prosemirror::to_json(&doc);
-        let round_tripped = prosemirror::from_json(&json).expect("from_json on empty header/footer");
-        assert_eq!(round_tripped.pages.len(), 1);
-        assert!(round_tripped.pages[0].header.is_empty());
-        assert!(round_tripped.pages[0].footer.is_empty());
-    }
-
-    #[test]
-    fn prosemirror_consecutive_lists_group_and_ungroup() {
-        let doc = Document {
-            pages: vec![Page {
-                blocks: vec![
-                    Block {
-                        block_kind: BlockType::List,
-                        is_ordered: true,
-                        runs: vec![Run { text: "One".to_string(), ..Default::default() }],
-                        ..Default::default()
-                    },
-                    Block {
-                        block_kind: BlockType::List,
-                        is_ordered: true,
-                        runs: vec![Run { text: "Two".to_string(), ..Default::default() }],
-                        ..Default::default()
-                    },
-                    // A different `is_ordered` breaks the group, matching
-                    // the C# mapper's adjacency-only grouping rule.
-                    Block {
-                        block_kind: BlockType::List,
-                        is_ordered: false,
-                        runs: vec![Run { text: "Bullet".to_string(), ..Default::default() }],
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-
-        let json = prosemirror::to_json(&doc);
-        let body = json["doc"]["content"][0]["content"][1].clone();
-        let body_content = body["content"].as_array().expect("body content array");
-        // Two wrapper nodes: one ordered_list with 2 items, one bullet_list with 1.
-        assert_eq!(body_content.len(), 2);
-        assert_eq!(body_content[0]["type"], "ordered_list");
-        assert_eq!(body_content[0]["content"].as_array().unwrap().len(), 2);
-        assert_eq!(body_content[1]["type"], "bullet_list");
-
-        let round_tripped = prosemirror::from_json(&json).expect("from_json");
         assert_eq!(round_tripped, doc);
     }
 

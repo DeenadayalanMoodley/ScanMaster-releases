@@ -69,6 +69,35 @@ Dates use ISO 8601 (YYYY-MM-DD).
   identical to the values the C# `SpellCheckDialog.xaml`
   declares.
 
+- **Phase 1 Spell Check dialog full body landed.** Direct port of
+  `ScanMaster.App.Dialogs.SpellCheckDialog.xaml.cs`. All 15 child
+  controls (`SC_ID_*` 3201-3215 plus `IDCANCEL == 2`) are created
+  via `framework::control`; `WM_COMMAND` dispatch handles every
+  button id. `FindNext` re-fetches the document and re-splits
+  into words on every outer-pass iteration (NOT a stale pre-split
+  list) so a ChangeAll auto-replace that changes text length never
+  invalidates subsequent offsets — exactly the algorithm the C#
+  version evolved to when its WPF TextPointer walks stopped
+  reflecting live content. Session-scoped `ignored` HashSet
+  (cleared on Close) and `change_all` HashMap (keyed by the
+  cleaned alphabetic-only form) match Word's "Ignore" semantics
+  and the C# `Stack<UndoEntry>` undo behaviour (only the top
+  entry is ever consumed; ChangeAll rules are dropped on undo).
+  Language combo enumerates `<home>/tools/dictionaries/*/`.aff,
+  rebuilds the `SpellChecker` on selection, and persists via
+  `prefs.spell_lang`. Pronounce / Spell Out / Speak Context go
+  through `crate::speak_text_via_main(text)` so they share the
+  live `SAPI_VOICE` the Speech > Read All menu already populates.
+  New `dialogs/spell_check_logic.rs` hosts the pure (non-Win32)
+  helpers `split_words` + `extract_paragraph_text`; the new
+  `examples/spell_check_dialog_logic_test.rs` (14 assertions)
+  exercises them without instantiating a real HWND — caught one
+  bug mid-development (assumed `state-of-the-art` would be one
+  word; the C# `[\p{L}']+` regex splits it into four). Together
+  with the constants-only `examples/spell_check_dialog_test.rs`
+  added in the scaffold commit, the dialog is now structurally
+  pinned against drift in both UI layout AND core algorithm.
+
 ---
 
 ## [2.21.6] - 2026-07-27
