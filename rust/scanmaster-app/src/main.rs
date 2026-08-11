@@ -1569,7 +1569,17 @@ async fn message_pump_loop(
                 // checks that internally via `GetFocus`), and only consumes
                 // dialog-navigation keys, never ordinary typing.
                 let handled_by_dialog = dialogs::find_replace::route_find_replace_is_dialog_message(&msg)
-                    || dialogs::spell_check::route_spell_check_is_dialog_message(&msg);
+                    || dialogs::spell_check::route_spell_check_is_dialog_message(&msg)
+                    || dialogs::about::route_about_is_dialog_message(&msg)
+                    || dialogs::word_count::route_word_count_is_dialog_message(&msg)
+                    || dialogs::font::route_font_is_dialog_message(&msg)
+                    || dialogs::paragraph::route_paragraph_is_dialog_message(&msg)
+                    || dialogs::grammar::route_grammar_is_dialog_message(&msg)
+                    || dialogs::autocorrect::route_autocorrect_is_dialog_message(&msg)
+                    || dialogs::ai_assistant::route_ai_assistant_is_dialog_message(&msg)
+                    || dialogs::plugin_manager::route_plugin_manager_is_dialog_message(&msg)
+                    || dialogs::preferences::route_preferences_is_dialog_message(&msg)
+                    || dialogs::speech_settings::route_speech_settings_is_dialog_message(&msg);
                 if !handled_by_dialog {
                     // TranslateAcceleratorW consumes the message (dispatching
                     // it as WM_COMMAND itself) and returns nonzero when it
@@ -2744,11 +2754,19 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_STYLE_H5 => set_heading_level(5),
         ID_FORMAT_STYLE_H6 => set_heading_level(6),
 
-        ID_TOOLS_WORD_COUNT => run_word_count(),
+        ID_TOOLS_WORD_COUNT => dialogs::word_count::show_word_count_dialog(hwnd),
         ID_TOOLS_SORT_LINES => run_sort_lines(),
         ID_TOOLS_SCANNER_DIAGNOSTICS => run_scanner_diagnostics(hwnd),
 
-        ID_HELP_ABOUT => show_about_box(hwnd),
+        ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),
+        ID_FORMAT_FONT_DIALOG => dialogs::font::show_font_dialog(hwnd),
+        ID_FORMAT_PARAGRAPH_DIALOG => dialogs::paragraph::show_paragraph_dialog(hwnd),
+        ID_TOOLS_GRAMMAR => dialogs::grammar::show_grammar_dialog(hwnd),
+        ID_TOOLS_AUTOCORRECT => dialogs::autocorrect::show_autocorrect_dialog(hwnd),
+        ID_TOOLS_AI_ASSISTANT => dialogs::ai_assistant::show_ai_assistant_dialog(hwnd),
+        ID_TOOLS_PLUGIN_MANAGER => dialogs::plugin_manager::show_plugin_manager_dialog(hwnd),
+        ID_TOOLS_PREFERENCES => dialogs::preferences::show_preferences_dialog(hwnd),
+        ID_SPEECH_SETTINGS => dialogs::speech_settings::show_speech_settings_dialog(hwnd),
 
         ID_FILE_CLOSE_TAB
         | ID_FILE_BATCH_CONVERT | ID_FILE_SPLIT_CONVERT | ID_FILE_PAGE_SETUP
@@ -2763,13 +2781,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         | ID_INSERT_EQUATION | ID_INSERT_OBJECT | ID_INSERT_ENDNOTE
         | ID_INSERT_HEADER_FOOTER | ID_INSERT_TOC
         | ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV
-        | ID_INSERT_BOOKMARK_MANAGE | ID_FORMAT_FONT_DIALOG | ID_FORMAT_PARAGRAPH_DIALOG
-        | ID_FORMAT_BULLETS_NUMBERING | ID_FORMAT_BORDERS_SHADING | ID_FORMAT_TABS
+        | ID_INSERT_BOOKMARK_MANAGE | ID_FORMAT_BULLETS_NUMBERING | ID_FORMAT_BORDERS_SHADING | ID_FORMAT_TABS
         | ID_FORMAT_DESCRIBE_IMAGE | ID_FORMAT_STYLES_APPLY | ID_FORMAT_STYLES_DIALOG
-        | ID_TOOLS_GRAMMAR | ID_TOOLS_DICTIONARY | ID_TOOLS_THESAURUS
-        | ID_TOOLS_AUTOCORRECT | ID_TOOLS_AI_ASSISTANT | ID_TOOLS_CLIPS_INSERT
-        | ID_TOOLS_CLIPS_MANAGE | ID_TOOLS_PLUGIN_MANAGER
-        | ID_TOOLS_KEYBOARD_MANAGER | ID_TOOLS_PREFERENCES | ID_SPEECH_PAUSE_RESUME
+        | ID_TOOLS_DICTIONARY | ID_TOOLS_THESAURUS
+        | ID_TOOLS_CLIPS_INSERT
+        | ID_TOOLS_CLIPS_MANAGE
+        | ID_TOOLS_KEYBOARD_MANAGER | ID_SPEECH_PAUSE_RESUME
         | ID_SPEECH_NAV_CHAR_PREV | ID_SPEECH_NAV_CHAR_CURRENT | ID_SPEECH_NAV_CHAR_NEXT
         | ID_SPEECH_NAV_WORD_PREV | ID_SPEECH_NAV_WORD_CURRENT | ID_SPEECH_NAV_WORD_NEXT
         | ID_SPEECH_NAV_LINE_PREV | ID_SPEECH_NAV_LINE_CURRENT | ID_SPEECH_NAV_LINE_NEXT
@@ -2785,7 +2802,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         | ID_SPEECH_SAPI_EMPHASIS | ID_SPEECH_SAPI_SPELL | ID_SPEECH_SAPI_RATE_ABS
         | ID_SPEECH_SAPI_PITCH_ABS | ID_SPEECH_SAPI_VOLUME_REL | ID_SPEECH_FIND_NEXT_QUOTED
         | ID_SPEECH_FIND_PREV_QUOTED | ID_SPEECH_SAVE_AS_AUDIO | ID_SPEECH_BATCH_AUDIO
-        | ID_SPEECH_SETTINGS | ID_HELP_USER_MANUAL | ID_HELP_QUICK_START
+        | ID_HELP_USER_MANUAL | ID_HELP_QUICK_START
         | ID_HELP_KEYBOARD_SHORTCUTS | ID_HELP_RELEASE_NOTES => {
             println!("[scanmaster-app] menu command {id} not yet implemented (needs document I/O/dialogs/multi-tab/TTS/AI/HTTP support not built in this spike yet)");
         }
