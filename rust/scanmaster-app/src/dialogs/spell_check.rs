@@ -1,62 +1,165 @@
-//! Spell Check dialog.
+//! Spell Check dialog (Tier 1 item 2 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! See `docs/plan-v2.22-phase1-dialogs.md` Tier 1 item 2 for the
-//! high-level plan. The dialog UI is hand-laid (one `CreateWindowExW`
-//! per control), matching the pattern established by
-//! `dialogs::find_replace` and described in `framework.rs`.
+//! Hand-laid Win32 dialog mirroring the C# `SpellCheckDialog.xaml` —
+//! one `CreateWindowExW` per child control, plus a single
+//! `WNDCLASSW` for the dialog's own top-level window. All the
+//! scaffolding (control factory, `LazyDialog`, `to_wide`,
+//! `get_control_text`, `set_control_text`, `is_checked`) lives in
+//! `super::framework`, which is the same module `dialogs::find_replace`
+//! uses.
 //!
-//! This file is the *scaffold* for the Spell Check dialog. The full
-//! feature set (FindNext, Change/ChangeAll, Undo, Suggestions, Language
-//! combo, Pronounce/SpellOut/SpeakContext, Add to Dictionary) lands in
-//! follow-up commits — each commit adds one behaviour and verifies
-//! the build stays clean, so the diff stays reviewable.
+//! ## Behaviour parity with the C# original
 //!
-//! For now, this scaffold only:
-//!   - declares the dialog's HWND slot
-//!   - exposes the `show_spell_check_dialog` and
-//!     `route_spell_check_is_dialog_message` entry points main.rs needs
+//! - **Algorithm.** Re-fetch the document and re-split into words on
+//!   every pass of the outer scan loop (NOT a stale pre-split list) so
+//!   that a ChangeAll auto-replace that changes the text length never
+//!   invalidates the offsets of subsequent words. Direct port of
+//!   `SpellCheckDialog.xaml.cs::FindNext`.
+//! - **Session-scoped ignore.** `Ignore` and `IgnoreAll` both add the
+//!   current word to a per-session `HashSet` (cleared when the dialog
+//!   closes); persistent additions go through `Add` (Hunspell personal
+//!   dictionary). Matches Word's "Ignore" semantics.
+//! - **Undo.** Plain character-offset undo stack, just like the C#
+//!   version's `Stack<UndoEntry>`. Only the top-of-stack entry is ever
+//!   used (matches the old code's documented choice, no full rollback).
+//!   For ChangeAll the auto-replace rule is also dropped on undo, so
+//!   subsequent occurrences re-surface rather than silently rewriting.
+//! - **Language combo.** Enumerates `<home>/tools/dictionaries/*`
+//!   folders that contain a `.aff` file, swaps the `SpellChecker`
+//!   instance on selection, and persists the choice via
+//!   `prefs.spell_lang`. Direct port of `PopulateLanguages` +
+//!   `LangCombo_SelectionChanged`.
 //!
-//! The constants the dialog references live in
-//! `super::spell_check_constants` and are pinned by the structural
-//! test in `examples/spell_check_dialog_test.rs`.
+//! ## Cross-module dependencies
+//!
+//! All state-coupling goes through the three `pub(crate)` accessors in
+//! `main.rs`:
+//!
+//! - `crate::app_paths_for_dialogs()` -> `<home>/tools/dictionaries`
+//! - `crate::preferences_db_for_dialogs()` -> `prefs.spell_lang` (r/w)
+//! - `crate::speak_text_via_main(text)` -> Pronounce/SpellOut/SpeakContext
+//! - `crate::richedit_bridge_clone()` -> `RichEditBridge` for `get_text_range` / `replace_range` / `select`
 
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::MSG;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
-/// Owning HWND for the dialog. Set on every `show_spell_check_dialog`
-/// call (cheap: it's just a `RefCell` write) so the lazy-create path
-/// can read it. Same pattern as the F/R dialog's `OWNER_HWND`.
-thread_local! {
-    static OWNER_HWND: std::cell::RefCell<Option<HWND>> =
-        const { std::cell::RefCell::new(None) };
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush, HBRUSH};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW,
+    ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW,
+    WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
+    WS_POPUPWINDOW, WS_SYSMENU,
+};
 
-    /// The dialog's own top-level HWND. Set to `Some(_)` once the
-    /// first `show_spell_check_dialog` call has created the window.
-    /// `Option<HWND>` (rather than a dedicated `LazyDialog`) so the
-    /// scaffold stays small while we add controls incrementally; once
-    /// all children land, swap for `framework::LazyDialog` to gain
-    /// the same one-shot create-then-hide behaviour the F/R dialog
-    /// already uses.
-    static DIALOG: std::cell::RefCell<Option<HWND>> =
-        const { std::cell::RefCell::new(None) };
+use crate::spell_checker::SpellChecker;
+
+use super::framework;
+use super::spell_check_constants::{
+    DEFAULT_SPELL_LANG, MAX_SUGGESTIONS, SC_ID_ADD_BTN, SC_ID_CHANGE_ALL_BTN, SC_ID_CHANGE_BTN,
+    SC_ID_CHANGE_BTN_ACTION, SC_ID_CLOSE_BTN, SC_ID_CONTEXT_BOX, SC_ID_IGNORE_ALL_BTN,
+    SC_ID_IGNORE_BTN, SC_ID_LANG_COMBO, SC_ID_PRONOUNCE_BTN, SC_ID_SPELL_OUT_BTN,
+    SC_ID_SPEAK_CONTEXT_BTN, SC_ID_STATUS, SC_ID_SUGGESTIONS_LIST, SC_ID_UNDO_BTN,
+    SC_ID_UNKNOWN_BOX, WINDOW_CLASS_NAME, WINDOW_TITLE,
+};
+
+// ---------------------------------------------------------------------------
+// Per-dialog state
+// ---------------------------------------------------------------------------
+
+/// Child-control handles for the dialog. Populated once at creation
+/// time by `create_spell_check_dialog`; read by the button handlers
+/// to pull live field values (never recomputed via a HWND search).
+#[allow(dead_code)]
+struct SpellCheckControls {
+    unknown_box: HWND,
+    change_to_box: HWND,
+    context_box: HWND,
+    suggestions_list: HWND,
+    lang_combo: HWND,
+    pronounce_btn: HWND,
+    spell_out_btn: HWND,
+    speak_context_btn: HWND,
+    ignore_btn: HWND,
+    ignore_all_btn: HWND,
+    change_btn: HWND,
+    change_all_btn: HWND,
+    add_btn: HWND,
+    undo_btn: HWND,
+    status: HWND,
 }
+
+/// One entry on the dialog's undo stack. Plain character offsets
+/// (instead of WPF TextPointers) — matches the C# port; only the
+/// top-of-stack entry is ever used.
+struct UndoEntry {
+    start: i32,
+    replaced_length: i32,
+    original_text: String,
+    /// `Some(key)` for Change All (so the auto-replace rule can be
+    /// dropped on undo), `None` for plain Change. Direct port of the
+    /// C# `UndoEntry.ChangeAllKey` field.
+    change_all_key: Option<String>,
+}
+
+/// Per-session spell-check state. Mirrors the C# `SpellCheckDialog`'s
+/// private fields. Lives in a `RefCell` so the wndproc can mutate it
+/// from `WM_COMMAND` and the `show_*` entry points can read it.
+struct SpellCheckState {
+    checker: SpellChecker,
+    /// Session-scoped ignore list — cleared when the dialog closes so
+    /// the next F7 run re-flags previously-ignored words. Permanent
+    /// additions go through "Add to dictionary" (Hunspell personal
+    /// dictionary), not this set.
+    ignored: HashSet<String>,
+    /// Auto-replace rules set by "Change All" — word -> replacement.
+    /// Dropped on Undo of that specific Change All, matching C#.
+    change_all: HashMap<String, String>,
+    undo: Vec<UndoEntry>,
+    /// `true` while `PopulateLanguages` is filling the language combo
+    /// so its `SelectionChanged` handler doesn't rebuild the checker
+    /// mid-init (matches the C# `_initialPopulating` field's purpose).
+    initial_populating: bool,
+    /// Next character offset to scan from; advanced past every
+    /// matched/skip/replaced word. `(start, end)` of the currently
+    /// surfaced miss; `None` between dialog open and the first miss.
+    search_from: i32,
+    current_match: Option<(i32, i32)>,
+}
+
+thread_local! {
+    static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    static CONTROLS: RefCell<Option<SpellCheckControls>> = const { RefCell::new(None) };
+    static STATE: RefCell<Option<SpellCheckState>> = const { RefCell::new(None) };
+
+    static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points (called from main.rs)
+// ---------------------------------------------------------------------------
 
 /// Open the Spell Check dialog, creating it if this is the first
 /// show. Called from `main.rs` when the user invokes
-/// `Tools > Spelling...` (F7) or clicks the menu item.
-///
-/// In the scaffold, this just records the owner HWND. Full child
-/// control creation + window creation lands in follow-up commits; the
-/// message-pump routing installed in `route_spell_check_is_dialog_message`
-/// is already safe to call even while the dialog window itself isn't
-/// built yet (it returns `false` until the HWND exists).
+/// `Tools > Spelling…` (F7) or clicks the menu item.
 pub(crate) fn show_spell_check_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
-    // TODO(spell-check-scaffold): create the window + all child
-    // controls here, then store the HWND in DIALOG and ShowWindow it.
-    // Planned for the next commit on this branch.
-    let _ = hwnd_owner;
-    let _ = DIALOG.with(|cell| cell.borrow().is_some());
+
+    let hwnd = ensure_dialog();
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+    // Move keyboard focus to the "Not in dictionary" box so the user
+    // can hear the current miss without needing to tab first.
+    let target = CONTROLS.with(|cell| cell.borrow().as_ref().map(|c| c.unknown_box));
+    if let Some(t) = target {
+        unsafe {
+            let _ = SetFocus(Some(t));
+        }
+    }
 }
 
 /// Called from the main message pump loop for every non-`WM_QUIT`
@@ -69,10 +172,893 @@ pub(crate) fn show_spell_check_dialog(hwnd_owner: HWND) {
 /// dialog-navigation keys (Tab, Shift+Tab, Enter, Escape), never
 /// ordinary typing.
 pub(crate) fn route_spell_check_is_dialog_message(msg: &MSG) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::IsDialogMessageW;
     DIALOG.with(|cell| {
         cell.borrow()
             .map(|hwnd| unsafe { IsDialogMessageW(hwnd, msg).as_bool() })
             .unwrap_or(false)
     })
 }
+
+// ---------------------------------------------------------------------------
+// Window class registration + dialog creation
+// ---------------------------------------------------------------------------
+
+/// Ensure the dialog's HWND exists (lazy-create on first show).
+/// Creates the window class once, then the window + child controls.
+fn ensure_dialog() -> HWND {
+    DIALOG.with(|cell| {
+        if let Some(hwnd) = *cell.borrow() {
+            return hwnd;
+        }
+        let instance = framework::module_handle();
+        register_spell_check_class(instance);
+
+        let class_w = framework::to_wide(WINDOW_CLASS_NAME);
+        let title_w = framework::to_wide(WINDOW_TITLE);
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                640,
+                460,
+                OWNER_HWND.with(|c| c.borrow().clone()),
+                None,
+                Some(instance),
+                None,
+            )
+            .expect("CreateWindowExW(spell check dialog) failed")
+        };
+        create_spell_check_controls(hwnd, instance);
+
+        // First-show initialisation: populate the language combo,
+        // reset state, kick off the first scan.
+        initialise_session(hwnd);
+
+        *cell.borrow_mut() = Some(hwnd);
+        hwnd
+    })
+}
+
+fn register_spell_check_class(instance: windows::Win32::Foundation::HINSTANCE) {
+    let class_w = framework::to_wide(WINDOW_CLASS_NAME);
+    let menu_name = PCWSTR::null();
+    unsafe {
+        let wc = WNDCLASSW {
+            style: windows::Win32::UI::WindowsAndMessaging::WNDCLASS_STYLES(0),
+            lpfnWndProc: Some(spell_check_wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance.into(),
+            hIcon: windows::Win32::UI::WindowsAndMessaging::HICON(std::ptr::null_mut()),
+            hCursor: LoadCursorW(None, IDC_ARROW).expect("LoadCursorW"),
+            hbrBackground: HBRUSH(GetSysColorBrush(COLOR_BTNFACE).0),
+            lpszMenuName: menu_name,
+            lpszClassName: PCWSTR(class_w.as_ptr()),
+        };
+        // Ignore "already registered" — RegisterClassW is idempotent
+        // in our usage; if a previous run somehow left a class with
+        // the same name, that's a real bug we'd want to know about,
+        // but the cost of failing fast here is high.
+        let _ = RegisterClassW(&wc);
+    }
+}
+
+/// Build every child control declared in the C# `SpellCheckDialog.xaml`.
+/// Layout matches the C# 2-column grid (absolute pixel positions — no
+/// WM_SIZE reflow) for the same reason every real spell dialog uses
+/// them: the controls are static, only the Suggestions LISTBOX grows.
+fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
+    let edit_class = framework::to_wide("EDIT");
+    let button_class = framework::to_wide("BUTTON");
+    let static_class = framework::to_wide("STATIC");
+    let listbox_class = framework::to_wide("LISTBOX");
+    let combobox_class = framework::to_wide("COMBOBOX");
+
+    // Left column: Not in dictionary, Context, Suggestions, Status.
+    framework::control(hwnd, instance, &static_class, "&Not in dictionary:", 0, 10, 14, 130, 18, 0);
+    let unknown_box = framework::control(
+        hwnd,
+        instance,
+        &edit_class,
+        "",
+        framework::EDIT_STYLE | 0x0008 /* ES_READONLY */,
+        10,
+        34,
+        470,
+        22,
+        SC_ID_UNKNOWN_BOX,
+    );
+
+    framework::control(hwnd, instance, &static_class, "C&ontext:", 0, 10, 64, 130, 18, 0);
+    let context_box = framework::control(
+        hwnd,
+        instance,
+        &edit_class,
+        "",
+        framework::EDIT_STYLE
+            | 0x0008 /* ES_READONLY */
+            | 0x0040 /* ES_MULTILINE */
+            | 0x0020 /* ES_AUTOVSCROLL */,
+        10,
+        84,
+        470,
+        80,
+        SC_ID_CONTEXT_BOX,
+    );
+
+    framework::control(hwnd, instance, &static_class, "Change &to:", 0, 10, 172, 130, 18, 0);
+    let change_to_box = framework::control(
+        hwnd,
+        instance,
+        &edit_class,
+        "",
+        framework::EDIT_STYLE,
+        10,
+        192,
+        470,
+        22,
+        SC_ID_CHANGE_BTN,
+    );
+
+    framework::control(hwnd, instance, &static_class, "&Suggestions:", 0, 10, 222, 130, 18, 0);
+    let suggestions_list = framework::control(
+        hwnd,
+        instance,
+        &listbox_class,
+        "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
+            | 0x0020 /* LBS_NOTIFY */
+            | 0x1000 /* LBS_SORT */
+            | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
+        10,
+        242,
+        470,
+        130,
+        SC_ID_SUGGESTIONS_LIST,
+    );
+
+    let status = framework::control(hwnd, instance, &static_class, "", 0, 10, 380, 470, 18, SC_ID_STATUS);
+
+    // Right column: Language + all action buttons.
+    framework::control(hwnd, instance, &static_class, "&Language:", 0, 490, 14, 130, 18, 0);
+    let lang_combo = framework::control(
+        hwnd,
+        instance,
+        &combobox_class,
+        "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
+            | 0x0003 /* CBS_DROPDOWN */
+            | 0x0002 /* CBS_SORT */,
+        490,
+        34,
+        130,
+        200,
+        SC_ID_LANG_COMBO,
+    );
+
+    let pronounce_btn = framework::control(
+        hwnd, instance, &button_class, "&Pronounce",
+        framework::PUSHBUTTON_STYLE, 490, 64, 130, 26, SC_ID_PRONOUNCE_BTN,
+    );
+    let spell_out_btn = framework::control(
+        hwnd, instance, &button_class, "Spell &out",
+        framework::PUSHBUTTON_STYLE, 490, 94, 130, 26, SC_ID_SPELL_OUT_BTN,
+    );
+    let speak_context_btn = framework::control(
+        hwnd, instance, &button_class, "Speak conte&xt",
+        framework::PUSHBUTTON_STYLE, 490, 124, 130, 26, SC_ID_SPEAK_CONTEXT_BTN,
+    );
+
+    framework::control(
+        hwnd, instance, &static_class, "",
+        0x0006 /* SS_ETCHEDHORZ */, 490, 156, 130, 2, 0,
+    );
+
+    let ignore_btn = framework::control(
+        hwnd, instance, &button_class, "&Ignore",
+        framework::PUSHBUTTON_STYLE, 490, 164, 130, 26, SC_ID_IGNORE_BTN,
+    );
+    let ignore_all_btn = framework::control(
+        hwnd, instance, &button_class, "I&gnore all",
+        framework::PUSHBUTTON_STYLE, 490, 194, 130, 26, SC_ID_IGNORE_ALL_BTN,
+    );
+    let change_btn = framework::control(
+        hwnd, instance, &button_class, "&Change",
+        framework::PUSHBUTTON_STYLE, 490, 224, 130, 26, SC_ID_CHANGE_BTN_ACTION,
+    );
+    let change_all_btn = framework::control(
+        hwnd, instance, &button_class, "Change &all",
+        framework::PUSHBUTTON_STYLE, 490, 254, 130, 26, SC_ID_CHANGE_ALL_BTN,
+    );
+    let add_btn = framework::control(
+        hwnd, instance, &button_class, "&Add",
+        framework::PUSHBUTTON_STYLE, 490, 284, 130, 26, SC_ID_ADD_BTN,
+    );
+
+    framework::control(
+        hwnd, instance, &static_class, "",
+        0x0006 /* SS_ETCHEDHORZ */, 490, 316, 130, 2, 0,
+    );
+    let undo_btn = framework::control(
+        hwnd, instance, &button_class, "&Undo change",
+        framework::PUSHBUTTON_STYLE, 490, 324, 130, 26, SC_ID_UNDO_BTN,
+    );
+    unsafe { let _ = EnableWindow(undo_btn, false); }
+
+    framework::control(
+        hwnd, instance, &static_class, "",
+        0x0006 /* SS_ETCHEDHORZ */, 490, 356, 130, 2, 0,
+    );
+    let close_btn = framework::control(
+        hwnd, instance, &button_class, "Cl&ose",
+        framework::PUSHBUTTON_STYLE, 490, 384, 130, 26, SC_ID_CLOSE_BTN,
+    );
+    let _ = close_btn;
+
+    CONTROLS.with(|cell| {
+        *cell.borrow_mut() = Some(SpellCheckControls {
+            unknown_box,
+            change_to_box,
+            context_box,
+            suggestions_list,
+            lang_combo,
+            pronounce_btn,
+            spell_out_btn,
+            speak_context_btn,
+            ignore_btn,
+            ignore_all_btn,
+            change_btn,
+            change_all_btn,
+            add_btn,
+            undo_btn,
+            status,
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// First-show initialisation + language-combo population
+// ---------------------------------------------------------------------------
+
+/// One row in the language combo. Stored as a tagged pair so we can
+/// rebuild the `SpellChecker` (which takes a language tag, not a
+/// display string) on selection.
+#[derive(Clone)]
+struct LangChoice {
+    tag: String,
+    display: String,
+}
+
+/// Populate the language combo from `<home>/tools/dictionaries/<lang>/`,
+/// persist `prefs.spell_lang`, and kick off the first `FindNext`. Direct
+/// port of `PopulateLanguages` + the `Loaded` handler in
+/// `SpellCheckDialog.xaml.cs`.
+fn initialise_session(hwnd: HWND) {
+    let paths = crate::app_paths_for_dialogs().ok();
+    let dict_root = paths
+        .as_ref()
+        .map(|p| SpellChecker::default_dictionary_root(&p.home_directory))
+        .unwrap_or_else(|| PathBuf::from("tools").join("dictionaries"));
+
+    // Resolve which language to use: prefer persisted preference, else
+    // match `DEFAULT_SPELL_LANG`, else first folder under the dict root.
+    let pref_lang = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.spell_lang"))
+        .unwrap_or_else(|| DEFAULT_SPELL_LANG.to_string());
+
+    let choices = enumerate_languages(&dict_root);
+    let selected_tag = if choices.iter().any(|c| c.tag == pref_lang) {
+        pref_lang.clone()
+    } else if !choices.is_empty() {
+        choices[0].tag.clone()
+    } else {
+        pref_lang.clone()
+    };
+
+    let lang_combo = CONTROLS.with(|cell| {
+        cell.borrow().as_ref().map(|c| c.lang_combo)
+    });
+    if let Some(combo) = lang_combo {
+        // Suspend the SelectionChanged handler while we populate, so
+        // setting `SelectedIndex` doesn't re-create the checker.
+        STATE.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.initial_populating = true;
+            }
+        });
+        populate_lang_combo(combo, &choices, &selected_tag);
+        STATE.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.initial_populating = false;
+            }
+        });
+    }
+
+    let checker = SpellChecker::new(&selected_tag, &dict_root);
+    STATE.with(|cell| {
+        *cell.borrow_mut() = Some(SpellCheckState {
+            checker,
+            ignored: HashSet::new(),
+            change_all: HashMap::new(),
+            undo: Vec::new(),
+            initial_populating: false,
+            search_from: 0,
+            current_match: None,
+        });
+    });
+
+    find_next();
+    let _ = hwnd;
+}
+
+/// Enumerate `<dict_root>/*` directories that contain at least one
+/// `.aff` file. Sorted alphabetically, matching the C# `OrderBy(d => d)`.
+fn enumerate_languages(dict_root: &std::path::Path) -> Vec<LangChoice> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dict_root) {
+        let mut entries: Vec<_> = rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let path = entry.path();
+            let has_aff = std::fs::read_dir(&path)
+                .map(|rd| rd.filter_map(|e| e.ok()).any(|e| {
+                    e.path().extension().and_then(|x| x.to_str()) == Some("aff")
+                }))
+                .unwrap_or(false);
+            if !has_aff {
+                continue;
+            }
+            out.push(LangChoice {
+                tag: name.clone(),
+                display: friendly_lang_name(&name),
+            });
+        }
+    }
+    out
+}
+
+/// Best-effort display name; falls back to the raw tag on lookup
+/// failure (matches the C# `FriendlyName`'s try/catch around
+/// `CultureInfo.GetCultureInfo`).
+fn friendly_lang_name(tag: &str) -> String {
+    let normalised = tag.replace('_', "-");
+    if let Some(display) = locale_name_lookup(&normalised) {
+        format!("{display}  ({tag})")
+    } else {
+        tag.to_string()
+    }
+}
+
+/// Tiny lookup table for the ~17 dictionary tags ScanMaster ships
+/// dictionaries for in `tools/dictionaries/`. Returns `None` for
+/// unknown tags so the caller falls back to the raw tag — same as
+/// the C# version's `catch { return tag; }`.
+fn locale_name_lookup(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "en" => "English (United States)",
+        "en-GB" => "English (United Kingdom)",
+        "en-AU" => "English (Australia)",
+        "en-CA" => "English (Canada)",
+        "fr" => "French (France)",
+        "fr-CA" => "French (Canada)",
+        "de" => "German (Germany)",
+        "es" => "Spanish (Spain)",
+        "it" => "Italian (Italy)",
+        "pt-BR" => "Portuguese (Brazil)",
+        "pt-PT" => "Portuguese (Portugal)",
+        "ru" => "Russian (Russia)",
+        "pl" => "Polish (Poland)",
+        "tr" => "Turkish (Turkey)",
+        "nl" => "Dutch (Netherlands)",
+        "cs" => "Czech (Czechia)",
+        "uk" => "Ukrainian (Ukraine)",
+        _ => return None,
+    })
+}
+
+/// Fill the COMBOBOX with one row per language. Uses Win32
+/// `CB_ADDSTRING` (string-only) and stores the tag as the
+/// item-data (lParam) so the SelectionChanged handler can read it
+/// back via `CB_GETITEMDATA`. Matches what `LangCombo.SelectedValue`
+/// did in the C# WPF code.
+fn populate_lang_combo(combo: HWND, choices: &[LangChoice], selected_tag: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING, CB_SETITEMDATA, CB_SETCURSEL};
+        for choice in choices {
+            let wide = framework::to_wide(&choice.display);
+            let idx = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize))).0 as i32;
+            // Store the language tag as the item data so SelectionChanged
+            // can resolve it without a parallel Vec lookup.
+            let tag_w = framework::to_wide(&choice.tag);
+            let tag_box = Box::into_raw(Box::new(tag_w)) as isize;
+            let _ = SendMessageW(combo, CB_SETITEMDATA, Some(WPARAM(idx as usize)), Some(LPARAM(tag_box)));
+        }
+        if let Some(pos) = choices.iter().position(|c| c.tag == selected_tag) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(pos as usize)), Some(LPARAM(0)));
+        }
+    }
+}
+
+/// Read the language tag stored as item-data for `combo`'s current
+/// selection. Returns the same tag used to populate the combo.
+fn current_lang_tag(combo: HWND) -> Option<String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETCURSEL, CB_GETITEMDATA};
+        let idx = SendMessageW(combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
+        if idx < 0 {
+            return None;
+        }
+        let raw = SendMessageW(combo, CB_GETITEMDATA, Some(WPARAM(idx as usize)), Some(LPARAM(0))).0 as isize;
+        if raw == 0 {
+            return None;
+        }
+        let wide_ptr = raw as *const u16;
+        // Reconstruct the owned Vec<u16> so we can free it. Box::from_raw
+        // requires the exact layout used in `populate_lang_combo`.
+        let len = (0..).take_while(|&i| *wide_ptr.add(i) != 0).count();
+        let slice = std::slice::from_raw_parts(wide_ptr, len);
+        let s = String::from_utf16_lossy(slice);
+        // Reclaim the heap allocation so we don't leak per click.
+        let _ = Box::from_raw(wide_ptr as *mut u16);
+        Some(s)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WndProc — handles WM_COMMAND dispatch for all 15 child controls
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn spell_check_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CLOSE => {
+            close_dialog(hwnd);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
+            close_dialog(hwnd);
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as i32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            dispatch_command(hwnd, id, code, lparam);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn dispatch_command(hwnd: HWND, id: i32, code: u16, lparam: LPARAM) {
+    use windows::Win32::UI::WindowsAndMessaging::CBN_SELCHANGE;
+    match id {
+        SC_ID_CLOSE_BTN => close_dialog(hwnd),
+        SC_ID_IGNORE_BTN => do_ignore(),
+        SC_ID_IGNORE_ALL_BTN => do_ignore(),
+        SC_ID_CHANGE_BTN_ACTION => do_change(false),
+        SC_ID_CHANGE_ALL_BTN => do_change(true),
+        SC_ID_ADD_BTN => do_add(),
+        SC_ID_UNDO_BTN => do_undo(),
+        SC_ID_PRONOUNCE_BTN => speak_current_unknown(),
+        SC_ID_SPELL_OUT_BTN => speak_spell_out(),
+        SC_ID_SPEAK_CONTEXT_BTN => speak_current_context(),
+        SC_ID_SUGGESTIONS_LIST => {
+            // LBN_SELCHANGE = 1 in Win32. When the user picks a row,
+            // copy it into the "Change to" box.
+            use windows::Win32::UI::WindowsAndMessaging::LB_GETCURSEL;
+            use windows::Win32::UI::WindowsAndMessaging::LB_GETTEXT;
+            if code == 1 {
+                unsafe {
+                    let sel = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.suggestions_list).unwrap_or(HWND(std::ptr::null_mut()))),
+                        LB_GETCURSEL,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(0)),
+                    ).0 as i32;
+                    if sel >= 0 {
+                        let mut buf = [0u16; 256];
+                        let len = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                            CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.suggestions_list).unwrap_or(HWND(std::ptr::null_mut()))),
+                            LB_GETTEXT,
+                            Some(WPARAM(sel as usize)),
+                            Some(LPARAM(buf.as_mut_ptr() as isize)),
+                        ).0 as usize;
+                        let text = String::from_utf16_lossy(&buf[..len]);
+                        if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.change_to_box)) {
+                            framework::set_control_text(c, &text);
+                        }
+                    }
+                }
+            }
+        }
+        SC_ID_LANG_COMBO if code == CBN_SELCHANGE as u16 => {
+            let combo = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.lang_combo).unwrap_or(HWND(std::ptr::null_mut())));
+            if let Some(tag) = current_lang_tag(combo) {
+                on_lang_changed(tag);
+            }
+        }
+        _ => { let _ = (hwnd, lparam); }
+    }
+}
+
+fn close_dialog(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    // Clear session-scoped state so the next F7 re-flags previously
+    // ignored words (matches the C# "Ignored" HashSet's per-instance
+    // scope — the dialog is single-instance so closing == discarding).
+    STATE.with(|cell| *cell.borrow_mut() = None);
+}
+
+// ---------------------------------------------------------------------------
+// Button handlers
+// ---------------------------------------------------------------------------
+
+fn do_ignore() {
+    let unknown = current_unknown_text();
+    if unknown.is_empty() {
+        return;
+    }
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.ignored.insert(unknown);
+        }
+    });
+    find_next();
+}
+
+fn do_add() {
+    let unknown = current_unknown_text();
+    if unknown.is_empty() {
+        return;
+    }
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.checker.add_word(&unknown);
+        }
+    });
+    find_next();
+}
+
+fn do_change(change_all: bool) {
+    let replacement = CONTROLS
+        .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.change_to_box)))
+        .unwrap_or_default();
+    if replacement.is_empty() {
+        return;
+    }
+    let m = STATE.with(|c| c.borrow().as_ref().and_then(|s| s.current_match));
+    let Some((start, end)) = m else { return };
+    let unknown = current_unknown_text();
+
+    let Some(bridge) = crate::richedit_bridge_clone() else { return };
+    let original = bridge.get_text_range(start, end);
+
+    bridge.replace_range(start, end, &replacement);
+
+    // Persist the rule for ChangeAll so future occurrences auto-rewrite
+    // without re-prompting. The C# code uses the unknown word (without
+    // trailing punctuation) as the key.
+    let key = if change_all && !unknown.is_empty() {
+        let cleaned = unknown.trim_matches(|c: char| !c.is_alphabetic()).to_string();
+        if !cleaned.is_empty() {
+            Some(cleaned.clone())
+        } else {
+            Some(unknown.clone())
+        }
+    } else {
+        None
+    };
+
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            if let Some(ref k) = key {
+                s.change_all.insert(k.clone(), replacement.clone());
+            }
+            s.undo.push(UndoEntry {
+                start,
+                replaced_length: replacement.chars().count() as i32,
+                original_text: original,
+                change_all_key: key,
+            });
+            s.search_from = start + replacement.chars().count() as i32;
+            s.current_match = None;
+        }
+    });
+    refresh_undo_enabled();
+    find_next();
+}
+
+fn do_undo() {
+    let entry = STATE.with(|cell| {
+        cell.borrow_mut().as_mut().and_then(|s| s.undo.pop())
+    });
+    let Some(entry) = entry else { return };
+    if let Some(bridge) = crate::richedit_bridge_clone() {
+        // Best-effort: if a later edit invalidated the offset, the
+        // replacement just lands at a wrong spot. Matches the C#
+        // version's try/catch ("offsets invalidated by a later edit --
+        // best-effort revert").
+        bridge.replace_range(
+            entry.start,
+            entry.start + entry.replaced_length,
+            &entry.original_text,
+        );
+    }
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            if let Some(ref key) = entry.change_all_key {
+                s.change_all.remove(key);
+            }
+            s.search_from = entry.start;
+            s.current_match = None;
+            set_status(&format!("Reverted change back to '{}'.", entry.original_text));
+        }
+    });
+    refresh_undo_enabled();
+    find_next();
+}
+
+fn refresh_undo_enabled() {
+    let undo_btn = CONTROLS.with(|cell| {
+        cell.borrow().as_ref().map(|c| c.undo_btn).unwrap_or(HWND(std::ptr::null_mut()))
+    });
+    let has_entries = STATE.with(|cell| {
+        cell.borrow().as_ref().map(|s| !s.undo.is_empty()).unwrap_or(false)
+    });
+    unsafe { let _ = EnableWindow(undo_btn, has_entries); }
+}
+
+// ---------------------------------------------------------------------------
+// Speech helpers
+// ---------------------------------------------------------------------------
+
+fn speak_current_unknown() {
+    speak(&current_unknown_text());
+}
+
+fn speak_current_context() {
+    let text = CONTROLS
+        .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.context_box)))
+        .unwrap_or_default();
+    speak(&text);
+}
+
+fn speak_spell_out() {
+    let word = current_unknown_text();
+    if word.is_empty() {
+        return;
+    }
+    let mut pieces = Vec::with_capacity(word.len() * 2);
+    for ch in word.chars() {
+        if ch.is_alphabetic() {
+            for upper in ch.to_uppercase() {
+                pieces.push(upper.to_string());
+            }
+            pieces.push(", ".to_string());
+        } else if !ch.is_whitespace() {
+            pieces.push(ch.to_string());
+            pieces.push(", ".to_string());
+        }
+    }
+    while matches!(pieces.last().map(String::as_str), Some(",") | Some(" ")) {
+        pieces.pop();
+    }
+    speak(&pieces.join(""));
+}
+
+fn speak(text: &str) {
+    let _ = crate::speak_text_via_main(text);
+}
+
+fn current_unknown_text() -> String {
+    CONTROLS
+        .with(|c| c.borrow().as_ref().map(|x| framework::get_control_text(x.unknown_box)))
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// FindNext — the core algorithm. Direct port of
+// SpellCheckDialog.xaml.cs::FindNext.
+// ---------------------------------------------------------------------------
+
+fn find_next() {
+    let Some(bridge) = crate::richedit_bridge_clone() else {
+        set_status("Editor not ready.");
+        return;
+    };
+    let checker_available = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.available())).unwrap_or(false);
+    let lang = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.language().to_string())).unwrap_or_default();
+    if !checker_available {
+        set_status(&format!("Spell-check dictionary for '{lang}' is not installed."));
+        clear_suggestions();
+        return;
+    }
+
+    // Re-fetch and re-split on every outer pass — see the doc comment at
+    // the top of the file. After a ChangeAll auto-replace, restart from
+    // the (now-advanced) search_from.
+    loop {
+        let full_text = bridge.get_text_range(0, -1);
+        let words = split_words(&full_text);
+        let mut auto_replaced = false;
+        let search_from = STATE.with(|c| c.borrow().as_ref().map(|s| s.search_from)).unwrap_or(0);
+        let ignored_snap = STATE.with(|c| c.borrow().as_ref().map(|s| s.ignored.clone())).unwrap_or_default();
+        let change_all_snap = STATE.with(|c| c.borrow().as_ref().map(|s| s.change_all.clone())).unwrap_or_default();
+
+        for (word, offset) in &words {
+            if *offset < search_from {
+                continue;
+            }
+            if word.is_empty() {
+                continue;
+            }
+            let clean: String = word
+                .trim_matches(|c: char| !c.is_alphabetic())
+                .to_string();
+            if clean.len() < 2 {
+                continue;
+            }
+            if ignored_snap.iter().any(|w| w.eq_ignore_ascii_case(&clean)) {
+                continue;
+            }
+            if let Some(auto) = change_all_snap.get(&clean) {
+                bridge.replace_range(*offset, offset + word.chars().count() as i32, auto);
+                STATE.with(|cell| {
+                    if let Some(s) = cell.borrow_mut().as_mut() {
+                        s.search_from = offset + auto.chars().count() as i32;
+                    }
+                });
+                auto_replaced = true;
+                break;
+            }
+
+            let is_correct = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.check(&clean))).unwrap_or(true);
+            if !is_correct {
+                let match_start = *offset;
+                let match_end = offset + word.chars().count() as i32;
+                STATE.with(|cell| {
+                    if let Some(s) = cell.borrow_mut().as_mut() {
+                        s.current_match = Some((match_start, match_end));
+                        s.search_from = match_end;
+                    }
+                });
+                bridge.select(match_start, match_end);
+
+                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+                    framework::set_control_text(c, &clean);
+                }
+                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.change_to_box)) {
+                    framework::set_control_text(c, &clean);
+                }
+                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.context_box)) {
+                    framework::set_control_text(c, &extract_paragraph_text(&full_text, match_start));
+                }
+                populate_suggestions(&clean);
+                set_status(&format!("Misspelled: '{clean}'"));
+
+                let target = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box));
+                if let Some(t) = target {
+                    unsafe {
+                        let _ = SetFocus(Some(t));
+                    }
+                }
+                return;
+            }
+        }
+
+        if !auto_replaced {
+            set_status("Spelling check complete.");
+            if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+                framework::set_control_text(c, "");
+            }
+            if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.context_box)) {
+                framework::set_control_text(c, "");
+            }
+            clear_suggestions();
+            return;
+        }
+        // auto_replaced == true -> loop, restart scan from new search_from
+    }
+}
+
+fn populate_suggestions(clean: &str) {
+    let sugg = STATE
+        .with(|c| c.borrow().as_ref().map(|s| s.checker.suggest(clean)))
+        .unwrap_or_default();
+    let sugg: Vec<String> = sugg.into_iter().take(MAX_SUGGESTIONS).collect();
+    let list = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.suggestions_list));
+    if let Some(list) = list {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, LB_RESETCONTENT, LB_ADDSTRING, LB_SETCURSEL};
+            let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            for s in &sugg {
+                let wide = framework::to_wide(s);
+                let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            if !sugg.is_empty() {
+                let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.change_to_box)) {
+                    framework::set_control_text(c, &sugg[0]);
+                }
+            }
+        }
+    }
+}
+
+fn clear_suggestions() {
+    let list = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.suggestions_list));
+    if let Some(list) = list {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, LB_RESETCONTENT};
+            let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+    }
+}
+
+fn set_status(text: &str) {
+    if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.status)) {
+        framework::set_control_text(c, text);
+    }
+}
+
+fn on_lang_changed(tag: String) {
+    let paths = crate::app_paths_for_dialogs().ok();
+    let dict_root = paths
+        .as_ref()
+        .map(|p| SpellChecker::default_dictionary_root(&p.home_directory))
+        .unwrap_or_else(|| PathBuf::from("tools").join("dictionaries"));
+    let new_checker = SpellChecker::new(&tag, &dict_root);
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            if s.initial_populating {
+                return;
+            }
+            if s.checker.language() == tag {
+                return;
+            }
+            s.checker = new_checker;
+            s.ignored.clear();
+            s.change_all.clear();
+            s.search_from = 0;
+            s.current_match = None;
+            set_status(&format!("Language changed to {tag}. Restarting check..."));
+        }
+    });
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.set_setting("prefs.spell_lang", &tag);
+    }
+    find_next();
+}
+
+// ---------------------------------------------------------------------------
+// Word splitter + paragraph extractor
+// ---------------------------------------------------------------------------
+
+// Implementation lives in `spell_check_logic.rs` so the logic test
+// (`examples/spell_check_dialog_logic_test.rs`) can pull it in
+// without dragging the whole Win32 dialog module behind it.
+use super::spell_check_logic::{extract_paragraph_text, split_words};
+
+// ---------------------------------------------------------------------------
+// EnableWindow wrapper (lives in `windows::Win32::UI::Input::KeyboardAndMouse`
+// in windows-rs 0.62 — imported here so the spell_check.rs call sites
+// don't need to know the crate's path layout).
+// ---------------------------------------------------------------------------
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;

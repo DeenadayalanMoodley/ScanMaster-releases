@@ -15,3 +15,4 @@ pub mod find_replace_constants;
 pub mod framework;
 pub mod spell_check;
 pub mod spell_check_constants;
+pub mod spell_check_logic;
