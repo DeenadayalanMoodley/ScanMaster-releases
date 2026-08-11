@@ -27,7 +27,9 @@
 
 mod addon_manager;
 mod ai_providers;
-mod app_paths;
+// `pub(crate)` so the `dialogs` module can resolve dictionary
+// directories via the `app_paths_for_dialogs` accessor.
+pub(crate) mod app_paths;
 mod changelog_fetcher;
 mod chm;
 mod clip_store;
@@ -43,17 +45,25 @@ mod language_tool_server;
 mod pandoc;
 mod piper_espeak;
 mod piper_inference;
-mod preferences_db;
+// `pub(crate)` so the `dialogs` module can read/write preferences
+// through the `preferences_db_for_dialogs` accessor.
+pub(crate) mod preferences_db;
 mod richedit_bridge;
 mod uia_provider;
 mod dialogs;
-mod sapi5;
+// `pub(crate)` so the `dialogs` module can route speech through the
+// same `SAPI_VOICE` the menu's "Speech > Read All" already populates,
+// via the `speak_text_via_main` accessor.
+pub(crate) mod sapi5;
 mod scan_escl;
 mod scan_image;
 mod scan_twain;
 mod scan_wia;
 mod scanner;
-mod spell_checker;
+// `pub(crate)` so the `dialogs` module can build `SpellChecker`
+// instances for the Spell Check dialog (Tier 1 item 2 of
+// `docs/plan-v2.22-phase1-dialogs.md`).
+pub(crate) mod spell_checker;
 mod supertonic_inference;
 mod update_checker;
 mod update_installer;
@@ -457,6 +467,62 @@ thread_local! {
 /// message rather than crashing.
 pub(crate) fn richedit_bridge_clone() -> Option<Arc<richedit_bridge::RichEditBridge>> {
     RICHEDIT.with(|cell| cell.borrow().clone())
+}
+
+/// Cross-module accessor for the live `AppPaths`. Used by the
+/// `dialogs::spell_check` module to resolve the dictionary root
+/// (`<home>/tools/dictionaries`) when building `SpellChecker` instances
+/// on F7 / `Tools > Spelling...`. Returns the real `AppPaths` (with
+/// `home_directory` etc. populated) on success, or an error string on
+/// the rare failure mode `AppPaths::resolve` itself documents. The
+/// dialog calls this once per session (lazily, on first show), so the
+/// cost is negligible.
+pub(crate) fn app_paths_for_dialogs() -> Result<app_paths::AppPaths, String> {
+    app_paths::AppPaths::resolve()
+}
+
+/// Cross-module accessor for the live `PreferencesDb`. Used by the
+/// `dialogs::spell_check` module to read/write `prefs.spell_lang`. The
+/// `PreferencesDb` is intentionally lazy: it opens the SQLite file on
+/// first read, so a dialog that never opens a checker shouldn't pay
+/// the open cost. The dialogs module is responsible for tolerating
+/// `None` (preference not set => fall back to `"en"`, matching the C#).
+pub(crate) fn preferences_db_for_dialogs() -> Option<Arc<preferences_db::PreferencesDb>> {
+    // Resolve AppPaths, then open the SQLite file at the resolved
+    // path. SQLite open is sub-millisecond on warm filesystem cache,
+    // and the dialogs module opens once per Show (closing the Arc on
+    // drop) so we don't need any cross-call caching here.
+    let paths = app_paths_for_dialogs().ok()?;
+    preferences_db::PreferencesDb::open(&paths.preferences_db_path())
+        .ok()
+        .map(Arc::new)
+}
+
+/// Cross-module accessor for SAPI5 speech. Used by the
+/// `dialogs::spell_check` Pronounce / Spell Out / Speak Context
+/// buttons. Lazy-creates the same `SAPI_VOICE` instance the menu's
+/// "Speech > Read All" already populates, then speaks `text`. Returns
+/// `false` if SAPI5 can't be initialised (e.g. no audio device); the
+/// dialog treats this as a silent no-op, matching the C#
+/// `_speech?.SpeakAsync(...)` null-conditional pattern.
+pub(crate) fn speak_text_via_main(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if !ensure_sapi_voice() {
+        return false;
+    }
+    SAPI_VOICE.with(|cell| {
+        match cell.borrow().as_ref() {
+            Some(voice) => {
+                let voice = voice.clone();
+                let text = text.to_string();
+                std::thread::spawn(move || { let _ = voice.speak_async(&text); });
+                true
+            }
+            None => false,
+        }
+    })
 }
 
 // Note: the Find & Replace dialog's own top-level hwnd, child control
@@ -1087,7 +1153,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_popup(format_menu, styles_menu, "St&yles");
 
         let tools_menu = CreatePopupMenu_checked();
-        append_str(tools_menu, ID_TOOLS_SPELLING, "&Spelling…");
+        append_str(tools_menu, ID_TOOLS_SPELLING, "&Spelling…\tF7");
         append_str(tools_menu, ID_TOOLS_GRAMMAR, "&Grammar…");
         append_str(tools_menu, ID_TOOLS_DICTIONARY, "&Dictionary Lookup…\tCtrl+Shift+D");
         append_str(tools_menu, ID_TOOLS_THESAURUS, "&Thesaurus…");
@@ -1296,13 +1362,16 @@ struct AccelSpec {
 }
 
 fn accelerator_specs() -> Vec<AccelSpec> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_NEXT, VK_PRIOR, VK_UP};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_F7, VK_NEXT, VK_PRIOR, VK_UP};
     let a = |ctrl: bool, shift: bool, alt: bool, key: u16, cmd: usize| AccelSpec { ctrl, shift, alt, key, cmd };
     let mut specs = vec![
         // Pane cycling - no menu entry, keyboard-only (matches the C# app's
         // MainWindow.xaml.cs CyclePane).
         a(false, false, false, VK_F6.0, ID_VIEW_CYCLE_PANE_NEXT),
         a(false, true, false, VK_F6.0, ID_VIEW_CYCLE_PANE_PREV),
+        // F7 → Spell Check dialog (matches the C# InputGestureText on
+        // the Tools > Spelling… menu item).
+        a(false, false, false, VK_F7.0, ID_TOOLS_SPELLING),
         a(true, false, false, b'Z' as u16, ID_EDIT_UNDO),
         a(true, false, false, b'Y' as u16, ID_EDIT_REDO),
         a(true, false, false, b'X' as u16, ID_EDIT_CUT),
@@ -1499,7 +1568,8 @@ async fn message_pump_loop(
                 // even when the dialog doesn't currently have focus (it
                 // checks that internally via `GetFocus`), and only consumes
                 // dialog-navigation keys, never ordinary typing.
-                let handled_by_dialog = dialogs::find_replace::route_find_replace_is_dialog_message(&msg);
+                let handled_by_dialog = dialogs::find_replace::route_find_replace_is_dialog_message(&msg)
+                    || dialogs::spell_check::route_spell_check_is_dialog_message(&msg);
                 if !handled_by_dialog {
                     // TranslateAcceleratorW consumes the message (dispatching
                     // it as WM_COMMAND itself) and returns nonzero when it
@@ -2749,11 +2819,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             bridge_call!("Format > Language", |b: Arc<richedit_bridge::RichEditBridge>| b.set_selection_language(1033));
         }
 
+        // `ID_TOOLS_SPELLING` opens the Spell Check DIALOG (matches the
+        // C# SpellCheckCommand → ShowSpellCheck() in MainWindow.xaml).
+        // The "live spell check" underline-toggle is a separate item that
+        // has not yet been ported; for now we just open the dialog.
         ID_TOOLS_SPELLING => {
-            bridge_call!("Tools > Spelling (toggle live spell check)", |b: Arc<richedit_bridge::RichEditBridge>| {
-                let on = !b.is_live_spell_check_enabled();
-                b.set_live_spell_check(on);
-            });
+            dialogs::spell_check::show_spell_check_dialog(hwnd);
         }
 
         ID_SPEECH_READ_ALL => do_speech_read_all(),

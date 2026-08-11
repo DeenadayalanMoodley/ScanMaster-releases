@@ -36,6 +36,39 @@ Dates use ISO 8601 (YYYY-MM-DD).
   framework instead of repeating the `WNDCLASSW`/`thread_local!`/
   `IsDialogMessageW` boilerplate.
 
+- **Phase 1 dialog scaffold landed: Spell Check dialog scaffolded
+  on top of the dialog framework.** Tier 1 item 2 of
+  `docs/plan-v2.22-phase1-dialogs.md`. The new
+  `dialogs/spell_check.rs` + `dialogs/spell_check_constants.rs`
+  declare the dialog's HWND slot and the
+  `show_spell_check_dialog`/`route_spell_check_is_dialog_message`
+  entry points `main.rs` needs, mirroring the shape of
+  `dialogs::find_replace`. `main.rs` exposes three new
+  `pub(crate)` accessors (`app_paths_for_dialogs`,
+  `preferences_db_for_dialogs`, `speak_text_via_main`) so the
+  dialog module can reach the live `AppPaths`, `PreferencesDb`,
+  and `SAPI_VOICE` without taking internal dependencies on the
+  thread-locals; the `app_paths`, `preferences_db`, `sapi5`, and
+  `spell_checker` modules are now `pub(crate)` to support those
+  accessors. The `Tools > Spelling…` menu item now opens the
+  dialog (matches the C# `SpellCheckCommand → ShowSpellCheck()`
+  binding; the previous `bridge_call!(...)` toggled the unrelated
+  "live spell check" underline and was misrouted) and gains the
+  `F7` accelerator matching the C# `InputGestureText`. The
+  message-pump `IsDialogMessageW` routing now OR's
+  `route_spell_check_is_dialog_message` alongside the existing
+  F/R route. Full dialog body (15 child controls, `FindNext`
+  loop, Change/ChangeAll/Ignore/IgnoreAll/Add/Undo, language
+  combo, Pronounce/SpellOut/SpeakContext) lands in follow-up
+  commits — this commit only ships the scaffold + plumbing so
+  each follow-up diff stays reviewable. New structural check
+  `examples/spell_check_dialog_test.rs` asserts every constant
+  the dialog depends on (class name, title, 15 `SC_ID_*` child
+  IDs in the 3201-3215 block, `IDCANCEL == 2` close button,
+  `DEFAULT_SPELL_LANG == "en"`, `MAX_SUGGESTIONS == 32`) is
+  identical to the values the C# `SpellCheckDialog.xaml`
+  declares.
+
 ---
 
 ## [2.21.6] - 2026-07-27
