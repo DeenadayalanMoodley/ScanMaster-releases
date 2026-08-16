@@ -96,10 +96,10 @@ fn create_paragraph_controls(hwnd: HWND, instance: windows::Win32::Foundation::H
 
     // Alignment group
     framework::control(hwnd, instance, &button_class, "Alignment", 0x0007 /* BS_GROUPBOX */, 12, 10, 336, 80, 0);
-    framework::control(hwnd, instance, &button_class, "&Left", framework::CHECKBOX_STYLE | 0x0008 /* BS_AUTORADIO */, 24, 30, 70, 20, PARA_ID_ALIGN_LEFT);
-    framework::control(hwnd, instance, &button_class, "&Center", framework::CHECKBOX_STYLE | 0x0008, 100, 30, 70, 20, PARA_ID_ALIGN_CENTER);
-    framework::control(hwnd, instance, &button_class, "&Right", framework::CHECKBOX_STYLE | 0x0008, 176, 30, 70, 20, PARA_ID_ALIGN_RIGHT);
-    framework::control(hwnd, instance, &button_class, "&Justify", framework::CHECKBOX_STYLE | 0x0008, 252, 30, 80, 20, PARA_ID_ALIGN_JUSTIFY);
+    framework::control(hwnd, instance, &button_class, "&Left", framework::RADIO_STYLE, 24, 30, 70, 20, PARA_ID_ALIGN_LEFT);
+    framework::control(hwnd, instance, &button_class, "&Center", framework::RADIO_STYLE, 100, 30, 70, 20, PARA_ID_ALIGN_CENTER);
+    framework::control(hwnd, instance, &button_class, "&Right", framework::RADIO_STYLE, 176, 30, 70, 20, PARA_ID_ALIGN_RIGHT);
+    framework::control(hwnd, instance, &button_class, "&Justify", framework::RADIO_STYLE, 252, 30, 80, 20, PARA_ID_ALIGN_JUSTIFY);
 
     // Indent group
     framework::control(hwnd, instance, &button_class, "Indentation (twips)", 0x0007, 12, 100, 336, 100, 0);

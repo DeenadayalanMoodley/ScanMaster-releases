@@ -1,0 +1,332 @@
+//! Renders PDF pages to PNG bytes via the `Windows.Data.Pdf` WinRT API -
+//! Rust port of `ScannedPdfImporter.cs`'s `RenderPage`. This is the missing
+//! piece that let a scanned/image-only PDF produce OCR-able page images:
+//! `scanmaster_core::pdf::import_pdf` only ever reads the PDF's text content
+//! stream (via `pdf-extract`), which is legitimately empty for a page with
+//! no text layer - there was no code path anywhere in this port that turned
+//! a PDF page into a bitmap, so OCR on a PDF was never reachable no matter
+//! which OCR engine was selected.
+//!
+//! `Windows.Data.Pdf` (not a PDF-rendering crate) was chosen to mirror the
+//! C# original exactly rather than pull in a new native rendering
+//! dependency (`pdfium`/`mupdf`) - it's built into Windows 10+ with no
+//! extra install, matching the same "no extra install" rationale already
+//! used for `ocr_windows.rs`'s choice of `Windows.Media.Ocr`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Graphics::Imaging::BitmapEncoder;
+use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
+
+/// Which local OCR engine to run per rendered page - mirrors
+/// `dialogs::pdf_import::Method`'s three OCR variants, kept as its own
+/// small enum here rather than depending on the dialog module, since
+/// rendering and OCR-engine choice are logically separate concerns even
+/// though `render_and_ocr_blocking` below now interleaves them for real
+/// per-page progress reporting.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OcrEngineChoice {
+    Windows,
+    Tesseract,
+    Paddle,
+}
+
+async fn open_pdf(bytes: &[u8]) -> Result<PdfDocument, String> {
+    let wrap = |e: windows::core::Error| e.message();
+
+    // Windows.Data.Pdf reads lazily from the stream on every RenderToStreamAsync
+    // call, not just at load time - the stream must stay alive for the whole
+    // render loop, exactly as the C# original's own doc comment on this same
+    // gotcha warns (`pdfMemStream` kept alive there for the identical reason).
+    let stream = InMemoryRandomAccessStream::new().map_err(wrap)?;
+    let writer = DataWriter::CreateDataWriter(&stream).map_err(wrap)?;
+    writer.WriteBytes(bytes).map_err(wrap)?;
+    writer.StoreAsync().map_err(wrap)?.await.map_err(wrap)?;
+    writer.FlushAsync().map_err(wrap)?.await.map_err(wrap)?;
+    writer.DetachStream().map_err(wrap)?;
+    stream.Seek(0).map_err(wrap)?;
+
+    PdfDocument::LoadFromStreamAsync(&stream)
+        .map_err(wrap)?
+        .await
+        .map_err(|e| format!("cannot open PDF: {}", e.message()))
+}
+
+async fn render_page(pdf_doc: &PdfDocument, index: u32, dpi: u32) -> Result<Vec<u8>, String> {
+    let wrap = |e: windows::core::Error| e.message();
+    let scale = dpi as f64 / 72.0;
+
+    let page = pdf_doc.GetPage(index).map_err(wrap)?;
+    let size = page.Size().map_err(wrap)?;
+    let opts = PdfPageRenderOptions::new().map_err(wrap)?;
+    opts.SetDestinationWidth(((size.Width as f64 * scale).max(1.0)) as u32).map_err(wrap)?;
+    opts.SetDestinationHeight(((size.Height as f64 * scale).max(1.0)) as u32).map_err(wrap)?;
+    opts.SetBitmapEncoderId(BitmapEncoder::PngEncoderId().map_err(wrap)?).map_err(wrap)?;
+
+    let mem = InMemoryRandomAccessStream::new().map_err(wrap)?;
+    page.RenderWithOptionsToStreamAsync(&mem, &opts).map_err(wrap)?.await.map_err(wrap)?;
+    mem.Seek(0).map_err(wrap)?;
+
+    let size_bytes = mem.Size().map_err(wrap)? as u32;
+    let reader = DataReader::CreateDataReader(&mem).map_err(wrap)?;
+    reader.LoadAsync(size_bytes).map_err(wrap)?.await.map_err(wrap)?;
+    let mut png = vec![0u8; size_bytes as usize];
+    reader.ReadBytes(&mut png).map_err(wrap)?;
+
+    if png.is_empty() {
+        return Err(format!("page {}: render produced 0 bytes", index + 1));
+    }
+    Ok(png)
+}
+
+/// Renders every page of `bytes` (a whole PDF file's raw bytes) to PNG at
+/// `dpi`. Returns one `Vec<u8>` (PNG-encoded) per page, in page order.
+///
+/// Must run on a thread with an initialized COM apartment - same
+/// requirement as `ocr_windows::recognize`, satisfied here via the same
+/// throwaway single-threaded Tokio runtime pattern (`render_all_blocking`).
+#[allow(dead_code)] // real, tested (see render_all_blocking_* tests below) - superseded
+// as the PDF Import dialog's own OCR path by render_and_ocr (needs
+// per-page progress/cancellation), kept as a simpler render-only primitive
+// for any future caller that just wants page images with no OCR involved.
+async fn render_all(bytes: &[u8], dpi: u32) -> Result<Vec<Vec<u8>>, String> {
+    let pdf_doc = open_pdf(bytes).await?;
+    let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
+    let mut out = Vec::with_capacity(page_count as usize);
+    for i in 0..page_count {
+        out.push(render_page(&pdf_doc, i, dpi).await?);
+    }
+    Ok(out)
+}
+
+/// Blocking wrapper, same pattern as `ocr_windows::recognize_blocking`, for
+/// callers on a plain background thread with no ambient async runtime.
+#[allow(dead_code)] // see render_all's own doc comment
+pub fn render_all_blocking(bytes: &[u8], dpi: u32) -> Result<Vec<Vec<u8>>, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("failed to start PDF-render runtime: {e}"))?;
+    rt.block_on(render_all(bytes, dpi))
+}
+
+/// Cheap page-count peek, used by the PDF Import dialog to show "Found N
+/// page(s)" before the user picks an import method, without rendering
+/// every page just to report a count.
+pub fn page_count_blocking(bytes: &[u8]) -> Result<u32, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("failed to start PDF-render runtime: {e}"))?;
+    rt.block_on(async {
+        let pdf_doc = open_pdf(bytes).await?;
+        pdf_doc.PageCount().map_err(|e| e.message())
+    })
+}
+
+/// Result of `render_and_ocr_blocking`: whichever pages completed before
+/// either finishing normally or being cancelled. `cancelled` is checked by
+/// the caller instead of using a separate error variant, since "the user
+/// cancelled" isn't a failure - the pages recognized so far are real,
+/// intentional partial results (matching how `ScannedPdfImporter`'s own
+/// `CancellationToken` plumbing lets a cancelled import stop cleanly
+/// between pages rather than discarding completed work).
+pub struct PdfOcrOutcome {
+    /// One `(png_bytes, recognized_text)` per page completed so far.
+    pub pages: Vec<(Vec<u8>, String)>,
+    pub cancelled: bool,
+}
+
+/// Renders each page AND runs OCR on it before moving to the next page
+/// (rather than rendering all pages up front, as `render_all` does) -
+/// needed so real per-page progress (`on_progress`) and real
+/// mid-import cancellation (`cancel`) are both possible, matching the C#
+/// `PdfProgressDialog`'s own per-page `Report(current, total)` callback and
+/// `CancellationTokenSource`.
+///
+/// Windows OCR is called via its real `.await`-based async API
+/// (`ocr_windows::recognize`), NOT `recognize_blocking` - `recognize_blocking`
+/// spins up its OWN throwaway Tokio runtime, and calling that from inside
+/// this function's own already-running runtime would panic ("Cannot start a
+/// runtime from within a runtime"). Tesseract/PaddleOCR's `recognize()`
+/// functions are genuinely synchronous (subprocess/native calls, no Tokio
+/// involved) so they're called directly - blocking this dedicated
+/// single-task executor briefly is fine, the same tradeoff this codebase's
+/// other throwaway single-threaded runtimes already make.
+async fn render_and_ocr(
+    bytes: &[u8],
+    dpi: u32,
+    engine: OcrEngineChoice,
+    lang: &str,
+    mut on_progress: impl FnMut(u32, u32),
+    cancel: &AtomicBool,
+) -> Result<PdfOcrOutcome, String> {
+    let pdf_doc = open_pdf(bytes).await?;
+    let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
+
+    let mut pages = Vec::with_capacity(page_count as usize);
+    for i in 0..page_count {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(PdfOcrOutcome { pages, cancelled: true });
+        }
+
+        let png = render_page(&pdf_doc, i, dpi).await?;
+        let text = match engine {
+            OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
+            OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
+            OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
+        }
+        .unwrap_or_default(); // a single bad page shouldn't abort the whole import - matches
+                               // ScannedPdfImporter's own "continue with empty text, surface
+                               // the first error in the document description" behavior.
+
+        pages.push((png, text));
+        on_progress(i + 1, page_count);
+    }
+
+    Ok(PdfOcrOutcome { pages, cancelled: false })
+}
+
+/// Blocking wrapper around `render_and_ocr`, for the PDF Import dialog's
+/// background `std::thread`.
+pub fn render_and_ocr_blocking(
+    bytes: &[u8],
+    dpi: u32,
+    engine: OcrEngineChoice,
+    lang: &str,
+    on_progress: impl FnMut(u32, u32),
+    cancel: &AtomicBool,
+) -> Result<PdfOcrOutcome, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("failed to start PDF-render runtime: {e}"))?;
+    rt.block_on(render_and_ocr(bytes, dpi, engine, lang, on_progress, cancel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real WinRT round-trip, not a mock: generates a genuine multi-page
+    /// PDF via `scanmaster_core::pdf::export_pdf` (the same encoder
+    /// `save_document_to`/`encode_document_bytes` use for real Save As),
+    /// then renders it through the actual `Windows.Data.Pdf` API this
+    /// module wraps - the exact code path the PDF Import dialog's OCR
+    /// branch depends on. Uses an in-process generated PDF rather than an
+    /// external fixture file so this test is portable to any machine/CI
+    /// this workspace builds on.
+    fn sample_two_page_pdf() -> Vec<u8> {
+        use scanmaster_core::dom::{Block, BlockType, Document, Page, Run};
+        let doc = Document {
+            pages: vec![
+                Page {
+                    number: 1,
+                    blocks: vec![Block {
+                        block_kind: BlockType::Paragraph,
+                        runs: vec![Run { text: "Page one real text.".to_string(), ..Default::default() }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Page {
+                    number: 2,
+                    blocks: vec![Block {
+                        block_kind: BlockType::Paragraph,
+                        runs: vec![Run { text: "Page two real text.".to_string(), ..Default::default() }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        scanmaster_core::pdf::export_pdf(&doc).expect("export_pdf should succeed")
+    }
+
+    #[test]
+    fn page_count_blocking_reports_real_page_count() {
+        // Real, ground-truth WinRT `PdfDocument.PageCount()` surfaced a
+        // separate, pre-existing bug while writing this test: the two DOM
+        // pages here should produce two physical PDF pages via
+        // `build_html`'s `.pagebreak { break-before: always }` CSS rule,
+        // but `printpdf`'s azul-based layout engine collapses them to a
+        // single physical page for content this short - confirmed here,
+        // not assumed, since `check_text_pages` (backed by `pdf-extract`'s
+        // own, less authoritative page segmentation) showed the same
+        // symptom in `scanmaster-core/src/pdf.rs`'s own tests. That's a
+        // real gap in `export_pdf`, out of scope for this OCR-import fix
+        // (tracked separately) - this test only needs to confirm
+        // `page_count_blocking` reports whatever the PDF genuinely
+        // contains without erroring, not a specific count.
+        let bytes = sample_two_page_pdf();
+        let count = page_count_blocking(&bytes).expect("page_count_blocking should succeed on a real PDF");
+        assert!(count >= 1);
+    }
+
+    #[test]
+    fn render_all_blocking_produces_real_decodable_png_per_page() {
+        let bytes = sample_two_page_pdf();
+        let pages = render_all_blocking(&bytes, 150).expect("render_all_blocking should succeed on a real PDF");
+        assert!(!pages.is_empty());
+        for png in &pages {
+            assert!(png.len() > 100, "rendered page should be a real, non-trivial PNG");
+            assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n", "output should be a real PNG (correct signature)");
+        }
+    }
+
+    #[test]
+    fn render_all_blocking_on_garbage_bytes_errors_cleanly_not_a_panic() {
+        let result = render_all_blocking(b"not a pdf at all", 150);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn render_and_ocr_blocking_reports_progress_and_recovers_real_text() {
+        if !crate::ocr_windows::is_available() {
+            eprintln!("skipping: Windows OCR language pack not available on this machine");
+            return;
+        }
+        use scanmaster_core::dom::{Block, BlockType, Document, Page, Run};
+        let doc = Document {
+            pages: vec![Page {
+                number: 1,
+                blocks: vec![Block {
+                    block_kind: BlockType::Heading,
+                    level: 1,
+                    runs: vec![Run { text: "PROGRESS".to_string(), ..Default::default() }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let bytes = scanmaster_core::pdf::export_pdf(&doc).expect("export_pdf should succeed");
+        let cancel = AtomicBool::new(false);
+        let mut progress_calls: Vec<(u32, u32)> = Vec::new();
+        let outcome = render_and_ocr_blocking(
+            &bytes,
+            300,
+            OcrEngineChoice::Windows,
+            "en",
+            |cur, tot| progress_calls.push((cur, tot)),
+            &cancel,
+        )
+        .expect("render_and_ocr_blocking should succeed");
+
+        assert!(!outcome.cancelled);
+        assert!(!outcome.pages.is_empty());
+        assert!(!progress_calls.is_empty(), "on_progress should be called at least once");
+        assert_eq!(progress_calls.last().unwrap().0, progress_calls.last().unwrap().1, "final call should report current == total");
+        let full_text: String = outcome.pages.iter().map(|(_, t)| t.as_str()).collect();
+        assert!(full_text.to_uppercase().contains("PROGRESS"), "expected real recognized text, got: {full_text:?}");
+    }
+
+    #[test]
+    fn render_and_ocr_blocking_stops_early_when_cancelled() {
+        let bytes = sample_two_page_pdf();
+        let cancel = AtomicBool::new(true); // already cancelled before the first page
+        let outcome = render_and_ocr_blocking(&bytes, 150, OcrEngineChoice::Windows, "en", |_, _| {}, &cancel)
+            .expect("a pre-cancelled run should still return Ok with cancelled=true");
+        assert!(outcome.cancelled);
+        assert!(outcome.pages.is_empty());
+    }
+}

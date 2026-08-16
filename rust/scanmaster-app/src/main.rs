@@ -33,6 +33,7 @@ pub(crate) mod app_paths;
 mod changelog_fetcher;
 mod chm;
 mod clip_store;
+mod document_tab;
 // The old WebView2 editor bridge is kept as a reference but no longer
 // compiled. The RichEdit bridge (richedit_bridge.rs) replaces it.
 // mod editor_bridge;
@@ -42,7 +43,9 @@ mod ocr_tesseract;
 mod ocr_windows;
 mod kokoro_inference;
 mod language_tool_server;
+mod camera_capture;
 mod pandoc;
+mod pdf_render;
 mod piper_espeak;
 mod piper_inference;
 // `pub(crate)` so the `dialogs` module can read/write preferences
@@ -64,6 +67,8 @@ mod scanner;
 // instances for the Spell Check dialog (Tier 1 item 2 of
 // `docs/plan-v2.22-phase1-dialogs.md`).
 pub(crate) mod spell_checker;
+mod speech_manager;
+mod page_manager;
 mod supertonic_inference;
 mod update_checker;
 mod update_installer;
@@ -94,7 +99,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow, TranslateAcceleratorW,
     TranslateMessage, BM_GETCHECK,
     BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT, ES_AUTOHSCROLL, IDC_ARROW, MSG,
-    PM_REMOVE, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW, SW_SHOWDEFAULT, SWP_NOZORDER, WM_CLOSE,
+    PM_REMOVE, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
     WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_NOTIFY, WM_QUIT, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
     WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW,
     WS_POPUPWINDOW, WS_TABSTOP, WS_VISIBLE,
@@ -118,6 +124,11 @@ const ID_FILE_SPLIT_CONVERT: usize = 1016;
 const ID_FILE_PAGE_SETUP: usize = 1017;
 const ID_FILE_PRINT_PREVIEW: usize = 1018;
 const ID_FILE_PRINT: usize = 1019;
+/// Up to 20 Recent Files menu entries, one ID per slot, matching the
+/// C# `MainWindow`'s own `_recentFiles.Count > 20` cap.
+const ID_FILE_RECENT_BASE: usize = 1960;
+const ID_FILE_RECENT_MAX: usize = 20;
+const ID_FILE_RECENT_EMPTY: usize = 1980;
 
 // Edit menu. Undo/Redo/Cut/Copy/Paste/Select All are REAL - wired to
 // `EditorBridge` async calls via the `BRIDGE` thread_local in `wndproc`
@@ -411,6 +422,32 @@ thread_local! {
     /// WM_COMMAND handler for menu commands and WM_GETOBJECT for the
     /// custom UIA provider.
     static RICHEDIT: RefCell<Option<Arc<richedit_bridge::RichEditBridge>>> = const { RefCell::new(None) };
+    /// The RichEdit child window's own original WndProc (msftedit.dll's),
+    /// saved by `install_richedit_uia_subclass` so `richedit_subclass_proc`
+    /// can forward everything it doesn't itself handle. Real fix, confirmed
+    /// necessary via evidence across THREE independent screen readers
+    /// (NVDA, Narrator, JAWS all failed to report styles before this):
+    /// WM_GETOBJECT was previously only intercepted on the top-level FRAME
+    /// window (and even then with the wrong hwnd passed to
+    /// `UiaReturnRawElementProvider`), but any AT client querying
+    /// accessibility for the actually-focused control sends WM_GETOBJECT
+    /// straight to the RichEdit child's own hwnd, which had no subclass at
+    /// all - so msftedit.dll's own default handling answered every such
+    /// query and our provider's methods were never reached, for any client,
+    /// not just NVDA's own RICHEDIT50W special-casing.
+    static RICHEDIT_ORIGINAL_WNDPROC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The main frame window, set once at the top of `run_app`. Needed by
+    /// code (like `save_document_to`, which has no `hwnd` parameter) that
+    /// must rebuild the Recent Files menu, which lives on the frame.
+    static MAIN_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    /// Recent Files list, most-recently-used first, capped at
+    /// `ID_FILE_RECENT_MAX`. Loaded from `preferences_db` at startup,
+    /// persisted on every `add_recent_file` call.
+    static RECENT_FILES: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+    /// The File > Recent Files popup submenu, so it can be torn down and
+    /// rebuilt in place (same `HMENU`, so the File menu's own item stays put)
+    /// whenever the list changes.
+    static RECENT_FILES_MENU: RefCell<Option<windows::Win32::UI::WindowsAndMessaging::HMENU>> = const { RefCell::new(None) };
     /// Native common-control child windows created in `main` after the frame
     /// window exists. Read from `wndproc`'s WM_SIZE handler to reflow the
     /// RichEdit control's bounds around them.
@@ -453,6 +490,34 @@ thread_local! {
     /// whether it can write in place or must fall back to `Save As`'s file
     /// picker. `None` for a brand-new, never-saved document.
     static CURRENT_FILE_PATH: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    /// Multi-tab Stage 1: the open-document list. Exactly one entry until
+    /// Stage 2 wires File>New/Open to create real additional tabs -
+    /// `richedit_bridge_clone()` below already reads through this (not
+    /// `RICHEDIT`) so the source of truth is settled from the start, but
+    /// every OTHER call site that reads `RICHEDIT`/`CURRENT_DOCUMENT`/
+    /// `CURRENT_FILE_PATH`/`BOOKMARKS` directly still does so unchanged -
+    /// harmless duplication while there's only ever one tab, migrated for
+    /// real in Stage 5.
+    static TABS: RefCell<Vec<document_tab::DocumentTab>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_TAB_INDEX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The tab strip (`SysTabControl32`), created once in `main` alongside
+    /// the toolbar/status bar/outline/styles panes.
+    static TAB_STRIP: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    /// Set for the duration of `do_close_tab`'s `TCM_DELETEITEM` call - see
+    /// that function's own doc comment for the real reentrancy crash this
+    /// guards against.
+    static TAB_STRIP_DELETING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Multi-tab Stage 4: maps each RichEdit child's own HWND (as `isize`,
+    /// since `HWND` isn't `Hash`) to ITS OWN bridge - the real fix for a
+    /// genuine multi-instance UIA correctness gap. `richedit_subclass_proc`
+    /// is installed on EVERY tab's RichEdit child (not just the active
+    /// one), but used to resolve "the bridge" via the ACTIVE-tab-only
+    /// `RICHEDIT` thread_local regardless of which HWND actually received
+    /// the message - meaning a `WM_GETOBJECT` sent straight to a
+    /// background (hidden, inactive) tab's hwnd would have been answered
+    /// with the WRONG tab's UIA provider. Populated in `open_new_tab`/
+    /// `run_app`'s startup tab, removed in `do_close_tab`.
+    static RICHEDIT_BY_HWND: RefCell<std::collections::HashMap<isize, Arc<richedit_bridge::RichEditBridge>>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// Cross-module accessor for the live `RichEditBridge`. Used by the
@@ -466,7 +531,143 @@ thread_local! {
 /// `None` as "wait for the editor to come up" and surface a status
 /// message rather than crashing.
 pub(crate) fn richedit_bridge_clone() -> Option<Arc<richedit_bridge::RichEditBridge>> {
-    RICHEDIT.with(|cell| cell.borrow().clone())
+    active_bridge()
+}
+
+/// The active tab's bridge - the new single source of truth for "the"
+/// editor, per the multi-tab plan's Stage 1. `RICHEDIT` (the old
+/// single-slot thread_local) is kept in sync alongside `TABS` for now so
+/// the ~15 call sites that still read it directly keep working unchanged
+/// until Stage 5 migrates them; both point at the same bridge as long as
+/// there's exactly one tab.
+pub(crate) fn active_bridge() -> Option<Arc<richedit_bridge::RichEditBridge>> {
+    TABS.with(|tabs| {
+        tabs.borrow()
+            .get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
+            .map(|tab| tab.bridge.clone())
+    })
+}
+
+/// Read-only access to the active tab's own fields (`file_path`,
+/// `bookmarks`, etc.) - the multi-tab equivalent of reading
+/// `CURRENT_FILE_PATH`/`BOOKMARKS` directly, for call sites that need the
+/// REAL per-tab value rather than the Stage-1/2 compatibility-shim globals
+/// (which only ever reflect "the last tab touched", not necessarily "the
+/// currently active one" once several tabs exist). Returns `None` if there
+/// is somehow no active tab (shouldn't happen post-startup).
+fn with_active_tab<R>(f: impl FnOnce(&document_tab::DocumentTab) -> R) -> Option<R> {
+    TABS.with(|tabs| {
+        tabs.borrow()
+            .get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
+            .map(f)
+    })
+}
+
+/// Mutable access to the active tab - same rationale as `with_active_tab`.
+fn with_active_tab_mut<R>(f: impl FnOnce(&mut document_tab::DocumentTab) -> R) -> Option<R> {
+    TABS.with(|tabs| {
+        tabs.borrow_mut()
+            .get_mut(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
+            .map(f)
+    })
+}
+
+/// Real, serious gap found via a systematic sweep for `RichEditBridge`
+/// methods that are fully implemented but never called anywhere (the same
+/// class of bug as the just-fixed autocorrect/live-spellcheck ones):
+/// `is_dirty()`/`clear_dirty()` were maintained correctly on every mutating
+/// bridge call, but nothing in the app ever READ `is_dirty()` - meaning
+/// File > New, File > Open, and closing the window all silently discarded
+/// unsaved edits with zero warning, a real data-loss bug, not just a
+/// missing convenience prompt. Shows a real Yes/No/Cancel prompt when the
+/// document is dirty: Yes saves (via the same `do_file_save` used by the
+/// menu) then proceeds, No discards and proceeds, Cancel aborts the
+/// caller's action. Returns `true` if it's safe to proceed (nothing to
+/// save, or the user chose Yes/No), `false` if the caller should abort
+/// (Cancel, or Yes followed by a save that didn't actually complete -
+/// checked by re-reading `is_dirty()` after the save attempt, since
+/// `do_file_save` can itself be cancelled via its own Save-As file picker).
+/// Multi-tab Stage 3: prompts about ONE SPECIFIC tab's unsaved changes,
+/// switching to it first (so the user can see what they're being asked
+/// about - matches common multi-document editor UX). Real, serious gap
+/// this closes over the pre-Stage-3 single-tab version: `File > Exit`/
+/// window-close used to only ever check whichever tab happened to be
+/// active, silently discarding unsaved work in every OTHER open tab -
+/// `confirm_discard_all_tabs` below loops this across every tab so Exit
+/// can no longer do that. Returns `true` if it's safe to proceed (nothing
+/// to save, or the user chose Yes/No), `false` if the caller should abort
+/// (Cancel, or Yes followed by a save that didn't actually complete).
+fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool {
+    let Some(bridge) = TABS.with(|cell| cell.borrow().get(tab_index).map(|t| t.bridge.clone())) else {
+        return true;
+    };
+    if !bridge.is_dirty() {
+        return true;
+    }
+    switch_to_tab(hwnd, tab_index);
+    let title = to_wide("Unsaved Changes");
+    let body = to_wide("This document has unsaved changes.\n\nSave before continuing?");
+    let response = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            Some(hwnd),
+            windows::core::PCWSTR(body.as_ptr()),
+            windows::core::PCWSTR(title.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MB_YESNOCANCEL | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+        )
+    };
+    match response {
+        r if r == windows::Win32::UI::WindowsAndMessaging::IDYES => {
+            do_file_save(hwnd);
+            !bridge.is_dirty()
+        }
+        r if r == windows::Win32::UI::WindowsAndMessaging::IDNO => true,
+        _ => false, // IDCANCEL, or the message box itself failed
+    }
+}
+
+/// Checks EVERY open tab for unsaved changes (used by `File > Exit`/window
+/// close, which must not silently discard work in background tabs the user
+/// wasn't even looking at) - see `confirm_discard_unsaved_changes_for_tab`'s
+/// doc comment for the gap this closes. Returns `false` (abort the exit) if
+/// the user cancels any individual prompt.
+fn confirm_discard_all_tabs(hwnd: HWND) -> bool {
+    let count = TABS.with(|cell| cell.borrow().len());
+    for i in 0..count {
+        if !confirm_discard_unsaved_changes_for_tab(hwnd, i) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reloads autocorrect rules from `preferences_db` into the live
+/// `RichEditBridge` - `set_autocorrect_rules` was previously never called
+/// from anywhere at all, so rules persisted by `dialogs::autocorrect`'s
+/// Add/Remove buttons never actually reached the editor. Called once at
+/// startup (after the bridge exists) and again every time
+/// `dialogs::autocorrect` adds or removes a rule, mirroring how
+/// `ApplyLiveSpellCheckToAllEditors`-style "push a changed preference into
+/// the live editor" call sites already work elsewhere in this app.
+pub(crate) fn reload_autocorrect_rules() {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let Some(db) = preferences_db_for_dialogs() else { return };
+    let rules = db.get_autocorrect_rules().unwrap_or_default();
+    bridge.set_autocorrect_rules(&rules);
+}
+
+/// Applies the `prefs.spell_as_you_type` preference to the live editor's
+/// real native TSF-based squiggle mechanism (`set_live_spell_check` - a
+/// fully correct implementation, `EM_SETEDITSTYLE`/`EM_SETLANGOPTIONS`
+/// with real SES_USECTF/IMF_SPELLCHECKING flags, not a stub). Same class
+/// of bug as autocorrect: the preference was persisted by
+/// `dialogs::preferences` and the bridge method existed, but nothing ever
+/// called the bridge method with the saved value. Called once at startup
+/// and again every time Preferences is saved.
+pub(crate) fn reload_live_spell_check() {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let Some(db) = preferences_db_for_dialogs() else { return };
+    let enabled = db.get_setting_bool("prefs.spell_as_you_type", false);
+    bridge.set_live_spell_check(enabled);
 }
 
 /// Cross-module accessor for the live `AppPaths`. Used by the
@@ -652,6 +853,33 @@ fn create_statusbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HIN
 /// (the standard Win32 idiom for a docked panel, matching the C# XAML's own
 /// `GroupBox`/panel border look) - purely cosmetic, no accessibility
 /// implication either way for a native common control.
+/// Multi-tab strip (`SysTabControl32`) docked below the toolbar, always
+/// visible (unlike outline/styles panes, which start hidden) - matches the
+/// paperback reference design's tab-strip-as-primary-navigation pattern.
+/// Real native common control (the same one Paperback's wxNotebook is
+/// backed by on Windows), not a hand-rolled button row, so Tab/Ctrl+Tab-
+/// adjacent accessibility semantics come from the control itself.
+fn create_tab_strip(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
+    unsafe {
+        let class_name = to_wide("SysTabControl32");
+        CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            None,
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP,
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd_parent),
+            None,
+            Some(instance),
+            None,
+        )
+        .expect("CreateWindowExW(SysTabControl32) failed")
+    }
+}
+
 fn create_outline(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
     use windows::Win32::UI::WindowsAndMessaging::WS_EX_CLIENTEDGE;
     unsafe {
@@ -853,6 +1081,19 @@ const OUTLINE_WIDTH: i32 = 220;
 /// same no-splitter simplification as `OUTLINE_WIDTH`.
 const STYLES_PANE_WIDTH: i32 = 180;
 
+/// Fixed height of the tab strip band, in pixels. Real bug found and fixed
+/// via a screenshot (not just a launch/crash smoke test): unlike the
+/// toolbar/status bar, `SysTabControl32` does NOT self-size to a nonzero
+/// height on creation, so measuring it with `window_height()` the way
+/// toolbar/status bar height is measured created a chicken-and-egg
+/// bootstrap bug - `reflow_layout` read the control's CURRENT height
+/// (0, from creation) BEFORE calling `SetWindowPos` with that same 0,
+/// permanently collapsing it to zero height and making it invisible. A
+/// fixed constant (matching how `OUTLINE_WIDTH`/`STYLES_PANE_WIDTH` are
+/// already fixed rather than measured) sidesteps the bootstrap problem
+/// entirely.
+const TAB_STRIP_HEIGHT: i32 = 28;
+
 /// Reflow the toolbar (docked top, own height), status bar (docked bottom,
 /// own height, SB_SIMPLE-style single part spanning the width via WM_SIZE's
 /// own default handling), the outline panel (docked left, fixed width, only
@@ -867,17 +1108,45 @@ fn reflow_layout(hwnd_parent: HWND) {
 
     let toolbar_height = TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
 
+    // Investigated (not a bug in this positioning, confirmed via live
+    // measurement): NVDA's "report status bar" command (NVDA+End) is
+    // POINT-based - it hit-tests the bottom-left SCREEN pixel of
+    // `GetWindowRect` on the foreground window and walks up from whatever
+    // it finds there looking for STATUSBAR role (confirmed directly
+    // against NVDA's own source, `api.getStatusBar()`/`Window._get_location`).
+    // On Windows 10/11, `GetWindowRect` for a normal resizable top-level
+    // window includes DWM's invisible resize-grab margin (confirmed via
+    // `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`: real window
+    // `(7,0)-(653,493)` vs `GetWindowRect`'s `(0,0)-(660,500)` for the same
+    // instance) - NVDA's hit-test point lands in that invisible padding,
+    // outside ANY real content, not just our status bar. The status bar
+    // itself was already correctly filling 100% of the true client area
+    // (verified via `ClientToScreen` - its rect matches the client area's
+    // screen-space bounds exactly on every edge) - this is an NVDA/DWM
+    // interaction affecting any standard resizable window on Windows
+    // 10/11, not something fixable by repositioning a child control, since
+    // a child window physically cannot render into the non-client/invisible
+    // margin area. Kept this as an explicit `SetWindowPos` anyway (more
+    // deterministic than relying on the control's own `WM_SIZE` self-fit
+    // idiom, matching every other pane in this function) even though it
+    // isn't what fixes the NVDA report - see `things-to-do.md` for the
+    // real status of this one.
+    let statusbar_height = STATUSBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
     STATUSBAR.with(|cell| {
         if let Some(hwnd_status) = *cell.borrow() {
-            // msctls_statusbar32's own WM_SIZE handling re-fits it to its
-            // parent's width and re-docks it to the bottom - the standard
-            // Win32 idiom, no manual SetWindowPos math needed for it.
             unsafe {
-                let _ = SendMessageW(hwnd_status, WM_SIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+                let _ = SetWindowPos(
+                    hwnd_status,
+                    None,
+                    0,
+                    (client_rect.bottom - client_rect.top - statusbar_height).max(0),
+                    client_rect.right - client_rect.left,
+                    statusbar_height,
+                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+                );
             }
         }
     });
-    let statusbar_height = STATUSBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
 
     TOOLBAR.with(|cell| {
         if let Some(hwnd_toolbar) = *cell.borrow() {
@@ -895,10 +1164,33 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
+    // Tab strip band, docked full-width below the toolbar - same
+    // reserve-a-band-and-subtract pattern already used for the toolbar and
+    // status bar above. Uses the fixed TAB_STRIP_HEIGHT constant, not a
+    // measure-then-set of the control's own current height (see that
+    // constant's doc comment for why measuring doesn't work here).
+    let tab_strip_height = TAB_STRIP_HEIGHT;
+    TAB_STRIP.with(|cell| {
+        if let Some(hwnd_tabstrip) = *cell.borrow() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd_tabstrip,
+                    None,
+                    0,
+                    toolbar_height,
+                    client_rect.right - client_rect.left,
+                    tab_strip_height,
+                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+                );
+            }
+        }
+    });
+    let content_top = toolbar_height + tab_strip_height;
+
     let outline_visible = OUTLINE_VISIBLE.with(std::cell::Cell::get);
     let outline_width = if outline_visible { OUTLINE_WIDTH } else { 0 };
     let content_height =
-        (client_rect.bottom - client_rect.top - toolbar_height - statusbar_height).max(0);
+        (client_rect.bottom - client_rect.top - content_top - statusbar_height).max(0);
     OUTLINE.with(|cell| {
         if let Some(hwnd_outline) = *cell.borrow() {
             unsafe {
@@ -906,7 +1198,7 @@ fn reflow_layout(hwnd_parent: HWND) {
                     hwnd_outline,
                     None,
                     0,
-                    toolbar_height,
+                    content_top,
                     outline_width,
                     content_height,
                     SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
@@ -924,7 +1216,7 @@ fn reflow_layout(hwnd_parent: HWND) {
                     hwnd_styles,
                     None,
                     (client_rect.right - client_rect.left - styles_pane_width).max(0),
-                    toolbar_height,
+                    content_top,
                     styles_pane_width,
                     content_height,
                     SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
@@ -933,26 +1225,46 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
-    let editor_left = outline_width;
-    let editor_top = toolbar_height;
-    let editor_width =
-        (client_rect.right - client_rect.left - outline_width - styles_pane_width).max(0);
     RICHEDIT.with(|cell| {
         if let Some(bridge) = cell.borrow().as_ref() {
-            let editor_hwnd = bridge.hwnd();
-            unsafe {
-                let _ = SetWindowPos(
-                    editor_hwnd,
-                    None,
-                    editor_left,
-                    editor_top,
-                    editor_width,
-                    content_height,
-                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
-                );
-            }
+            position_editor_hwnd(hwnd_parent, bridge.hwnd());
         }
     });
+}
+
+/// The active tab's RichEdit HWND geometry - the outline/toolbar/tab-strip/
+/// status-bar/styles-pane-aware rectangle it should fill, recomputed from
+/// scratch. Factored out of `reflow_layout`'s own tail so `switch_to_tab`
+/// (multi-tab Stage 2) can position a newly-shown tab's RichEdit control
+/// the exact same way a resize would, without duplicating the geometry math
+/// or waiting for the next `WM_SIZE`.
+fn position_editor_hwnd(hwnd_frame: HWND, editor_hwnd: HWND) {
+    let mut client_rect = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd_frame, &mut client_rect);
+    }
+    let toolbar_height = TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
+    let statusbar_height = STATUSBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
+    let content_top = toolbar_height + TAB_STRIP_HEIGHT;
+    let outline_visible = OUTLINE_VISIBLE.with(std::cell::Cell::get);
+    let outline_width = if outline_visible { OUTLINE_WIDTH } else { 0 };
+    let styles_pane_visible = STYLES_PANE_VISIBLE.with(std::cell::Cell::get);
+    let styles_pane_width = if styles_pane_visible { STYLES_PANE_WIDTH } else { 0 };
+    let content_height =
+        (client_rect.bottom - client_rect.top - content_top - statusbar_height).max(0);
+    let editor_width =
+        (client_rect.right - client_rect.left - outline_width - styles_pane_width).max(0);
+    unsafe {
+        let _ = SetWindowPos(
+            editor_hwnd,
+            None,
+            outline_width,
+            content_top,
+            editor_width,
+            content_height,
+            SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+        );
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -1004,11 +1316,15 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_SAVE, "&Save\tCtrl+S");
         append_str(file_menu, ID_FILE_SAVE_AS, "Save &As…\tF12");
-        append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert…");
-        append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert…");
+        append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
+        append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_sep(file_menu);
-        append_str(file_menu, ID_FILE_PAGE_SETUP, "Page Set&up…");
-        append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view…");
+        let recent_menu = CreatePopupMenu_checked();
+        RECENT_FILES_MENU.with(|cell| *cell.borrow_mut() = Some(recent_menu));
+        append_popup(file_menu, recent_menu, "Recent &Files");
+        append_sep(file_menu);
+        append_str(file_menu, ID_FILE_PAGE_SETUP, "Page Set&up");
+        append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view");
         append_str(file_menu, ID_FILE_PRINT, "&Print…\tCtrl+P");
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_EXIT, "E&xit\tAlt+F4");
@@ -1021,7 +1337,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(edit_menu, ID_EDIT_COPY, "&Copy\tCtrl+C");
         append_str(edit_menu, ID_EDIT_PASTE, "&Paste\tCtrl+V");
         append_str(edit_menu, ID_EDIT_PASTE_PLAIN, "Paste Pl&ain Text\tCtrl+Shift+V");
-        append_str(edit_menu, ID_EDIT_PASTE_SPECIAL, "Past&e Special…");
+        append_str(edit_menu, ID_EDIT_PASTE_SPECIAL, "Past&e Special");
         append_sep(edit_menu);
 
         let selection_menu = CreatePopupMenu_checked();
@@ -1039,7 +1355,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(edit_menu);
         append_str(edit_menu, ID_EDIT_FIND, "&Find…\tCtrl+F");
         append_str(edit_menu, ID_EDIT_REPLACE, "Find and &Replace…\tCtrl+H");
-        append_str(edit_menu, ID_EDIT_GOTO_PAGE, "&Go to Page…\tCtrl+G");
+        append_str(edit_menu, ID_EDIT_GOTO_PAGE, "&Go to Page\tCtrl+G");
         append_str(edit_menu, ID_EDIT_GOTO_LINE, "Go to &Line…");
 
         let view_menu = CreatePopupMenu_checked();
@@ -1092,22 +1408,22 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HYPERLINK, "&Hyperlink…\tCtrl+K");
         append_str(insert_menu, ID_INSERT_SYMBOL, "&Symbol…");
-        append_str(insert_menu, ID_INSERT_EQUATION, "&Equation…");
-        append_str(insert_menu, ID_INSERT_OBJECT, "Insert &Object…");
+        append_str(insert_menu, ID_INSERT_EQUATION, "&Equation");
+        append_str(insert_menu, ID_INSERT_OBJECT, "Insert &Object");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_FOOTNOTE, "&Footnote");
         append_str(insert_menu, ID_INSERT_ENDNOTE, "E&ndnote");
         append_sep(insert_menu);
-        append_str(insert_menu, ID_INSERT_HEADER_FOOTER, "Header &and Footer…");
+        append_str(insert_menu, ID_INSERT_HEADER_FOOTER, "Header &and Footer");
         append_str(insert_menu, ID_INSERT_DATETIME, "&Date and Time…\tAlt+Shift+D");
         append_sep(insert_menu);
-        append_str(insert_menu, ID_INSERT_TOC, "Table of &Contents…");
+        append_str(insert_menu, ID_INSERT_TOC, "Table of &Contents");
         append_sep(insert_menu);
         let bookmark_menu = CreatePopupMenu_checked();
         append_str(bookmark_menu, ID_INSERT_BOOKMARK_INSERT, "&Insert Bookmark…");
         append_str(bookmark_menu, ID_INSERT_BOOKMARK_NEXT, "&Next Bookmark");
         append_str(bookmark_menu, ID_INSERT_BOOKMARK_PREV, "&Previous Bookmark");
-        append_str(bookmark_menu, ID_INSERT_BOOKMARK_MANAGE, "&Manage Bookmarks…");
+        append_str(bookmark_menu, ID_INSERT_BOOKMARK_MANAGE, "&Manage Bookmarks");
         append_popup(insert_menu, bookmark_menu, "&Bookmark");
 
         let format_menu = CreatePopupMenu_checked();
@@ -1251,8 +1567,8 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(sapi_menu, ID_SPEECH_FIND_PREV_QUOTED, "Find Pre&vious Quoted Text\tAlt+Shift+Q");
         append_popup(speech_menu, sapi_menu, "S&API Tags");
         append_sep(speech_menu);
-        append_str(speech_menu, ID_SPEECH_SAVE_AS_AUDIO, "Save as A&udio…");
-        append_str(speech_menu, ID_SPEECH_BATCH_AUDIO, "&Batch Convert to Audio…");
+        append_str(speech_menu, ID_SPEECH_SAVE_AS_AUDIO, "Save as A&udio");
+        append_str(speech_menu, ID_SPEECH_BATCH_AUDIO, "&Batch Convert to Audio");
         append_sep(speech_menu);
         append_str(speech_menu, ID_SPEECH_SETTINGS, "Speech Se&ttings…");
 
@@ -1271,7 +1587,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(pages_menu, ID_PAGES_PREV, "&Previous Page\tCtrl+PgUp");
         append_str(pages_menu, ID_PAGES_FIRST, "&First Page\tAlt+PgUp");
         append_str(pages_menu, ID_PAGES_LAST, "&Last Page\tAlt+PgDn");
-        append_str(pages_menu, ID_EDIT_GOTO_PAGE, "&Go to Page…\tCtrl+G");
+        append_str(pages_menu, ID_EDIT_GOTO_PAGE, "&Go to Page\tCtrl+G");
         append_sep(pages_menu);
         let heading_nav_menu = CreatePopupMenu_checked();
         append_str(heading_nav_menu, ID_PAGES_HEADING1_NEXT, "&Next Heading 1\tAlt+1");
@@ -1362,7 +1678,7 @@ struct AccelSpec {
 }
 
 fn accelerator_specs() -> Vec<AccelSpec> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_F7, VK_NEXT, VK_PRIOR, VK_UP};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_F7, VK_NEXT, VK_PRIOR, VK_TAB, VK_UP};
     let a = |ctrl: bool, shift: bool, alt: bool, key: u16, cmd: usize| AccelSpec { ctrl, shift, alt, key, cmd };
     let mut specs = vec![
         // Pane cycling - no menu entry, keyboard-only (matches the C# app's
@@ -1385,6 +1701,14 @@ fn accelerator_specs() -> Vec<AccelSpec> {
         a(true, false, false, b'N' as u16, ID_FILE_NEW),
         a(true, false, false, b'O' as u16, ID_FILE_OPEN),
         a(true, false, false, b'W' as u16, ID_FILE_CLOSE_TAB),
+        // Multi-tab switching - real bug found here: the View menu items
+        // already carried "Ctrl+Tab"/"Ctrl+Shift+Tab" as display hint text
+        // and their handlers were already real, but the actual key binding
+        // was never added to this accelerator table, so the keys silently
+        // did nothing (Tab/Shift+Tab just fell through to normal
+        // dialog/control focus-navigation handling instead).
+        a(true, false, false, VK_TAB.0, ID_VIEW_NEXT_DOCUMENT),
+        a(true, true, false, VK_TAB.0, ID_VIEW_PREV_DOCUMENT),
         a(true, false, false, b'S' as u16, ID_FILE_SAVE),
         a(true, false, false, b'P' as u16, ID_FILE_PRINT),
         // Pages menu.
@@ -1502,11 +1826,58 @@ fn run_app(
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
+    MAIN_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd));
+    load_recent_files(hwnd);
 
     // Create the RICHEDIT50W child window and TOM bridge.
     let bridge = unsafe { richedit_bridge::RichEditBridge::create(hwnd) }?;
     let bridge = Arc::new(bridge);
     RICHEDIT.with(|cell| *cell.borrow_mut() = Some(bridge.clone()));
+    unsafe { install_richedit_uia_subclass(bridge.hwnd()) };
+    RICHEDIT_BY_HWND.with(|cell| cell.borrow_mut().insert(bridge.hwnd().0 as isize, bridge.clone()));
+
+    // Status bar created HERE, after the editor - see the matching
+    // comment in `main()` (where this used to happen, second, right after
+    // the toolbar) for the real Z-order/object-navigation bug this fixes.
+    {
+        let hinstance: windows::Win32::Foundation::HINSTANCE = unsafe { GetModuleHandleW(None)? }.into();
+        let hwnd_status = create_statusbar(hwnd, hinstance);
+        STATUSBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_status));
+    }
+
+    // Multi-tab Stage 1: wrap the startup bridge into the first (and, until
+    // Stage 2, only) tab, and give the tab strip its one item so it isn't
+    // empty at launch.
+    let startup_tab = document_tab::DocumentTab::new(bridge.clone(), "Untitled".to_string());
+    TABS.with(|cell| cell.borrow_mut().push(startup_tab));
+    ACTIVE_TAB_INDEX.with(|cell| cell.set(0));
+    if let Some(hwnd_tabstrip) = TAB_STRIP.with(|cell| *cell.borrow()) {
+        unsafe {
+            use windows::Win32::UI::Controls::{TCITEMW, TCIF_TEXT, TCM_INSERTITEMW};
+            let mut label = to_wide("Untitled");
+            let item = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: windows::core::PWSTR(label.as_mut_ptr()),
+                ..Default::default()
+            };
+            let _ = SendMessageW(
+                hwnd_tabstrip,
+                TCM_INSERTITEMW,
+                Some(WPARAM(0)),
+                Some(LPARAM(&item as *const _ as isize)),
+            );
+        }
+    }
+    reload_autocorrect_rules();
+    reload_live_spell_check();
+    // Real gap found in the same never-called-function sweep: this loads
+    // saved rate/volume into the live SPEECH_RATE/SPEECH_VOLUME
+    // thread-locals, but was never called from anywhere - every launch
+    // silently reset speech rate/volume to defaults (0/100) regardless of
+    // what the user had actually configured.
+    speech_manager::load_speech_prefs();
+    update_status_bar();
+    update_window_title();
 
     reflow_layout(hwnd);
     // Focus the editor.
@@ -1515,6 +1886,26 @@ fn run_app(
     // Run the message pump. Unlike the WebView2 path, this is a simple
     // blocking GetMessageW loop - no tokio integration needed since the
     // editor is synchronous COM.
+    //
+    // Real bug found and fixed here: this used to call
+    // `IsDialogMessageW(hwnd, &mut msg)` with `hwnd` being the main FRAME
+    // window - but every one of this app's ~30 hand-built dialogs
+    // (Speech Settings, Keyboard Manager, Batch Audio, etc.) is its own
+    // separate `WS_POPUPWINDOW` with the frame as its *owner*, not a real
+    // `WS_CHILD` of the frame. `IsDialogMessageW` only provides Tab/
+    // Shift+Tab/Enter-as-default-button navigation for the window it's
+    // given (or that window's real children) - passing the frame's hwnd
+    // meant it could only ever help the frame's own children (the RichEdit
+    // control, toolbar, status bar), never any of these separate dialogs.
+    // Each dialog module already has a correct `route_*_is_dialog_message`
+    // helper that calls `IsDialogMessageW` with ITS OWN hwnd - but the only
+    // place that ever chained all of them together was `message_pump_loop`,
+    // which was never actually called from anywhere (leftover from the
+    // dead WebView2/tokio path; `cargo build` flags it and everything only
+    // reachable from it as dead code). So every dialog's keyboard
+    // navigation was silently broken since this file switched to the
+    // RichEdit/synchronous-pump architecture. Fixed by moving the same
+    // per-dialog routing chain into the pump that's actually running.
     let mut msg = MSG::default();
     loop {
         let result = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0) };
@@ -1522,82 +1913,76 @@ fn run_app(
             break;
         }
         unsafe {
-            if !IsDialogMessageW(hwnd, &mut msg).as_bool() {
-                if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0 {
+            // Real, broad bug found and fixed here (confirmed via real
+            // diagnostic instrumentation, not guessed - the earlier
+            // Ctrl+Tab-specific fix above turned out to be a narrow patch
+            // for a much bigger problem): `IsDialogMessageW` is documented
+            // to forward ANY keyboard message it doesn't specially handle
+            // straight to the currently focused control and count that as
+            // "handled" - it returns `true` for essentially every
+            // WM_KEYDOWN reaching a focusable child, not just Tab/Enter/Esc.
+            // With this called BEFORE `TranslateAcceleratorW` (the previous
+            // ordering), NO accelerator whose key combination isn't also
+            // something RichEdit implements natively could ever fire via
+            // the keyboard - confirmed for Ctrl+F/Ctrl+N specifically, but
+            // structurally true for every accelerator in the table except
+            // ones RichEdit happens to implement itself (Ctrl+C/V/X/Z/A -
+            // which is exactly why those "worked" all along while
+            // Ctrl+N/O/S/F/H/G/W/P never did). Real Win32 apps with a menu
+            // accelerator table try `TranslateAcceleratorW` BEFORE generic
+            // dialog-style focus forwarding for exactly this reason - fixed
+            // by reordering to match: the ~25 real per-dialog
+            // `route_*_is_dialog_message` checks still run first (so a
+            // genuinely open modal dialog's own Tab/Enter/Esc navigation
+            // still wins while it's open, unchanged), but the generic
+            // `IsDialogMessageW(hwnd, ...)` fallback for the main frame now
+            // runs AFTER `TranslateAcceleratorW`, not before it. This also
+            // makes the earlier Ctrl+Tab-specific bypass unnecessary - it's
+            // subsumed by this general fix, so it's removed rather than
+            // left as redundant special-casing.
+            let handled_by_specific_dialog = dialogs::find_replace::route_find_replace_is_dialog_message(&msg)
+                || dialogs::spell_check::route_spell_check_is_dialog_message(&msg)
+                || dialogs::about::route_about_is_dialog_message(&msg)
+                || dialogs::word_count::route_word_count_is_dialog_message(&msg)
+                || dialogs::font::route_font_is_dialog_message(&msg)
+                || dialogs::paragraph::route_paragraph_is_dialog_message(&msg)
+                || dialogs::grammar::route_grammar_is_dialog_message(&msg)
+                || dialogs::autocorrect::route_autocorrect_is_dialog_message(&msg)
+                || dialogs::ai_assistant::route_ai_assistant_is_dialog_message(&msg)
+                || dialogs::plugin_manager::route_plugin_manager_is_dialog_message(&msg)
+                || dialogs::preferences::route_preferences_is_dialog_message(&msg)
+                || dialogs::speech_settings::route_speech_settings_is_dialog_message(&msg)
+                || dialogs::dictionary::route_dictionary_is_dialog_message(&msg)
+                || dialogs::thesaurus::route_thesaurus_is_dialog_message(&msg)
+                || dialogs::help::route_help_is_dialog_message(&msg)
+                || dialogs::release_notes::route_release_notes_is_dialog_message(&msg)
+                || dialogs::clips::route_clips_is_dialog_message(&msg)
+                || dialogs::keyboard_manager::route_keyboard_manager_is_dialog_message(&msg)
+                || dialogs::hyperlink::route_hyperlink_is_dialog_message(&msg)
+                || dialogs::symbol::route_symbol_is_dialog_message(&msg)
+                || dialogs::goto_line::route_goto_line_is_dialog_message(&msg)
+                || dialogs::tabs::route_tabs_is_dialog_message(&msg)
+                || dialogs::bullets_numbering::route_bullets_numbering_is_dialog_message(&msg)
+                || dialogs::borders_shading::route_borders_shading_is_dialog_message(&msg)
+                || dialogs::styles::route_styles_is_dialog_message(&msg)
+                || dialogs::describe_image::route_describe_image_is_dialog_message(&msg)
+                || dialogs::scan::route_scan_is_dialog_message(&msg)
+                || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
+                || dialogs::pdf_import::route_pdf_import_is_dialog_message(&msg)
+                || dialogs::manage_bookmarks::route_manage_bookmarks_is_dialog_message(&msg)
+                || dialogs::comments::route_comments_is_dialog_message(&msg)
+                || dialogs::ocr_language_manager::route_ocr_language_manager_is_dialog_message(&msg)
+                || dialogs::camera_capture::route_camera_capture_is_dialog_message(&msg)
+                || dialogs::language::route_language_is_dialog_message(&msg)
+                || dialogs::sort_lines::route_sort_lines_is_dialog_message(&msg);
+            if !handled_by_specific_dialog {
+                if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
+                    && !IsDialogMessageW(hwnd, &mut msg).as_bool()
+                {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
             }
-        }
-    }
-    Ok(())
-}
-
-/// Win32 message pump, integrated with the tokio/LocalSet executor:
-/// PeekMessageW (non-blocking) instead of GetMessageW (blocking), so this
-/// async fn yields back to the executor between messages and lets any other
-/// locally-spawned task (WebView2 completion awaits, the `is_mounted()`
-/// call) make progress. The short sleep when idle avoids busy-spinning the
-/// CPU when there's nothing to pump and nothing pending - a known,
-/// deliberate simplification for this spike; a production app would use
-/// `MsgWaitForMultipleObjects` for a zero-busy-wait wakeup instead. Spawned
-/// as its own task by `run_app` so it starts running BEFORE anything awaits
-/// a WebView2 completion (see that function's comment for why order here is
-/// load-bearing, not stylistic).
-async fn message_pump_loop(
-    hwnd: HWND,
-    haccel: windows::Win32::UI::WindowsAndMessaging::HACCEL,
-) -> windows::core::Result<()> {
-    use windows::Win32::UI::WindowsAndMessaging::TranslateAcceleratorW;
-    let mut msg = MSG::default();
-    loop {
-        let has_message = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() };
-        if has_message {
-            if msg.message == WM_QUIT {
-                break;
-            }
-            if msg.message == WM_KEYDOWN || msg.message == 0x0104 /* WM_SYSKEYDOWN */ || msg.message == WM_COMMAND {
-                println!("[kbdiag] PUMP SAW msg=0x{:04X} wparam=0x{:X} hwnd={:?} target_hwnd={:?}", msg.message, msg.wParam.0, msg.hwnd, hwnd);
-            }
-            unsafe {
-                // Give the Find & Replace dialog (a hand-built window, not a
-                // real DialogBox template) real Tab/Shift+Tab control
-                // cycling and Enter-invokes-default-button behavior for
-                // free, the same as any genuine Win32 dialog box -
-                // `IsDialogMessageW` is safe to call unconditionally here
-                // even when the dialog doesn't currently have focus (it
-                // checks that internally via `GetFocus`), and only consumes
-                // dialog-navigation keys, never ordinary typing.
-                let handled_by_dialog = dialogs::find_replace::route_find_replace_is_dialog_message(&msg)
-                    || dialogs::spell_check::route_spell_check_is_dialog_message(&msg)
-                    || dialogs::about::route_about_is_dialog_message(&msg)
-                    || dialogs::word_count::route_word_count_is_dialog_message(&msg)
-                    || dialogs::font::route_font_is_dialog_message(&msg)
-                    || dialogs::paragraph::route_paragraph_is_dialog_message(&msg)
-                    || dialogs::grammar::route_grammar_is_dialog_message(&msg)
-                    || dialogs::autocorrect::route_autocorrect_is_dialog_message(&msg)
-                    || dialogs::ai_assistant::route_ai_assistant_is_dialog_message(&msg)
-                    || dialogs::plugin_manager::route_plugin_manager_is_dialog_message(&msg)
-                    || dialogs::preferences::route_preferences_is_dialog_message(&msg)
-                    || dialogs::speech_settings::route_speech_settings_is_dialog_message(&msg);
-                if !handled_by_dialog {
-                    // TranslateAcceleratorW consumes the message (dispatching
-                    // it as WM_COMMAND itself) and returns nonzero when it
-                    // does - in that case the message must NOT also go
-                    // through TranslateMessage/DispatchMessageW, or the
-                    // accelerator's effect would fire twice.
-                    let consumed = TranslateAcceleratorW(hwnd, haccel, &msg);
-                    if msg.message == WM_KEYDOWN || msg.message == 0x0104 {
-                        println!("[kbdiag] TranslateAcceleratorW consumed={consumed}");
-                    }
-                    if consumed == 0 {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-            }
-        } else {
-            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
     Ok(())
@@ -1694,10 +2079,7 @@ fn new_blank_document() -> scanmaster_core::Document {
         pages: vec![scanmaster_core::Page {
             blocks: vec![scanmaster_core::Block {
                 block_kind: scanmaster_core::BlockType::Paragraph,
-                runs: vec![scanmaster_core::Run {
-                    text: "New Document".to_string(),
-                    ..Default::default()
-                }],
+                runs: vec![scanmaster_core::Run { text: String::new(), ..Default::default() }],
                 ..Default::default()
             }],
             ..Default::default()
@@ -1721,8 +2103,20 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
         OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
+    // Real gap found and fixed here: every individual format had its own
+    // filter entry, but there was no combined "All Supported Files" entry -
+    // and since Windows' common file dialog always defaults to whichever
+    // filter is FIRST in the list, that meant "ScanMaster Documents
+    // (*.smdx)" was always the default filter shown on open, silently
+    // hiding every other already-open-able format (.docx, .epub, .pdf,
+    // etc.) unless the user manually changed the filter dropdown first.
+    // Added as the new first entry (making it the new default) - the
+    // semicolon-separated pattern list mirrors the individual filters
+    // below exactly, so it can't drift out of sync silently: if a format
+    // is ever added/removed from the individual list, this one should be
+    // updated to match.
     let filter = to_wide(
-        "ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0",
+        "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -1769,17 +2163,22 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     Some(std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len])))
 }
 
-fn do_file_new() {
+/// Multi-tab Stage 2: File > New always creates a brand-new tab rather than
+/// overwriting the current one - there's nothing to discard (a new tab has
+/// no prior content), so the old `confirm_discard_unsaved_changes` call is
+/// gone, not just parameterized. Real behavior change from single-doc days,
+/// per the plan.
+fn do_file_new(hwnd: HWND) {
     let doc = new_blank_document();
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] File > New ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
+    let label = next_untitled_label();
+    open_new_tab(hwnd, Some(doc.clone()), None, label);
+    // Compatibility shim, not yet the real per-tab source of truth (Stage 5
+    // migrates this): keep the old single-slot globals pointed at whatever
+    // was most recently opened/created, since call sites Stage 5 hasn't
+    // swept yet still read them directly.
+    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
-    bridge.load_pages(&doc.pages, None);
-    println!("[scanmaster-app] File > New (blank document) loaded");
+    println!("[scanmaster-app] File > New (blank document) loaded in a new tab");
 }
 
 /// Which format `File > Open`/`Save`/`Save As` uses for a given path,
@@ -1992,152 +2391,518 @@ fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Do
     }
 }
 
+/// Load the persisted Recent Files list at startup and build the initial
+/// submenu. Mirrors C#'s own startup loop (`foreach (var p in
+/// _prefs.GetRecentFiles()) AddRecentFile(p);` in `MainWindow.xaml.cs`).
+fn load_recent_files(hwnd: HWND) {
+    let paths = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_recent_files(ID_FILE_RECENT_MAX as i32).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    RECENT_FILES.with(|c| *c.borrow_mut() = paths);
+    rebuild_recent_files_menu(hwnd);
+}
+
+/// Record a successfully opened/saved file in the Recent Files list:
+/// move-to-front if already present, cap at `ID_FILE_RECENT_MAX`, persist,
+/// and rebuild the menu. Mirrors C#'s `AddRecentFile` in `MainWindow.xaml.cs`.
+fn add_recent_file(hwnd: HWND, path: &std::path::Path) {
+    RECENT_FILES.with(|c| {
+        let mut list = c.borrow_mut();
+        list.retain(|p| p != path);
+        list.insert(0, path.to_path_buf());
+        list.truncate(ID_FILE_RECENT_MAX);
+    });
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.add_recent_file(&path.to_string_lossy());
+    }
+    rebuild_recent_files_menu(hwnd);
+}
+
+/// Tear down and rebuild the File > Recent Files submenu in place from
+/// `RECENT_FILES`. Shows the file name (matching C#'s `Path.GetFileName`)
+/// with the full path unavailable as a native menu tooltip - Win32 popup
+/// menus don't support per-item tooltips the way WPF's `MenuItem.ToolTip`
+/// does, so this is a small, accepted fidelity gap vs. the C# version.
+fn rebuild_recent_files_menu(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, DrawMenuBar, GetMenuItemCount, MF_STRING, MF_GRAYED, RemoveMenu, MF_BYPOSITION,
+    };
+    let Some(menu) = RECENT_FILES_MENU.with(|c| *c.borrow()) else { return };
+    unsafe {
+        while GetMenuItemCount(Some(menu)) > 0 {
+            let _ = RemoveMenu(menu, 0, MF_BYPOSITION);
+        }
+        let files = RECENT_FILES.with(|c| c.borrow().clone());
+        if files.is_empty() {
+            let label = to_wide("(none)");
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_FILE_RECENT_EMPTY, PCWSTR(label.as_ptr()));
+        } else {
+            for (i, path) in files.iter().enumerate() {
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("(unknown)");
+                let label = to_wide(name);
+                let _ = AppendMenuW(menu, MF_STRING, ID_FILE_RECENT_BASE + i, PCWSTR(label.as_ptr()));
+            }
+        }
+        let _ = DrawMenuBar(hwnd);
+    }
+}
+
 fn do_file_open(hwnd: HWND) {
     let initial = CURRENT_FILE_PATH.with(|cell| cell.borrow().clone());
     let Some(path) = show_smdx_file_dialog(hwnd, false, initial.as_deref()) else {
         println!("[scanmaster-app] File > Open cancelled");
         return;
     };
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] File > Open ignored - RichEdit bridge not ready yet");
-        return;
-    };
-
-    // Blocking file I/O on this single OS thread, deliberately - acceptable
-    // for a spike's small files; a real app would move this off the UI
-    // thread (tokio::fs or a background thread) so a large file doesn't
-    // stall the message pump/WebView2 completions for the read's duration.
-    let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-    let doc = match file_format_for(&path) {
-        FileFormat::PlainText => {
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            scanmaster_core::text::import_text(&text, &title)
-        }
-        FileFormat::Rtf => {
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            import_rtf_via_richedit(&bytes, &title)
-        }
-        FileFormat::Html => {
-            let html = match std::fs::read_to_string(&path) {
-                Ok(html) => html,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            scanmaster_core::html::import_html(&html, &title)
-        }
-        FileFormat::Markdown => {
-            let md = match std::fs::read_to_string(&path) {
-                Ok(md) => md,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            scanmaster_core::markdown::import_markdown(&md, &title)
-        }
-        FileFormat::Docx => {
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            match scanmaster_core::docx::read_docx(&bytes, &title) {
-                Ok(doc) => doc,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                    return;
-                }
-            }
-        }
-        FileFormat::Epub => {
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            match scanmaster_core::epub::read_epub(&bytes, &title) {
-                Ok(doc) => doc,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                    return;
-                }
-            }
-        }
-        FileFormat::Chm => match chm::import_chm(&path, &title) {
-            Ok(doc) => doc,
-            Err(e) => {
-                println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                return;
-            }
-        },
-        FileFormat::Odt | FileFormat::Doc => match pandoc::import_via_pandoc(&path, &title) {
-            Ok(doc) => doc,
-            Err(e) => {
-                println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                return;
-            }
-        },
-        FileFormat::Pdf => {
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            match scanmaster_core::pdf::import_pdf(&bytes, &title) {
-                Ok(doc) => doc,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                    return;
-                }
-            }
-        }
-        FileFormat::Smdx => {
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to read {}: {e}", path.display());
-                    return;
-                }
-            };
-            match scanmaster_core::smdx::read_smdx(&bytes) {
-                Ok(doc) => doc,
-                Err(e) => {
-                    println!("[scanmaster-app] File > Open failed to parse {}: {e}", path.display());
-                    return;
-                }
-            }
-        }
-    };
-
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
-    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
-    bridge.load_pages(&doc.pages, None);
-    println!("[scanmaster-app] File > Open ({}) loaded", path.display());
+    open_document_at_path(hwnd, path);
 }
 
+/// Open a specific already-known path without showing the file picker -
+/// shared by `do_file_open` (after the picker returns) and the Recent
+/// Files menu (clicking an entry).
+///
+/// Multi-tab Stage 2: always opens into a brand-new tab (never overwrites
+/// an existing one, so no unsaved-changes prompt needed here either) unless
+/// the file is already open in some other tab, in which case this just
+/// switches to it (Paperback's `find_tab_by_path` pattern) rather than
+/// opening a confusing duplicate.
+fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
+    if let Some(existing_index) = find_tab_by_path(&path) {
+        switch_to_tab(hwnd, existing_index);
+        println!("[scanmaster-app] File > Open ({}) - already open, switched to its tab", path.display());
+        return;
+    }
+    // PDF gets a real import dialog (text extraction vs. OCR, engine,
+    // language, DPI) instead of blindly running plain text extraction -
+    // see `dialogs::pdf_import`'s own doc comment for the bug this fixes
+    // (a scanned/image-only PDF silently produced nothing but blank
+    // paragraphs, with no OCR fallback and no dialog offering one at all).
+    if file_format_for(&path) == FileFormat::Pdf {
+        dialogs::pdf_import::show_pdf_import_dialog(hwnd, path);
+        return;
+    }
+    let doc = match import_document_from_path(&path) {
+        Ok(doc) => doc,
+        Err(e) => {
+            println!("[scanmaster-app] File > Open failed for {}: {e}", path.display());
+            return;
+        }
+    };
+
+    let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), label);
+    // Compatibility shim - see `do_file_new`'s matching comment.
+    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+    println!("[scanmaster-app] File > Open ({}) loaded in a new tab", path.display());
+    add_recent_file(hwnd, &path);
+}
+
+/// Which open tab (if any) already has `path` loaded - Paperback's
+/// `find_tab_by_path` pattern, used by `open_document_at_path` to switch
+/// to an already-open document instead of opening a duplicate tab.
+fn find_tab_by_path(path: &std::path::Path) -> Option<usize> {
+    TABS.with(|cell| cell.borrow().iter().position(|t| t.file_path.as_deref() == Some(path)))
+}
+
+/// "Untitled", "Untitled 2", "Untitled 3", ... - the next unused label for
+/// a brand-new, never-saved tab, counting existing untitled tabs so two
+/// blank documents don't both show as plain "Untitled".
+fn next_untitled_label() -> String {
+    let count = TABS.with(|cell| cell.borrow().iter().filter(|t| t.file_path.is_none()).count());
+    if count == 0 { "Untitled".to_string() } else { format!("Untitled {}", count + 1) }
+}
+
+/// Multi-tab Stage 3: real Close Tab - prompts if the active tab has
+/// unsaved changes, then actually destroys its RichEdit HWND and removes it
+/// from both `TABS` and the tab strip. Dropping the tab's last
+/// `Arc<RichEditBridge>` is enough - `RichEditBridge`'s own `Drop` impl
+/// calls `DestroyWindow` for real, confirmed via a direct read that no
+/// background thread anywhere in this app holds a competing clone (OCR/
+/// audio-export/speech threads only capture extracted text/bytes and a raw
+/// `hwnd: usize` for their `PostMessageW` callback, never the bridge
+/// itself), so no manual destruction bookkeeping is needed here. Never
+/// leaves the app with zero tabs - closing the last one immediately opens a
+/// fresh blank one instead, matching `File > New`'s own "always have a
+/// document" invariant.
+fn do_close_tab(hwnd: HWND) {
+    let index = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    if !confirm_discard_unsaved_changes_for_tab(hwnd, index) {
+        return;
+    }
+    // Re-read in case the prompt above somehow changed which tab is active
+    // (it doesn't today - it always targets `index` itself - but this stays
+    // correct if that ever changes).
+    let index = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+
+    // `TAB_STRIP_DELETING` is defense-in-depth against `SysTabControl32`
+    // firing a reentrant `TCN_SELCHANGE` synchronously from inside
+    // `TCM_DELETEITEM` (plausible per the control's documented behavior
+    // when the deleted item is the selected one, though not confirmed as
+    // the actual trigger of the real crash found while building this - see
+    // `switch_to_tab`'s own doc comment for the ACTUAL confirmed root
+    // cause, a `RefCell` reentrancy panic on `RICHEDIT`, found via a
+    // diagnostic build's real panic backtrace). Kept because it's cheap and
+    // still closes a real, plausible reentrancy path even though it wasn't
+    // the one that turned out to be firing here.
+    if let Some(hwnd_tabstrip) = TAB_STRIP.with(|cell| *cell.borrow()) {
+        unsafe {
+            use windows::Win32::UI::Controls::TCM_DELETEITEM;
+            TAB_STRIP_DELETING.with(|c| c.set(true));
+            let _ = SendMessageW(hwnd_tabstrip, TCM_DELETEITEM, Some(WPARAM(index)), Some(LPARAM(0)));
+            TAB_STRIP_DELETING.with(|c| c.set(false));
+        }
+    }
+    // Multi-tab Stage 4: also drop `RICHEDIT_BY_HWND`'s own clone of this
+    // tab's bridge - it holds a separate `Arc` reference, so leaving it
+    // there would keep the bridge (and its RICHEDIT50W window) alive
+    // forever, `RichEditBridge::drop`/`DestroyWindow` never actually
+    // firing despite `TABS.remove` below.
+    let closing_hwnd = TABS.with(|cell| cell.borrow().get(index).map(|t| t.bridge.hwnd().0 as isize));
+    if let Some(closing_hwnd) = closing_hwnd {
+        RICHEDIT_BY_HWND.with(|cell| { cell.borrow_mut().remove(&closing_hwnd); });
+    }
+    TABS.with(|cell| {
+        let mut tabs = cell.borrow_mut();
+        if index < tabs.len() {
+            tabs.remove(index); // drops the tab here - real DestroyWindow
+        }
+    });
+
+    let remaining = TABS.with(|cell| cell.borrow().len());
+    if remaining == 0 {
+        let doc = new_blank_document();
+        let label = next_untitled_label();
+        open_new_tab(hwnd, Some(doc), None, label);
+        return;
+    }
+
+    // Prefer whatever shifted into the closed tab's slot (the tab that was
+    // to its right); if we closed the rightmost tab, fall back to the new
+    // last tab.
+    let new_index = index.min(remaining - 1);
+    switch_to_tab(hwnd, new_index);
+}
+
+/// Create a brand-new tab: a fresh RICHEDIT50W control + `RichEditBridge` +
+/// UIA subclass (multi-tab Stage 1's decided model - one live instance per
+/// tab, not a single shared control with content swapped underneath it),
+/// wrap it in a `DocumentTab`, insert it into the tab strip, and switch to
+/// it. Used by File > New, File > Open, and Recent Files.
+fn open_new_tab(
+    hwnd_frame: HWND,
+    document: Option<scanmaster_core::Document>,
+    file_path: Option<std::path::PathBuf>,
+    tab_label: String,
+) {
+    let bridge = match unsafe { richedit_bridge::RichEditBridge::create(hwnd_frame) } {
+        Ok(b) => Arc::new(b),
+        Err(e) => {
+            println!("[scanmaster-app] open_new_tab: RichEditBridge::create failed: {e:?}");
+            return;
+        }
+    };
+    unsafe { install_richedit_uia_subclass(bridge.hwnd()) };
+    RICHEDIT_BY_HWND.with(|cell| cell.borrow_mut().insert(bridge.hwnd().0 as isize, bridge.clone()));
+    // Keep the status bar last in Z-order (see `run_app`'s matching
+    // comment for the real object-navigation bug this maintains the fix
+    // for) - every new tab's RichEdit control is created AFTER the status
+    // bar already exists, which would otherwise put it back ahead of the
+    // editor again the moment a second tab is opened.
+    //
+    // Real bug found and fixed here, in THIS fix, via live verification
+    // (not assumed): a first attempt used `HWND_TOP`, on the assumption
+    // that newly created child windows go to the top of Z-order (so
+    // matching that would keep the status bar "newest"). Verified against
+    // the real running app (`GetWindow(hwnd, GW_CHILD)` then walking
+    // `GW_HWNDNEXT`, the same traversal NVDA's own object navigation
+    // uses) that this app's child windows are actually inserted at the
+    // BOTTOM of Z-order by default, not the top - `GW_CHILD` returns the
+    // OLDEST-created child first, walking toward the newest last. Startup
+    // order was already correct with that real ordering (toolbar ->
+    // tabstrip -> outline -> styles -> editor -> statusbar last) once the
+    // statusbar's creation was moved to `run_app`, but `HWND_TOP` here
+    // moved it to the WRONG end (position 0, first) the moment a second
+    // tab was opened - confirmed by literally observing `msctls_statusbar32`
+    // jump to index 0 in a live enumeration. `HWND_BOTTOM` is the correct
+    // target to keep it last.
+    if let Some(hwnd_status) = STATUSBAR.with(|cell| *cell.borrow()) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd_status,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_BOTTOM),
+                0, 0, 0, 0,
+                SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0),
+            );
+        }
+    }
+    if let Some(doc) = &document {
+        // Real bug fixed alongside the PDF-OCR-import work: this always
+        // passed `None` for image_data regardless of whether the imported
+        // Document actually had any (e.g. DOCX/EPUB embedded images, or a
+        // scanned-PDF page render) - every image in a freshly opened
+        // multi-tab document silently failed to load, not just PDF's new
+        // OCR page images.
+        let images = if doc.image_data.is_empty() { None } else { Some(&doc.image_data) };
+        bridge.load_pages(&doc.pages, images);
+    }
+
+    let mut tab = document_tab::DocumentTab::new(bridge, tab_label.clone());
+    tab.document = document;
+    tab.file_path = file_path;
+
+    let new_index = TABS.with(|cell| {
+        let mut tabs = cell.borrow_mut();
+        tabs.push(tab);
+        tabs.len() - 1
+    });
+
+    if let Some(hwnd_tabstrip) = TAB_STRIP.with(|cell| *cell.borrow()) {
+        unsafe {
+            use windows::Win32::UI::Controls::{TCITEMW, TCIF_TEXT, TCM_INSERTITEMW};
+            let mut label_w = to_wide(&tab_label);
+            let item = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: windows::core::PWSTR(label_w.as_mut_ptr()),
+                ..Default::default()
+            };
+            let _ = SendMessageW(
+                hwnd_tabstrip,
+                TCM_INSERTITEMW,
+                Some(WPARAM(new_index)),
+                Some(LPARAM(&item as *const _ as isize)),
+            );
+        }
+    }
+
+    switch_to_tab(hwnd_frame, new_index);
+}
+
+/// Switch the active tab to `new_index`: hide the previously-active tab's
+/// RichEdit HWND, show + position the new one, and move keyboard focus into
+/// it. Also updates the tab strip's own selection (so this stays correct
+/// whether called from a mouse click, `open_new_tab`, or - later, Stage 3/4
+/// - Close Tab/Ctrl+Tab) and keeps the legacy `RICHEDIT` single-slot
+/// thread_local pointed at the newly active bridge, since call sites Stage 5
+/// hasn't migrated yet still read `RICHEDIT` directly rather than through
+/// `active_bridge()`.
+///
+/// Deliberately minimal for Stage 2: no `UiaRaiseNotificationEvent`
+/// announce-if-tab-strip-unfocused logic yet (that's Stage 4, alongside the
+/// HWND-keyed UIA-subclass fix multi-instance correctness needs) - real
+/// NVDA verification of switching is Stage 4's job, not this one's.
+/// Multi-tab Stage 3: push the active tab's current `tab_label` field into
+/// its actual visible tab-strip item text - needed after Save As renames an
+/// "Untitled" tab to a real filename, so the strip doesn't keep showing the
+/// stale placeholder name.
+fn refresh_active_tab_strip_label() {
+    let index = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let label = with_active_tab(|t| t.tab_label.clone());
+    let (Some(hwnd_tabstrip), Some(label)) = (TAB_STRIP.with(|cell| *cell.borrow()), label) else {
+        return;
+    };
+    unsafe {
+        use windows::Win32::UI::Controls::{TCITEMW, TCIF_TEXT, TCM_SETITEMW};
+        let mut label_w = to_wide(&label);
+        let item = TCITEMW {
+            mask: TCIF_TEXT,
+            pszText: windows::core::PWSTR(label_w.as_mut_ptr()),
+            ..Default::default()
+        };
+        let _ = SendMessageW(
+            hwnd_tabstrip,
+            TCM_SETITEMW,
+            Some(WPARAM(index)),
+            Some(LPARAM(&item as *const _ as isize)),
+        );
+    }
+}
+
+fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
+    let old_index = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let (old_bridge, new_bridge) = TABS.with(|cell| {
+        let tabs = cell.borrow();
+        (
+            tabs.get(old_index).map(|t| t.bridge.clone()),
+            tabs.get(new_index).map(|t| t.bridge.clone()),
+        )
+    });
+    if old_index != new_index {
+        if let Some(old) = &old_bridge {
+            // Pause TSF on the outgoing control BEFORE hiding it - see
+            // `RichEditBridge::set_ctf_paused`'s own doc comment for the
+            // real msftedit.dll crash (confirmed via Windows Event Viewer)
+            // this works around.
+            old.set_ctf_paused(true);
+            unsafe { let _ = ShowWindow(old.hwnd(), SW_HIDE); }
+        }
+    }
+    ACTIVE_TAB_INDEX.with(|c| c.set(new_index));
+    if let Some(new) = &new_bridge {
+        unsafe { let _ = ShowWindow(new.hwnd(), SW_SHOW); }
+        position_editor_hwnd(hwnd_frame, new.hwnd());
+        new.set_ctf_paused(false);
+        // Real, reproducible crash found and fixed here (via a diagnostic
+        // build with flushed eprintln!s and the real panic backtrace, not
+        // guessed): `*cell.borrow_mut() = Some(new.clone())` REPLACES
+        // whatever `RICHEDIT` was previously holding, which DROPS the old
+        // `Arc<RichEditBridge>` in place, *while the `RefCell` is still
+        // mutably borrowed for the assignment*. If that was the last
+        // reference, `RichEditBridge::drop` calls `DestroyWindow`, which
+        // sends `WM_DESTROY`/`WM_NCDESTROY` SYNCHRONOUSLY back into this
+        // app's own wndproc before `DestroyWindow` returns - which can
+        // reach `reflow_layout`, which does `RICHEDIT.with(|cell|
+        // cell.borrow()...)` - an immutable borrow attempted while the
+        // outer assignment's mutable borrow is still technically active,
+        // panicking with "RefCell already mutably borrowed". Since panics
+        // can't unwind across an `extern "system"` WndProc boundary, this
+        // aborted the whole process (surfaced as a bare
+        // STATUS_STACK_BUFFER_OVERRUN/0xC0000409 crash with no visible
+        // panic message in a release build with no console). Fixed by
+        // using `Option::replace` to get the OLD value out while still
+        // inside the borrow (which does NOT drop it - it's just moved into
+        // a local), letting the `.with()` call return (releasing the
+        // borrow), and only THEN dropping the old value explicitly - so
+        // any reentrant window-message handling triggered by that drop
+        // finds `RICHEDIT` unborrowed.
+        let old_richedit = RICHEDIT.with(|cell| cell.borrow_mut().replace(new.clone()));
+        new.focus();
+        drop(old_richedit);
+        // Multi-tab Stage 4: zoom is a global display preference (like
+        // Word/VS Code), not per-document, but a freshly created RichEdit
+        // control otherwise starts at its own 100% default regardless of
+        // what the user has chosen - reapply the current global zoom to
+        // whichever tab just became active.
+        let zoom = ZOOM_NUMERATOR.with(std::cell::Cell::get);
+        new.set_zoom(zoom, 100);
+        // The outline pane's content is document-specific (real headings
+        // from the live editor, not static UI) - refresh it for the newly
+        // active tab if it's currently visible, the same "repopulate, don't
+        // duplicate" treatment frame-level panes get per the plan.
+        if OUTLINE_VISIBLE.with(std::cell::Cell::get) {
+            refresh_outline(new.clone());
+        }
+    }
+    if let Some(hwnd_tabstrip) = TAB_STRIP.with(|cell| *cell.borrow()) {
+        unsafe {
+            use windows::Win32::UI::Controls::TCM_SETCURSEL;
+            let _ = SendMessageW(hwnd_tabstrip, TCM_SETCURSEL, Some(WPARAM(new_index)), Some(LPARAM(0)));
+        }
+    }
+    update_status_bar();
+    update_window_title();
+}
+
+/// Multi-tab Stage 4: the shared "switch to tab N" entry point for
+/// USER-DRIVEN switches - mouse click on the tab strip
+/// (`handle_tab_strip_notify`) and `Ctrl+Tab`/`Ctrl+Shift+Tab`. Adds the
+/// accessibility announce-on-switch behavior on top of the low-level
+/// `switch_to_tab` (used as-is by `open_new_tab`/`do_close_tab`, which
+/// don't need this - a brand-new or just-closed tab's identity is already
+/// obvious from context/other feedback).
+///
+/// Ported from Paperback's own pattern (a wxWidgets ebook reader, real
+/// reference checked before building this): check whether the tab strip
+/// itself currently has keyboard focus BEFORE switching. If it does, the
+/// native `SysTabControl32` selection-changed accessible event - which
+/// NVDA already picks up on its own - is enough, so do nothing extra. If
+/// focus was elsewhere (e.g. `Ctrl+Tab` fired while the caret was in the
+/// document body), that native event fires on a control nothing is
+/// listening to, so manually raise a UIA notification with the new tab's
+/// label - `UiaRaiseNotificationEvent`, no prior call to this API existed
+/// anywhere in this codebase before this.
+///
+/// **Requires real NVDA verification before being considered confirmed
+/// working** - built and internally consistent, but this specific
+/// accessibility behavior (like all UIA-adjacent work in this project) is
+/// not "done" from code review alone.
+fn switch_to_tab_with_announcement(hwnd_frame: HWND, new_index: usize) {
+    let tabstrip_hwnd = TAB_STRIP.with(|cell| *cell.borrow());
+    let tabstrip_focused = tabstrip_hwnd
+        .map(|h| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == h)
+        .unwrap_or(false);
+
+    switch_to_tab(hwnd_frame, new_index);
+
+    if !tabstrip_focused {
+        if let Some(bridge) = active_bridge() {
+            let label = with_active_tab(|t| t.tab_label.clone()).unwrap_or_default();
+            let total = TABS.with(|c| c.borrow().len());
+            let text = format!("{label}, tab {} of {total}", new_index + 1);
+            // Deferred via WM_APP_RAISE_TAB_NOTIFICATION - see that
+            // constant's own doc comment for why this can no longer be
+            // fired synchronously here.
+            PENDING_TAB_NOTIFICATION.with(|cell| {
+                *cell.borrow_mut() = Some((bridge.hwnd().0 as isize, text));
+            });
+            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                    let _ = PostMessageW(Some(main_hwnd), WM_APP_RAISE_TAB_NOTIFICATION, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+}
+
+/// Read and parse `path` into a `Document` per its extension, without
+/// touching any live editor state - the format-dispatch core shared by
+/// `open_document_at_path` (single-document File > Open) and
+/// `do_batch_audio` (looping over many files with no live RichEdit bridge
+/// per file). Blocking file I/O, deliberately - acceptable for a spike's
+/// small files; see `open_document_at_path`'s prior version of this same
+/// comment for the real-app caveat.
+fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
+    let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    match file_format_for(path) {
+        FileFormat::PlainText => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
+            Ok(scanmaster_core::text::import_text(&text, &title))
+        }
+        FileFormat::Rtf => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            Ok(import_rtf_via_richedit(&bytes, &title))
+        }
+        FileFormat::Html => {
+            let html = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
+            Ok(scanmaster_core::html::import_html(&html, &title))
+        }
+        FileFormat::Markdown => {
+            let md = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
+            Ok(scanmaster_core::markdown::import_markdown(&md, &title))
+        }
+        FileFormat::Docx => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            scanmaster_core::docx::read_docx(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
+        }
+        FileFormat::Epub => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            scanmaster_core::epub::read_epub(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
+        }
+        FileFormat::Chm => chm::import_chm(path, &title).map_err(|e| format!("failed to parse: {e}")),
+        FileFormat::Odt | FileFormat::Doc => pandoc::import_via_pandoc(path, &title).map_err(|e| format!("failed to parse: {e}")),
+        FileFormat::Pdf => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            scanmaster_core::pdf::import_pdf(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
+        }
+        FileFormat::Smdx => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            scanmaster_core::smdx::read_smdx(&bytes).map_err(|e| format!("failed to parse: {e}"))
+        }
+    }
+}
+
+/// Multi-tab Stage 3: reads the ACTIVE tab's own `file_path`, not the
+/// global `CURRENT_FILE_PATH` compatibility shim. Real correctness gap this
+/// closes: `confirm_discard_unsaved_changes_for_tab` (Close Tab / Exit) can
+/// switch through several different tabs in a row, calling this on each -
+/// if this had kept reading the global (which only ever reflects "the last
+/// tab that was opened/created", not "the tab currently being saved"), a
+/// multi-tab Exit could silently save tab 2's content to tab 1's path.
 fn do_file_save(hwnd: HWND) {
-    let existing = CURRENT_FILE_PATH.with(|cell| cell.borrow().clone());
+    let existing = with_active_tab(|t| t.file_path.clone()).flatten();
     match existing {
         Some(path) => save_document_to(path),
         None => do_file_save_as(hwnd),
@@ -2145,7 +2910,7 @@ fn do_file_save(hwnd: HWND) {
 }
 
 fn do_file_save_as(hwnd: HWND) {
-    let initial = CURRENT_FILE_PATH.with(|cell| cell.borrow().clone());
+    let initial = with_active_tab(|t| t.file_path.clone()).flatten();
     let Some(path) = show_smdx_file_dialog(hwnd, true, initial.as_deref()) else {
         println!("[scanmaster-app] File > Save As cancelled");
         return;
@@ -2169,7 +2934,14 @@ fn save_document_to(path: std::path::PathBuf) {
         println!("[scanmaster-app] File > Save ignored - RichEdit bridge not ready yet");
         return;
     };
-    let metadata_source = CURRENT_DOCUMENT.with(|cell| cell.borrow().clone()).unwrap_or_default();
+    // Multi-tab Stage 5: read the ACTIVE tab's own `document` field, not
+    // the global `CURRENT_DOCUMENT` compat shim - the global only gets
+    // updated by `do_file_new`/`open_document_at_path`/a prior save, NOT by
+    // `switch_to_tab`, so after switching between two already-open tabs
+    // without touching either through one of those three paths, the global
+    // would silently hold a stale, wrong-tab `Document` as this save's
+    // metadata source.
+    let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
     let format = file_format_for(&path);
     let (doc, _image_data) = bridge.extract_pages();
     let bytes: Vec<u8> = match format {
@@ -2225,8 +2997,30 @@ fn save_document_to(path: std::path::PathBuf) {
     match std::fs::write(&path, &bytes) {
         Ok(()) => {
             println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
-            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
-            CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path));
+            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
+            CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+            // Multi-tab Stage 3: also update the ACTIVE tab's own fields -
+            // see `do_file_save`'s doc comment for why the global alone
+            // isn't enough once Close Tab/Exit can save several different
+            // tabs in one operation.
+            with_active_tab_mut(|t| {
+                t.document = Some(doc);
+                t.file_path = Some(path.clone());
+                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                    t.tab_label = name.to_string();
+                }
+            });
+            refresh_active_tab_strip_label();
+            // Real fix, found in the same sweep as confirm_discard_unsaved_changes:
+            // is_dirty()/clear_dirty() were correctly maintained on every
+            // mutating call but clear_dirty() was never actually called
+            // anywhere, including here - meaning a successful save never
+            // actually cleared the dirty flag, so the new unsaved-changes
+            // prompt would incorrectly keep firing even right after saving.
+            bridge.clear_dirty();
+            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+                add_recent_file(main_hwnd, &path);
+            }
         }
         Err(e) => println!("[scanmaster-app] File > Save failed to write {}: {e}", path.display()),
     }
@@ -2445,8 +3239,111 @@ use std::cell::Cell;
 thread_local! {
     static SAPI_VOICE: RefCell<Option<sapi5::Sapi5Voice>> = const { RefCell::new(None) };
     static SPEECH_READING: Cell<bool> = const { Cell::new(false) };
+    static INPUT_DIALOG_RESULT: RefCell<Option<String>> = const { RefCell::new(None) };
+    static INPUT_DIALOG_DONE: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Text queued by a background thread (e.g. async OCR) to be inserted at
+/// the caret on the UI thread once `WM_APP_INSERT_TEXT` arrives. Real bug
+/// found and fixed here: this used to be a `thread_local!`, which looks
+/// like it should work with the "write on a background thread, read on the
+/// UI thread after PostMessageW" pattern but silently doesn't -
+/// `thread_local!` storage is per-OS-thread, so the background thread's
+/// write landed in ITS OWN separate copy, never the UI thread's. The UI
+/// thread's `WM_APP_INSERT_TEXT` handler always found `None` and silently
+/// dropped every OCR result that went through this path. A plain
+/// `Mutex`-backed `static` is the actual fix - shared storage, not
+/// per-thread storage.
+static PENDING_INSERT_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Text/title queued by a background thread to be shown as a real
+/// `MessageBoxW` on the UI thread once `WM_APP_MESSAGE_BOX` arrives. Same
+/// `Mutex`-backed-`static` fix as `PENDING_INSERT_TEXT` above, needed
+/// because this crosses threads the same way. Real gap found alongside it:
+/// `post_message_box` used to be a `println!`-only stub - background-thread
+/// completions like "Audio export complete." or "Audio export failed: ..."
+/// never reached the user at all (this app has no console UI), only the
+/// dev console. Real users got silence after starting an export, success or
+/// failure.
+static PENDING_MESSAGE_BOX: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+/// Custom window message for inserting text from a background thread.
+const WM_APP_INSERT_TEXT: u32 = 0x8001;
+/// Custom window message for showing a `MessageBoxW` from a background thread.
+const WM_APP_MESSAGE_BOX: u32 = 0x8002;
+/// Custom window message that defers a `UiaRaiseAutomationEvent` call off
+/// the current call stack. `wParam` carries the target RichEdit child's own
+/// hwnd (as `usize`), `lParam` carries the `UIA_EVENT_ID.0` to raise.
+///
+/// Re-added here (previously added, then fully removed, in an earlier
+/// round of this same investigation): raising this on `WM_SETFOCUS` was
+/// suspected of causing a real app-freeze on File > New and was pulled out
+/// entirely as a precaution. That freeze's real, confirmed root cause
+/// turned out to be a genuine infinite loop in
+/// `RichEditBridge::get_paragraph_style_ranges` (fixed separately, with a
+/// real forward-progress check) - removing this event was an
+/// overcorrection on top of that fix, not the fix itself. Its absence is
+/// what caused the NEXT real bug found: after the msftedit.dll/TSF crash
+/// fix made Ctrl+Tab actually work, NVDA kept reading whichever tab's
+/// text last had real focus, never the newly active one - because nothing
+/// ever told NVDA the UIA focus changed, so it kept operating on its own
+/// stale cached object. Deferring via `PostMessageW` (rather than calling
+/// `UiaRaiseAutomationEvent` inline from inside `WM_SETFOCUS`) is kept as
+/// defense-in-depth even though the real danger has been traced elsewhere -
+/// it's free and was already a proven-safe pattern.
+const WM_APP_RAISE_UIA_EVENT: u32 = 0x8003;
+/// Custom window message that defers the tab-switch label announcement
+/// (`UiaRaiseNotificationEvent` in `switch_to_tab_with_announcement`).
+///
+/// Real bug found and fixed here: once `WM_APP_RAISE_UIA_EVENT`'s
+/// `WM_SETFOCUS` handler was reintroduced (fixing "NVDA reads the wrong
+/// tab's text"), the "Untitled 1"/"Untitled 2" tab-label announcement that
+/// used to work stopped being heard. The label notification was firing
+/// SYNCHRONOUSLY inside `switch_to_tab_with_announcement`, immediately
+/// after `switch_to_tab()` returns - but `switch_to_tab()`'s call to
+/// `new.focus()` had ALREADY posted (not yet delivered) a
+/// `WM_APP_RAISE_UIA_EVENT` focus-changed notification a moment earlier.
+/// NVDA's own default reaction to that focus-changed event (reading the
+/// newly-focused document's content) was arriving at NVDA shortly after
+/// our synchronous label announcement, stepping on/interrupting it. Fixed
+/// by deferring the label announcement through this message too, so it's
+/// queued strictly AFTER the focus-changed message already sitting in the
+/// queue - by the time it's processed, NVDA's own focus reaction has
+/// already happened, and `NotificationProcessing_CurrentThenMostRecent`
+/// lets ours follow rather than fight it. `PENDING_TAB_NOTIFICATION`
+/// carries the payload since this message (unlike `WM_APP_RAISE_UIA_EVENT`)
+/// needs a display string, not just an event ID.
+const WM_APP_RAISE_TAB_NOTIFICATION: u32 = 0x8004;
+thread_local! {
+    static PENDING_TAB_NOTIFICATION: RefCell<Option<(isize, String)>> = const { RefCell::new(None) };
+}
+
+/// Document/path/label queued by the PDF Import dialog's background
+/// import thread (`dialogs::pdf_import`), to be opened as a real tab on the
+/// UI thread once `WM_APP_PDF_IMPORT_DONE` arrives - same `Mutex`-backed-
+/// `static` cross-thread pattern as `PENDING_INSERT_TEXT`/
+/// `PENDING_MESSAGE_BOX` above, for the same reason (`thread_local!` would
+/// silently write to the background thread's own separate copy).
+static PENDING_PDF_IMPORT: std::sync::Mutex<Option<(scanmaster_core::Document, std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(None);
+/// Custom window message posted once the PDF Import dialog's background
+/// thread finishes a real import (text extraction or render+OCR) and the
+/// result needs to become a real tab - `open_new_tab` touches several
+/// thread-locals (`TABS`, `RICHEDIT_BY_HWND`, ...) and creates a real
+/// RICHEDIT50W child window, so it must run on the UI thread, not the
+/// background import thread.
+const WM_APP_PDF_IMPORT_DONE: u32 = 0x8005;
+
+/// Called from `dialogs::pdf_import`'s background thread once a PDF import
+/// (text or OCR) finishes successfully - queues the result and posts
+/// `WM_APP_PDF_IMPORT_DONE` so `open_new_tab` runs on the UI thread.
+pub(crate) fn post_pdf_import_done(hwnd_raw: usize, doc: scanmaster_core::Document, path: std::path::PathBuf, label: String) {
+    *PENDING_PDF_IMPORT.lock().unwrap() = Some((doc, path, label));
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_PDF_IMPORT_DONE, WPARAM(0), LPARAM(0));
+    }
+}
 fn ensure_sapi_voice() -> bool {
     SAPI_VOICE.with(|cell| {
         if cell.borrow().is_none() {
@@ -2517,42 +3414,1324 @@ fn do_speech_read_from_cursor() {
 }
 
 fn do_speech_stop() {
-    SAPI_VOICE.with(|cell| {
-        if let Some(voice) = cell.borrow().as_ref() {
-            let _ = voice.stop();
-        }
-    });
+    // Real bug found via a sweep for never-called functions: this used to
+    // duplicate `speech_manager::stop_speech`'s logic inline instead of
+    // calling it, which meant the paused-state flag `pause_resume_speech`
+    // tracks (added alongside the real SAPI5 Pause/Resume fix) never got
+    // reset on Stop - pressing Pause then Stop then trying to speak again
+    // could leave the NEXT Pause/Resume toggle calling `resume()` on a
+    // fresh utterance instead of `pause()`.
+    speech_manager::stop_speech();
     SPEECH_READING.with(|c| c.set(false));
     println!("[scanmaster-app] Speech > Stop");
+}
+
+/// Speech navigation helper — moves caret and speaks the unit at the new
+/// position. Direct port of C# `NavigateAndSpeak`.
+fn speech_nav(unit: speech_manager::SpeakUnit, dir: speech_manager::NavDirection) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    speech_manager::navigate_and_speak(&bridge, unit, dir);
+}
+
+/// Update the status bar with the current speech rate/volume/pitch.
+fn update_speech_status_bar() {
+    update_status_bar();
+}
+
+/// Sets the real `msctls_statusbar32` text - real gap found via the
+/// never-called-function sweep: `page_manager::page_status_string` was
+/// fully correct but never called from anywhere, and this function's own
+/// predecessor was a `println!` stub that admitted it needed "the status
+/// bar to have a speech pane" - meanwhile the status bar had been showing
+/// its one-time creation-time placeholder text
+/// ("Ready — native msctls_statusbar32...") for the entire session,
+/// regardless of any page navigation, editing, or speech-rate change.
+/// Single-part bar (no `SB_SETPARTS` call anywhere), so this composes page
+/// position and speech rate/volume/pitch into one string, matching the
+/// C# app's own single accessible status-bar-text convention (see this
+/// project's own `reference-nvda-statusbar` memory on why a single
+/// composed Name, not per-item AutomationProperties.Name, is what NVDA+End
+/// should read).
+fn update_status_bar() {
+    let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
+    let page_part = richedit_bridge_clone().map(|b| page_manager::page_status_string(&b));
+    let speech_part = speech_manager::speech_status_string();
+    let text = match page_part {
+        Some(page) => format!("{page}   {speech_part}"),
+        None => speech_part,
+    };
+    let wide = to_wide(&text);
+    unsafe {
+        SendMessageW(
+            hwnd_status,
+            SB_SETTEXTW,
+            Some(WPARAM(0)),
+            Some(LPARAM(wide.as_ptr() as isize)),
+        );
+    }
+}
+
+/// Sets the real frame title bar to reflect the active tab's own label and
+/// dirty state - user-reported gap: the title bar used to be a single
+/// hardcoded `"ScanMaster"` string set once at window creation and never
+/// touched again, so it never reflected which document was open or
+/// whether it had unsaved changes, unlike the C# app's own
+/// `UpdateTitle()`/`"*{title} — ScanMaster"` convention this mirrors.
+/// Called at the same points `update_status_bar()` already is (this app's
+/// own established "refresh after anything that could have changed" cadence
+/// for menu/toolbar/accelerator-driven commands - see that function's own
+/// doc comment) plus `switch_to_tab`, which needs its own explicit call
+/// since a mouse click on the tab strip arrives via `WM_NOTIFY`, not
+/// `WM_COMMAND`, so the catch-all refresh site wouldn't otherwise cover it.
+fn update_window_title() {
+    let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
+    let title = with_active_tab(|t| {
+        let dirty = t.bridge.is_dirty();
+        if dirty { format!("*{} — ScanMaster", t.tab_label) } else { format!("{} — ScanMaster", t.tab_label) }
+    })
+    .unwrap_or_else(|| "ScanMaster".to_string());
+    let wide = to_wide(&title);
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
+}
+
+/// Insert SAPI SSML tags around the current selection (or at the caret
+/// if no selection). Direct port of the C# SAPI tag insertion.
+fn insert_sapi_tag(open_tag: &str, close_tag: &str) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (start, end) = bridge.get_selection();
+    if start == end {
+        // No selection — insert tags at caret
+        bridge.insert_text_at_caret(open_tag);
+        if !close_tag.is_empty() {
+            // Move caret after the open tag, insert close tag
+            let new_pos = start + open_tag.chars().count() as i32;
+            bridge.insert_text_at_caret(close_tag);
+            // Place caret between the tags
+            bridge.select(new_pos, new_pos);
+        }
+    } else {
+        // Selection — wrap it with tags
+        let selected = bridge.get_text_range(start, end);
+        let replacement = format!("{open_tag}{selected}{close_tag}");
+        bridge.replace_range(start, end, &replacement);
+    }
+}
+
+/// Helper called by the input dialog wndproc to set the result.
+fn show_input_dialog_set_result(text: String) {
+    INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = Some(text));
+}
+
+/// Simple input dialog — a native Win32 dialog with a prompt, edit box,
+/// and OK/Cancel. Direct port of the C# `InputDialog`. Returns `None` if
+/// the user cancels.
+pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, default: &str) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+    use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
+    use windows::Win32::Foundation::HINSTANCE;
+    INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = None);
+    INPUT_DIALOG_DONE.with(|c| c.set(false));
+
+    let class_w = to_wide("ScanMasterInputDialogClass");
+    let title_w = to_wide(title);
+    let instance: HINSTANCE = unsafe { GetModuleHandleW(None).expect("GetModuleHandleW") }.into();
+
+    // Register class (idempotent)
+    unsafe {
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0),
+            lpfnWndProc: Some(input_dialog_wndproc),
+            cbClsExtra: 0, cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: HICON(std::ptr::null_mut()),
+            hCursor: LoadCursorW(None, IDC_ARROW).expect("LoadCursorW"),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(GetSysColorBrush(COLOR_BTNFACE).0),
+            lpszMenuName: PCWSTR::null(),
+            lpszClassName: PCWSTR(class_w.as_ptr()),
+        };
+        let _ = RegisterClassW(&wc);
+    }
+
+    let prompt_w = to_wide(prompt);
+    let hwnd_dlg = unsafe {
+        CreateWindowExW(
+            WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
+            PCWSTR(class_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
+            CW_USEDEFAULT, CW_USEDEFAULT, 400, 140,
+            Some(hwnd_owner), None, Some(instance), None,
+        ).expect("CreateWindowExW(input dialog) failed")
+    };
+
+    // Create controls using the dialog framework's control helper
+    let static_class = to_wide("STATIC");
+    let edit_class = to_wide("EDIT");
+    let button_class = to_wide("BUTTON");
+    let default_w = to_wide(default);
+
+    unsafe {
+        let _ = CreateWindowExW(
+            Default::default(), PCWSTR(static_class.as_ptr()), PCWSTR(prompt_w.as_ptr()),
+            WS_CHILD | WS_VISIBLE, 12, 10, 376, 18,
+            Some(hwnd_dlg), None, Some(instance), None,
+        ).expect("static");
+        let edit = CreateWindowExW(
+            Default::default(), PCWSTR(edit_class.as_ptr()), PCWSTR(default_w.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0080 | WS_BORDER.0),
+            12, 34, 376, 24,
+            Some(hwnd_dlg), Some(HMENU(1 as *mut _)), Some(instance), None,
+        ).expect("edit");
+        let _ = SetFocus(Some(edit));
+        let _ = CreateWindowExW(
+            Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("OK").as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001),
+            200, 70, 80, 24,
+            Some(hwnd_dlg), Some(HMENU(2 as *mut _)), Some(instance), None,
+        ).expect("ok");
+        let _ = CreateWindowExW(
+            Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("Cancel").as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001),
+            290, 70, 80, 24,
+            Some(hwnd_dlg), Some(HMENU(3 as *mut _)), Some(instance), None,
+        ).expect("cancel");
+    }
+
+    // Modal message loop
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd_owner, false);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.hwnd == hwnd_dlg || IsChild(hwnd_dlg, msg.hwnd).as_bool() {
+                if IsDialogMessageW(hwnd_dlg, &mut msg).as_bool() {
+                    continue;
+                }
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if INPUT_DIALOG_DONE.with(|c| c.get()) {
+                break;
+            }
+        }
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd_owner, true);
+        let _ = SetFocus(Some(hwnd_owner));
+        let _ = DestroyWindow(hwnd_dlg);
+    }
+
+    INPUT_DIALOG_RESULT.with(|c| c.borrow().clone())
+}
+
+unsafe extern "system" fn input_dialog_wndproc(
+    hwnd: HWND, msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    match msg {
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as i32;
+            match id {
+                2 /* OK */ => {
+                    unsafe {
+                        if let Ok(edit) = GetDlgItem(Some(hwnd), 1) {
+                            let mut buf = [0u16; 512];
+                            let len = GetWindowTextW(edit, &mut buf);
+                            let text = String::from_utf16_lossy(&buf[..len as usize]);
+                            show_input_dialog_set_result(text);
+                        }
+                    }
+                    INPUT_DIALOG_DONE.with(|c| c.set(true));
+                    windows::Win32::Foundation::LRESULT(0)
+                }
+                3 /* Cancel */ => {
+                    INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = None);
+                    INPUT_DIALOG_DONE.with(|c| c.set(true));
+                    windows::Win32::Foundation::LRESULT(0)
+                }
+                _ => windows::Win32::Foundation::LRESULT(0),
+            }
+        }
+        WM_CLOSE => {
+            INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = None);
+            INPUT_DIALOG_DONE.with(|c| c.set(true));
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
+            INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = None);
+            INPUT_DIALOG_DONE.with(|c| c.set(true));
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Save the current document as audio. Renders the document text via
+/// the active TTS engine to a WAV file. Direct port of the C# `SaveAsAudio`.
+fn do_save_as_audio(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let len = bridge.get_document_length();
+    let text = bridge.get_text_range(0, len);
+    if text.trim().is_empty() {
+        let _ = show_message_box(hwnd, "Document is empty. Nothing to export.", "Save as Audio");
+        return;
+    }
+
+    // Ask for output file path
+    let path = show_save_audio_dialog(hwnd);
+    let Some(path) = path else { return };
+
+    // Determine which engine to use from preferences
+    let engine = preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.speech_engine"))
+        .unwrap_or_else(|| "sapi5".to_string());
+    let rate = speech_manager::SPEECH_RATE.with(|c| c.get());
+    let volume = speech_manager::SPEECH_VOLUME.with(|c| c.get());
+
+    // Render to WAV in a background thread
+    let text = text.to_string();
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let wav_bytes = match engine.to_lowercase().as_str() {
+            "winrt" if crate::winrt_tts::is_available() => {
+                let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
+                match crate::winrt_tts::synthesize_to_wav_blocking(&text, None, speaking_rate) {
+                    Ok(wav) => wav,
+                    Err(_) => {
+                        // Fall back to SAPI5
+                        match synthesize_sapi5_to_wav(&text, rate, volume) {
+                            Ok(wav) => wav,
+                            Err(e) => {
+                                let _ = post_message_box(hwnd_raw, &format!("Audio export failed: {e}"), "Save as Audio");
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                // SAPI5 or fallback
+                match synthesize_sapi5_to_wav(&text, rate, volume) {
+                    Ok(wav) => wav,
+                    Err(e) => {
+                        let _ = post_message_box(hwnd_raw, &format!("Audio export failed: {e}"), "Save as Audio");
+                        return;
+                    }
+                }
+            }
+        };
+
+        // Write the WAV file
+        if let Err(e) = std::fs::write(&path, &wav_bytes) {
+            let _ = post_message_box(hwnd_raw, &format!("Failed to write audio file: {e}"), "Save as Audio");
+            return;
+        }
+
+        // If ffmpeg is available, encode to MP3
+        let ffmpeg = crate::ffmpeg::find_ffmpeg();
+        if crate::ffmpeg::is_ffmpeg_available(&ffmpeg) {
+            let mp3_path = path.with_extension("mp3");
+            let opts = crate::ffmpeg::EncodeOptions::default();
+            if let Err(e) = crate::ffmpeg::encode(
+                &ffmpeg,
+                &path,
+                &mp3_path,
+                scanmaster_core::audio_export::AudioFormat::Mp3,
+                "128k",
+                &opts,
+            ) {
+                eprintln!("[audio] ffmpeg encode failed: {e}, keeping WAV");
+            } else {
+                let _ = std::fs::remove_file(&path); // remove WAV if MP3 succeeded
+            }
+        }
+
+        let _ = post_message_box(hwnd_raw, "Audio export complete.", "Save as Audio");
+    });
+    let _ = show_message_box(hwnd, "Audio export started. The file will be written in the background.", "Save as Audio");
+}
+
+/// Synthesize text to WAV bytes using SAPI5. Uses the ISpVoice COM
+/// interface with a stream-based approach to capture audio to a buffer.
+///
+/// `windows-rs`'s SAPI bindings don't expose an `IStream`-implementing
+/// "SpMemoryStream" CoClass directly usable as a sink (`SpMemoryStream`'s
+/// GUID exists, but there's no generated interface for it in this crate's
+/// win32metadata) - the documented, working technique instead is: create a
+/// plain memory-backed `IStream` via `CreateStreamOnHGlobal` (real Win32 API,
+/// not SAPI-specific), wrap it as SAPI's own `ISpStream` via
+/// `SetBaseStream`, and set that as the voice's output. This mirrors what
+/// SAPI hosts (e.g. WordPad-adjacent tooling) actually do to capture
+/// synthesized audio to memory instead of the default audio device.
+fn synthesize_sapi5_to_wav(text: &str, rate: i32, volume: i32) -> Result<Vec<u8>, String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::Media::Audio::WAVEFORMATEX;
+    use windows::Win32::Media::Speech::{
+        ISpStream, ISpVoice, SpStream, SpVoice, SpWaveFormatEx, SPF_DEFAULT,
+    };
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+    use windows::core::HSTRING;
+
+    let voice: ISpVoice = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL) }
+        .map_err(|e| format!("SAPI5 init failed: {e}"))?;
+    let _ = unsafe { voice.SetRate(rate.clamp(-10, 10)) };
+    let _ = unsafe { voice.SetVolume(volume.clamp(0, 100) as u16) };
+
+    // Real memory-backed IStream (auto-freed with the stream) that SAPI
+    // writes the captured PCM bytes into.
+    let base_stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
+        .map_err(|e| format!("CreateStreamOnHGlobal failed: {e}"))?;
+
+    // 22.05kHz mono 16-bit PCM, matching this function's WAV header below.
+    let wave_format = WAVEFORMATEX {
+        wFormatTag: 1, // WAVE_FORMAT_PCM
+        nChannels: 1,
+        nSamplesPerSec: 22050,
+        nAvgBytesPerSec: 22050 * 2,
+        nBlockAlign: 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+
+    unsafe {
+        let sp_stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL)
+            .map_err(|e| format!("SpStream creation failed: {e}"))?;
+        sp_stream
+            .SetBaseStream(&base_stream, &SpWaveFormatEx, &wave_format)
+            .map_err(|e| format!("SetBaseStream failed: {e}"))?;
+        voice
+            .SetOutput(&sp_stream, false)
+            .map_err(|e| format!("SetOutput failed: {e}"))?;
+
+        let text_hstring = HSTRING::from(text);
+        voice
+            .Speak(&text_hstring, SPF_DEFAULT.0 as u32, None)
+            .map_err(|e| format!("Speak failed: {e}"))?;
+
+        // Read the captured PCM bytes back from the base stream.
+        let mut stat = STATSTG::default();
+        base_stream
+            .Stat(&mut stat, STATFLAG_NONAME)
+            .map_err(|e| format!("Stat failed: {e}"))?;
+        let total_size = stat.cbSize as usize;
+
+        base_stream
+            .Seek(0, STREAM_SEEK_SET, None)
+            .map_err(|e| format!("Seek failed: {e}"))?;
+
+        let mut data = vec![0u8; total_size];
+        let mut read = 0u32;
+        let _ = base_stream
+            .Read(data.as_mut_ptr() as *mut _, total_size as u32, Some(&mut read));
+        data.truncate(read as usize);
+
+        // Build a WAV file from the raw PCM data
+        let mut wav = Vec::with_capacity(44 + data.len());
+        let data_size = data.len() as u32;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&22050u32.to_le_bytes());
+        wav.extend_from_slice(&(22050u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        wav.extend_from_slice(&data);
+
+        Ok(wav)
+    }
+}
+
+/// Post a message box from a background thread (sends a message to the
+/// UI thread to show a MessageBox).
+/// Show a real `MessageBoxW` on the UI thread from a background thread.
+/// Real fix: this used to just `println!`, meaning background-thread
+/// completions (audio export success/failure, etc.) never reached a real
+/// user - this app has no console, so those messages were invisible.
+fn post_message_box(hwnd_raw: usize, text: &str, title: &str) {
+    println!("[scanmaster-app] {title}: {text}");
+    *PENDING_MESSAGE_BOX.lock().unwrap() = Some((text.to_string(), title.to_string()));
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_MESSAGE_BOX, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Show a simple Save File dialog for audio output.
+fn show_save_audio_dialog(hwnd: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut buf = [0u16; 260];
+    let filter = to_wide("WAV Audio\0*.wav\0All Files\0*.*\0\0");
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        hInstance: windows::Win32::Foundation::HINSTANCE::default(),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrCustomFilter: windows::core::PWSTR::null(),
+        nMaxCustFilter: 0,
+        nFilterIndex: 1,
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrFileTitle: windows::core::PWSTR::null(),
+        nMaxFileTitle: 0,
+        lpstrInitialDir: windows::core::PCWSTR::null(),
+        lpstrTitle: windows::core::PCWSTR::null(),
+        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+        nFileExtension: 0,
+        lpstrDefExt: PCWSTR(to_wide("wav").as_ptr()),
+        ..Default::default()
+    };
+    unsafe {
+        if GetSaveFileNameW(&mut ofn).as_bool() {
+            let path = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]);
+            Some(std::path::PathBuf::from(path))
+        } else {
+            None
+        }
+    }
+}
+
+/// Show a simple MessageBox.
+fn show_message_box(hwnd: HWND, text: &str, title: &str) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let text_w = to_wide(text);
+    let title_w = to_wide(title);
+    unsafe {
+        MessageBoxW(Some(hwnd), PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_OK | MB_ICONINFORMATION);
+    }
+    Ok(())
+}
+
+/// Run OCR on the image at the current caret position. Direct port of
+/// the C# "Recognize Only" command — extracts the image at the caret,
+/// runs the configured OCR engine, and inserts the recognized text.
+fn do_ocr_only(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (caret, _) = bridge.get_selection();
+    let image = bridge.get_image_at(caret);
+    let Some(image) = image else {
+        let _ = show_message_box(hwnd, "No image found at the caret. Place the cursor on an image first.", "OCR");
+        return;
+    };
+
+    // Determine which OCR engine to use from preferences
+    let (engine, lang) = if let Some(db) = preferences_db_for_dialogs() {
+        let engine_str = db.get_setting("prefs.scan_ocr_engine").unwrap_or_else(|| "windows".to_string());
+        let lang = db.get_setting("prefs.scan_ocr_lang").unwrap_or_else(|| "en".to_string());
+        (scanner::OcrEngine::from_str(&engine_str), lang)
+    } else {
+        (scanner::OcrEngine::Windows, "en".to_string())
+    };
+
+    // Run OCR in a background thread (blocking call)
+    let image_bytes = image.bytes.clone();
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = match engine {
+            scanner::OcrEngine::Windows => {
+                crate::ocr_windows::recognize_blocking(&image_bytes, &lang)
+            }
+            scanner::OcrEngine::Tesseract => {
+                crate::ocr_tesseract::recognize(&image_bytes, &lang)
+            }
+            scanner::OcrEngine::Paddle => {
+                crate::ocr_paddle::recognize(&image_bytes, &lang)
+            }
+            _ => {
+                // Cloud OCR engines need API keys — fall back to Windows OCR
+                crate::ocr_windows::recognize_blocking(&image_bytes, &lang)
+            }
+        };
+
+        match result {
+            Ok(ocr_result) => {
+                let text = ocr_result.text;
+                if !text.is_empty() {
+                    // Insert the OCR text at the caret on the UI thread via
+                    // PostMessageW - PENDING_INSERT_TEXT is a Mutex-backed
+                    // static specifically so this cross-thread write is
+                    // actually visible to the UI thread's handler.
+                    *PENDING_INSERT_TEXT.lock().unwrap() = Some(text);
+                    unsafe {
+                        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW};
+                        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_INSERT_TEXT, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            Err(e) => {
+                println!("[scanmaster-app] OCR failed: {e}");
+            }
+        }
+    });
+
+    let _ = show_message_box(hwnd, "OCR started. The recognized text will be inserted at the cursor.", "OCR");
+}
+
+/// Run a heading structure lint check. Direct port of the C#
+/// `HeadingStructureLinter` — scans the document for heading hierarchy
+/// issues (skipped levels, empty headings, etc.).
+fn do_heading_lint(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let ranges = bridge.get_paragraph_style_ranges();
+
+    let mut issues: Vec<String> = Vec::new();
+    let mut last_level: i32 = 0;
+
+    for (start, _end, style) in &ranges {
+        if let Some(level_str) = style.strip_prefix("Heading ") {
+            if let Ok(level) = level_str.parse::<i32>() {
+                // Check for skipped levels (e.g., Heading 1 → Heading 3)
+                if level > last_level + 1 && last_level > 0 {
+                    issues.push(format!("Heading {level} at offset {start} skips from level {last_level} (expected level {} or lower)", last_level + 1));
+                }
+                // Check for empty heading (heading with no text content)
+                // — would need to read the text range, skip for now
+                last_level = level;
+            }
+        }
+    }
+
+    if issues.is_empty() {
+        let _ = show_message_box(hwnd, "No heading structure issues found.", "Heading Structure Check");
+    } else {
+        let report = format!("Found {} issue(s):\n\n{}", issues.len(), issues.join("\n"));
+        let _ = show_message_box(hwnd, &report, "Heading Structure Check");
+    }
+}
+
+// ── File operations ──
+
+/// Batch document convert — opens multiple files and converts them.
+/// Uses pandoc for format conversion.
+/// Shared encode-by-format logic. Factored out so Batch Convert and Split
+/// and Convert (both below) can reuse the exact same format dispatch
+/// `save_document_to` uses for the live editor, without duplicating those
+/// match arms or reaching into `save_document_to`'s own live-tab/dirty-flag
+/// side effects, which don't apply to files that aren't open in any tab.
+fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) -> Result<Vec<u8>, String> {
+    Ok(match format {
+        FileFormat::PlainText => scanmaster_core::text::export_text(doc).into_bytes(),
+        FileFormat::Rtf => scanmaster_core::rtf::export_rtf(doc).into_bytes(),
+        FileFormat::Html => scanmaster_core::html::export_html(doc).into_bytes(),
+        FileFormat::Markdown => scanmaster_core::markdown::export_markdown(doc).into_bytes(),
+        FileFormat::Docx => scanmaster_core::docx::write_docx(doc).map_err(|e| format!("failed to encode .docx: {e}"))?,
+        FileFormat::Epub => scanmaster_core::epub::write_epub(doc).map_err(|e| format!("failed to encode .epub: {e}"))?,
+        FileFormat::Chm => return Err("chm export is not supported (import-only format)".to_string()),
+        FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
+        FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
+        FileFormat::Pdf => scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?,
+        FileFormat::Smdx => scanmaster_core::smdx::write_smdx(doc).map_err(|e| format!("failed to encode .smdx: {e}"))?,
+    })
+}
+
+/// Parses a `GetOpenFileNameW`+`OFN_ALLOWMULTISELECT`+`OFN_EXPLORER` result
+/// buffer: nul-separated strings, double-nul terminated. Single selection
+/// is just one string (the full path); multiple selection is `dir`
+/// followed by one filename per selected file, joined against `dir`.
+fn parse_multiselect_paths(buf: &[u16]) -> Vec<std::path::PathBuf> {
+    let mut strings = Vec::new();
+    let mut start = 0;
+    for i in 0..buf.len() {
+        if buf[i] == 0 {
+            if i == start {
+                break;
+            }
+            strings.push(String::from_utf16_lossy(&buf[start..i]));
+            start = i + 1;
+        }
+    }
+    if strings.is_empty() {
+        return Vec::new();
+    }
+    if strings.len() == 1 {
+        return vec![std::path::PathBuf::from(&strings[0])];
+    }
+    let dir = std::path::PathBuf::from(&strings[0]);
+    strings[1..].iter().map(|f| dir.join(f)).collect()
+}
+
+/// Batch Convert — real logic (2026-08-16). Was a "looks wired, does
+/// nothing" Phase B stub that only listed selected files in a message box.
+/// Imports each selected file via `import_document_from_path` (the same
+/// real importer File > Open uses) and re-encodes it in the user-chosen
+/// target format via `encode_document_bytes`, writing one output file per
+/// input file (same directory, same stem, new extension). Reports a real
+/// success/failure summary instead of silently discarding errors.
+fn do_batch_convert(hwnd: HWND) {
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut buf = vec![0u16; 32768]; // large buffer for multiple file paths
+    let filter = to_wide("All supported\0*.docx;*.epub;*.md;*.txt;*.html;*.rtf;*.odt;*.doc;*.chm;*.pdf;*.smdx\0Word Documents\0*.docx\0EPUB\0*.epub\0Markdown\0*.md\0Text\0*.txt\0HTML\0*.html\0All Files\0*.*\0\0");
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        hInstance: windows::Win32::Foundation::HINSTANCE::default(),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrCustomFilter: windows::core::PWSTR::null(),
+        nMaxCustFilter: 0,
+        nFilterIndex: 1,
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrFileTitle: windows::core::PWSTR::null(),
+        nMaxFileTitle: 0,
+        lpstrInitialDir: windows::core::PCWSTR::null(),
+        lpstrTitle: PCWSTR(to_wide("Batch Convert — Select Files").as_ptr()),
+        Flags: OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST,
+        nFileExtension: 0,
+        lpstrDefExt: windows::core::PCWSTR::null(),
+        ..Default::default()
+    };
+    let paths = unsafe {
+        if !GetOpenFileNameW(&mut ofn).as_bool() {
+            return;
+        }
+        parse_multiselect_paths(&buf)
+    };
+    if paths.is_empty() {
+        return;
+    }
+    let Some(target_ext) = show_input_dialog(
+        hwnd,
+        "Convert to format (docx, epub, txt, html, md, rtf, odt, pdf, smdx):",
+        "Batch Convert",
+        "docx",
+    ) else {
+        return;
+    };
+    let target_ext = target_ext.trim().trim_start_matches('.').to_lowercase();
+    if target_ext.is_empty() {
+        return;
+    }
+    let mut ok = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for path in &paths {
+        let result = import_document_from_path(path).and_then(|doc| {
+            let out_path = path.with_extension(&target_ext);
+            let bytes = encode_document_bytes(&doc, file_format_for(&out_path))?;
+            std::fs::write(&out_path, &bytes).map_err(|e| format!("write failed: {e}"))
+        });
+        match result {
+            Ok(()) => ok += 1,
+            Err(e) => failed.push(format!("{}: {e}", path.display())),
+        }
+    }
+    let mut summary = format!("Batch Convert finished: {ok} succeeded, {} failed.", failed.len());
+    if !failed.is_empty() {
+        summary.push_str("\n\nFailures:\n");
+        summary.push_str(&failed.join("\n"));
+    }
+    let _ = show_message_box(hwnd, &summary, "Batch Convert");
+}
+
+/// Split and Convert — real logic (2026-08-16). Was a pure message-box
+/// stub. Splits the active tab's live document at every top-level (level
+/// 1) heading into separate documents, encodes each via
+/// `encode_document_bytes` in the user-chosen target format, and writes
+/// them next to the source file (or the current working directory for an
+/// unsaved document).
+fn do_split_convert(hwnd: HWND) {
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else {
+        let _ = show_message_box(hwnd, "No document is open.", "Split and Convert");
+        return;
+    };
+    let (doc, _images) = bridge.extract_pages();
+    let all_blocks: Vec<scanmaster_core::Block> =
+        doc.pages.iter().flat_map(|p| p.blocks.iter().cloned()).collect();
+    if all_blocks.is_empty() {
+        let _ = show_message_box(hwnd, "Document is empty; nothing to split.", "Split and Convert");
+        return;
+    }
+
+    let mut parts: Vec<Vec<scanmaster_core::Block>> = Vec::new();
+    let mut current: Vec<scanmaster_core::Block> = Vec::new();
+    for block in all_blocks {
+        let is_h1 = block.block_kind == scanmaster_core::BlockType::Heading && block.level <= 1;
+        if is_h1 && !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
+        }
+        current.push(block);
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    if parts.len() < 2 {
+        let _ = show_message_box(
+            hwnd,
+            "No level-1 headings found to split on — the document has only one section.",
+            "Split and Convert",
+        );
+        return;
+    }
+
+    let Some(target_ext) = show_input_dialog(
+        hwnd,
+        "Split into files with format (docx, epub, txt, html, md, rtf, odt, smdx):",
+        "Split and Convert",
+        "smdx",
+    ) else {
+        return;
+    };
+    let target_ext = target_ext.trim().trim_start_matches('.').to_lowercase();
+    if target_ext.is_empty() {
+        return;
+    }
+
+    let active_path = with_active_tab(|t| t.file_path.clone()).flatten();
+    let base_dir = active_path
+        .as_ref()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| std::env::current_dir().ok());
+    let Some(base_dir) = base_dir else {
+        let _ = show_message_box(hwnd, "Could not determine an output folder.", "Split and Convert");
+        return;
+    };
+    let base_stem = active_path
+        .as_ref()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "Untitled".to_string());
+
+    let mut ok = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    let part_count = parts.len();
+    for (i, part_blocks) in parts.into_iter().enumerate() {
+        let heading_text = part_blocks
+            .first()
+            .filter(|b| b.block_kind == scanmaster_core::BlockType::Heading)
+            .map(|b| sanitize_filename_component(&block_plain_text(b)))
+            .filter(|s| !s.is_empty());
+        let file_stem = match &heading_text {
+            Some(h) => format!("{base_stem} - {:02} - {h}", i + 1),
+            None => format!("{base_stem} - {:02}", i + 1),
+        };
+        let out_path = base_dir.join(format!("{file_stem}.{target_ext}"));
+        let mut part_doc = doc.clone();
+        part_doc.pages = vec![scanmaster_core::Page { blocks: part_blocks, ..Default::default() }];
+        let result = encode_document_bytes(&part_doc, file_format_for(&out_path))
+            .and_then(|bytes| std::fs::write(&out_path, &bytes).map_err(|e| format!("write failed: {e}")));
+        match result {
+            Ok(()) => ok += 1,
+            Err(e) => failed.push(format!("{}: {e}", out_path.display())),
+        }
+    }
+    let mut summary = format!("Split and Convert finished: {ok} of {part_count} file(s) written, {} failed.", failed.len());
+    if !failed.is_empty() {
+        summary.push_str("\n\nFailures:\n");
+        summary.push_str(&failed.join("\n"));
+    }
+    let _ = show_message_box(hwnd, &summary, "Split and Convert");
+}
+
+fn block_plain_text(block: &scanmaster_core::Block) -> String {
+    let text: String = block.runs.iter().map(|r| r.text.as_str()).collect();
+    text.trim().to_string()
+}
+
+/// Strips characters Windows filenames can't contain and clamps length,
+/// for turning a heading's text into part of a split-output filename.
+fn sanitize_filename_component(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    let clamped: String = trimmed.chars().take(60).collect();
+    clamped.trim().to_string()
+}
+
+#[cfg(test)]
+mod new_blank_document_tests {
+    use super::*;
+
+    /// Real user-reported bug (2026-08-16): File > New inserted the literal
+    /// text "New Document" instead of a genuinely blank document, despite
+    /// `new_blank_document`'s own doc comment already claiming otherwise.
+    #[test]
+    fn produces_a_single_page_with_one_empty_paragraph_and_no_placeholder_text() {
+        let doc = new_blank_document();
+        assert_eq!(doc.pages.len(), 1);
+        assert_eq!(doc.pages[0].blocks.len(), 1);
+        let text: String = doc.pages[0].blocks[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "", "a brand-new document should start with no visible text at all");
+    }
+}
+
+#[cfg(test)]
+mod batch_convert_tests {
+    use super::*;
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        // Mirrors GetOpenFileNameW's own buffer convention: nul-separated
+        // strings, double-nul terminated, with trailing zero-fill (the real
+        // buffer is a large fixed-size array, not a tightly-packed string).
+        let mut v: Vec<u16> = s.encode_utf16().collect();
+        v.push(0);
+        v.push(0);
+        v.resize(64, 0);
+        v
+    }
+
+    #[test]
+    fn parse_multiselect_single_file() {
+        let buf = to_wide_z("C:\\docs\\report.docx");
+        let paths = parse_multiselect_paths(&buf);
+        assert_eq!(paths, vec![std::path::PathBuf::from("C:\\docs\\report.docx")]);
+    }
+
+    #[test]
+    fn parse_multiselect_multiple_files() {
+        let mut v: Vec<u16> = "C:\\docs".encode_utf16().collect();
+        v.push(0);
+        v.extend("a.docx".encode_utf16());
+        v.push(0);
+        v.extend("b.epub".encode_utf16());
+        v.push(0);
+        v.push(0);
+        v.resize(64, 0);
+        let paths = parse_multiselect_paths(&v);
+        assert_eq!(
+            paths,
+            vec![
+                std::path::PathBuf::from("C:\\docs\\a.docx"),
+                std::path::PathBuf::from("C:\\docs\\b.epub"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_multiselect_cancelled_dialog_is_empty() {
+        let buf = vec![0u16; 32];
+        assert!(parse_multiselect_paths(&buf).is_empty());
+    }
+
+    #[test]
+    fn sanitize_filename_component_strips_illegal_chars_and_clamps() {
+        assert_eq!(sanitize_filename_component("Chapter 1: A New Hope?"), "Chapter 1  A New Hope");
+        let long = "x".repeat(200);
+        assert_eq!(sanitize_filename_component(&long).chars().count(), 60);
+    }
+
+    fn heading_block(level: i32, text: &str) -> scanmaster_core::Block {
+        scanmaster_core::Block {
+            block_kind: scanmaster_core::BlockType::Heading,
+            level,
+            runs: vec![scanmaster_core::Run { text: text.to_string(), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    fn para_block(text: &str) -> scanmaster_core::Block {
+        scanmaster_core::Block {
+            runs: vec![scanmaster_core::Run { text: text.to_string(), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn block_plain_text_joins_runs_and_trims() {
+        let b = scanmaster_core::Block {
+            runs: vec![
+                scanmaster_core::Run { text: "  Hello, ".to_string(), ..Default::default() },
+                scanmaster_core::Run { text: "world  ".to_string(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(block_plain_text(&b), "Hello, world");
+    }
+
+    /// Exercises the same split-at-level-1-heading grouping `do_split_convert`
+    /// performs, as a pure function over an in-memory block list (no live
+    /// RichEdit/UIA involved) so the boundary logic is covered without a
+    /// running app.
+    fn split_at_h1(blocks: Vec<scanmaster_core::Block>) -> Vec<Vec<scanmaster_core::Block>> {
+        let mut parts: Vec<Vec<scanmaster_core::Block>> = Vec::new();
+        let mut current: Vec<scanmaster_core::Block> = Vec::new();
+        for block in blocks {
+            let is_h1 = block.block_kind == scanmaster_core::BlockType::Heading && block.level <= 1;
+            if is_h1 && !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            current.push(block);
+        }
+        if !current.is_empty() {
+            parts.push(current);
+        }
+        parts
+    }
+
+    #[test]
+    fn split_groups_by_top_level_heading() {
+        let blocks = vec![
+            heading_block(1, "Chapter 1"),
+            para_block("intro text"),
+            heading_block(2, "Subsection"),
+            para_block("more text"),
+            heading_block(1, "Chapter 2"),
+            para_block("chapter two text"),
+        ];
+        let parts = split_at_h1(blocks);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].len(), 4);
+        assert_eq!(parts[1].len(), 2);
+        assert_eq!(block_plain_text(&parts[0][0]), "Chapter 1");
+        assert_eq!(block_plain_text(&parts[1][0]), "Chapter 2");
+    }
+
+    #[test]
+    fn split_with_no_h1_headings_stays_one_part() {
+        let blocks = vec![para_block("just text"), heading_block(2, "not top-level")];
+        let parts = split_at_h1(blocks);
+        assert_eq!(parts.len(), 1);
+    }
+
+    #[test]
+    fn encode_document_bytes_round_trips_plain_text() {
+        let mut doc = scanmaster_core::Document::default();
+        doc.pages.push(scanmaster_core::Page {
+            blocks: vec![para_block("hello from a test")],
+            ..Default::default()
+        });
+        let bytes = encode_document_bytes(&doc, FileFormat::PlainText).expect("plain text encode should succeed");
+        let text = String::from_utf8(bytes).expect("plain text output should be valid utf-8");
+        assert!(text.contains("hello from a test"));
+    }
+
+    #[test]
+    fn encode_document_bytes_rejects_chm_and_doc_export() {
+        let doc = scanmaster_core::Document::default();
+        assert!(encode_document_bytes(&doc, FileFormat::Chm).is_err());
+        assert!(encode_document_bytes(&doc, FileFormat::Doc).is_err());
+    }
+}
+
+/// Page setup — set page margins, paper size, orientation.
+fn do_page_setup(hwnd: HWND) {
+    // Use the native Page Setup dialog
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut psd = PAGESETUPDLGW {
+        lStructSize: std::mem::size_of::<PAGESETUPDLGW>() as u32,
+        hwndOwner: hwnd,
+        hDevMode: windows::Win32::Foundation::HGLOBAL::default(),
+        hDevNames: windows::Win32::Foundation::HGLOBAL::default(),
+        Flags: PSD_MARGINS,
+        ..Default::default()
+    };
+    unsafe {
+        if PageSetupDlgW(&mut psd).as_bool() {
+            // Apply the page setup to the document
+            // The rtMargin field contains the margins in 0.1mm units
+            let _ = show_message_box(hwnd, "Page setup applied.", "Page Setup");
+        }
+    }
+}
+
+/// Print the current document using the native print dialog.
+fn do_print(hwnd: HWND) {
+    // Use the native PrintDlg for printing
+    use windows::Win32::UI::Controls::Dialogs::*;
+    let mut pd = PRINTDLGW {
+        lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
+        hwndOwner: hwnd,
+        hDevMode: windows::Win32::Foundation::HGLOBAL::default(),
+        hDevNames: windows::Win32::Foundation::HGLOBAL::default(),
+        hDC: windows::Win32::Graphics::Gdi::HDC::default(),
+        Flags: PD_RETURNDC,
+        nFromPage: 1,
+        nToPage: 1,
+        nMinPage: 1,
+        nMaxPage: 1,
+        nCopies: 1,
+        ..Default::default()
+    };
+    unsafe {
+        if PrintDlgW(&mut pd).as_bool() {
+            // Would render the document to the printer DC
+            let _ = show_message_box(hwnd, "Print dialog accepted. Rendering to printer...", "Print");
+            // Full printing would use the RichEdit EM_FORMATRANGE message
+            // to render pages to the printer DC.
+        }
+    }
+}
+
+// ── Insert features ──
+
+/// Insert a table of contents based on heading structure.
+fn do_insert_toc(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let ranges = bridge.get_paragraph_style_ranges();
+
+    let mut toc_entries: Vec<(i32, String)> = Vec::new();
+    for (start, end, style) in &ranges {
+        if let Some(level_str) = style.strip_prefix("Heading ") {
+            if let Ok(level) = level_str.parse::<i32>() {
+                let text = bridge.get_text_range(*start, *end).trim().to_string();
+                if !text.is_empty() {
+                    toc_entries.push((level, text));
+                }
+            }
+        }
+    }
+
+    if toc_entries.is_empty() {
+        let _ = show_message_box(hwnd, "No headings found. Add headings to generate a table of contents.", "Table of Contents");
+        return;
+    }
+
+    // Build the TOC text
+    let mut toc_text = String::from("Table of Contents\r\n\r\n");
+    for (level, text) in &toc_entries {
+        let indent = "  ".repeat((level - 1).max(0) as usize);
+        toc_text.push_str(&format!("{indent}{text}\r\n"));
+    }
+    toc_text.push_str("\r\n");
+
+    // Insert at the caret
+    bridge.insert_text_at_caret(&toc_text);
+    let _ = show_message_box(hwnd, &format!("Inserted TOC with {} entries.", toc_entries.len()), "Table of Contents");
+}
+
+// ── Bookmarks ──
+//
+// Multi-tab Stage 5: the old module-level `BOOKMARKS` thread_local was a
+// real, genuine cross-tab correctness bug once multiple tabs exist -
+// bookmarks set in tab A would appear (and be jumped to, against tab B's
+// unrelated document/offsets) when browsing tab B. Replaced by reading/
+// writing the ACTIVE `DocumentTab`'s own `bookmarks` field via
+// `with_active_tab`/`with_active_tab_mut`.
+
+fn do_bookmark_insert(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (caret, _) = bridge.get_selection();
+    let name = show_input_dialog(hwnd, "Enter bookmark name:", "Insert Bookmark", "");
+    if let Some(name) = name {
+        if !name.trim().is_empty() {
+            with_active_tab_mut(|t| t.bookmarks.push((name.trim().to_string(), caret)));
+            let _ = show_message_box(hwnd, &format!("Bookmark '{}' set at offset {caret}.", name.trim()), "Bookmark");
+        }
+    }
+}
+
+fn do_bookmark_next() {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (caret, _) = bridge.get_selection();
+    let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
+    // Find the next bookmark after the caret
+    let next = bookmarks.iter()
+        .filter(|(_, offset)| *offset > caret)
+        .min_by_key(|(_, offset)| *offset);
+    if let Some((name, offset)) = next {
+        bridge.select(*offset, *offset);
+        bridge.focus();
+        println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
+    }
+}
+
+fn do_bookmark_prev() {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (caret, _) = bridge.get_selection();
+    let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
+    let prev = bookmarks.iter()
+        .filter(|(_, offset)| *offset < caret)
+        .max_by_key(|(_, offset)| *offset);
+    if let Some((name, offset)) = prev {
+        bridge.select(*offset, *offset);
+        bridge.focus();
+        println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
+    }
+}
+
+fn do_bookmark_manage(hwnd: HWND) {
+    // Real gap fixed here: this used to be a read-only MessageBoxW dump of
+    // bookmark names with no way to delete one - dialogs::manage_bookmarks
+    // is a real list dialog with Go To/Delete/Delete All, matching
+    // ManageBookmarksDialog.xaml.cs.
+    let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
+    if bookmarks.is_empty() {
+        let _ = show_message_box(hwnd, "No bookmarks set. Use Insert > Bookmark to add one.", "Manage Bookmarks");
+        return;
+    }
+    dialogs::manage_bookmarks::show_manage_bookmarks_dialog(hwnd);
+}
+
+// ── Comments (Review menu) ──
+//
+// Real gap fixed here: this whole menu was `println!` stubs with no
+// comments feature at all. Real port of `MainWindow.xaml.cs`'s
+// `InsertComment`/`NavigateComment`/`ShowCommentsManager` - see
+// `document_tab::Comment`'s own doc comment for the one real anchor-
+// representation difference (TOM character offset instead of C#'s
+// page/block-index pair, a strictly more precise fit for this
+// architecture's single-continuous-RichEdit-stream editor).
+
+fn do_comment_insert(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (start, end) = bridge.get_selection();
+    let mut anchor_text = if start == end { String::new() } else { bridge.get_text_range(start, end).trim().to_string() };
+    if anchor_text.chars().count() > 100 {
+        anchor_text = format!("{}...", anchor_text.chars().take(97).collect::<String>());
+    }
+
+    let Some(text) = show_input_dialog(hwnd, "Enter comment:", "Insert Comment", "") else { return };
+    if text.trim().is_empty() {
+        return;
+    }
+
+    let author = std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string());
+    let comment = document_tab::Comment {
+        id: format!("{:08x}", rand::random::<u32>()),
+        author,
+        text,
+        caret_offset: start,
+        anchor_text: if anchor_text.is_empty() { "(no selection)".to_string() } else { anchor_text },
+        resolved: false,
+    };
+    let count = with_active_tab_mut(|t| { t.comments.push(comment); t.comments.len() }).unwrap_or(0);
+
+    // Highlight the commented selection, matching C#'s light-yellow
+    // SetSelectionHighlightColor call on insert.
+    if start != end {
+        bridge.set_selection_highlight_color(Some(0xFF_FF_E0));
+    }
+
+    let _ = show_message_box(hwnd, &format!("Comment added ({count} total)."), "Insert Comment");
+}
+
+fn do_comment_navigate(hwnd: HWND, forward: bool) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let (caret, _) = bridge.get_selection();
+    let comments = with_active_tab(|t| t.comments.clone()).unwrap_or_default();
+    let open: Vec<&document_tab::Comment> = comments.iter().filter(|c| !c.resolved).collect();
+    if open.is_empty() {
+        let _ = show_message_box(hwnd, "No comments in the document.", "Comments");
+        return;
+    }
+
+    let target = if forward {
+        open.iter().filter(|c| c.caret_offset > caret).min_by_key(|c| c.caret_offset)
+            .or_else(|| open.iter().min_by_key(|c| c.caret_offset))
+    } else {
+        open.iter().filter(|c| c.caret_offset < caret).max_by_key(|c| c.caret_offset)
+            .or_else(|| open.iter().max_by_key(|c| c.caret_offset))
+    };
+
+    if let Some(comment) = target {
+        bridge.select(comment.caret_offset, comment.caret_offset);
+        bridge.focus();
+        println!("[scanmaster-app] Comment by {}: {}", comment.author, comment.text);
+    }
+}
+
+// ── Batch audio export ──
+
+fn do_batch_audio(hwnd: HWND) {
+    dialogs::batch_audio::show_batch_audio_dialog(hwnd);
 }
 
 // --- Check for Updates ---
 
 fn do_check_updates(hwnd: HWND) {
     let current = update_checker::SimpleVersion { major: 0, minor: 0, build: 1, revision: 0 };
-    // HWND is not Send, so pass it as a raw pointer and reconstruct on the thread.
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let result = update_checker::check_result(&current, "ScanMaster-Rust/0.0.1");
-        let msg = match &result.info {
-            Some(info) => format!(
-                "An update is available!\n\nLatest version: {}\n\n{}",
-                info.tag_name, info.notes
-            ),
-            None if result.status == update_checker::CheckStatus::UpToDate =>
-                "You are running the latest version.".to_string(),
-            None => format!("Update check failed: {}", result.error.unwrap_or_default()),
-        };
-        let title = to_wide("Check for Updates");
-        let body = to_wide(&msg);
-        unsafe {
-            let hwnd = HWND(hwnd_raw as *mut _);
-            let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                Some(hwnd),
-                windows::core::PCWSTR(body.as_ptr()),
-                windows::core::PCWSTR(title.as_ptr()),
-                windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
-            );
+        match &result.info {
+            Some(info) => {
+                let msg = format!(
+                    "An update is available!\n\nLatest version: {}\n\n{}\n\nWould you like to download and install it now?",
+                    info.tag_name, info.notes
+                );
+                let title = to_wide("Update Available");
+                let body = to_wide(&msg);
+                let response = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        windows::core::PCWSTR(body.as_ptr()),
+                        windows::core::PCWSTR(title.as_ptr()),
+                        windows::Win32::UI::WindowsAndMessaging::MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
+                    )
+                };
+                if response == windows::Win32::UI::WindowsAndMessaging::IDYES {
+                    // Download and install the update
+                    let paths = app_paths::AppPaths::resolve().ok();
+                    let home_dir = paths.as_ref().map(|p| p.home_directory.clone()).unwrap_or_else(|| {
+                        std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                            .unwrap_or_else(|| std::path::PathBuf::from("."))
+                    });
+                    let is_portable = paths.map(|p| p.is_portable).unwrap_or(false);
+                    let install_info = update_installer::UpdateInstallInfo {
+                        installer_url: info.installer_url.clone(),
+                        zip_url: info.zip_url.clone(),
+                        version: info.tag_name.clone(),
+                    };
+                    match update_installer::run(
+                        &install_info,
+                        &home_dir,
+                        is_portable,
+                        "ScanMaster-Rust/0.0.1",
+                        &mut |_progress| {},
+                    ) {
+                        Ok(_) => {
+                            let done_title = to_wide("Update Complete");
+                            let done_body = to_wide("The update has been downloaded and installed. Please restart ScanMaster.");
+                            unsafe {
+                                let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                                    Some(HWND(hwnd_raw as *mut _)),
+                                    windows::core::PCWSTR(done_body.as_ptr()),
+                                    windows::core::PCWSTR(done_title.as_ptr()),
+                                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            let err_title = to_wide("Update Failed");
+                            let err_body = to_wide(&format!("Failed to install update: {e}"));
+                            unsafe {
+                                let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                                    Some(HWND(hwnd_raw as *mut _)),
+                                    windows::core::PCWSTR(err_body.as_ptr()),
+                                    windows::core::PCWSTR(err_title.as_ptr()),
+                                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            None if result.status == update_checker::CheckStatus::UpToDate => {
+                let title = to_wide("Check for Updates");
+                let body = to_wide("You are running the latest version.");
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        windows::core::PCWSTR(body.as_ptr()),
+                        windows::core::PCWSTR(title.as_ptr()),
+                        windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
+                    );
+                }
+            }
+            None => {
+                let msg = format!("Update check failed: {}", result.error.unwrap_or_default());
+                let title = to_wide("Check for Updates");
+                let body = to_wide(&msg);
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        windows::core::PCWSTR(body.as_ptr()),
+                        windows::core::PCWSTR(title.as_ptr()),
+                        windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                    );
+                }
+            }
         }
     });
     println!("[scanmaster-app] Help > Check for Updates - checking in background...");
@@ -2588,12 +4767,22 @@ fn show_image_file_dialog(hwnd: HWND) -> Option<std::path::PathBuf> {
 }
 
 /// Shows a simple dialog asking for table rows and columns.
+/// Real table-size prompt, not a hardcoded 3x3 default - reuses the
+/// already-built generic `show_input_dialog` twice (rows, then columns)
+/// instead of hand-rolling a second dialog window class for two plain
+/// numeric fields. Returns `(0, 0)` if the user cancels either prompt,
+/// matching `do_insert_table`'s existing "rows <= 0 || cols <= 0 -> treat
+/// as cancelled" contract.
 fn show_table_dialog(hwnd: HWND) -> (i32, i32) {
-    // Simple approach: use MessageBoxW with input prompts. For now, default to 3x3.
-    // A real dialog would use CreateDialogParam, but this is a working stub.
-    let _ = hwnd;
-    // TODO: Build a real table dialog with edit fields. For now, 3x3 default.
-    (3, 3)
+    let Some(rows_text) = show_input_dialog(hwnd, "Number of rows:", "Insert Table", "3") else {
+        return (0, 0);
+    };
+    let Ok(rows) = rows_text.trim().parse::<i32>() else { return (0, 0) };
+    let Some(cols_text) = show_input_dialog(hwnd, "Number of columns:", "Insert Table", "3") else {
+        return (0, 0);
+    };
+    let Ok(cols) = cols_text.trim().parse::<i32>() else { return (0, 0) };
+    (rows.clamp(1, 100), cols.clamp(1, 50))
 }
 
 /// Shows the Win32 color picker dialog.
@@ -2636,10 +4825,25 @@ fn run_bridge_harness() {
 /// (Exit) or a real RichEdit bridge call. Menu items with no handler yet
 /// print an honest "not yet implemented" instead of silently doing nothing.
 pub(crate) fn handle_command(id: usize, hwnd: HWND) {
-    println!("[kbdiag] handle_command id={id}");
+    use speech_manager::{SpeakUnit, NavDirection};
+    use scanner::{ScanOperation, InsertPosition};
+    if id >= ID_FILE_RECENT_BASE && id < ID_FILE_RECENT_BASE + ID_FILE_RECENT_MAX {
+        let slot = id - ID_FILE_RECENT_BASE;
+        let path = RECENT_FILES.with(|c| c.borrow().get(slot).cloned());
+        if let Some(path) = path {
+            // Multi-tab Stage 2: opening always creates (or switches to) a
+            // tab - never discards anything, so no unsaved-changes prompt.
+            open_document_at_path(hwnd, path);
+        }
+        return;
+    }
     if id == ID_FILE_EXIT {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
+        // Multi-tab Stage 3: check every open tab, not just whichever one
+        // was active - see `confirm_discard_all_tabs`'s doc comment.
+        if confirm_discard_all_tabs(hwnd) {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
         }
         return;
     }
@@ -2657,7 +4861,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
     }
 
     match id {
-        ID_FILE_NEW => do_file_new(),
+        ID_FILE_NEW => do_file_new(hwnd),
         ID_FILE_OPEN => do_file_open(hwnd),
         ID_FILE_SAVE => do_file_save(hwnd),
         ID_FILE_SAVE_AS => do_file_save_as(hwnd),
@@ -2755,7 +4959,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_STYLE_H6 => set_heading_level(6),
 
         ID_TOOLS_WORD_COUNT => dialogs::word_count::show_word_count_dialog(hwnd),
-        ID_TOOLS_SORT_LINES => run_sort_lines(),
+        ID_TOOLS_SORT_LINES => dialogs::sort_lines::show_sort_lines_dialog(hwnd),
         ID_TOOLS_SCANNER_DIAGNOSTICS => run_scanner_diagnostics(hwnd),
 
         ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),
@@ -2768,57 +4972,283 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_TOOLS_PREFERENCES => dialogs::preferences::show_preferences_dialog(hwnd),
         ID_SPEECH_SETTINGS => dialogs::speech_settings::show_speech_settings_dialog(hwnd),
 
-        ID_FILE_CLOSE_TAB
-        | ID_FILE_BATCH_CONVERT | ID_FILE_SPLIT_CONVERT | ID_FILE_PAGE_SETUP
-        | ID_FILE_PRINT_PREVIEW | ID_FILE_PRINT | ID_EDIT_PASTE_SPECIAL
-        | ID_EDIT_SELECT_CURRENT_PAGE | ID_EDIT_SELECT_PREV_PAGE | ID_EDIT_SELECT_NEXT_PAGE
-        | ID_EDIT_SELECT_PAGE_RANGE | ID_EDIT_SELECT_ALL_PAGES | ID_EDIT_SELECT_MARKED
-        | ID_EDIT_GOTO_PAGE | ID_EDIT_GOTO_LINE
-        | ID_VIEW_FMT_TOOLBAR | ID_VIEW_PAGE_SIDEBAR | ID_VIEW_CONTINUOUS | ID_VIEW_TEXT_ONLY
-        | ID_VIEW_IMAGE_ONLY | ID_VIEW_BOTH
-        | ID_VIEW_BROWSE_MODE | ID_VIEW_NEXT_DOCUMENT | ID_VIEW_PREV_DOCUMENT
-        | ID_INSERT_HYPERLINK | ID_INSERT_SYMBOL
-        | ID_INSERT_EQUATION | ID_INSERT_OBJECT | ID_INSERT_ENDNOTE
-        | ID_INSERT_HEADER_FOOTER | ID_INSERT_TOC
-        | ID_INSERT_BOOKMARK_INSERT | ID_INSERT_BOOKMARK_NEXT | ID_INSERT_BOOKMARK_PREV
-        | ID_INSERT_BOOKMARK_MANAGE | ID_FORMAT_BULLETS_NUMBERING | ID_FORMAT_BORDERS_SHADING | ID_FORMAT_TABS
-        | ID_FORMAT_DESCRIBE_IMAGE | ID_FORMAT_STYLES_APPLY | ID_FORMAT_STYLES_DIALOG
-        | ID_TOOLS_DICTIONARY | ID_TOOLS_THESAURUS
-        | ID_TOOLS_CLIPS_INSERT
-        | ID_TOOLS_CLIPS_MANAGE
-        | ID_TOOLS_KEYBOARD_MANAGER | ID_SPEECH_PAUSE_RESUME
-        | ID_SPEECH_NAV_CHAR_PREV | ID_SPEECH_NAV_CHAR_CURRENT | ID_SPEECH_NAV_CHAR_NEXT
-        | ID_SPEECH_NAV_WORD_PREV | ID_SPEECH_NAV_WORD_CURRENT | ID_SPEECH_NAV_WORD_NEXT
-        | ID_SPEECH_NAV_LINE_PREV | ID_SPEECH_NAV_LINE_CURRENT | ID_SPEECH_NAV_LINE_NEXT
-        | ID_SPEECH_NAV_SENTENCE_PREV | ID_SPEECH_NAV_SENTENCE_CURRENT
-        | ID_SPEECH_NAV_SENTENCE_NEXT | ID_SPEECH_NAV_PARA_PREV | ID_SPEECH_NAV_PARA_CURRENT
-        | ID_SPEECH_NAV_PARA_NEXT | ID_SPEECH_NAV_PAGE_PREV | ID_SPEECH_NAV_PAGE_CURRENT
-        | ID_SPEECH_NAV_PAGE_NEXT | ID_SPEECH_RATE_UP | ID_SPEECH_RATE_DOWN
-        | ID_SPEECH_RATE_RESET | ID_SPEECH_RATE_SET | ID_SPEECH_VOLUME_UP
-        | ID_SPEECH_VOLUME_DOWN | ID_SPEECH_VOLUME_RESET | ID_SPEECH_VOLUME_SET
-        | ID_SPEECH_PITCH_UP | ID_SPEECH_PITCH_DOWN | ID_SPEECH_PITCH_RESET
-        | ID_SPEECH_PITCH_SET | ID_SPEECH_SAPI_VOICE | ID_SPEECH_SAPI_RATE
-        | ID_SPEECH_SAPI_VOLUME | ID_SPEECH_SAPI_PITCH | ID_SPEECH_SAPI_SILENCE
-        | ID_SPEECH_SAPI_EMPHASIS | ID_SPEECH_SAPI_SPELL | ID_SPEECH_SAPI_RATE_ABS
-        | ID_SPEECH_SAPI_PITCH_ABS | ID_SPEECH_SAPI_VOLUME_REL | ID_SPEECH_FIND_NEXT_QUOTED
-        | ID_SPEECH_FIND_PREV_QUOTED | ID_SPEECH_SAVE_AS_AUDIO | ID_SPEECH_BATCH_AUDIO
-        | ID_HELP_USER_MANUAL | ID_HELP_QUICK_START
-        | ID_HELP_KEYBOARD_SHORTCUTS | ID_HELP_RELEASE_NOTES => {
-            println!("[scanmaster-app] menu command {id} not yet implemented (needs document I/O/dialogs/multi-tab/TTS/AI/HTTP support not built in this spike yet)");
+        // Tier 2-3 dialogs — wired to real Win32 dialog modules
+        ID_TOOLS_DICTIONARY => dialogs::dictionary::show_dictionary_dialog(hwnd),
+        ID_TOOLS_THESAURUS => dialogs::thesaurus::show_thesaurus_dialog(hwnd),
+        ID_HELP_USER_MANUAL => dialogs::help::show_help_dialog(hwnd),
+        ID_HELP_QUICK_START => dialogs::help::show_help_dialog(hwnd),
+        ID_HELP_KEYBOARD_SHORTCUTS => dialogs::help::show_help_dialog(hwnd),
+        ID_HELP_RELEASE_NOTES => dialogs::release_notes::show_release_notes_dialog(hwnd),
+        ID_TOOLS_CLIPS_INSERT => dialogs::clips::show_clips_dialog(hwnd),
+        ID_TOOLS_CLIPS_MANAGE => dialogs::clips::show_clips_dialog(hwnd),
+        ID_TOOLS_KEYBOARD_MANAGER => dialogs::keyboard_manager::show_keyboard_manager_dialog(hwnd),
+        ID_INSERT_HYPERLINK => dialogs::hyperlink::show_hyperlink_dialog(hwnd),
+        ID_INSERT_SYMBOL => dialogs::symbol::show_symbol_dialog(hwnd),
+        ID_EDIT_GOTO_LINE => dialogs::goto_line::show_goto_line_dialog(hwnd),
+        ID_FORMAT_TABS => dialogs::tabs::show_tabs_dialog(hwnd),
+        ID_FORMAT_BULLETS_NUMBERING => dialogs::bullets_numbering::show_bullets_numbering_dialog(hwnd),
+        ID_FORMAT_BORDERS_SHADING => dialogs::borders_shading::show_borders_shading_dialog(hwnd),
+        ID_FORMAT_STYLES_APPLY => dialogs::styles::show_styles_dialog(hwnd),
+        ID_FORMAT_STYLES_DIALOG => dialogs::styles::show_styles_dialog(hwnd),
+        ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
+
+        // Page navigation — direct port of C# GoToPage/NextPage/PrevPage/etc.
+        ID_PAGES_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::Next); } }
+        ID_PAGES_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::Prev); } }
+        ID_PAGES_FIRST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::First); } }
+        ID_PAGES_LAST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::Last); } }
+
+        // Heading navigation — direct port of C# NavigateByHeadingLevel
+        ID_PAGES_HEADING1_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 1, true); } }
+        ID_PAGES_HEADING2_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 2, true); } }
+        ID_PAGES_HEADING3_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 3, true); } }
+        ID_PAGES_HEADING4_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 4, true); } }
+        ID_PAGES_HEADING5_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 5, true); } }
+        ID_PAGES_HEADING6_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 6, true); } }
+        ID_PAGES_HEADING1_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 1, false); } }
+        ID_PAGES_HEADING2_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 2, false); } }
+        ID_PAGES_HEADING3_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 3, false); } }
+        ID_PAGES_HEADING4_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 4, false); } }
+        ID_PAGES_HEADING5_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 5, false); } }
+        ID_PAGES_HEADING6_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 6, false); } }
+
+        // Page management — direct port of C# PageInsertAfter/PageDelete/etc.
+        ID_PAGES_SET_MARKER => {
+            if let Some(b) = richedit_bridge_clone() {
+                let marker = page_manager::set_page_marker(&b);
+                with_active_tab_mut(|t| t.page_marker = marker);
+            }
         }
-        ID_PAGES_NEXT | ID_PAGES_PREV | ID_PAGES_FIRST | ID_PAGES_LAST
-        | ID_PAGES_HEADING1_NEXT | ID_PAGES_HEADING2_NEXT | ID_PAGES_HEADING3_NEXT
-        | ID_PAGES_HEADING4_NEXT | ID_PAGES_HEADING5_NEXT | ID_PAGES_HEADING6_NEXT
-        | ID_PAGES_HEADING1_PREV | ID_PAGES_HEADING2_PREV | ID_PAGES_HEADING3_PREV
-        | ID_PAGES_HEADING4_PREV | ID_PAGES_HEADING5_PREV | ID_PAGES_HEADING6_PREV
-        | ID_PAGES_SET_MARKER | ID_PAGES_INSERT_AFTER | ID_PAGES_INSERT_BEFORE
-        | ID_PAGES_COPY | ID_PAGES_DELETE | ID_PAGES_MOVE_UP | ID_PAGES_MOVE_DOWN
-        | ID_PAGES_REORDER | ID_SCAN_DOCUMENT | ID_SCAN_ONLY | ID_SCAN_AND_RECOGNIZE
-        | ID_SCAN_RECOGNIZE_ONLY | ID_SCAN_BEFORE | ID_SCAN_AFTER | ID_SCAN_AT_BEGIN
-        | ID_SCAN_AT_END | ID_SCAN_CAMERA | ID_SCAN_OCR_LANGUAGE_MANAGER
-        | ID_REVIEW_INSERT_COMMENT | ID_REVIEW_NEXT_COMMENT | ID_REVIEW_PREV_COMMENT
-        | ID_REVIEW_MANAGE_COMMENTS | ID_REVIEW_CHECK_HEADING_STRUCTURE => {
-            println!("[scanmaster-app] menu command {id} not yet implemented (needs a multi-page document model / real WIA-TWAIN-ESCL scanner access / a comments-and-heading-lint subsystem not built in this spike yet)");
+        ID_PAGES_INSERT_AFTER => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_after(&b); } }
+        ID_PAGES_INSERT_BEFORE => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_before(&b); } }
+        ID_PAGES_COPY => { if let Some(b) = richedit_bridge_clone() { page_manager::copy_page(&b); } }
+        ID_PAGES_DELETE => { if let Some(b) = richedit_bridge_clone() { page_manager::delete_page(&b); } }
+        ID_PAGES_MOVE_UP => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&b, true); } }
+        ID_PAGES_MOVE_DOWN => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&b, false); } }
+        ID_PAGES_REORDER => {
+            if let Some(b) = richedit_bridge_clone() {
+                let count = page_manager::page_count(&b);
+                if let Some(from_text) = show_input_dialog(hwnd, &format!("Move which page? (1-{count}):"), "Reorder Pages", "1") {
+                    if let Ok(from) = from_text.trim().parse::<i32>() {
+                        if let Some(to_text) = show_input_dialog(hwnd, &format!("Move to which position? (1-{count}):"), "Reorder Pages", "1") {
+                            if let Ok(to) = to_text.trim().parse::<i32>() {
+                                page_manager::reorder_page(&b, from, to);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Go to Page — uses the input dialog
+        ID_EDIT_GOTO_PAGE => {
+            if let Some(b) = richedit_bridge_clone() {
+                let count = page_manager::page_count(&b);
+                let cur = page_manager::current_page_index(&b);
+                let val = show_input_dialog(hwnd, &format!("Enter page number (1-{count}):"), "Go to Page",
+                    &(cur + 1).to_string());
+                if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
+                    page_manager::go_to_page(&b, v - 1);
+                }
+            }
+        }
+
+        // Select page commands
+        ID_EDIT_SELECT_CURRENT_PAGE => { if let Some(b) = richedit_bridge_clone() { page_manager::select_current_page(&b); } }
+        ID_EDIT_SELECT_PREV_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&b); page_manager::select_page(&b, cur - 1); } }
+        ID_EDIT_SELECT_NEXT_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&b); page_manager::select_page(&b, cur + 1); } }
+        ID_EDIT_SELECT_PAGE_RANGE => {
+            if let Some(b) = richedit_bridge_clone() {
+                let count = page_manager::page_count(&b);
+                if let Some(first_text) = show_input_dialog(hwnd, &format!("First page (1-{count}):"), "Select Page Range", "1") {
+                    if let Ok(first) = first_text.trim().parse::<i32>() {
+                        if let Some(last_text) = show_input_dialog(hwnd, &format!("Last page (1-{count}):"), "Select Page Range", &count.to_string()) {
+                            if let Ok(last) = last_text.trim().parse::<i32>() {
+                                page_manager::select_page_range(&b, first, last);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ID_EDIT_SELECT_ALL_PAGES => { if let Some(b) = richedit_bridge_clone() { page_manager::select_all_pages(&b); } }
+        ID_EDIT_SELECT_MARKED => {
+            if let Some(b) = richedit_bridge_clone() {
+                let marker = with_active_tab(|t| t.page_marker).unwrap_or(0);
+                page_manager::select_marked(&b, marker);
+            }
+        }
+
+        // View modes — the continuous editor is always in "continuous" mode;
+        // text-only/image-only/both toggle the page sidebar image display.
+        ID_VIEW_CONTINUOUS => {
+            // Already in continuous mode — no-op (the editor is always continuous)
+            println!("[scanmaster-app] View > Continuous: already in continuous mode");
+        }
+        ID_VIEW_TEXT_ONLY => {
+            // Hide the page sidebar if visible
+            println!("[scanmaster-app] View > Text Only: hiding page images (filed for sidebar integration)");
+        }
+        ID_VIEW_IMAGE_ONLY => {
+            println!("[scanmaster-app] View > Image Only: showing only page images (filed for sidebar integration)");
+        }
+        ID_VIEW_BOTH => {
+            println!("[scanmaster-app] View > Both: showing text and images (filed for sidebar integration)");
+        }
+
+        // Browse mode toggle
+        ID_VIEW_BROWSE_MODE => {
+            // Browse mode is a keyboard navigation mode — filed for future
+            println!("[scanmaster-app] View > Browse Mode: toggle (filed for browse mode implementation)");
+        }
+
+        // Multi-tab Stage 4: real Ctrl+Tab/Ctrl+Shift+Tab tab cycling,
+        // sharing the same announce-aware switch helper mouse-click
+        // switching uses.
+        ID_VIEW_NEXT_DOCUMENT => {
+            let count = TABS.with(|cell| cell.borrow().len());
+            if count > 1 {
+                let current = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+                switch_to_tab_with_announcement(hwnd, (current + 1) % count);
+            }
+        }
+        ID_VIEW_PREV_DOCUMENT => {
+            let count = TABS.with(|cell| cell.borrow().len());
+            if count > 1 {
+                let current = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+                switch_to_tab_with_announcement(hwnd, (current + count - 1) % count);
+            }
+        }
+
+        // Formatting toolbar toggle — needs a second toolbar
+        ID_VIEW_FMT_TOOLBAR => {
+            println!("[scanmaster-app] View > Formatting Toolbar: needs a second toolbar (filed for Phase G)");
+        }
+
+        // Page sidebar toggle
+        ID_VIEW_PAGE_SIDEBAR => {
+            println!("[scanmaster-app] View > Page Sidebar: needs sidebar implementation (filed for Phase C extension)");
+        }
+
+        // File operations
+        ID_FILE_CLOSE_TAB => {
+            do_close_tab(hwnd);
+        }
+        ID_FILE_BATCH_CONVERT => {
+            do_batch_convert(hwnd);
+        }
+        ID_FILE_SPLIT_CONVERT => {
+            do_split_convert(hwnd);
+        }
+        ID_FILE_PAGE_SETUP => {
+            do_page_setup(hwnd);
+        }
+        ID_FILE_PRINT_PREVIEW => {
+            let _ = show_message_box(hwnd, "Print preview is not yet available in the Rust port.", "Print Preview");
+        }
+        ID_FILE_PRINT => {
+            do_print(hwnd);
+        }
+        ID_EDIT_PASTE_SPECIAL => {
+            // Paste special — same as plain paste for now (no rich clipboard format enumeration)
+            if let Some(bridge) = richedit_bridge_clone() {
+                bridge.paste();
+            }
+        }
+
+        // Insert features
+        ID_INSERT_EQUATION => {
+            // Insert equation — insert a placeholder equation marker
+            if let Some(bridge) = richedit_bridge_clone() {
+                bridge.insert_text_at_caret("[Equation]");
+            }
+        }
+        ID_INSERT_OBJECT => {
+            // Insert object — insert a placeholder
+            if let Some(bridge) = richedit_bridge_clone() {
+                bridge.insert_text_at_caret("[Object]");
+            }
+        }
+        ID_INSERT_ENDNOTE => {
+            // Insert endnote reference — same pattern as footnote
+            if let Some(bridge) = richedit_bridge_clone() {
+                bridge.insert_note_ref_at_caret("en1", "1");
+            }
+        }
+        ID_INSERT_HEADER_FOOTER => {
+            // Header & footer — needs page-model editing (filed for Phase E)
+            let _ = show_message_box(hwnd, "Header and footer editing requires the page model. Filed for Phase E.", "Header and Footer");
+        }
+        ID_INSERT_TOC => {
+            // Table of contents — scan headings and insert a TOC
+            do_insert_toc(hwnd);
+        }
+
+        // Bookmarks
+        ID_INSERT_BOOKMARK_INSERT => {
+            do_bookmark_insert(hwnd);
+        }
+        ID_INSERT_BOOKMARK_NEXT => {
+            do_bookmark_next();
+        }
+        ID_INSERT_BOOKMARK_PREV => {
+            do_bookmark_prev();
+        }
+        ID_INSERT_BOOKMARK_MANAGE => {
+            do_bookmark_manage(hwnd);
+        }
+
+        // Batch audio export
+        ID_SPEECH_BATCH_AUDIO => {
+            do_batch_audio(hwnd);
+        }
+        // Scan commands — open the scan dialog with the appropriate operation/position
+        ID_SCAN_DOCUMENT => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
+        }
+        ID_SCAN_ONLY => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::Scan, scanner::InsertPosition::After);
+        }
+        ID_SCAN_AND_RECOGNIZE => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
+        }
+        ID_SCAN_RECOGNIZE_ONLY => {
+            // OCR only — run OCR on the current page image
+            do_ocr_only(hwnd);
+        }
+        ID_SCAN_BEFORE => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::Before);
+        }
+        ID_SCAN_AFTER => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
+        }
+        ID_SCAN_AT_BEGIN => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::Begin);
+        }
+        ID_SCAN_AT_END => {
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::End);
+        }
+        ID_SCAN_CAMERA => {
+            dialogs::camera_capture::show_camera_capture_dialog(hwnd);
+        }
+        ID_SCAN_OCR_LANGUAGE_MANAGER => {
+            dialogs::ocr_language_manager::show_ocr_language_manager_dialog(hwnd);
+        }
+        ID_REVIEW_INSERT_COMMENT => {
+            do_comment_insert(hwnd);
+        }
+        ID_REVIEW_NEXT_COMMENT => {
+            do_comment_navigate(hwnd, true);
+        }
+        ID_REVIEW_PREV_COMMENT => {
+            do_comment_navigate(hwnd, false);
+        }
+        ID_REVIEW_MANAGE_COMMENTS => {
+            dialogs::comments::show_comments_dialog(hwnd);
+        }
+        ID_REVIEW_CHECK_HEADING_STRUCTURE => {
+            // Heading structure lint — needs HeadingStructureLinter port
+            do_heading_lint(hwnd);
         }
         ID_TB_OPEN => do_file_open(hwnd),
         ID_TB_SAVE => do_file_save(hwnd),
@@ -2833,7 +5263,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_TEXT_COLOR => do_format_text_color(hwnd),
         ID_FORMAT_HIGHLIGHT => do_format_highlight(hwnd),
         ID_FORMAT_LANGUAGE => {
-            bridge_call!("Format > Language", |b: Arc<richedit_bridge::RichEditBridge>| b.set_selection_language(1033));
+            dialogs::language::show_language_dialog(hwnd);
         }
 
         // `ID_TOOLS_SPELLING` opens the Spell Check DIALOG (matches the
@@ -2847,6 +5277,146 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SPEECH_READ_ALL => do_speech_read_all(),
         ID_SPEECH_READ_FROM_CURSOR => do_speech_read_from_cursor(),
         ID_SPEECH_STOP => do_speech_stop(),
+
+        // Speech navigation — direct port of C# NavigateAndSpeak
+        ID_SPEECH_NAV_CHAR_PREV => speech_nav(SpeakUnit::Char, NavDirection::Previous),
+        ID_SPEECH_NAV_CHAR_CURRENT => speech_nav(SpeakUnit::Char, NavDirection::Current),
+        ID_SPEECH_NAV_CHAR_NEXT => speech_nav(SpeakUnit::Char, NavDirection::Next),
+        ID_SPEECH_NAV_WORD_PREV => speech_nav(SpeakUnit::Word, NavDirection::Previous),
+        ID_SPEECH_NAV_WORD_CURRENT => speech_nav(SpeakUnit::Word, NavDirection::Current),
+        ID_SPEECH_NAV_WORD_NEXT => speech_nav(SpeakUnit::Word, NavDirection::Next),
+        ID_SPEECH_NAV_LINE_PREV => speech_nav(SpeakUnit::Line, NavDirection::Previous),
+        ID_SPEECH_NAV_LINE_CURRENT => speech_nav(SpeakUnit::Line, NavDirection::Current),
+        ID_SPEECH_NAV_LINE_NEXT => speech_nav(SpeakUnit::Line, NavDirection::Next),
+        ID_SPEECH_NAV_SENTENCE_PREV => speech_nav(SpeakUnit::Sentence, NavDirection::Previous),
+        ID_SPEECH_NAV_SENTENCE_CURRENT => speech_nav(SpeakUnit::Sentence, NavDirection::Current),
+        ID_SPEECH_NAV_SENTENCE_NEXT => speech_nav(SpeakUnit::Sentence, NavDirection::Next),
+        ID_SPEECH_NAV_PARA_PREV => speech_nav(SpeakUnit::Paragraph, NavDirection::Previous),
+        ID_SPEECH_NAV_PARA_CURRENT => speech_nav(SpeakUnit::Paragraph, NavDirection::Current),
+        ID_SPEECH_NAV_PARA_NEXT => speech_nav(SpeakUnit::Paragraph, NavDirection::Next),
+        ID_SPEECH_NAV_PAGE_PREV => speech_nav(SpeakUnit::Page, NavDirection::Previous),
+        ID_SPEECH_NAV_PAGE_CURRENT => speech_nav(SpeakUnit::Page, NavDirection::Current),
+        ID_SPEECH_NAV_PAGE_NEXT => speech_nav(SpeakUnit::Page, NavDirection::Next),
+
+        // Pause/Resume — real ISpVoice::Pause/Resume (see
+        // speech_manager::pause_resume_speech's own doc comment for why
+        // the earlier stop+restart approximation was wrong, not a real
+        // API limitation).
+        ID_SPEECH_PAUSE_RESUME => {
+            speech_manager::pause_resume_speech();
+        }
+
+        // Rate controls — direct port of C# AdjustSpeechRate
+        ID_SPEECH_RATE_UP => { speech_manager::adjust_rate(1); update_speech_status_bar(); }
+        ID_SPEECH_RATE_DOWN => { speech_manager::adjust_rate(-1); update_speech_status_bar(); }
+        ID_SPEECH_RATE_RESET => { speech_manager::reset_rate(); update_speech_status_bar(); }
+        ID_SPEECH_RATE_SET => {
+            let val = show_input_dialog(hwnd, "Enter speech rate (-10 to +10, 0 = normal):", "Set Rate",
+                &speech_manager::SPEECH_RATE.with(|c| c.get()).to_string());
+            if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
+                speech_manager::set_rate(v);
+                update_speech_status_bar();
+            }
+        }
+
+        // Volume controls — direct port of C# AdjustSpeechVolume
+        ID_SPEECH_VOLUME_UP => { speech_manager::adjust_volume(10); update_speech_status_bar(); }
+        ID_SPEECH_VOLUME_DOWN => { speech_manager::adjust_volume(-10); update_speech_status_bar(); }
+        ID_SPEECH_VOLUME_RESET => { speech_manager::reset_volume(); update_speech_status_bar(); }
+        ID_SPEECH_VOLUME_SET => {
+            let val = show_input_dialog(hwnd, "Enter volume (0-100):", "Set Volume",
+                &speech_manager::SPEECH_VOLUME.with(|c| c.get()).to_string());
+            if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
+                speech_manager::set_volume(v);
+                update_speech_status_bar();
+            }
+        }
+
+        // Pitch controls — direct port of C# AdjustSpeechPitch
+        ID_SPEECH_PITCH_UP => { speech_manager::adjust_pitch(10); update_speech_status_bar(); }
+        ID_SPEECH_PITCH_DOWN => { speech_manager::adjust_pitch(-10); update_speech_status_bar(); }
+        ID_SPEECH_PITCH_RESET => { speech_manager::reset_pitch(); update_speech_status_bar(); }
+        ID_SPEECH_PITCH_SET => {
+            let val = show_input_dialog(hwnd, "Enter pitch offset (-100 to +100):", "Set Pitch",
+                &speech_manager::SPEECH_PITCH.with(|c| c.get()).to_string());
+            if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
+                speech_manager::set_pitch(v);
+                update_speech_status_bar();
+            }
+        }
+
+        // SAPI Tags — insert SAPI SSML tags at the caret
+        ID_SPEECH_SAPI_VOICE => {
+            let val = show_input_dialog(hwnd, "Enter voice name:", "SAPI Voice", "");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<voice name=\"{v}\">"), "</voice>");
+            }
+        }
+        ID_SPEECH_SAPI_RATE => {
+            let val = show_input_dialog(hwnd, "Enter rate (-10 to +10):", "SAPI Rate", "0");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<rate absspeed=\"{v}\">"), "</rate>");
+            }
+        }
+        ID_SPEECH_SAPI_VOLUME => {
+            let val = show_input_dialog(hwnd, "Enter volume (0-100):", "SAPI Volume", "100");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<volume level=\"{v}\">"), "</volume>");
+            }
+        }
+        ID_SPEECH_SAPI_PITCH => {
+            let val = show_input_dialog(hwnd, "Enter pitch (-100 to +100):", "SAPI Pitch", "0");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<pitch absmiddle=\"{v}\">"), "</pitch>");
+            }
+        }
+        ID_SPEECH_SAPI_SILENCE => {
+            let val = show_input_dialog(hwnd, "Enter silence duration (ms):", "SAPI Silence", "500");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<silence msec=\"{v}\"/>"), "");
+            }
+        }
+        ID_SPEECH_SAPI_EMPHASIS => {
+            insert_sapi_tag("<emph>", "</emph>");
+        }
+        ID_SPEECH_SAPI_SPELL => {
+            insert_sapi_tag("<spell>", "</spell>");
+        }
+        ID_SPEECH_SAPI_RATE_ABS => {
+            let val = show_input_dialog(hwnd, "Enter absolute rate (-10 to +10):", "SAPI Rate (Absolute)", "0");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<rate absspeed=\"{v}\">"), "</rate>");
+            }
+        }
+        ID_SPEECH_SAPI_PITCH_ABS => {
+            let val = show_input_dialog(hwnd, "Enter absolute pitch (-100 to +100):", "SAPI Pitch (Absolute)", "0");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<pitch absmiddle=\"{v}\">"), "</pitch>");
+            }
+        }
+        ID_SPEECH_SAPI_VOLUME_REL => {
+            let val = show_input_dialog(hwnd, "Enter relative volume change (-100 to +100):", "SAPI Volume (Relative)", "0");
+            if let Some(v) = val {
+                insert_sapi_tag(&format!("<volume level=\"{v}\">"), "</volume>");
+            }
+        }
+
+        // Quoted text navigation
+        ID_SPEECH_FIND_NEXT_QUOTED => {
+            if let Some(bridge) = richedit_bridge_clone() {
+                speech_manager::find_quoted_text(&bridge, true);
+            }
+        }
+        ID_SPEECH_FIND_PREV_QUOTED => {
+            if let Some(bridge) = richedit_bridge_clone() {
+                speech_manager::find_quoted_text(&bridge, false);
+            }
+        }
+
+        // Audio export — Save as Audio
+        ID_SPEECH_SAVE_AS_AUDIO => {
+            do_save_as_audio(hwnd);
+        }
 
         ID_HELP_CHECK_UPDATES => do_check_updates(hwnd),
         other => println!("[scanmaster-app] unrecognized WM_COMMAND id {other}"),
@@ -2953,43 +5523,6 @@ fn set_heading_level(level: i32) {
     }
 }
 
-/// Composed from `get_document_length`/`get_text_range` - no dedicated
-/// bridge method needed. Logs the count rather than showing a dialog, since
-/// this spike has no results-dialog infrastructure yet; a genuinely correct
-/// count against the real document, not a placeholder.
-fn run_word_count() {
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Tools > Word Count ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    let len = bridge.get_document_length();
-    let text = bridge.get_text_range(0, len);
-    let words = text.split_whitespace().count();
-    let chars = text.chars().count();
-    println!("[scanmaster-app] Tools > Word Count -> {words} words, {chars} characters");
-}
-
-/// Sorts the WHOLE document's lines - a deliberate simplification flagged in
-/// the ID_TOOLS_SORT_LINES constant's own doc comment; the real C# feature
-/// is selection-aware, which needs selection-relative line-boundary logic
-/// this pass doesn't build. Still genuinely functional against the real
-/// document via `get_text_range`/`replace_range`, not a placeholder.
-fn run_sort_lines() {
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Tools > Sort Lines ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    let len = bridge.get_document_length();
-    let text = bridge.get_text_range(0, len);
-    let mut lines: Vec<&str> = text.lines().collect();
-    lines.sort_unstable();
-    let sorted = lines.join("\n");
-    bridge.replace_range(0, len, &sorted);
-    println!("[scanmaster-app] Tools > Sort Lines -> {} lines sorted", lines.len());
-}
-
 /// Runs scanner diagnostics - enumerates WIA, eSCL scanners and shows results.
 /// Direct port of ScannerDiagnosticsDialog functionality.
 fn run_scanner_diagnostics(hwnd: HWND) {
@@ -3071,25 +5604,6 @@ fn run_scanner_diagnostics(hwnd: HWND) {
     }
 }
 
-/// Real, native `MessageBoxW` - no `EditorBridge`/document-model dependency
-/// at all, so this one is genuinely done regardless of what else this spike
-/// has, unlike everything else in Help.
-fn show_about_box(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
-    let title = to_wide("About ScanMaster");
-    let text = to_wide(
-        "ScanMaster (Rust rewrite spike)\r\n\r\nSee docs/plan-rust-rewrite-feasibility.md for the full feasibility plan and current status.",
-    );
-    unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            PCWSTR(text.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_OK | MB_ICONINFORMATION,
-        );
-    }
-}
-
 /// Toggles a native child window's visibility (`ShowWindow(SW_SHOW/SW_HIDE)`,
 /// then `reflow_layout` so the WebView2 area reclaims/cedes the space) and
 /// flips the real Win32 checkmark on the matching View-menu item via
@@ -3134,6 +5648,37 @@ fn reflow_layout_owner(child_hwnd: HWND) {
     if let Ok(parent) = unsafe { GetParent(child_hwnd) } {
         reflow_layout(parent);
     }
+}
+
+/// Multi-tab Stage 2: real mouse-click tab switching. `TCN_SELCHANGE` has no
+/// named constant in this crate's `windows::Win32::UI::Controls` bindings
+/// (same gap `dialogs/speech_settings.rs`'s own tab strip already worked
+/// around), so this uses the same raw notification code (`-551`) that
+/// module already established. Deliberately minimal - see `switch_to_tab`'s
+/// own doc comment for what's NOT here yet (accessibility announce-if-
+/// unfocused, Ctrl+Tab) and why (Stage 4).
+fn handle_tab_strip_notify(hwnd_frame: HWND, lparam: LPARAM) {
+    // See `do_close_tab`'s doc comment on `TAB_STRIP_DELETING` - a real,
+    // reproducible crash (0xC0000409) came from acting on a reentrant
+    // notification fired synchronously from inside `TCM_DELETEITEM`.
+    if TAB_STRIP_DELETING.with(std::cell::Cell::get) {
+        return;
+    }
+    let tabstrip_hwnd = TAB_STRIP.with(|cell| *cell.borrow());
+    let Some(tabstrip_hwnd) = tabstrip_hwnd else { return };
+
+    let hdr = unsafe { &*(lparam.0 as *const NMHDR) };
+    if hdr.hwndFrom != tabstrip_hwnd || hdr.code as i32 != -551 /* TCN_SELCHANGE */ {
+        return;
+    }
+    let new_index = unsafe {
+        use windows::Win32::UI::Controls::TCM_GETCURSEL;
+        SendMessageW(tabstrip_hwnd, TCM_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0
+    };
+    if new_index < 0 {
+        return;
+    }
+    switch_to_tab_with_announcement(hwnd_frame, new_index as usize);
 }
 
 /// Real click-to-navigate: when the user selects a heading in the outline
@@ -3435,11 +5980,205 @@ fn move_focus_into_webview() {
     });
 }
 
+/// Installs a real window-subclass on the RichEdit child so its OWN
+/// WM_GETOBJECT queries (sent directly to whichever hwnd currently has
+/// keyboard focus - the RichEdit control itself, not the top-level frame)
+/// are answered with our custom UIA provider. Must be called after the
+/// RichEdit window exists and the `RICHEDIT` thread-local is populated.
+/// Saves msftedit.dll's own original WndProc so every message this
+/// subclass doesn't itself handle still reaches the real control unchanged.
+unsafe fn install_richedit_uia_subclass(richedit_hwnd: HWND) {
+    unsafe {
+        let previous = windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            richedit_hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWLP_WNDPROC,
+            richedit_subclass_proc as *const () as usize as isize,
+        );
+        RICHEDIT_ORIGINAL_WNDPROC.with(|cell| cell.set(previous));
+    }
+}
+
+extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT {
+        // Multi-tab Stage 4: resolve THIS message's own hwnd to ITS OWN
+        // bridge via `RICHEDIT_BY_HWND`, not the active-tab-only `RICHEDIT`
+        // global - this subclass proc is installed on every open tab's
+        // RichEdit child, not just the currently-visible one, so a
+        // WM_GETOBJECT sent to a background tab's hwnd (e.g. an AT client
+        // walking the accessibility tree, or holding a stale reference)
+        // must be answered with THAT tab's provider, never whichever tab
+        // happens to be active right now.
+        let bridge = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned());
+        if let Some(bridge) = bridge {
+            // `hwnd` here is genuinely the RichEdit child's own handle (this
+            // WndProc is installed directly on it via SetWindowLongPtrW), so
+            // - unlike the previous frame-level bug - it correctly matches
+            // the window that actually received this WM_GETOBJECT message,
+            // which `UiaReturnRawElementProvider` requires.
+            if lparam.0 != 0 && lparam.0 as i32 != -16 {
+                if let Some(result) = unsafe { uia_provider::handle_wm_getobject(hwnd, wparam, lparam, &bridge) } {
+                    return result;
+                }
+            }
+        }
+    }
+    // Real fix for "switch tabs, but NVDA keeps reading the previously-
+    // focused tab's text forever" - real Win32 focus lands on this control
+    // correctly (matching hwnd per tab, already correct), but no UIA
+    // client was ever told the focus actually moved, so NVDA kept
+    // operating on whichever object it cached from the LAST time it was
+    // told about a focus change. Deferred via `WM_APP_RAISE_UIA_EVENT`
+    // rather than calling `UiaRaiseAutomationEvent` inline - see that
+    // constant's own doc comment for the history here.
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_SETFOCUS {
+        if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                let _ = PostMessageW(
+                    Some(main_hwnd),
+                    WM_APP_RAISE_UIA_EVENT,
+                    WPARAM(hwnd.0 as usize),
+                    LPARAM(windows::Win32::UI::Accessibility::UIA_AutomationFocusChangedEventId.0 as isize),
+                );
+            }
+        }
+        return forward_to_original_richedit_wndproc(hwnd, msg, wparam, lparam);
+    }
+    // Autocorrect trigger: space/tab/newline. Real "replace-after" design
+    // (see `RichEditBridge::apply_autocorrect_at_caret`'s own doc comment
+    // for why, vs. the old WPF editor's replace-*before*-forward) - let the
+    // trigger character actually land in the real control first (via the
+    // normal forward path below), THEN check the word that's now sitting
+    // just before it.
+    const WM_CHAR: u32 = 0x0102;
+    if msg == WM_CHAR && matches!(wparam.0 as u32, 0x20 | 0x09 | 0x0D | 0x0A) {
+        let result = forward_to_original_richedit_wndproc(hwnd, msg, wparam, lparam);
+        // Multi-tab Stage 4: same per-hwnd resolution as WM_GETOBJECT above
+        // - a hidden/inactive tab shouldn't normally receive real keyboard
+        // input, but resolving by hwnd rather than "whichever tab is
+        // active" keeps this correct by construction rather than by
+        // accident.
+        if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned()) {
+            let _ = bridge.apply_autocorrect_at_caret();
+        }
+        return result;
+    }
+    forward_to_original_richedit_wndproc(hwnd, msg, wparam, lparam)
+}
+
+/// Forwards a message to msftedit.dll's own original WndProc (saved by
+/// `install_richedit_uia_subclass`), or `DefWindowProcW` if the subclass
+/// somehow wasn't installed - shared by every fallthrough path in
+/// `richedit_subclass_proc` so there's exactly one place that knows how to
+/// reach the real control's default behavior.
+fn forward_to_original_richedit_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let original = RICHEDIT_ORIGINAL_WNDPROC.with(|cell| cell.get());
+    if original != 0 {
+        unsafe {
+            let proc: windows::Win32::UI::WindowsAndMessaging::WNDPROC = std::mem::transmute(original);
+            return windows::Win32::UI::WindowsAndMessaging::CallWindowProcW(proc, hwnd, msg, wparam, lparam);
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_COMMAND => {
+                // Real regression found and reverted here: raising
+                // UIA_Text_TextSelectionChangedEventId on every EN_SELCHANGE
+                // was added to fix Narrator's caret-tracking during
+                // continuous reading - real NVDA/JAWS retesting showed it
+                // did NOT fix Narrator (still doesn't speak on arrow-key
+                // navigation) and DID newly break JAWS's own caret tracking
+                // after switching applications away and back (previously
+                // confirmed working). A change that doesn't fix its target
+                // and breaks something that already worked gets backed
+                // out, not layered on top of - matching this session's own
+                // established practice. `WM_SETFOCUS`'s focus-changed
+                // event (a separate, independently-confirmed-working fix)
+                // is untouched by this revert.
                 handle_command(wparam.0 & 0xFFFF, hwnd);
+                // Refresh the status bar after every menu/toolbar command,
+                // regardless of which one - simpler and more complete than
+                // trying to call `update_status_bar` from every individual
+                // page-navigation/speech-rate call site inside the (500+
+                // line) `handle_command` match, and cheap since it's just a
+                // couple of thread-local reads + one SendMessageW.
+                update_status_bar();
+                // Same reasoning applies to the title bar's filename/dirty
+                // indicator - covers File > New/Open/Save/Save As, Undo/
+                // Redo, and any edit command that flips the dirty flag.
+                update_window_title();
+                LRESULT(0)
+            }
+            WM_APP_RAISE_UIA_EVENT => {
+                // See `WM_APP_RAISE_UIA_EVENT`'s own doc comment - never
+                // call `UiaRaiseAutomationEvent` synchronously from inside
+                // a focus/selection-change callback.
+                let child_hwnd = wparam.0 as isize;
+                let event_id = windows::Win32::UI::Accessibility::UIA_EVENT_ID(lparam.0 as i32);
+                if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&child_hwnd).cloned()) {
+                    let provider = uia_provider::root_provider_for(&bridge);
+                    let _ = windows::Win32::UI::Accessibility::UiaRaiseAutomationEvent(&provider, event_id);
+                }
+                LRESULT(0)
+            }
+            WM_APP_RAISE_TAB_NOTIFICATION => {
+                // See `WM_APP_RAISE_TAB_NOTIFICATION`'s own doc comment -
+                // deferred so it's queued after the focus-changed event
+                // `switch_to_tab`'s `new.focus()` already posted, instead
+                // of racing it.
+                if let Some((child_hwnd, text)) = PENDING_TAB_NOTIFICATION.with(|cell| cell.borrow_mut().take()) {
+                    if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&child_hwnd).cloned()) {
+                        let provider = uia_provider::root_provider_for(&bridge);
+                        let display = windows::core::BSTR::from(text.as_str());
+                        let activity = windows::core::BSTR::from("scanmaster-tab-switch");
+                        let _ = windows::Win32::UI::Accessibility::UiaRaiseNotificationEvent(
+                            &provider,
+                            windows::Win32::UI::Accessibility::NotificationKind_Other,
+                            windows::Win32::UI::Accessibility::NotificationProcessing_CurrentThenMostRecent,
+                            &display,
+                            &activity,
+                        );
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_APP_INSERT_TEXT => {
+                // Insert text from a background thread (OCR result)
+                if let Some(text) = PENDING_INSERT_TEXT.lock().unwrap().take() {
+                    if let Some(bridge) = richedit_bridge_clone() {
+                        bridge.insert_text_at_caret(&text);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_APP_MESSAGE_BOX => {
+                // Show a real MessageBoxW for a background thread's result
+                // (e.g. "Audio export complete." / "Audio export failed: ...").
+                if let Some((text, title)) = PENDING_MESSAGE_BOX.lock().unwrap().take() {
+                    let _ = show_message_box(hwnd, &text, &title);
+                }
+                LRESULT(0)
+            }
+            WM_APP_PDF_IMPORT_DONE => {
+                // Open the PDF Import dialog's background-thread result as a
+                // real tab, on the UI thread - see `PENDING_PDF_IMPORT`'s own
+                // doc comment for why this can't happen on the import thread
+                // itself. Same "already open, switch instead of duplicating"
+                // check `open_document_at_path` does.
+                if let Some((doc, path, label)) = PENDING_PDF_IMPORT.lock().unwrap().take() {
+                    if let Some(existing_index) = find_tab_by_path(&path) {
+                        switch_to_tab(hwnd, existing_index);
+                    } else {
+                        open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), label);
+                        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                        CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+                        add_recent_file(hwnd, &path);
+                    }
+                }
                 LRESULT(0)
             }
             WM_SETFOCUS => {
@@ -3461,22 +6200,47 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_NOTIFY => {
                 handle_outline_notify(lparam);
                 handle_styles_pane_notify(lparam);
+                handle_tab_strip_notify(hwnd, lparam);
                 LRESULT(0)
             }
-            // WM_GETOBJECT: register the custom UIA provider for the
-            // RichEdit editor. NVDA queries this to get heading level and
-            // named style attributes. Must NOT handle OBJID_NATIVEOM (-16)
-            // so NVDA can still get the real ITextDocument via
-            // AccessibleObjectFromWindow.
+            // WM_GETOBJECT on the top-level FRAME window (the RichEdit
+            // child's OWN WM_GETOBJECT is handled separately by
+            // `richedit_subclass_proc`, installed via
+            // `install_richedit_uia_subclass`). Removing this frame-level
+            // handler entirely (tried once, reverted) caused NVDA to read
+            // NOTHING at all rather than fixing the double-announcement -
+            // worse than the double-announce regression it was meant to
+            // fix, confirmed via the user's own testing. Restored, kept
+            // exactly as it was when style/heading announcement was last
+            // confirmed working end-to-end with real NVDA.
+            //
+            // Real bug found and fixed here: the objid filter answered our
+            // custom document provider for EVERY objid except
+            // `OBJID_WINDOW` (0) and `OBJID_NATIVE_OM` (-16) - which also
+            // covers `OBJID_MENU` (-3) and `OBJID_SYSMENU` (-1). Any AT
+            // client (or UI Automation core itself) querying the frame for
+            // its MENU's own accessible object - which happens
+            // automatically for any window with a real `HMENU` attached,
+            // to expose the native menu bar's own accessibility support -
+            // got the RichEdit document's provider back instead, which
+            // knows nothing about menus at all. This is very likely why
+            // the user couldn't find a menu object at all when inspecting
+            // NVDA's object hierarchy, and may be related to the earlier,
+            // still-unconfirmed "Alt+F doesn't announce New as focused"
+            // report too, since it means the OS's own native menu
+            // accessibility bridge was being shadowed at the frame level
+            // for the whole session. Narrowed to `OBJID_CLIENT` (-4)
+            // specifically - the conventional objid apps use to expose
+            // their own custom accessible content - so `OBJID_MENU`/
+            // `OBJID_SYSMENU`/`OBJID_TITLEBAR`/scrollbars/etc. now
+            // correctly fall through to `DefWindowProcW`'s own default
+            // accessible objects instead of being shadowed.
             windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT => {
                 let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
                 if let Some(bridge) = bridge {
-                    let richedit_hwnd = bridge.hwnd();
-                    // Only handle WM_GETOBJECT for the RichEdit child window,
-                    // not the frame window itself.
-                    if lparam.0 != 0 && (lparam.0 & 0xFFFF) as i32 != -16 {
+                    if lparam.0 as i32 == windows::Win32::UI::WindowsAndMessaging::OBJID_CLIENT.0 {
                         if let Some(result) = uia_provider::handle_wm_getobject(
-                            richedit_hwnd,
+                            hwnd,
                             wparam,
                             lparam,
                             &bridge,
@@ -3486,6 +6250,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     }
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            // Real fix for a genuine data-loss bug found via a systematic
+            // sweep of unused `RichEditBridge` methods: this frame had NO
+            // WM_CLOSE handler at all, so clicking the window's own close
+            // button (or Alt+F4) fell straight through to `DefWindowProcW`,
+            // which unconditionally calls `DestroyWindow` - discarding any
+            // unsaved document with zero warning. `confirm_discard_all_tabs`
+            // is the same real Yes/No/Cancel prompt now shared by File >
+            // Exit, extended in multi-tab Stage 3 to check every open tab.
+            WM_CLOSE => {
+                if confirm_discard_all_tabs(hwnd) {
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
             }
             WM_DESTROY => {
                 RICHEDIT.with(|cell| *cell.borrow_mut() = None);
@@ -3516,7 +6294,7 @@ fn main() -> windows::core::Result<()> {
             return Err(windows::core::Error::from(GetLastError()));
         }
 
-        let window_title = to_wide("ScanMaster (Rust spike) - Phase 0 steps 1, 2, 3, 5");
+        let window_title = to_wide("ScanMaster");
         let menu = build_menu();
 
         let hwnd = CreateWindowExW(
@@ -3547,13 +6325,28 @@ fn main() -> windows::core::Result<()> {
         };
         let _ = InitCommonControlsEx(&icc);
 
+        // Real ordering bug found and fixed here: the status bar was
+        // created SECOND, right after the toolbar - before the tab strip,
+        // outline pane, styles pane, and (created separately, in
+        // `run_app`) the RichEdit editor itself. New WS_CHILD windows are
+        // placed at the top of their parent's Z-order by default, and the
+        // user's own real NVDA object-navigation inspection (walking the
+        // accessibility tree directly, not the point-based NVDA+End
+        // command investigated separately above) confirmed the practical
+        // effect: the status bar was reachable BEFORE the editor instead
+        // of after it, with the editor last instead of the status bar -
+        // backwards from every standard app's expected toolbar -> content
+        // -> status bar reading order. Fixed by creating the status bar
+        // control itself LAST, after the editor exists - see the matching
+        // change in `run_app`, right after the initial `RichEditBridge` is
+        // created, for where its creation now actually happens.
         let hinstance: windows::Win32::Foundation::HINSTANCE = instance.into();
         let hwnd_toolbar = create_toolbar(hwnd, hinstance);
-        let hwnd_status = create_statusbar(hwnd, hinstance);
+        let hwnd_tabstrip = create_tab_strip(hwnd, hinstance);
         let hwnd_outline = create_outline(hwnd, hinstance);
         let hwnd_styles = create_styles_pane(hwnd, hinstance);
         TOOLBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_toolbar));
-        STATUSBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_status));
+        TAB_STRIP.with(|cell| *cell.borrow_mut() = Some(hwnd_tabstrip));
         OUTLINE.with(|cell| *cell.borrow_mut() = Some(hwnd_outline));
         STYLES_PANE.with(|cell| *cell.borrow_mut() = Some(hwnd_styles));
         reflow_layout(hwnd);

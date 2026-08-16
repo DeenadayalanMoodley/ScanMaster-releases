@@ -43,10 +43,29 @@ thread_local! {
 pub(crate) fn show_font_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
-    // Pre-populate from current selection
+    // Pre-populate from current selection. Real gap fixed here: this used
+    // to skip pre-population entirely (stale comment claimed font
+    // name/size weren't available - `ITextFont::GetName`/`GetSize` were
+    // already used elsewhere in `richedit_bridge.rs`, just not exposed to
+    // dialogs). Mirrors the C# `FontDialog`'s constructor, which seeds
+    // every control from the current selection's real formatting.
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let _fmt = bridge.get_selection_formatting();
-        // Font family/size not in SelectionFormatting; skip pre-population for now
+        let (name, size) = bridge.get_selection_font_name_and_size();
+        let fmt = bridge.get_selection_formatting();
+        CONTROLS.with(|cell| {
+            if let Some(c) = cell.borrow().as_ref() {
+                if !name.is_empty() {
+                    select_listbox_string(c.font_list, &name);
+                }
+                framework::set_control_text(c.size_box, &format!("{:.0}", size));
+                framework::set_checked(c.bold_check, fmt.bold.unwrap_or(false));
+                framework::set_checked(c.italic_check, fmt.italic.unwrap_or(false));
+                framework::set_checked(c.underline_check, fmt.underline.unwrap_or(false));
+                framework::set_checked(c.strike_check, fmt.strikethrough.unwrap_or(false));
+                framework::set_checked(c.super_check, fmt.superscript.unwrap_or(false));
+                framework::set_checked(c.sub_check, fmt.subscript.unwrap_or(false));
+            }
+        });
     }
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
 }
@@ -175,15 +194,26 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
 }
 
 fn populate_font_list(list: HWND) {
-    // Enumerate system fonts via GDI
+    // Enumerate system fonts via GDI.
+    //
+    // Real bug fixed here: `enum_font_proc` used to look up the listbox
+    // HWND via the `CONTROLS` thread_local, but this function runs from
+    // `create_font_controls` BEFORE `CONTROLS` is populated (that happens
+    // at the very end of `create_font_controls`, after every control -
+    // including the font list itself - has been created). So `CONTROLS`
+    // was always empty during enumeration and the font list has never
+    // actually had a single item added, ever. Fixed by passing the real
+    // listbox HWND straight through as the callback's `LPARAM`, which
+    // needs no shared state at all.
     unsafe {
-        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, CreateCompatibleDC};
+        use windows::Win32::Graphics::Gdi::GetDC;
         let hdc = GetDC(None);
         if hdc.is_invalid() { return; }
         let mut lf = LOGFONTW::default();
         lf.lfCharSet = windows::Win32::Graphics::Gdi::FONT_CHARSET(0); // DEFAULT_CHARSET
         let proc: FONTENUMPROCW = Some(enum_font_proc as unsafe extern "system" fn(*const windows::Win32::Graphics::Gdi::LOGFONTW, *const windows::Win32::Graphics::Gdi::TEXTMETRICW, u32, windows::Win32::Foundation::LPARAM) -> i32);
-        let _ = EnumFontFamiliesExW(hdc, &lf, proc, windows::Win32::Foundation::LPARAM(0), 0);
+        let _ = EnumFontFamiliesExW(hdc, &lf, proc, windows::Win32::Foundation::LPARAM(list.0 as isize), 0);
+        use windows::Win32::Graphics::Gdi::ReleaseDC;
         let _ = ReleaseDC(None, hdc);
     }
 }
@@ -192,7 +222,7 @@ unsafe extern "system" fn enum_font_proc(
     lpelf: *const windows::Win32::Graphics::Gdi::LOGFONTW,
     _lpntm: *const windows::Win32::Graphics::Gdi::TEXTMETRICW,
     _font_type: u32,
-    _lparam: windows::Win32::Foundation::LPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
 ) -> i32 {
     // Extract face name from LOGFONTW
     let face_name: String = unsafe {
@@ -202,12 +232,17 @@ unsafe extern "system" fn enum_font_proc(
             .to_string()
     };
     if !face_name.is_empty() && !face_name.starts_with('@') {
-        let list = CONTROLS.with(|cell| cell.borrow().as_ref().map(|c| c.font_list));
-        if let Some(list) = list {
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, LB_ADDSTRING};
-                let wide = framework::to_wide(&face_name);
-                let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+        let list = HWND(lparam.0 as *mut std::ffi::c_void);
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, LB_ADDSTRING, LB_FINDSTRINGEXACT};
+            use windows::Win32::Foundation::WPARAM;
+            let wide = framework::to_wide(&face_name);
+            // `LBS_SORT` doesn't dedupe - `EnumFontFamiliesExW` reports
+            // one entry per (face, charset, style) combination, so the
+            // same face name shows up repeatedly without this guard.
+            let existing = SendMessageW(list, LB_FINDSTRINGEXACT, Some(WPARAM(usize::MAX)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+            if existing.0 < 0 {
+                let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
             }
         }
     }
@@ -229,6 +264,26 @@ fn select_listbox_string(list: HWND, text: &str) {
         use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, LB_SELECTSTRING};
         let wide = framework::to_wide(text);
         let _ = SendMessageW(list, LB_SELECTSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+    }
+}
+
+/// Reads the currently-selected item's text out of a `LISTBOX`. Real bug
+/// fixed here: `apply_font` used to read the font name via
+/// `framework::get_control_text(font_list)`, which sends `WM_GETTEXT` -
+/// meaningless for a `LISTBOX` (it has no window text of its own), so the
+/// selected font face was NEVER actually applied on OK, regardless of what
+/// was selected.
+fn get_selected_listbox_text(list: HWND) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, LB_GETCURSEL, LB_GETTEXT, LB_GETTEXTLEN};
+        use windows::Win32::Foundation::{WPARAM, LPARAM};
+        let idx = SendMessageW(list, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0;
+        if idx < 0 { return String::new(); }
+        let len = SendMessageW(list, LB_GETTEXTLEN, Some(WPARAM(idx as usize)), Some(LPARAM(0))).0;
+        if len <= 0 { return String::new(); }
+        let mut buf = vec![0u16; len as usize + 1];
+        SendMessageW(list, LB_GETTEXT, Some(WPARAM(idx as usize)), Some(LPARAM(buf.as_mut_ptr() as isize)));
+        String::from_utf16_lossy(&buf[..len as usize])
     }
 }
 
@@ -260,7 +315,7 @@ fn apply_font() {
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
     let (font_name, size_text, bold, italic, underline, strike, super_, sub) = CONTROLS.with(|cell| {
         cell.borrow().as_ref().map(|c| (
-            framework::get_control_text(c.font_list),
+            get_selected_listbox_text(c.font_list),
             framework::get_control_text(c.size_box),
             framework::is_checked(c.bold_check),
             framework::is_checked(c.italic_check),

@@ -118,6 +118,27 @@ pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String
     })
 }
 
+/// Counts total pages vs. pages with a real text layer, for the PDF Import
+/// dialog's "Found N page(s): X with extractable text, Y image-only
+/// (scanned)" info line and for auto-detecting whether OCR is needed - Rust
+/// equivalent of `ScannedPdfImporter.CheckText`. Uses the same
+/// `pdf-extract`-based extraction `import_pdf` itself uses (rather than a
+/// second PDF-parsing path like the C# original's PdfPig-based check) so
+/// this count can never disagree with what `import_pdf`'s own text path
+/// would actually produce. A page counts as "has text" at >=20 non-
+/// whitespace characters, matching the C# threshold.
+pub fn check_text_pages(bytes: &[u8]) -> (usize, usize) {
+    let Ok(pages_text) = pdf_extract::extract_text_from_mem_by_pages(bytes) else {
+        return (0, 0);
+    };
+    let total = pages_text.len();
+    let text_pages = pages_text
+        .iter()
+        .filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 20)
+        .count();
+    (total, text_pages)
+}
+
 fn make_paragraph(text: &str) -> Block {
     Block {
         block_kind: BlockType::Paragraph,
@@ -495,6 +516,27 @@ mod tests {
         let bytes = export_pdf(&doc).expect("export should succeed");
         let imported = import_pdf(&bytes, "My Fallback Title").expect("import should succeed");
         assert!(!imported.pages.is_empty());
+    }
+
+    #[test]
+    fn check_text_pages_counts_real_text_pages() {
+        // Uses the exact same `pdf_extract::extract_text_from_mem_by_pages`
+        // page segmentation `import_pdf` itself uses, which - per this
+        // module's own doc comment - doesn't always land on one output
+        // "page" per physical PDF page; asserting `total > 0` and at least
+        // one page counted as real text is what actually matters here (this
+        // count only ever needs to agree with `import_pdf`'s own behavior,
+        // not with the PDF's literal page count).
+        let bytes = export_pdf(&sample_doc()).expect("export should succeed");
+        let (total, text_pages) = check_text_pages(&bytes);
+        assert!(total > 0);
+        assert!(text_pages > 0);
+        assert!(text_pages <= total);
+    }
+
+    #[test]
+    fn check_text_pages_on_garbage_bytes_is_zero_not_a_panic() {
+        assert_eq!(check_text_pages(b"not a pdf"), (0, 0));
     }
 
     #[test]

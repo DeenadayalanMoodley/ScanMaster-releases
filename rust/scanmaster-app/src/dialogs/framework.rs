@@ -25,9 +25,9 @@ use std::cell::OnceCell;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::BST_CHECKED;
+use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, CreateWindowExW, GetWindowTextW, HMENU, SendMessageW, SetWindowTextW,
+    BM_GETCHECK, BM_SETCHECK, CreateWindowExW, GetWindowTextW, HMENU, SendMessageW, SetWindowTextW,
     WINDOW_STYLE, WS_BORDER, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -67,11 +67,18 @@ pub(crate) fn set_control_text(hwnd: HWND, text: &str) {
 
 /// Set the keyboard-checked state of a checkbox control.
 pub(crate) fn set_checked(hwnd: HWND, on: bool) {
-    let cmd = if on { BST_CHECKED.0 as usize } else { 1 }; // 1 = BST_UNCHECKED on every supported Windows build; documented to remain stable since Win2000
+    // Real bug fixed here: BST_UNCHECKED is 0, not 1 - the old `else { 1 }`
+    // branch set BST_CHECKED's own value (1) for BOTH true and false, so
+    // every `set_checked(hwnd, false)` call in every dialog silently
+    // checked the control instead of unchecking it. Confirmed live via
+    // Sort Lines: the Ascending/Descending radios both ended up
+    // unchecked and the case-sensitivity checkbox ended up checked -
+    // the opposite of the requested defaults.
+    let cmd = if on { BST_CHECKED.0 as usize } else { BST_UNCHECKED.0 as usize };
     unsafe {
         let _ = SendMessageW(
             hwnd,
-            BM_GETCHECK,
+            BM_SETCHECK,
             Some(WPARAM(cmd)),
             Some(LPARAM(0)),
         );
@@ -194,3 +201,55 @@ pub(crate) const CHECKBOX_STYLE: u32 = WS_TABSTOP.0 | 0x0003; // BS_AUTOCHECKBOX
 /// tab-stop). Mirrors the `button_style` value in
 /// `main.rs::create_find_replace_dialog`.
 pub(crate) const PUSHBUTTON_STYLE: u32 = WS_TABSTOP.0 | 0x0001; // BS_PUSHBUTTON
+
+/// Convenience: `BS_GROUPBOX` style for visual grouping of radio buttons
+/// / checkboxes. Not tab-stoppable (the group box itself is non-interactive).
+pub(crate) const GROUPBOX_STYLE: u32 = 0x0007; // BS_GROUPBOX
+
+/// Convenience: `BS_AUTORADIOBUTTON` style. Use `WS_GROUP` on the first
+/// radio in a group to start a new group so arrow-key navigation wraps
+/// within the group.
+///
+/// Real bug fixed here: this was `0x0008`, which is `BS_USERBUTTON` (an
+/// owner-draw-ish legacy style with no real checkbox semantics), not
+/// `BS_AUTORADIOBUTTON` (`0x0009`). Every dialog using this constant, plus
+/// every dialog that copy-pasted the same wrong `| 0x0008` literal instead
+/// of using this constant, had radio buttons that displayed but never
+/// actually reported a checked state via `BM_GETCHECK` - confirmed live via
+/// Sort Lines, where `BM_SETCHECK`+`BM_GETCHECK` round-tripped to 0
+/// regardless of what was set.
+pub(crate) const RADIO_STYLE: u32 = WS_TABSTOP.0 | 0x0009; // BS_AUTORADIOBUTTON
+
+/// Enable or disable a set of child controls by ID. Used by ~20 dialogs
+/// ("disable the Replace button until the Find box has text"). Direct
+/// port of the pattern the plan calls out in `dialogs::framework`.
+pub(crate) fn enable_disable(parent: HWND, ids: &[i32], enabled: bool) {
+    for &id in ids {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+            use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+            if let Ok(child) = GetDlgItem(Some(parent), id) {
+                let _ = EnableWindow(child, enabled);
+            }
+        }
+    }
+}
+
+/// Standard "OK / Cancel" button pair, positioned via the same x/y
+/// conventions as the F/R dialog. `id_ok` is typically `IDOK (1)` and
+/// `id_cancel` is `IDCANCEL (2)` so `IsDialogMessageW` routes Enter and
+/// Escape correctly.
+pub(crate) fn ok_cancel_buttons(
+    parent: HWND,
+    instance: windows::Win32::Foundation::HINSTANCE,
+    id_ok: i32,
+    id_cancel: i32,
+    x_ok: i32,
+    x_cancel: i32,
+    y: i32,
+) -> (HWND, HWND) {
+    let button_class = to_wide("BUTTON");
+    let ok_btn = control(parent, instance, &button_class, "OK", PUSHBUTTON_STYLE, x_ok, y, 100, 24, id_ok);
+    let cancel_btn = control(parent, instance, &button_class, "Cancel", PUSHBUTTON_STYLE, x_cancel, y, 100, 24, id_cancel);
+    (ok_btn, cancel_btn)
+}

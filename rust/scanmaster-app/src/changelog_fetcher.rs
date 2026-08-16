@@ -17,10 +17,8 @@
 //! one is added, verified below), which is a real, separate, smaller gap
 //! (nothing publishes a `CHANGELOG.md` to the mirror yet) from the
 //! previous "points at an unreachable repo" bug.
-
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
-#![allow(dead_code)]
+//!
+//! Now wired to the Release Notes dialog (`dialogs::release_notes`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

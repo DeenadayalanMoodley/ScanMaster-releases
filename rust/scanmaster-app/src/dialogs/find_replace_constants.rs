@@ -19,6 +19,12 @@ pub(crate) const FR_ID_FIND_EDIT: i32 = 3001;
 pub(crate) const FR_ID_REPLACE_EDIT: i32 = 3002;
 pub(crate) const FR_ID_MATCH_CASE: i32 = 3003;
 pub(crate) const FR_ID_WHOLE_WORD: i32 = 3004;
+/// Real gap fixed (2026-08-17): `RichEditBridge::find_next`/`replace_all`/
+/// `replace_selection_if_matches` already had a real, working `use_regex`
+/// parameter (backed by the `regex` crate) - it was just never exposed in
+/// the dialog UI, always passed `false`. This checkbox is the only new
+/// piece; the regex engine itself was already real.
+pub(crate) const FR_ID_USE_REGEX: i32 = 3008;
 pub(crate) const FR_ID_FIND_NEXT_BTN: i32 = 3005;
 pub(crate) const FR_ID_REPLACE_BTN: i32 = 3006;
 pub(crate) const FR_ID_REPLACE_ALL_BTN: i32 = 3007;

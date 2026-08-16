@@ -1,0 +1,404 @@
+//! PDF Import progress dialog - real port of `Dialogs/PdfProgressDialog.xaml.cs`.
+//! User-reported gap: the OCR path of `dialogs::pdf_import` ran silently on
+//! a background thread with only a static "Importing…" label in the
+//! selection dialog - no current-page/total, no elapsed/remaining time, no
+//! progress bar, no Cancel, unlike the C# app's real `PdfProgressDialog`.
+//!
+//! Shows current page / total pages, a real `msctls_progress32` progress
+//! bar, elapsed and estimated-remaining time (updated once a second via a
+//! real `SetTimer`, same as `PdfProgressDialog`'s `DispatcherTimer`), and a
+//! Cancel button that sets a shared `AtomicBool` the background render/OCR
+//! loop (`pdf_render::render_and_ocr_blocking`) polls between pages -
+//! mirrors the C# dialog's `CancellationTokenSource` used the same way.
+
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, KillTimer, RegisterClassW, SetTimer, ShowWindow,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    WM_COMMAND, WM_TIMER, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU,
+};
+
+use super::framework;
+
+pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterPdfProgressDialogClass";
+
+pub(crate) const PROG_ID_FILENAME: i32 = 6201;
+pub(crate) const PROG_ID_PAGE_LABEL: i32 = 6202;
+pub(crate) const PROG_ID_BAR: i32 = 6203;
+pub(crate) const PROG_ID_ELAPSED: i32 = 6204;
+pub(crate) const PROG_ID_ETA: i32 = 6205;
+pub(crate) const PROG_ID_CANCEL_BTN: i32 = 6206;
+
+const TIMER_ID: usize = 1;
+
+/// Posted by the background render/OCR thread each time it finishes a page
+/// (`report_progress`) - carries `(current, total)`.
+const PROG_WM_REPORT: u32 = 0x8012;
+/// Posted once the background thread returns, successfully, with an error,
+/// or because it noticed cancellation - carries the outcome via
+/// `PENDING_FINISH`.
+const PROG_WM_FINISHED: u32 = 0x8013;
+
+pub(crate) enum FinishOutcome {
+    Success,
+    Cancelled,
+    Failed(String),
+}
+
+thread_local! {
+    static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    static START: RefCell<Option<Instant>> = const { RefCell::new(None) };
+    static TOTAL: Cell<u32> = const { Cell::new(0) };
+    static PHASE: RefCell<String> = const { RefCell::new(String::new()) };
+    static CANCEL_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// Set once `Complete`/cancel/fail has actually finished, so `WM_CLOSE`
+    /// (Alt+F4 / the window's own X button) doesn't let the user dismiss the
+    /// dialog while the background thread is still mid-import - same
+    /// "can't close while running" invariant the C# dialog gets for free
+    /// from `ShowDialog()` not returning until `DialogResult` is set.
+    static IMPORT_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Cross-thread progress/finish payloads - real `Mutex`-backed statics, not
+/// `thread_local!`s, for the same reason `main.rs`'s own `PENDING_INSERT_TEXT`
+/// doc comment documents: a `thread_local!` write from the background
+/// thread would land in that thread's own separate copy, never seen by the
+/// UI thread's message handler.
+static PENDING_PROGRESS: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+static PENDING_FINISH: std::sync::Mutex<Option<FinishOutcome>> = std::sync::Mutex::new(None);
+
+/// Shows the progress dialog and returns a fresh cancellation flag for the
+/// caller to pass into `pdf_render::render_and_ocr_blocking` and to check
+/// after the background thread returns.
+pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, filename: &str, phase: &str, total: u32) -> Arc<AtomicBool> {
+    OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
+    let hwnd = ensure_dialog(hwnd_owner);
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel_flag.clone()));
+    START.with(|c| *c.borrow_mut() = Some(Instant::now()));
+    TOTAL.with(|c| c.set(total));
+    PHASE.with(|c| *c.borrow_mut() = phase.to_string());
+    IMPORT_RUNNING.with(|c| c.set(true));
+
+    set_text(hwnd, PROG_ID_FILENAME, filename);
+    set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Preparing page 0 / {total}"));
+    set_text(hwnd, PROG_ID_ELAPSED, "Elapsed: 0:00");
+    set_text(hwnd, PROG_ID_ETA, "Remaining: calculating…");
+    set_progress_range(hwnd, total.max(1));
+    set_progress_pos(hwnd, 0);
+    set_enabled(hwnd, PROG_ID_CANCEL_BTN, true);
+
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetTimer(Some(hwnd), TIMER_ID, 1000, None);
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(
+            windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PROG_ID_CANCEL_BTN).ok(),
+        );
+    }
+    cancel_flag
+}
+
+/// Called from the background render/OCR thread after each page.
+pub(crate) fn report_progress(dialog_hwnd_raw: usize, current: u32, total: u32) {
+    *PENDING_PROGRESS.lock().unwrap() = Some((current, total));
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(dialog_hwnd_raw as *mut _)), PROG_WM_REPORT, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Called from the background thread exactly once, when it's done (success,
+/// real failure, or noticed cancellation).
+pub(crate) fn report_finished(dialog_hwnd_raw: usize, outcome: FinishOutcome) {
+    *PENDING_FINISH.lock().unwrap() = Some(outcome);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(dialog_hwnd_raw as *mut _)), PROG_WM_FINISHED, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// The dialog's own real hwnd, for the caller to pass its raw value into
+/// the background thread's `report_progress`/`report_finished` calls.
+pub(crate) fn dialog_hwnd() -> Option<HWND> {
+    DIALOG.with(|c| *c.borrow())
+}
+
+fn ensure_dialog(hwnd_owner: HWND) -> HWND {
+    DIALOG.with(|cell| {
+        if let Some(hwnd) = *cell.borrow() { return hwnd; }
+        let instance = framework::module_handle();
+        register_class(instance);
+        let class_w = framework::to_wide(WINDOW_CLASS_NAME);
+        let title_w = framework::to_wide("Importing PDF");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_DLGMODALFRAME,
+                PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
+                WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
+                CW_USEDEFAULT, CW_USEDEFAULT, 420, 220,
+                Some(hwnd_owner), None, Some(instance), None,
+            ).expect("CreateWindowExW(pdf progress) failed")
+        };
+        create_controls(hwnd, instance);
+        *cell.borrow_mut() = Some(hwnd);
+        hwnd
+    })
+}
+
+fn register_class(instance: windows::Win32::Foundation::HINSTANCE) {
+    let class_w = framework::to_wide(WINDOW_CLASS_NAME);
+    unsafe {
+        let wc = WNDCLASSW {
+            style: windows::Win32::UI::WindowsAndMessaging::WNDCLASS_STYLES(0),
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0, cbWndExtra: 0, hInstance: instance.into(),
+            hIcon: windows::Win32::UI::WindowsAndMessaging::HICON(std::ptr::null_mut()),
+            hCursor: LoadCursorW(None, IDC_ARROW).expect("LoadCursorW"),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(GetSysColorBrush(COLOR_BTNFACE).0),
+            lpszMenuName: PCWSTR::null(), lpszClassName: PCWSTR(class_w.as_ptr()),
+        };
+        let _ = RegisterClassW(&wc);
+    }
+}
+
+fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
+    use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX, PROGRESS_CLASSW};
+    unsafe {
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_PROGRESS_CLASS,
+        };
+        let _ = InitCommonControlsEx(&icc);
+    }
+
+    let static_class = framework::to_wide("STATIC");
+    let button_class = framework::to_wide("BUTTON");
+    let progress_class_w: Vec<u16> = {
+        // PROGRESS_CLASSW is a PCWSTR pointing at a static wide string -
+        // framework::control expects an owned `&[u16]`, so copy it out
+        // rather than changing that helper's signature for one caller.
+        unsafe {
+            let mut v = Vec::new();
+            let mut p = PROGRESS_CLASSW.0;
+            loop {
+                let c = *p;
+                v.push(c);
+                if c == 0 { break; }
+                p = p.add(1);
+            }
+            v
+        }
+    };
+
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 380, 18, PROG_ID_FILENAME);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 36, 380, 18, PROG_ID_PAGE_LABEL);
+    framework::control(
+        hwnd, instance, &progress_class_w, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0,
+        12, 62, 380, 22, PROG_ID_BAR,
+    );
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 96, 185, 18, PROG_ID_ELAPSED);
+    framework::control(hwnd, instance, &static_class, "", 0, 207, 96, 185, 18, PROG_ID_ETA);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 300, 140, 92, 26, PROG_ID_CANCEL_BTN);
+}
+
+unsafe extern "system" fn wndproc(
+    hwnd: HWND, msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_CLOSE => {
+            // Can't be dismissed by Alt+F4/the title-bar X while the
+            // background import is still running - same invariant the C#
+            // dialog gets automatically from `ShowDialog()` blocking until
+            // `DialogResult` is set. Cancel is the only way out while running.
+            if !IMPORT_RUNNING.with(Cell::get) {
+                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_ID => {
+            refresh_time_labels(hwnd);
+            LRESULT(0)
+        }
+        PROG_WM_REPORT => {
+            if let Some((current, total)) = PENDING_PROGRESS.lock().unwrap().take() {
+                apply_progress(hwnd, current, total);
+            }
+            LRESULT(0)
+        }
+        PROG_WM_FINISHED => {
+            if let Some(outcome) = PENDING_FINISH.lock().unwrap().take() {
+                on_finished(hwnd, outcome);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as i32;
+            if id == PROG_ID_CANCEL_BTN && IMPORT_RUNNING.with(Cell::get) {
+                if let Some(flag) = CANCEL_FLAG.with(|c| c.borrow().clone()) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                set_enabled(hwnd, PROG_ID_CANCEL_BTN, false);
+                set_text(hwnd, PROG_ID_PAGE_LABEL, "Cancelling…");
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn apply_progress(hwnd: HWND, current: u32, total: u32) {
+    let phase = PHASE.with(|c| c.borrow().clone());
+    set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("{phase} {current} / {total}"));
+    set_progress_pos(hwnd, current);
+    refresh_time_labels(hwnd);
+}
+
+fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
+    IMPORT_RUNNING.with(|c| c.set(false));
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_ID);
+    }
+    match outcome {
+        FinishOutcome::Success => {
+            let total = TOTAL.with(Cell::get);
+            set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Done — {total} page{} imported.", if total == 1 { "" } else { "s" }));
+            set_progress_pos(hwnd, total);
+            set_text(hwnd, PROG_ID_ETA, "Complete");
+            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+        }
+        FinishOutcome::Cancelled => {
+            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+        }
+        FinishOutcome::Failed(e) => {
+            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    Some(hwnd),
+                    PCWSTR(framework::to_wide(&format!("PDF import failed: {e}")).as_ptr()),
+                    PCWSTR(framework::to_wide("Import PDF").as_ptr()),
+                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                )
+            };
+        }
+    }
+}
+
+fn refresh_time_labels(hwnd: HWND) {
+    let Some(start) = START.with(|c| *c.borrow()) else { return };
+    let elapsed = start.elapsed();
+    set_text(hwnd, PROG_ID_ELAPSED, &format!("Elapsed: {}", format_time(elapsed)));
+
+    let current = get_progress_pos(hwnd) as f64;
+    let total = TOTAL.with(Cell::get) as f64;
+    if current > 0.0 && total > 0.0 {
+        let fraction = current / total;
+        let est_total_secs = elapsed.as_secs_f64() / fraction;
+        let remaining_secs = (est_total_secs - elapsed.as_secs_f64()).max(0.0);
+        let text = if remaining_secs > 0.5 {
+            format!("Remaining: {}", format_time(std::time::Duration::from_secs_f64(remaining_secs)))
+        } else {
+            "Remaining: almost done…".to_string()
+        };
+        set_text(hwnd, PROG_ID_ETA, &text);
+    } else {
+        set_text(hwnd, PROG_ID_ETA, "Remaining: calculating…");
+    }
+}
+
+fn format_time(d: std::time::Duration) -> String {
+    let total_secs = d.as_secs();
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours >= 1 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes}:{secs:02}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Control helpers
+// ---------------------------------------------------------------------------
+
+fn set_progress_range(hwnd: HWND, max: u32) {
+    unsafe {
+        use windows::Win32::UI::Controls::PBM_SETRANGE32;
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        if let Ok(bar) = GetDlgItem(Some(hwnd), PROG_ID_BAR) {
+            let _ = SendMessageW(bar, PBM_SETRANGE32, Some(WPARAM(0)), Some(LPARAM(max as isize)));
+        }
+    }
+}
+
+fn set_progress_pos(hwnd: HWND, pos: u32) {
+    unsafe {
+        use windows::Win32::UI::Controls::PBM_SETPOS;
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        if let Ok(bar) = GetDlgItem(Some(hwnd), PROG_ID_BAR) {
+            let _ = SendMessageW(bar, PBM_SETPOS, Some(WPARAM(pos as usize)), Some(LPARAM(0)));
+        }
+    }
+}
+
+fn get_progress_pos(hwnd: HWND) -> u32 {
+    unsafe {
+        use windows::Win32::UI::Controls::PBM_GETPOS;
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        if let Ok(bar) = GetDlgItem(Some(hwnd), PROG_ID_BAR) {
+            return SendMessageW(bar, PBM_GETPOS, Some(WPARAM(0)), Some(LPARAM(0))).0 as u32;
+        }
+    }
+    0
+}
+
+fn set_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let wide = framework::to_wide(text);
+            let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+            // Real MSAA/UIA name-change notification so a screen reader can
+            // pick up the update on this plain STATIC control - no custom
+            // UIA provider exists for it, so `UiaRaiseNotificationEvent`
+            // (this codebase's usual mechanism, see `main.rs`'s tab-switch
+            // announcement) isn't available here; `EVENT_OBJECT_NAMECHANGE`
+            // is the standard MSAA-era equivalent for a plain native
+            // control's accessible Name (which for STATIC IS its window
+            // text). Flagged as real but NOT yet verified with a screen
+            // reader - unlike the tab-notification mechanism, this hasn't
+            // been confirmed to actually produce an audible announcement
+            // for a non-focused background dialog control.
+            if id == PROG_ID_PAGE_LABEL {
+                windows::Win32::UI::Accessibility::NotifyWinEvent(
+                    windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_NAMECHANGE,
+                    child,
+                    windows::Win32::UI::WindowsAndMessaging::OBJID_CLIENT.0,
+                    windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+                );
+            }
+        }
+    }
+}
+
+fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let _ = EnableWindow(child, enabled);
+        }
+    }
+}

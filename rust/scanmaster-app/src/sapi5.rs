@@ -171,6 +171,22 @@ impl Sapi5Voice {
         }
         .map(|_| ())
     }
+
+    /// Pauses the current utterance in place - real `ISpVoice::Pause`, not
+    /// the stop+restart approximation `main.rs`'s `ID_SPEECH_PAUSE_RESUME`
+    /// handler previously fell back to (that comment claimed SAPI5 has no
+    /// real pause/resume via `windows-rs` - false, confirmed by reading the
+    /// generated bindings directly: both methods are present and simply
+    /// weren't being called).
+    pub fn pause(&self) -> Result<()> {
+        unsafe { self.voice.Pause() }
+    }
+
+    /// Resumes a paused utterance from exactly where it left off - real
+    /// `ISpVoice::Resume`.
+    pub fn resume(&self) -> Result<()> {
+        unsafe { self.voice.Resume() }
+    }
 }
 
 #[cfg(test)]

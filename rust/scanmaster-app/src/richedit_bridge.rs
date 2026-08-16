@@ -31,21 +31,25 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Ole::{OleGetClipboard, OleSetClipboard};
 use windows::Win32::UI::Controls::{
-    EM_CANUNDO, EM_EMPTYUNDOBUFFER, EM_POSFROMCHAR, EM_SETREADONLY, EM_UNDO,
+    EM_CANUNDO, EM_EMPTYUNDOBUFFER, EM_GETLINECOUNT, EM_LINEFROMCHAR, EM_LINEINDEX,
+    EM_LINELENGTH, EM_POSFROMCHAR, EM_SETREADONLY, EM_UNDO,
 };
 use windows::Win32::UI::Controls::RichEdit::{
     EM_GETOLEINTERFACE, EM_GETLANGOPTIONS, EM_REDO, EM_SETBKGNDCOLOR, EM_SETEDITSTYLE,
     EM_SETLANGOPTIONS, EM_SETTEXTMODE, EM_SETZOOM, SES_CTFALLOWEMBED, SES_CTFALLOWPROOFING,
+    SES_CTFNOLOCK,
     SES_CTFALLOWSMARTTAG, SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO, TM_RICHTEXT,
 };
 use windows::Win32::UI::Controls::RichEdit::{
     CHARRANGE, ITextDocument, ITextFont, ITextPara, ITextRange,
 };
+use windows::Win32::UI::Controls::RichEdit::{EM_GETEVENTMASK, EM_SETEVENTMASK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SendMessageW, WM_COPY, WM_CUT, WM_PASTE, WM_GETTEXT,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_VISIBLE, WS_VSCROLL,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
+    CreateWindowExW, DestroyWindow, SendMessageW, WM_COPY, WM_CUT,
+    WM_PASTE, WM_GETTEXT, WM_SETREDRAW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
+    WS_VSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
 };
+use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows::core::PCWSTR;
 
 use scanmaster_core::dom::{Block, BlockType, Document, Page, Run};
@@ -104,10 +108,19 @@ fn tom_style_to_name(style: i32) -> String {
     }
 }
 
-/// TOM list type constants.
+/// TOM list type constants - real values from the Text Object Model 2
+/// spec (`tomListNone`/`tomListBullet`/`tomListNumberAsArabic`/etc.), NOT
+/// arbitrary Rust-side numbers. `TOM_LIST_NUMBER_AS_LC_LETTER`/
+/// `_UC_LETTER` added alongside `set_selection_list_type` to give
+/// `dialogs::bullets_numbering` a real way to distinguish its "number
+/// style" radio group (Arabic/lowercase/uppercase) - previously ALL of
+/// None/Bullet/Numbered collapsed to the same "Quote" named-style stand-in
+/// with no real TOM list formatting applied at all.
 pub const TOM_LIST_NONE: i32 = 0;
 pub const TOM_LIST_BULLET: i32 = 1;
 pub const TOM_LIST_NUMBER: i32 = 2;
+pub const TOM_LIST_NUMBER_AS_LC_LETTER: i32 = 3;
+pub const TOM_LIST_NUMBER_AS_UC_LETTER: i32 = 4;
 
 /// UIA attribute IDs (matching the C# constants).
 pub const UIA_STYLE_NAME_ATTRIBUTE_ID: i32 = 40033;
@@ -185,6 +198,12 @@ pub struct RichEditBridge {
     default_back_color: i32,
     /// The default LCID.
     default_lcid: i32,
+    /// Real autocorrect rules (trigger word, case-insensitive -> replacement),
+    /// set via `set_autocorrect_rules` and consulted by
+    /// `apply_autocorrect_at_caret`, called from `main.rs`'s RichEdit child
+    /// subclass right after a trigger character (space/tab/newline) is
+    /// forwarded to the real control.
+    autocorrect_rules: RefCell<Vec<(String, String)>>,
 }
 
 /// Tracks an inserted image for later extraction.
@@ -311,6 +330,7 @@ impl RichEditBridge {
             default_fore_color,
             default_back_color,
             default_lcid,
+            autocorrect_rules: RefCell::new(Vec::new()),
         })
     }
 
@@ -420,6 +440,28 @@ impl RichEditBridge {
             if let Some(doc) = &self.doc {
                 if let Ok(sel) = doc.GetSelection() {
                     let _ = sel.SetText(&BSTR::from(text));
+                    // Real bug found and fixed here (confirmed via a real
+                    // running control, not guessed - `EM_GETTEXTLENGTH`/
+                    // `WM_GETTEXT` queried directly against the live
+                    // RichEdit window before and after each insertion):
+                    // `ITextRange::SetText` leaves the range spanning the
+                    // text it just inserted (start unchanged, end at the
+                    // NEW text's end) rather than collapsing the caret
+                    // past it, the way real keystrokes typed directly into
+                    // the control always do. Every caller of this
+                    // function (page breaks, OCR text insertion, AI
+                    // Assistant insertion, anything using this as its
+                    // insertion path rather than going through native
+                    // WM_CHAR handling) left the caret sitting at the
+                    // START of whatever it just inserted, not after it -
+                    // so any further typing landed BEFORE the inserted
+                    // text instead of after, silently pushing a page break
+                    // (or any other insertion) toward wherever the LAST
+                    // insertion point happened to be, one keystroke at a
+                    // time, rather than leaving it in a stable position.
+                    // `Collapse(0)` (tomEnd) fixes it to match ordinary
+                    // typing's own caret behavior.
+                    let _ = sel.Collapse(0);
                 }
             }
             self.dirty.store(true, Ordering::Relaxed);
@@ -633,6 +675,28 @@ impl RichEditBridge {
         }
     }
 
+    /// Gets the font face name and size (points) of the current selection.
+    /// Used to pre-populate the Font dialog - real gap fixed there, this
+    /// was previously skipped entirely with a "not in SelectionFormatting"
+    /// comment even though `ITextFont::GetName`/`GetSize` were already used
+    /// elsewhere in this file (`capture_defaults`).
+    pub fn get_selection_font_name_and_size(&self) -> (String, f32) {
+        unsafe {
+            if let Some(doc) = &self.doc {
+                if let Ok(sel) = doc.GetSelection() {
+                    if let Ok(font) = sel.GetFont() {
+                        let name = font.GetName().map(|b| b.to_string()).unwrap_or_default();
+                        let size = font.GetSize().unwrap_or(self.default_font_size);
+                        if !name.is_empty() {
+                            return (name, size);
+                        }
+                    }
+                }
+            }
+            (self.default_font_face.clone(), self.default_font_size)
+        }
+    }
+
     /// Sets the language LCID on the current selection.
     pub fn set_selection_language(&self, lcid: i32) {
         unsafe {
@@ -776,6 +840,31 @@ impl RichEditBridge {
         }
     }
 
+    /// Applies a real TOM list type (`TOM_LIST_*`) to the current
+    /// selection's paragraph(s) - `None` clears list formatting
+    /// (`TOM_LIST_NONE`). Real fix for `dialogs::bullets_numbering`,
+    /// which previously applied a "Quote" named-style stand-in for BOTH
+    /// bullet and numbered lists (no real TOM list formatting at all,
+    /// and no way to tell the two apart). `list_level` mirrors
+    /// `emit_block_at`'s own `SetListLevelIndex` call during document
+    /// load - kept at the same default (0) here since the dialog doesn't
+    /// expose nested-list-level selection.
+    pub fn set_selection_list_type(&self, list_type: Option<i32>) {
+        unsafe {
+            if let Some(doc) = &self.doc {
+                if let Ok(sel) = doc.GetSelection() {
+                    if let Ok(para) = sel.GetPara() {
+                        let _ = para.SetListType(list_type.unwrap_or(TOM_LIST_NONE));
+                        if list_type.is_some() {
+                            let _ = para.SetListLevelIndex(0);
+                        }
+                    }
+                }
+            }
+            self.dirty.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Gets the style name at the caret position.
     pub fn get_style_name_at_caret(&self) -> String {
         unsafe {
@@ -915,6 +1004,20 @@ impl RichEditBridge {
 
     /// Finds the next occurrence of a pattern. Uses regex matching on the
     /// full plain text (matching the C# implementation).
+    ///
+    /// Real bug found and fixed here, same root cause and same
+    /// investigation as `emit_block_at`'s own fix (see that function's doc
+    /// comment for the full story): `regex`'s match positions
+    /// (`m.start()`/`m.end()`) are UTF-8 BYTE offsets into the Rust
+    /// `full_text` string, but `FindMatch`'s `start`/`end` (and the
+    /// `from_position` this function receives) are TOM/RichEdit UTF-16
+    /// code-unit positions - two different callers, `dialogs::find_replace`
+    /// and NVDA/UIA-adjacent navigation, both feed/consume these as if they
+    /// were the same unit. Any search text before or within the match
+    /// containing non-ASCII multi-byte UTF-8 (which - per the EPUB
+    /// investigation - is common, not a corner case) would search from/
+    /// report the wrong position. Fixed with `utf16_to_byte_index`/
+    /// `byte_to_utf16_index` converting at both boundaries.
     pub fn find_next(
         &self,
         pattern: &str,
@@ -926,35 +1029,37 @@ impl RichEditBridge {
     ) -> Option<FindMatch> {
         let full_text = self.get_text_range(0, -1);
         let regex = build_find_regex(pattern, match_case, whole_word, use_regex)?;
-        let text_len = full_text.len() as i32;
+        let byte_from = utf16_to_byte_index(&full_text, from_position.max(0) as usize);
 
         // Search from from_position to end.
-        if let Some(m) = regex.find_at(&full_text, from_position.max(0) as usize) {
+        if let Some(m) = regex.find_at(&full_text, byte_from) {
             return Some(FindMatch {
-                start: m.start() as i32,
-                end: m.end() as i32,
+                start: byte_to_utf16_index(&full_text, m.start()) as i32,
+                end: byte_to_utf16_index(&full_text, m.end()) as i32,
             });
         }
 
         // Wrap around if requested.
         if wrap_around && from_position > 0 {
             if let Some(m) = regex.find(&full_text) {
-                if (m.start() as i32) < from_position {
-                    return Some(FindMatch {
-                        start: m.start() as i32,
-                        end: m.end() as i32,
-                    });
+                let start = byte_to_utf16_index(&full_text, m.start()) as i32;
+                if start < from_position {
+                    let end = byte_to_utf16_index(&full_text, m.end()) as i32;
+                    return Some(FindMatch { start, end });
                 }
             }
         }
 
-        let _ = text_len;
         None
     }
 
     /// Replaces all occurrences of a pattern. Returns the count of
     /// replacements. Writes in reverse document order to keep earlier
     /// offsets valid.
+    ///
+    /// Same real bug/fix as `find_next` - `regex`'s match positions are
+    /// UTF-8 byte offsets, `replace_range` expects TOM/UTF-16 code-unit
+    /// positions. Converted via `byte_to_utf16_index`.
     pub fn replace_all(
         &self,
         pattern: &str,
@@ -969,12 +1074,14 @@ impl RichEditBridge {
             None => return 0,
         };
 
-        let matches: Vec<_> = regex.find_iter(&full_text).collect();
+        let matches: Vec<_> = regex.find_iter(&full_text)
+            .map(|m| (byte_to_utf16_index(&full_text, m.start()) as i32, byte_to_utf16_index(&full_text, m.end()) as i32))
+            .collect();
         let count = matches.len() as i32;
 
         // Apply in reverse order.
-        for m in matches.into_iter().rev() {
-            self.replace_range(m.start() as i32, m.end() as i32, replacement);
+        for (start, end) in matches.into_iter().rev() {
+            self.replace_range(start, end, replacement);
         }
 
         count
@@ -1226,6 +1333,37 @@ impl RichEditBridge {
         self.live_spell_check.store(enabled, Ordering::Relaxed);
     }
 
+    /// Pauses (or resumes) this control's TSF (Text Services Framework)
+    /// input lock via `SES_CTFNOLOCK`.
+    ///
+    /// Real crash found and fixed here, via a genuine Windows Event Viewer
+    /// "Application Error" record captured by the user (not reproducible
+    /// locally, so not guessed): pressing Ctrl+Tab to switch between
+    /// multiple open tabs crashed the whole process with exception code
+    /// `0xC000041D` (`STATUS_FATAL_USER_CALLBACK_EXCEPTION`) faulting
+    /// *inside* `msftedit.dll` itself, not this app's own code - a real bug
+    /// in RichEdit's own internal TSF integration, triggered by rapid
+    /// cross-control focus transfer between multiple simultaneously-alive
+    /// `SES_USECTF`-enabled RichEdit instances (one per tab, per this
+    /// app's multi-tab architecture) - a documented category of crash
+    /// (Microsoft's own docs describe `SES_CTFNOLOCK` as pausing TSF input
+    /// for exactly this kind of scenario). Called from `switch_to_tab`:
+    /// pause TSF on the tab being hidden BEFORE hiding it, resume TSF on
+    /// the tab being shown AFTER it gets focus - so only the one control
+    /// that's actually about to receive keyboard input ever has a live TSF
+    /// lock, and the old control's lock is released before its window is
+    /// touched further.
+    pub fn set_ctf_paused(&self, paused: bool) {
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                EM_SETEDITSTYLE,
+                Some(WPARAM(if paused { SES_CTFNOLOCK as usize } else { 0 })),
+                Some(LPARAM(SES_CTFNOLOCK as isize)),
+            );
+        }
+    }
+
     /// Whether live spell checking is enabled.
     pub fn is_live_spell_check_enabled(&self) -> bool {
         self.live_spell_check.load(Ordering::Relaxed)
@@ -1252,11 +1390,54 @@ impl RichEditBridge {
 
     /// Sets autocorrect rules (placeholder - RichEdit has its own
     /// autocorrect via the text services framework).
-    pub fn set_autocorrect_rules(&self, _rules: &[(String, String)]) {
-        // RichEdit's autocorrect is controlled via the text services
-        // framework (CTF). The C# implementation stores rules but the
-        // actual correction is done by RichEdit itself. For now, this is
-        // a no-op.
+    pub fn set_autocorrect_rules(&self, rules: &[(String, String)]) {
+        *self.autocorrect_rules.borrow_mut() = rules.to_vec();
+    }
+
+    /// Checks the word immediately before the caret against the configured
+    /// autocorrect rules and replaces it in place if it matches - called
+    /// from `main.rs`'s RichEdit child subclass right AFTER a trigger
+    /// character (space/tab/newline) has already been forwarded to the
+    /// real control, matching this project's "replace-after" autocorrect
+    /// design (a documented, deliberate difference from the old WPF
+    /// editor's replace-*before*-forward approach, which has no equivalent
+    /// seam on a native RichEdit child we don't own the WndProc of before
+    /// this subclass exists). Reads plain text rather than relying on TOM's
+    /// own `TOM_WORD` unit boundaries, which this codebase has already
+    /// found to be noisier than expected for formatting-boundary detection
+    /// elsewhere - manual whitespace-splitting is simpler to reason about
+    /// and test. Returns `true` if a correction was applied.
+    pub fn apply_autocorrect_at_caret(&self) -> bool {
+        let rules = self.autocorrect_rules.borrow();
+        if rules.is_empty() {
+            return false;
+        }
+        let (start, end) = self.get_selection();
+        // Only fire for a real collapsed caret right after a just-typed
+        // trigger character - a non-collapsed selection means the user is
+        // doing something else (e.g. IME composition or a drag-select),
+        // not "just finished typing a word".
+        if start != end || start < 2 {
+            return false;
+        }
+        let trigger_pos = start - 1; // the just-typed trigger char sits here
+        let read_start = (trigger_pos - 50).max(0);
+        let context = self.get_text_range(read_start, trigger_pos);
+        let word = last_word_in(&context);
+        if word.is_empty() {
+            return false;
+        }
+        for (trigger, replacement) in rules.iter() {
+            if word.eq_ignore_ascii_case(trigger) {
+                let word_char_len = word.chars().count() as i32;
+                let word_start = trigger_pos - word_char_len;
+                self.replace_range(word_start, trigger_pos, replacement);
+                let new_caret = word_start + replacement.chars().count() as i32 + 1; // +1 = the trigger char itself
+                self.select(new_caret, new_caret);
+                return true;
+            }
+        }
+        false
     }
 
     // ─── Dirty flag ─────────────────────────────────────────────────
@@ -1287,9 +1468,47 @@ impl RichEditBridge {
 
     // ─── DOM load/extract ───────────────────────────────────────────
 
+    /// Suspends redraw and RichEdit's own change/selection notifications
+    /// (`EM_SETEVENTMASK` 0) for the duration of a bulk load - real fix for
+    /// a real crash (2026-08-16, user-reported): opening a 584-page OCR'd
+    /// PDF crashed with a genuine access violation (`0xC0000005`) inside
+    /// `msftedit.dll` itself, confirmed via Windows Event Viewer, right as
+    /// the import finished and the document was handed to the editor.
+    /// `load_pages`'s loop emits thousands of individual `ITextRange`
+    /// `SetText`/`SetStyle` TOM calls in a tight loop with notifications
+    /// left fully enabled the whole time - each one can synchronously fire
+    /// `EN_SELCHANGE`, which this app's own frame `WM_COMMAND` handler (and
+    /// the `WM_SETFOCUS` UIA-event-posting subclass) reacts to, creating
+    /// exactly the kind of rapid reentrant-into-RichEdit-while-mid-edit
+    /// pattern this codebase has already hit real msftedit.dll crashes from
+    /// once before this session (the TSF/`SES_CTFNOLOCK` tab-switch crash,
+    /// fixed via `set_ctf_paused`) - same root class of bug, different
+    /// trigger. `WM_SETREDRAW` off additionally avoids RichEdit
+    /// recalculating layout on every one of those thousands of edits.
+    /// Returns the saved event mask for `end_bulk_load` to restore.
+    fn begin_bulk_load(&self) -> LPARAM {
+        unsafe {
+            let saved_mask = SendMessageW(self.hwnd, EM_GETEVENTMASK, None, None);
+            SendMessageW(self.hwnd, EM_SETEVENTMASK, None, Some(LPARAM(0)));
+            SendMessageW(self.hwnd, WM_SETREDRAW, Some(WPARAM(0)), None);
+            LPARAM(saved_mask.0)
+        }
+    }
+
+    fn end_bulk_load(&self, saved_mask: LPARAM) {
+        unsafe {
+            SendMessageW(self.hwnd, EM_SETEVENTMASK, None, Some(saved_mask));
+            SendMessageW(self.hwnd, WM_SETREDRAW, Some(WPARAM(1)), None);
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
+            let _ = UpdateWindow(self.hwnd);
+        }
+    }
+
     /// Loads a single page's blocks into the editor.
     /// Clears existing content first, then emits all blocks.
     pub fn load_page(&self, page: &Page, _image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
+        let saved_mask = self.begin_bulk_load();
+
         // Clear existing content first (matching C# `textDoc.Range(0, int.MaxValue).Text = ""`)
         self.clear_content();
 
@@ -1302,10 +1521,13 @@ impl RichEditBridge {
 
         self.clear_undo_buffer();
         self.dirty.store(false, Ordering::Relaxed);
+        self.end_bulk_load(saved_mask);
     }
 
     /// Loads multiple pages into the editor.
     pub fn load_pages(&self, pages: &[Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
+        let saved_mask = self.begin_bulk_load();
+
         // Clear existing content first
         self.clear_content();
 
@@ -1322,6 +1544,7 @@ impl RichEditBridge {
 
         self.clear_undo_buffer();
         self.dirty.store(false, Ordering::Relaxed);
+        self.end_bulk_load(saved_mask);
     }
 
     /// Clears all content from the RichEdit document.
@@ -1353,16 +1576,45 @@ impl RichEditBridge {
             return para_start;
         }
 
-        // Build the full text for this block (all runs concatenated)
+        // Build the full text for this block (all runs concatenated).
+        //
+        // Real bug found and fixed here (diagnosed - not guessed - via a
+        // targeted investigation into "opening an EPUB leaves NVDA reading
+        // nothing"): `run_positions`/the paragraph-advance math below used
+        // to be tracked in UTF-8 BYTE length (`full_text.len()`), but
+        // RichEdit's TOM `ITextRange`/`ITextDocument::Range` positions are
+        // UTF-16 CODE-UNIT offsets. Any run containing non-ASCII multi-byte
+        // UTF-8 (curly quotes, em/en dashes, ellipses - exactly what
+        // `html::import_html`'s entity decoding produces constantly, and
+        // EPUB prose is full of) inflated the byte count past the true
+        // UTF-16 length, so every subsequent `para_start` silently drifted
+        // out of sync with the live document's real character positions.
+        // Small hand-typed ASCII test documents (used in every previous
+        // NVDA-verification round for this app) never triggered this - the
+        // byte and UTF-16 lengths of pure ASCII text are identical - which
+        // is why this shipped undetected through multiple confirmed-working
+        // NVDA sessions. The drift doesn't corrupt the VISIBLE text (RichEdit
+        // clamps out-of-range `Range` calls to the document's real current
+        // length, so content still renders in order) but desyncs every
+        // paragraph-mark/`para.SetStyle` call from the actual paragraph
+        // boundaries it's meant to land on - exactly the state the whole
+        // UIA provider (`get_paragraph_style_ranges`,
+        // `get_enclosing_paragraph_info_for_uia`) depends on being correct,
+        // so a screen reader reading a real EPUB effectively gets random,
+        // wrong "paragraph" boundaries for headings/styles and reads nothing
+        // useful. Fixed by tracking UTF-16 code-unit length throughout
+        // instead of `.len()` (byte length) - `str::encode_utf16().count()`.
         let mut full_text = String::new();
-        let mut run_positions: Vec<(usize, usize, &Run)> = Vec::new(); // (start, end, run)
+        let mut run_positions: Vec<(usize, usize, &Run)> = Vec::new(); // (start, end, run) in UTF-16 code units
+        let mut utf16_len: usize = 0;
         for run in runs {
             if run.text.is_empty() {
                 continue;
             }
-            let start = full_text.len();
+            let start = utf16_len;
             full_text.push_str(&run.text);
-            let end = full_text.len();
+            utf16_len += run.text.encode_utf16().count();
+            let end = utf16_len;
             run_positions.push((start, end, run));
         }
 
@@ -1429,7 +1681,7 @@ impl RichEditBridge {
 
                 // Apply paragraph formatting to the whole block range
                 let block_start = para_start;
-                let block_end = para_start + full_text.len() as i32;
+                let block_end = para_start + utf16_len as i32;
                 if let Ok(range) = doc.Range(block_start, block_end) {
                     if let Ok(para) = range.GetPara() {
                         // Set paragraph style
@@ -1479,7 +1731,7 @@ impl RichEditBridge {
         }
 
         // Advance past the text
-        para_start += full_text.len() as i32;
+        para_start += utf16_len as i32;
 
         // Add paragraph separator (carriage return)
         self.replace_range(para_start, para_start, "\r");
@@ -1600,13 +1852,50 @@ impl RichEditBridge {
             if let Some(doc) = &self.doc {
                 // Iterate through paragraphs by moving a range.
                 if let Ok(range) = doc.Range(0, 0) {
+                    // Real infinite-loop bug found and fixed here (confirmed
+                    // via real diagnostic instrumentation under real NVDA,
+                    // not guessed - see `things-to-do.md` for the full
+                    // writeup): for certain short documents with no
+                    // paragraph mark yet (e.g. "th" typed into a blank
+                    // document with no Enter ever pressed - exactly what
+                    // triggered the real app-hang report this was chasing),
+                    // TOM's `ITextRange::MoveStart(tomParagraph, 1)` can
+                    // report a nonzero "characters moved" WITHOUT the
+                    // range's actual start position ever advancing -
+                    // `Expand(tomParagraph)` keeps re-collapsing back to the
+                    // same `[1, 2)` span every iteration. Trusting
+                    // `MoveStart`'s return value alone as the loop's only
+                    // termination signal (the previous logic) span this
+                    // forever, hanging the whole UI thread since this is
+                    // called synchronously from the UIA provider's
+                    // `Navigate`/`Move` methods, which NVDA calls whenever
+                    // it inspects the document element tree - completely
+                    // independent of any accessibility EVENT this app
+                    // raises (none are raised at all - NVDA does this on
+                    // its own). Fixed with a real forward-progress check:
+                    // track the previous iteration's start position and
+                    // stop as soon as it fails to advance, regardless of
+                    // what `MoveStart` claims. The iteration cap below is
+                    // pure defense-in-depth on top of that real fix, not a
+                    // substitute for it - normal documents will never come
+                    // close to it.
+                    let mut iterations: u32 = 0;
+                    let mut prev_start: Option<i32> = None;
                     loop {
+                        iterations += 1;
+                        if iterations > 100_000 {
+                            break;
+                        }
                         let _ = range.Expand(TOM_PARAGRAPH);
                         let start = range.GetStart().unwrap_or(0);
                         let end = range.GetEnd().unwrap_or(0);
                         if start == end {
                             break;
                         }
+                        if prev_start == Some(start) {
+                            break;
+                        }
+                        prev_start = Some(start);
                         let style_name = if let Ok(para) = range.GetPara() {
                             let style = para.GetStyle().unwrap_or(TOM_PARA_STYLE_NORMAL);
                             tom_style_to_name(style)
@@ -1669,8 +1958,56 @@ impl RichEditBridge {
         }
     }
 
+    /// If `position` is exactly a tracked page-break character's own
+    /// offset, returns its `(start, end)` = `(offset, offset+1)` range.
+    ///
+    /// Ground truth used instead of trusting TOM `Expand(TOM_PARAGRAPH)` or
+    /// `EM_LINEINDEX`/`EM_LINELENGTH` to correctly isolate the lone U+000C
+    /// (form feed) character `insert_page_break_at_pos` inserts - a first
+    /// fix attempt made `GetText` special-case an all-U+000C range into the
+    /// string "Page break", but real NVDA/JAWS retesting showed it's STILL
+    /// announced as blank, meaning the line/paragraph range being queried
+    /// at that position isn't actually capturing the FF character at all
+    /// (almost certainly empty, or landing on an adjacent line/paragraph
+    /// instead) - some RichEdit-internal quirk in how it lays out a lone
+    /// form-feed character for line/paragraph purposes, not confirmed
+    /// further (an attempt to get real EM_LINEINDEX/EM_LINELENGTH ground
+    /// truth via a unit test creating a real off-screen RichEdit window
+    /// didn't produce reliable output and was not pursued further - see
+    /// `things-to-do.md` for the honest state of this one). Bypassing
+    /// RichEdit's own line/paragraph layout entirely and using the exact
+    /// offset this file itself inserted the character at removes the
+    /// guesswork.
+    fn page_break_range_at(&self, position: i32) -> Option<(i32, i32)> {
+        self.page_break_offsets
+            .borrow()
+            .iter()
+            .find(|&&offset| offset == position)
+            .map(|&offset| (offset, offset + 1))
+    }
+
+    /// Same idea as `page_break_range_at`, but for overriding a range that's
+    /// already been computed by index-based stepping (`Move`'s line/
+    /// paragraph loops in `uia_provider.rs`, which work over a `Vec`/line
+    /// index rather than a query position) - if a tracked page-break offset
+    /// falls anywhere within `[start, end)` (or the range is empty and sits
+    /// exactly at one), snap to the break's own single-character range
+    /// instead of whatever RichEdit's own line/paragraph layout produced.
+    pub fn snap_range_to_page_break(&self, start: i32, end: i32) -> (i32, i32) {
+        let offsets = self.page_break_offsets.borrow();
+        for &offset in offsets.iter() {
+            if (start <= offset && offset < end) || (start == end && start == offset) {
+                return (offset, offset + 1);
+            }
+        }
+        (start, end)
+    }
+
     /// Gets the enclosing paragraph info for a UIA query.
     pub fn get_enclosing_paragraph_info_for_uia(&self, position: i32) -> ParagraphInfo {
+        if let Some((start, end)) = self.page_break_range_at(position) {
+            return ParagraphInfo { start, end, heading_level: 0, style_name: "Normal".to_string() };
+        }
         unsafe {
             if let Some(doc) = &self.doc {
                 if let Ok(range) = doc.Range(position, position) {
@@ -1702,6 +2039,60 @@ impl RichEditBridge {
             end: 0,
             heading_level: 0,
             style_name: "Normal".to_string(),
+        }
+    }
+
+    /// Gets the enclosing VISUAL (soft-wrapped) line's `(start, end)` for a
+    /// UIA `TextUnit_Line` query, distinct from a paragraph.
+    ///
+    /// Real bug found and fixed here: `uia_provider.rs`'s `ExpandToEnclosingUnit`/
+    /// `Move` used to treat `TextUnit_Line` identically to `TextUnit_Paragraph`
+    /// (both resolved through `get_enclosing_paragraph_info_for_uia`/
+    /// `get_paragraph_style_ranges`, which are TOM-paragraph-boundary based).
+    /// A multi-line paragraph has exactly ONE TOM paragraph but several
+    /// on-screen wrapped lines - so every arrow-key line-move NVDA made
+    /// inside a long paragraph collapsed back to the SAME paragraph range,
+    /// and NVDA re-read the whole paragraph from its start on every press
+    /// instead of advancing to the next visual line. Found via real NVDA
+    /// testing (reported as "repeats the entire paragraph for every arrow
+    /// press"), once the NVDA add-on made NVDA actually route through this
+    /// provider instead of its own built-in RichEdit reader.
+    ///
+    /// Uses RichEdit's own line-index messages (`EM_LINEFROMCHAR`/
+    /// `EM_LINEINDEX`/`EM_LINELENGTH`), which - like every other position in
+    /// this file - are UTF-16 code-unit indexed, so no conversion is needed
+    /// against the rest of this UIA-facing API.
+    pub fn get_enclosing_line_info_for_uia(&self, position: i32) -> (i32, i32) {
+        if let Some(range) = self.page_break_range_at(position) {
+            return range;
+        }
+        self.get_line_range(self.get_line_index_from_char(position))
+    }
+
+    /// The zero-based visual line index containing `position` (`EM_LINEFROMCHAR`).
+    pub fn get_line_index_from_char(&self, position: i32) -> i32 {
+        unsafe {
+            SendMessageW(self.hwnd, EM_LINEFROMCHAR, Some(WPARAM(position.max(0) as usize)), None).0 as i32
+        }
+    }
+
+    /// Total number of visual (soft-wrapped) lines currently in the control.
+    pub fn get_line_count(&self) -> i32 {
+        unsafe { SendMessageW(self.hwnd, EM_GETLINECOUNT, None, None).0 as i32 }
+    }
+
+    /// The `(start, end)` character range of visual line `line_index`.
+    pub fn get_line_range(&self, line_index: i32) -> (i32, i32) {
+        if line_index < 0 {
+            return (0, 0);
+        }
+        unsafe {
+            let start = SendMessageW(self.hwnd, EM_LINEINDEX, Some(WPARAM(line_index as usize)), None).0 as i32;
+            if start < 0 {
+                return (0, 0);
+            }
+            let len = SendMessageW(self.hwnd, EM_LINELENGTH, Some(WPARAM(start as usize)), None).0 as i32;
+            (start, start + len.max(0))
         }
     }
 
@@ -1866,7 +2257,7 @@ fn rgb_to_colorref(rgb: i32) -> i32 {
 /// Returns None for unsupported or unknown languages.
 fn lang_to_lcid(lang: &str) -> Option<u16> {
     match lang.to_lowercase().as_str() {
-        "en" | "en-us" | "en-us" => Some(0x0409), // US English
+        "en" | "en-us" => Some(0x0409), // US English
         "en-gb" => Some(0x0809),                   // UK English
         "es" | "es-es" => Some(0x040A),            // Spanish
         "fr" | "fr-fr" => Some(0x040C),             // French
@@ -1899,6 +2290,30 @@ fn lang_to_lcid(lang: &str) -> Option<u16> {
     }
 }
 
+/// Converts a UTF-16 code-unit position (TOM/RichEdit's native unit) to a
+/// UTF-8 byte index into `s` (Rust `str`/regex's native unit) - real,
+/// non-cosmetic conversion needed by `find_next`, see that function's doc
+/// comment for the bug this fixes. Clamps to `s.len()` if `utf16_pos` is
+/// past the end (matches `str::encode_utf16().count()`'s own implicit
+/// clamping behavior elsewhere in this file).
+fn utf16_to_byte_index(s: &str, utf16_pos: usize) -> usize {
+    let mut utf16_count = 0;
+    for (byte_idx, ch) in s.char_indices() {
+        if utf16_count >= utf16_pos {
+            return byte_idx;
+        }
+        utf16_count += ch.len_utf16();
+    }
+    s.len()
+}
+
+/// Converts a UTF-8 byte index into `s` back to a UTF-16 code-unit
+/// position - the inverse of `utf16_to_byte_index`, used to convert
+/// `regex`'s match positions (byte offsets) back to TOM/RichEdit positions.
+fn byte_to_utf16_index(s: &str, byte_pos: usize) -> usize {
+    s[..byte_pos].encode_utf16().count()
+}
+
 /// Builds a regex for find/replace matching the C# `BuildFindRegex` logic.
 fn build_find_regex(
     pattern: &str,
@@ -1921,6 +2336,59 @@ fn build_find_regex(
     let mut builder = regex::RegexBuilder::new(&final_pattern);
     builder.case_insensitive(!match_case);
     builder.build().ok()
+}
+
+#[cfg(test)]
+mod utf16_byte_conversion_tests {
+    use super::{byte_to_utf16_index, utf16_to_byte_index};
+
+    #[test]
+    fn pure_ascii_byte_and_utf16_indices_are_identical() {
+        let s = "hello world";
+        for i in 0..=s.len() {
+            if s.is_char_boundary(i) {
+                assert_eq!(utf16_to_byte_index(s, i), i);
+                assert_eq!(byte_to_utf16_index(s, i), i);
+            }
+        }
+    }
+
+    #[test]
+    fn curly_quotes_diverge_byte_and_utf16_indices() {
+        // "\u{2018}" (LEFT SINGLE QUOTATION MARK) is 3 bytes in UTF-8 but
+        // exactly 1 UTF-16 code unit - the exact class of character that
+        // caused the real EPUB/NVDA-silence bug this module fixes.
+        let s = "a\u{2018}bc"; // a, ', b, c
+        // UTF-16 positions: a=0, '=1, b=2, c=3, end=4
+        // Byte positions:   a=0, '=1..4, b=4, c=5, end=6
+        assert_eq!(utf16_to_byte_index(s, 0), 0);
+        assert_eq!(utf16_to_byte_index(s, 1), 1);
+        assert_eq!(utf16_to_byte_index(s, 2), 4);
+        assert_eq!(utf16_to_byte_index(s, 3), 5);
+        assert_eq!(utf16_to_byte_index(s, 4), 6);
+
+        assert_eq!(byte_to_utf16_index(s, 0), 0);
+        assert_eq!(byte_to_utf16_index(s, 1), 1);
+        assert_eq!(byte_to_utf16_index(s, 4), 2);
+        assert_eq!(byte_to_utf16_index(s, 5), 3);
+        assert_eq!(byte_to_utf16_index(s, 6), 4);
+    }
+
+    #[test]
+    fn round_trips_through_both_conversions() {
+        let s = "The \u{2018}quick\u{2019} fox \u{2014} an em-dash \u{2026}";
+        for utf16_pos in 0..=(s.encode_utf16().count()) {
+            let byte_pos = utf16_to_byte_index(s, utf16_pos);
+            assert!(s.is_char_boundary(byte_pos), "byte_pos {byte_pos} not a char boundary for utf16_pos {utf16_pos}");
+            assert_eq!(byte_to_utf16_index(s, byte_pos), utf16_pos);
+        }
+    }
+
+    #[test]
+    fn out_of_range_utf16_position_clamps_to_end() {
+        let s = "\u{2018}hi\u{2019}";
+        assert_eq!(utf16_to_byte_index(s, 1000), s.len());
+    }
 }
 
 /// Creates an HBITMAP from raw image bytes, optionally scaled to fit.
@@ -2005,5 +2473,171 @@ fn create_bitmap_from_bytes(bytes: &[u8], width: Option<i32>, height: Option<i32
         }
 
         Some(hbitmap.0 as isize)
+    }
+}
+/// Finds the last whitespace-delimited word in `text` - the pure logic
+/// behind `RichEditBridge::apply_autocorrect_at_caret`'s word lookup,
+/// extracted so it's testable without a real RichEdit window/COM
+/// interface. Returns an empty string if `text` is empty or ends in
+/// whitespace (no word immediately precedes the cursor position `text`
+/// was read up to).
+fn last_word_in(text: &str) -> &str {
+    let word_byte_start = text
+        .rfind(|c: char| c.is_whitespace())
+        .map(|i| i + text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1))
+        .unwrap_or(0);
+    &text[word_byte_start..]
+}
+
+#[cfg(test)]
+mod autocorrect_word_lookup_tests {
+    use super::last_word_in;
+
+    #[test]
+    fn finds_the_only_word_when_there_is_no_preceding_whitespace() {
+        assert_eq!(last_word_in("teh"), "teh");
+    }
+
+    #[test]
+    fn finds_the_word_after_the_last_space() {
+        assert_eq!(last_word_in("Fix teh"), "teh");
+    }
+
+    #[test]
+    fn finds_the_word_after_a_newline() {
+        assert_eq!(last_word_in("First line\nteh"), "teh");
+    }
+
+    #[test]
+    fn finds_the_word_after_a_tab() {
+        assert_eq!(last_word_in("Fix\tteh"), "teh");
+    }
+
+    #[test]
+    fn returns_empty_when_text_ends_in_whitespace() {
+        // The trigger character itself is excluded from `text` by the
+        // caller (it reads up to, not including, the trigger position),
+        // so this represents "two trigger characters in a row" - no word
+        // to correct.
+        assert_eq!(last_word_in("Fix teh "), "");
+    }
+
+    #[test]
+    fn returns_empty_for_empty_input() {
+        assert_eq!(last_word_in(""), "");
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_words_correctly() {
+        // A real regression risk this test guards against: naive byte-index
+        // slicing after `rfind` on multi-byte UTF-8 whitespace-adjacent
+        // characters could panic (non-char-boundary slice) or truncate
+        // incorrectly - café is 5 bytes but 4 chars (é is 2 bytes).
+        assert_eq!(last_word_in("Visit the caf\u{e9}"), "caf\u{e9}");
+    }
+
+    #[test]
+    fn ignores_case_when_the_caller_compares_against_a_trigger() {
+        // last_word_in itself is case-preserving; case-insensitivity is
+        // the caller's job (apply_autocorrect_at_caret uses
+        // eq_ignore_ascii_case) - this test documents that boundary.
+        assert_eq!(last_word_in("Fix TEH"), "TEH");
+    }
+}
+
+/// Real regression test for a genuine, user-reported, Event-Viewer-confirmed
+/// crash (2026-08-16): a 584-page OCR'd PDF crashed with an access
+/// violation (`0xC0000005`) inside `msftedit.dll` right as `load_pages`
+/// handed the imported document to the editor. `begin_bulk_load`/
+/// `end_bulk_load` (suspending `EM_SETEVENTMASK`/`WM_SETREDRAW` for the
+/// duration of the load) is the fix - real, not mocked: this creates an
+/// actual `RICHEDIT50W` control via `RichEditBridge::create` and drives it
+/// through a genuine 600-page/3000-paragraph load. Honesty note: this
+/// confirms the loader itself handles that volume cleanly with the fix in
+/// place, but doesn't reproduce the ORIGINAL crash's exact mechanism (the
+/// suspected reentrant `EN_SELCHANGE` path runs through this app's own
+/// frame `WM_COMMAND` handler, which a standalone test harness like this
+/// one doesn't have) - the causal chain is a well-reasoned inference from
+/// this codebase's own prior TSF/`set_ctf_paused` crash, not a proven
+/// repro-then-fix cycle.
+#[cfg(test)]
+mod huge_document_load_tests {
+    use super::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW as CreateWindowExW2, WS_OVERLAPPEDWINDOW,
+    };
+
+    #[test]
+    fn load_pages_with_600_ocr_style_pages_does_not_crash() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let class_name = to_wide("STATIC");
+            let parent = CreateWindowExW2(
+                WINDOW_EX_STYLE::default(),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0, 0, 800, 600,
+                None, None, None, None,
+            ).expect("create parent window");
+
+            let bridge = RichEditBridge::create(parent).expect("create RichEditBridge");
+
+            let mut pages = Vec::with_capacity(600);
+            for i in 0..600 {
+                let blocks = (0..5)
+                    .map(|j| Block {
+                        block_kind: BlockType::Paragraph,
+                        style: "Normal".to_string(),
+                        runs: vec![Run {
+                            text: format!("Page {i} line {j} - synthetic OCR-style recognized text for stress testing the bulk loader."),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                    .collect();
+                pages.push(Page { number: i + 1, blocks, ..Default::default() });
+            }
+
+            bridge.load_pages(&pages, None);
+            let len = bridge.get_document_length();
+            let text = bridge.get_text_range(0, len);
+            assert!(text.contains("Page 599 line 4"), "expected the last page's content to be present");
+        }
+    }
+
+    /// Real check of the exact mechanism `main.rs`'s new
+    /// `update_window_title()` reads to decide the title bar's `*` prefix -
+    /// user-reported feature (2026-08-16, title should reflect the current
+    /// document and dirty state). Couldn't be verified end-to-end via
+    /// scripted keystroke injection into the real running app in this
+    /// environment (`keybd_event` silently didn't land input into the
+    /// RichEdit control across three different real automation attempts -
+    /// an OS/session-level input-injection restriction, not a code issue),
+    /// so this test instead drives the exact same real, non-mocked
+    /// `RichEditBridge` API `main.rs` itself calls, without needing OS-level
+    /// keyboard injection.
+    #[test]
+    fn is_dirty_reflects_real_edits_after_a_load() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let class_name = to_wide("STATIC");
+            let parent = CreateWindowExW2(
+                WINDOW_EX_STYLE::default(),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0, 0, 400, 300,
+                None, None, None, None,
+            ).expect("create parent window");
+
+            let bridge = RichEditBridge::create(parent).expect("create RichEditBridge");
+            bridge.load_pages(&[Page::default()], None);
+            assert!(!bridge.is_dirty(), "a freshly loaded document should start clean");
+
+            bridge.insert_text_at_caret("hello");
+            assert!(bridge.is_dirty(), "a real edit should mark the document dirty");
+        }
     }
 }

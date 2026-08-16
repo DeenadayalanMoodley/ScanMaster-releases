@@ -34,8 +34,8 @@ use super::framework;
 // in the rest of `find_replace.rs`.
 use super::find_replace_constants::{
     FR_ID_CLOSE_BTN, FR_ID_FIND_EDIT, FR_ID_FIND_NEXT_BTN, FR_ID_MATCH_CASE,
-    FR_ID_REPLACE_ALL_BTN, FR_ID_REPLACE_BTN, FR_ID_REPLACE_EDIT, FR_ID_WHOLE_WORD,
-    WINDOW_CLASS_NAME, WINDOW_TITLE,
+    FR_ID_REPLACE_ALL_BTN, FR_ID_REPLACE_BTN, FR_ID_REPLACE_EDIT, FR_ID_USE_REGEX,
+    FR_ID_WHOLE_WORD, WINDOW_CLASS_NAME, WINDOW_TITLE,
 };
 
 /// Child control handles for the dialog — populated once at creation time
@@ -46,6 +46,7 @@ struct FindReplaceControls {
     replace_edit: HWND,
     match_case: HWND,
     whole_word: HWND,
+    use_regex: HWND,
     status: HWND,
 }
 
@@ -105,7 +106,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             430,
-            250,
+            290,
             Some(hwnd_owner),
             None,
             Some(instance),
@@ -167,6 +168,18 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             20,
             FR_ID_WHOLE_WORD,
         );
+        let use_regex = framework::control(
+            hwnd,
+            instance,
+            &button_class,
+            "Use regular e&xpression",
+            framework::CHECKBOX_STYLE,
+            110,
+            94,
+            180,
+            20,
+            FR_ID_USE_REGEX,
+        );
         framework::control(
             hwnd,
             instance,
@@ -174,7 +187,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             "&Find Next",
             framework::PUSHBUTTON_STYLE,
             110,
-            104,
+            126,
             90,
             26,
             FR_ID_FIND_NEXT_BTN,
@@ -186,7 +199,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             "&Replace",
             framework::PUSHBUTTON_STYLE,
             210,
-            104,
+            126,
             90,
             26,
             FR_ID_REPLACE_BTN,
@@ -198,12 +211,12 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             "Replace &All",
             framework::PUSHBUTTON_STYLE,
             310,
-            104,
+            126,
             90,
             26,
             FR_ID_REPLACE_ALL_BTN,
         );
-        let status = framework::control(hwnd, instance, &static_class, "", 0, 10, 140, 390, 20, 0);
+        let status = framework::control(hwnd, instance, &static_class, "", 0, 10, 162, 390, 20, 0);
         framework::control(
             hwnd,
             instance,
@@ -211,7 +224,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
             "Close",
             framework::PUSHBUTTON_STYLE,
             310,
-            170,
+            192,
             90,
             26,
             FR_ID_CLOSE_BTN,
@@ -223,6 +236,7 @@ fn create_find_replace_dialog(hwnd_owner: HWND, instance: windows::Win32::Founda
                 replace_edit,
                 match_case,
                 whole_word,
+                use_regex,
                 status,
             });
         });
@@ -300,13 +314,14 @@ fn do_find_next(
     pattern: String,
     match_case: bool,
     whole_word: bool,
+    use_regex: bool,
 ) {
     if pattern.is_empty() {
         set_status_text("Type something to find.");
         return;
     }
     let from = bridge.get_selection().1;
-    match bridge.find_next(&pattern, match_case, whole_word, false, from, true) {
+    match bridge.find_next(&pattern, match_case, whole_word, use_regex, from, true) {
         Some(m) => {
             bridge.select(m.start, m.end);
             set_status_text(&format!("Found at {}-{}.", m.start, m.end));
@@ -321,12 +336,13 @@ fn do_replace(
     replacement: String,
     match_case: bool,
     whole_word: bool,
+    use_regex: bool,
 ) {
     if pattern.is_empty() {
         set_status_text("Type something to find.");
         return;
     }
-    if bridge.replace_selection_if_matches(&pattern, &replacement, match_case, whole_word, false) {
+    if bridge.replace_selection_if_matches(&pattern, &replacement, match_case, whole_word, use_regex) {
         set_status_text("Replaced current selection.");
     } else {
         set_status_text("Current selection doesn't match - use Find Next first.");
@@ -339,12 +355,13 @@ fn do_replace_all(
     replacement: String,
     match_case: bool,
     whole_word: bool,
+    use_regex: bool,
 ) {
     if pattern.is_empty() {
         set_status_text("Type something to find.");
         return;
     }
-    let count = bridge.replace_all(&pattern, &replacement, match_case, whole_word, false);
+    let count = bridge.replace_all(&pattern, &replacement, match_case, whole_word, use_regex);
     set_status_text(&format!("Replaced {count} occurrence(s)."));
 }
 
@@ -359,11 +376,11 @@ unsafe extern "system" fn find_replace_wndproc(
             WM_COMMAND => {
                 let id = (wparam.0 & 0xFFFF) as i32;
                 let Some(controls) = CONTROLS.with(|cell| {
-                    cell.borrow().as_ref().map(|c| (c.find_edit, c.replace_edit, c.match_case, c.whole_word))
+                    cell.borrow().as_ref().map(|c| (c.find_edit, c.replace_edit, c.match_case, c.whole_word, c.use_regex))
                 }) else {
                     return LRESULT(0);
                 };
-                let (find_edit, replace_edit, match_case_hwnd, whole_word_hwnd) = controls;
+                let (find_edit, replace_edit, match_case_hwnd, whole_word_hwnd, use_regex_hwnd) = controls;
 
                 if id == FR_ID_CLOSE_BTN {
                     DIALOG.with(|cell| cell.hide());
@@ -385,11 +402,12 @@ unsafe extern "system" fn find_replace_wndproc(
                 let replacement = framework::get_control_text(replace_edit);
                 let match_case = framework::is_checked(match_case_hwnd);
                 let whole_word = framework::is_checked(whole_word_hwnd);
+                let use_regex = framework::is_checked(use_regex_hwnd);
 
                 match id {
-                    FR_ID_FIND_NEXT_BTN => do_find_next(bridge, pattern, match_case, whole_word),
-                    FR_ID_REPLACE_BTN => do_replace(bridge, pattern, replacement, match_case, whole_word),
-                    FR_ID_REPLACE_ALL_BTN => do_replace_all(bridge, pattern, replacement, match_case, whole_word),
+                    FR_ID_FIND_NEXT_BTN => do_find_next(bridge, pattern, match_case, whole_word, use_regex),
+                    FR_ID_REPLACE_BTN => do_replace(bridge, pattern, replacement, match_case, whole_word, use_regex),
+                    FR_ID_REPLACE_ALL_BTN => do_replace_all(bridge, pattern, replacement, match_case, whole_word, use_regex),
                     _ => {}
                 }
                 LRESULT(0)

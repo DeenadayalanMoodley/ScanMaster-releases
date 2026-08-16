@@ -10,10 +10,6 @@
 //! (`scanmaster_core::download_verify`) and the declarative addon
 //! descriptions (`scanmaster_core::addon_models`) stay in `scanmaster-core`.
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
-#![allow(dead_code)]
-
 use scanmaster_core::addon_models::{AddonDescriptor, AddonStatus};
 use scanmaster_core::download_verify::{self, VerifyOutcome};
 use std::io::{Read, Write};

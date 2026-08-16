@@ -5,10 +5,15 @@
 //! version has 3 tabs: Voice, Pronunciation, Document Elements.
 //! This Rust port implements the Voice tab with a TreeView of voices
 //! (SAPI5 from `sapi5::list_voices`), Rate/Volume sliders, Test Voice
-//! button, and chunk granularity combo. The Pronunciation and
-//! Document Elements tabs are stubbed for now (they need
-//! `preferences_db` pronunciation CRUD which is already available
-//! but the UI is complex).
+//! button, and chunk granularity combo; and the Pronunciation tab
+//! (scope combo + list + Add/Edit/Delete, backed by the real
+//! `preferences_db` pronunciation CRUD). Note: as in the C# app, the
+//! pronunciation dictionary is persisted but not actually consulted
+//! by any speech engine at synthesis time — that gap is pre-existing
+//! in C# too, not introduced here, so it's out of scope for parity
+//! work. The Document Elements tab (per-style speech profiles) is
+//! still stubbed; it needs the larger per-style voice/rate mapping
+//! feature tracked separately in things-to-do.md.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -17,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
     CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
-    WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
+    WM_COMMAND, WM_KEYDOWN, WM_NOTIFY, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
 use windows::Win32::UI::Controls::{HTREEITEM, TVIF_TEXT, TVINSERTSTRUCTW, TVM_DELETEITEM, TVM_INSERTITEMW, TBM_SETPOS};
@@ -39,12 +44,23 @@ pub(crate) const SS_ID_VOLUME_SLIDER: i32 = 4205;
 pub(crate) const SS_ID_VOLUME_LABEL: i32 = 4206;
 pub(crate) const SS_ID_TEST_BTN: i32 = 4207;
 pub(crate) const SS_ID_CHUNK_COMBO: i32 = 4208;
+pub(crate) const SS_ID_TAB_CTRL: i32 = 4209;
+pub(crate) const SS_ID_SCOPE_COMBO: i32 = 4210;
+pub(crate) const SS_ID_PRON_LIST: i32 = 4211;
+pub(crate) const SS_ID_PRON_ADD_BTN: i32 = 4212;
+pub(crate) const SS_ID_PRON_EDIT_BTN: i32 = 4213;
+pub(crate) const SS_ID_PRON_DELETE_BTN: i32 = 4214;
 pub(crate) const SS_ID_OK_BTN: i32 = 1;
 pub(crate) const SS_ID_CLOSE_BTN: i32 = 2;
+
+const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
 
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    static PRON_ENTRIES: std::cell::RefCell<Vec<crate::preferences_db::PronunciationEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+    static VOICE_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PRON_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
@@ -105,50 +121,122 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     let button_class = framework::to_wide("BUTTON");
     let treeview_class = framework::to_wide("SysTreeView32");
     let combobox_class = framework::to_wide("COMBOBOX");
+    let listbox_class = framework::to_wide("LISTBOX");
+    let tab_class = framework::to_wide("SysTabControl32");
 
-    // Voice tree (left side)
-    framework::control(hwnd, instance, &static_class, "&Voices:", 0, 12, 10, 300, 18, 0);
-    framework::control(hwnd, instance, &treeview_class, "",
+    // Tab strip
+    let tab_ctrl = framework::control(hwnd, instance, &tab_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0,
+        12, 8, 668, 452, SS_ID_TAB_CTRL);
+    populate_tab_strip(tab_ctrl);
+
+    let mut voice_group: Vec<HWND> = Vec::new();
+    let mut pron_group: Vec<HWND> = Vec::new();
+
+    // ── Voice tab ────────────────────────────────────────────────────
+    voice_group.push(framework::control(hwnd, instance, &static_class, "&Voices:", 0, 24, 40, 300, 18, 0));
+    voice_group.push(framework::control(hwnd, instance, &treeview_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0
             | 0x200000 /* WS_VSCROLL */
             | 0x0001 /* TVS_HASLINES */
             | 0x0002 /* TVS_HASBUTTONS */
             | 0x0004 /* TVS_LINESATROOT */,
-        12, 30, 330, 460, SS_ID_VOICE_TREE);
+        24, 60, 330, 380, SS_ID_VOICE_TREE));
 
     // Right side: selected voice, sliders, test, chunk granularity
-    framework::control(hwnd, instance, &static_class, "No voice selected", 0, 354, 10, 330, 36, SS_ID_SELECTED_LABEL);
+    voice_group.push(framework::control(hwnd, instance, &static_class, "No voice selected", 0, 366, 40, 330, 36, SS_ID_SELECTED_LABEL));
 
     // Rate slider
-    framework::control(hwnd, instance, &static_class, "&Rate:", 0, 354, 54, 40, 18, 0);
-    framework::control(hwnd, instance, &static_class, "",
+    voice_group.push(framework::control(hwnd, instance, &static_class, "&Rate:", 0, 366, 84, 40, 18, 0));
+    voice_group.push(framework::control(hwnd, instance, &static_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | 0x0001 /* TBS_HORZ */
             | 0x0010 /* TBS_AUTOTICKS */,
-        354, 74, 280, 24, SS_ID_RATE_SLIDER);
-    framework::control(hwnd, instance, &static_class, "0", 0, 640, 74, 40, 18, SS_ID_RATE_LABEL);
+        366, 104, 280, 24, SS_ID_RATE_SLIDER));
+    voice_group.push(framework::control(hwnd, instance, &static_class, "0", 0, 652, 104, 40, 18, SS_ID_RATE_LABEL));
 
     // Volume slider
-    framework::control(hwnd, instance, &static_class, "Volu&me:", 0, 354, 104, 40, 18, 0);
-    framework::control(hwnd, instance, &static_class, "",
+    voice_group.push(framework::control(hwnd, instance, &static_class, "Volu&me:", 0, 366, 134, 40, 18, 0));
+    voice_group.push(framework::control(hwnd, instance, &static_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0010,
-        354, 124, 280, 24, SS_ID_VOLUME_SLIDER);
-    framework::control(hwnd, instance, &static_class, "100", 0, 640, 124, 40, 18, SS_ID_VOLUME_LABEL);
+        366, 154, 280, 24, SS_ID_VOLUME_SLIDER));
+    voice_group.push(framework::control(hwnd, instance, &static_class, "100", 0, 652, 154, 40, 18, SS_ID_VOLUME_LABEL));
 
     // Test button
-    framework::control(hwnd, instance, &button_class, "&Test Voice", framework::PUSHBUTTON_STYLE, 354, 158, 100, 24, SS_ID_TEST_BTN);
+    voice_group.push(framework::control(hwnd, instance, &button_class, "&Test Voice", framework::PUSHBUTTON_STYLE, 366, 188, 100, 24, SS_ID_TEST_BTN));
 
     // Chunk granularity
-    framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, 354, 194, 100, 18, 0);
+    voice_group.push(framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, 366, 224, 100, 18, 0));
     let chunk_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
-        354, 214, 200, 200, SS_ID_CHUNK_COMBO);
+        366, 244, 200, 200, SS_ID_CHUNK_COMBO);
     populate_chunk_combo(chunk_combo);
+    voice_group.push(chunk_combo);
+
+    // ── Pronunciation tab ────────────────────────────────────────────
+    pron_group.push(framework::control(hwnd, instance, &static_class, "&Scope:", 0, 24, 40, 60, 18, 0));
+    let scope_combo = framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
+        90, 38, 220, 200, SS_ID_SCOPE_COMBO);
+    populate_scope_combo(scope_combo);
+    pron_group.push(scope_combo);
+
+    pron_group.push(framework::control(hwnd, instance, &static_class, "&Pronunciations:", 0, 24, 68, 200, 18, 0));
+    pron_group.push(framework::control(hwnd, instance, &listbox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        24, 88, 630, 300, SS_ID_PRON_LIST));
+
+    pron_group.push(framework::control(hwnd, instance, &button_class, "&Add…", framework::PUSHBUTTON_STYLE, 24, 396, 90, 24, SS_ID_PRON_ADD_BTN));
+    pron_group.push(framework::control(hwnd, instance, &button_class, "&Edit…", framework::PUSHBUTTON_STYLE, 122, 396, 90, 24, SS_ID_PRON_EDIT_BTN));
+    pron_group.push(framework::control(hwnd, instance, &button_class, "&Delete", framework::PUSHBUTTON_STYLE, 220, 396, 90, 24, SS_ID_PRON_DELETE_BTN));
+
+    VOICE_GROUP.with(|c| *c.borrow_mut() = voice_group);
+    PRON_GROUP.with(|c| *c.borrow_mut() = pron_group);
+    set_group_visible(hwnd, true);
 
     // OK + Cancel
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 440, 500, 100, 24, SS_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 550, 500, 100, 24, SS_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 500, 100, 24, SS_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 590, 500, 90, 24, SS_ID_CLOSE_BTN);
+}
+
+fn populate_tab_strip(tab: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        use windows::Win32::UI::Controls::{TCITEMW, TCIF_TEXT, TCM_INSERTITEMW};
+        for (i, label) in ["Voice", "Pronunciation"].iter().enumerate() {
+            let mut text = framework::to_wide(label);
+            let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(text.as_mut_ptr()), ..Default::default() };
+            let _ = SendMessageW(tab, TCM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(i)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
+        }
+    }
+}
+
+fn populate_scope_combo(combo: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING, CB_SETCURSEL};
+        for scope in PRON_SCOPES {
+            let wide = framework::to_wide(scope);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+        }
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+    }
+}
+
+/// Show the voice-tab controls or the pronunciation-tab controls
+/// depending on which tab is currently selected, mirroring the C#
+/// `TabControl`'s single-visible-page behavior with plain Win32
+/// `ShowWindow` toggling (this dialog doesn't use real dialog
+/// templates/pages).
+fn set_group_visible(hwnd: HWND, voice_visible: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    let show = if voice_visible { SW_SHOW } else { SW_HIDE };
+    let hide = if voice_visible { SW_HIDE } else { SW_SHOW };
+    VOICE_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, show); } });
+    PRON_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, hide); } });
+    if !voice_visible {
+        populate_pron_list(hwnd);
+    }
 }
 
 fn populate_voices(hwnd: HWND) {
@@ -233,21 +321,163 @@ unsafe extern "system" fn speech_wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 SS_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
                 SS_ID_OK_BTN => {
                     save_settings(hwnd);
                     unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
                 }
+                SS_ID_SCOPE_COMBO if code == 1 /* CBN_SELCHANGE */ => populate_pron_list(hwnd),
+                SS_ID_PRON_ADD_BTN => do_pron_add(hwnd),
+                SS_ID_PRON_EDIT_BTN => do_pron_edit(hwnd),
+                SS_ID_PRON_DELETE_BTN => do_pron_delete(hwnd),
                 SS_ID_TEST_BTN => {
-                    let _ = crate::speak_text_via_main("This is a test of the selected voice.");
+                    // Test with the currently selected voice if one is selected
+                    let selected = get_selected_voice_name(hwnd);
+                    if let Some(name) = selected {
+                        // Apply the selected voice for the test
+                        if let Ok(voice) = crate::sapi5::Sapi5Voice::new() {
+                            let _ = voice.set_voice_by_id(&name);
+                            let rate = crate::speech_manager::SPEECH_RATE.with(|c| c.get());
+                            let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
+                            let _ = voice.set_rate(rate);
+                            let _ = voice.set_volume(volume as u32);
+                            let text = "This is a test of the selected voice.";
+                            std::thread::spawn(move || { let _ = voice.speak_blocking(text); });
+                        }
+                    } else {
+                        let _ = crate::speak_text_via_main("This is a test of the selected voice.");
+                    }
                 }
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)
         }
+        WM_NOTIFY => {
+            // TVN_SELCHANGEDW fires when the user selects a voice in the tree
+            let nmhdr = lparam.0 as *const windows::Win32::UI::Controls::NMHDR;
+            if !nmhdr.is_null() {
+                let hdr = &*nmhdr;
+                if hdr.code == 0xFFFFFE02u32 /* TVN_SELCHANGEDW */ {
+                    let nmtv = lparam.0 as *const windows::Win32::UI::Controls::NMTREEVIEWW;
+                    if !nmtv.is_null() {
+                        let tv = &*nmtv;
+                        let item = &tv.itemNew;
+                        // Read the text of the selected item
+                        if !item.pszText.is_null() && item.mask.0 & 0x0001 != 0 /* TVIF_TEXT */ {
+                            let mut len = 0usize;
+                            let ptr = item.pszText.as_ptr();
+                            while *ptr.add(len) != 0 { len += 1; }
+                            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                            // Update the selected voice label
+                            let label = format!("Selected: {text}");
+                            set_control_text(hwnd, SS_ID_SELECTED_LABEL, &label);
+                            // Persist the voice choice
+                            if let Some(db) = crate::preferences_db_for_dialogs() {
+                                let _ = db.set_setting("prefs.speech_voice", &text);
+                            }
+                        }
+                    }
+                } else if hdr.code as i32 == -551 /* TCN_SELCHANGE */ && hdr.idFrom == SS_ID_TAB_CTRL as usize {
+                    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+                    use windows::Win32::UI::Controls::TCM_GETCURSEL;
+                    if let Ok(tab) = GetDlgItem(Some(hwnd), SS_ID_TAB_CTRL) {
+                        let sel = SendMessageW(tab, TCM_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+                        set_group_visible(hwnd, sel == 0);
+                    }
+                }
+            }
+            windows::Win32::Foundation::LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+fn current_scope(hwnd: HWND) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_SCOPE_COMBO) {
+            let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+            if sel >= 0 && (sel as usize) < PRON_SCOPES.len() {
+                return PRON_SCOPES[sel as usize].to_string();
+            }
+        }
+    }
+    "global".to_string()
+}
+
+fn populate_pron_list(hwnd: HWND) {
+    let scope = current_scope(hwnd);
+    let entries = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_pronunciation_entries(&scope).ok())
+        .unwrap_or_default();
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
+        if let Ok(list) = GetDlgItem(Some(hwnd), SS_ID_PRON_LIST) {
+            let _ = SendMessageW(list, LB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+            for entry in &entries {
+                let display = format!("{} \u{2014} {}", entry.word, entry.phoneme);
+                let wide = framework::to_wide(&display);
+                let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+            }
+        }
+    }
+    PRON_ENTRIES.with(|c| *c.borrow_mut() = entries);
+}
+
+fn selected_pron_entry(hwnd: HWND) -> Option<crate::preferences_db::PronunciationEntry> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+        let list = GetDlgItem(Some(hwnd), SS_ID_PRON_LIST).ok()?;
+        let sel = SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if sel < 0 { return None; }
+        PRON_ENTRIES.with(|c| c.borrow().get(sel as usize).cloned())
+    }
+}
+
+fn do_pron_add(hwnd: HWND) {
+    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let Some(word) = crate::show_input_dialog(owner, "Word:", "Add Pronunciation", "") else { return; };
+    let word = word.trim().to_string();
+    if word.is_empty() { return; }
+    let prompt = format!("Phoneme for \"{word}\":");
+    let Some(phoneme) = crate::show_input_dialog(owner, &prompt, "Add Pronunciation", "") else { return; };
+    let phoneme = phoneme.trim().to_string();
+    if phoneme.is_empty() { return; }
+    let scope = current_scope(hwnd);
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.upsert_pronunciation(&scope, &word, &phoneme);
+    }
+    populate_pron_list(hwnd);
+}
+
+fn do_pron_edit(hwnd: HWND) {
+    let Some(entry) = selected_pron_entry(hwnd) else { return; };
+    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let prompt = format!("Phoneme for \"{}\":", entry.word);
+    let Some(phoneme) = crate::show_input_dialog(owner, &prompt, "Edit Pronunciation", &entry.phoneme) else { return; };
+    let phoneme = phoneme.trim().to_string();
+    if phoneme.is_empty() || phoneme == entry.phoneme { return; }
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.upsert_pronunciation(&entry.scope, &entry.word, &phoneme);
+    }
+    populate_pron_list(hwnd);
+}
+
+fn do_pron_delete(hwnd: HWND) {
+    let Some(entry) = selected_pron_entry(hwnd) else { return; };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONQUESTION, IDYES};
+        let text = framework::to_wide(&format!("Delete pronunciation for \"{}\"?", entry.word));
+        let title = framework::to_wide("Delete Pronunciation");
+        let result = MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION);
+        if result != IDYES { return; }
+    }
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.delete_pronunciation(entry.id);
+    }
+    populate_pron_list(hwnd);
 }
 
 fn save_settings(hwnd: HWND) {
@@ -264,6 +494,37 @@ fn save_settings(hwnd: HWND) {
                 let vol = SendMessageW(vol_slider, TBM_GETPOS, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as i32;
                 let _ = db.set_setting_int("prefs.speech_volume", vol);
             }
+        }
+    }
+}
+
+/// Get the SAPI5 voice token ID for the currently selected tree item.
+fn get_selected_voice_name(hwnd: HWND) -> Option<String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        use windows::Win32::UI::Controls::{TVM_GETNEXTITEM, TVGN_CARET, TVITEMW, TVIF_TEXT, TVIF_HANDLE};
+        let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) else { return None; };
+        let hitem = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if hitem == 0 { return None; }
+        let mut buf = [0u16; 512];
+        let mut item = TVITEMW::default();
+        item.mask = TVIF_TEXT | TVIF_HANDLE;
+        item.hItem = windows::Win32::UI::Controls::HTREEITEM(hitem as isize);
+        item.pszText = windows::core::PWSTR(buf.as_mut_ptr());
+        item.cchTextMax = buf.len() as i32;
+        let _ = SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if len == 0 { return None; }
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+fn set_control_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let wide = framework::to_wide(text);
+            let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
         }
     }
 }

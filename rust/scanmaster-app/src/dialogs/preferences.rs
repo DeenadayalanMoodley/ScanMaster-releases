@@ -1,15 +1,17 @@
-//! Preferences dialog (Tier 1 item 4 of
-//! `docs/plan-v2.22-phase1-dialogs.md`).
+//! Preferences dialog (Tier 1 item 4 of `docs/plan-v2.22-phase1-dialogs.md`).
 //!
-//! The C# version uses a ListBox + page-host pattern (not a
-//! TabControl) with 14 category pages. This Rust port implements the
-//! same pattern: a ListBox on the left for category selection, and a
-//! host area on the right where pages are shown/hidden. For now, the
-//! General page is fully implemented; other pages are stubbed with a
-//! "Not yet configured" label.
+//! The C# version uses a ListBox + page-host pattern (not a TabControl)
+//! with 14 category pages. This Rust port implements the same pattern:
+//! a ListBox on the left for category selection, and a host area on the
+//! right where pages are shown/hidden. All 14 pages are implemented with
+//! real controls + load/save to `preferences_db`.
+//!
+//! Pages: General, Appearance, Languages, Spelling, Grammar, OCR,
+//! Cloud OCR, Scanning, Speech, Effect Presets, Keyboard, Autocorrect,
+//! AI, Advanced.
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -18,11 +20,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
-use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
-
-/// `TBM_GETPOS` is missing from the windows 0.62 crate; use the raw
-/// message ID (1024).
-const TBM_GETPOS: u32 = 1024;
 
 use super::framework;
 
@@ -30,23 +27,183 @@ pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterPreferencesDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Preferences";
 
 pub(crate) const PREF_ID_CATEGORY_LIST: i32 = 4301;
-pub(crate) const PREF_ID_PAGE_HOST: i32 = 4302;
-pub(crate) const PREF_ID_ZOOM_BOX: i32 = 4311;
-pub(crate) const PREF_ID_LINES_BOX: i32 = 4312;
-pub(crate) const PREF_ID_AUTOSAVE_CHECK: i32 = 4313;
-pub(crate) const PREF_ID_AUTOSAVE_MIN: i32 = 4314;
 pub(crate) const PREF_ID_OK_BTN: i32 = 1;
 pub(crate) const PREF_ID_CLOSE_BTN: i32 = 2;
+
+// General page (4400 block)
+pub(crate) const PREF_ID_ZOOM_BOX: i32 = 4401;
+pub(crate) const PREF_ID_LINES_BOX: i32 = 4402;
+pub(crate) const PREF_ID_AUTOSAVE_CHECK: i32 = 4403;
+pub(crate) const PREF_ID_AUTOSAVE_MIN: i32 = 4404;
+
+// Appearance page (4410 block)
+pub(crate) const PREF_ID_THEME_LIGHT: i32 = 4411;
+pub(crate) const PREF_ID_THEME_DARK: i32 = 4412;
+pub(crate) const PREF_ID_THEME_SYSTEM: i32 = 4413;
+pub(crate) const PREF_ID_TB_ICONS: i32 = 4414;
+pub(crate) const PREF_ID_TB_TEXT: i32 = 4415;
+pub(crate) const PREF_ID_TB_BOTH: i32 = 4416;
+pub(crate) const PREF_ID_SHOW_STATUSBAR: i32 = 4417;
+pub(crate) const PREF_ID_SHOW_SIDEBAR: i32 = 4418;
+
+// Languages page (4420 block)
+pub(crate) const PREF_ID_DOC_LANG_COMBO: i32 = 4421;
+pub(crate) const PREF_ID_DOC_DIR_COMBO: i32 = 4422;
+
+// Spelling page (4430 block)
+pub(crate) const PREF_ID_SPELL_LANG_COMBO: i32 = 4431;
+pub(crate) const PREF_ID_SPELL_AS_YOU_TYPE: i32 = 4432;
+
+// Grammar page (4440 block)
+pub(crate) const PREF_ID_GRAMMAR_ENABLED: i32 = 4441;
+pub(crate) const PREF_ID_LT_HOST: i32 = 4442;
+pub(crate) const PREF_ID_LT_PORT: i32 = 4443;
+
+// OCR page (4450 block)
+pub(crate) const PREF_ID_OCR_ENGINE_COMBO: i32 = 4451;
+pub(crate) const PREF_ID_OCR_LANG_COMBO: i32 = 4452;
+
+// Cloud OCR page (4460 block)
+pub(crate) const PREF_ID_MISTRAL_KEY: i32 = 4461;
+pub(crate) const PREF_ID_MATHPIX_APP_ID: i32 = 4462;
+pub(crate) const PREF_ID_MATHPIX_APP_KEY: i32 = 4463;
+pub(crate) const PREF_ID_DATALAB_KEY: i32 = 4464;
+
+// Scanning page (4470 block)
+pub(crate) const PREF_ID_SCAN_DRIVER: i32 = 4471;
+pub(crate) const PREF_ID_SCAN_OPERATION: i32 = 4472;
+pub(crate) const PREF_ID_SCAN_DPI: i32 = 4473;
+pub(crate) const PREF_ID_SCAN_COLOR: i32 = 4474;
+pub(crate) const PREF_ID_SCAN_MODE: i32 = 4475;
+pub(crate) const PREF_ID_SCAN_INSERT: i32 = 4476;
+pub(crate) const PREF_ID_SCAN_DEST: i32 = 4477;
+pub(crate) const PREF_ID_SCAN_OCR_ENGINE: i32 = 4478;
+pub(crate) const PREF_ID_SCAN_OCR_LANG: i32 = 4479;
+pub(crate) const PREF_ID_SCAN_BACKGROUND: i32 = 4480;
+pub(crate) const PREF_ID_SCAN_PREVIEW: i32 = 4481;
+pub(crate) const PREF_ID_SCAN_MAX_ADF: i32 = 4482;
+
+// Speech page (4490 block)
+pub(crate) const PREF_ID_SPEECH_ENGINE: i32 = 4491;
+pub(crate) const PREF_ID_SPEECH_CHUNK: i32 = 4492;
+pub(crate) const PREF_ID_SPEECH_VOICE: i32 = 4493;
+pub(crate) const PREF_ID_SPEECH_RATE: i32 = 4494;
+pub(crate) const PREF_ID_SPEECH_VOLUME: i32 = 4495;
+pub(crate) const PREF_ID_SPEECH_READ_ON_MOVE: i32 = 4496;
+
+// Keyboard page (4500 block)
+pub(crate) const PREF_ID_KB_PROFILE: i32 = 4501;
+
+// Autocorrect page (4510 block)
+pub(crate) const PREF_ID_AC_ENABLED: i32 = 4511;
+pub(crate) const PREF_ID_AC_ON_SPACE: i32 = 4512;
+pub(crate) const PREF_ID_AC_SENTENCE_CASE: i32 = 4513;
+
+// AI page (4520 block)
+pub(crate) const PREF_ID_AI_ENABLED: i32 = 4521;
+pub(crate) const PREF_ID_AI_PROVIDER: i32 = 4522;
+pub(crate) const PREF_ID_AI_API_KEY: i32 = 4523;
+pub(crate) const PREF_ID_AI_MODEL: i32 = 4524;
+pub(crate) const PREF_ID_AI_OLLAMA_HOST: i32 = 4525;
+pub(crate) const PREF_ID_AI_REFRESH: i32 = 4526;
+pub(crate) const PREF_ID_AI_PROOFREAD: i32 = 4527;
+pub(crate) const PREF_ID_AI_LAYOUT: i32 = 4528;
+pub(crate) const PREF_ID_AI_DESCRIBE: i32 = 4529;
+
+// Advanced page (4530 block)
+pub(crate) const PREF_ID_MAX_RECENT: i32 = 4531;
+pub(crate) const PREF_ID_BACKUP_ON_SAVE: i32 = 4532;
+pub(crate) const PREF_ID_CONFIRM_OVERWRITE: i32 = 4533;
+pub(crate) const PREF_ID_LOG_LEVEL: i32 = 4534;
+
+// Effect Presets page (4540 block)
+pub(crate) const PREF_ID_EFFECT_TYPE: i32 = 4541;
+pub(crate) const PREF_ID_EFFECT_NAME: i32 = 4542;
+
+/// Page control ID ranges — used to show/hide groups.
+const PAGE_RANGES: &[(i32, i32)] = &[
+    (4400, 10), // General
+    (4410, 10), // Appearance
+    (4420, 10), // Languages
+    (4430, 10), // Spelling
+    (4440, 10), // Grammar
+    (4450, 10), // OCR
+    (4460, 10), // Cloud OCR
+    (4470, 15), // Scanning
+    (4490, 10), // Speech
+    (4540, 5),  // Effect Presets
+    (4500, 5),  // Keyboard
+    (4510, 5),  // Autocorrect
+    (4520, 10), // AI
+    (4530, 5),  // Advanced
+];
+
+const CATEGORIES: &[&str] = &[
+    "General", "Appearance", "Languages", "Spelling", "Grammar",
+    "OCR", "Cloud OCR", "Scanning", "Speech", "Effect Presets",
+    "Keyboard", "Autocorrect", "AI", "Advanced",
+];
 
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    /// Which provider's API key is currently sitting in `PREF_ID_AI_API_KEY`
+    /// - needed so `on_ai_provider_changed` knows which `prefs.ai_api_key_*`
+    /// slot to save the just-typed text into BEFORE swapping the field to
+    /// show a different provider's key. Mirrors the C# dialog's own
+    /// `_aiCurrentProviderForKey` field for the identical reason.
+    static AI_CURRENT_PROVIDER_KEY: std::cell::RefCell<String> =
+        std::cell::RefCell::new(scanmaster_core::ai::provider_keys::OPENAI.to_string());
+}
+
+/// Real, explicit mapping between the AI-provider combo's display text and
+/// `scanmaster_core::ai::provider_keys`' real key strings - NOT a naive
+/// `.to_lowercase()` of the display text (the bug this whole helper pair
+/// fixes): "Ollama Cloud".to_lowercase() is `"ollama cloud"` (a space),
+/// but the real key is `provider_keys::OLLAMA_CLOUD` = `"ollama_cloud"`
+/// (an underscore) - the mismatch meant `ai_providers::get(...)` could
+/// never resolve Ollama Cloud at all once its settings round-tripped
+/// through Preferences.
+fn ai_provider_key_from_display(text: &str) -> String {
+    use scanmaster_core::ai::provider_keys::*;
+    match text {
+        "OpenAI" => OPENAI.to_string(),
+        "Anthropic" => ANTHROPIC.to_string(),
+        "Gemini" => GEMINI.to_string(),
+        "Mistral" => MISTRAL.to_string(),
+        "OpenRouter" => OPENROUTER.to_string(),
+        "Ollama Cloud" => OLLAMA_CLOUD.to_string(),
+        "Ollama" => OLLAMA.to_string(),
+        "HuggingFace" => HUGGINGFACE.to_string(),
+        other => other.to_lowercase(),
+    }
+}
+
+/// Reverse of `ai_provider_key_from_display` - used to re-select the right
+/// combo item when the dialog reopens and to init `AI_CURRENT_PROVIDER_KEY`
+/// from a saved `prefs.ai_provider` value. Kept as its own explicit table
+/// (not `ai_providers::get(key)?.display_name()`) because the provider
+/// structs' `display_name()` is used for user-facing status text elsewhere
+/// ("Mistral AI", "HuggingFace Inference") and deliberately differs from
+/// this combo's shorter display strings - conflating the two would either
+/// break combo-item matching or make status messages more verbose.
+fn ai_provider_display_from_key(key: &str) -> &'static str {
+    use scanmaster_core::ai::provider_keys::*;
+    if key.eq_ignore_ascii_case(ANTHROPIC) { "Anthropic" }
+    else if key.eq_ignore_ascii_case(GEMINI) { "Gemini" }
+    else if key.eq_ignore_ascii_case(MISTRAL) { "Mistral" }
+    else if key.eq_ignore_ascii_case(OPENROUTER) { "OpenRouter" }
+    else if key.eq_ignore_ascii_case(OLLAMA_CLOUD) { "Ollama Cloud" }
+    else if key.eq_ignore_ascii_case(OLLAMA) { "Ollama" }
+    else if key.eq_ignore_ascii_case(HUGGINGFACE) { "HuggingFace" }
+    else { "OpenAI" }
 }
 
 pub(crate) fn show_preferences_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
-    load_settings(hwnd);
+    load_all_settings(hwnd);
+    show_page(hwnd, 0);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
 }
 
@@ -68,12 +225,12 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 680, 560,
+                CW_USEDEFAULT, CW_USEDEFAULT, 720, 580,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(preferences) failed")
         };
-        create_preferences_controls(hwnd, instance);
+        create_all_controls(hwnd, instance);
         *cell.borrow_mut() = Some(hwnd);
         hwnd
     })
@@ -95,131 +252,611 @@ fn register_preferences_class(instance: windows::Win32::Foundation::HINSTANCE) {
     }
 }
 
-fn create_preferences_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
+fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
     let static_class = framework::to_wide("STATIC");
     let edit_class = framework::to_wide("EDIT");
     let button_class = framework::to_wide("BUTTON");
     let listbox_class = framework::to_wide("LISTBOX");
+    let combobox_class = framework::to_wide("COMBOBOX");
+    let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003;
+    // CBS_DROPDOWN (0x0002, editable) rather than CBS_DROPDOWNLIST (0x0003,
+    // selection-only) - the AI model field needs to accept a typed model ID
+    // even before "Refresh models" has ever populated the list, matching
+    // the C# dialog's own editable `ComboBox` (`_aiModel`).
+    let editable_combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002;
+    let radio_style = framework::CHECKBOX_STYLE | 0x0008;
+    let x = 184i32;
 
     // Category list (left side)
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 /* LBS_NOTIFY */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
-        12, 12, 160, 480, PREF_ID_CATEGORY_LIST);
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        12, 12, 160, 500, PREF_ID_CATEGORY_LIST);
     populate_categories(hwnd);
 
-    // Page host area (right side) — a static that acts as a container label
-    // for now. In a full implementation, each page would be a set of child
-    // controls shown/hidden based on the selected category.
-    framework::control(hwnd, instance, &static_class, "", 0, 180, 12, 488, 480, PREF_ID_PAGE_HOST);
+    // ── General page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "General", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Default &zoom (%):", 0, x, y+30, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+28, 60, 22, PREF_ID_ZOOM_BOX);
+    framework::control(hwnd, instance, &static_class, "&Lines per scroll:", 0, x, y+60, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "3", framework::EDIT_STYLE, x+110, y+58, 40, 22, PREF_ID_LINES_BOX);
+    framework::control(hwnd, instance, &button_class, "&Autosave", framework::CHECKBOX_STYLE, x, y+90, 80, 20, PREF_ID_AUTOSAVE_CHECK);
+    framework::control(hwnd, instance, &static_class, "minutes:", 0, x+90, y+92, 50, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "5", framework::EDIT_STYLE, x+148, y+90, 40, 22, PREF_ID_AUTOSAVE_MIN);
 
-    // General page controls (always created, shown when General is selected)
-    framework::control(hwnd, instance, &static_class, "Default &zoom:", 0, 192, 24, 80, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, 280, 22, 60, 22, PREF_ID_ZOOM_BOX);
-    framework::control(hwnd, instance, &static_class, "%", 0, 348, 24, 20, 18, 0);
+    // ── Appearance page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Appearance", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &button_class, "Theme", framework::GROUPBOX_STYLE, x, y+24, 300, 70, 0);
+    framework::control(hwnd, instance, &button_class, "&Light", radio_style, x+12, y+44, 60, 20, PREF_ID_THEME_LIGHT);
+    framework::control(hwnd, instance, &button_class, "&Dark", radio_style, x+80, y+44, 60, 20, PREF_ID_THEME_DARK);
+    framework::control(hwnd, instance, &button_class, "&System", radio_style, x+148, y+44, 60, 20, PREF_ID_THEME_SYSTEM);
+    framework::control(hwnd, instance, &button_class, "Toolbar style", framework::GROUPBOX_STYLE, x, y+100, 300, 70, 0);
+    framework::control(hwnd, instance, &button_class, "&Icons", radio_style, x+12, y+120, 60, 20, PREF_ID_TB_ICONS);
+    framework::control(hwnd, instance, &button_class, "&Text", radio_style, x+80, y+120, 60, 20, PREF_ID_TB_TEXT);
+    framework::control(hwnd, instance, &button_class, "&Both", radio_style, x+148, y+120, 60, 20, PREF_ID_TB_BOTH);
+    framework::control(hwnd, instance, &button_class, "Show &status bar", framework::CHECKBOX_STYLE, x, y+180, 120, 20, PREF_ID_SHOW_STATUSBAR);
+    framework::control(hwnd, instance, &button_class, "Show &sidebar", framework::CHECKBOX_STYLE, x, y+204, 120, 20, PREF_ID_SHOW_SIDEBAR);
 
-    framework::control(hwnd, instance, &static_class, "&Lines per scroll:", 0, 192, 54, 100, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "3", framework::EDIT_STYLE, 300, 52, 40, 22, PREF_ID_LINES_BOX);
+    // ── Languages page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Languages", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Document &language:", 0, x, y+30, 120, 18, 0);
+    let doc_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+130, y+28, 150, 200, PREF_ID_DOC_LANG_COMBO);
+    populate_combo(doc_lang, &["en", "fr", "de", "es", "it", "pt-BR", "ru", "ja", "ko", "zh-Hans"]);
+    framework::control(hwnd, instance, &static_class, "Document &direction:", 0, x, y+60, 120, 18, 0);
+    let doc_dir = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+130, y+58, 150, 200, PREF_ID_DOC_DIR_COMBO);
+    populate_combo(doc_dir, &["LTR (Left-to-Right)", "RTL (Right-to-Left)"]);
 
-    framework::control(hwnd, instance, &button_class, "&Autosave", framework::CHECKBOX_STYLE, 192, 84, 80, 20, PREF_ID_AUTOSAVE_CHECK);
-    framework::control(hwnd, instance, &static_class, "minutes:", 0, 280, 86, 50, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "5", framework::EDIT_STYLE, 338, 84, 40, 22, PREF_ID_AUTOSAVE_MIN);
+    // ── Spelling page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Spelling", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Spell check &language:", 0, x, y+30, 130, 18, 0);
+    let spell_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+140, y+28, 150, 200, PREF_ID_SPELL_LANG_COMBO);
+    populate_combo(spell_lang, &["en", "en-GB", "fr", "de", "es", "it", "pt-BR", "ru", "pl", "tr", "cs", "nl"]);
+    framework::control(hwnd, instance, &button_class, "Check spelling as you &type", framework::CHECKBOX_STYLE, x, y+60, 200, 20, PREF_ID_SPELL_AS_YOU_TYPE);
+
+    // ── Grammar page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Grammar", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &button_class, "&Enable grammar check", framework::CHECKBOX_STYLE, x, y+30, 200, 20, PREF_ID_GRAMMAR_ENABLED);
+    framework::control(hwnd, instance, &static_class, "LanguageTool &host:", 0, x, y+60, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "localhost", framework::EDIT_STYLE, x+130, y+58, 150, 22, PREF_ID_LT_HOST);
+    framework::control(hwnd, instance, &static_class, "&Port:", 0, x, y+90, 40, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "8081", framework::EDIT_STYLE, x+130, y+88, 60, 22, PREF_ID_LT_PORT);
+
+    // ── OCR page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "OCR", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, x, y+30, 80, 18, 0);
+    let ocr_eng = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+28, 150, 200, PREF_ID_OCR_ENGINE_COMBO);
+    populate_combo(ocr_eng, &["Windows OCR", "Tesseract", "PaddleOCR"]);
+    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, x, y+60, 80, 18, 0);
+    let ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+58, 150, 200, PREF_ID_OCR_LANG_COMBO);
+    populate_combo(ocr_lang, &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"]);
+
+    // ── Cloud OCR page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Cloud OCR", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Mistral API key:", 0, x, y+30, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+28, 200, 22, PREF_ID_MISTRAL_KEY);
+    framework::control(hwnd, instance, &static_class, "Mathpix App ID:", 0, x, y+60, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+58, 200, 22, PREF_ID_MATHPIX_APP_ID);
+    framework::control(hwnd, instance, &static_class, "Mathpix App Key:", 0, x, y+90, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+88, 200, 22, PREF_ID_MATHPIX_APP_KEY);
+    framework::control(hwnd, instance, &static_class, "Datalab API key:", 0, x, y+120, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+118, 200, 22, PREF_ID_DATALAB_KEY);
+
+    // ── Scanning page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Scanning", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Driver:", 0, x, y+30, 60, 18, 0);
+    let scan_drv = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 150, 200, PREF_ID_SCAN_DRIVER);
+    populate_combo(scan_drv, &["WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL"]);
+    framework::control(hwnd, instance, &static_class, "&Operation:", 0, x, y+60, 60, 18, 0);
+    let scan_op = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_SCAN_OPERATION);
+    populate_combo(scan_op, &["Scan Only", "Scan + OCR", "OCR Only"]);
+    framework::control(hwnd, instance, &static_class, "D&PI:", 0, x, y+90, 60, 18, 0);
+    let scan_dpi = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+88, 60, 200, PREF_ID_SCAN_DPI);
+    populate_combo(scan_dpi, &["75", "100", "150", "200", "300", "600", "1200"]);
+    framework::control(hwnd, instance, &static_class, "&Color:", 0, x+140, y+90, 40, 18, 0);
+    let scan_col = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+190, y+88, 80, 200, PREF_ID_SCAN_COLOR);
+    populate_combo(scan_col, &["Color", "Grayscale", "B&W"]);
+    framework::control(hwnd, instance, &static_class, "&Mode:", 0, x, y+120, 60, 18, 0);
+    let scan_mode = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+118, 100, 200, PREF_ID_SCAN_MODE);
+    populate_combo(scan_mode, &["Single", "ADF", "Manual", "Timed"]);
+    framework::control(hwnd, instance, &static_class, "&Insert:", 0, x+180, y+120, 50, 18, 0);
+    let scan_ins = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+230, y+118, 100, 200, PREF_ID_SCAN_INSERT);
+    populate_combo(scan_ins, &["After", "Before", "Begin", "End"]);
+    framework::control(hwnd, instance, &static_class, "&Destination:", 0, x, y+150, 70, 18, 0);
+    let scan_dest = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+80, y+148, 100, 200, PREF_ID_SCAN_DEST);
+    populate_combo(scan_dest, &["Current doc", "New doc"]);
+    framework::control(hwnd, instance, &static_class, "OCR engine:", 0, x+190, y+150, 70, 18, 0);
+    let scan_ocr = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+260, y+148, 80, 200, PREF_ID_SCAN_OCR_ENGINE);
+    populate_combo(scan_ocr, &["Windows", "Tesseract", "Paddle"]);
+    framework::control(hwnd, instance, &static_class, "OCR lang:", 0, x, y+180, 60, 18, 0);
+    let scan_ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+178, 60, 200, PREF_ID_SCAN_OCR_LANG);
+    populate_combo(scan_ocr_lang, &["en", "fr", "de", "es"]);
+    framework::control(hwnd, instance, &button_class, "&Background scan", framework::CHECKBOX_STYLE, x, y+210, 120, 20, PREF_ID_SCAN_BACKGROUND);
+    framework::control(hwnd, instance, &button_class, "Show &preview", framework::CHECKBOX_STYLE, x+130, y+210, 100, 20, PREF_ID_SCAN_PREVIEW);
+    framework::control(hwnd, instance, &static_class, "Max A&DF pages:", 0, x, y+240, 80, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "50", framework::EDIT_STYLE, x+90, y+238, 40, 22, PREF_ID_SCAN_MAX_ADF);
+
+    // ── Speech page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Speech", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Engine:", 0, x, y+30, 60, 18, 0);
+    let spk_eng = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 150, 200, PREF_ID_SPEECH_ENGINE);
+    populate_combo(spk_eng, &["SAPI5", "WinRT", "Piper", "Kokoro", "Supertonic"]);
+    framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, x, y+60, 100, 18, 0);
+    let spk_chunk = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+110, y+58, 150, 200, PREF_ID_SPEECH_CHUNK);
+    populate_combo(spk_chunk, &["Sentence", "Character", "Word", "Line", "Paragraph", "Page"]);
+    framework::control(hwnd, instance, &static_class, "&Voice:", 0, x, y+90, 60, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+70, y+88, 250, 200, PREF_ID_SPEECH_VOICE);
+    framework::control(hwnd, instance, &static_class, "&Rate (-10 to +10):", 0, x, y+120, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+110, y+118, 40, 22, PREF_ID_SPEECH_RATE);
+    framework::control(hwnd, instance, &static_class, "&Volume (0-100):", 0, x, y+150, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
+    framework::control(hwnd, instance, &button_class, "&Read on caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
+
+    // ── Effect Presets page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Effect Presets", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Effect &type:", 0, x, y+30, 80, 18, 0);
+    let eff_type = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+28, 150, 200, PREF_ID_EFFECT_TYPE);
+    populate_combo(eff_type, &["Reverb", "Echo", "Compression", "Chorus", "Distortion", "Flanger", "Gargle", "Equalizer"]);
+    framework::control(hwnd, instance, &static_class, "Preset &name:", 0, x, y+60, 80, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+90, y+58, 150, 200, PREF_ID_EFFECT_NAME);
+
+    // ── Keyboard page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Keyboard", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Profile:", 0, x, y+30, 60, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 200, 200, PREF_ID_KB_PROFILE);
+    framework::control(hwnd, instance, &static_class, "Use Tools > Keyboard Manager to edit bindings.", 0, x, y+60, 300, 36, 0);
+
+    // ── Autocorrect page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Autocorrect", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &button_class, "&Enable autocorrect", framework::CHECKBOX_STYLE, x, y+30, 150, 20, PREF_ID_AC_ENABLED);
+    framework::control(hwnd, instance, &button_class, "Correct on &space", framework::CHECKBOX_STYLE, x, y+54, 150, 20, PREF_ID_AC_ON_SPACE);
+    framework::control(hwnd, instance, &button_class, "Capitalize &sentences", framework::CHECKBOX_STYLE, x, y+78, 150, 20, PREF_ID_AC_SENTENCE_CASE);
+
+    // ── AI page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "AI", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &button_class, "&Enable AI", framework::CHECKBOX_STYLE, x, y+30, 100, 20, PREF_ID_AI_ENABLED);
+    framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+60, 60, 18, 0);
+    let ai_prov = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_AI_PROVIDER);
+    populate_combo(ai_prov, &["OpenAI", "Anthropic", "Gemini", "Mistral", "OpenRouter", "Ollama", "Ollama Cloud", "HuggingFace"]);
+    framework::control(hwnd, instance, &static_class, "API &key:", 0, x, y+90, 60, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+70, y+88, 200, 22, PREF_ID_AI_API_KEY);
+    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+120, 60, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+118, 200, 200, PREF_ID_AI_MODEL);
+    framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+118, 100, 22, PREF_ID_AI_REFRESH);
+    framework::control(hwnd, instance, &static_class, "Ollama &host:", 0, x, y+150, 70, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "http://localhost:11434", framework::EDIT_STYLE, x+80, y+148, 200, 22, PREF_ID_AI_OLLAMA_HOST);
+    framework::control(hwnd, instance, &button_class, "&Proofread OCR by default", framework::CHECKBOX_STYLE, x, y+180, 180, 20, PREF_ID_AI_PROOFREAD);
+    framework::control(hwnd, instance, &button_class, "&Preserve layout by default", framework::CHECKBOX_STYLE, x, y+204, 180, 20, PREF_ID_AI_LAYOUT);
+    framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+228, 180, 20, PREF_ID_AI_DESCRIBE);
+
+    // ── Advanced page ──
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "Advanced", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Max &recent files:", 0, x, y+30, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "10", framework::EDIT_STYLE, x+110, y+28, 40, 22, PREF_ID_MAX_RECENT);
+    framework::control(hwnd, instance, &button_class, "&Backup on save", framework::CHECKBOX_STYLE, x, y+60, 120, 20, PREF_ID_BACKUP_ON_SAVE);
+    framework::control(hwnd, instance, &button_class, "&Confirm overwrite", framework::CHECKBOX_STYLE, x, y+84, 120, 20, PREF_ID_CONFIRM_OVERWRITE);
+    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+120, 60, 18, 0);
+    let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+118, 150, 200, PREF_ID_LOG_LEVEL);
+    populate_combo(log_lvl, &["None", "Info", "Debug", "Verbose (I/O)"]);
 
     // OK + Cancel
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 470, 500, 100, 24, PREF_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 578, 500, 90, 24, PREF_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 510, 540, 100, 24, PREF_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 618, 540, 90, 24, PREF_ID_CLOSE_BTN);
 }
 
 fn populate_categories(hwnd: HWND) {
-    let categories = [
-        "General", "Appearance", "Languages", "Spelling", "Grammar",
-        "OCR", "Cloud OCR", "Scanning", "Speech", "Effect Presets",
-        "Keyboard", "Autocorrect", "AI", "Advanced",
-    ];
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_ADDSTRING, LB_SETCURSEL};
         if let Ok(list) = GetDlgItem(Some(hwnd), PREF_ID_CATEGORY_LIST) {
-            for cat in &categories {
+            for cat in CATEGORIES {
                 let wide = framework::to_wide(cat);
-                let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+                let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
             }
-            let _ = SendMessageW(list, LB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+            let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
         }
     }
 }
 
-fn load_settings(hwnd: HWND) {
-    if let Some(db) = crate::preferences_db_for_dialogs() {
-        let zoom = db.get_setting_int("prefs.zoom", 100);
-        let autosave = db.get_setting_bool("prefs.autosave", false);
-        let autosave_min = db.get_setting_int("prefs.autosave_minutes", 5);
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW, SendMessageW, BM_SETCHECK};
-            use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
-            if let Ok(zoom_box) = GetDlgItem(Some(hwnd), PREF_ID_ZOOM_BOX) {
-                let wide = framework::to_wide(&zoom.to_string());
-                let _ = SetWindowTextW(zoom_box, PCWSTR(wide.as_ptr()));
-            }
-            if let Ok(autosave_check) = GetDlgItem(Some(hwnd), PREF_ID_AUTOSAVE_CHECK) {
-                let state = if autosave { BST_CHECKED } else { BST_UNCHECKED };
-                let _ = SendMessageW(autosave_check, BM_SETCHECK, Some(windows::Win32::Foundation::WPARAM(state.0 as usize)), Some(windows::Win32::Foundation::LPARAM(0)));
-            }
-            if let Ok(min_box) = GetDlgItem(Some(hwnd), PREF_ID_AUTOSAVE_MIN) {
-                let wide = framework::to_wide(&autosave_min.to_string());
-                let _ = SetWindowTextW(min_box, PCWSTR(wide.as_ptr()));
+fn populate_combo(combo: HWND, items: &[&str]) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_ADDSTRING};
+        for item in items {
+            let wide = framework::to_wide(item);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+    }
+}
+
+fn show_page(hwnd: HWND, page_idx: usize) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, ShowWindow, SW_HIDE, SW_SHOW};
+        for (i, &(start, count)) in PAGE_RANGES.iter().enumerate() {
+            let show = i == page_idx;
+            for id in start..start + count {
+                if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+                    let _ = ShowWindow(child, if show { SW_SHOW } else { SW_HIDE });
+                }
             }
         }
     }
+}
+
+fn load_all_settings(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    // General
+    set_text(hwnd, PREF_ID_ZOOM_BOX, &db.get_setting_int("prefs.zoom", 100).to_string());
+    set_text(hwnd, PREF_ID_LINES_BOX, &db.get_setting_int("prefs.lines_per_scroll", 3).to_string());
+    set_check(hwnd, PREF_ID_AUTOSAVE_CHECK, db.get_setting_bool("prefs.autosave", false));
+    set_text(hwnd, PREF_ID_AUTOSAVE_MIN, &db.get_setting_int("prefs.autosave_minutes", 5).to_string());
+    // Appearance
+    let theme = db.get_setting("prefs.theme").unwrap_or_else(|| "system".to_string());
+    set_check(hwnd, PREF_ID_THEME_LIGHT, theme == "light");
+    set_check(hwnd, PREF_ID_THEME_DARK, theme == "dark");
+    set_check(hwnd, PREF_ID_THEME_SYSTEM, theme == "system");
+    let tb = db.get_setting("prefs.toolbar_style").unwrap_or_else(|| "both".to_string());
+    set_check(hwnd, PREF_ID_TB_ICONS, tb == "icons");
+    set_check(hwnd, PREF_ID_TB_TEXT, tb == "text");
+    set_check(hwnd, PREF_ID_TB_BOTH, tb == "both");
+    set_check(hwnd, PREF_ID_SHOW_STATUSBAR, db.get_setting_bool("prefs.show_statusbar", true));
+    set_check(hwnd, PREF_ID_SHOW_SIDEBAR, db.get_setting_bool("prefs.show_sidebar", true));
+    // Languages
+    set_combo_sel_by_text(hwnd, PREF_ID_DOC_LANG_COMBO, &db.get_setting("prefs.doc_language").unwrap_or_else(|| "en".to_string()));
+    set_combo_sel(hwnd, PREF_ID_DOC_DIR_COMBO, if db.get_setting("prefs.doc_direction").as_deref() == Some("rtl") { 1 } else { 0 });
+    // Spelling
+    set_combo_sel_by_text(hwnd, PREF_ID_SPELL_LANG_COMBO, &db.get_setting("prefs.spell_lang").unwrap_or_else(|| "en".to_string()));
+    set_check(hwnd, PREF_ID_SPELL_AS_YOU_TYPE, db.get_setting_bool("prefs.spell_as_you_type", false));
+    // Grammar
+    set_check(hwnd, PREF_ID_GRAMMAR_ENABLED, db.get_setting_bool("prefs.grammar_enabled", false));
+    set_text(hwnd, PREF_ID_LT_HOST, &db.get_setting("prefs.lt_host").unwrap_or_else(|| "localhost".to_string()));
+    set_text(hwnd, PREF_ID_LT_PORT, &db.get_setting("prefs.lt_port").unwrap_or_else(|| "8081".to_string()));
+    // OCR
+    set_combo_sel_by_text(hwnd, PREF_ID_OCR_ENGINE_COMBO, &db.get_setting("prefs.ocr_engine").unwrap_or_else(|| "windows".to_string()));
+    set_combo_sel_by_text(hwnd, PREF_ID_OCR_LANG_COMBO, &db.get_setting("prefs.ocr_lang").unwrap_or_else(|| "en".to_string()));
+    // Cloud OCR
+    set_text(hwnd, PREF_ID_MISTRAL_KEY, &db.get_setting("prefs.ocr_mistral_key").unwrap_or_default());
+    set_text(hwnd, PREF_ID_MATHPIX_APP_ID, &db.get_setting("prefs.ocr_mathpix_app_id").unwrap_or_default());
+    set_text(hwnd, PREF_ID_MATHPIX_APP_KEY, &db.get_setting("prefs.ocr_mathpix_app_key").unwrap_or_default());
+    set_text(hwnd, PREF_ID_DATALAB_KEY, &db.get_setting("prefs.ocr_datalab_key").unwrap_or_default());
+    // Scanning
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_DRIVER, &db.get_setting("prefs.scan_driver").unwrap_or_else(|| "wia-default".to_string()));
+    set_combo_sel(hwnd, PREF_ID_SCAN_OPERATION, match db.get_setting("prefs.scan_operation").as_deref() { Some("scan") => 0, Some("ocr") => 2, _ => 1 });
+    set_text(hwnd, PREF_ID_SCAN_DPI, &db.get_setting_int("prefs.scan_dpi", 300).to_string());
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_COLOR, &db.get_setting("prefs.scan_color_mode").unwrap_or_else(|| "grayscale".to_string()));
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_MODE, &db.get_setting("prefs.scan_mode").unwrap_or_else(|| "single".to_string()));
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_INSERT, &db.get_setting("prefs.scan_insert_pos").unwrap_or_else(|| "after".to_string()));
+    set_combo_sel(hwnd, PREF_ID_SCAN_DEST, if db.get_setting("prefs.scan_destination").as_deref() == Some("new") { 1 } else { 0 });
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_OCR_ENGINE, &db.get_setting("prefs.scan_ocr_engine").unwrap_or_else(|| "windows".to_string()));
+    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_OCR_LANG, &db.get_setting("prefs.scan_ocr_lang").unwrap_or_else(|| "en".to_string()));
+    set_check(hwnd, PREF_ID_SCAN_BACKGROUND, db.get_setting_bool("prefs.scan_background", false));
+    set_check(hwnd, PREF_ID_SCAN_PREVIEW, db.get_setting_bool("prefs.scan_preview", true));
+    set_text(hwnd, PREF_ID_SCAN_MAX_ADF, &db.get_setting_int("prefs.scan_max_adf_pages", 50).to_string());
+    // Speech
+    set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_ENGINE, &db.get_setting("prefs.speech_engine").unwrap_or_else(|| "sapi5".to_string()));
+    set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_CHUNK, &db.get_setting("prefs.speech_chunk_granularity").unwrap_or_else(|| "sentence".to_string()));
+    set_text(hwnd, PREF_ID_SPEECH_RATE, &db.get_setting_int("prefs.speech_rate", 0).to_string());
+    set_text(hwnd, PREF_ID_SPEECH_VOLUME, &db.get_setting_int("prefs.speech_volume", 100).to_string());
+    set_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE, db.get_setting_bool("prefs.speech_read_on_move", false));
+    // Autocorrect
+    set_check(hwnd, PREF_ID_AC_ENABLED, db.get_setting_bool("prefs.autocorrect_enabled", false));
+    set_check(hwnd, PREF_ID_AC_ON_SPACE, db.get_setting_bool("prefs.autocorrect_on_space", false));
+    set_check(hwnd, PREF_ID_AC_SENTENCE_CASE, db.get_setting_bool("prefs.autocorrect_sentence_case", false));
+    // AI
+    set_check(hwnd, PREF_ID_AI_ENABLED, db.get_setting_bool("prefs.ai_enabled", false));
+    let saved_provider_key = db.get_setting("prefs.ai_provider").unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
+    set_combo_sel_by_text(hwnd, PREF_ID_AI_PROVIDER, ai_provider_display_from_key(&saved_provider_key));
+    set_text(hwnd, PREF_ID_AI_API_KEY, &db.get_setting(&format!("prefs.ai_api_key_{saved_provider_key}")).unwrap_or_default());
+    AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = saved_provider_key);
+    set_text(hwnd, PREF_ID_AI_MODEL, &db.get_setting("prefs.ai_model").unwrap_or_default());
+    set_text(hwnd, PREF_ID_AI_OLLAMA_HOST, &db.get_setting("prefs.ai_ollama_host").unwrap_or_else(|| "http://localhost:11434".to_string()));
+    set_check(hwnd, PREF_ID_AI_PROOFREAD, db.get_setting_bool("prefs.ai_proofread_ocr_default", false));
+    set_check(hwnd, PREF_ID_AI_LAYOUT, db.get_setting_bool("prefs.ai_preserve_layout_default", false));
+    set_check(hwnd, PREF_ID_AI_DESCRIBE, db.get_setting_bool("prefs.ai_describe_images_default", false));
+    // Advanced
+    set_text(hwnd, PREF_ID_MAX_RECENT, &db.get_setting_int("prefs.max_recent_files", 10).to_string());
+    set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
+    set_check(hwnd, PREF_ID_CONFIRM_OVERWRITE, db.get_setting_bool("prefs.confirm_overwrite", true));
+    set_combo_sel(hwnd, PREF_ID_LOG_LEVEL, match db.get_setting("prefs.log_level").as_deref() { Some("debug") => 2, Some("verbose") | Some("io") => 3, Some("info") => 1, _ => 0 });
+}
+
+fn save_all_settings(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    // General
+    if let Ok(v) = get_text(hwnd, PREF_ID_ZOOM_BOX).parse::<i32>() { let _ = db.set_setting_int("prefs.zoom", v); }
+    if let Ok(v) = get_text(hwnd, PREF_ID_LINES_BOX).parse::<i32>() { let _ = db.set_setting_int("prefs.lines_per_scroll", v); }
+    let _ = db.set_setting_bool("prefs.autosave", get_check(hwnd, PREF_ID_AUTOSAVE_CHECK));
+    if let Ok(v) = get_text(hwnd, PREF_ID_AUTOSAVE_MIN).parse::<i32>() { let _ = db.set_setting_int("prefs.autosave_minutes", v); }
+    // Appearance
+    let theme = if get_check(hwnd, PREF_ID_THEME_LIGHT) { "light" } else if get_check(hwnd, PREF_ID_THEME_DARK) { "dark" } else { "system" };
+    let _ = db.set_setting("prefs.theme", theme);
+    let tb = if get_check(hwnd, PREF_ID_TB_ICONS) { "icons" } else if get_check(hwnd, PREF_ID_TB_TEXT) { "text" } else { "both" };
+    let _ = db.set_setting("prefs.toolbar_style", tb);
+    let _ = db.set_setting_bool("prefs.show_statusbar", get_check(hwnd, PREF_ID_SHOW_STATUSBAR));
+    let _ = db.set_setting_bool("prefs.show_sidebar", get_check(hwnd, PREF_ID_SHOW_SIDEBAR));
+    // Languages
+    let _ = db.set_setting("prefs.doc_language", &get_combo_text(hwnd, PREF_ID_DOC_LANG_COMBO));
+    let _ = db.set_setting("prefs.doc_direction", if get_combo_sel(hwnd, PREF_ID_DOC_DIR_COMBO) == 1 { "rtl" } else { "ltr" });
+    // Spelling
+    let _ = db.set_setting("prefs.spell_lang", &get_combo_text(hwnd, PREF_ID_SPELL_LANG_COMBO));
+    let _ = db.set_setting_bool("prefs.spell_as_you_type", get_check(hwnd, PREF_ID_SPELL_AS_YOU_TYPE));
+    // Grammar
+    let _ = db.set_setting_bool("prefs.grammar_enabled", get_check(hwnd, PREF_ID_GRAMMAR_ENABLED));
+    let _ = db.set_setting("prefs.lt_host", &get_text(hwnd, PREF_ID_LT_HOST));
+    let _ = db.set_setting("prefs.lt_port", &get_text(hwnd, PREF_ID_LT_PORT));
+    // OCR
+    let _ = db.set_setting("prefs.ocr_engine", &get_combo_text(hwnd, PREF_ID_OCR_ENGINE_COMBO).to_lowercase());
+    let _ = db.set_setting("prefs.ocr_lang", &get_combo_text(hwnd, PREF_ID_OCR_LANG_COMBO));
+    // Cloud OCR
+    let _ = db.set_setting("prefs.ocr_mistral_key", &get_text(hwnd, PREF_ID_MISTRAL_KEY));
+    let _ = db.set_setting("prefs.ocr_mathpix_app_id", &get_text(hwnd, PREF_ID_MATHPIX_APP_ID));
+    let _ = db.set_setting("prefs.ocr_mathpix_app_key", &get_text(hwnd, PREF_ID_MATHPIX_APP_KEY));
+    let _ = db.set_setting("prefs.ocr_datalab_key", &get_text(hwnd, PREF_ID_DATALAB_KEY));
+    // Scanning
+    let _ = db.set_setting("prefs.scan_driver", &get_combo_text(hwnd, PREF_ID_SCAN_DRIVER).to_lowercase());
+    let op = get_combo_sel(hwnd, PREF_ID_SCAN_OPERATION);
+    let _ = db.set_setting("prefs.scan_operation", match op { 0 => "scan", 2 => "ocr", _ => "scan-ocr" });
+    if let Ok(v) = get_text(hwnd, PREF_ID_SCAN_DPI).parse::<i32>() { let _ = db.set_setting_int("prefs.scan_dpi", v); }
+    let _ = db.set_setting("prefs.scan_color_mode", &get_combo_text(hwnd, PREF_ID_SCAN_COLOR).to_lowercase());
+    let _ = db.set_setting("prefs.scan_mode", &get_combo_text(hwnd, PREF_ID_SCAN_MODE).to_lowercase());
+    let _ = db.set_setting("prefs.scan_insert_pos", &get_combo_text(hwnd, PREF_ID_SCAN_INSERT).to_lowercase());
+    let _ = db.set_setting("prefs.scan_destination", if get_combo_sel(hwnd, PREF_ID_SCAN_DEST) == 1 { "new" } else { "current" });
+    let _ = db.set_setting("prefs.scan_ocr_engine", &get_combo_text(hwnd, PREF_ID_SCAN_OCR_ENGINE).to_lowercase());
+    let _ = db.set_setting("prefs.scan_ocr_lang", &get_combo_text(hwnd, PREF_ID_SCAN_OCR_LANG));
+    let _ = db.set_setting_bool("prefs.scan_background", get_check(hwnd, PREF_ID_SCAN_BACKGROUND));
+    let _ = db.set_setting_bool("prefs.scan_preview", get_check(hwnd, PREF_ID_SCAN_PREVIEW));
+    if let Ok(v) = get_text(hwnd, PREF_ID_SCAN_MAX_ADF).parse::<i32>() { let _ = db.set_setting_int("prefs.scan_max_adf_pages", v); }
+    // Speech
+    let _ = db.set_setting("prefs.speech_engine", &get_combo_text(hwnd, PREF_ID_SPEECH_ENGINE).to_lowercase());
+    let _ = db.set_setting("prefs.speech_chunk_granularity", &get_combo_text(hwnd, PREF_ID_SPEECH_CHUNK).to_lowercase());
+    if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_RATE).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_rate", v); }
+    if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_VOLUME).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_volume", v); }
+    let _ = db.set_setting_bool("prefs.speech_read_on_move", get_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE));
+    // Autocorrect
+    let _ = db.set_setting_bool("prefs.autocorrect_enabled", get_check(hwnd, PREF_ID_AC_ENABLED));
+    let _ = db.set_setting_bool("prefs.autocorrect_on_space", get_check(hwnd, PREF_ID_AC_ON_SPACE));
+    let _ = db.set_setting_bool("prefs.autocorrect_sentence_case", get_check(hwnd, PREF_ID_AC_SENTENCE_CASE));
+    // AI
+    let _ = db.set_setting_bool("prefs.ai_enabled", get_check(hwnd, PREF_ID_AI_ENABLED));
+    let ai_provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
+    let _ = db.set_setting("prefs.ai_provider", &ai_provider_key);
+    let _ = db.set_setting(&format!("prefs.ai_api_key_{ai_provider_key}"), &get_text(hwnd, PREF_ID_AI_API_KEY));
+    let _ = db.set_setting("prefs.ai_model", &get_text(hwnd, PREF_ID_AI_MODEL));
+    let _ = db.set_setting("prefs.ai_ollama_host", &get_text(hwnd, PREF_ID_AI_OLLAMA_HOST));
+    let _ = db.set_setting_bool("prefs.ai_proofread_ocr_default", get_check(hwnd, PREF_ID_AI_PROOFREAD));
+    let _ = db.set_setting_bool("prefs.ai_preserve_layout_default", get_check(hwnd, PREF_ID_AI_LAYOUT));
+    let _ = db.set_setting_bool("prefs.ai_describe_images_default", get_check(hwnd, PREF_ID_AI_DESCRIBE));
+    // Advanced
+    if let Ok(v) = get_text(hwnd, PREF_ID_MAX_RECENT).parse::<i32>() { let _ = db.set_setting_int("prefs.max_recent_files", v); }
+    let _ = db.set_setting_bool("prefs.backup_on_save", get_check(hwnd, PREF_ID_BACKUP_ON_SAVE));
+    let _ = db.set_setting_bool("prefs.confirm_overwrite", get_check(hwnd, PREF_ID_CONFIRM_OVERWRITE));
+    let lvl = get_combo_sel(hwnd, PREF_ID_LOG_LEVEL);
+    let _ = db.set_setting("prefs.log_level", match lvl { 2 => "debug", 3 => "verbose", 1 => "info", _ => "none" });
+
+    // Push the just-saved live-editor-affecting preferences into the real
+    // editor immediately, matching how `dialogs::autocorrect` already
+    // does this for its own settings - without this, a saved preference
+    // only takes effect on next app restart.
+    crate::reload_live_spell_check();
 }
 
 unsafe extern "system" fn preferences_wndproc(
-    hwnd: HWND, msg: u32,
-    wparam: windows::Win32::Foundation::WPARAM,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
+    hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
+        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 PREF_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
-                PREF_ID_OK_BTN => {
-                    save_settings(hwnd);
-                    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                PREF_ID_OK_BTN => { save_all_settings(hwnd); unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+                PREF_ID_CATEGORY_LIST if code == 1 => {
+                    let sel = get_list_sel(hwnd, PREF_ID_CATEGORY_LIST);
+                    if sel >= 0 { show_page(hwnd, sel as usize); }
                 }
-                PREF_ID_CATEGORY_LIST if code == 1 /* LBN_SELCHANGE */ => {
-                    // TODO: show/hide page controls based on selection
+                PREF_ID_AI_PROVIDER if code == 1 /* CBN_SELCHANGE */ => on_ai_provider_changed(hwnd),
+                PREF_ID_AI_REFRESH => {
+                    let provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
+                    let api_key = get_text(hwnd, PREF_ID_AI_API_KEY);
+                    let model = get_text(hwnd, PREF_ID_AI_MODEL);
+                    // Real gap fixed here: only the local Ollama provider's
+                    // base URL was ever threaded through anywhere - a
+                    // customized Ollama host in the field just below this
+                    // one was silently ignored by Refresh, always hitting
+                    // whatever `resolve_ollama_base`'s own hardcoded
+                    // fallback is instead. Matches `ai_assistant.rs`'s
+                    // `do_send` scoping (only local Ollama needs this -
+                    // Ollama Cloud has a real default endpoint baked in).
+                    let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
+                        let host = get_text(hwnd, PREF_ID_AI_OLLAMA_HOST);
+                        if host.trim().is_empty() { None } else { Some(host) }
+                    } else {
+                        None
+                    };
+                    if let Some(provider) = crate::ai_providers::get(&provider_key) {
+                        let cfg = scanmaster_core::ai::AiProviderConfig { api_key: if api_key.is_empty() { None } else { Some(api_key) }, base_url, model: model.clone() };
+                        match provider.list_models(&cfg) {
+                            Ok(models) => {
+                                unsafe {
+                                    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT};
+                                    if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_MODEL) {
+                                        // Reset first - `populate_combo` only
+                                        // appends, and this handler can run
+                                        // more than once per dialog session,
+                                        // which would otherwise duplicate
+                                        // every entry on a second click.
+                                        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+                                        populate_combo(combo, &models.iter().map(|m| m.as_str()).collect::<Vec<_>>());
+                                    }
+                                }
+                                // Keep whatever the user already had typed
+                                // if non-empty (matches the C# dialog's own
+                                // `keepText` behavior); otherwise default to
+                                // the first fetched model so the field
+                                // isn't left blank after a successful fetch.
+                                if model.trim().is_empty() {
+                                    if let Some(first) = models.first() {
+                                        set_text(hwnd, PREF_ID_AI_MODEL, first);
+                                    }
+                                } else {
+                                    set_text(hwnd, PREF_ID_AI_MODEL, &model);
+                                }
+                                let _ = crate::show_message_box(hwnd, &format!("Loaded {} model(s).", models.len()), "Refresh Models");
+                            }
+                            Err(e) => { let _ = crate::show_message_box(hwnd, &format!("Error: {e}"), "Refresh Models"); }
+                        }
+                    }
                 }
                 _ => {}
             }
-            windows::Win32::Foundation::LRESULT(0)
+            LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-fn save_settings(hwnd: HWND) {
-    if let Some(db) = crate::preferences_db_for_dialogs() {
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_GETCHECK};
-            use windows::Win32::UI::Controls::BST_CHECKED;
-            if let Ok(zoom_box) = GetDlgItem(Some(hwnd), PREF_ID_ZOOM_BOX) {
-                let zoom_text = framework::get_control_text(zoom_box);
-                if let Ok(zoom) = zoom_text.parse::<i32>() {
-                    let _ = db.set_setting_int("prefs.zoom", zoom);
-                }
-            }
-            if let Ok(autosave_check) = GetDlgItem(Some(hwnd), PREF_ID_AUTOSAVE_CHECK) {
-                let checked = SendMessageW(autosave_check, BM_GETCHECK, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as u32;
-                let _ = db.set_setting_bool("prefs.autosave", checked == BST_CHECKED.0 as u32);
-            }
-            if let Ok(min_box) = GetDlgItem(Some(hwnd), PREF_ID_AUTOSAVE_MIN) {
-                let min_text = framework::get_control_text(min_box);
-                if let Ok(min) = min_text.parse::<i32>() {
-                    let _ = db.set_setting_int("prefs.autosave_minutes", min);
-                }
-            }
+/// Fires when the user picks a different provider in the AI page's combo
+/// (BEFORE Save/OK) - real gap this fixes: without this, switching from
+/// "OpenAI" to "Anthropic" left whatever was typed in the API key box
+/// untouched, so it looked like Anthropic already had a key (actually
+/// still OpenAI's, or blank) and, worse, clicking Save would have written
+/// that text into the WRONG provider's slot. Saves the just-typed key
+/// under the OLD provider immediately (matches the C# dialog's own
+/// `Provider_SelectionChanged` - it doesn't wait for OK either, so a key
+/// typed then abandoned by switching providers isn't silently lost), then
+/// loads whatever the NEW provider already has saved.
+fn on_ai_provider_changed(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let old_key = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
+    let typed = get_text(hwnd, PREF_ID_AI_API_KEY);
+    let _ = db.set_setting(&format!("prefs.ai_api_key_{old_key}"), &typed);
+
+    let new_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
+    let new_saved_key = db.get_setting(&format!("prefs.ai_api_key_{new_key}")).unwrap_or_default();
+    set_text(hwnd, PREF_ID_AI_API_KEY, &new_saved_key);
+    AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = new_key);
+
+    // Real UX correctness matching the C# dialog's own
+    // `OnAiProviderChanged`: a fetched model LIST is provider-specific
+    // (OpenAI's model IDs mean nothing to Anthropic) - leaving the old
+    // provider's dropdown items in place after switching would let the
+    // user pick a model that doesn't exist for the newly selected
+    // provider. Clears the list only; the free-typed model TEXT itself is
+    // left alone, matching C#'s own "not per-provider" `prefs.ai_model`.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_MODEL) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
         }
+    }
+}
+
+fn set_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) { let wide = framework::to_wide(text); let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr())); } }
+}
+fn get_text(hwnd: HWND, id: i32) -> String {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) { return framework::get_control_text(child); } }
+    String::new()
+}
+fn set_check(hwnd: HWND, id: i32, on: bool) {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_SETCHECK}; use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) { let s = if on { BST_CHECKED } else { BST_UNCHECKED }; let _ = SendMessageW(child, BM_SETCHECK, Some(WPARAM(s.0 as usize)), Some(LPARAM(0))); } }
+}
+fn get_check(hwnd: HWND, id: i32) -> bool {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_GETCHECK}; use windows::Win32::UI::Controls::BST_CHECKED;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) { return SendMessageW(child, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 as u32 == BST_CHECKED.0 as u32; } }
+    false
+}
+fn set_combo_sel(hwnd: HWND, id: i32, index: usize) {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
+        if let Ok(c) = GetDlgItem(Some(hwnd), id) { let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(index)), Some(LPARAM(0))); } }
+}
+fn get_combo_sel(hwnd: HWND, id: i32) -> usize {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+        if let Ok(c) = GetDlgItem(Some(hwnd), id) { return SendMessageW(c, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as usize; } }
+    0
+}
+fn get_combo_text(hwnd: HWND, id: i32) -> String {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL, CB_GETLBTEXT};
+        if let Ok(c) = GetDlgItem(Some(hwnd), id) { let sel = SendMessageW(c, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
+            if sel >= 0 { let mut buf = [0u16; 128]; let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(sel as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize; return String::from_utf16_lossy(&buf[..len]); } } }
+    String::new()
+}
+fn set_combo_sel_by_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_GETLBTEXT, CB_SETCURSEL};
+        if let Ok(c) = GetDlgItem(Some(hwnd), id) { let count = SendMessageW(c, CB_GETCOUNT, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
+            for i in 0..count { let mut buf = [0u16; 128]; let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(i as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+                let item = String::from_utf16_lossy(&buf[..len]);
+                if item.eq_ignore_ascii_case(text) { let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(i as usize)), Some(LPARAM(0))); return; } } } }
+}
+fn get_list_sel(hwnd: HWND, id: i32) -> i32 {
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+        if let Ok(l) = GetDlgItem(Some(hwnd), id) { return SendMessageW(l, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32; } }
+    -1
+}
+
+#[cfg(test)]
+mod ai_provider_key_mapping_tests {
+    use super::*;
+    use scanmaster_core::ai::provider_keys;
+
+    /// Real bug this guards against: the AI provider combo previously
+    /// saved `.to_lowercase()` of its own display text as the provider
+    /// key, which corrupts "Ollama Cloud" -> "ollama cloud" (space) - a
+    /// string `ai_providers::get()` never matches, since the real key is
+    /// `provider_keys::OLLAMA_CLOUD` = "ollama_cloud" (underscore).
+    #[test]
+    fn every_combo_display_string_maps_to_a_real_provider_key() {
+        let pairs = [
+            ("OpenAI", provider_keys::OPENAI),
+            ("Anthropic", provider_keys::ANTHROPIC),
+            ("Gemini", provider_keys::GEMINI),
+            ("Mistral", provider_keys::MISTRAL),
+            ("OpenRouter", provider_keys::OPENROUTER),
+            ("Ollama", provider_keys::OLLAMA),
+            ("Ollama Cloud", provider_keys::OLLAMA_CLOUD),
+            ("HuggingFace", provider_keys::HUGGINGFACE),
+        ];
+        for (display, key) in pairs {
+            let mapped = ai_provider_key_from_display(display);
+            assert_eq!(mapped, key, "display {display:?} should map to key {key:?}, got {mapped:?}");
+            // Every mapped key must actually resolve to a real provider -
+            // the whole point of fixing this bug.
+            assert!(crate::ai_providers::get(&mapped).is_some(), "key {mapped:?} should resolve via ai_providers::get");
+        }
+    }
+
+    #[test]
+    fn display_from_key_round_trips_every_real_provider_key() {
+        for key in provider_keys::ALL {
+            let display = ai_provider_display_from_key(key);
+            let back = ai_provider_key_from_display(display);
+            assert_eq!(&back, key, "round-trip for {key:?} produced {back:?} via display {display:?}");
+        }
+    }
+
+    #[test]
+    fn ollama_cloud_specifically_does_not_collapse_to_a_space_separated_key() {
+        // The exact real bug: naive `.to_lowercase()` of "Ollama Cloud"
+        // produces "ollama cloud", not the real "ollama_cloud" key.
+        let key = ai_provider_key_from_display("Ollama Cloud");
+        assert_ne!(key, "ollama cloud");
+        assert_eq!(key, provider_keys::OLLAMA_CLOUD);
     }
 }

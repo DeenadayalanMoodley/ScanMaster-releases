@@ -5,10 +5,6 @@
 //! `scanmaster-app`; the pure JSON body/response shape logic each provider
 //! calls into lives in `scanmaster_core::ai`.
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
-#![allow(dead_code)]
-
 use scanmaster_core::ai::{self, AiCompletionRequest, AiProviderConfig, provider_keys};
 use std::time::Duration;
 

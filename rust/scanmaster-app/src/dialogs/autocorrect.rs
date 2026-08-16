@@ -150,10 +150,28 @@ unsafe extern "system" fn autocorrect_wndproc(
                             let _ = db.set_autocorrect_rule(&trigger, &replacement);
                         }
                         populate_rules(hwnd);
+                        crate::reload_autocorrect_rules();
                     }
                 }
                 AC_ID_DELETE_BTN => {
-                    // TODO: get selected rule, delete it
+                    // Delete the selected rule
+                    let sel_idx = get_list_sel(hwnd, AC_ID_RULE_LIST);
+                    if sel_idx >= 0 {
+                        // Get the trigger from the selected display string
+                        if let Some(display) = get_list_text_at(hwnd, AC_ID_RULE_LIST, sel_idx) {
+                            // Display format is "trigger -> replacement"
+                            if let Some(trigger) = display.split(" -> ").next() {
+                                if let Some(db) = crate::preferences_db_for_dialogs() {
+                                    let _ = db.delete_autocorrect_rule(trigger);
+                                }
+                                populate_rules(hwnd);
+                                crate::reload_autocorrect_rules();
+                                // Clear the edit boxes
+                                set_text(hwnd, AC_ID_TRIGGER_BOX, "");
+                                set_text(hwnd, AC_ID_REPLACEMENT_BOX, "");
+                            }
+                        }
+                    }
                 }
                 AC_ID_NEW_BTN => {
                     set_text(hwnd, AC_ID_TRIGGER_BOX, "");
@@ -185,4 +203,28 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
         }
     }
+}
+
+fn get_list_sel(hwnd: HWND, id: i32) -> i32 {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+        if let Ok(list) = GetDlgItem(Some(hwnd), id) {
+            return SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as i32;
+        }
+    }
+    -1
+}
+
+fn get_list_text_at(hwnd: HWND, id: i32, index: i32) -> Option<String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETTEXT};
+        if let Ok(list) = GetDlgItem(Some(hwnd), id) {
+            let mut buf = [0u16; 512];
+            let len = SendMessageW(list, LB_GETTEXT, Some(windows::Win32::Foundation::WPARAM(index as usize)), Some(windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+            if len > 0 {
+                return Some(String::from_utf16_lossy(&buf[..len]));
+            }
+        }
+    }
+    None
 }

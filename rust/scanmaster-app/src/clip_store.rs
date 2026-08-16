@@ -7,10 +7,8 @@
 //! encrypted settings values (duplicated here rather than shared, same
 //! precedent as `base64_encode`/`civil_from_days` being duplicated across
 //! `preferences_db.rs`/`logging.rs` this session).
-
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
-#![allow(dead_code)]
+//!
+//! Now wired to the Clips dialog (`dialogs::clips`).
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};

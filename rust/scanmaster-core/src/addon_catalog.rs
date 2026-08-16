@@ -5,10 +5,6 @@
 //! `addon_models`; the actual download/verify/install logic that consumes
 //! it lives in `scanmaster-app::addon_manager`.
 
-// Not wired into any menu/command yet - same staging as the other
-// speech/scanning/OCR modules.
-#![allow(dead_code)]
-
 use crate::addon_models::{AddonCategory, AddonDescriptor, AddonFile};
 
 // Mirrored via DeenadayalanMoodley/ScanMaster-releases (GitHub) instead of the

@@ -30,6 +30,7 @@ thread_local! {
 pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    populate_addons(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
 }
 
@@ -109,9 +110,126 @@ unsafe extern "system" fn plugin_wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
-            if id == PM_ID_CLOSE_BTN { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            match id {
+                PM_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                PM_ID_INSTALL_BTN => do_install(hwnd),
+                PM_ID_REMOVE_BTN => do_remove(hwnd),
+                PM_ID_ADDON_LIST if code == 1 /* LBN_SELCHANGE */ => {
+                    update_detail(hwnd);
+                }
+                _ => {}
+            }
             windows::Win32::Foundation::LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Populate the addon list from `scanmaster_core::addon_catalog::all()`.
+fn populate_addons(hwnd: HWND) {
+    let catalog = scanmaster_core::addon_catalog::all();
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
+        if let Ok(list) = GetDlgItem(Some(hwnd), PM_ID_ADDON_LIST) {
+            let _ = SendMessageW(list, LB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+            for addon in &catalog {
+                let app_base = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let status = crate::addon_manager::get_status(&app_base, addon);
+                let status_str = match status {
+                    scanmaster_core::addon_models::AddonStatus::Installed => " [Installed]",
+                    scanmaster_core::addon_models::AddonStatus::Available => " [Available]",
+                    scanmaster_core::addon_models::AddonStatus::Downloading => " [Downloading]",
+                    scanmaster_core::addon_models::AddonStatus::Error => " [Error]",
+                    scanmaster_core::addon_models::AddonStatus::NotAvailable => " [N/A]",
+                };
+                let display = format!("{}{}", addon.display_name, status_str);
+                let wide = framework::to_wide(&display);
+                let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+            }
+        }
+    }
+}
+
+/// Update the detail panel with the selected addon's description.
+fn update_detail(hwnd: HWND) {
+    let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
+    if sel < 0 { return; }
+    let catalog = scanmaster_core::addon_catalog::all();
+    if let Some(addon) = catalog.get(sel as usize) {
+        let detail = format!("{}\n{}\nSize: {:.1} MB", addon.description, addon.id, addon.estimated_bytes as f64 / 1_048_576.0);
+        set_text(hwnd, PM_ID_DETAIL, &detail);
+    }
+}
+
+/// Install the selected addon (synchronous download — blocks UI thread).
+fn do_install(hwnd: HWND) {
+    let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
+    if sel < 0 { return; }
+    let catalog = scanmaster_core::addon_catalog::all();
+    let Some(addon) = catalog.get(sel as usize) else { return };
+
+    let app_base = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let user_agent = "ScanMaster-Rust";
+
+    set_text(hwnd, PM_ID_DETAIL, &format!("Installing {}...", addon.display_name));
+    let result = crate::addon_manager::install(&app_base, addon, user_agent, |_| {});
+    match result {
+        Ok(()) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("{} installed successfully.", addon.display_name));
+            populate_addons(hwnd);
+        }
+        Err(e) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("Install failed: {e}"));
+        }
+    }
+}
+
+/// Remove the selected addon.
+fn do_remove(hwnd: HWND) {
+    let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
+    if sel < 0 { return; }
+    let catalog = scanmaster_core::addon_catalog::all();
+    let Some(addon) = catalog.get(sel as usize) else { return };
+
+    let app_base = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let result = crate::addon_manager::remove(&app_base, addon);
+    match result {
+        Ok(()) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("{} removed.", addon.display_name));
+            populate_addons(hwnd);
+        }
+        Err(e) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("Remove failed: {e}"));
+        }
+    }
+}
+
+fn get_list_sel(hwnd: HWND, id: i32) -> i32 {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+        if let Ok(list) = GetDlgItem(Some(hwnd), id) {
+            return SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as i32;
+        }
+    }
+    -1
+}
+
+fn set_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let wide = framework::to_wide(text);
+            let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+        }
     }
 }

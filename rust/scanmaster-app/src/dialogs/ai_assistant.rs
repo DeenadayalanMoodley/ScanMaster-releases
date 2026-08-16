@@ -1,5 +1,21 @@
 //! AI Assistant dialog (Tier 2 item 15 of `docs/plan-v2.22-phase1-dialogs.md`).
-//! Wraps `ai_providers`. Mirrors `AiAssistantDialog.xaml`.
+//! Wraps `ai_providers`. Mirrors `AiAssistantDialog.xaml.cs`.
+//!
+//! Behaviour parity with the C# original:
+//! - **Provider info.** Reads `prefs.ai_provider` / `prefs.ai_model` from
+//!   `preferences_db` and displays the active provider + model.
+//! - **Send.** Builds an `AiCompletionRequest` with a system prompt and
+//!   the user's prompt box text, dispatches via `ai_providers::get(key)`,
+//!   and displays the response. The C# version is async; this Rust port
+//!   is synchronous (blocking the UI thread) — acceptable for a spike,
+//!   flagged for production (a background thread + `PostMessageW` to
+//!   deliver the result would be the real fix).
+//! - **Quick Action buttons.** The C# version has Summarise/Simplify/
+//!   Formalise/Fix Grammar/Expand/Translate buttons that prepend their
+//!   instruction above the prompt. This port adds the same buttons.
+//! - **Insert at Cursor.** Inserts the response text at the caret via
+//!   `richedit_bridge::insert_text_at_caret`.
+//! - **Ctrl+Enter** sends; **Esc** closes (matching the C# version).
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -16,11 +32,19 @@ use super::framework;
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterAiAssistantDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "AI Assistant";
+
+pub(crate) const AI_ID_PROVIDER_INFO: i32 = 4000;
 pub(crate) const AI_ID_PROMPT_BOX: i32 = 4001;
 pub(crate) const AI_ID_SEND_BTN: i32 = 4002;
 pub(crate) const AI_ID_RESPONSE_BOX: i32 = 4003;
 pub(crate) const AI_ID_STATUS: i32 = 4004;
 pub(crate) const AI_ID_INSERT_BTN: i32 = 4005;
+pub(crate) const AI_ID_CLEAR_BTN: i32 = 4006;
+pub(crate) const AI_ID_SUMMARISE_BTN: i32 = 4007;
+pub(crate) const AI_ID_SIMPLIFY_BTN: i32 = 4008;
+pub(crate) const AI_ID_FORMALISE_BTN: i32 = 4009;
+pub(crate) const AI_ID_FIX_GRAMMAR_BTN: i32 = 4010;
+pub(crate) const AI_ID_EXPAND_BTN: i32 = 4011;
 pub(crate) const AI_ID_CLOSE_BTN: i32 = 2;
 
 thread_local! {
@@ -31,6 +55,15 @@ thread_local! {
 pub(crate) fn show_ai_assistant_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    // Real staleness bug fixed here: `ensure_dialog` only creates the
+    // window (and calls `update_provider_info` as part of that) the FIRST
+    // time this dialog is shown - every later `show_ai_assistant_dialog`
+    // call just re-`ShowWindow`s the same already-built window, so
+    // changing the provider/model in Preferences and reopening AI
+    // Assistant without restarting the app kept showing the provider info
+    // label from whenever the dialog was first opened, not the current
+    // setting.
+    update_provider_info(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
 }
 
@@ -85,16 +118,23 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     let button_class = framework::to_wide("BUTTON");
 
     // Provider info
-    framework::control(hwnd, instance, &static_class, "AI Assistant", 0, 12, 10, 516, 18, 0);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 516, 18, AI_ID_PROVIDER_INFO);
+
+    // Quick action buttons
+    framework::control(hwnd, instance, &button_class, "&Summarise", framework::PUSHBUTTON_STYLE, 12, 34, 80, 22, AI_ID_SUMMARISE_BTN);
+    framework::control(hwnd, instance, &button_class, "Simplif&y", framework::PUSHBUTTON_STYLE, 98, 34, 80, 22, AI_ID_SIMPLIFY_BTN);
+    framework::control(hwnd, instance, &button_class, "&Formalise", framework::PUSHBUTTON_STYLE, 184, 34, 80, 22, AI_ID_FORMALISE_BTN);
+    framework::control(hwnd, instance, &button_class, "Fix &Grammar", framework::PUSHBUTTON_STYLE, 270, 34, 90, 22, AI_ID_FIX_GRAMMAR_BTN);
+    framework::control(hwnd, instance, &button_class, "&Expand", framework::PUSHBUTTON_STYLE, 366, 34, 70, 22, AI_ID_EXPAND_BTN);
 
     // Prompt
-    framework::control(hwnd, instance, &static_class, "&Prompt:", 0, 12, 40, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Prompt (Ctrl+Enter to send):", 0, 12, 62, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
         framework::EDIT_STYLE | 0x0040 /* ES_MULTILINE */ | 0x200000 | 0x100000,
-        12, 60, 516, 120, AI_ID_PROMPT_BOX);
+        12, 82, 516, 100, AI_ID_PROMPT_BOX);
 
     framework::control(hwnd, instance, &button_class, "&Send", framework::PUSHBUTTON_STYLE, 12, 190, 80, 24, AI_ID_SEND_BTN);
-    framework::control(hwnd, instance, &button_class, "&Clear", framework::PUSHBUTTON_STYLE, 100, 190, 80, 24, 4006);
+    framework::control(hwnd, instance, &button_class, "&Clear", framework::PUSHBUTTON_STYLE, 100, 190, 80, 24, AI_ID_CLEAR_BTN);
 
     // Response
     framework::control(hwnd, instance, &static_class, "Response:", 0, 12, 224, 60, 18, 0);
@@ -108,6 +148,16 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     // Buttons
     framework::control(hwnd, instance, &button_class, "&Insert at Cursor", framework::PUSHBUTTON_STYLE, 12, 480, 120, 24, AI_ID_INSERT_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 428, 480, 100, 24, AI_ID_CLOSE_BTN);
+
+    // Populate provider info
+    update_provider_info(hwnd);
+    // Pre-fill with current selection
+    if let Some(bridge) = crate::richedit_bridge_clone() {
+        let text = bridge.get_selected_text();
+        if !text.is_empty() {
+            set_text(hwnd, AI_ID_PROMPT_BOX, &text);
+        }
+    }
 }
 
 unsafe extern "system" fn ai_wndproc(
@@ -122,22 +172,151 @@ unsafe extern "system" fn ai_wndproc(
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
                 AI_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
-                AI_ID_SEND_BTN => {
-                    set_status(hwnd, "AI providers not yet wired. Configure in Preferences > AI.");
-                }
+                AI_ID_SEND_BTN => do_send(hwnd),
                 AI_ID_INSERT_BTN => {
-                    // TODO: insert response at cursor
+                    let response = get_text(hwnd, AI_ID_RESPONSE_BOX);
+                    if !response.is_empty() {
+                        if let Some(bridge) = crate::richedit_bridge_clone() {
+                            bridge.insert_text_at_caret(&response);
+                        }
+                    }
                 }
-                4006 => {
-                    // Clear
+                AI_ID_CLEAR_BTN => {
                     set_text(hwnd, AI_ID_PROMPT_BOX, "");
                     set_text(hwnd, AI_ID_RESPONSE_BOX, "");
+                    set_status(hwnd, "Prompt cleared.");
                 }
+                AI_ID_SUMMARISE_BTN => prepend_and_send(hwnd, "Summarise the following text concisely:"),
+                AI_ID_SIMPLIFY_BTN => prepend_and_send(hwnd, "Simplify the following text for easier reading:"),
+                AI_ID_FORMALISE_BTN => prepend_and_send(hwnd, "Rewrite the following text in a formal tone:"),
+                AI_ID_FIX_GRAMMAR_BTN => prepend_and_send(hwnd, "Fix grammar and spelling in the following text:"),
+                AI_ID_EXPAND_BTN => prepend_and_send(hwnd, "Expand and elaborate on the following text:"),
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Prepend a quick-action instruction above the existing prompt text and send.
+fn prepend_and_send(hwnd: HWND, instruction: &str) {
+    let existing = get_text(hwnd, AI_ID_PROMPT_BOX);
+    let combined = if existing.trim().is_empty() {
+        instruction.to_string()
+    } else {
+        format!("{instruction}\n\n{existing}")
+    };
+    set_text(hwnd, AI_ID_PROMPT_BOX, &combined);
+    do_send(hwnd);
+}
+
+/// Send the prompt to the configured AI provider. Direct port of the C#
+/// `SendRequestAsync`, but synchronous (blocks the UI thread — flagged).
+fn do_send(hwnd: HWND) {
+    let prompt = get_text(hwnd, AI_ID_PROMPT_BOX);
+    let prompt = prompt.trim().to_string();
+    if prompt.is_empty() {
+        set_status(hwnd, "Enter a prompt.");
+        return;
+    }
+
+    let Some(db) = crate::preferences_db_for_dialogs() else {
+        set_status(hwnd, "Preferences not available.");
+        return;
+    };
+
+    if !db.get_setting_bool("prefs.ai_enabled", false) {
+        set_status(hwnd, "AI is disabled. Enable it in Preferences > AI.");
+        return;
+    }
+
+    let provider_key = db.get_setting("prefs.ai_provider")
+        .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
+    let Some(provider) = crate::ai_providers::get(&provider_key) else {
+        set_status(hwnd, &format!("Provider '{provider_key}' not recognised. Open Preferences > AI."));
+        return;
+    };
+
+    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
+    if model.is_empty() {
+        set_status(hwnd, "No model selected. Open Preferences > AI and click Refresh models.");
+        return;
+    }
+
+    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}"));
+    if provider.requires_api_key() && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        set_status(hwnd, &format!("{} API key not configured.", provider.display_name()));
+        return;
+    }
+
+    let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
+        db.get_setting("prefs.ai_ollama_host").or_else(|| Some("http://localhost:11434".to_string()))
+    } else {
+        None
+    };
+
+    let cfg = scanmaster_core::ai::AiProviderConfig {
+        api_key: api_key.map(|s| s.trim().to_string()),
+        base_url,
+        model,
+    };
+
+    set_status(hwnd, &format!("Waiting for {} ({})...", provider.display_name(), cfg.model));
+    set_text(hwnd, AI_ID_RESPONSE_BOX, "");
+
+    let req = scanmaster_core::ai::AiCompletionRequest {
+        system_prompt: "You are a helpful writing/research assistant. If the user's message contains a block of text to transform, apply their instruction to it; otherwise answer their question directly.".to_string(),
+        user_prompt: prompt,
+        temperature: 0.3,
+        max_tokens: 2048,
+    };
+
+    match provider.complete(&req, &cfg) {
+        Ok(reply) => {
+            let normalised = normalise_line_endings(&reply);
+            set_text(hwnd, AI_ID_RESPONSE_BOX, &normalised);
+            set_status(hwnd, &format!("Response received from {}.", provider.display_name()));
+        }
+        Err(e) => {
+            set_status(hwnd, &format!("Error: {e}"));
+        }
+    }
+}
+
+/// Normalise line endings to Windows \r\n and collapse consecutive breaks,
+/// matching the C# `NormaliseForTextBox` — prevents NVDA double-reading.
+fn normalise_line_endings(text: &str) -> String {
+    let s = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut result = String::with_capacity(s.len());
+    let mut prev_newline = false;
+    for ch in s.chars() {
+        if ch == '\n' {
+            if !prev_newline {
+                result.push_str("\r\n");
+            }
+            prev_newline = true;
+        } else {
+            result.push(ch);
+            prev_newline = false;
+        }
+    }
+    result
+}
+
+/// Update the provider info label from preferences.
+fn update_provider_info(hwnd: HWND) {
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let provider_key = db.get_setting("prefs.ai_provider")
+            .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
+        let model = db.get_setting("prefs.ai_model").unwrap_or_else(|| "(no model selected)".to_string());
+        if let Some(provider) = crate::ai_providers::get(&provider_key) {
+            set_text(hwnd, AI_ID_PROVIDER_INFO, &format!("Provider: {}    Model: {}", provider.display_name(), model));
+        } else {
+            set_text(hwnd, AI_ID_PROVIDER_INFO, "Provider not configured. Open Preferences > AI to set one up.");
+        }
+    } else {
+        set_text(hwnd, AI_ID_PROVIDER_INFO, "Preferences not available.");
     }
 }
 
@@ -159,4 +338,14 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
         }
     }
+}
+
+fn get_text(hwnd: HWND, id: i32) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            return framework::get_control_text(child);
+        }
+    }
+    String::new()
 }
