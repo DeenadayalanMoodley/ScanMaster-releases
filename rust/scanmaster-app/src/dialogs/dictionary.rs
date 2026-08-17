@@ -30,18 +30,26 @@ pub(crate) const DICT_ID_RESULTS_LIST: i32 = 5203;
 pub(crate) const DICT_ID_DEFINITIONS_BOX: i32 = 5204;
 pub(crate) const DICT_ID_STATUS: i32 = 5205;
 pub(crate) const DICT_ID_INSERT_BTN: i32 = 5206;
+pub(crate) const DICT_ID_BACK_BTN: i32 = 5207;
 pub(crate) const DICT_ID_CLOSE_BTN: i32 = 2;
 
 thread_local! {
     static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static LOOKUP: RefCell<Option<scanmaster_core::wordnet::WordNetLookup>> = const { RefCell::new(None) };
+    // Real gap fixed: no history/back navigation existed at all - direct
+    // port of the C# dialog's `Stack<string> _history`. Holds every word
+    // actually looked up, in order; `do_back` pops the current word then
+    // re-looks-up whatever's now on top, matching C#'s `BackButton_Click`.
+    static HISTORY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn show_dictionary_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     init_lookup();
+    HISTORY.with(|c| c.borrow_mut().clear());
+    update_back_button(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
 }
 
@@ -109,8 +117,10 @@ fn create_dict_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
 
     // Word input
     framework::control(hwnd, instance, &static_class, "&Word:", 0, 12, 10, 40, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 56, 8, 380, 22, DICT_ID_WORD_BOX);
-    framework::control(hwnd, instance, &button_class, "&Lookup", framework::PUSHBUTTON_STYLE, 446, 8, 90, 22, DICT_ID_LOOKUP_BTN);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 56, 8, 300, 22, DICT_ID_WORD_BOX);
+    framework::control(hwnd, instance, &button_class, "&Lookup", framework::PUSHBUTTON_STYLE, 362, 8, 80, 22, DICT_ID_LOOKUP_BTN);
+    let back_btn = framework::control(hwnd, instance, &button_class, "&Back", framework::PUSHBUTTON_STYLE, 446, 8, 90, 22, DICT_ID_BACK_BTN);
+    unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(back_btn, false); }
 
     // Results list (synonyms/antonyms/related)
     framework::control(hwnd, instance, &static_class, "Synonyms / Antonyms / Related:", 0, 12, 40, 250, 18, 0);
@@ -145,7 +155,8 @@ unsafe extern "system" fn dict_wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 DICT_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
-                DICT_ID_LOOKUP_BTN => do_lookup(hwnd),
+                DICT_ID_LOOKUP_BTN => do_lookup(hwnd, true),
+                DICT_ID_BACK_BTN => do_back(hwnd),
                 DICT_ID_INSERT_BTN => {
                     // Insert the selected word from the results list
                     let word = get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST);
@@ -160,7 +171,7 @@ unsafe extern "system" fn dict_wndproc(
                     let word = get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST);
                     if !word.is_empty() {
                         set_text(hwnd, DICT_ID_WORD_BOX, &word);
-                        do_lookup(hwnd);
+                        do_lookup(hwnd, true);
                     }
                 }
                 _ => {}
@@ -171,10 +182,20 @@ unsafe extern "system" fn dict_wndproc(
     }
 }
 
-fn do_lookup(hwnd: HWND) {
+/// Real gap fixed: no history/back navigation existed - direct port of
+/// C#'s `_history` stack. `add_to_history` mirrors the C# parameter of the
+/// same name: `true` for a fresh user-driven lookup (Lookup button, Enter,
+/// clicking a related word), `false` when re-showing a word popped off the
+/// stack by Back (which must not push it right back on).
+fn do_lookup(hwnd: HWND, add_to_history: bool) {
     let word = get_text(hwnd, DICT_ID_WORD_BOX);
     let word = word.trim().to_string();
     if word.is_empty() { return; }
+
+    if add_to_history {
+        HISTORY.with(|c| c.borrow_mut().push(word.clone()));
+        update_back_button(hwnd);
+    }
 
     let available = LOOKUP.with(|cell| cell.borrow().as_ref().map(|l| l.available()).unwrap_or(false));
     if !available {
@@ -235,6 +256,34 @@ fn do_lookup(hwnd: HWND) {
         }
     }
     populate_list(hwnd, DICT_ID_RESULTS_LIST, &results);
+}
+
+/// Pops the current word, then re-looks-up whatever's now on top of the
+/// stack (without re-pushing it) - direct port of C#'s `BackButton_Click`.
+fn do_back(hwnd: HWND) {
+    let before = HISTORY.with(|c| c.borrow().clone());
+    let prev = HISTORY.with(|c| {
+        let mut h = c.borrow_mut();
+        if h.len() < 2 { return None; }
+        h.pop(); // current word
+        h.last().cloned()
+    });
+    println!("[scanmaster-app] Dictionary > Back: history before={before:?} popped-to={prev:?}");
+    if let Some(prev) = prev {
+        set_text(hwnd, DICT_ID_WORD_BOX, &prev);
+        do_lookup(hwnd, false);
+    }
+    update_back_button(hwnd);
+}
+
+fn update_back_button(hwnd: HWND) {
+    let enabled = HISTORY.with(|c| c.borrow().len() > 1);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(btn) = GetDlgItem(Some(hwnd), DICT_ID_BACK_BTN) {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, enabled);
+        }
+    }
 }
 
 fn populate_list(hwnd: HWND, id: i32, items: &[String]) {

@@ -2262,7 +2262,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~FontDialog - doesn't pre-populate current selection's font/size/style~~ **DONE** - see dedicated writeup below (also found 2 more real bugs in the same dialog while fixing this)
 - ~~HyperlinkDialog - missing message box on empty URL~~ **DONE**
 - HelpDialog - no search box, thinner topic set than C#'s ~40-topic tree
-- DictionaryDialog - no history/back, no AI fallback (verify against thesaurus.rs first - may already be there under a different dialog)
+- ~~DictionaryDialog - no history/back, no AI fallback~~ **PARTIAL** - real history/Back navigation added (direct port of C#'s `Stack<string>`), live-verified; AI fallback deliberately deferred (thesaurus.rs has none either - this needs real async AI-provider network integration, out of scope for this pass)
 - ~~FindReplaceDialog - no regex option at all~~ **DONE** - backend already had real regex support (`build_find_regex`), just unexposed; added a real "Use regular expression" checkbox, threaded through find-next/replace/replace-all
 - ~~BordersShadingDialog - shading combo selection captured but never applied on OK~~ **DONE** - real `set_selection_highlight_color` call
 - ~~BulletsNumberingDialog - collapses both list types to one style stand-in, ignores bullet-char/number-style choice~~ **DONE** - real `ITextPara::SetListType` via new `set_selection_list_type`; bullet-char sub-style is a genuine TOM limitation (flagged in code), number style (Arabic/lc/UC letter) is real and distinguishable
@@ -2511,6 +2511,40 @@ name, so the risk profile is much lower, and (b) `show_input_dialog` is
 now a real, visible, functional dialog after the `WS_VISIBLE` fix above,
 so these prompts genuinely work - just less polished than sliders, not
 broken.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
+clippy -p scanmaster-app --all-targets` all clean. Staged via
+`build-release-rust.ps1`.
+
+## DictionaryDialog: real history/Back navigation (2026-08-17)
+
+Checked `thesaurus.rs` first per the existing gap note - confirmed it has
+no history/AI-fallback either, so this wasn't already covered elsewhere.
+Added a real `HISTORY: Vec<String>` (direct port of C#'s `Stack<string>
+_history`) plus a Back button: every user-driven lookup (Lookup button,
+Enter, clicking a related word in the results list) pushes the looked-up
+word; Back pops the current word and re-looks-up whatever's now on top,
+without re-pushing it (matching C#'s `add_to_history` distinction).
+
+**Live-verified**: launched the staged release build, looked up "happy"
+then "sad" (Back button correctly went disabled -> enabled as history
+grew past 1 entry), clicked Back, confirmed the word box changed from
+"sad" back to "happy" and Back correctly disabled itself again (only 1
+entry left). First test attempt showed no change and was initially taken
+as a possible bug - re-run with a debug print confirmed the underlying
+push/pop logic was already correct (`history before=["happy", "sad"]
+popped-to=Some("happy")`) and a same-script re-test confirmed the word
+box update itself was correct too; the first attempt's apparent failure
+was a test-harness timing artifact, not a real bug - documented since
+distinguishing a real regression from a flaky harness matters as much as
+finding real ones.
+
+**AI fallback intentionally NOT built this round**: C#'s dialog fires a
+background AI thesaurus lookup when WordNet has nothing and an AI
+provider is configured. This needs real integration with the async AI-
+provider network call path (`ai_providers.rs`) inside a synchronous
+Win32 dialog wndproc - a genuinely bigger, riskier piece of work than the
+other fixes this round, and not attempted here. Flagged as still open.
 
 `cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
 clippy -p scanmaster-app --all-targets` all clean. Staged via
