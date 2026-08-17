@@ -2807,3 +2807,65 @@ against a real multi-heading document.
 `cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
 `cargo clippy -p scanmaster-app --all-targets` all clean. Staged via
 `build-release-rust.ps1`.
+
+## ZIP Picker: real File > Open support for .zip archives (2026-08-18)
+
+**`.zip` wasn't offered in the file-open filter at all**, and any `.zip`
+a user opened anyway via "All Files" fell through `file_format_for`'s
+default arm and was silently mis-parsed as `.smdx`, producing a nonsense
+import or a crash — a real, previously-undetected gap, not a cosmetic
+one. Ported C#'s `ZipPickerDialog` + `MainWindow.OpenZip` flow:
+
+- New `dialogs::zip_picker` — a real `ListBox`-based picker (Open/Cancel,
+  double-click-to-open via `LBN_DBLCLK`) matching C#'s dialog shape,
+  including the same per-extension icon mapping (📄/📕/📗/🌐/📝/📁/📚)
+  purely for visual parity.
+- New `main.rs::open_zip_path`, the real port of C#'s `OpenZip`: peeks
+  the archive for self-describing markers (`META-INF/container.xml` for
+  EPUB, `document.xml` for SMDX) and imports those transparently with no
+  picker — reusing `epub::read_epub`/`smdx::read_smdx` directly on the
+  zip's own bytes, since both formats are just zips with those markers.
+  Otherwise lists every entry whose extension this port can actually
+  import, shows the picker, extracts the chosen entry to a real temp
+  file, and imports it through the normal per-format path (PDF still
+  routes through its own real import dialog). The tab's `file_path` is
+  set to the ZIP itself (not the temp-extracted file), matching C#'s
+  `DocumentModel(dom, zipPath)` — so Save/Save As and the tab label
+  refer to the archive the user actually opened.
+- `.zip` added to the file-open filter (`"ZIP Archives (*.zip)"` entry
+  plus the combined "All Supported Files" list) and `FileFormat::Zip`
+  added to the enum, with real "import-only, export not supported"
+  errors in `save_document_to`/`encode_document_bytes`'s exhaustive
+  matches rather than a silent fallthrough.
+- **Documented, not silently dropped**: SMF (`metadata.xml` marker) zips
+  are detected and given a clear "cannot import yet" message box instead
+  of being mis-imported as SMDX — this Rust port has no SMF importer at
+  all yet, a separate, pre-existing gap (`zip_picker.rs`'s own doc
+  comment flags it for whoever picks that up).
+
+**Live-verified**, not just code-reviewed: built a real 3-entry test ZIP
+(`note.txt`, `page.html`, and a `notes.bin` that should be filtered
+out), triggered File > Open, typed the ZIP path into the real Explorer
+open-file dialog, confirmed the real `ScanMasterZipPickerDialogClass`
+window opened with the correct title (`"Open from ZIP — test_archive.zip"`)
+and description label, confirmed via `LB_GETCOUNT`/`LB_GETTEXT` the
+listbox held exactly the 2 expected entries with the right icons
+(`.bin` correctly excluded), selected `note.txt`, clicked Open, and
+confirmed via the real RichEdit control's `WM_GETTEXT` that the
+extracted file's actual content ("This is a plain text file inside a
+zip.") now lives in a genuinely new tab (tab count went from 1 to 2,
+not an overwrite of the original blank tab) — matching the real log
+line `File > Open (.../test_archive.zip/note.txt) loaded in a new tab`.
+
+**NOT separately live-tested this round**: the self-describing
+EPUB/SMDX-in-a-.zip transparent-import path (code-reviewed only — it's
+a direct reuse of `read_epub`/`read_smdx`, already exercised live by
+plenty of prior rounds against real `.epub`/`.smdx` files, just not
+against a renamed-to-`.zip` copy of one this round), the SMF
+error-message path, and the "no supported files found" empty-archive
+error path.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (same
+pre-existing style-lint patterns as other dialogs in this file, no new
+warnings). Staged via `build-release-rust.ps1`.

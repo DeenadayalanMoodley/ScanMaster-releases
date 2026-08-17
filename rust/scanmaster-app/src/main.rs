@@ -2120,7 +2120,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     // is ever added/removed from the individual list, this one should be
     // updated to match.
     let filter = to_wide(
-        "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0",
+        "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.zip)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
     );
     let def_ext = to_wide("smdx");
 
@@ -2207,6 +2207,12 @@ enum FileFormat {
     /// `ExportDispatcher.cs` at all.
     Doc,
     Pdf,
+    /// Not a document format on its own - `.zip` needs the self-describing-
+    /// container check / picker-dialog logic in `open_zip_path` before any
+    /// real import can happen, so this variant only exists to route
+    /// `open_document_at_path` there; `import_document_from_path` never
+    /// receives it (see that function's own `Zip` arm).
+    Zip,
 }
 
 fn file_format_for(path: &std::path::Path) -> FileFormat {
@@ -2221,6 +2227,7 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("odt") => FileFormat::Odt,
         Some(ext) if ext.eq_ignore_ascii_case("doc") => FileFormat::Doc,
         Some(ext) if ext.eq_ignore_ascii_case("pdf") => FileFormat::Pdf,
+        Some(ext) if ext.eq_ignore_ascii_case("zip") => FileFormat::Zip,
         _ => FileFormat::Smdx,
     }
 }
@@ -2487,6 +2494,13 @@ fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
         dialogs::pdf_import::show_pdf_import_dialog(hwnd, path);
         return;
     }
+    // ZIP needs the self-describing-container check / picker-dialog logic
+    // in `open_zip_path` (real gap fixed - see that function's doc comment)
+    // instead of the plain single-file import path below.
+    if file_format_for(&path) == FileFormat::Zip {
+        open_zip_path(hwnd, path);
+        return;
+    }
     let doc = match import_document_from_path(&path) {
         Ok(doc) => doc,
         Err(e) => {
@@ -2502,6 +2516,159 @@ fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
     CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
     println!("[scanmaster-app] File > Open ({}) loaded in a new tab", path.display());
     add_recent_file(hwnd, &path);
+}
+
+/// Real port of C#'s `MainWindow.OpenZip` - real gap fixed: this Rust port
+/// previously didn't offer `.zip` in the file-open filter at all, and any
+/// `.zip` a user opened anyway via "All Files" was mis-parsed as `.smdx`
+/// by `file_format_for`'s default arm. Mirrors the C# flow: self-describing
+/// containers (EPUB via `META-INF/container.xml`, SMDX via `document.xml`)
+/// import transparently with no picker; anything else lists the archive's
+/// importable entries and shows `dialogs::zip_picker`, then extracts the
+/// chosen entry to a real temp file and imports it through the normal
+/// per-format path (PDF still gets its own import dialog).
+fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
+    let bytes = match std::fs::read(&zip_path) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = show_message_box(hwnd, &format!("Could not open '{}':\n{e}", zip_path.display()), "Open Error");
+            return;
+        }
+    };
+    let mut archive = match zip::ZipArchive::new(std::io::Cursor::new(&bytes)) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = show_message_box(hwnd, &format!("Could not open '{}':\n{e}", zip_path.display()), "Open Error");
+            return;
+        }
+    };
+
+    let has_entry = |archive: &mut zip::ZipArchive<std::io::Cursor<&Vec<u8>>>, name: &str| archive.by_name(name).is_ok();
+    let is_epub = has_entry(&mut archive, "META-INF/container.xml");
+    let is_smdx = !is_epub && has_entry(&mut archive, "document.xml");
+    let is_smf = !is_epub && !is_smdx && has_entry(&mut archive, "metadata.xml");
+
+    if is_epub || is_smdx {
+        let title = zip_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+        let doc = if is_epub {
+            scanmaster_core::epub::read_epub(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
+        } else {
+            scanmaster_core::smdx::read_smdx(&bytes).map_err(|e| format!("failed to parse: {e}"))
+        };
+        match doc {
+            Ok(doc) => {
+                let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+                open_new_tab(hwnd, Some(doc.clone()), Some(zip_path.clone()), label);
+                CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(zip_path.clone()));
+                add_recent_file(hwnd, &zip_path);
+                println!("[scanmaster-app] File > Open ({}) - self-describing ZIP loaded in a new tab", zip_path.display());
+            }
+            Err(e) => {
+                let _ = show_message_box(hwnd, &format!("Could not open '{}':\n{e}", zip_path.display()), "Open Error");
+            }
+        }
+        return;
+    }
+
+    if is_smf {
+        // This Rust port has no SMF importer at all yet (a separate,
+        // pre-existing gap - see zip_picker's own doc comment) - flagged
+        // rather than silently mis-importing as SMDX.
+        let _ = show_message_box(hwnd,
+            "This ZIP is an SMF document, which this build cannot import yet.",
+            "Open Error");
+        return;
+    }
+
+    // Not self-describing: list every entry whose extension this port can
+    // actually import (mirrors C#'s `ZipImporter.SupportedExtensions`,
+    // minus `.smf` since there's no importer for it here).
+    const SUPPORTED_EXTS: &[&str] = &["smdx", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf"];
+    let mut entries: Vec<String> = archive.file_names()
+        .filter(|name| {
+            std::path::Path::new(name).extension()
+                .and_then(|e| e.to_str())
+                .map(|e| SUPPORTED_EXTS.iter().any(|s| s.eq_ignore_ascii_case(e)))
+                .unwrap_or(false)
+        })
+        .map(|s| s.to_string())
+        .collect();
+    entries.sort();
+
+    if entries.is_empty() {
+        let _ = show_message_box(hwnd,
+            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf",
+                zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("")),
+            "Open Error");
+        return;
+    }
+
+    let Some(selected) = dialogs::zip_picker::show_zip_picker_dialog(hwnd, &zip_path, &entries) else {
+        println!("[scanmaster-app] File > Open (ZIP) cancelled");
+        return;
+    };
+
+    let entry_bytes = {
+        let mut entry = match archive.by_name(&selected) {
+            Ok(e) => e,
+            Err(e) => {
+                let _ = show_message_box(hwnd, &format!("Entry not found: {selected}\n{e}"), "Open Error");
+                return;
+            }
+        };
+        let mut buf = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(&mut entry, &mut buf) {
+            let _ = show_message_box(hwnd, &format!("Could not extract '{selected}':\n{e}"), "Open Error");
+            return;
+        }
+        buf
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("scanmaster_zip_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
+        let _ = show_message_box(hwnd, &format!("Could not create a temp folder:\n{e}"), "Open Error");
+        return;
+    }
+    let entry_filename = std::path::Path::new(&selected).file_name().and_then(|s| s.to_str()).unwrap_or("entry");
+    let tmp_file = tmp_dir.join(entry_filename);
+    if let Err(e) = std::fs::write(&tmp_file, &entry_bytes) {
+        let _ = show_message_box(hwnd, &format!("Could not extract '{selected}':\n{e}"), "Open Error");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+
+    // PDF still gets its own real import dialog (text vs. OCR, etc.) - the
+    // dialog owns cleanup of `tmp_dir` itself is not wired up, so leaving
+    // the extracted temp file in place is deliberate (matches the plain
+    // .pdf open path, which also never deletes its source file).
+    if file_format_for(&tmp_file) == FileFormat::Pdf {
+        dialogs::pdf_import::show_pdf_import_dialog(hwnd, tmp_file);
+        return;
+    }
+
+    let doc = match import_document_from_path(&tmp_file) {
+        Ok(doc) => doc,
+        Err(e) => {
+            println!("[scanmaster-app] File > Open failed for {} inside ZIP: {e}", selected);
+            let _ = show_message_box(hwnd, &format!("Could not open '{selected}':\n{e}"), "Open Error");
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+    };
+    // The tab's `file_path` is the real ZIP path (matching C#'s
+    // `DocumentModel(dom, zipPath)`), not the throwaway temp-extracted
+    // file - so Save/Save As and the tab label refer to the ZIP the user
+    // actually opened, not an internal implementation detail.
+    let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    open_new_tab(hwnd, Some(doc.clone()), Some(zip_path.clone()), label);
+    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(zip_path.clone()));
+    add_recent_file(hwnd, &zip_path);
+    println!("[scanmaster-app] File > Open ({}/{}) loaded in a new tab", zip_path.display(), selected);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 /// Which open tab (if any) already has `path` loaded - Paperback's
@@ -2895,6 +3062,11 @@ fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             scanmaster_core::smdx::read_smdx(&bytes).map_err(|e| format!("failed to parse: {e}"))
         }
+        // Never actually reached - `open_document_at_path` routes `.zip`
+        // through `open_zip_path` before this function is ever called.
+        // Kept as a real error rather than `unreachable!()` so a future
+        // caller that skips that routing fails loudly instead of panicking.
+        FileFormat::Zip => Err("ZIP files must be opened via open_zip_path, not imported directly".to_string()),
     }
 }
 
@@ -2995,6 +3167,10 @@ fn save_document_to(path: std::path::PathBuf) {
                 println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
                 return;
             }
+        }
+        FileFormat::Zip => {
+            println!("[scanmaster-app] File > Save failed: .zip export is not supported (import-only format)");
+            return;
         }
     };
     let byte_count = bytes.len();
@@ -4217,6 +4393,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
         FileFormat::Pdf => scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?,
         FileFormat::Smdx => scanmaster_core::smdx::write_smdx(doc).map_err(|e| format!("failed to encode .smdx: {e}"))?,
+        FileFormat::Zip => return Err("zip export is not supported (import-only format)".to_string()),
     })
 }
 

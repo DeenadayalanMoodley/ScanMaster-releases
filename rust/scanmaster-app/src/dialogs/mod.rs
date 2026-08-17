@@ -56,3 +56,4 @@ pub mod tabs;
 pub mod thesaurus;
 pub mod update;
 pub mod word_count;
+pub mod zip_picker;
