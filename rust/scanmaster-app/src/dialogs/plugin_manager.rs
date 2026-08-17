@@ -1,8 +1,19 @@
 //! Plugin Manager dialog (Tier 2 item 13 of `docs/plan-v2.22-phase1-dialogs.md`).
 //! Lists addons from `addon_manager.rs`. Mirrors `PluginManagerDialog.xaml`.
+//!
+//! Real gap fixed: install used to run fully synchronously on the UI
+//! thread with no progress bar and no way to cancel - the whole app froze
+//! for the duration of every download. Now runs on a background thread
+//! (same `PostMessage`-based cross-thread reporting pattern established by
+//! `dialogs/pdf_progress.rs`), with a real `msctls_progress32` bar and a
+//! Cancel button wired to `addon_manager::install`'s new `cancel` flag.
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,12 +31,31 @@ pub(crate) const PM_ID_ADDON_LIST: i32 = 4101;
 pub(crate) const PM_ID_DETAIL: i32 = 4102;
 pub(crate) const PM_ID_INSTALL_BTN: i32 = 4103;
 pub(crate) const PM_ID_REMOVE_BTN: i32 = 4104;
+pub(crate) const PM_ID_PROGRESS_BAR: i32 = 4105;
+pub(crate) const PM_ID_CANCEL_BTN: i32 = 4106;
 pub(crate) const PM_ID_CLOSE_BTN: i32 = 2;
+
+/// Posted by the background install thread after each file (matching
+/// `addon_manager::AddonDownloadProgress`'s per-file granularity).
+const PM_WM_REPORT: u32 = 0x8014;
+/// Posted once, when the background thread returns.
+const PM_WM_FINISHED: u32 = 0x8015;
+
+enum InstallOutcome {
+    Success(String),
+    Cancelled(String),
+    Failed(String, String),
+}
 
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    static CANCEL_FLAG: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    static INSTALL_RUNNING: Cell<bool> = const { Cell::new(false) };
 }
+
+static PENDING_PROGRESS: std::sync::Mutex<Option<(usize, usize, String)>> = std::sync::Mutex::new(None);
+static PENDING_FINISH: std::sync::Mutex<Option<InstallOutcome>> = std::sync::Mutex::new(None);
 
 pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
@@ -52,7 +82,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 620, 460,
+                CW_USEDEFAULT, CW_USEDEFAULT, 620, 500,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(plugin manager) failed")
@@ -80,9 +110,29 @@ fn register_plugin_class(instance: windows::Win32::Foundation::HINSTANCE) {
 }
 
 fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
+    use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX, PROGRESS_CLASSW};
+    unsafe {
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_PROGRESS_CLASS,
+        };
+        let _ = InitCommonControlsEx(&icc);
+    }
+
     let static_class = framework::to_wide("STATIC");
     let button_class = framework::to_wide("BUTTON");
     let listbox_class = framework::to_wide("LISTBOX");
+    let progress_class_w: Vec<u16> = unsafe {
+        let mut v = Vec::new();
+        let mut p = PROGRESS_CLASSW.0;
+        loop {
+            let c = *p;
+            v.push(c);
+            if c == 0 { break; }
+            p = p.add(1);
+        }
+        v
+    };
 
     framework::control(hwnd, instance, &static_class,
         "Manage speech engine and voice addons. Select an addon to see details.",
@@ -95,32 +145,77 @@ fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     framework::control(hwnd, instance, &button_class, "Description", 0x0007 /* BS_GROUPBOX */, 12, 330, 596, 60, 0);
     framework::control(hwnd, instance, &static_class, "", 0, 20, 350, 580, 36, PM_ID_DETAIL);
 
-    framework::control(hwnd, instance, &button_class, "&Install", framework::PUSHBUTTON_STYLE, 12, 400, 100, 24, PM_ID_INSTALL_BTN);
-    framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 120, 400, 100, 24, PM_ID_REMOVE_BTN);
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 508, 400, 100, 24, PM_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &progress_class_w, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0, 12, 398, 480, 20, PM_ID_PROGRESS_BAR);
+    let cancel_btn = framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 508, 396, 100, 24, PM_ID_CANCEL_BTN);
+    unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(cancel_btn, false); }
+
+    framework::control(hwnd, instance, &button_class, "&Install", framework::PUSHBUTTON_STYLE, 12, 430, 100, 24, PM_ID_INSTALL_BTN);
+    framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 120, 430, 100, 24, PM_ID_REMOVE_BTN);
+    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 508, 430, 100, 24, PM_ID_CLOSE_BTN);
 }
 
 unsafe extern "system" fn plugin_wndproc(
     hwnd: HWND, msg: u32,
-    wparam: windows::Win32::Foundation::WPARAM,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
+        WM_CLOSE => {
+            // Same "can't close while running" invariant as pdf_progress.rs.
+            if !INSTALL_RUNNING.with(Cell::get) {
+                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
+            if !INSTALL_RUNNING.with(Cell::get) {
+                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            }
+            LRESULT(0)
+        }
+        PM_WM_REPORT => {
+            if let Some((index, total, name)) = PENDING_PROGRESS.lock().unwrap().take() {
+                set_progress_range(hwnd, total.max(1) as u32);
+                set_progress_pos(hwnd, index as u32);
+                set_text(hwnd, PM_ID_DETAIL, &format!("Installing {name} ({index} / {total})..."));
+            }
+            LRESULT(0)
+        }
+        PM_WM_FINISHED => {
+            if let Some(outcome) = PENDING_FINISH.lock().unwrap().take() {
+                on_finished(hwnd, outcome);
+            }
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
-                PM_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                PM_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
                 PM_ID_INSTALL_BTN => do_install(hwnd),
                 PM_ID_REMOVE_BTN => do_remove(hwnd),
+                // Real race fixed here: if the background install had
+                // already finished (e.g. a tiny/already-cached file) by the
+                // time this click was processed, writing "Cancelling..."
+                // unconditionally overwrote the real final status
+                // (on_finished's text) with a stale message that then never
+                // got corrected - confirmed live by cancelling a fast
+                // install and seeing "Cancelling..." stick around even
+                // after the Install button had already re-enabled itself.
+                PM_ID_CANCEL_BTN if INSTALL_RUNNING.with(Cell::get) => {
+                    if let Some(flag) = CANCEL_FLAG.with(|c| c.borrow().clone()) {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    set_enabled(hwnd, PM_ID_CANCEL_BTN, false);
+                    set_text(hwnd, PM_ID_DETAIL, "Cancelling...");
+                }
                 PM_ID_ADDON_LIST if code == 1 /* LBN_SELCHANGE */ => {
                     update_detail(hwnd);
                 }
                 _ => {}
             }
-            windows::Win32::Foundation::LRESULT(0)
+            LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -132,7 +227,7 @@ fn populate_addons(hwnd: HWND) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
         if let Ok(list) = GetDlgItem(Some(hwnd), PM_ID_ADDON_LIST) {
-            let _ = SendMessageW(list, LB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+            let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
             for addon in &catalog {
                 let app_base = std::env::current_exe()
                     .ok()
@@ -148,7 +243,7 @@ fn populate_addons(hwnd: HWND) {
                 };
                 let display = format!("{}{}", addon.display_name, status_str);
                 let wide = framework::to_wide(&display);
-                let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+                let _ = SendMessageW(list, LB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
             }
         }
     }
@@ -165,12 +260,14 @@ fn update_detail(hwnd: HWND) {
     }
 }
 
-/// Install the selected addon (synchronous download — blocks UI thread).
+/// Install the selected addon on a background thread, reporting real
+/// per-file progress back to the UI thread via `PostMessage`.
 fn do_install(hwnd: HWND) {
+    if INSTALL_RUNNING.with(Cell::get) { return; }
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
     if sel < 0 { return; }
     let catalog = scanmaster_core::addon_catalog::all();
-    let Some(addon) = catalog.get(sel as usize) else { return };
+    let Some(addon) = catalog.get(sel as usize).cloned() else { return };
 
     let app_base = std::env::current_exe()
         .ok()
@@ -178,21 +275,65 @@ fn do_install(hwnd: HWND) {
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let user_agent = "ScanMaster-Rust";
 
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel_flag.clone()));
+    INSTALL_RUNNING.with(|c| c.set(true));
+    set_enabled(hwnd, PM_ID_CANCEL_BTN, true);
+    set_enabled(hwnd, PM_ID_INSTALL_BTN, false);
+    set_enabled(hwnd, PM_ID_REMOVE_BTN, false);
+    set_progress_pos(hwnd, 0);
     set_text(hwnd, PM_ID_DETAIL, &format!("Installing {}...", addon.display_name));
-    let result = crate::addon_manager::install(&app_base, addon, user_agent, |_| {});
-    match result {
-        Ok(()) => {
-            set_text(hwnd, PM_ID_DETAIL, &format!("{} installed successfully.", addon.display_name));
+
+    let display_name = addon.display_name.clone();
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = crate::addon_manager::install(&app_base, &addon, user_agent, Some(&cancel_flag), |p| {
+            *PENDING_PROGRESS.lock().unwrap() = Some((p.file_index, p.total_files, p.file_name.clone()));
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(HWND(hwnd_raw as *mut _)), PM_WM_REPORT, WPARAM(0), LPARAM(0),
+                );
+            }
+        });
+        let outcome = match result {
+            Ok(()) => InstallOutcome::Success(display_name),
+            Err(e) if e == "cancelled" => InstallOutcome::Cancelled(display_name),
+            Err(e) => InstallOutcome::Failed(display_name, e),
+        };
+        *PENDING_FINISH.lock().unwrap() = Some(outcome);
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(hwnd_raw as *mut _)), PM_WM_FINISHED, WPARAM(0), LPARAM(0),
+            );
+        }
+    });
+}
+
+fn on_finished(hwnd: HWND, outcome: InstallOutcome) {
+    INSTALL_RUNNING.with(|c| c.set(false));
+    set_enabled(hwnd, PM_ID_CANCEL_BTN, false);
+    set_enabled(hwnd, PM_ID_INSTALL_BTN, true);
+    set_enabled(hwnd, PM_ID_REMOVE_BTN, true);
+    match outcome {
+        InstallOutcome::Success(name) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("{name} installed successfully."));
             populate_addons(hwnd);
         }
-        Err(e) => {
-            set_text(hwnd, PM_ID_DETAIL, &format!("Install failed: {e}"));
+        InstallOutcome::Cancelled(name) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("Install of {name} cancelled."));
+            set_progress_pos(hwnd, 0);
+            populate_addons(hwnd);
+        }
+        InstallOutcome::Failed(name, e) => {
+            set_text(hwnd, PM_ID_DETAIL, &format!("Install of {name} failed: {e}"));
+            set_progress_pos(hwnd, 0);
         }
     }
 }
 
 /// Remove the selected addon.
 fn do_remove(hwnd: HWND) {
+    if INSTALL_RUNNING.with(Cell::get) { return; }
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
     if sel < 0 { return; }
     let catalog = scanmaster_core::addon_catalog::all();
@@ -218,10 +359,30 @@ fn get_list_sel(hwnd: HWND, id: i32) -> i32 {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
         if let Ok(list) = GetDlgItem(Some(hwnd), id) {
-            return SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as i32;
+            return SendMessageW(list, LB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
         }
     }
     -1
+}
+
+fn set_progress_range(hwnd: HWND, max: u32) {
+    unsafe {
+        use windows::Win32::UI::Controls::PBM_SETRANGE32;
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        if let Ok(bar) = GetDlgItem(Some(hwnd), PM_ID_PROGRESS_BAR) {
+            let _ = SendMessageW(bar, PBM_SETRANGE32, Some(WPARAM(0)), Some(LPARAM(max as isize)));
+        }
+    }
+}
+
+fn set_progress_pos(hwnd: HWND, pos: u32) {
+    unsafe {
+        use windows::Win32::UI::Controls::PBM_SETPOS;
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        if let Ok(bar) = GetDlgItem(Some(hwnd), PM_ID_PROGRESS_BAR) {
+            let _ = SendMessageW(bar, PBM_SETPOS, Some(WPARAM(pos as usize)), Some(LPARAM(0)));
+        }
+    }
 }
 
 fn set_text(hwnd: HWND, id: i32, text: &str) {
@@ -230,6 +391,16 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
         if let Ok(child) = GetDlgItem(Some(hwnd), id) {
             let wide = framework::to_wide(text);
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+        }
+    }
+}
+
+fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let _ = EnableWindow(child, enabled);
         }
     }
 }

@@ -2270,7 +2270,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~ManageBookmarksDialog - read-only message box, no delete/delete-all~~ **DONE**
 - ~~PageReorderDialog - two numeric prompts instead of a real reorderable list~~ **DONE** - real listbox + Move Up/Down, deferred-until-OK (Cancel discards). Building this surfaced 3 more real, serious, pre-existing bugs - see writeup below
 - ~~PageSetupDialog - only margins via common dialog, never actually applied/persisted~~ **PARTIAL** - margins + orientation now genuinely persist to the same `prefs.page_setup_*` keys C# uses, and pre-populate the dialog on reopen; paper-size-as-named-preset and gutter/facing-pages remain unimplemented (no native `PAGESETUPDLGW` equivalent without also parsing `DEVMODEW`) - see writeup below. **Not fully live-verified**: native COMMDLG dialogs resisted the same `WM_COMMAND`-driven automation every hand-rolled dialog in this app accepts; confirmed it opens without crashing, confirmed the persistence math by code review, did not confirm an actual OK-click round-trip live.
-- PluginManagerDialog - install runs synchronously, no progress bar/cancel
+- ~~PluginManagerDialog - install runs synchronously, no progress bar/cancel~~ **DONE** - install now runs on a background thread with a real progress bar + working Cancel; found and fixed a real UI race in the process (see writeup below)
 - ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **PARTIAL** - Voice now has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices enumerated, selecting one inserts the real voice name, not a typo-prone free-text guess); Rate/Volume/Pitch/Silence still use `show_input_dialog` text prompts rather than C#'s sliders - lower-risk gap (any number is valid, unlike a voice name) and `show_input_dialog` is now a real, functional, *visible* dialog (see the WS_VISIBLE fix above), so this remains a polish gap, not a functional one.
 - ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview
 - ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing
@@ -2620,6 +2620,39 @@ path end-to-end) and confirmed no crash. Topic-set thinness vs C#'s ~40
 topics is a content-authoring gap (this repo's `help/` directory
 genuinely only has 10 `.html` files) rather than a code gap, so it's out
 of scope here - flagged, not silently dropped.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
+clippy -p scanmaster-app --all-targets` all clean. Staged via
+`build-release-rust.ps1`.
+
+## PluginManagerDialog: real background install + progress + Cancel (2026-08-17)
+
+Install used to run fully synchronously on the UI thread - clicking
+Install froze the entire app for the whole download, with no progress
+bar and no way to cancel. Added real cancellation support to
+`addon_manager::install` (checked once per file, matching the same
+once-per-page polling pattern `pdf_render::render_and_ocr_blocking`
+already established for PDF OCR import), then rebuilt the dialog to run
+install on a background thread with the same `PostMessage`-based cross-
+thread reporting pattern as `dialogs/pdf_progress.rs`: a real
+`msctls_progress32` bar tracks per-file progress, and Install/Remove
+disable themselves while Cancel enables itself during a real install.
+
+**Live-verified**: launched the staged release build, confirmed the
+addon list shows all 32 real catalog entries, started a real install,
+confirmed via `IsHungAppWindow` that the main dialog thread stayed
+responsive (not blocked) while the background thread worked, confirmed
+Cancel was enabled and Install disabled during the run. Found and fixed
+a real race in the process: clicking Cancel right as (or after) a fast
+install had already finished overwrote the correct final status text
+("... installed successfully.") with a stale "Cancelling..." that then
+never got corrected, because the Cancel handler wrote UI state
+unconditionally instead of checking whether an install was still
+actually running. Fixed by gating the Cancel handler on the same
+`INSTALL_RUNNING` flag the Close handler already used. Re-verified with
+a multi-file addon (Piper Neural TTS): started install, cancelled quickly,
+confirmed the detail text correctly settled on "Install of Piper Neural
+TTS cancelled." with no stale text and Install correctly re-enabled.
 
 `cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
 clippy -p scanmaster-app --all-targets` all clean. Staged via

@@ -71,16 +71,28 @@ pub fn remove(app_base_dir: &Path, addon: &AddonDescriptor) -> Result<(), String
 /// (matching the rest of this session's `ureq`-based modules, none of
 /// which are async) - deferred, flagged, not attempted: `file_pct` is
 /// always 0 or 100, only `overall_pct` is meaningfully granular today.
+///
+/// `cancel`, if given, is checked once per file (matching the
+/// once-per-page polling `pdf_render::render_and_ocr_blocking` already
+/// uses for the same purpose) - real gap fixed: the Plugin Manager dialog
+/// used to have no way to cancel a real install at all, running fully
+/// synchronously on the UI thread with no progress bar either.
 pub fn install(
     app_base_dir: &Path,
     addon: &AddonDescriptor,
     user_agent: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     mut progress: impl FnMut(AddonDownloadProgress),
 ) -> Result<(), String> {
     let root = root_dir(app_base_dir, addon);
     let total = addon.files.len();
 
     for (i, file) in addon.files.iter().enumerate() {
+        if let Some(flag) = cancel {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+        }
         let local_path = root.join(file.relative_path.replace('/', std::path::MAIN_SEPARATOR_STR));
 
         if local_path.exists() {
