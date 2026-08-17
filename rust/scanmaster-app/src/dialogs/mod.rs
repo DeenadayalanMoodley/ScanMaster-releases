@@ -12,6 +12,7 @@
 
 pub mod about;
 pub mod ai_assistant;
+pub mod audio_export;
 pub mod autocorrect;
 pub mod batch_audio;
 pub mod borders_shading;

@@ -58,6 +58,7 @@ thread_local! {
     static START: RefCell<Option<Instant>> = const { RefCell::new(None) };
     static TOTAL: Cell<u32> = const { Cell::new(0) };
     static PHASE: RefCell<String> = const { RefCell::new(String::new()) };
+    static TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     static CANCEL_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     /// Set once `Complete`/cancel/fail has actually finished, so `WM_CLOSE`
     /// (Alt+F4 / the window's own X button) doesn't let the user dismiss the
@@ -78,19 +79,36 @@ static PENDING_FINISH: std::sync::Mutex<Option<FinishOutcome>> = std::sync::Mute
 /// Shows the progress dialog and returns a fresh cancellation flag for the
 /// caller to pass into `pdf_render::render_and_ocr_blocking` and to check
 /// after the background thread returns.
-pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, filename: &str, phase: &str, total: u32) -> Arc<AtomicBool> {
+///
+/// Real gap fixed alongside `dialogs/audio_export.rs`: despite the module
+/// name, this dialog's actual UI (filename/phase-label/progress-bar/
+/// elapsed/eta/cancel) was already fully generic - only the window title
+/// ("Importing PDF", hardcoded) and the initial label ("Preparing page 0 /
+/// N", hardcoded to say "page") were PDF-specific. Rather than duplicate
+/// ~150 lines of working `PostMessage`-based cross-thread progress
+/// reporting for Audio Export, both are now parameters.
+pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &str, total: u32) -> Arc<AtomicBool> {
     OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
-    let hwnd = ensure_dialog(hwnd_owner);
+    let hwnd = ensure_dialog(hwnd_owner, title);
+    // `ensure_dialog` only sets the title at first-ever creation - if this
+    // dialog's window was already created for a DIFFERENT caller earlier in
+    // the same app session (e.g. PDF import, then later Audio Export), the
+    // cached window would otherwise keep showing the first caller's title.
+    unsafe {
+        let title_w = framework::to_wide(title);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+    }
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
     CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel_flag.clone()));
     START.with(|c| *c.borrow_mut() = Some(Instant::now()));
     TOTAL.with(|c| c.set(total));
     PHASE.with(|c| *c.borrow_mut() = phase.to_string());
+    TITLE.with(|c| *c.borrow_mut() = title.to_string());
     IMPORT_RUNNING.with(|c| c.set(true));
 
     set_text(hwnd, PROG_ID_FILENAME, filename);
-    set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Preparing page 0 / {total}"));
+    set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Preparing... 0 / {total}"));
     set_text(hwnd, PROG_ID_ELAPSED, "Elapsed: 0:00");
     set_text(hwnd, PROG_ID_ETA, "Remaining: calculating…");
     set_progress_range(hwnd, total.max(1));
@@ -132,13 +150,13 @@ pub(crate) fn dialog_hwnd() -> Option<HWND> {
     DIALOG.with(|c| *c.borrow())
 }
 
-fn ensure_dialog(hwnd_owner: HWND) -> HWND {
+fn ensure_dialog(hwnd_owner: HWND, title: &str) -> HWND {
     DIALOG.with(|cell| {
         if let Some(hwnd) = *cell.borrow() { return hwnd; }
         let instance = framework::module_handle();
         register_class(instance);
         let class_w = framework::to_wide(WINDOW_CLASS_NAME);
-        let title_w = framework::to_wide("Importing PDF");
+        let title_w = framework::to_wide(title);
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_DLGMODALFRAME,
@@ -273,7 +291,8 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
     match outcome {
         FinishOutcome::Success => {
             let total = TOTAL.with(Cell::get);
-            set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Done — {total} page{} imported.", if total == 1 { "" } else { "s" }));
+            let phase = PHASE.with(|c| c.borrow().clone());
+            set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Done — {total} / {total} ({phase} complete)."));
             set_progress_pos(hwnd, total);
             set_text(hwnd, PROG_ID_ETA, "Complete");
             unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
@@ -283,11 +302,20 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
         }
         FinishOutcome::Failed(e) => {
             unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            // Real bug fixed here (found live via Audio Export, which
+            // reuses this dialog per its own doc comment): this message
+            // and its title were hardcoded to say "PDF import failed" /
+            // "Import PDF" regardless of which real caller's background
+            // task actually failed - a real audio-synthesis error was
+            // shown to the user as a confusing, wrong "PDF import failed"
+            // message. Both now use the real title this invocation was
+            // shown with.
+            let title = TITLE.with(|c| c.borrow().clone());
             let _ = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     Some(hwnd),
-                    PCWSTR(framework::to_wide(&format!("PDF import failed: {e}")).as_ptr()),
-                    PCWSTR(framework::to_wide("Import PDF").as_ptr()),
+                    PCWSTR(framework::to_wide(&format!("{title} failed: {e}")).as_ptr()),
+                    PCWSTR(framework::to_wide(&title).as_ptr()),
                     windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
                 )
             };

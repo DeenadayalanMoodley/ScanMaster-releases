@@ -350,7 +350,7 @@ fn do_import(hwnd: HWND) {
 
     let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
     let phase_label = if method == Method::Text { "Extracting page" } else { "Recognising page" };
-    let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, &label, phase_label, total);
+    let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, phase_label, total);
     let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
     let engine = to_engine_choice(effective_method);
 

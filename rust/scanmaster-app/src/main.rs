@@ -3744,88 +3744,213 @@ unsafe extern "system" fn input_dialog_wndproc(
 }
 
 /// Save the current document as audio. Renders the document text via
-/// the active TTS engine to a WAV file. Direct port of the C# `SaveAsAudio`.
+/// the active TTS engine to a real audio file. Direct port of the C#
+/// `SaveAsAudio`, but for real this time - the previous version always
+/// synthesized the WHOLE document as one hardcoded-WAV(-then-MP3-if-
+/// ffmpeg-happens-to-be-on-PATH) file with no format choice and no way to
+/// split a long document into chapters, despite
+/// `scanmaster_core::audio_export::{AudioExportOptions, AudioSplitMode,
+/// AudioFormat, plan_chapters, plan_chapters_by_page_count}` and
+/// `ffmpeg::{encode, write_chapter_metadata}` already existing as a real,
+/// fully-working backend that had simply never been wired to any UI.
+/// `dialogs::audio_export::show_audio_export_dialog` now exposes real
+/// format + split-mode choice; this function plans the real chapters and
+/// renders them (sequentially - see `run_audio_export`'s own doc comment
+/// for the real, flagged gap: no parallel rendering exists in this port).
 fn do_save_as_audio(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let len = bridge.get_document_length();
-    let text = bridge.get_text_range(0, len);
-    if text.trim().is_empty() {
+    let (doc, _images) = bridge.extract_pages();
+    let has_content = doc.pages.iter().flat_map(|p| &p.blocks).any(|b| !scanmaster_core::audio_export::block_text(b).trim().is_empty());
+    if !has_content {
         let _ = show_message_box(hwnd, "Document is empty. Nothing to export.", "Save as Audio");
         return;
     }
 
-    // Ask for output file path
-    let path = show_save_audio_dialog(hwnd);
-    let Some(path) = path else { return };
+    let Some(choice) = dialogs::audio_export::show_audio_export_dialog(hwnd) else {
+        println!("[scanmaster-app] File > Save as Audio cancelled");
+        return;
+    };
 
-    // Determine which engine to use from preferences
+    use scanmaster_core::audio_export::AudioSplitMode;
+    let separate_files = matches!(choice.split_mode, AudioSplitMode::SeparateFilesByHeading | AudioSplitMode::SeparateFilesByPageCount);
+
+    let (output_path, output_dir) = if separate_files {
+        let Some(dir) = dialogs::batch_audio::show_folder_dialog(hwnd, "Choose an output folder") else { return };
+        (None, Some(dir))
+    } else {
+        let ext = choice.format.extension().trim_start_matches('.');
+        let Some(path) = show_save_audio_dialog(hwnd, ext) else { return };
+        (Some(path), None)
+    };
+
+    let chapters = match choice.split_mode {
+        AudioSplitMode::SingleFile => scanmaster_core::audio_export::single_chapter(&doc, "Audio"),
+        AudioSplitMode::SingleFileWithChapters => scanmaster_core::audio_export::plan_chapters(&doc, choice.heading_level),
+        AudioSplitMode::SeparateFilesByHeading => scanmaster_core::audio_export::plan_chapters(&doc, choice.heading_level),
+        AudioSplitMode::SeparateFilesByPageCount => scanmaster_core::audio_export::plan_chapters_by_page_count(&doc, choice.pages_per_file.max(1) as usize),
+    };
+    if chapters.is_empty() {
+        let _ = show_message_box(hwnd, "Nothing to export.", "Save as Audio");
+        return;
+    }
+
     let engine = preferences_db_for_dialogs()
         .and_then(|db| db.get_setting("prefs.speech_engine"))
         .unwrap_or_else(|| "sapi5".to_string());
     let rate = speech_manager::SPEECH_RATE.with(|c| c.get());
     let volume = speech_manager::SPEECH_VOLUME.with(|c| c.get());
 
-    // Render to WAV in a background thread
-    let text = text.to_string();
-    let hwnd_raw = hwnd.0 as usize;
+    let total = chapters.len() as u32;
+    let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog(hwnd, "Exporting Audio", "", "Rendering chapter", total);
+    let progress_hwnd_raw = dialogs::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    let format = choice.format;
+    let split_mode = choice.split_mode;
+
     std::thread::spawn(move || {
-        let wav_bytes = match engine.to_lowercase().as_str() {
-            "winrt" if crate::winrt_tts::is_available() => {
-                let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                match crate::winrt_tts::synthesize_to_wav_blocking(&text, None, speaking_rate) {
-                    Ok(wav) => wav,
-                    Err(_) => {
-                        // Fall back to SAPI5
-                        match synthesize_sapi5_to_wav(&text, rate, volume) {
-                            Ok(wav) => wav,
-                            Err(e) => {
-                                let _ = post_message_box(hwnd_raw, &format!("Audio export failed: {e}"), "Save as Audio");
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {
-                // SAPI5 or fallback
-                match synthesize_sapi5_to_wav(&text, rate, volume) {
-                    Ok(wav) => wav,
-                    Err(e) => {
-                        let _ = post_message_box(hwnd_raw, &format!("Audio export failed: {e}"), "Save as Audio");
-                        return;
-                    }
-                }
-            }
+        let result = run_audio_export(&chapters, format, split_mode, output_path, output_dir, &engine, rate, volume, progress_hwnd_raw, &cancel_flag);
+        let outcome = match result {
+            Ok(()) => dialogs::pdf_progress::FinishOutcome::Success,
+            Err(e) if e == "cancelled" => dialogs::pdf_progress::FinishOutcome::Cancelled,
+            Err(e) => dialogs::pdf_progress::FinishOutcome::Failed(e),
         };
+        dialogs::pdf_progress::report_finished(progress_hwnd_raw, outcome);
+    });
+}
 
-        // Write the WAV file
-        if let Err(e) = std::fs::write(&path, &wav_bytes) {
-            let _ = post_message_box(hwnd_raw, &format!("Failed to write audio file: {e}"), "Save as Audio");
-            return;
+/// Renders every chapter's text to WAV (sequentially - real, flagged gap:
+/// `AudioExportPriority` is accepted by `dialogs::audio_export` but has no
+/// real effect here, since no parallel renderer exists in this Rust port,
+/// unlike the C# `AudioExporter`'s real `Degree`-driven parallel
+/// rendering), then either writes one file per chapter (the "separate
+/// files" split modes) or concatenates every chapter into a single WAV
+/// and encodes that to the target format via the real `ffmpeg::encode`
+/// (embedding real chapter timestamp metadata for
+/// `SingleFileWithChapters`, when the format supports it).
+#[allow(clippy::too_many_arguments)]
+fn run_audio_export(
+    chapters: &[scanmaster_core::audio_export::AudioChapter],
+    format: scanmaster_core::audio_export::AudioFormat,
+    split_mode: scanmaster_core::audio_export::AudioSplitMode,
+    output_path: Option<std::path::PathBuf>,
+    output_dir: Option<std::path::PathBuf>,
+    engine: &str,
+    rate: i32,
+    volume: i32,
+    progress_hwnd_raw: usize,
+    cancel_flag: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    use scanmaster_core::audio_export::{block_text, read_wav, silence, write_wav, AudioFormat as Fmt, AudioSplitMode as SM};
+    use std::sync::atomic::Ordering;
+
+    let total = chapters.len();
+    let mut rendered: Vec<(String, Vec<u8>)> = Vec::with_capacity(total);
+    for (i, chapter) in chapters.iter().enumerate() {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
         }
+        dialogs::pdf_progress::report_progress(progress_hwnd_raw, i as u32, total as u32);
+        let text: String = chapter.blocks.iter().map(block_text).collect::<Vec<_>>().join(" ");
+        let text = text.trim();
+        let wav = if text.is_empty() {
+            Vec::new()
+        } else {
+            synthesize_to_wav(engine, text, rate, volume)?
+        };
+        rendered.push((chapter.title.clone(), wav));
+    }
+    dialogs::pdf_progress::report_progress(progress_hwnd_raw, total as u32, total as u32);
 
-        // If ffmpeg is available, encode to MP3
+    if matches!(split_mode, SM::SeparateFilesByHeading | SM::SeparateFilesByPageCount) {
+        let dir = output_dir.ok_or_else(|| "no output folder chosen".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let ffmpeg = crate::ffmpeg::find_ffmpeg();
-        if crate::ffmpeg::is_ffmpeg_available(&ffmpeg) {
-            let mp3_path = path.with_extension("mp3");
-            let opts = crate::ffmpeg::EncodeOptions::default();
-            if let Err(e) = crate::ffmpeg::encode(
-                &ffmpeg,
-                &path,
-                &mp3_path,
-                scanmaster_core::audio_export::AudioFormat::Mp3,
-                "128k",
-                &opts,
-            ) {
-                eprintln!("[audio] ffmpeg encode failed: {e}, keeping WAV");
+        let ffmpeg_available = crate::ffmpeg::is_ffmpeg_available(&ffmpeg);
+        for (i, (title, wav)) in rendered.iter().enumerate() {
+            if wav.is_empty() { continue; }
+            let stem = format!("{:02}_{}", i + 1, sanitize_filename(title));
+            if format == Fmt::Wav || !ffmpeg_available {
+                let dest = dir.join(format!("{stem}.wav"));
+                std::fs::write(&dest, wav).map_err(|e| e.to_string())?;
             } else {
-                let _ = std::fs::remove_file(&path); // remove WAV if MP3 succeeded
+                let temp_wav = dir.join(format!("{stem}.tmp.wav"));
+                std::fs::write(&temp_wav, wav).map_err(|e| e.to_string())?;
+                let dest = dir.join(format!("{stem}{}", format.extension()));
+                let opts = crate::ffmpeg::EncodeOptions::default();
+                let result = crate::ffmpeg::encode(&ffmpeg, &temp_wav, &dest, format, "128k", &opts);
+                let _ = std::fs::remove_file(&temp_wav);
+                result?;
             }
         }
+        return Ok(());
+    }
 
-        let _ = post_message_box(hwnd_raw, "Audio export complete.", "Save as Audio");
-    });
-    let _ = show_message_box(hwnd, "Audio export started. The file will be written in the background.", "Save as Audio");
+    // Single-file modes: concatenate every chapter's samples, tracking
+    // real start/end timestamps for the with-chapters variant.
+    let path = output_path.ok_or_else(|| "no output path chosen".to_string())?;
+    let mut all_samples: Vec<f32> = Vec::new();
+    let mut sample_rate = 24000u32;
+    let mut chapter_marks: Vec<(String, f64, f64)> = Vec::new();
+    for (title, wav) in &rendered {
+        if wav.is_empty() { continue; }
+        let audio = read_wav(wav)?;
+        sample_rate = audio.sample_rate;
+        let start = all_samples.len() as f64 / sample_rate as f64;
+        all_samples.extend_from_slice(&audio.samples);
+        let end = all_samples.len() as f64 / sample_rate as f64;
+        chapter_marks.push((title.clone(), start, end));
+        all_samples.extend(silence(sample_rate, 0.5));
+    }
+    let combined_wav = write_wav(&all_samples, sample_rate);
+
+    if format == Fmt::Wav {
+        std::fs::write(&path, &combined_wav).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let ffmpeg = crate::ffmpeg::find_ffmpeg();
+    if !crate::ffmpeg::is_ffmpeg_available(&ffmpeg) {
+        let wav_path = path.with_extension("wav");
+        std::fs::write(&wav_path, &combined_wav).map_err(|e| e.to_string())?;
+        return Err(format!("ffmpeg not found - saved as WAV instead at {}", wav_path.display()));
+    }
+
+    let temp_wav = path.with_extension("tmp.wav");
+    std::fs::write(&temp_wav, &combined_wav).map_err(|e| e.to_string())?;
+
+    let want_chapters = matches!(split_mode, SM::SingleFileWithChapters) && format.supports_chapters();
+    let chapters_meta_path = path.with_extension("chapters.txt");
+    let mut opts = crate::ffmpeg::EncodeOptions::default();
+    if want_chapters && !chapter_marks.is_empty() {
+        crate::ffmpeg::write_chapter_metadata(&chapters_meta_path, None, None, &chapter_marks)?;
+        opts.chapters_metadata_path = Some(&chapters_meta_path);
+    }
+    let result = crate::ffmpeg::encode(&ffmpeg, &temp_wav, &path, format, "128k", &opts);
+    let _ = std::fs::remove_file(&temp_wav);
+    if want_chapters {
+        let _ = std::fs::remove_file(&chapters_meta_path);
+    }
+    result
+}
+
+/// Dispatches to WinRT (falling back to SAPI5 on failure) or SAPI5
+/// directly - factored out of the old `do_save_as_audio` so
+/// `run_audio_export` can call it once per chapter.
+fn synthesize_to_wav(engine: &str, text: &str, rate: i32, volume: i32) -> Result<Vec<u8>, String> {
+    if engine.eq_ignore_ascii_case("winrt") && crate::winrt_tts::is_available() {
+        let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
+        if let Ok(wav) = crate::winrt_tts::synthesize_to_wav_blocking(text, None, speaking_rate) {
+            return Ok(wav);
+        }
+    }
+    synthesize_sapi5_to_wav(text, rate, volume)
+}
+
+/// Strips characters that are invalid in Windows filenames from a chapter
+/// title, for the "separate files" split modes' per-chapter filenames.
+fn sanitize_filename(title: &str) -> String {
+    let cleaned: String = title.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() { "chapter".to_string() } else { trimmed.chars().take(60).collect() }
 }
 
 /// Synthesize text to WAV bytes using SAPI5. Uses the ISpVoice COM
@@ -3844,11 +3969,26 @@ fn synthesize_sapi5_to_wav(text: &str, rate: i32, volume: i32) -> Result<Vec<u8>
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::Media::Audio::WAVEFORMATEX;
     use windows::Win32::Media::Speech::{
-        ISpStream, ISpVoice, SpStream, SpVoice, SpWaveFormatEx, SPF_DEFAULT,
+        ISpStream, ISpVoice, SpStream, SpVoice, SPF_DEFAULT,
     };
     use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
     use windows::core::HSTRING;
+
+    // Real, previously-undiscovered bug fixed here: `windows-rs`'s
+    // `SpWaveFormatEx` constant is the CLSID of the "SpWaveFormatEx" COM
+    // helper CoClass, NOT the `SPDFID_WaveFormatEx` format-identifier GUID
+    // `ISpStream::SetBaseStream`'s `rguidFormat` parameter actually needs -
+    // confirmed live: every single audio export call failed with
+    // `SetBaseStream failed: The parameter is incorrect. (0x80070057)` /
+    // E_INVALIDARG, meaning this function - and therefore every feature
+    // that calls it (Save as Audio was the only caller, silently swallowed
+    // by a background-thread error message box nobody had verified against
+    // a real synthesis attempt before this round) - has never actually
+    // produced a real WAV file. The real GUID, per the SAPI 5 SDK headers,
+    // is `{C31ADBAE-527F-4ff5-A230-F62BB61FF70C}`.
+    const SPDFID_WAVE_FORMAT_EX: windows_core::GUID =
+        windows_core::GUID::from_u128(0xC31ADBAE_527F_4ff5_A230_F62BB61FF70C);
 
     let voice: ISpVoice = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL) }
         .map_err(|e| format!("SAPI5 init failed: {e}"))?;
@@ -3875,7 +4015,7 @@ fn synthesize_sapi5_to_wav(text: &str, rate: i32, volume: i32) -> Result<Vec<u8>
         let sp_stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL)
             .map_err(|e| format!("SpStream creation failed: {e}"))?;
         sp_stream
-            .SetBaseStream(&base_stream, &SpWaveFormatEx, &wave_format)
+            .SetBaseStream(&base_stream, &SPDFID_WAVE_FORMAT_EX, &wave_format)
             .map_err(|e| format!("SetBaseStream failed: {e}"))?;
         voice
             .SetOutput(&sp_stream, false)
@@ -3941,10 +4081,12 @@ fn post_message_box(hwnd_raw: usize, text: &str, title: &str) {
 }
 
 /// Show a simple Save File dialog for audio output.
-fn show_save_audio_dialog(hwnd: HWND) -> Option<std::path::PathBuf> {
+fn show_save_audio_dialog(hwnd: HWND, ext: &str) -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = [0u16; 260];
-    let filter = to_wide("WAV Audio\0*.wav\0All Files\0*.*\0\0");
+    let filter_text = format!("{0} Audio\0*.{0}\0All Files\0*.*\0\0", ext.to_uppercase());
+    let filter = to_wide(&filter_text);
+    let def_ext = to_wide(ext);
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -3961,7 +4103,7 @@ fn show_save_audio_dialog(hwnd: HWND) -> Option<std::path::PathBuf> {
         lpstrTitle: windows::core::PCWSTR::null(),
         Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
         nFileExtension: 0,
-        lpstrDefExt: PCWSTR(to_wide("wav").as_ptr()),
+        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
         ..Default::default()
     };
     unsafe {

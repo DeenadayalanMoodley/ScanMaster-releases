@@ -2715,3 +2715,95 @@ the cost of an extra manual step C# doesn't require.
 `cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
 clippy -p scanmaster-app --all-targets` all clean. Staged via
 `build-release-rust.ps1`.
+
+## Save as Audio: real options dialog + multi-format export, and a major pre-existing bug found (2026-08-17)
+
+**Save as Audio previously had no options at all** — it silently
+synthesized the whole document as a single hardcoded WAV (falling back
+to MP3 only if ffmpeg happened to be available), with no format choice,
+no split-by-chapter/heading/page-count, and no chapter markers, despite
+`scanmaster_core::audio_export` already containing every real primitive
+needed (`AudioFormat`, `AudioSplitMode`, `plan_chapters`,
+`plan_chapters_by_page_count`, `single_chapter`) completely unused by
+`scanmaster-app`, and `ffmpeg.rs`'s `encode()` already supporting all 6
+formats including real chapter-metadata embedding.
+
+Built: a new `dialogs::audio_export` options dialog (format combo — WAV
+/ MP3 / M4A / M4B / FLAC / OGG; split-mode combo — single file / single
+file with chapter markers / separate files by heading / separate files
+by page count; heading-level and pages-per-file edit boxes), driven
+synchronously (matching `main.rs`'s existing `show_input_dialog`
+message-pump pattern) so `do_save_as_audio` gets the choice back before
+deciding whether to prompt for a single save path or an output folder.
+Generalized `dialogs/pdf_progress.rs`'s progress dialog (previously
+PDF-import-only in every user-facing string despite already being
+fully generic underneath) to take a real `title` parameter, fixing a
+real bug found while wiring this up: its failure-message-box branch was
+hardcoded to say "PDF import failed: {e}" regardless of which caller's
+background task actually failed — a real Audio Export SAPI5 error was
+showing up to the user as a nonsensical "PDF import failed" box. Made
+`dialogs::batch_audio::show_folder_dialog` `pub(crate)` so the new
+separate-files split modes could reuse it instead of duplicating it.
+New `main.rs` orchestration (`run_audio_export`) renders each chapter
+sequentially via `synthesize_to_wav`, reports real per-chapter progress
+through the generalized progress dialog with real Cancel support
+between chapters, then either writes one file per chapter (separate
+modes, via `ffmpeg::encode` with WAV fallback if ffmpeg is missing) or
+concatenates all chapters' samples with a 0.5s gap and — for
+`SingleFileWithChapters` on a format that supports it — builds real
+`(title, start, end)` chapter timestamps via
+`ffmpeg::write_chapter_metadata` and passes them to `encode()`.
+`AudioExportPriority` is accepted but not wired to any real parallel
+renderer (documented in code) — rendering is sequential here, unlike
+C#'s `AudioExporter`'s real `Degree`-driven parallel rendering.
+
+**Major pre-existing bug found and fixed while first live-testing this
+feature: Save as Audio had never actually worked, in any prior session.**
+Every SAPI5 synthesis call failed with `SetBaseStream failed: The
+parameter is incorrect. (0x80070057)` / `E_INVALIDARG`, confirmed via a
+real live test run (typed a test document, triggered the feature, read
+the resulting error message box's real text directly). Root cause,
+found by reading the actual GUID value embedded in the `windows` crate's
+own generated source
+(`windows-0.62.2/src/Windows/Win32/Media/Speech/mod.rs`) and comparing
+against the real SAPI 5 SDK: `windows-rs`'s `SpWaveFormatEx` constant is
+the **CLSID of the `SpWaveFormatEx` COM helper CoClass**
+(`{C79A574C-63BE-44B9-801F-283F87F898BE}`), not the
+**`SPDFID_WaveFormatEx` format-identifier GUID**
+(`{C31ADBAE-527F-4ff5-A230-F62BB61FF70C}`) that
+`ISpStream::SetBaseStream`'s `rguidFormat` parameter actually requires
+— a subtle, easy-to-make mistake since both are plausible-looking
+GUIDs from the same header family, and the wrong one still type-checks
+and compiles cleanly as a `GUID`. Fixed by defining a local, correct
+`SPDFID_WAVE_FORMAT_EX` constant in `main.rs` and using it instead. This
+means every prior session's "Save as Audio" work (including the
+original Phase-0 build-fix writeup above, which only confirmed the code
+*compiled*, not that it produced real audio) had never actually
+produced working output.
+
+**Live-verified end-to-end after the fix**, not just by code review:
+launched the freshly rebuilt debug binary, typed a real two-sentence
+test document into the RichEdit control, triggered Save as Audio via
+its real menu command, drove the new options dialog for two real
+combinations —
+1. WAV / single file: produced a real 305 KB `.wav` with a valid RIFF
+   header (PCM, mono, 22050 Hz) and genuine non-silent sample data
+   spot-checked at multiple offsets throughout the file (not just the
+   start).
+2. MP3 / single file with chapter markers: produced a real 112 KB
+   `.mp3`, confirmed via `ffprobe` to be a valid MPEG audio stream with
+   a real embedded chapter (`title: "Intro"`, correct
+   start/end timestamps) — the real ffmpeg chapter-metadata path works,
+   not just the plain-encode path.
+
+**NOT separately live-tested this round**: M4A/M4B/FLAC/OGG encoding
+(same `ffmpeg::encode()` call path already exercised by MP3, so
+considered low-risk but not independently confirmed), and the two
+separate-files split modes (by-heading / by-page-count) — code-reviewed
+against the same `plan_chapters`/`plan_chapters_by_page_count`
+primitives already unit-tested in `scanmaster-core`, but not run live
+against a real multi-heading document.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
+`cargo clippy -p scanmaster-app --all-targets` all clean. Staged via
+`build-release-rust.ps1`.

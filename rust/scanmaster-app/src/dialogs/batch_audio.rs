@@ -456,9 +456,11 @@ fn show_multi_file_dialog(hwnd: HWND) -> Vec<PathBuf> {
     results
 }
 
-/// Folder picker via the classic Shell `SHBrowseForFolderW` API (no
-/// existing folder-picker helper elsewhere in this codebase to reuse).
-fn show_folder_dialog(hwnd: HWND, title: &str) -> Option<PathBuf> {
+/// Folder picker via the classic Shell `SHBrowseForFolderW` API. Made
+/// `pub(crate)` so `dialogs::audio_export` can reuse it too, instead of
+/// duplicating this ~25-line block for the "separate files" split modes'
+/// output-folder prompt.
+pub(crate) fn show_folder_dialog(hwnd: HWND, title: &str) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW, BIF_RETURNONLYFSDIRS, BIF_NEWDIALOGSTYLE};
     let title_w = framework::to_wide(title);
     let bi = BROWSEINFOW {
