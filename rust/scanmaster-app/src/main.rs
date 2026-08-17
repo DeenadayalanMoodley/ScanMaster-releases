@@ -1976,7 +1976,8 @@ fn run_app(
                 || dialogs::language::route_language_is_dialog_message(&msg)
                 || dialogs::sort_lines::route_sort_lines_is_dialog_message(&msg)
                 || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg)
-                || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg);
+                || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
+                || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()
@@ -4045,35 +4046,6 @@ fn do_ocr_only(hwnd: HWND) {
 /// Run a heading structure lint check. Direct port of the C#
 /// `HeadingStructureLinter` — scans the document for heading hierarchy
 /// issues (skipped levels, empty headings, etc.).
-fn do_heading_lint(hwnd: HWND) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let ranges = bridge.get_paragraph_style_ranges();
-
-    let mut issues: Vec<String> = Vec::new();
-    let mut last_level: i32 = 0;
-
-    for (start, _end, style) in &ranges {
-        if let Some(level_str) = style.strip_prefix("Heading ") {
-            if let Ok(level) = level_str.parse::<i32>() {
-                // Check for skipped levels (e.g., Heading 1 → Heading 3)
-                if level > last_level + 1 && last_level > 0 {
-                    issues.push(format!("Heading {level} at offset {start} skips from level {last_level} (expected level {} or lower)", last_level + 1));
-                }
-                // Check for empty heading (heading with no text content)
-                // — would need to read the text range, skip for now
-                last_level = level;
-            }
-        }
-    }
-
-    if issues.is_empty() {
-        let _ = show_message_box(hwnd, "No heading structure issues found.", "Heading Structure Check");
-    } else {
-        let report = format!("Found {} issue(s):\n\n{}", issues.len(), issues.join("\n"));
-        let _ = show_message_box(hwnd, &report, "Heading Structure Check");
-    }
-}
-
 // ── File operations ──
 
 /// Batch document convert — opens multiple files and converts them.
@@ -5352,8 +5324,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             dialogs::comments::show_comments_dialog(hwnd);
         }
         ID_REVIEW_CHECK_HEADING_STRUCTURE => {
-            // Heading structure lint — needs HeadingStructureLinter port
-            do_heading_lint(hwnd);
+            dialogs::heading_lint::show_heading_lint_dialog(hwnd);
         }
         ID_TB_OPEN => do_file_open(hwnd),
         ID_TB_SAVE => do_file_save(hwnd),

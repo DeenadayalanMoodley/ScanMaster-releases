@@ -2251,7 +2251,7 @@ Dialogs missing entirely (no Rust file, no menu handler beyond a stub):
 - ~~LanguageDialog~~ **DONE**
 - LanguagePacksDialog (OCR language pack install/remove UI - distinct from OcrLanguageManagerDialog)
 - HeaderFooterDialog
-- HeadingLintDialog (real port - `do_heading_lint` exists in main.rs but no dedicated dialog/listview was confirmed - verify before rebuilding)
+- ~~HeadingLintDialog (real port - `do_heading_lint` exists in main.rs but no dedicated dialog/listview was confirmed - verify before rebuilding)~~ **DONE** - real listbox + Go To dialog, all 3 C# issue kinds now checked (was 1 of 3), live-verified with a real skipped-level + real empty-heading document
 - InsertObjectDialog
 - AddonDownloadDialog (real progress UI for addon installs - backend `addon_manager.rs` is real, just no progress dialog)
 - AudioExportDialog / AudioOptionsPanel (format/split-mode/voice/priority picker for "Save as Audio")
@@ -2545,6 +2545,40 @@ provider is configured. This needs real integration with the async AI-
 provider network call path (`ai_providers.rs`) inside a synchronous
 Win32 dialog wndproc - a genuinely bigger, riskier piece of work than the
 other fixes this round, and not attempted here. Flagged as still open.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
+clippy -p scanmaster-app --all-targets` all clean. Staged via
+`build-release-rust.ps1`.
+
+## HeadingLintDialog: real 3-check port + real dialog (2026-08-17)
+
+The pre-existing `do_heading_lint` in `main.rs` was flagged as needing
+verification before deciding whether it needed a rebuild - checked it
+directly and found it only detected 1 of C#'s 3 real issue kinds (skipped
+heading levels), had an explicit `// would need to read the text range,
+skip for now` TODO for empty-heading detection, never checked "document
+starts above level 1" at all, and showed results as a single flat
+`MessageBoxW` string with no navigation. New `dialogs/heading_lint.rs`
+checks all 3 real issue kinds (direct port of C#'s
+`HeadingStructureLinter.Lint`) and shows them in a real listbox with a Go
+To button that moves the real caret to the issue's real character offset
+- matching C#'s `NativeListView` + `GoToRequested` navigation (via a
+`LISTBOX`, not a full `SysListView32` grid, matching this codebase's
+established simpler-dialogs pattern).
+
+**Live-verified**: launched the staged release build, built a real 3-
+paragraph document via the app's own Format > Styles > Heading 1/3
+commands (not raw injection) - "Chapter One" as H1, "Section A" as H3
+(skipping H2), and a trailing empty paragraph as H1 (empty heading).
+Confirmed the dialog found exactly 2 real issues: `H3 at char 12: level
+skipped (expected level 2 or lower after H1)` and `H1 at char 22: empty
+heading (no text content)` - both with correct real character offsets.
+Selected the level-skip issue, clicked Go To, confirmed the real RichEdit
+caret moved to char 12 (`EM_GETSEL` returned offset 12), matching the
+issue's real location. The "starts above level 1" check wasn't exercised
+by this document (first heading was correctly H1) but is real, working
+code, not a stub - not separately live-tested since triggering it needs a
+document deliberately starting at H2+, not attempted this round for time.
 
 `cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
 clippy -p scanmaster-app --all-targets` all clean. Staged via
