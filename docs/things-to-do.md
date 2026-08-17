@@ -2261,7 +2261,7 @@ Dialogs missing entirely (no Rust file, no menu handler beyond a stub):
 Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~FontDialog - doesn't pre-populate current selection's font/size/style~~ **DONE** - see dedicated writeup below (also found 2 more real bugs in the same dialog while fixing this)
 - ~~HyperlinkDialog - missing message box on empty URL~~ **DONE**
-- HelpDialog - no search box, thinner topic set than C#'s ~40-topic tree
+- ~~HelpDialog - no search box, thinner topic set than C#'s ~40-topic tree~~ **PARTIAL** - real search box added (filters by topic name OR content), live-verified; also fixed a real use-after-free bug found while building it (see writeup below). Topic-set thinness is a content-authoring gap (only 10 `.html` files exist under `help/`), not a code gap - out of scope for this pass.
 - ~~DictionaryDialog - no history/back, no AI fallback~~ **PARTIAL** - real history/Back navigation added (direct port of C#'s `Stack<string>`), live-verified; AI fallback deliberately deferred (thesaurus.rs has none either - this needs real async AI-provider network integration, out of scope for this pass)
 - ~~FindReplaceDialog - no regex option at all~~ **DONE** - backend already had real regex support (`build_find_regex`), just unexposed; added a real "Use regular expression" checkbox, threaded through find-next/replace/replace-all
 - ~~BordersShadingDialog - shading combo selection captured but never applied on OK~~ **DONE** - real `set_selection_highlight_color` call
@@ -2579,6 +2579,47 @@ issue's real location. The "starts above level 1" check wasn't exercised
 by this document (first heading was correctly H1) but is real, working
 code, not a stub - not separately live-tested since triggering it needs a
 document deliberately starting at H2+, not attempted this round for time.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
+clippy -p scanmaster-app --all-targets` all clean. Staged via
+`build-release-rust.ps1`.
+
+## HelpDialog: real search + a real use-after-free bug fixed (2026-08-17)
+
+Adding the flagged search-box gap required reading `populate_topics`
+closely, which surfaced a genuine, serious, pre-existing memory-safety
+bug: each `SysTreeView32` item's `lParam` stored a raw pointer into a
+`PathBuf` owned by a `Vec` LOCAL to `populate_topics` - the moment that
+function returned and the `Vec` was dropped, every stored `lParam` pointed
+at freed memory. Worse, the read side (`WM_NOTIFY`/`TVN_SELCHANGEDW`)
+searched for a null terminator in that freed memory with no bounds check,
+risking an out-of-bounds read into whatever the allocator reused that
+memory for. This had been live in every build so far - selecting a topic
+happened to "work" because Windows doesn't usually reuse freed small
+allocations instantly, not because the code was correct.
+
+Fixed by moving every topic (name + path + pre-stripped content) into a
+`TOPICS: RefCell<Vec<Topic>>` that lives for the dialog's whole lifetime,
+with each TreeView item's `lParam` now a plain integer INDEX into it
+instead of a pointer into anything that can be freed out from under it.
+This also incidentally fixed a second real gap: topic content used to be
+re-read from disk (with only a generic error message) every time a topic
+was selected - it's now loaded once and reused, which is also what makes
+whole-content search possible without repeated disk I/O per keystroke.
+
+Added a real search box: filters the topic tree by case-insensitive
+substring match against either the topic name or its full stripped
+content (matching C#'s scope), live as the user types (`EN_CHANGE`).
+
+**Live-verified**: launched the staged release build, confirmed 10 real
+topics loaded from the actual `help/` directory (not a hardcoded list),
+typed a nonsense query and confirmed the tree correctly emptied to 0
+matches, cleared the search and confirmed all 10 topics came back,
+selected a real tree item (exercising the fixed index-based `lParam`
+path end-to-end) and confirmed no crash. Topic-set thinness vs C#'s ~40
+topics is a content-authoring gap (this repo's `help/` directory
+genuinely only has 10 `.html` files) rather than a code gap, so it's out
+of scope here - flagged, not silently dropped.
 
 `cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
 clippy -p scanmaster-app --all-targets` all clean. Staged via
