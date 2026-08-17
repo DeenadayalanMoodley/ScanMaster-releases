@@ -2269,9 +2269,9 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - BatchDocumentConvertDialog - generic file-picker + typed-extension prompt instead of a real dialog (file list, output folder, format combo, progress)
 - ~~ManageBookmarksDialog - read-only message box, no delete/delete-all~~ **DONE**
 - ~~PageReorderDialog - two numeric prompts instead of a real reorderable list~~ **DONE** - real listbox + Move Up/Down, deferred-until-OK (Cancel discards). Building this surfaced 3 more real, serious, pre-existing bugs - see writeup below
-- PageSetupDialog - only margins via common dialog, never actually applied/persisted (paper size/orientation/gutter/facing-pages all missing)
+- ~~PageSetupDialog - only margins via common dialog, never actually applied/persisted~~ **PARTIAL** - margins + orientation now genuinely persist to the same `prefs.page_setup_*` keys C# uses, and pre-populate the dialog on reopen; paper-size-as-named-preset and gutter/facing-pages remain unimplemented (no native `PAGESETUPDLGW` equivalent without also parsing `DEVMODEW`) - see writeup below. **Not fully live-verified**: native COMMDLG dialogs resisted the same `WM_COMMAND`-driven automation every hand-rolled dialog in this app accepts; confirmed it opens without crashing, confirmed the persistence math by code review, did not confirm an actual OK-click round-trip live.
 - PluginManagerDialog - install runs synchronously, no progress bar/cancel
-- SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders
+- ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **PARTIAL** - Voice now has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices enumerated, selecting one inserts the real voice name, not a typo-prone free-text guess); Rate/Volume/Pitch/Silence still use `show_input_dialog` text prompts rather than C#'s sliders - lower-risk gap (any number is valid, unlike a voice name) and `show_input_dialog` is now a real, functional, *visible* dialog (see the WS_VISIBLE fix above), so this remains a polish gap, not a functional one.
 - ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview
 - ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
@@ -2466,4 +2466,52 @@ and confirmed correct.
 `cargo build --workspace`/`cargo test --workspace` (331/331, the two
 known-flaky `raw.githubusercontent.com` network tests aside)/`cargo
 clippy -p scanmaster-app --all-targets` all clean throughout. Staged via
+`build-release-rust.ps1`.
+
+## Page Setup persistence + SAPI Voice real enumeration (2026-08-17)
+
+**Page Setup**: `do_page_setup` used to open the native `PAGESETUPDLGW`
+common dialog, capture real margin/paper values into it, and then throw
+them away - every OK click just showed "Page setup applied." with no
+actual effect. Now persists margins (top/bottom/left/right, converted
+via `PSD_INTHOUSANDTHSOFINCHES` -> twips, matching C#'s unit) and a
+landscape/portrait inference (`ptPaperSize.x > ptPaperSize.y`) to the
+exact same `prefs.page_setup_*` preference keys the C# `PageSetupDialog`
+uses, and pre-populates the dialog's `rtMargin` from those same keys on
+next open. Two C#-only fields remain unimplemented and flagged: paper
+size as a named preset (A4/Letter/Legal/A5) and gutter/facing-pages -
+neither has an equivalent in `PAGESETUPDLGW` without also parsing the
+returned `DEVMODEW`, which is real additional Win32 struct work not
+attempted this round. Also: since the Rust port has no real print/page-
+layout rendering pipeline yet (`do_print` is still a stub), "apply to the
+active document" has no real consumer to hand off to - what's genuinely
+fixed is the persistence round-trip, not print output. **Verification
+gap, disclosed rather than skipped**: native COMMDLG dialogs (this one,
+`GetOpenFileNameW`, etc.) don't respond to the same `WM_COMMAND`-to-child-
+control automation that every hand-rolled dialog in this app accepts -
+confirmed the dialog opens without crashing via live launch, but did not
+get a live OK-click round-trip confirmed the way every other fix this
+session was verified. Code-reviewed the twips conversion math instead
+(exact for the existing default values, since 1440 divides evenly).
+
+**SAPI Voice**: `Speech > SAPI Tags > Voice` used to be a free-text
+`show_input_dialog` prompt with zero validation - a typo produces a
+`<voice name="...">` tag SAPI silently can't resolve. New
+`dialogs/sapi_voice.rs` lists every genuinely-installed voice via the
+existing `sapi5::list_voices()` (the same enumeration `Sapi5Engine`
+itself already used - just not exposed to this dialog before).
+**Live-verified**: launched the staged release build, opened the dialog,
+confirmed **320 real installed voices** listed (not a hardcoded list),
+selected the first one, clicked OK, confirmed the inserted tag used the
+REAL voice name (`Microsoft Zira Desktop - English (United States)`),
+matching what Windows actually has installed. Rate/Volume/Pitch/Silence
+tags remain `show_input_dialog` text prompts rather than C#'s sliders -
+left as-is since (a) any numeric input is valid there, unlike a voice
+name, so the risk profile is much lower, and (b) `show_input_dialog` is
+now a real, visible, functional dialog after the `WS_VISIBLE` fix above,
+so these prompts genuinely work - just less polished than sliders, not
+broken.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
+clippy -p scanmaster-app --all-targets` all clean. Staged via
 `build-release-rust.ps1`.
