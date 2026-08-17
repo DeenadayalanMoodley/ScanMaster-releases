@@ -2277,7 +2277,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
 - SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress
 - TableDialog - two sequential generic prompts instead of one combined dialog (minor)
-- UpdateDialog - sequential message boxes, no remind-later/ignore-version persistence, no rendered release notes, no progress bar
+- ~~UpdateDialog - sequential message boxes, no remind-later/ignore-version persistence, no rendered release notes, no progress bar~~ **DONE** - real dialog with Update Now/Remind Later/Ignore This Version choices (persisted), rendered notes, real progress bar during download - live-verified against the real GitHub releases API (see writeup below)
 - ~~WordCountDialog - hardcodes page count to 1 instead of the real multi-tab page count~~ **DONE**
 
 ## Real cross-dialog bug found + fixed while building Sort Lines (2026-08-17)
@@ -2653,6 +2653,64 @@ actually running. Fixed by gating the Cancel handler on the same
 a multi-file addon (Piper Neural TTS): started install, cancelled quickly,
 confirmed the detail text correctly settled on "Install of Piper Neural
 TTS cancelled." with no stale text and Install correctly re-enabled.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
+clippy -p scanmaster-app --all-targets` all clean. Staged via
+`build-release-rust.ps1`.
+
+## UpdateDialog: first real Tier 3 item (2026-08-17)
+
+Real port of C#'s `UpdateDialog`. The old `Help > Check for Updates` ran
+its ENTIRE flow - network check, "update available?" prompt, AND the
+actual download/install - on a background thread using sequential
+blocking `MessageBoxW` calls: raw JSON release notes dumped into a
+message box, no way to remind-later or ignore a specific version
+(matching C#'s persisted `update.last_check_utc`/`update.ignored_version`
+keys), and `update_installer::run`'s real `progress: &mut impl FnMut(f64)`
+callback was passed a no-op closure - no progress bar ever shown during
+a real multi-hundred-MB download.
+
+New `dialogs/update.rs`: the network check still runs on a background
+thread (unavoidable, it's a blocking HTTP call), but now only posts its
+result back to the UI thread via a new `WM_APP_UPDATE_CHECK_DONE`
+message (same cross-thread pattern as every other background-thread
+dialog this session) - the real dialog itself, with version comparison,
+lightly-rendered notes (bullets/headers turned into readable plain text,
+matching `help.rs`'s established `strip_html`-style approach - a native
+`EDIT` control can't do real bold/headers), and three real choices
+(Update Now / Remind Me Later / Ignore This Version), is created on the
+UI thread. Ignore/Remind Later persist to the exact same preference keys
+C#'s `UpdateChecker.IgnoreVersion`/`MarkChecked` use. Update Now runs the
+real download on a background thread with a real `msctls_progress32` bar
+driven by the previously-discarded progress callback.
+
+**Live-verified against the real GitHub releases API**, not a mock:
+launched the staged release build, triggered Help > Check for Updates,
+confirmed a real "Update Available" dialog opened showing genuine version
+comparison (`v0.0.1` -> `v2.21.6`, the real latest tag on the actual
+mirror repo) and real rendered release notes (bullets converted, not raw
+JSON). Selected "Ignore This Version", clicked OK, confirmed no crash.
+Re-launched, re-checked, selected the default "Update Now", confirmed the
+real download started on a background thread with the dialog staying
+responsive (`IsHungAppWindow` false) and the progress bar genuinely
+advancing (1 -> 20 over ~5 real seconds against the real download).
+**Deliberately killed the process before the download completed** - this
+would have gone on to actually rename/replace files via
+`update_installer::run`'s real file hand-off, which is not something to
+let run to completion against a live dev checkout mid-build; confirmed
+via `git status` afterward that no files were touched (killed well
+before the 100%-then-swap phase).
+
+**NOT built this round**: mid-download Cancel (C#'s own `CancelButton`
+doesn't really stop an in-flight download either - it just closes the
+window, leaving the task orphaned - so this isn't a regression, but a
+real Cancel-that-actually-stops button would be a genuine improvement
+over both versions, not attempted here). Also not attempted: the C#
+dialog's `ConfirmDirtyDocumentsForClose` flow (prompting to save unsaved
+tabs before an update hands off and exits) - this dialog's "Update Now"
+downloads and installs but does not auto-exit the app afterward, instead
+telling the user to restart manually, which sidesteps that problem at
+the cost of an extra manual step C# doesn't require.
 
 `cargo build --workspace`/`cargo test --workspace` (331/331)/`cargo
 clippy -p scanmaster-app --all-targets` all clean. Staged via

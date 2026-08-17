@@ -1977,7 +1977,8 @@ fn run_app(
                 || dialogs::sort_lines::route_sort_lines_is_dialog_message(&msg)
                 || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg)
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
-                || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg);
+                || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
+                || dialogs::update::route_update_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()
@@ -3391,6 +3392,12 @@ static PENDING_PDF_IMPORT: std::sync::Mutex<Option<(scanmaster_core::Document, s
 /// RICHEDIT50W child window, so it must run on the UI thread, not the
 /// background import thread.
 const WM_APP_PDF_IMPORT_DONE: u32 = 0x8005;
+/// Custom window message posted once `do_check_updates`'s background
+/// network check finishes - the real `dialogs::update` dialog (or a
+/// simple `MessageBoxW` for the up-to-date/failed cases) must be created
+/// on the UI thread, same reasoning as every other `WM_APP_*` message here.
+const WM_APP_UPDATE_CHECK_DONE: u32 = 0x8006;
+static PENDING_UPDATE_CHECK: std::sync::Mutex<Option<update_checker::CheckResult>> = std::sync::Mutex::new(None);
 
 /// Called from `dialogs::pdf_import`'s background thread once a PDF import
 /// (text or OCR) finishes successfully - queues the result and posts
@@ -4725,101 +4732,26 @@ fn do_batch_audio(hwnd: HWND) {
 
 // --- Check for Updates ---
 
+/// Real gap fixed here: this used to run the whole flow - network check,
+/// "update available?" prompt, AND the actual download/install - on the
+/// background thread itself, using sequential blocking `MessageBoxW`
+/// calls with no remind-later/ignore-version persistence, no rendered
+/// release notes, and no progress bar during install (`update_installer::
+/// run`'s real progress callback was passed a no-op closure). The network
+/// check still runs on a background thread (unavoidable - it's a blocking
+/// HTTP call), but now only posts its result back to the UI thread, which
+/// opens the real `dialogs::update` dialog (or a simple message box for
+/// the up-to-date/failed cases, which don't need more than that).
 fn do_check_updates(hwnd: HWND) {
     let current = update_checker::SimpleVersion { major: 0, minor: 0, build: 1, revision: 0 };
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let result = update_checker::check_result(&current, "ScanMaster-Rust/0.0.1");
-        match &result.info {
-            Some(info) => {
-                let msg = format!(
-                    "An update is available!\n\nLatest version: {}\n\n{}\n\nWould you like to download and install it now?",
-                    info.tag_name, info.notes
-                );
-                let title = to_wide("Update Available");
-                let body = to_wide(&msg);
-                let response = unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                        Some(HWND(hwnd_raw as *mut _)),
-                        windows::core::PCWSTR(body.as_ptr()),
-                        windows::core::PCWSTR(title.as_ptr()),
-                        windows::Win32::UI::WindowsAndMessaging::MB_YESNO | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
-                    )
-                };
-                if response == windows::Win32::UI::WindowsAndMessaging::IDYES {
-                    // Download and install the update
-                    let paths = app_paths::AppPaths::resolve().ok();
-                    let home_dir = paths.as_ref().map(|p| p.home_directory.clone()).unwrap_or_else(|| {
-                        std::env::current_exe()
-                            .ok()
-                            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                            .unwrap_or_else(|| std::path::PathBuf::from("."))
-                    });
-                    let is_portable = paths.map(|p| p.is_portable).unwrap_or(false);
-                    let install_info = update_installer::UpdateInstallInfo {
-                        installer_url: info.installer_url.clone(),
-                        zip_url: info.zip_url.clone(),
-                        version: info.tag_name.clone(),
-                    };
-                    match update_installer::run(
-                        &install_info,
-                        &home_dir,
-                        is_portable,
-                        "ScanMaster-Rust/0.0.1",
-                        &mut |_progress| {},
-                    ) {
-                        Ok(_) => {
-                            let done_title = to_wide("Update Complete");
-                            let done_body = to_wide("The update has been downloaded and installed. Please restart ScanMaster.");
-                            unsafe {
-                                let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                                    Some(HWND(hwnd_raw as *mut _)),
-                                    windows::core::PCWSTR(done_body.as_ptr()),
-                                    windows::core::PCWSTR(done_title.as_ptr()),
-                                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            let err_title = to_wide("Update Failed");
-                            let err_body = to_wide(&format!("Failed to install update: {e}"));
-                            unsafe {
-                                let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                                    Some(HWND(hwnd_raw as *mut _)),
-                                    windows::core::PCWSTR(err_body.as_ptr()),
-                                    windows::core::PCWSTR(err_title.as_ptr()),
-                                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            None if result.status == update_checker::CheckStatus::UpToDate => {
-                let title = to_wide("Check for Updates");
-                let body = to_wide("You are running the latest version.");
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                        Some(HWND(hwnd_raw as *mut _)),
-                        windows::core::PCWSTR(body.as_ptr()),
-                        windows::core::PCWSTR(title.as_ptr()),
-                        windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
-                    );
-                }
-            }
-            None => {
-                let msg = format!("Update check failed: {}", result.error.unwrap_or_default());
-                let title = to_wide("Check for Updates");
-                let body = to_wide(&msg);
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                        Some(HWND(hwnd_raw as *mut _)),
-                        windows::core::PCWSTR(body.as_ptr()),
-                        windows::core::PCWSTR(title.as_ptr()),
-                        windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
-                    );
-                }
-            }
+        *PENDING_UPDATE_CHECK.lock().unwrap() = Some(result);
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(hwnd_raw as *mut _)), WM_APP_UPDATE_CHECK_DONE, WPARAM(0), LPARAM(0),
+            );
         }
     });
     println!("[scanmaster-app] Help > Check for Updates - checking in background...");
@@ -6224,6 +6156,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if let Some(text) = PENDING_INSERT_TEXT.lock().unwrap().take() {
                     if let Some(bridge) = richedit_bridge_clone() {
                         bridge.insert_text_at_caret(&text);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_APP_UPDATE_CHECK_DONE => {
+                if let Some(result) = PENDING_UPDATE_CHECK.lock().unwrap().take() {
+                    let current = update_checker::SimpleVersion { major: 0, minor: 0, build: 1, revision: 0 };
+                    match result.info {
+                        Some(info) => {
+                            dialogs::update::show_update_dialog(hwnd, &current, info);
+                        }
+                        None if result.status == update_checker::CheckStatus::UpToDate => {
+                            dialogs::update::mark_checked();
+                            let _ = show_message_box(hwnd, "You are running the latest version.", "Check for Updates");
+                        }
+                        None => {
+                            let _ = show_message_box(hwnd, &format!("Update check failed: {}", result.error.unwrap_or_default()), "Check for Updates");
+                        }
                     }
                 }
                 LRESULT(0)
