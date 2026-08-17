@@ -4877,6 +4877,58 @@ fn do_print(hwnd: HWND) {
 
 // ── Insert features ──
 
+/// Real port of C#'s `MainWindow.ShowInsertObject` - real gap fixed:
+/// `Insert > Object` previously just inserted a hardcoded `"[Object]"`
+/// text placeholder with no dialog at all. Image files get genuinely
+/// embedded via `insert_image_at_caret`; other files get their text
+/// content inserted; the 4 special elements mirror C#'s own `switch`
+/// exactly, including the documented "hr" approximation (a plain-text
+/// Unicode box-drawing rule, not a real bordered paragraph).
+fn do_insert_object(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let Some(choice) = dialogs::insert_object::show_insert_object_dialog(hwnd) else {
+        println!("[scanmaster-app] Insert > Object cancelled");
+        return;
+    };
+    match choice {
+        dialogs::insert_object::InsertObjectChoice::File { path, link: _ } => {
+            // `link` (embed vs. link) has no real effect here yet - this
+            // port always reads and inserts the file's actual content
+            // (embed), matching C#'s own `LinkToFile` field which it
+            // likewise stores but never acts on differently at insert
+            // time in `ShowInsertObject` (both branches read the bytes
+            // regardless of `LinkToFile`'s value).
+            let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif") {
+                match std::fs::read(&path) {
+                    Ok(bytes) => bridge.insert_image_at_caret(&bytes, None, None, None),
+                    Err(e) => { let _ = show_message_box(hwnd, &format!("Cannot read image: {e}"), "Insert Object"); }
+                }
+            } else {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => bridge.insert_text_at_caret(&text),
+                    Err(e) => { let _ = show_message_box(hwnd, &format!("Cannot read file: {e}"), "Insert Object"); }
+                }
+            }
+        }
+        dialogs::insert_object::InsertObjectChoice::Special(tag) => match tag.as_str() {
+            "hr" => bridge.insert_text_at_caret(&format!("\r{}\r", "\u{2500}".repeat(40))),
+            // Matches the existing `do_insert_datetime`'s own real
+            // `chrono::Local::now()` formatting rather than duplicating a
+            // second date/time formatter.
+            "datetime" => bridge.insert_text_at_caret(&chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
+            "pagenum" => bridge.insert_text_at_caret("[Page #]"),
+            "filename" => {
+                let name = with_active_tab(|t| t.file_path.clone()).flatten()
+                    .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| "(untitled)".to_string());
+                bridge.insert_text_at_caret(&name);
+            }
+            _ => {}
+        },
+    }
+}
+
 /// Insert a table of contents based on heading structure.
 fn do_insert_toc(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
@@ -5491,12 +5543,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 bridge.insert_text_at_caret("[Equation]");
             }
         }
-        ID_INSERT_OBJECT => {
-            // Insert object — insert a placeholder
-            if let Some(bridge) = richedit_bridge_clone() {
-                bridge.insert_text_at_caret("[Object]");
-            }
-        }
+        ID_INSERT_OBJECT => do_insert_object(hwnd),
         ID_INSERT_ENDNOTE => {
             // Insert endnote reference — same pattern as footnote
             if let Some(bridge) = richedit_bridge_clone() {

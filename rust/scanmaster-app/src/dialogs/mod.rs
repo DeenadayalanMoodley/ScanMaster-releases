@@ -31,6 +31,7 @@ pub mod grammar;
 pub mod heading_lint;
 pub mod help;
 pub mod hyperlink;
+pub mod insert_object;
 pub mod key_capture;
 pub mod language;
 pub mod keyboard_manager;

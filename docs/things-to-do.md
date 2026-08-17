@@ -2869,3 +2869,62 @@ error path.
 `cargo clippy -p scanmaster-app --all-targets` all clean (same
 pre-existing style-lint patterns as other dialogs in this file, no new
 warnings). Staged via `build-release-rust.ps1`.
+
+## Insert Object dialog: real port, plus an assessed-and-skipped SplashScreen (2026-08-18)
+
+**`Insert > Object` previously just inserted a hardcoded `"[Object]"`
+text placeholder** with no dialog at all. Built a real port of C#'s
+`InsertObjectDialog` + `MainWindow.ShowInsertObject`:
+
+- New `dialogs::insert_object` — a real file-path edit box + Browse
+  button (real `GetOpenFileNameW`, same image/text/all-files filter
+  groups as C#), a Link checkbox, and a 4-item special-element `ListBox`
+  (Horizontal Rule / Date and Time / Page Number / File Name), matching
+  C#'s `ListBoxItem.Tag` strings exactly so `main.rs`'s dispatch mirrors
+  `MainWindow.ShowInsertObject`'s own `switch` arm-for-arm — including
+  its documented "hr" approximation (a plain-text Unicode box-drawing
+  rule, not a real bordered paragraph, since neither app's TOM/RichEdit
+  layer has ever had its paragraph-border API verified).
+- New `main.rs::do_insert_object`: image files (`.png/.jpg/.jpeg/.bmp/.gif`)
+  get genuinely embedded via `insert_image_at_caret`; other files get
+  their real text content read and inserted; "Date and Time" reuses the
+  existing `do_insert_datetime`'s own `chrono::Local::now()` formatter
+  instead of duplicating a second one; "File Name" reads the active
+  tab's real `file_path`, not a stale global.
+- **Noted, not silently different**: C#'s `LinkToFile` checkbox is
+  stored on the dialog result but never actually changes *how* C#
+  inserts the file at the call site either (both branches always read
+  and use the file's bytes/text regardless of its value) — this port's
+  `link` field carries the same real inertness, not a missing feature.
+
+**Live-verified** all three real paths in one session, not just
+code-reviewed: opened the dialog via the real `Insert > Object` menu
+command, selected "Date and Time" and clicked Insert — confirmed via
+RichEdit's own `WM_GETTEXT` that a real current timestamp
+(`2026-08-18 00:13`) landed in the document; reopened, selected
+"Horizontal Rule" — confirmed the real 40-character box-drawing rule
+was appended; reopened, browsed to a real `.txt` file on disk and
+clicked Insert — confirmed the file's actual text content
+("Content from an inserted file.") was appended, giving a final
+document with all three real insertions composited in order.
+
+**Assessed and deliberately not built this round: SplashScreen.**
+Read C#'s `SplashScreen.xaml.cs` (14 lines) and its `App.xaml.cs` call
+site — its entire purpose is masking WPF's real JIT/assembly-load
+startup delay with staged `Task.Delay(80)` calls between status
+updates. This Rust port's native binary has no equivalent startup cost
+to hide (the main window is already created and shown synchronously,
+near-instantly, in `main()` today) — building a splash screen here
+would mean either adding fake delays purely to make something appear
+that has nothing real to report progress on (dishonest, and would
+make the app feel slower than it actually is), or a real but
+functionally pointless borderless popup that flashes and vanishes
+before a human could read it. Logged as a conscious "no real gap to
+port" decision rather than silently skipped, in case a future genuine
+Rust-side startup cost (e.g. a slow model/addon load) makes a real
+splash worth revisiting.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (same
+pre-existing style-lint patterns, no new warnings). Staged via
+`build-release-rust.ps1`.
