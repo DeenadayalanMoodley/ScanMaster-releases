@@ -2234,7 +2234,7 @@ interrupted, resume from whatever's still unmarked.
 Menu-level stubs (real menu item exists, handler is a no-op/println):
 - View > Continuous, Text Only/Image Only/Both, Browse Mode - stubs (blocked on page-image sidebar, not yet built)
 - View > Formatting Toolbar, Page Sidebar toggles - stubs (same blocker)
-- Edit > Paste Special - falls back to plain paste, no format choice
+- ~~Edit > Paste Special - falls back to plain paste, no format choice~~ **DONE** - real per-format clipboard detection + choice (see writeup below)
 - Insert > Equation/Object - literal placeholder text, not real
 - Insert > Header and Footer - message-box stub
 - ~~Format > Language - hardcoded to English-US, no picker~~ **DONE** - real `LanguageDialog` (`dialogs/language.rs`), genuine `EnumSystemLocalesEx` enumeration (927 real locales, live-verified), live filter-as-you-type
@@ -2268,7 +2268,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~BulletsNumberingDialog - collapses both list types to one style stand-in, ignores bullet-char/number-style choice~~ **DONE** - real `ITextPara::SetListType` via new `set_selection_list_type`; bullet-char sub-style is a genuine TOM limitation (flagged in code), number style (Arabic/lc/UC letter) is real and distinguishable
 - BatchDocumentConvertDialog - generic file-picker + typed-extension prompt instead of a real dialog (file list, output folder, format combo, progress)
 - ~~ManageBookmarksDialog - read-only message box, no delete/delete-all~~ **DONE**
-- PageReorderDialog - two numeric prompts instead of a real reorderable list
+- ~~PageReorderDialog - two numeric prompts instead of a real reorderable list~~ **DONE** - real listbox + Move Up/Down, deferred-until-OK (Cancel discards). Building this surfaced 3 more real, serious, pre-existing bugs - see writeup below
 - PageSetupDialog - only margins via common dialog, never actually applied/persisted (paper size/orientation/gutter/facing-pages all missing)
 - PluginManagerDialog - install runs synchronously, no progress bar/cancel
 - SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders
@@ -2385,3 +2385,85 @@ live-binding gap already tracked separately), ParagraphDialog,
 PdfImportDialog, PdfProgressDialog, ReleaseNotesDialog, StylesDialog,
 SymbolDialog, TabsDialog, SpellCheckDialog, SpeechSettingsDialog (Document
 Elements tab + audio-device-selector gaps already tracked separately).
+
+## Paste Special + Page Reorder: 4 real, serious, pre-existing bugs found (2026-08-17)
+
+Building real dialogs for these two remaining Tier 2 gaps surfaced four
+independent bugs already living in the codebase, ranging from "silently
+wrong" to "the app appears to hang." All four confirmed live, all four
+fixed and re-verified live afterward.
+
+**1. `show_input_dialog` (shared by Go to Page, Reorder Pages' old
+two-prompt version, Select Page Range, and now Paste Special) created its
+dialog window without `WS_VISIBLE` and never called `ShowWindow(SW_SHOW)`.**
+Every feature using this shared helper opened a genuinely invisible,
+modally-blocking dialog - confirmed live via `IsWindowVisible` returning
+false on both "Go to Page" and "Paste Special" while the modal message
+loop was actively blocking the whole app. From the user's perspective this
+looked exactly like a hang: no visible window, no way to dismiss it except
+blind Escape or blind Enter. Fixed with `WS_VISIBLE` in the creation style
+plus an explicit `ShowWindow` call. Live-verified: `IsWindowVisible` now
+true, edit box correctly pre-filled, OK/Cancel both respond.
+
+**2. `page_manager::move_page` never actually swapped page content.** It
+replaced each page's range with ITS OWN content (`second_start..second_end`
+got `second_content`, `first_start..first_end` got `first_content`) - a
+silent no-op disguised as a swap. Confirmed live: the Reorder Pages
+dialog's listbox order changed correctly, but the real document never did.
+First fix attempt (a naive cross-assignment swap of the two ranges) looked
+correct on paper but was ALSO wrong once real-NVDA-style live testing
+exposed bug #3 below.
+
+**3. Page boundaries use a LEADING page-break marker, not a trailing one -
+`move_page`'s naive content swap didn't account for this and produced
+corrupted documents (a leading `\f` where page 0 shouldn't have one, and a
+missing separator between two pages that got concatenated together).**
+`get_page_boundary_offsets()[i]` is the position of the `\f` character that
+STARTS page `i`, for every page except page 0 (which has no marker before
+it - there's no prior page to break from). A page's own byte range
+therefore looks like `[\f]content` for every page but the first. Fixed by
+rewriting `move_page` to extract each page's TRUE content (stripping its
+own leading marker, except page 0 which never has one) and rebuild each
+destination slot with a marker present unless landing at page 0.
+Hand-verified against a live 3-page swap and it matched exactly; see the
+`move_page` doc comment for the worked example.
+
+**4. `page_break_offsets: RefCell<Vec<i32>>` - the cache backing page
+boundaries for `get_page_boundary_offsets`, UIA page-break-range queries,
+AND `extract_pages` (used when saving/exporting) - went stale the instant
+any earlier page's content length changed a page move, copy, or delete.**
+This is a broader-impact bug than #2/#3 alone: even with `move_page` fully
+fixed, the cached offsets would still drift out of sync with the real `\f`
+positions in the document after any such operation, corrupting page
+boundaries for navigation, UIA queries, AND saved/exported files. Fixed by
+replacing the cache with `scan_page_break_offsets()`, which scans the live
+document text for `\f` characters fresh on every call - there is nothing
+left to keep in sync. Two coordinate spaces needed separate handling:
+`get_page_boundary_offsets`/`page_break_range_at`/`snap_range_to_page_break`
+use `encode_utf16` positions (matching TOM's `Range` coordinate space);
+`extract_pages` needed `char_indices` (Rust `String` byte offsets) instead,
+since it slices its own already-fetched `full_text` `String` directly -
+conflating the two spaces would have introduced the same class of bug
+`emit_block_at` has (tracked separately, still open).
+
+**Verified live end-to-end**, not just by inspection: launched the staged
+release build, typed 3 real pages via the app's own "Insert Page After"
+command (not raw text injection - exercises the real
+`insert_page_break_at_caret` path), opened Reorder Pages, confirmed all 3
+real page labels/content, moved page 1 down, clicked OK, and confirmed the
+REAL DOCUMENT (not just the dialog's listbox) now reads
+`Beta content\fAlpha content\fGamma content` - reopened the dialog
+afterward and confirmed the boundaries stayed self-consistent (3 pages,
+correct labels). Paste Special: confirmed the dialog is genuinely visible,
+confirmed real per-format clipboard detection (only "Plain Text" listed
+when only text is on the clipboard), confirmed choosing it actually
+inserts the real clipboard text into the real document (not just closing
+silently) - the first attempt to verify this looked like a false negative
+because of stdout buffering delaying the debug print by one action, not an
+actual functional failure; the real document content was checked directly
+and confirmed correct.
+
+`cargo build --workspace`/`cargo test --workspace` (331/331, the two
+known-flaky `raw.githubusercontent.com` network tests aside)/`cargo
+clippy -p scanmaster-app --all-targets` all clean throughout. Staged via
+`build-release-rust.ps1`.

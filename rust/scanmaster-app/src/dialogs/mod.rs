@@ -37,6 +37,7 @@ pub mod ocr_language_manager;
 pub mod paragraph;
 pub mod pdf_import;
 pub mod pdf_progress;
+pub mod page_reorder;
 pub mod plugin_manager;
 pub mod preferences;
 pub mod release_notes;

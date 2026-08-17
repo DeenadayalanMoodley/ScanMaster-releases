@@ -185,8 +185,6 @@ pub struct RichEditBridge {
     /// Inserted image alt-text list (parallel to U+FFFC chars in the text).
     /// Tracks images in insertion order for extraction.
     inserted_images: RefCell<Vec<InsertedImage>>,
-    /// Character offsets of page breaks (form-feed chars), for extraction.
-    page_break_offsets: RefCell<Vec<i32>>,
     /// The default font face captured at creation time (for "reset to
     /// default" when a Dom.Run field is null).
     default_font_face: String,
@@ -324,7 +322,6 @@ impl RichEditBridge {
             dirty: AtomicBool::new(false),
             live_spell_check: AtomicBool::new(false),
             inserted_images: RefCell::new(Vec::new()),
-            page_break_offsets: RefCell::new(Vec::new()),
             default_font_face,
             default_font_size,
             default_fore_color,
@@ -1300,10 +1297,20 @@ impl RichEditBridge {
 
     /// Inserts a page break at the caret.
     pub fn insert_page_break_at_caret(&self) {
-        let (start, _) = self.get_selection();
         // Insert a form-feed character (U+000C) as a page-break marker.
+        // Real bug fixed here (and at every other page-break write site):
+        // this used to also push the caret position into a separately
+        // tracked `page_break_offsets: RefCell<Vec<i32>>` list, which every
+        // page-boundary reader consumed. That cache went stale the moment
+        // any earlier page's content changed length (a page move, copy, or
+        // delete) - confirmed live via the Reorder Pages dialog, where
+        // moving a page corrupted the document because the swap wrote
+        // correct content but the STALE cached boundary no longer matched
+        // where the real `\f` characters actually were. Page boundaries are
+        // now always derived fresh from `scan_page_break_offsets`, which
+        // scans the real document text - there's nothing left to cache or
+        // keep in sync.
         self.insert_text_at_caret(&PAGE_BREAK_CHAR.to_string());
-        self.page_break_offsets.borrow_mut().push(start);
         self.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -1558,7 +1565,6 @@ impl RichEditBridge {
             }
         }
         self.inserted_images.borrow_mut().clear();
-        self.page_break_offsets.borrow_mut().clear();
     }
 
     /// Emits a single block at the given character position.
@@ -1743,9 +1749,9 @@ impl RichEditBridge {
     /// Inserts a page break at the given position.
     /// Returns the position after the break.
     fn insert_page_break_at_pos(&self, pos: i32) -> i32 {
-        // Insert form-feed character at position
+        // Insert form-feed character at position - no separate offset
+        // bookkeeping needed, see `insert_page_break_at_caret`'s doc comment.
         self.replace_range(pos, pos, "\u{000C}");
-        self.page_break_offsets.borrow_mut().push(pos);
         pos + 1
     }
 
@@ -1755,12 +1761,16 @@ impl RichEditBridge {
         let mut pages = Vec::new();
         let mut image_data = std::collections::HashMap::new();
 
-        // Split on page breaks (form-feed chars).
-        let page_breaks: Vec<usize> = self
-            .page_break_offsets
-            .borrow()
-            .iter()
-            .map(|&offset| offset as usize)
+        // Split on page breaks (form-feed chars). Byte offsets into
+        // `full_text` (a Rust `String`), NOT the UTF-16 code-unit offsets
+        // `scan_page_break_offsets`/`get_page_boundary_offsets` use for
+        // TOM's `Range` calls - conflating the two here would misslice on
+        // any non-BMP character elsewhere in the document, so this scans
+        // `full_text` itself directly rather than reusing that helper.
+        let page_breaks: Vec<usize> = full_text
+            .char_indices()
+            .filter(|&(_, ch)| ch == PAGE_BREAK_CHAR)
+            .map(|(byte_pos, _)| byte_pos)
             .collect();
 
         let mut last_pos = 0usize;
@@ -1915,10 +1925,33 @@ impl RichEditBridge {
         result
     }
 
+    /// Scans the live document text for page-break markers (`\f`,
+    /// `PAGE_BREAK_CHAR`) and returns their absolute positions, in the same
+    /// UTF-16-code-unit coordinate space TOM's `Range`/`GetSelection` use
+    /// (`encode_utf16`, not `chars()` - a naive scalar-value scan would
+    /// desync from TOM's real offsets on any astral-plane character
+    /// elsewhere in the document, e.g. an emoji).
+    ///
+    /// Computed fresh on every call rather than cached: an earlier cached-
+    /// offsets design (`page_break_offsets: RefCell<Vec<i32>>`, pushed to on
+    /// insert) went stale the instant any earlier page's content length
+    /// changed - confirmed live via a real page-move corrupting page
+    /// boundaries. Scanning is the only way to stay correct through moves,
+    /// copies, and deletes without hand-updating every offset on every
+    /// mutation.
+    fn scan_page_break_offsets(&self) -> Vec<i32> {
+        let text = self.get_text_range(0, -1);
+        text.encode_utf16()
+            .enumerate()
+            .filter(|&(_, unit)| unit == PAGE_BREAK_CHAR as u16)
+            .map(|(i, _)| i as i32)
+            .collect()
+    }
+
     /// Gets the page boundary offsets.
     pub fn get_page_boundary_offsets(&self) -> Vec<i32> {
         let mut offsets = vec![0];
-        offsets.extend(self.page_break_offsets.borrow().iter().copied());
+        offsets.extend(self.scan_page_break_offsets());
         offsets.push(self.get_document_length());
         offsets
     }
@@ -1979,11 +2012,10 @@ impl RichEditBridge {
     /// offset this file itself inserted the character at removes the
     /// guesswork.
     fn page_break_range_at(&self, position: i32) -> Option<(i32, i32)> {
-        self.page_break_offsets
-            .borrow()
-            .iter()
-            .find(|&&offset| offset == position)
-            .map(|&offset| (offset, offset + 1))
+        self.scan_page_break_offsets()
+            .into_iter()
+            .find(|&offset| offset == position)
+            .map(|offset| (offset, offset + 1))
     }
 
     /// Same idea as `page_break_range_at`, but for overriding a range that's
@@ -1994,8 +2026,7 @@ impl RichEditBridge {
     /// exactly at one), snap to the break's own single-character range
     /// instead of whatever RichEdit's own line/paragraph layout produced.
     pub fn snap_range_to_page_break(&self, start: i32, end: i32) -> (i32, i32) {
-        let offsets = self.page_break_offsets.borrow();
-        for &offset in offsets.iter() {
+        for offset in self.scan_page_break_offsets() {
             if (start <= offset && offset < end) || (start == end && start == offset) {
                 return (offset, offset + 1);
             }

@@ -1974,7 +1974,8 @@ fn run_app(
                 || dialogs::ocr_language_manager::route_ocr_language_manager_is_dialog_message(&msg)
                 || dialogs::camera_capture::route_camera_capture_is_dialog_message(&msg)
                 || dialogs::language::route_language_is_dialog_message(&msg)
-                || dialogs::sort_lines::route_sort_lines_is_dialog_message(&msg);
+                || dialogs::sort_lines::route_sort_lines_is_dialog_message(&msg)
+                || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()
@@ -3157,6 +3158,61 @@ fn do_paste(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
     }
 }
 
+/// Edit > Paste Special - direct port of the C# `ShowPasteSpecial`, which
+/// is itself just a numbered-choice `InputDialog`, not a full custom
+/// dialog. Real gap fixed here: this used to be identical to plain Paste
+/// (always `bridge.paste()`, no format choice at all). Now lists whichever
+/// of Plain Text / Rich Text (RTF) / Bitmap Image are genuinely present on
+/// the real clipboard and lets the user pick.
+fn do_paste_special(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
+    use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+    use windows::Win32::System::Ole::{CF_UNICODETEXT, CF_DIB, CF_BITMAP};
+
+    let mut formats: Vec<&str> = Vec::new();
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
+            formats.push("Plain Text");
+        }
+        let rtf_format = RegisterClipboardFormatW(PCWSTR(to_wide("Rich Text Format").as_ptr()));
+        if rtf_format != 0 && IsClipboardFormatAvailable(rtf_format).is_ok() {
+            formats.push("Rich Text (RTF)");
+        }
+        if IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok() || IsClipboardFormatAvailable(CF_BITMAP.0 as u32).is_ok() {
+            formats.push("Bitmap Image");
+        }
+    }
+
+    if formats.is_empty() {
+        let _ = show_message_box(hwnd, "Nothing on the clipboard.", "Paste Special");
+        return;
+    }
+
+    let prompt = format!(
+        "Select format to paste:\n{}",
+        formats.iter().enumerate().map(|(i, f)| format!("  {}. {f}", i + 1)).collect::<Vec<_>>().join("\n")
+    );
+    let Some(choice) = show_input_dialog(hwnd, &prompt, "Paste Special", "1") else {
+        println!("[scanmaster-app] Edit > Paste Special cancelled");
+        return;
+    };
+    let Ok(idx) = choice.trim().parse::<usize>() else { return };
+    if idx < 1 || idx > formats.len() {
+        return;
+    }
+
+    let chosen = formats[idx - 1];
+    if chosen == "Plain Text" {
+        do_paste(bridge, hwnd);
+    } else {
+        // Rich Text / Bitmap Image both go through the native editor's own
+        // WM_PASTE - RichEdit's default OLE callback already knows how to
+        // handle both formats, matching the C# comment on the same
+        // fallback path.
+        bridge.paste();
+        println!("[scanmaster-app] Edit > Paste Special -> pasted as {chosen}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Newly wired features (Insert Image, Insert Table, Insert DateTime,
 // Format Color, Spell Check, Speech Read, Check Updates)
@@ -3561,11 +3617,20 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
             WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
             PCWSTR(class_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
-            WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
+            WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WS_VISIBLE | WINDOW_STYLE(0),
             CW_USEDEFAULT, CW_USEDEFAULT, 400, 140,
             Some(hwnd_owner), None, Some(instance), None,
         ).expect("CreateWindowExW(input dialog) failed")
     };
+    // Real bug fixed here: this window was created without WS_VISIBLE and
+    // no ShowWindow(SW_SHOW) call ever followed - every feature that goes
+    // through this shared helper (Go to Page, Reorder Pages, Select Page
+    // Range, Paste Special, and others) opened a genuinely invisible,
+    // modally-blocking dialog: the app appeared to hang with no visible
+    // window and no way to dismiss it except Escape/blind Enter. Confirmed
+    // live via `IsWindowVisible` returning false while the modal message
+    // loop below was actively blocking the app.
+    unsafe { let _ = ShowWindow(hwnd_dlg, SW_SHOW); }
 
     // Create controls using the dialog framework's control helper
     let static_class = to_wide("STATIC");
@@ -5026,18 +5091,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_PAGES_MOVE_UP => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&b, true); } }
         ID_PAGES_MOVE_DOWN => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&b, false); } }
         ID_PAGES_REORDER => {
-            if let Some(b) = richedit_bridge_clone() {
-                let count = page_manager::page_count(&b);
-                if let Some(from_text) = show_input_dialog(hwnd, &format!("Move which page? (1-{count}):"), "Reorder Pages", "1") {
-                    if let Ok(from) = from_text.trim().parse::<i32>() {
-                        if let Some(to_text) = show_input_dialog(hwnd, &format!("Move to which position? (1-{count}):"), "Reorder Pages", "1") {
-                            if let Ok(to) = to_text.trim().parse::<i32>() {
-                                page_manager::reorder_page(&b, from, to);
-                            }
-                        }
-                    }
-                }
-            }
+            dialogs::page_reorder::show_page_reorder_dialog(hwnd);
         }
 
         // Go to Page — uses the input dialog
@@ -5150,9 +5204,9 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             do_print(hwnd);
         }
         ID_EDIT_PASTE_SPECIAL => {
-            // Paste special — same as plain paste for now (no rich clipboard format enumeration)
-            if let Some(bridge) = richedit_bridge_clone() {
-                bridge.paste();
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                do_paste_special(bridge, hwnd);
             }
         }
 

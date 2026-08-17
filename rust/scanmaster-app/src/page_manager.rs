@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use windows::Win32::Foundation::HWND;
 
-use crate::richedit_bridge::RichEditBridge;
+use crate::richedit_bridge::{RichEditBridge, PAGE_BREAK_CHAR};
 
 // -----------------------------------------------------------------------
 // Page state
@@ -196,6 +196,18 @@ pub(crate) fn delete_page(bridge: &Arc<RichEditBridge>) {
 }
 
 /// Move the current page up or down. Direct port of C# `PageMove`.
+///
+/// Real bug fixed here (found live via the Reorder Pages dialog - the
+/// listbox order changed but the real document never did): page
+/// boundaries use a LEADING page-break marker - `get_page_boundary_offsets`
+/// returns `offsets[i]` as the position of the `\f` character that STARTS
+/// page `i`, for every page except page 0 (which has no marker before it,
+/// there being no prior page to break from). A page's own range therefore
+/// looks like `[\f]content` for every page but the first, which is just
+/// `content`. A naive whole-range content swap silently drags each page's
+/// leading marker along with it into the wrong slot - the marker needs to
+/// track the DESTINATION slot's index (present unless landing at page 0),
+/// not the source page's original marker.
 pub(crate) fn move_page(bridge: &Arc<RichEditBridge>, up: bool) {
     let count = page_count(bridge);
     if count <= 1 { return; }
@@ -205,26 +217,34 @@ pub(crate) fn move_page(bridge: &Arc<RichEditBridge>, up: bool) {
     if up && cur == 0 { return; }
     if !up && cur == count - 1 { return; }
 
-    let cur_start = offsets.get(cur as usize).copied().unwrap_or(0);
-    let cur_end = offsets.get((cur + 1) as usize).copied().unwrap_or_else(|| bridge.get_document_length());
-    let cur_content = bridge.get_text_range(cur_start, cur_end);
-
     let swap_idx = if up { cur - 1 } else { cur + 1 };
-    let swap_start = offsets.get(swap_idx as usize).copied().unwrap_or(0);
-    let swap_end = offsets.get((swap_idx + 1) as usize).copied().unwrap_or_else(|| bridge.get_document_length());
-    let swap_content = bridge.get_text_range(swap_start, swap_end);
+    // p is always the earlier (lower-index) of the two adjacent pages,
+    // q the later one - regardless of which direction "cur" is moving.
+    let (p_idx, q_idx) = if cur < swap_idx { (cur, swap_idx) } else { (swap_idx, cur) };
 
-    // Swap the two pages' content
-    let (first_start, first_end, first_content, second_start, second_end, second_content) =
-        if up {
-            (swap_start, swap_end, swap_content, cur_start, cur_end, cur_content)
-        } else {
-            (cur_start, cur_end, cur_content, swap_start, swap_end, swap_content)
-        };
+    let p_start = offsets.get(p_idx as usize).copied().unwrap_or(0);
+    let p_end = offsets.get((p_idx + 1) as usize).copied().unwrap_or_else(|| bridge.get_document_length());
+    let q_start = offsets.get(q_idx as usize).copied().unwrap_or(0);
+    let q_end = offsets.get((q_idx + 1) as usize).copied().unwrap_or_else(|| bridge.get_document_length());
 
-    // Replace second page first (to avoid offset invalidation)
-    bridge.replace_range(second_start, second_end, &second_content);
-    bridge.replace_range(first_start, first_end, &first_content);
+    // Extract each page's TRUE content, stripping its own leading marker
+    // (page 0 never has one to strip).
+    let p_content = if p_idx == 0 {
+        bridge.get_text_range(p_start, p_end)
+    } else {
+        bridge.get_text_range(p_start + 1, p_end)
+    };
+    // `q_idx == p_idx + 1 >= 1` always, so q always has a leading marker.
+    let q_content = bridge.get_text_range(q_start + 1, q_end);
+
+    // Rebuild each slot for its new occupant, adding a leading marker
+    // unless that slot is now page 0.
+    let new_p_slot = if p_idx == 0 { q_content } else { format!("{PAGE_BREAK_CHAR}{q_content}") };
+    let new_q_slot = format!("{PAGE_BREAK_CHAR}{p_content}");
+
+    // Replace the LATER range first so the EARLIER range's offsets stay valid.
+    bridge.replace_range(q_start, q_end, &new_q_slot);
+    bridge.replace_range(p_start, p_end, &new_p_slot);
 
     // Navigate to the swapped page
     go_to_page(bridge, swap_idx);
