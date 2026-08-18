@@ -3697,6 +3697,52 @@ real RTF files; doc comment on `import_rtf_via_richedit` corrected.
 `cargo build -p scanmaster-app` clean, `cargo test --workspace` clean
 (0 failures, one new test added), `cargo clippy -p scanmaster-app
 --all-targets` at 257 warnings (down from the 286 baseline, no
-regression). Not yet committed as of this writing - large diff (2 new
-`framework.rs` helpers + ~47 dialog files + `scan.rs` layout fixes +
-`main.rs` RTF test/doc-comment fix).
+regression). Committed (`81105d4`).
+
+**Continuing the visual QA sweep found two more real, independent bugs
+beyond Scan** (both committed, `1175b32` and `9b121fe`):
+
+- **Preferences (`dialogs/preferences.rs`) was badly broken**: every
+  page's static labels and group-box titles were created with control
+  ID `0`, so `show_page`'s range-based `GetDlgItem` lookup (which only
+  queried named field IDs) could never find or hide them - every
+  page's labels stayed visible and stacked on top of each other
+  regardless of which category was selected. A live screenshot showed
+  General/Advanced/AI/Appearance text all overlapping simultaneously.
+  Fixed by giving every label/group-box a real, unique ID (`47xx`
+  block) and switching `PAGE_RANGES` (a contiguous-range scheme with
+  no headroom for the newly-ID'd labels) to an explicit per-page
+  `PAGE_IDS` list. **Separately**, the Theme/Toolbar-style radio
+  buttons were completely invisible: `CHECKBOX_STYLE | 0x0008` doesn't
+  produce `BS_AUTORADIOBUTTON` (`0x0009`) since the low-nibble
+  button-type field in `dwStyle` is an enumerated value, not
+  independent flag bits - the OR produced `0x000B` (`BS_OWNERDRAW`),
+  an owner-drawn button with no `WM_DRAWITEM` handler, rendering
+  blank. Both confirmed fixed via before/after screenshots.
+- **Speech Settings (`dialogs/speech_settings.rs`) Rate/Volume
+  sliders were never real trackbars**: created with window class
+  `STATIC` with trackbar style bits (`TBS_HORZ`/`TBS_AUTOTICKS`)
+  applied, which a plain STATIC control has no idea how to interpret -
+  they rendered as blank lines, and every `TBM_SETPOS`/`TBM_GETPOS`
+  call elsewhere in the file was silently a no-op against a control
+  that was never really a trackbar. Not just cosmetic: these controls
+  were completely non-functional. Fixed by using the real
+  `msctls_trackbar32` class (already registered via
+  `InitCommonControlsEx`'s `ICC_BAR_CLASSES`) and explicitly setting
+  the Rate slider's range to `-10..+10` (a trackbar's default range is
+  `0..100`, which would have silently clamped negative rates to 0).
+  Also fixed "Volu&me:" being clipped to "Volum" (too narrow). Confirmed
+  via before/after screenshots showing real, correctly-positioned thumbs.
+
+**A pattern worth naming**: three dialogs screenshotted so far (Scan,
+Preferences, Speech Settings), three real bugs each - none of which
+this session's extensive prior `SendMessage`/`WM_GETTEXT`-based
+"verification" ever caught, because none of it ever actually rendered
+pixels. **Strongly suggests real bugs remain in the ~44 dialogs not
+yet screenshotted**, especially other dialogs with custom
+multi-control layouts, radio-button groups, or trackbars (Font,
+Paragraph, Bullets & Numbering, Borders & Shading, Tabs, Print
+Preview, Split and Convert, Batch Convert, Page Setup, Camera Capture,
+Scanner Diagnostics, Keyboard Manager, Plugin Manager, AI Assistant).
+This sweep is NOT complete - continuing it should be a priority over
+starting new feature work.
