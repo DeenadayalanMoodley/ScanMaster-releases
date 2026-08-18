@@ -1970,6 +1970,7 @@ fn run_app(
                 || dialogs::styles::route_styles_is_dialog_message(&msg)
                 || dialogs::describe_image::route_describe_image_is_dialog_message(&msg)
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
+                || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
                 || dialogs::pdf_import::route_pdf_import_is_dialog_message(&msg)
                 || dialogs::manage_bookmarks::route_manage_bookmarks_is_dialog_message(&msg)
@@ -4543,12 +4544,12 @@ fn do_batch_convert(hwnd: HWND) {
     let _ = show_message_box(hwnd, &summary, "Batch Convert");
 }
 
-/// Split and Convert — real logic (2026-08-16). Was a pure message-box
-/// stub. Splits the active tab's live document at every top-level (level
-/// 1) heading into separate documents, encodes each via
-/// `encode_document_bytes` in the user-chosen target format, and writes
-/// them next to the source file (or the current working directory for an
-/// unsaved document).
+/// Split and Convert — opens `dialogs::split_convert`'s real dialog (all 6
+/// C# `SplitMode` variants via `scanmaster_core::document_splitter`, a
+/// real preview list, a real output-folder picker, and a real
+/// background-threaded write phase with progress/Cancel) rather than the
+/// old inline single-mode/no-preview/no-progress version. See that
+/// module's own doc comment for the full writeup.
 fn do_split_convert(hwnd: HWND) {
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
@@ -4556,107 +4557,25 @@ fn do_split_convert(hwnd: HWND) {
         return;
     };
     let (doc, _images) = bridge.extract_pages();
-    let all_blocks: Vec<scanmaster_core::Block> =
-        doc.pages.iter().flat_map(|p| p.blocks.iter().cloned()).collect();
-    if all_blocks.is_empty() {
+    if doc.pages.iter().all(|p| p.blocks.is_empty()) {
         let _ = show_message_box(hwnd, "Document is empty; nothing to split.", "Split and Convert");
         return;
     }
-
-    let mut parts: Vec<Vec<scanmaster_core::Block>> = Vec::new();
-    let mut current: Vec<scanmaster_core::Block> = Vec::new();
-    for block in all_blocks {
-        let is_h1 = block.block_kind == scanmaster_core::BlockType::Heading && block.level <= 1;
-        if is_h1 && !current.is_empty() {
-            parts.push(std::mem::take(&mut current));
-        }
-        current.push(block);
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    if parts.len() < 2 {
-        let _ = show_message_box(
-            hwnd,
-            "No level-1 headings found to split on — the document has only one section.",
-            "Split and Convert",
-        );
-        return;
-    }
-
-    let Some(target_ext) = show_input_dialog(
-        hwnd,
-        "Split into files with format (docx, epub, txt, html, md, rtf, odt, smdx):",
-        "Split and Convert",
-        "smdx",
-    ) else {
-        return;
-    };
-    let target_ext = target_ext.trim().trim_start_matches('.').to_lowercase();
-    if target_ext.is_empty() {
-        return;
-    }
-
     let active_path = with_active_tab(|t| t.file_path.clone()).flatten();
-    let base_dir = active_path
-        .as_ref()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .or_else(|| std::env::current_dir().ok());
-    let Some(base_dir) = base_dir else {
-        let _ = show_message_box(hwnd, "Could not determine an output folder.", "Split and Convert");
-        return;
-    };
-    let base_stem = active_path
+    let source_stem = active_path
         .as_ref()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_else(|| "Untitled".to_string());
-
-    let mut ok = 0usize;
-    let mut failed: Vec<String> = Vec::new();
-    let part_count = parts.len();
-    for (i, part_blocks) in parts.into_iter().enumerate() {
-        let heading_text = part_blocks
-            .first()
-            .filter(|b| b.block_kind == scanmaster_core::BlockType::Heading)
-            .map(|b| sanitize_filename_component(&block_plain_text(b)))
-            .filter(|s| !s.is_empty());
-        let file_stem = match &heading_text {
-            Some(h) => format!("{base_stem} - {:02} - {h}", i + 1),
-            None => format!("{base_stem} - {:02}", i + 1),
-        };
-        let out_path = base_dir.join(format!("{file_stem}.{target_ext}"));
-        let mut part_doc = doc.clone();
-        part_doc.pages = vec![scanmaster_core::Page { blocks: part_blocks, ..Default::default() }];
-        let result = encode_document_bytes(&part_doc, file_format_for(&out_path))
-            .and_then(|bytes| std::fs::write(&out_path, &bytes).map_err(|e| format!("write failed: {e}")));
-        match result {
-            Ok(()) => ok += 1,
-            Err(e) => failed.push(format!("{}: {e}", out_path.display())),
-        }
-    }
-    let mut summary = format!("Split and Convert finished: {ok} of {part_count} file(s) written, {} failed.", failed.len());
-    if !failed.is_empty() {
-        summary.push_str("\n\nFailures:\n");
-        summary.push_str(&failed.join("\n"));
-    }
-    let _ = show_message_box(hwnd, &summary, "Split and Convert");
+    dialogs::split_convert::show_split_convert_dialog(hwnd, doc, source_stem);
 }
 
-fn block_plain_text(block: &scanmaster_core::Block) -> String {
-    let text: String = block.runs.iter().map(|r| r.text.as_str()).collect();
-    text.trim().to_string()
-}
-
-/// Strips characters Windows filenames can't contain and clamps length,
-/// for turning a heading's text into part of a split-output filename.
-fn sanitize_filename_component(s: &str) -> String {
-    let cleaned: String = s
-        .chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) { ' ' } else { c })
-        .collect();
-    let trimmed = cleaned.trim();
-    let clamped: String = trimmed.chars().take(60).collect();
-    clamped.trim().to_string()
+/// Maps a plain extension string (as picked from `dialogs::split_convert`'s
+/// format combo) to `FileFormat` and encodes - a thin `pub(crate)` wrapper
+/// so that dialog doesn't need `FileFormat` (a `main.rs`-private enum)
+/// exposed across the module boundary just for this one call.
+pub(crate) fn encode_document_bytes_for_split(doc: &scanmaster_core::Document, ext: &str) -> Result<Vec<u8>, String> {
+    let format = file_format_for(std::path::Path::new(&format!("x.{ext}")));
+    encode_document_bytes(doc, format)
 }
 
 #[cfg(test)]
@@ -4724,84 +4643,11 @@ mod batch_convert_tests {
         assert!(parse_multiselect_paths(&buf).is_empty());
     }
 
-    #[test]
-    fn sanitize_filename_component_strips_illegal_chars_and_clamps() {
-        assert_eq!(sanitize_filename_component("Chapter 1: A New Hope?"), "Chapter 1  A New Hope");
-        let long = "x".repeat(200);
-        assert_eq!(sanitize_filename_component(&long).chars().count(), 60);
-    }
-
-    fn heading_block(level: i32, text: &str) -> scanmaster_core::Block {
-        scanmaster_core::Block {
-            block_kind: scanmaster_core::BlockType::Heading,
-            level,
-            runs: vec![scanmaster_core::Run { text: text.to_string(), ..Default::default() }],
-            ..Default::default()
-        }
-    }
-
     fn para_block(text: &str) -> scanmaster_core::Block {
         scanmaster_core::Block {
             runs: vec![scanmaster_core::Run { text: text.to_string(), ..Default::default() }],
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn block_plain_text_joins_runs_and_trims() {
-        let b = scanmaster_core::Block {
-            runs: vec![
-                scanmaster_core::Run { text: "  Hello, ".to_string(), ..Default::default() },
-                scanmaster_core::Run { text: "world  ".to_string(), ..Default::default() },
-            ],
-            ..Default::default()
-        };
-        assert_eq!(block_plain_text(&b), "Hello, world");
-    }
-
-    /// Exercises the same split-at-level-1-heading grouping `do_split_convert`
-    /// performs, as a pure function over an in-memory block list (no live
-    /// RichEdit/UIA involved) so the boundary logic is covered without a
-    /// running app.
-    fn split_at_h1(blocks: Vec<scanmaster_core::Block>) -> Vec<Vec<scanmaster_core::Block>> {
-        let mut parts: Vec<Vec<scanmaster_core::Block>> = Vec::new();
-        let mut current: Vec<scanmaster_core::Block> = Vec::new();
-        for block in blocks {
-            let is_h1 = block.block_kind == scanmaster_core::BlockType::Heading && block.level <= 1;
-            if is_h1 && !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
-            current.push(block);
-        }
-        if !current.is_empty() {
-            parts.push(current);
-        }
-        parts
-    }
-
-    #[test]
-    fn split_groups_by_top_level_heading() {
-        let blocks = vec![
-            heading_block(1, "Chapter 1"),
-            para_block("intro text"),
-            heading_block(2, "Subsection"),
-            para_block("more text"),
-            heading_block(1, "Chapter 2"),
-            para_block("chapter two text"),
-        ];
-        let parts = split_at_h1(blocks);
-        assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0].len(), 4);
-        assert_eq!(parts[1].len(), 2);
-        assert_eq!(block_plain_text(&parts[0][0]), "Chapter 1");
-        assert_eq!(block_plain_text(&parts[1][0]), "Chapter 2");
-    }
-
-    #[test]
-    fn split_with_no_h1_headings_stays_one_part() {
-        let blocks = vec![para_block("just text"), heading_block(2, "not top-level")];
-        let parts = split_at_h1(blocks);
-        assert_eq!(parts.len(), 1);
     }
 
     #[test]

@@ -108,6 +108,19 @@ fn tom_style_to_name(style: i32) -> String {
     }
 }
 
+/// Inverse of `tom_style_to_name`'s `"Heading N"` naming - returns `N`
+/// (1-9) for a heading style name, `0` for anything else (`"Normal"`,
+/// `"Quote"`, or any other named style). Used by `extract_pages` to
+/// recover a real `BlockType::Heading`/`level` from `get_paragraph_style_ranges`'s
+/// style-name strings.
+fn heading_level_for_style_name(style_name: &str) -> i32 {
+    style_name
+        .strip_prefix("Heading ")
+        .and_then(|n| n.parse::<i32>().ok())
+        .filter(|&n| (1..=9).contains(&n))
+        .unwrap_or(0)
+}
+
 /// TOM list type constants - real values from the Text Object Model 2
 /// spec (`tomListNone`/`tomListBullet`/`tomListNumberAsArabic`/etc.), NOT
 /// arbitrary Rust-side numbers. `TOM_LIST_NUMBER_AS_LC_LETTER`/
@@ -1766,10 +1779,37 @@ impl RichEditBridge {
     }
 
     /// Extracts the document as a list of pages.
+    ///
+    /// **Real bug found and fixed here**: every paragraph used to come
+    /// back as `BlockType::Paragraph` unconditionally -
+    /// `get_paragraph_style_at_text` (removed below) was a literal stub
+    /// always returning `(0, "Normal")`, meaning every caller of this
+    /// function - `File > Save`/`Save As`, `dialogs::split_convert`'s
+    /// Heading Level/Volume split modes, `refresh_outline`'s heading tree,
+    /// `dialogs::heading_lint` - silently saw a document with NO headings
+    /// at all, regardless of what the user actually applied via
+    /// Format > Style. A real, live scan through the Rust `oarocr`... no -
+    /// through the app itself (open a document with real `Heading 1`/`2`
+    /// paragraphs via `dialogs::split_convert`'s Preview) confirmed every
+    /// single paragraph coming back with `level=0`. `get_heading_level_for_uia`
+    /// (used by the UIA provider NVDA actually talks to) already does the
+    /// real thing - a genuine `range.GetPara().GetStyle()` TOM query - so
+    /// this bug never affected screen-reader heading announcement, only
+    /// the separate DOM-extraction path used for saving/exporting/
+    /// splitting. Fixed by computing `get_paragraph_style_ranges()` (the
+    /// same real per-paragraph TOM walk `refresh_outline`/the UIA provider
+    /// already trust) once for the whole document and consulting it by
+    /// paragraph *position* while building blocks - the same positional-
+    /// zip approach `refresh_outline`'s own doc comment already documents
+    /// as this codebase's accepted tradeoff (correct for a flat document,
+    /// an approximation for tables, which aren't reachable at all from
+    /// this native RichEdit editor yet).
     pub fn extract_pages(&self) -> (Document, std::collections::HashMap<String, Vec<u8>>) {
         let full_text = self.get_text_range(0, -1);
+        let style_ranges = self.get_paragraph_style_ranges();
         let mut pages = Vec::new();
         let mut image_data = std::collections::HashMap::new();
+        let mut para_index = 0usize;
 
         // Split on page breaks (form-feed chars). Byte offsets into
         // `full_text` (a Rust `String`), NOT the UTF-16 code-unit offsets
@@ -1786,13 +1826,13 @@ impl RichEditBridge {
         let mut last_pos = 0usize;
         for &pb_pos in &page_breaks {
             let page_text = &full_text[last_pos..pb_pos];
-            let page = self.text_to_page(page_text, &mut image_data);
+            let page = self.text_to_page(page_text, &style_ranges, &mut para_index, &mut image_data);
             pages.push(page);
             last_pos = pb_pos + 1; // Skip the form-feed char
         }
         // Last page.
         let page_text = &full_text[last_pos..];
-        let page = self.text_to_page(page_text, &mut image_data);
+        let page = self.text_to_page(page_text, &style_ranges, &mut para_index, &mut image_data);
         pages.push(page);
 
         let doc = Document {
@@ -1804,10 +1844,17 @@ impl RichEditBridge {
         (doc, image_data)
     }
 
-    /// Converts a text segment to a Page with blocks.
+    /// Converts a text segment to a Page with blocks. `style_ranges` is
+    /// the whole document's real per-paragraph TOM styles (see
+    /// `extract_pages`'s own doc comment); `para_index` is a running
+    /// cursor shared across every page in the document, advanced once per
+    /// `\r`-delimited paragraph - including empty ones, so it stays
+    /// aligned with TOM's own paragraph count even across blank lines.
     fn text_to_page(
         &self,
         text: &str,
+        style_ranges: &[(i32, i32, String)],
+        para_index: &mut usize,
         _image_data: &mut std::collections::HashMap<String, Vec<u8>>,
     ) -> Page {
         let mut blocks = Vec::new();
@@ -1815,6 +1862,12 @@ impl RichEditBridge {
             if para_text.is_empty() {
                 continue;
             }
+            let heading_level = style_ranges
+                .get(*para_index)
+                .map(|(_, _, style_name)| heading_level_for_style_name(style_name))
+                .unwrap_or(0);
+            *para_index += 1;
+
             // Check for embedded objects (U+FFFC).
             if para_text.contains(EMBEDDED_OBJECT_CHAR) {
                 // For now, treat as a paragraph with the text around the
@@ -1835,8 +1888,6 @@ impl RichEditBridge {
                     });
                 }
             } else {
-                // Get the paragraph style from the TOM interface.
-                let (heading_level, style_name) = self.get_paragraph_style_at_text(para_text);
                 let block_kind = if heading_level > 0 {
                     BlockType::Heading
                 } else {
@@ -1852,17 +1903,9 @@ impl RichEditBridge {
                     }],
                     ..Default::default()
                 });
-                let _ = style_name;
             }
         }
         Page { blocks, ..Default::default() }
-    }
-
-    /// Gets the heading level and style name for a paragraph's text.
-    fn get_paragraph_style_at_text(&self, _text: &str) -> (i32, String) {
-        // This is a simplified version. The full implementation would
-        // query the TOM interface at the paragraph's character offset.
-        (0, "Normal".to_string())
     }
 
     /// Gets the paragraph style ranges for the outline panel.

@@ -2284,7 +2284,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview~~ **DONE** - device enumeration/DPI query/test/scan all moved to background threads (UI thread confirmed responsive with a real scan in flight), real Test Connection (surfaced a real dead-code bug: a working WIA test already existed, just wasn't wired), real DPI capability query, real ADF/Timed loop modes with Cancel, real GDI bitmap preview pane - see writeup below
 - ~~ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing~~ **DONE** - real interactive dialog with native `SysListView32` device/camera grids, real mDNS (`mdns-sd`) + subnet-sweep (`if-addrs` + threaded HTTP probe) discovery, real Save/Remove/Test/Copy URL wired into `preferences_db.rs`; live-verified against real hardware (2 real devices via WIA/eSCL-PnP), found and fixed 2 real bugs (see writeup below)
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
-- SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress
+- ~~SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress~~ **DONE** - real dialog with all 6 C# split modes (backed by `scanmaster_core::document_splitter`, already fully ported+tested from an earlier session), real content-derived preview list, real output-folder picker + persistence, real background-threaded write with progress/Cancel. Found and fixed a serious pre-existing bug along the way: `extract_pages()`'s heading detection was a hardcoded stub always returning "not a heading" - see writeup below
 - TableDialog - two sequential generic prompts instead of one combined dialog (minor)
 - ~~UpdateDialog - sequential message boxes, no remind-later/ignore-version persistence, no rendered release notes, no progress bar~~ **DONE** - real dialog with Update Now/Remind Later/Ignore This Version choices (persisted), rendered notes, real progress bar during download - live-verified against the real GitHub releases API (see writeup below)
 - ~~WordCountDialog - hardcodes page count to 1 instead of the real multi-tab page count~~ **DONE**
@@ -3429,3 +3429,105 @@ decoded image this round.
 down from the 295 baseline - some dead-code warnings resolved by wiring
 the WIA test stub and exporting `create_bitmap_from_bytes`, no new
 warnings introduced).
+
+## Split and Convert: all 6 split modes, real preview/output/progress, and a serious pre-existing bug fix (2026-08-18)
+
+**Real gap fixed**: the old `do_split_convert` (inline in `main.rs`, no
+dedicated dialog file at all) only ever did one hardcoded split (level-1
+heading), picked the output format via a plain text-input prompt, wrote
+to a hardcoded directory (the source file's own folder), and ran the
+whole write loop synchronously on the UI thread with no preview and no
+progress - 1 of C#'s 6 `SplitMode` variants, no preview, no folder
+picker, no progress.
+
+**Most of the real work was already done in an earlier session and just
+needed wiring up**: `scanmaster_core::document_splitter` already existed,
+fully porting all 6 C# `SplitMode` variants (`HeadingLevel`/
+`SectionBreak`/`Volume`/`Regex`/`EveryNPages`/`EveryNWords`) with its own
+comprehensive test suite (14 tests, all passing) - it just had no UI
+built on top of it yet. New `dialogs::split_convert` is that UI: a real
+mode combo + per-mode parameter fields (heading level, break type, regex
+pattern, page/word interval - all visible, matching `dialogs::scan`'s
+own "simpler but real" preference over dynamic show/hide), a real
+9-format combo (every format `encode_document_bytes` can actually
+export), a real output-folder picker (`dialogs::batch_audio::
+show_folder_dialog`, persisted to `prefs.split_output_dir`), a real
+content-derived preview (`# / Title / Blocks / Words` in a native
+`SysListView32`), and a real background-threaded write phase reusing
+`dialogs::pdf_progress`'s already-proven generic progress dialog rather
+than building a fourth copy of that ~150-line cross-thread pattern.
+
+**A serious, previously-undiscovered pre-existing bug found and fixed
+while live-testing the very first split**: opened a real document with
+3 real `Heading 1` paragraphs, clicked Preview, got **1 slice** instead
+of 3. Root-caused by adding a temporary diagnostic dump of
+`extract_pages()`'s own output - every single paragraph came back as
+`BlockType::Paragraph level=0`, including the ones the user had
+genuinely styled as headings. Traced to
+`RichEditBridge::get_paragraph_style_at_text` (the function
+`extract_pages()`'s paragraph-building loop called to determine heading
+level): a literal stub, `(0, "Normal".to_string())`, unconditionally,
+regardless of the paragraph's real TOM style. This is a real,
+previously-shipped bug, not something this pass introduced - it means
+**every `File > Save`/`Save As` of a live-edited document has been
+silently discarding all heading structure**, along with `refresh_outline`
+(the heading tree pane) and `dialogs::heading_lint`, both of which also
+consume `extract_pages()`'s output. It never affected screen-reader
+heading announcement specifically, because that goes through a
+genuinely different, correct code path
+(`get_heading_level_for_uia`, a real `range.GetPara().GetStyle()` TOM
+query the UIA provider already used) - only the separate DOM-extraction
+path used for saving/exporting/splitting was broken.
+
+Fixed by computing `get_paragraph_style_ranges()` (the same real
+per-paragraph TOM walk already trusted by `refresh_outline`/the UIA
+provider) once for the whole document in `extract_pages()`, then
+consulting it by paragraph position while building blocks in
+`text_to_page` - the same positional-zip approach `refresh_outline`'s
+own doc comment already documents as this codebase's accepted tradeoff
+(correct for a flat document, an approximation for tables, which aren't
+reachable from this native RichEdit editor at all yet). A running
+paragraph-index cursor is threaded through every page so it stays
+aligned with TOM's own paragraph count across page breaks and blank
+lines. Re-tested after the fix: Preview correctly produced 3 slices
+("Chapter One"/"Chapter Two"/"Chapter Three") for the same document.
+
+**Live-verified**:
+- Opened a real HTML document (3 level-1 headings, 1 level-2 heading,
+  imported via the real HTML importer, not synthetic test data) through
+  the actual File > Open flow.
+- Heading Level mode (level 1): Preview correctly computed and listed
+  exactly 3 slices, matching the real heading count - the fix above
+  confirmed live, not just by code review.
+- Every N Words mode (interval 6): Preview correctly computed 4 slices,
+  a plausible result for the test document's real word counts,
+  confirming the mode-switching/parameter-reading UI wiring works, not
+  just Heading Level.
+- Confirmed the UI thread stays responsive throughout (a `SendMessage`
+  status-text round-trip completed in 10ms right after a Preview run).
+- Real test-tooling lesson from this session, encountered again in a
+  new form: driving a menu command via `SendMessage` (rather than
+  `PostMessage`) blocks the calling script for as long as the resulting
+  modal dialog (File > Open, or a folder browser) stays open, since
+  `SendMessage` waits for the target window to finish processing the
+  message - not a bug, just a reminder to always `PostMessage` when
+  triggering something that opens a modal loop, then locate/drive the
+  new dialog in a separate call.
+
+**NOT live-verified**: clicking Browse to pick a real output folder, and
+the background-threaded Run/write phase. `SHBrowseForFolderW` (reused,
+already-proven code from `dialogs::batch_audio`, not new) appeared to
+resist this session's headless `SendMessage`-driven automation - the
+same category of limitation already documented for `PageSetupDialog`'s
+native `COMMDLG` dialog elsewhere in this doc. The write path itself is
+code-reviewed against the same `encode_document_bytes`/`pdf_progress`
+patterns already live-verified for Batch Convert and PDF Import/Audio
+Export respectively, but a real user should click through Browse → Run
+once before fully trusting this end-to-end.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (333/333 - 4
+tests removed along with the old inline `do_split_convert`'s own
+redundant duplicate-logic tests, now superseded by
+`document_splitter.rs`'s existing 14)/`cargo clippy -p scanmaster-app
+--all-targets` all clean (286 warnings, same as before this round - no
+new warnings). Staged via `build-release-rust.ps1`.
