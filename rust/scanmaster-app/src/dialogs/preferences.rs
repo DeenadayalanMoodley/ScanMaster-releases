@@ -121,22 +121,52 @@ pub(crate) const PREF_ID_LOG_LEVEL: i32 = 4534;
 pub(crate) const PREF_ID_EFFECT_TYPE: i32 = 4541;
 pub(crate) const PREF_ID_EFFECT_NAME: i32 = 4542;
 
-/// Page control ID ranges — used to show/hide groups.
-const PAGE_RANGES: &[(i32, i32)] = &[
-    (4400, 10), // General
-    (4410, 10), // Appearance
-    (4420, 10), // Languages
-    (4430, 10), // Spelling
-    (4440, 10), // Grammar
-    (4450, 10), // OCR
-    (4460, 10), // Cloud OCR
-    (4470, 15), // Scanning
-    (4490, 10), // Speech
-    (4540, 5),  // Effect Presets
-    (4500, 5),  // Keyboard
-    (4510, 5),  // Autocorrect
-    (4520, 10), // AI
-    (4530, 5),  // Advanced
+/// Real bug found via a live screenshot of this dialog: every page's
+/// static labels and group-box titles were created with control ID `0`
+/// (`framework::control(..., 0)`), so `show_page`'s old range-based
+/// `GetDlgItem(hwnd, id)` lookup - which only ever queried the *named*
+/// field IDs below - could never find or hide them. The result: every
+/// page's labels stayed visible and stacked on top of each other
+/// regardless of which category was selected. Fixed by giving every
+/// label/group-box a real, unique ID (the `47xx` block below, chosen
+/// because nothing else in this dialog uses that range) and switching
+/// from a contiguous-range scheme (which didn't have enough headroom
+/// between adjacent page bases to fit the newly-ID'd labels anyway) to
+/// an explicit per-page ID list, so page membership is exact and
+/// collision-proof regardless of numeric neighborhood.
+const PAGE_IDS: &[&[i32]] = &[
+    // General
+    &[4700, 4701, PREF_ID_ZOOM_BOX, 4702, PREF_ID_LINES_BOX, PREF_ID_AUTOSAVE_CHECK, 4703, PREF_ID_AUTOSAVE_MIN],
+    // Appearance
+    &[4704, 4705, PREF_ID_THEME_LIGHT, PREF_ID_THEME_DARK, PREF_ID_THEME_SYSTEM, 4706, PREF_ID_TB_ICONS, PREF_ID_TB_TEXT, PREF_ID_TB_BOTH, PREF_ID_SHOW_STATUSBAR, PREF_ID_SHOW_SIDEBAR],
+    // Languages
+    &[4707, 4708, PREF_ID_DOC_LANG_COMBO, 4709, PREF_ID_DOC_DIR_COMBO],
+    // Spelling
+    &[4710, 4711, PREF_ID_SPELL_LANG_COMBO, PREF_ID_SPELL_AS_YOU_TYPE],
+    // Grammar
+    &[4712, PREF_ID_GRAMMAR_ENABLED, 4713, PREF_ID_LT_HOST, 4714, PREF_ID_LT_PORT],
+    // OCR
+    &[4715, 4716, PREF_ID_OCR_ENGINE_COMBO, 4717, PREF_ID_OCR_LANG_COMBO, PREF_ID_MANAGE_LANGUAGE_PACKS],
+    // Cloud OCR
+    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY],
+    // Scanning
+    &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
+      4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
+      4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF],
+    // Speech
+    &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
+      4739, PREF_ID_SPEECH_VOLUME, PREF_ID_SPEECH_READ_ON_MOVE],
+    // Effect Presets
+    &[4740, 4741, PREF_ID_EFFECT_TYPE, 4742, PREF_ID_EFFECT_NAME],
+    // Keyboard
+    &[4743, 4744, PREF_ID_KB_PROFILE, 4745],
+    // Autocorrect
+    &[4746, PREF_ID_AC_ENABLED, PREF_ID_AC_ON_SPACE, PREF_ID_AC_SENTENCE_CASE],
+    // AI
+    &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, PREF_ID_AI_API_KEY, 4750, PREF_ID_AI_MODEL,
+      PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE],
+    // Advanced
+    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL],
 ];
 
 const CATEGORIES: &[&str] = &[
@@ -266,7 +296,17 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     // even before "Refresh models" has ever populated the list, matching
     // the C# dialog's own editable `ComboBox` (`_aiModel`).
     let editable_combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002;
-    let radio_style = framework::CHECKBOX_STYLE | 0x0008;
+    // Real bug found via a live screenshot: `CHECKBOX_STYLE | 0x0008` does
+    // NOT produce `BS_AUTORADIOBUTTON` (0x0009) - the low-nibble button-type
+    // field in `dwStyle` is an enumerated value (0=PUSHBUTTON,
+    // 3=AUTOCHECKBOX, 9=AUTORADIOBUTTON, ...), not independent flag bits,
+    // so OR-ing 0x0008 onto CHECKBOX_STYLE's 0x0003 produced 0x000B
+    // (`BS_OWNERDRAW`) instead - an owner-drawn button with no
+    // `WM_DRAWITEM` handler, which renders as completely blank. Every
+    // "radio button" in this dialog (Theme, Toolbar style) was invisible
+    // as a direct result. Fixed by clearing the low nibble before setting
+    // the real `BS_AUTORADIOBUTTON` bits.
+    let radio_style = (framework::CHECKBOX_STYLE & !0x000F) | 0x0009;
     let x = 184i32;
 
     // Category list (left side)
@@ -277,23 +317,23 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
 
     // ── General page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "General", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "Default &zoom (%):", 0, x, y+30, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "General", 0, x, y, 200, 18, 4700);
+    framework::control(hwnd, instance, &static_class, "Default &zoom (%):", 0, x, y+30, 100, 18, 4701);
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+28, 60, 22, PREF_ID_ZOOM_BOX);
-    framework::control(hwnd, instance, &static_class, "&Lines per scroll:", 0, x, y+60, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Lines per scroll:", 0, x, y+60, 100, 18, 4702);
     framework::control(hwnd, instance, &edit_class, "3", framework::EDIT_STYLE, x+110, y+58, 40, 22, PREF_ID_LINES_BOX);
     framework::control(hwnd, instance, &button_class, "&Autosave", framework::CHECKBOX_STYLE, x, y+90, 80, 20, PREF_ID_AUTOSAVE_CHECK);
-    framework::control(hwnd, instance, &static_class, "minutes:", 0, x+90, y+92, 50, 18, 0);
+    framework::control(hwnd, instance, &static_class, "minutes:", 0, x+90, y+92, 50, 18, 4703);
     framework::control(hwnd, instance, &edit_class, "5", framework::EDIT_STYLE, x+148, y+90, 40, 22, PREF_ID_AUTOSAVE_MIN);
 
     // ── Appearance page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Appearance", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &button_class, "Theme", framework::GROUPBOX_STYLE, x, y+24, 300, 70, 0);
+    framework::control(hwnd, instance, &static_class, "Appearance", 0, x, y, 200, 18, 4704);
+    framework::control(hwnd, instance, &button_class, "Theme", framework::GROUPBOX_STYLE, x, y+24, 300, 70, 4705);
     framework::control(hwnd, instance, &button_class, "&Light", radio_style, x+12, y+44, 60, 20, PREF_ID_THEME_LIGHT);
     framework::control(hwnd, instance, &button_class, "&Dark", radio_style, x+80, y+44, 60, 20, PREF_ID_THEME_DARK);
     framework::control(hwnd, instance, &button_class, "&System", radio_style, x+148, y+44, 60, 20, PREF_ID_THEME_SYSTEM);
-    framework::control(hwnd, instance, &button_class, "Toolbar style", framework::GROUPBOX_STYLE, x, y+100, 300, 70, 0);
+    framework::control(hwnd, instance, &button_class, "Toolbar style", framework::GROUPBOX_STYLE, x, y+100, 300, 70, 4706);
     framework::control(hwnd, instance, &button_class, "&Icons", radio_style, x+12, y+120, 60, 20, PREF_ID_TB_ICONS);
     framework::control(hwnd, instance, &button_class, "&Text", radio_style, x+80, y+120, 60, 20, PREF_ID_TB_TEXT);
     framework::control(hwnd, instance, &button_class, "&Both", radio_style, x+148, y+120, 60, 20, PREF_ID_TB_BOTH);
@@ -302,144 +342,144 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
 
     // ── Languages page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Languages", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "Document &language:", 0, x, y+30, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Languages", 0, x, y, 200, 18, 4707);
+    framework::control(hwnd, instance, &static_class, "Document &language:", 0, x, y+30, 120, 18, 4708);
     let doc_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+130, y+28, 150, 200, PREF_ID_DOC_LANG_COMBO);
     populate_combo(doc_lang, &["en", "fr", "de", "es", "it", "pt-BR", "ru", "ja", "ko", "zh-Hans"]);
-    framework::control(hwnd, instance, &static_class, "Document &direction:", 0, x, y+60, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Document &direction:", 0, x, y+60, 120, 18, 4709);
     let doc_dir = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+130, y+58, 150, 200, PREF_ID_DOC_DIR_COMBO);
     populate_combo(doc_dir, &["LTR (Left-to-Right)", "RTL (Right-to-Left)"]);
 
     // ── Spelling page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Spelling", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "Spell check &language:", 0, x, y+30, 130, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Spelling", 0, x, y, 200, 18, 4710);
+    framework::control(hwnd, instance, &static_class, "Spell check &language:", 0, x, y+30, 130, 18, 4711);
     let spell_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+140, y+28, 150, 200, PREF_ID_SPELL_LANG_COMBO);
     populate_combo(spell_lang, &["en", "en-GB", "fr", "de", "es", "it", "pt-BR", "ru", "pl", "tr", "cs", "nl"]);
     framework::control(hwnd, instance, &button_class, "Check spelling as you &type", framework::CHECKBOX_STYLE, x, y+60, 200, 20, PREF_ID_SPELL_AS_YOU_TYPE);
 
     // ── Grammar page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Grammar", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Grammar", 0, x, y, 200, 18, 4712);
     framework::control(hwnd, instance, &button_class, "&Enable grammar check", framework::CHECKBOX_STYLE, x, y+30, 200, 20, PREF_ID_GRAMMAR_ENABLED);
-    framework::control(hwnd, instance, &static_class, "LanguageTool &host:", 0, x, y+60, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "LanguageTool &host:", 0, x, y+60, 120, 18, 4713);
     framework::control(hwnd, instance, &edit_class, "localhost", framework::EDIT_STYLE, x+130, y+58, 150, 22, PREF_ID_LT_HOST);
-    framework::control(hwnd, instance, &static_class, "&Port:", 0, x, y+90, 40, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Port:", 0, x, y+90, 40, 18, 4714);
     framework::control(hwnd, instance, &edit_class, "8081", framework::EDIT_STYLE, x+130, y+88, 60, 22, PREF_ID_LT_PORT);
 
     // ── OCR page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "OCR", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, x, y+30, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "OCR", 0, x, y, 200, 18, 4715);
+    framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, x, y+30, 80, 18, 4716);
     let ocr_eng = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+28, 150, 200, PREF_ID_OCR_ENGINE_COMBO);
     populate_combo(ocr_eng, &["Windows OCR", "Tesseract", "PaddleOCR"]);
-    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, x, y+60, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, x, y+60, 80, 18, 4717);
     let ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+58, 150, 200, PREF_ID_OCR_LANG_COMBO);
     populate_combo(ocr_lang, &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"]);
     framework::control(hwnd, instance, &button_class, "Manage &Language Packs...", framework::PUSHBUTTON_STYLE, x, y+96, 200, 24, PREF_ID_MANAGE_LANGUAGE_PACKS);
 
     // ── Cloud OCR page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Cloud OCR", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "Mistral API key:", 0, x, y+30, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Cloud OCR", 0, x, y, 200, 18, 4718);
+    framework::control(hwnd, instance, &static_class, "Mistral API key:", 0, x, y+30, 120, 18, 4719);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+28, 200, 22, PREF_ID_MISTRAL_KEY);
-    framework::control(hwnd, instance, &static_class, "Mathpix App ID:", 0, x, y+60, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Mathpix App ID:", 0, x, y+60, 120, 18, 4720);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+58, 200, 22, PREF_ID_MATHPIX_APP_ID);
-    framework::control(hwnd, instance, &static_class, "Mathpix App Key:", 0, x, y+90, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Mathpix App Key:", 0, x, y+90, 120, 18, 4721);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+88, 200, 22, PREF_ID_MATHPIX_APP_KEY);
-    framework::control(hwnd, instance, &static_class, "Datalab API key:", 0, x, y+120, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Datalab API key:", 0, x, y+120, 120, 18, 4722);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+118, 200, 22, PREF_ID_DATALAB_KEY);
 
     // ── Scanning page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Scanning", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "&Driver:", 0, x, y+30, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Scanning", 0, x, y, 200, 18, 4723);
+    framework::control(hwnd, instance, &static_class, "&Driver:", 0, x, y+30, 60, 18, 4724);
     let scan_drv = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 150, 200, PREF_ID_SCAN_DRIVER);
     populate_combo(scan_drv, &["WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL"]);
-    framework::control(hwnd, instance, &static_class, "&Operation:", 0, x, y+60, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Operation:", 0, x, y+60, 60, 18, 4725);
     let scan_op = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_SCAN_OPERATION);
     populate_combo(scan_op, &["Scan Only", "Scan + OCR", "OCR Only"]);
-    framework::control(hwnd, instance, &static_class, "D&PI:", 0, x, y+90, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "D&PI:", 0, x, y+90, 60, 18, 4726);
     let scan_dpi = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+88, 60, 200, PREF_ID_SCAN_DPI);
     populate_combo(scan_dpi, &["75", "100", "150", "200", "300", "600", "1200"]);
-    framework::control(hwnd, instance, &static_class, "&Color:", 0, x+140, y+90, 40, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Color:", 0, x+140, y+90, 40, 18, 4727);
     let scan_col = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+190, y+88, 80, 200, PREF_ID_SCAN_COLOR);
     populate_combo(scan_col, &["Color", "Grayscale", "B&W"]);
-    framework::control(hwnd, instance, &static_class, "&Mode:", 0, x, y+120, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Mode:", 0, x, y+120, 60, 18, 4728);
     let scan_mode = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+118, 100, 200, PREF_ID_SCAN_MODE);
     populate_combo(scan_mode, &["Single", "ADF", "Manual", "Timed"]);
-    framework::control(hwnd, instance, &static_class, "&Insert:", 0, x+180, y+120, 50, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Insert:", 0, x+180, y+120, 50, 18, 4729);
     let scan_ins = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+230, y+118, 100, 200, PREF_ID_SCAN_INSERT);
     populate_combo(scan_ins, &["After", "Before", "Begin", "End"]);
-    framework::control(hwnd, instance, &static_class, "&Destination:", 0, x, y+150, 70, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Destination:", 0, x, y+150, 70, 18, 4730);
     let scan_dest = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+80, y+148, 100, 200, PREF_ID_SCAN_DEST);
     populate_combo(scan_dest, &["Current doc", "New doc"]);
-    framework::control(hwnd, instance, &static_class, "OCR engine:", 0, x+190, y+150, 70, 18, 0);
+    framework::control(hwnd, instance, &static_class, "OCR engine:", 0, x+190, y+150, 70, 18, 4731);
     let scan_ocr = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+260, y+148, 80, 200, PREF_ID_SCAN_OCR_ENGINE);
     populate_combo(scan_ocr, &["Windows", "Tesseract", "Paddle"]);
-    framework::control(hwnd, instance, &static_class, "OCR lang:", 0, x, y+180, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "OCR lang:", 0, x, y+180, 60, 18, 4732);
     let scan_ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+178, 60, 200, PREF_ID_SCAN_OCR_LANG);
     populate_combo(scan_ocr_lang, &["en", "fr", "de", "es"]);
     framework::control(hwnd, instance, &button_class, "&Background scan", framework::CHECKBOX_STYLE, x, y+210, 120, 20, PREF_ID_SCAN_BACKGROUND);
     framework::control(hwnd, instance, &button_class, "Show &preview", framework::CHECKBOX_STYLE, x+130, y+210, 100, 20, PREF_ID_SCAN_PREVIEW);
-    framework::control(hwnd, instance, &static_class, "Max A&DF pages:", 0, x, y+240, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Max A&DF pages:", 0, x, y+240, 80, 18, 4733);
     framework::control(hwnd, instance, &edit_class, "50", framework::EDIT_STYLE, x+90, y+238, 40, 22, PREF_ID_SCAN_MAX_ADF);
 
     // ── Speech page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Speech", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "&Engine:", 0, x, y+30, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Speech", 0, x, y, 200, 18, 4734);
+    framework::control(hwnd, instance, &static_class, "&Engine:", 0, x, y+30, 60, 18, 4735);
     let spk_eng = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 150, 200, PREF_ID_SPEECH_ENGINE);
     populate_combo(spk_eng, &["SAPI5", "WinRT", "Piper", "Kokoro", "Supertonic"]);
-    framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, x, y+60, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, x, y+60, 100, 18, 4736);
     let spk_chunk = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+110, y+58, 150, 200, PREF_ID_SPEECH_CHUNK);
     populate_combo(spk_chunk, &["Sentence", "Character", "Word", "Line", "Paragraph", "Page"]);
-    framework::control(hwnd, instance, &static_class, "&Voice:", 0, x, y+90, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Voice:", 0, x, y+90, 60, 18, 4737);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+70, y+88, 250, 200, PREF_ID_SPEECH_VOICE);
-    framework::control(hwnd, instance, &static_class, "&Rate (-10 to +10):", 0, x, y+120, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Rate (-10 to +10):", 0, x, y+120, 100, 18, 4738);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+110, y+118, 40, 22, PREF_ID_SPEECH_RATE);
-    framework::control(hwnd, instance, &static_class, "&Volume (0-100):", 0, x, y+150, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Volume (0-100):", 0, x, y+150, 100, 18, 4739);
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
     framework::control(hwnd, instance, &button_class, "&Read on caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
 
     // ── Effect Presets page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Effect Presets", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "Effect &type:", 0, x, y+30, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Effect Presets", 0, x, y, 200, 18, 4740);
+    framework::control(hwnd, instance, &static_class, "Effect &type:", 0, x, y+30, 80, 18, 4741);
     let eff_type = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+28, 150, 200, PREF_ID_EFFECT_TYPE);
     populate_combo(eff_type, &["Reverb", "Echo", "Compression", "Chorus", "Distortion", "Flanger", "Gargle", "Equalizer"]);
-    framework::control(hwnd, instance, &static_class, "Preset &name:", 0, x, y+60, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Preset &name:", 0, x, y+60, 80, 18, 4742);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+90, y+58, 150, 200, PREF_ID_EFFECT_NAME);
 
     // ── Keyboard page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Keyboard", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "&Profile:", 0, x, y+30, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Keyboard", 0, x, y, 200, 18, 4743);
+    framework::control(hwnd, instance, &static_class, "&Profile:", 0, x, y+30, 60, 18, 4744);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+28, 200, 200, PREF_ID_KB_PROFILE);
-    framework::control(hwnd, instance, &static_class, "Use Tools > Keyboard Manager to edit bindings.", 0, x, y+60, 300, 36, 0);
+    framework::control(hwnd, instance, &static_class, "Use Tools > Keyboard Manager to edit bindings.", 0, x, y+60, 300, 36, 4745);
 
     // ── Autocorrect page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Autocorrect", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Autocorrect", 0, x, y, 200, 18, 4746);
     framework::control(hwnd, instance, &button_class, "&Enable autocorrect", framework::CHECKBOX_STYLE, x, y+30, 150, 20, PREF_ID_AC_ENABLED);
     framework::control(hwnd, instance, &button_class, "Correct on &space", framework::CHECKBOX_STYLE, x, y+54, 150, 20, PREF_ID_AC_ON_SPACE);
     framework::control(hwnd, instance, &button_class, "Capitalize &sentences", framework::CHECKBOX_STYLE, x, y+78, 150, 20, PREF_ID_AC_SENTENCE_CASE);
 
     // ── AI page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "AI", 0, x, y, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "AI", 0, x, y, 200, 18, 4747);
     framework::control(hwnd, instance, &button_class, "&Enable AI", framework::CHECKBOX_STYLE, x, y+30, 100, 20, PREF_ID_AI_ENABLED);
-    framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+60, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Provider:", 0, x, y+60, 60, 18, 4748);
     let ai_prov = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+58, 150, 200, PREF_ID_AI_PROVIDER);
     populate_combo(ai_prov, &["OpenAI", "Anthropic", "Gemini", "Mistral", "OpenRouter", "Ollama", "Ollama Cloud", "HuggingFace"]);
-    framework::control(hwnd, instance, &static_class, "API &key:", 0, x, y+90, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "API &key:", 0, x, y+90, 60, 18, 4749);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+70, y+88, 200, 22, PREF_ID_AI_API_KEY);
-    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+120, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Model:", 0, x, y+120, 60, 18, 4750);
     framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+70, y+118, 200, 200, PREF_ID_AI_MODEL);
     framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+118, 100, 22, PREF_ID_AI_REFRESH);
-    framework::control(hwnd, instance, &static_class, "Ollama &host:", 0, x, y+150, 70, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Ollama &host:", 0, x, y+150, 70, 18, 4751);
     framework::control(hwnd, instance, &edit_class, "http://localhost:11434", framework::EDIT_STYLE, x+80, y+148, 200, 22, PREF_ID_AI_OLLAMA_HOST);
     framework::control(hwnd, instance, &button_class, "&Proofread OCR by default", framework::CHECKBOX_STYLE, x, y+180, 180, 20, PREF_ID_AI_PROOFREAD);
     framework::control(hwnd, instance, &button_class, "&Preserve layout by default", framework::CHECKBOX_STYLE, x, y+204, 180, 20, PREF_ID_AI_LAYOUT);
@@ -447,12 +487,12 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
 
     // ── Advanced page ──
     let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Advanced", 0, x, y, 200, 18, 0);
-    framework::control(hwnd, instance, &static_class, "Max &recent files:", 0, x, y+30, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Advanced", 0, x, y, 200, 18, 4752);
+    framework::control(hwnd, instance, &static_class, "Max &recent files:", 0, x, y+30, 100, 18, 4753);
     framework::control(hwnd, instance, &edit_class, "10", framework::EDIT_STYLE, x+110, y+28, 40, 22, PREF_ID_MAX_RECENT);
     framework::control(hwnd, instance, &button_class, "&Backup on save", framework::CHECKBOX_STYLE, x, y+60, 120, 20, PREF_ID_BACKUP_ON_SAVE);
     framework::control(hwnd, instance, &button_class, "&Confirm overwrite", framework::CHECKBOX_STYLE, x, y+84, 120, 20, PREF_ID_CONFIRM_OVERWRITE);
-    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+120, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+120, 60, 18, 4754);
     let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+118, 150, 200, PREF_ID_LOG_LEVEL);
     populate_combo(log_lvl, &["None", "Info", "Debug", "Verbose (I/O)"]);
 
@@ -487,9 +527,9 @@ fn populate_combo(combo: HWND, items: &[&str]) {
 fn show_page(hwnd: HWND, page_idx: usize) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, ShowWindow, SW_HIDE, SW_SHOW};
-        for (i, &(start, count)) in PAGE_RANGES.iter().enumerate() {
+        for (i, &ids) in PAGE_IDS.iter().enumerate() {
             let show = i == page_idx;
-            for id in start..start + count {
+            for &id in ids {
                 if let Ok(child) = GetDlgItem(Some(hwnd), id) {
                     let _ = ShowWindow(child, if show { SW_SHOW } else { SW_HIDE });
                 }
