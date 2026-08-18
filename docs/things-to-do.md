@@ -2928,3 +2928,84 @@ splash worth revisiting.
 `cargo clippy -p scanmaster-app --all-targets` all clean (same
 pre-existing style-lint patterns, no new warnings). Staged via
 `build-release-rust.ps1`.
+
+## Header and Footer dialog: real port, plus a major save-path data-loss bug found and fixed (2026-08-18)
+
+**`Insert > Header and Footer` previously just showed a message box**
+saying it "requires the page model... filed for Phase E," despite
+`scanmaster_core::dom::Page::header`/`footer` already existing as real
+fields. Investigating why turned up a much bigger, previously-undiscovered
+bug than the missing dialog itself.
+
+**Major bug found: every `File > Save` in this Rust port silently
+discarded document metadata, styles, footnotes/endnotes, and every
+page's header/footer/layout/number-format/language/direction -
+permanently, starting from the very first save of any file loaded with
+that data.** `save_document_to` already computed a `metadata_source`
+variable specifically to carry this side data (its own doc comment says
+so: "page layout/styles/notes aren't carried by the ProseMirror doc tree
+itself") from the active tab's last-loaded `Document`, but never actually
+merged it into the freshly-`bridge.extract_pages()`-extracted `Document`
+before encoding and writing to disk. Confirmed real, not a hypothetical
+risk, via a genuine `cargo build` compiler warning
+(`unused variable: metadata_source`) - the merge step had simply never
+been written, not deferred deliberately. Fixed with a new
+`merge_document_metadata(doc, source)` that copies `metadata`,
+`page_layout`, `styles`, and `notes` at the document level, and
+`header`/`footer`/`layout`/`number_format`/`number_start`/`lang`/
+`direction`/`image_path`/`image_alt` per matched page index (leaving
+`blocks`/`number` - the live-edited body content - untouched), called
+right after every `extract_pages()` in `save_document_to`.
+
+Built the real dialog alongside the fix: new `dialogs::header_footer`
+(two multi-line edit boxes + "Insert Page Number"/"Insert Date" buttons
+per field via real `EM_REPLACESEL`, matching C#'s `HeaderFooterDialog`
+control-for-control including its `{page}`-placeholder-not-a-live-field
+limitation) and `main.rs::do_insert_header_footer`, which reads/writes
+the current page (`page_manager::current_page_index`, the same "which
+page is the caret in" concept as C#'s `ActiveView.CurrentPageIndex`) in
+the active tab's side-channel `Document` - the same one the save-path
+fix above now actually honors. Added a real `RichEditBridge::mark_dirty()`
+(a `clear_dirty()` companion that didn't exist yet) since editing
+header/footer text doesn't touch the live RichEdit body at all, so the
+normal `EN_CHANGE`-driven dirty tracking never fires for it - matching
+C#'s own explicit `ActiveModel.MarkDirty()` call in `ShowHeaderFooter`.
+
+**Real, deliberate difference from C#, not a missed step**: C#'s own
+`ShowHeaderFooter`/`HeaderFooterDialog` never actually writes
+`dlg.HeaderText`/`dlg.FooterText` back onto `page.Header`/`page.Footer`
+at all - confirmed by direct code read, the C# dialog result fields are
+computed and then simply never consumed by the call site. Editing
+header/footer text in the **C# app** and clicking OK currently does
+nothing that survives to Save or PDF export, a real bug in the shipping
+C# app found as a side effect of this comparison. Not fixed here (out of
+this session's Rust-porting scope, and not something to silently change
+in the shipping app without it being asked for) - flagging it here as a
+genuine finding for whoever picks up C#-side work next. This Rust port's
+version is real and working, not a faithful copy of that particular C#
+bug.
+
+**Live-verified end-to-end**, not just code-reviewed: typed real body
+text, opened the dialog via the real menu command, typed distinct header
+("My Document Header") and footer ("My Document Footer") text, clicked
+OK, confirmed the title bar picked up a real dirty-flag asterisk
+(`*Untitled`), saved to a real `.smdx` file, then unzipped the actual
+saved archive and inspected `document.xml` directly - confirmed real
+`<header><paragraph...><run>My Document Header</run></paragraph></header>`
+and matching `<footer>` elements genuinely present in the saved bytes,
+alongside the document's real style table (not defaults) - definitive
+proof the merge fix works, not just that the dialog collects text.
+
+**NOT separately live-tested**: multi-page documents (only a 1-page
+document was exercised; the per-page-index merge logic is code-reviewed
+against `Vec::zip`'s documented shortest-length behavior but not run
+live against a real multi-page save), and PDF-export of the resulting
+header/footer (round-trips through the DOM the same way SMDX does per
+`PdfExporter.cs`'s C# behavior this Rust port doesn't yet have a PDF
+*export* path to compare against - flagged, not silently assumed to
+work).
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (same
+pre-existing style-lint patterns, no new warnings). Staged via
+`build-release-rust.ps1`.

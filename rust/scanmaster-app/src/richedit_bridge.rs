@@ -1459,6 +1459,16 @@ impl RichEditBridge {
         self.dirty.store(false, Ordering::Relaxed);
     }
 
+    /// Sets the dirty flag directly - for edits that don't touch the live
+    /// RichEdit body text at all (so the normal `EN_CHANGE`-driven path
+    /// never fires) but still change document content that needs saving,
+    /// e.g. header/footer text living only in the tab's side-channel
+    /// `Document`, matching C#'s explicit `ActiveModel.MarkDirty()` call
+    /// in `ShowHeaderFooter`.
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
     // ─── Focus ──────────────────────────────────────────────────────
 
     /// Sets focus to the RichEdit control.

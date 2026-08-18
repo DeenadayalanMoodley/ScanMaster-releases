@@ -28,6 +28,7 @@ pub mod font;
 pub mod framework;
 pub mod goto_line;
 pub mod grammar;
+pub mod header_footer;
 pub mod heading_lint;
 pub mod help;
 pub mod hyperlink;

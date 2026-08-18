@@ -3094,6 +3094,36 @@ fn do_file_save_as(hwnd: HWND) {
     save_document_to(path);
 }
 
+/// Carries `source`'s side data - document metadata (title/author/
+/// language/etc.), the per-document style table, footnotes/endnotes, the
+/// document-wide default page layout, and every page's header/footer/
+/// layout/number-format/number-start/language/direction/scan-image
+/// fields - onto `doc`, a freshly `bridge.extract_pages()`-extracted
+/// Document whose linear RichEdit-text extraction has no way to recover
+/// any of it. `doc.pages[i].blocks`/`number` (the live-edited body content
+/// and page count/ordering) are left untouched - only matched pages (by
+/// index, up to whichever of the two documents has fewer pages) get their
+/// side fields overwritten, so a page the user added or removed since
+/// `source` was captured is left with real (empty) defaults rather than a
+/// stale mismatched page's data.
+fn merge_document_metadata(doc: &mut scanmaster_core::Document, source: &scanmaster_core::Document) {
+    doc.metadata = source.metadata.clone();
+    doc.page_layout = source.page_layout.clone();
+    doc.styles = source.styles.clone();
+    doc.notes = source.notes.clone();
+    for (page, source_page) in doc.pages.iter_mut().zip(source.pages.iter()) {
+        page.header = source_page.header.clone();
+        page.footer = source_page.footer.clone();
+        page.layout = source_page.layout.clone();
+        page.number_format = source_page.number_format.clone();
+        page.number_start = source_page.number_start;
+        page.lang = source_page.lang.clone();
+        page.direction = source_page.direction.clone();
+        page.image_path = source_page.image_path.clone();
+        page.image_alt = source_page.image_alt.clone();
+    }
+}
+
 /// Shared by `File > Save`/`Save As`: extract the LIVE editor content (not
 /// the stale `CURRENT_DOCUMENT` snapshot - that's only the side-data source
 /// `extract_document` needs, see its own doc comment), encode it per
@@ -3119,7 +3149,20 @@ fn save_document_to(path: std::path::PathBuf) {
     // metadata source.
     let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
     let format = file_format_for(&path);
-    let (doc, _image_data) = bridge.extract_pages();
+    let (mut doc, _image_data) = bridge.extract_pages();
+    // Real bug fixed here: `metadata_source` was computed (its own doc
+    // comment already says it exists specifically to supply "page
+    // layout/styles/notes" that `bridge.extract_pages()`'s linear-text
+    // extraction can't recover) but was never actually merged into `doc`
+    // before encoding - every save silently discarded the document's
+    // title/author/language metadata, per-document styles, footnotes/
+    // endnotes, and every page's header/footer/layout/number-format/
+    // language/direction, permanently, starting from the very first save
+    // of any file loaded with that data (e.g. from `.smdx`/`.docx`).
+    // Confirmed via a real `cargo build` warning (`unused variable:
+    // metadata_source`) that this merge step had simply never been
+    // written, not intentionally deferred.
+    merge_document_metadata(&mut doc, &metadata_source);
     let bytes: Vec<u8> = match format {
         FileFormat::PlainText => scanmaster_core::text::export_text(&doc).into_bytes(),
         FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
@@ -4929,6 +4972,75 @@ fn do_insert_object(hwnd: HWND) {
     }
 }
 
+/// Real port of C#'s `MainWindow.ShowHeaderFooter` + `HeaderFooterDialog`.
+/// Real gap fixed: this used to just show a "requires the page model...
+/// filed for Phase E" message box - the page model
+/// (`scanmaster_core::dom::Page::header`/`footer`) already existed, the
+/// dialog just needed writing, plus a real place for the edit to survive
+/// a save (see `merge_document_metadata`'s doc comment for the related
+/// bug this closes: the side-channel `Document` this function reads/
+/// writes through used to be silently discarded on every save).
+///
+/// Uses the ACTIVE tab's own side-channel `Document` (falling back to a
+/// fresh `bridge.extract_pages()` if the tab has none yet, e.g. a brand
+/// new unsaved document) as the base to read/write `header`/`footer`
+/// on - matching C#'s `ActiveModel.Dom.Pages[ActiveView.CurrentPageIndex]`
+/// with `page_manager::current_page_index` standing in for C#'s own
+/// `CurrentPageIndex` (both are "which page is the caret in right now").
+fn do_insert_header_footer(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let page_index = page_manager::current_page_index(&bridge) as usize;
+
+    let mut doc = with_active_tab(|t| t.document.clone()).flatten()
+        .unwrap_or_else(|| bridge.extract_pages().0);
+    if page_index >= doc.pages.len() {
+        let _ = show_message_box(hwnd, "No current page to edit a header/footer for.", "Header and Footer");
+        return;
+    }
+
+    let header_text = blocks_to_text(&doc.pages[page_index].header);
+    let footer_text = blocks_to_text(&doc.pages[page_index].footer);
+    let Some((new_header, new_footer)) = dialogs::header_footer::show_header_footer_dialog(hwnd, &header_text, &footer_text) else {
+        println!("[scanmaster-app] Insert > Header and Footer cancelled");
+        return;
+    };
+
+    doc.pages[page_index].header = text_lines_to_blocks(&new_header);
+    doc.pages[page_index].footer = text_lines_to_blocks(&new_footer);
+    with_active_tab_mut(|t| t.document = Some(doc));
+    bridge.mark_dirty();
+    println!("[scanmaster-app] Insert > Header and Footer -> updated page {}", page_index + 1);
+}
+
+/// Reverse of `text_lines_to_blocks`: one line of plain text per block,
+/// joined with `\n` and trimmed - mirrors C#'s own
+/// `HeaderFooterDialog.BlocksToText` (join each block's run text, one
+/// line per block, `TrimEnd()`).
+fn blocks_to_text(blocks: &[scanmaster_core::Block]) -> String {
+    blocks.iter()
+        .map(scanmaster_core::audio_export::block_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string()
+}
+
+/// One `BlockType::Paragraph` per line of `text` - the reverse of
+/// `blocks_to_text`, matching `scanmaster_core::text::import_text`'s own
+/// per-line block shape (not reused directly since that function also
+/// paginates at 50 lines/page, a real behavior a header/footer edit box
+/// should never trigger).
+fn text_lines_to_blocks(text: &str) -> Vec<scanmaster_core::Block> {
+    text.lines()
+        .map(|line| scanmaster_core::Block {
+            block_kind: scanmaster_core::BlockType::Paragraph,
+            style: "Normal".to_string(),
+            runs: vec![scanmaster_core::Run { text: line.to_string(), ..Default::default() }],
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// Insert a table of contents based on heading structure.
 fn do_insert_toc(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
@@ -5550,10 +5662,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 bridge.insert_note_ref_at_caret("en1", "1");
             }
         }
-        ID_INSERT_HEADER_FOOTER => {
-            // Header & footer — needs page-model editing (filed for Phase E)
-            let _ = show_message_box(hwnd, "Header and footer editing requires the page model. Filed for Phase E.", "Header and Footer");
-        }
+        ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),
         ID_INSERT_TOC => {
             // Table of contents — scan headings and insert a TOC
             do_insert_toc(hwnd);
