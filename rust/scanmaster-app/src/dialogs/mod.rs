@@ -35,6 +35,7 @@ pub mod hyperlink;
 pub mod insert_object;
 pub mod key_capture;
 pub mod language;
+pub mod language_packs;
 pub mod keyboard_manager;
 pub mod manage_bookmarks;
 pub mod ocr_language_manager;

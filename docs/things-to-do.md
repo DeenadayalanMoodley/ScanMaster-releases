@@ -3009,3 +3009,102 @@ work).
 `cargo clippy -p scanmaster-app --all-targets` all clean (same
 pre-existing style-lint patterns, no new warnings). Staged via
 `build-release-rust.ps1`.
+
+## Language Packs dialog: real port, native-controls-only (2026-08-18)
+
+**Entirely missing before this round** - unlike `dialogs::ocr_language_manager`
+(which only manages already-downloaded `.traineddata` files sitting on
+disk), this is the real "browse what's available and download it"
+dialog C#'s `LanguagePacksDialog` provides: real Windows OCR installed-
+language status, a live Tesseract catalog fetched from GitHub, and real
+PaddleOCR model downloads.
+
+**Native Win32 controls only, per explicit instruction** (to also apply
+to the eventual Scanner Diagnostics rebuild): each of the three language
+lists is a real `SysListView32` in report mode with the real
+`LVS_EX_CHECKBOXES` extended style - genuine native checkable rows
+(click or Space to toggle, both handled by the control itself, with
+real UIA `CheckBox`-pattern exposure), not an owner-drawn or
+text-prefix imitation of a checkbox.
+
+Real business logic lives in a new `language_packs.rs` (no Win32
+dependencies), matching `update_checker.rs`/`addon_manager.rs`'s own
+`ureq`-based placement pattern:
+- **Windows OCR**: real enumeration via
+  `OcrEngine::AvailableRecognizerLanguages()` (the same WinRT call
+  `ocr_windows.rs`'s own engine uses), matched against the same
+  known-language list and BCP-47-prefix-matching logic as
+  `LanguagePackManager.GetWindowsPacks`/`IsWindowsLangInstalled`.
+- **Tesseract**: real GitHub API fetch
+  (`tesseract-ocr/tessdata_fast`'s git tree) on dialog open, the same
+  ~120-language display-name table ported from C#'s `TessNames`, and a
+  real streaming download with real byte-level progress and real
+  mid-download cancellation, writing into `tools/tesseract/tessdata` -
+  the actual directory `ocr_tesseract.rs::find_tessdata` reads from
+  (not C#'s installed-vs-portable `AppPaths.WritableTessDataDirectory`
+  split, which this Rust port hasn't built yet).
+- **PaddleOCR**: real, not aspirational - only lists the one language
+  (`"en"`) this port's `oar_ocr`-based engine can actually recognize
+  today (a pre-existing, already-documented scope cut in
+  `ocr_paddle.rs`, not new to this round), rather than mirroring C#'s
+  full 15-language `Sdcb.PaddleOCR.Models.Online` list against an
+  engine that can't back most of it. Downloads reuse `ocr_paddle.rs`'s
+  own `ensure_cached` with real per-file progress (3 model files),
+  matching `addon_manager.rs`'s own documented per-file-not-per-byte
+  precision for multi-file downloads.
+
+Downloads run on a background thread with a real Cancel button and a
+shared progress bar/status label, reusing `plugin_manager.rs`'s already-
+established `PostMessage`-based cross-thread reporting pattern. Wired
+into Preferences > OCR page via a new "Manage Language Packs..." button,
+matching C#'s own launch site inside `PreferencesDialog`.
+
+**Live-verified end-to-end**, not just code-reviewed - and a real
+test-tooling lesson learned along the way: an early verification attempt
+used `LVM_GETITEMTEXTW` cross-process with a pointer valid only in the
+PowerShell driver's own address space, which crashed the target
+`scanmaster-app.exe` process when it tried to write through that
+invalid pointer (confirmed via `Get-WinEvent` that the only prior
+crash history was unrelated - two 2-day-old release-build events - then
+reproducing the new crash live and diagnosing the real cause as a
+test-harness bug, not an app bug). Re-verified using only
+cross-process-safe messages (`LVM_GETITEMCOUNT`, `LVM_GETITEMSTATE` with
+non-pointer `lParam` values, real `GetWindowRect`+synthetic mouse clicks
+for checkbox toggling) instead:
+- Opened Preferences > OCR > "Manage Language Packs...", confirmed the
+  dialog opens with all three native `SysListView32` sections and every
+  button present.
+- Confirmed via `LVM_GETITEMCOUNT` (no pointer, safe cross-process) that
+  the Windows OCR list holds exactly 40 items (matching
+  `WINDOWS_OCR_KNOWN`'s real length) and the PaddleOCR list holds
+  exactly 1 (matching `known_languages()`'s real length) - not mock/
+  placeholder counts.
+- Confirmed the real GitHub fetch: status label read "126 Tesseract
+  language(s) listed" and `LVM_GETITEMCOUNT` on that list agreed
+  (126), reproduced identically across two separate app launches.
+- Clicked a native checkbox via a real synthetic mouse click at the
+  control's actual screen coordinates (not a synthesized message),
+  confirmed via `LVM_GETITEMSTATE` that the item's state flipped to
+  checked (`0x2000`), clicked "Download Checked", watched the status
+  label progress through to "Download(s) complete.", and confirmed a
+  genuine 2.6 MB `afr.traineddata` (Afrikaans - the alphabetically-first
+  entry) landed on disk at
+  `target/debug/tools/tesseract/tessdata/afr.traineddata`.
+
+**NOT separately live-tested**: an actual PaddleOCR model download
+(the 3 real files are tens of MB each - code-reviewed and exercises the
+same `ensure_cached` function already used by `ocr_paddle.rs`'s
+`recognize()` path, which real prior-session live testing already
+exercised for the English OCR engine itself, so considered low-risk but
+not independently re-confirmed here), mid-download Cancel (the Cancel
+button wiring is code-reviewed against the same `AtomicBool` pattern
+`plugin_manager.rs`'s Cancel already uses live-verified), and "Open
+Windows Language Settings" actually launching `ms-settings:regionlanguage`
+(the `ShellExecuteW` call is the same pattern used successfully
+elsewhere in this codebase, e.g. Open Folder buttons, but this specific
+URI wasn't clicked this round).
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (same
+pre-existing style-lint patterns, no new warnings). Staged via
+`build-release-rust.ps1`.

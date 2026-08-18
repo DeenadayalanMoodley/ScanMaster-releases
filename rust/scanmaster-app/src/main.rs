@@ -42,6 +42,7 @@ mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
 mod kokoro_inference;
+mod language_packs;
 mod language_tool_server;
 mod camera_capture;
 mod pandoc;
@@ -1978,7 +1979,8 @@ fn run_app(
                 || dialogs::page_reorder::route_page_reorder_is_dialog_message(&msg)
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
-                || dialogs::update::route_update_is_dialog_message(&msg);
+                || dialogs::update::route_update_is_dialog_message(&msg)
+                || dialogs::language_packs::route_language_packs_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()

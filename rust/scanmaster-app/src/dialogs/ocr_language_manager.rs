@@ -37,7 +37,7 @@ thread_local! {
     static FILE_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn tessdata_dir() -> std::path::PathBuf {
+pub(crate) fn tessdata_dir() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|p| p.join("tools").join("tesseract").join("tessdata")))

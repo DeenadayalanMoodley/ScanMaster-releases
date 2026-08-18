@@ -62,6 +62,7 @@ pub(crate) const PREF_ID_LT_PORT: i32 = 4443;
 // OCR page (4450 block)
 pub(crate) const PREF_ID_OCR_ENGINE_COMBO: i32 = 4451;
 pub(crate) const PREF_ID_OCR_LANG_COMBO: i32 = 4452;
+pub(crate) const PREF_ID_MANAGE_LANGUAGE_PACKS: i32 = 4453;
 
 // Cloud OCR page (4460 block)
 pub(crate) const PREF_ID_MISTRAL_KEY: i32 = 4461;
@@ -334,6 +335,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "OCR &language:", 0, x, y+60, 80, 18, 0);
     let ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+58, 150, 200, PREF_ID_OCR_LANG_COMBO);
     populate_combo(ocr_lang, &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"]);
+    framework::control(hwnd, instance, &button_class, "Manage &Language Packs...", framework::PUSHBUTTON_STYLE, x, y+96, 200, 24, PREF_ID_MANAGE_LANGUAGE_PACKS);
 
     // ── Cloud OCR page ──
     let y = 24i32;
@@ -667,6 +669,9 @@ unsafe extern "system" fn preferences_wndproc(
                 PREF_ID_CATEGORY_LIST if code == 1 => {
                     let sel = get_list_sel(hwnd, PREF_ID_CATEGORY_LIST);
                     if sel >= 0 { show_page(hwnd, sel as usize); }
+                }
+                PREF_ID_MANAGE_LANGUAGE_PACKS => {
+                    super::language_packs::show_language_packs_dialog(hwnd);
                 }
                 PREF_ID_AI_PROVIDER if code == 1 /* CBN_SELCHANGE */ => on_ai_provider_changed(hwnd),
                 PREF_ID_AI_REFRESH => {

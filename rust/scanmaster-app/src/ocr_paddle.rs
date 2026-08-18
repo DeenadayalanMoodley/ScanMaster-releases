@@ -116,6 +116,44 @@ fn ensure_models(language: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> 
     Ok((det, rec, dict))
 }
 
+/// Every language this port's PaddleOCR engine can actually recognize
+/// today - real, not aspirational. Used by `dialogs::language_packs` so
+/// its checkbox list only ever offers languages `recognize()` above can
+/// genuinely handle, rather than mirroring C#'s full 15-language
+/// `Sdcb.PaddleOCR` list against an engine that can't back most of it yet
+/// (see this module's own doc comment for why only `"en"` is wired up).
+pub(crate) fn known_languages() -> &'static [(&'static str, &'static str)] {
+    &[("en", "English")]
+}
+
+/// Whether every model file `language` needs is already cached locally -
+/// the real "Installed" check `dialogs::language_packs` needs, without
+/// triggering a download the way calling `recognize()` would.
+pub(crate) fn is_installed(language: &str) -> bool {
+    let Ok(set) = model_set_for(language) else { return false };
+    let dir = cache_dir();
+    [set.det_file, set.rec_file, set.dict_file]
+        .iter()
+        .all(|f| dir.join(f).exists())
+}
+
+/// Downloads every model file `language` needs (skipping any already
+/// cached, via `ensure_cached`'s own existing-file check), reporting
+/// coarse per-file progress - the same per-file (not per-byte) precision
+/// `addon_manager::install`'s own doc comment already documents as a
+/// deliberate, accepted limitation elsewhere in this codebase for
+/// multi-file downloads.
+pub(crate) fn download_with_progress(language: &str, mut progress: impl FnMut(f64)) -> Result<(), String> {
+    let set = model_set_for(language)?;
+    let dir = cache_dir();
+    let files = [set.det_file, set.rec_file, set.dict_file];
+    for (i, f) in files.iter().enumerate() {
+        ensure_cached(&dir, f)?;
+        progress((i + 1) as f64 / files.len() as f64);
+    }
+    Ok(())
+}
+
 pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String> {
     let (det, rec, dict) = ensure_models(language)?;
 
