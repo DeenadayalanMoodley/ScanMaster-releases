@@ -445,14 +445,12 @@ impl ScannerDevice for WiaScanner {
     }
 
     fn test_connection(&self) -> Result<(bool, String), String> {
-        // TODO: Full implementation requires WIA Connect() COM call
-        // This needs:
-        // 1. Create WIA DeviceManager COM object
-        // 2. Find device by device_id
-        // 3. Call Connect() on device
-        // 4. Release COM objects
-        // For now, return a placeholder
-        Ok((true, "WIA connection test not yet fully implemented".to_string()))
+        // Real Connect()-based test - `scan_wia::test_connection` already
+        // existed and did the real COM `Connect()` call, it just wasn't
+        // wired to this trait method (a real, found-not-guessed gap: the
+        // stub below claimed "not yet fully implemented" while the real
+        // implementation sat unused one file over).
+        scan_wia::test_connection(&self.prog_id, &self.device_id)
     }
 
     fn get_supported_dpi(&self) -> Result<Vec<i32>, String> {

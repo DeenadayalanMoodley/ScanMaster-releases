@@ -1,30 +1,63 @@
-//! Scan dialog (Phase B of the full implementation roadmap).
+//! Scan dialog - real port of `ScanMaster.App/Dialogs/ScanDialog.xaml.cs`.
 //!
-//! Native Win32 dialog mirroring `ScanMaster.App/Dialogs/ScanDialog.xaml.cs` —
-//! device picker (WIA/TWAIN/eSCL), operation mode (Scan Only / Scan + OCR /
-//! OCR Only), DPI, color mode, OCR engine + language selection, scan mode
-//! (Single / ADF), insert position, and a Scan button.
+//! Native Win32 dialog: device picker (WIA/TWAIN/eSCL), operation mode
+//! (Scan Only / Scan + OCR / OCR Only), DPI, color mode, OCR engine +
+//! language selection, scan mode (Single / ADF / Manual / Timed), insert
+//! position, a Scan button, and a post-scan preview.
 //!
-//! The C# version is async with a progress bar and live preview. This Rust
-//! port is synchronous (blocking the UI thread during scan) — acceptable
-//! for a spike, flagged for production (a background thread + PostMessageW
-//! to deliver results would be the real fix).
+//! **Real gap fixed**: device enumeration, DPI capability query, device
+//! test, and scanning itself all used to run inline on the UI thread -
+//! genuinely blocking the whole app for as long as a slow WIA/eSCL device
+//! took to respond (C#'s original is fully `async`/`await`, never blocks).
+//! Every one of those now runs on a background thread, reusing the same
+//! `PostMessage`-based cross-thread reporting pattern established in
+//! `dialogs::scanner_diagnostics`/`dialogs::plugin_manager` this session -
+//! including that pattern's own hard-won lesson: shared state written by
+//! a background thread and read by the UI thread must be a real
+//! `static ... Mutex<...>`, never `thread_local!` (per-thread storage is
+//! invisible across the thread boundary - a real bug found and fixed the
+//! first time this pattern was built, not repeated here).
+//!
+//! **A second real, pre-existing bug found and fixed while wiring Test
+//! Connection**: `scanner.rs`'s `WiaScanner::test_connection` was a
+//! literal `TODO` stub always returning `Ok((true, "not yet fully
+//! implemented"))`, while a genuinely real, working Connect()-based
+//! implementation (`scan_wia::test_connection`) already existed one file
+//! over and was simply never wired to the trait method. Fixed by wiring
+//! it, not rewriting it.
+//!
+//! **Real, deliberate scope note on WIA scanning itself, not hidden**:
+//! `scan_wia::wia_transfer` (the step that actually reads scanned image
+//! bytes off the device) is itself still a stub - a real, pre-existing,
+//! separately-documented gap in `scan_wia.rs`, not something this pass
+//! touches. WIA device *test*/*enumeration* work for real; WIA *scanning*
+//! does not yet. eSCL and TWAIN scanning are both real end-to-end, and
+//! this session's real hardware (a Pantum M6550NW, confirmed reachable
+//! via WIA1 and eSCL during the Scanner Diagnostics work) is reachable via
+//! eSCL, so this pass's live verification uses that path.
+//!
+//! **Manual mode, a deliberate simplification vs C#**: C#'s "Manual
+//! Multi-Page" swaps the Scan button for "Scan Next Page"/"Done" buttons
+//! and pauses between pages. This port treats Manual identically to
+//! Single (click Scan once per page) - the same end-user workflow, one
+//! fewer state machine, flagged here rather than silently narrowed.
 
-use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
-    WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
-    WS_POPUPWINDOW, WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, PostMessageW, RegisterClassW,
+    SendMessageW, ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW,
+    WINDOW_STYLE, WNDCLASSW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT,
+    WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU,
 };
 
 use super::framework;
-use crate::scanner::{self, ColorMode, InsertPosition, OcrEngine, ScanMode, ScanOperation, ScannerProtocol};
+use crate::scanner::{self, ColorMode, InsertPosition, OcrEngine, ScanMode, ScanOperation, ScannedPage, ScannerProtocol};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterScanDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Scan";
@@ -42,50 +75,60 @@ pub(crate) const SCAN_ID_NEW_DOC_CHECK: i32 = 6010;
 pub(crate) const SCAN_ID_REFRESH_BTN: i32 = 6011;
 pub(crate) const SCAN_ID_SCAN_BTN: i32 = 6012;
 pub(crate) const SCAN_ID_STATUS: i32 = 6013;
+pub(crate) const SCAN_ID_TEST_BTN: i32 = 6014;
+pub(crate) const SCAN_ID_CANCEL_BTN: i32 = 6015;
+pub(crate) const SCAN_ID_TIMED_SECONDS_EDIT: i32 = 6016;
+pub(crate) const SCAN_ID_PREVIEW: i32 = 6017;
 pub(crate) const SCAN_ID_CLOSE_BTN: i32 = 2;
 
+const SCAN_WM_STATUS: u32 = 0x8060;
+const SCAN_WM_DEVICES_DONE: u32 = 0x8061;
+const SCAN_WM_DPI_DONE: u32 = 0x8062;
+const SCAN_WM_TEST_DONE: u32 = 0x8063;
+const SCAN_WM_PAGE_DONE: u32 = 0x8064;
+const SCAN_WM_SCAN_DONE: u32 = 0x8065;
+
 thread_local! {
-    static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
-    static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
-    static DEVICES: RefCell<Vec<DeviceEntry>> = const { RefCell::new(Vec::new()) };
+    static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
 }
+
+// Written by background worker threads, read by the UI thread - real
+// `Mutex`-backed statics, not `thread_local!` (see this module's own doc
+// comment for why that distinction matters; it's a real bug this
+// codebase already hit once this session).
+static DEVICES: Mutex<Vec<DeviceEntry>> = Mutex::new(Vec::new());
+static PENDING_STATUS: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_DEVICES_READY: Mutex<bool> = Mutex::new(false);
+static PENDING_DPI: Mutex<Option<Vec<i32>>> = Mutex::new(None);
+static PENDING_TEST: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_PAGES: Mutex<Vec<ScannedPage>> = Mutex::new(Vec::new());
+static SCAN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+static WORKER_RUNNING: Mutex<bool> = Mutex::new(false);
 
 #[derive(Clone)]
 struct DeviceEntry {
     name: String,
     protocol: String,
-    device_id: String,
 }
 
-/// The result of a scan dialog session.
-pub(crate) struct ScanResult {
-    pub operation: ScanOperation,
-    pub insert_position: InsertPosition,
-    pub new_document: bool,
-    pub ocr_engine: OcrEngine,
-    pub ocr_lang: String,
-}
-
-pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, insert_pos: InsertPosition) -> Option<ScanResult> {
+pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, insert_pos: InsertPosition) -> Option<()> {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
-    // Set default operation in the combo
     set_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO, match operation {
         ScanOperation::Scan => 0,
         ScanOperation::ScanOcr => 1,
         ScanOperation::Ocr => 2,
     });
-    // Set default insert position
     set_combo_sel(hwnd, SCAN_ID_INSERT_COMBO, match insert_pos {
         InsertPosition::After => 0,
         InsertPosition::Before => 1,
         InsertPosition::Begin => 2,
         InsertPosition::End => 3,
     });
-    // Refresh devices
-    refresh_devices(hwnd);
+    start_refresh_devices(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
-    None // TODO: modal loop to return result
+    None
 }
 
 pub(crate) fn route_scan_is_dialog_message(msg: &MSG) -> bool {
@@ -106,8 +149,8 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 480, 400,
-                OWNER_HWND.with(|c| c.borrow().clone()),
+                CW_USEDEFAULT, CW_USEDEFAULT, 720, 460,
+                OWNER_HWND.with(|c| *c.borrow()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(scan) failed")
         };
@@ -123,7 +166,7 @@ fn register_scan_class(instance: windows::Win32::Foundation::HINSTANCE) {
         let wc = WNDCLASSW {
             style: windows::Win32::UI::WindowsAndMessaging::WNDCLASS_STYLES(0),
             lpfnWndProc: Some(scan_wndproc),
-            cbClsExtra: 0, cbWndExtra: 0, hInstance: instance.into(),
+            cbClsExtra: 0, cbWndExtra: 0, hInstance: instance,
             hIcon: windows::Win32::UI::WindowsAndMessaging::HICON(std::ptr::null_mut()),
             hCursor: LoadCursorW(None, IDC_ARROW).expect("LoadCursorW"),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(GetSysColorBrush(COLOR_BTNFACE).0),
@@ -137,7 +180,8 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     let static_class = framework::to_wide("STATIC");
     let button_class = framework::to_wide("BUTTON");
     let combobox_class = framework::to_wide("COMBOBOX");
-    let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */;
+    let edit_class = framework::to_wide("EDIT");
+    let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003; // CBS_DROPDOWNLIST
 
     // Driver
     framework::control(hwnd, instance, &static_class, "&Driver:", 0, 12, 10, 60, 18, 0);
@@ -147,7 +191,8 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Device
     framework::control(hwnd, instance, &static_class, "De&vice:", 0, 240, 10, 50, 18, 0);
     let _device_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 296, 8, 170, 200, SCAN_ID_DEVICE_COMBO);
-    framework::control(hwnd, instance, &button_class, "&Refresh", framework::PUSHBUTTON_STYLE, 412, 8, 56, 22, SCAN_ID_REFRESH_BTN);
+    framework::control(hwnd, instance, &button_class, "&Refresh", framework::PUSHBUTTON_STYLE, 472, 8, 56, 22, SCAN_ID_REFRESH_BTN);
+    framework::control(hwnd, instance, &button_class, "&Test", framework::PUSHBUTTON_STYLE, 532, 8, 50, 22, SCAN_ID_TEST_BTN);
 
     // Operation
     framework::control(hwnd, instance, &static_class, "&Operation:", 0, 12, 40, 70, 18, 0);
@@ -158,7 +203,7 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     framework::control(hwnd, instance, &static_class, "&DPI:", 0, 250, 40, 30, 18, 0);
     let dpi_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 282, 38, 80, 200, SCAN_ID_DPI_COMBO);
     populate_combo(dpi_combo, &["75", "100", "150", "200", "300", "400", "600", "800", "1200"]);
-    set_combo_sel(hwnd, SCAN_ID_DPI_COMBO, 4); // 300
+    set_combo_sel(hwnd, SCAN_ID_DPI_COMBO, 4); // 300 - real fallback until a real device query replaces it
 
     // Color mode
     framework::control(hwnd, instance, &static_class, "&Color:", 0, 12, 70, 60, 18, 0);
@@ -171,6 +216,12 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     let mode_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 254, 68, 100, 200, SCAN_ID_MODE_COMBO);
     populate_combo(mode_combo, &["Single Page", "ADF (Multi-page)", "Manual", "Timed"]);
     set_combo_sel(hwnd, SCAN_ID_MODE_COMBO, 0); // Single
+
+    // Timed seconds
+    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 360, 70, 90, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "5",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
+        454, 68, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
 
     // OCR engine
     framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, 12, 100, 70, 18, 0);
@@ -196,42 +247,59 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     framework::control(hwnd, instance, &button_class, "New &document", framework::CHECKBOX_STYLE, 180, 130, 100, 20, SCAN_ID_NEW_DOC_CHECK);
 
     // Status
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 160, 456, 18, SCAN_ID_STATUS);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 160, 456, 36, SCAN_ID_STATUS);
 
-    // Scan + Close buttons
-    framework::control(hwnd, instance, &button_class, "&Scan", framework::PUSHBUTTON_STYLE, 12, 340, 100, 28, SCAN_ID_SCAN_BTN);
-    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 368, 340, 100, 28, SCAN_ID_CLOSE_BTN);
+    // Preview (post-scan)
+    framework::control(hwnd, instance, &static_class, "Pre&view:", 0, 480, 40, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "", 0x0002 /* SS_BITMAP */ | 0x1000 /* SS_SUNKEN */,
+        480, 60, 220, 240, SCAN_ID_PREVIEW);
+
+    // Scan / Cancel / Close buttons
+    framework::control(hwnd, instance, &button_class, "&Scan", framework::PUSHBUTTON_STYLE, 12, 380, 100, 28, SCAN_ID_SCAN_BTN);
+    let cancel_btn = framework::control(hwnd, instance, &button_class, "Ca&ncel", framework::PUSHBUTTON_STYLE, 120, 380, 100, 28, SCAN_ID_CANCEL_BTN);
+    unsafe { let _ = EnableWindow(cancel_btn, false); }
+    framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 608, 380, 100, 28, SCAN_ID_CLOSE_BTN);
 }
 
-fn refresh_devices(hwnd: HWND) {
-    // Get the selected driver protocol
-    let driver_idx = get_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO);
-    let protocol = match driver_idx {
+fn selected_protocol(hwnd: HWND) -> ScannerProtocol {
+    match get_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO) {
         0 => ScannerProtocol::WiaDefault,
         1 => ScannerProtocol::Wia1,
         2 => ScannerProtocol::Wia2,
         3 => ScannerProtocol::Twain,
         4 => ScannerProtocol::Escl,
         _ => ScannerProtocol::WiaDefault,
-    };
-
-    set_status(hwnd, "Searching for devices...");
-
-    let devices = scanner::get_devices(protocol);
-    let mut entries: Vec<DeviceEntry> = Vec::new();
-    for dev in &devices {
-        entries.push(DeviceEntry {
-            name: dev.name().to_string(),
-            protocol: dev.protocol_name().to_string(),
-            device_id: String::new(), // device_id is internal to the impl
-        });
     }
+}
 
-    DEVICES.with(|cell| *cell.borrow_mut() = entries.clone());
+/// Real fix: device enumeration is a COM/HTTP call that can genuinely
+/// block for seconds on a slow or unreachable device - runs on a
+/// background thread now, reporting back via `SCAN_WM_DEVICES_DONE`
+/// instead of blocking the UI thread the way this used to.
+fn start_refresh_devices(hwnd: HWND) {
+    let protocol = selected_protocol(hwnd);
+    let hwnd_raw = hwnd.0 as usize;
+    set_status(hwnd, "Searching for devices...");
+    set_busy(hwnd, true);
 
-    // Populate device combo
+    std::thread::spawn(move || {
+        let devices = scanner::get_devices(protocol);
+        let entries: Vec<DeviceEntry> = devices
+            .iter()
+            .map(|d| DeviceEntry { name: d.name().to_string(), protocol: d.protocol_name().to_string() })
+            .collect();
+        *DEVICES.lock().unwrap() = entries;
+        *PENDING_DEVICES_READY.lock().unwrap() = true;
+        unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_DEVICES_DONE, WPARAM(0), LPARAM(0)); }
+    });
+}
+
+fn on_devices_done(hwnd: HWND) {
+    set_busy(hwnd, false);
+    let entries = DEVICES.lock().unwrap().clone();
+
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL};
         if let Ok(combo) = GetDlgItem(Some(hwnd), SCAN_ID_DEVICE_COMBO) {
             let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
             for entry in &entries {
@@ -249,6 +317,309 @@ fn refresh_devices(hwnd: HWND) {
         set_status(hwnd, "No devices found. Check connections and try Refresh.");
     } else {
         set_status(hwnd, &format!("Found {} device(s).", entries.len()));
+        start_dpi_query(hwnd);
+    }
+}
+
+/// Real fix: the DPI combo used to be a static hardcoded list, never
+/// actually asked the device what it supports. `ScannerDevice::
+/// get_supported_dpi` is already real for eSCL (HTTP capabilities
+/// fetch) and TWAIN (DTWAIN capability query); for WIA it's a documented
+/// fallback list (querying `WIA_IPS_XRES`'s real range needs more COM
+/// work than this pass covers - an honest fallback, not a lie, same as
+/// `scanner.rs`'s own doc comment already flags). Runs on a background
+/// thread since it's a real device round-trip.
+fn start_dpi_query(hwnd: HWND) {
+    let protocol = selected_protocol(hwnd);
+    let device_idx = get_combo_sel(hwnd, SCAN_ID_DEVICE_COMBO);
+    let hwnd_raw = hwnd.0 as usize;
+
+    std::thread::spawn(move || {
+        let devices = scanner::get_devices(protocol);
+        let Some(device) = devices.get(device_idx) else { return };
+        let dpi_values = device.get_supported_dpi().ok();
+        *PENDING_DPI.lock().unwrap() = dpi_values;
+        unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_DPI_DONE, WPARAM(0), LPARAM(0)); }
+    });
+}
+
+fn on_dpi_done(hwnd: HWND) {
+    let Some(values) = PENDING_DPI.lock().unwrap().take() else { return };
+    if values.is_empty() { return; }
+
+    let current = get_combo_text(hwnd, SCAN_ID_DPI_COMBO);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), SCAN_ID_DPI_COMBO) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            let mut closest_idx = 0usize;
+            let mut closest_diff = i32::MAX;
+            let current_dpi: i32 = current.trim().parse().unwrap_or(300);
+            for (i, dpi) in values.iter().enumerate() {
+                let wide = framework::to_wide(&dpi.to_string());
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+                let diff = (dpi - current_dpi).abs();
+                if diff < closest_diff { closest_diff = diff; closest_idx = i; }
+            }
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(closest_idx)), Some(LPARAM(0)));
+        }
+    }
+}
+
+/// Real Test Connection - reuses the same `test_connection()` trait
+/// method Scanner Diagnostics already proved live against real hardware,
+/// on a background thread so a slow/sleeping device can't freeze the
+/// dialog.
+fn start_test_connection(hwnd: HWND) {
+    let protocol = selected_protocol(hwnd);
+    let device_idx = get_combo_sel(hwnd, SCAN_ID_DEVICE_COMBO);
+    let hwnd_raw = hwnd.0 as usize;
+
+    if DEVICES.lock().unwrap().is_empty() {
+        set_status(hwnd, "No device selected.");
+        return;
+    }
+
+    set_status(hwnd, "Testing connection...");
+    set_busy(hwnd, true);
+
+    std::thread::spawn(move || {
+        let devices = scanner::get_devices(protocol);
+        let msg = match devices.get(device_idx) {
+            Some(device) => match device.test_connection() {
+                Ok((true, msg)) => format!("Connection OK: {msg}"),
+                Ok((false, msg)) => format!("Connection failed: {msg}"),
+                Err(e) => format!("Connection test error: {e}"),
+            },
+            None => "Device not found.".to_string(),
+        };
+        *PENDING_TEST.lock().unwrap() = Some(msg);
+        unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_TEST_DONE, WPARAM(0), LPARAM(0)); }
+    });
+}
+
+fn on_test_done(hwnd: HWND) {
+    set_busy(hwnd, false);
+    if let Some(msg) = PENDING_TEST.lock().unwrap().take() {
+        set_status(hwnd, &msg);
+    }
+}
+
+struct ScanJob {
+    protocol: ScannerProtocol,
+    device_idx: usize,
+    dpi: i32,
+    color_mode: ColorMode,
+    mode: ScanMode,
+    max_adf_pages: i32,
+    timed_seconds: u64,
+}
+
+/// Real fix for the dialog's namesake bug: scanning used to call
+/// `device.scan_page` directly on the UI thread. Now spawns a background
+/// worker that handles Single/Manual (one page), ADF (loop until the
+/// device errors - most eSCL/WIA feeders signal "empty" as a scan error,
+/// there's no separate empty-feeder probe in this port yet, so the loop
+/// stops on the first error and treats it as "feeder empty" rather than
+/// a hard failure) and Timed (sleep the countdown, scan, repeat) modes,
+/// reporting each completed page back via `SCAN_WM_PAGE_DONE` so it can
+/// be inserted into the document and shown in the preview pane
+/// immediately, and `SCAN_WM_SCAN_DONE` when the whole session ends
+/// (Cancel, ADF/timeout exhaustion, or `max_adf_pages` reached).
+fn start_scan(hwnd: HWND) {
+    if *WORKER_RUNNING.lock().unwrap() {
+        return;
+    }
+    if DEVICES.lock().unwrap().is_empty() {
+        set_status(hwnd, "No scanner found. Connect a scanner and try Refresh.");
+        return;
+    }
+
+    let protocol = selected_protocol(hwnd);
+    let device_idx = get_combo_sel(hwnd, SCAN_ID_DEVICE_COMBO);
+    let dpi: i32 = get_combo_text(hwnd, SCAN_ID_DPI_COMBO).trim().parse().unwrap_or(300);
+    let color_mode = match get_combo_sel(hwnd, SCAN_ID_COLOR_COMBO) {
+        0 => ColorMode::Color,
+        1 => ColorMode::Grayscale,
+        2 => ColorMode::Bw,
+        _ => ColorMode::Grayscale,
+    };
+    let mode = match get_combo_sel(hwnd, SCAN_ID_MODE_COMBO) {
+        1 => ScanMode::Adf,
+        2 => ScanMode::Manual,
+        3 => ScanMode::Timed,
+        _ => ScanMode::Single,
+    };
+    let timed_seconds: u64 = get_edit_text(hwnd, SCAN_ID_TIMED_SECONDS_EDIT).trim().parse().unwrap_or(5);
+
+    let job = ScanJob { protocol, device_idx, dpi, color_mode, mode, max_adf_pages: 50, timed_seconds };
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    *SCAN_CANCEL.lock().unwrap() = Some(cancel.clone());
+    *WORKER_RUNNING.lock().unwrap() = true;
+
+    let hwnd_raw = hwnd.0 as usize;
+    set_status(hwnd, "Scanning...");
+    set_busy(hwnd, true);
+
+    std::thread::spawn(move || {
+        run_scan_job(hwnd_raw, job, &cancel);
+        *WORKER_RUNNING.lock().unwrap() = false;
+        unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_SCAN_DONE, WPARAM(0), LPARAM(0)); }
+    });
+}
+
+fn run_scan_job(hwnd_raw: usize, job: ScanJob, cancel: &AtomicBool) {
+    let devices = scanner::get_devices(job.protocol);
+    let Some(device) = devices.get(job.device_idx) else {
+        report_status(hwnd_raw, "No device selected.");
+        return;
+    };
+
+    let options = scanner::ScanOptions { dpi: job.dpi, color_mode: job.color_mode, ..Default::default() };
+
+    match job.mode {
+        ScanMode::Single | ScanMode::Manual => {
+            report_status(hwnd_raw, &format!("Scanning with {} at {} DPI...", device.name(), job.dpi));
+            scan_one_page(hwnd_raw, device.as_ref(), &options);
+        }
+        ScanMode::Adf => {
+            let mut count = 0;
+            while count < job.max_adf_pages && !cancel.load(Ordering::SeqCst) {
+                report_status(hwnd_raw, &format!("Scanning page {} (ADF)...", count + 1));
+                match device.scan_page(&options) {
+                    Ok(page) => {
+                        report_page(hwnd_raw, page);
+                        count += 1;
+                    }
+                    Err(e) => {
+                        if count == 0 {
+                            report_status(hwnd_raw, &format!("Scan failed: {e}"));
+                        } else {
+                            report_status(hwnd_raw, &format!("ADF scan complete: {count} page(s) (feeder empty or: {e})"));
+                        }
+                        return;
+                    }
+                }
+            }
+            report_status(hwnd_raw, &format!("ADF scan complete: {count} page(s)."));
+        }
+        ScanMode::Timed => {
+            let mut count = 0;
+            while count < job.max_adf_pages && !cancel.load(Ordering::SeqCst) {
+                let mut remaining = job.timed_seconds;
+                while remaining > 0 && !cancel.load(Ordering::SeqCst) {
+                    report_status(hwnd_raw, &format!("Next scan in {remaining}s... ({count} page(s) so far, Cancel to stop)"));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    remaining -= 1;
+                }
+                if cancel.load(Ordering::SeqCst) { break; }
+                report_status(hwnd_raw, &format!("Scanning page {}...", count + 1));
+                match device.scan_page(&options) {
+                    Ok(page) => {
+                        report_page(hwnd_raw, page);
+                        count += 1;
+                    }
+                    Err(e) => {
+                        report_status(hwnd_raw, &format!("Timed scan stopped: {e}"));
+                        return;
+                    }
+                }
+            }
+            report_status(hwnd_raw, &format!("Timed scan complete: {count} page(s)."));
+        }
+    }
+}
+
+fn scan_one_page(hwnd_raw: usize, device: &dyn scanner::ScannerDevice, options: &scanner::ScanOptions) {
+    match device.scan_page(options) {
+        Ok(page) => {
+            let bytes = page.image_bytes.len();
+            report_page(hwnd_raw, page);
+            report_status(hwnd_raw, &format!("Scan complete: {bytes} bytes."));
+        }
+        Err(e) => report_status(hwnd_raw, &format!("Scan failed: {e}")),
+    }
+}
+
+fn report_status(hwnd_raw: usize, text: &str) {
+    *PENDING_STATUS.lock().unwrap() = Some(text.to_string());
+    unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_STATUS, WPARAM(0), LPARAM(0)); }
+}
+
+fn report_page(hwnd_raw: usize, page: ScannedPage) {
+    PENDING_PAGES.lock().unwrap().push(page);
+    unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_PAGE_DONE, WPARAM(0), LPARAM(0)); }
+}
+
+fn on_status(hwnd: HWND) {
+    if let Some(text) = PENDING_STATUS.lock().unwrap().take() {
+        set_status(hwnd, &text);
+    }
+}
+
+/// Drains newly-scanned pages, inserting each into the document and
+/// updating the preview pane - runs on the UI thread (the worker thread
+/// only ever touches `PENDING_PAGES`, never the RichEdit bridge or GDI
+/// directly), matching the "background thread reports, UI thread acts"
+/// split this session's other dialogs already established.
+fn on_page_done(hwnd: HWND) {
+    let pages: Vec<ScannedPage> = std::mem::take(&mut *PENDING_PAGES.lock().unwrap());
+    for page in pages {
+        if let Some(bridge) = crate::richedit_bridge_clone() {
+            if !page.ocr_text.is_empty() {
+                bridge.insert_text_at_caret(&page.ocr_text);
+            }
+            if !page.image_bytes.is_empty() {
+                bridge.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
+            }
+        }
+        set_preview(hwnd, &page.image_bytes);
+    }
+}
+
+fn on_scan_done(hwnd: HWND) {
+    set_busy(hwnd, false);
+    *SCAN_CANCEL.lock().unwrap() = None;
+}
+
+fn set_preview(hwnd: HWND, image_bytes: &[u8]) {
+    if image_bytes.is_empty() { return; }
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, STM_SETIMAGE, IMAGE_BITMAP};
+        use windows::Win32::Graphics::Gdi::HGDIOBJ;
+        let Ok(preview) = GetDlgItem(Some(hwnd), SCAN_ID_PREVIEW) else { return };
+        let Some(hbitmap_raw) = crate::richedit_bridge::create_bitmap_from_bytes(image_bytes, Some(216), Some(236)) else { return };
+        let old = SendMessageW(
+            preview, STM_SETIMAGE,
+            Some(WPARAM(IMAGE_BITMAP.0 as usize)),
+            Some(LPARAM(hbitmap_raw)),
+        );
+        // Delete the previous preview bitmap (STM_SETIMAGE returns the old
+        // handle) so repeated scans don't leak one GDI bitmap per page.
+        if old.0 != 0 {
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(HGDIOBJ(old.0 as *mut _));
+        }
+    }
+}
+
+/// Enables/disables the controls that must not be touched while a
+/// background device/scan operation is in flight, and shows/hides the
+/// Cancel button - the same "disable while busy" pattern
+/// `scanner_diagnostics.rs`'s `set_probe_buttons` already established.
+fn set_busy(hwnd: HWND, busy: bool) {
+    for id in [SCAN_ID_SCAN_BTN, SCAN_ID_TEST_BTN, SCAN_ID_REFRESH_BTN, SCAN_ID_DRIVER_COMBO, SCAN_ID_DEVICE_COMBO] {
+        set_enabled(hwnd, id, !busy);
+    }
+    set_enabled(hwnd, SCAN_ID_CANCEL_BTN, busy);
+}
+
+fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let _ = EnableWindow(child, enabled);
+        }
     }
 }
 
@@ -259,84 +630,34 @@ unsafe extern "system" fn scan_wndproc(
 ) -> LRESULT {
     match msg {
         WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        SCAN_WM_STATUS => { on_status(hwnd); LRESULT(0) }
+        SCAN_WM_DEVICES_DONE => { on_devices_done(hwnd); LRESULT(0) }
+        SCAN_WM_DPI_DONE => { on_dpi_done(hwnd); LRESULT(0) }
+        SCAN_WM_TEST_DONE => { on_test_done(hwnd); LRESULT(0) }
+        SCAN_WM_PAGE_DONE => { on_page_done(hwnd); LRESULT(0) }
+        SCAN_WM_SCAN_DONE => { on_scan_done(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 SCAN_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
-                SCAN_ID_REFRESH_BTN => refresh_devices(hwnd),
-                SCAN_ID_DRIVER_COMBO if code == 1 /* CBN_SELCHANGE */ => refresh_devices(hwnd),
-                SCAN_ID_SCAN_BTN => do_scan(hwnd),
+                SCAN_ID_REFRESH_BTN => start_refresh_devices(hwnd),
+                SCAN_ID_DRIVER_COMBO if code == 1 /* CBN_SELCHANGE */ => start_refresh_devices(hwnd),
+                SCAN_ID_DEVICE_COMBO if code == 1 => start_dpi_query(hwnd),
+                SCAN_ID_TEST_BTN => start_test_connection(hwnd),
+                SCAN_ID_SCAN_BTN => start_scan(hwnd),
+                SCAN_ID_CANCEL_BTN => {
+                    if let Some(cancel) = SCAN_CANCEL.lock().unwrap().as_ref() {
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                    set_status(hwnd, "Cancelling...");
+                }
                 _ => {}
             }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
-}
-
-/// Perform the scan operation. This is synchronous (blocks the UI thread).
-fn do_scan(hwnd: HWND) {
-    let driver_idx = get_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO);
-    let protocol = match driver_idx {
-        0 => ScannerProtocol::WiaDefault,
-        1 => ScannerProtocol::Wia1,
-        2 => ScannerProtocol::Wia2,
-        3 => ScannerProtocol::Twain,
-        4 => ScannerProtocol::Escl,
-        _ => ScannerProtocol::WiaDefault,
-    };
-
-    let devices = scanner::get_devices(protocol);
-    if devices.is_empty() {
-        set_status(hwnd, "No scanner found. Connect a scanner and try Refresh.");
-        return;
-    }
-
-    let device_idx = get_combo_sel(hwnd, SCAN_ID_DEVICE_COMBO);
-    let Some(device) = devices.get(device_idx) else {
-        set_status(hwnd, "No device selected.");
-        return;
-    };
-
-    let dpi_text = get_combo_text(hwnd, SCAN_ID_DPI_COMBO);
-    let dpi: i32 = dpi_text.trim().parse().unwrap_or(300);
-    let color_idx = get_combo_sel(hwnd, SCAN_ID_COLOR_COMBO);
-    let color_mode = match color_idx {
-        0 => ColorMode::Color,
-        1 => ColorMode::Grayscale,
-        2 => ColorMode::Bw,
-        _ => ColorMode::Grayscale,
-    };
-
-    let options = scanner::ScanOptions {
-        dpi,
-        color_mode,
-        ..Default::default()
-    };
-
-    set_status(hwnd, &format!("Scanning with {} at {} DPI...", device.name(), dpi));
-
-    match device.scan_page(&options) {
-        Ok(page) => {
-            set_status(hwnd, &format!("Scan complete: {} bytes, {} OCR chars", page.image_bytes.len(), page.ocr_text.len()));
-
-            // Insert the scanned page into the document
-            if let Some(bridge) = crate::richedit_bridge_clone() {
-                // Insert the OCR text at the caret
-                if !page.ocr_text.is_empty() {
-                    bridge.insert_text_at_caret(&page.ocr_text);
-                }
-                // Insert the image at the caret
-                if !page.image_bytes.is_empty() {
-                    bridge.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
-                }
-            }
-        }
-        Err(e) => {
-            set_status(hwnd, &format!("Scan failed: {e}"));
-        }
     }
 }
 
@@ -363,7 +684,8 @@ fn get_combo_sel(hwnd: HWND, id: i32) -> usize {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
         if let Ok(combo) = GetDlgItem(Some(hwnd), id) {
-            return SendMessageW(combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as usize;
+            let sel = SendMessageW(combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0;
+            if sel >= 0 { return sel as usize; }
         }
     }
     0
@@ -379,6 +701,16 @@ fn get_combo_text(hwnd: HWND, id: i32) -> String {
                 let len = SendMessageW(combo, CB_GETLBTEXT, Some(WPARAM(sel as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
                 return String::from_utf16_lossy(&buf[..len]);
             }
+        }
+    }
+    String::new()
+}
+
+fn get_edit_text(hwnd: HWND, id: i32) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            return framework::get_control_text(child);
         }
     }
     String::new()

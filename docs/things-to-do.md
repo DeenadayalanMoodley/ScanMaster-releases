@@ -2281,7 +2281,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~PageSetupDialog - only margins via common dialog, never actually applied/persisted~~ **PARTIAL** - margins + orientation now genuinely persist to the same `prefs.page_setup_*` keys C# uses, and pre-populate the dialog on reopen; paper-size-as-named-preset and gutter/facing-pages remain unimplemented (no native `PAGESETUPDLGW` equivalent without also parsing `DEVMODEW`) - see writeup below. **Not fully live-verified**: native COMMDLG dialogs resisted the same `WM_COMMAND`-driven automation every hand-rolled dialog in this app accepts; confirmed it opens without crashing, confirmed the persistence math by code review, did not confirm an actual OK-click round-trip live.
 - ~~PluginManagerDialog - install runs synchronously, no progress bar/cancel~~ **DONE** - install now runs on a background thread with a real progress bar + working Cancel; found and fixed a real UI race in the process (see writeup below)
 - ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **PARTIAL** - Voice now has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices enumerated, selecting one inserts the real voice name, not a typo-prone free-text guess); Rate/Volume/Pitch/Silence still use `show_input_dialog` text prompts rather than C#'s sliders - lower-risk gap (any number is valid, unlike a voice name) and `show_input_dialog` is now a real, functional, *visible* dialog (see the WS_VISIBLE fix above), so this remains a polish gap, not a functional one.
-- ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview
+- ~~ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview~~ **DONE** - device enumeration/DPI query/test/scan all moved to background threads (UI thread confirmed responsive with a real scan in flight), real Test Connection (surfaced a real dead-code bug: a working WIA test already existed, just wasn't wired), real DPI capability query, real ADF/Timed loop modes with Cancel, real GDI bitmap preview pane - see writeup below
 - ~~ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing~~ **DONE** - real interactive dialog with native `SysListView32` device/camera grids, real mDNS (`mdns-sd`) + subnet-sweep (`if-addrs` + threaded HTTP probe) discovery, real Save/Remove/Test/Copy URL wired into `preferences_db.rs`; live-verified against real hardware (2 real devices via WIA/eSCL-PnP), found and fixed 2 real bugs (see writeup below)
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
 - SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress
@@ -3305,3 +3305,127 @@ against real rendered text the way Greek and Arabic were).
 including the 2 new `#[ignore]`d tests which were run explicitly and
 passed)/`cargo clippy -p scanmaster-app --all-targets` all clean (no
 new warnings). Staged via `build-release-rust.ps1`.
+
+## ScanDialog: real background threading, device test, ADF/Timed, preview (2026-08-18)
+
+**Real gap fixed**: `dialogs::scan.rs` used to call `device.scan_page()`
+(and device enumeration, and nothing at all for DPI/test) directly on
+the UI thread - the file's own header comment admitted this was
+"synchronous (blocking the UI thread during scan)". Every scanner
+round-trip (enumerate devices, query DPI capabilities, test connection,
+scan a page) now runs on a background thread, reusing the same
+`PostMessage`-based cross-thread reporting pattern established this
+session in `dialogs::scanner_diagnostics`/`dialogs::plugin_manager` -
+`static ... Mutex<...>` state (not `thread_local!`, the same real
+pitfall documented for those dialogs), custom `WM_APP`-range messages
+per event (`SCAN_WM_STATUS`/`SCAN_WM_DEVICES_DONE`/`SCAN_WM_DPI_DONE`/
+`SCAN_WM_TEST_DONE`/`SCAN_WM_PAGE_DONE`/`SCAN_WM_SCAN_DONE`), and an
+`Arc<AtomicBool>` Cancel flag for the loop-based modes.
+
+**A second real, pre-existing bug found and fixed along the way**:
+`scanner.rs`'s `WiaScanner::test_connection` was a literal `TODO` stub
+- `Ok((true, "WIA connection test not yet fully implemented"))` - while
+a genuinely real, working `Connect()`-based implementation
+(`scan_wia::test_connection`) already existed one file over and was
+simply never wired to the trait method. Fixed by wiring it, not
+rewriting it - a one-line real fix, not a new feature.
+
+New capability wired in, all real:
+- **Test Connection button** - background-threaded, reuses the same
+  `test_connection()` trait method Scanner Diagnostics already proved
+  live against real hardware.
+- **Real DPI capability query** - the DPI combo used to be a static
+  hardcoded 9-item list; it now calls `device.get_supported_dpi()` in
+  the background after every device refresh/selection change and
+  repopulates the combo with the real device's real values, reselecting
+  whichever is numerically closest to the previous choice.
+- **ADF mode** - loops `scan_page()` up to 50 times, stopping cleanly on
+  the first error (there's no separate "feeder empty" probe in this
+  port yet, so an error after at least one successful page is treated
+  as "feeder empty" rather than a hard failure - flagged in code, not
+  hidden).
+- **Timed mode** - real per-second countdown status updates, then a
+  scan, repeating until Cancelled or the same 50-page cap is hit.
+- **Manual mode** - a deliberate simplification vs C#'s dedicated
+  "Scan Next Page"/"Done" button pair: this port treats Manual
+  identically to Single (click Scan once per page), the same end-user
+  workflow with one fewer state machine, flagged in the module's own
+  doc comment rather than silently narrowed.
+- **Post-scan preview** - a native `STATIC`/`SS_BITMAP` control, fed by
+  making `richedit_bridge.rs`'s existing (previously private)
+  `create_bitmap_from_bytes` `pub(crate)` and reusing it rather than
+  duplicating DIB-section-creation logic - the same real GDI/DIB code
+  path already proven correct for OLE image embedding.
+- **Cancel button** - real, wired to the `AtomicBool` flag, checked
+  between every ADF page and every Timed countdown tick.
+
+**Live-verified end-to-end against real hardware and a real network,
+not code-reviewed only**:
+- Confirmed the UI thread stays responsive *during* an active scan: a
+  `SendMessage`-based status-text query completed in 485ms while the
+  status bar itself read "Scanning with Pantum M6550NW series[23E807]
+  at 300 DPI..." - direct proof the dialog's namesake bug (blocking the
+  UI thread) is fixed, not just theoretically non-blocking by code
+  inspection.
+- Real device enumeration: switching the driver combo between WIA and
+  eSCL both found the real "Pantum M6550NW series[23E807]" (2 devices
+  total across both protocols, matching Scanner Diagnostics' own
+  earlier finding), status updated correctly via
+  `SCAN_WM_DEVICES_DONE` both times.
+- Real DPI query: WIA's 5-item fallback list (`[75,150,200,300,600]`)
+  correctly replaced the static 9-item list, closest-match reselection
+  landed on the exact "300" match (index 3); switching to eSCL then
+  correctly replaced it again with a real 2-item list (`[300,600]`,
+  the eSCL capability-fetch's own honest fallback), again with correct
+  closest-match reselection.
+- Real Test Connection: genuinely attempted an HTTPS request to
+  `192.168.18.24:443/eSCL/ScannerStatus` and correctly surfaced the
+  real result - `Connection refused` - non-blocking throughout.
+- Real Scan attempt: genuinely attempted an HTTPS POST to
+  `.../eSCL/ScanJobs`, correctly surfaced the same real connection
+  failure, correctly re-enabled the Scan button afterward, no crash.
+- Real Timed-mode Cancel: started a 60-second countdown (confirmed via
+  the reliable `WM_SETTEXT`/`WM_GETTEXT` message pair - see test-tooling
+  note below - that the countdown edit box genuinely held "60" and the
+  dialog's own status correctly read "Next scan in 60s..."), clicked
+  Cancel ~1.5s in, confirmed the background thread noticed the
+  `AtomicBool` flag on its next 1-second tick and stopped cleanly
+  ("Timed scan complete: 0 page(s)."), Scan button re-enabled.
+
+**Real test-tooling lesson, not an app bug** (a new variant of the
+lesson already documented twice this session for Language Packs and
+Scanner Diagnostics): an early Cancel test used the plain
+`SetWindowText`/`GetWindowText` P/Invoke wrappers to set/verify the
+Timed countdown field, and appeared to show the countdown always
+resetting to "5" regardless of what was set - looked exactly like a
+real bug in `get_edit_text`. Re-tested using the already-established-
+reliable `SendMessage` + `WM_SETTEXT`/`WM_GETTEXT` message pair instead
+(the same fix that resolved the log-box mystery during Scanner
+Diagnostics verification), and the countdown correctly held and used
+whatever value was set (60s test above). The dialog's own
+`get_edit_text` (which calls `GetWindowTextW` from *inside* the same
+process, not across a process boundary) was never actually broken -
+only the external cross-process `SetWindowText`/`GetWindowText`
+P/Invoke pair used to *drive* the test was unreliable, consistent with
+the pattern already seen twice this session.
+
+**NOT live-verified**: an actual successful image capture. Neither
+scanner path on this dev machine can currently produce real image
+bytes: WIA's `scan_wia::wia_transfer` is itself a still-unimplemented,
+separately-documented stub (`scan_page` for WIA always fails, a
+pre-existing gap this pass didn't touch), and the one real eSCL device
+discoverable via PnP on this network genuinely refuses the HTTPS
+connection real scanning needs (matching Scanner Diagnostics' own
+earlier finding that this dev machine has no fully end-to-end-reachable
+scanner). The insert-into-document and preview-pane code paths that
+run once a page *does* successfully scan are code-reviewed (same
+`richedit_bridge` calls the old synchronous code already used
+successfully, same `create_bitmap_from_bytes` helper already proven
+correct for OLE embedding) but not independently exercised with a real
+decoded image this round.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (333/333)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (289 warnings,
+down from the 295 baseline - some dead-code warnings resolved by wiring
+the WIA test stub and exporting `create_bitmap_from_bytes`, no new
+warnings introduced).

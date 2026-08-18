@@ -2433,7 +2433,9 @@ mod utf16_byte_conversion_tests {
 }
 
 /// Creates an HBITMAP from raw image bytes, optionally scaled to fit.
-fn create_bitmap_from_bytes(bytes: &[u8], width: Option<i32>, height: Option<i32>) -> Option<isize> {
+/// `pub(crate)` so `dialogs::scan` can reuse it for the scan preview pane
+/// rather than duplicating DIB-section-creation logic.
+pub(crate) fn create_bitmap_from_bytes(bytes: &[u8], width: Option<i32>, height: Option<i32>) -> Option<isize> {
     // Load the image from the byte slice.
     let img = image::load_from_memory(bytes).ok()?;
     let rgba = img.to_rgba8();
