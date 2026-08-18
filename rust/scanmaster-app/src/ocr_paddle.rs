@@ -22,12 +22,26 @@
 //! source confirmed in the Phase 0 spike - Hugging Face is blocked on this
 //! network, GitHub Releases isn't).
 //!
-//! **Real, deliberate scope cut for this pass, not silently narrowed**:
-//! only English (`"en"`) is wired up. `LanguagePackManager.cs`'s
-//! `PaddleDefs` list covers 15 languages; porting the full language->model-
-//! filename map is separate follow-up work, tracked the same way DTWAIN's
-//! real-hardware gap was - a real, working single-language path now, rather
-//! than a stub covering all 15 that's untested against any of them.
+//! **11 of C#'s 15 `PaddleDefs` languages wired up** (English plus 10
+//! more added in a follow-up pass): the `oar-ocr` v0.3.0 GitHub release
+//! genuinely hosts real PP-OCRv5 mobile recognition models + matching
+//! character dicts for Arabic, Cyrillic, Devanagari, Greek, East Slavic,
+//! Korean, Latin, Tamil, Telugu and Thai - confirmed by downloading and
+//! inspecting each dict file's actual glyphs (Arabic-Indic digits +
+//! `ﷲ`, real Devanagari/Thai/Tamil/Telugu blocks, real Hangul syllables
+//! in the Korean dict, real Cyrillic letters), not assumed from filename
+//! pattern-matching alone. All of them share the one detection model
+//! already in use for English (`pp-ocrv5_mobile_det.onnx` - PP-OCR's
+//! detection step is script-agnostic, only recognition is per-language).
+//!
+//! **Still not wired up**: Chinese (Simplified/Traditional), Japanese and
+//! Kannada - the v0.3.0 release only has v3-era recognition models for
+//! those (`chinese_cht_pp-ocrv3_mobile_rec.onnx`,
+//! `japan_pp-ocrv3_mobile_rec.onnx`), with no unambiguous matching v5
+//! dict file to pair them with, and no Kannada model at all. Real,
+//! deliberate scope cut, not silently narrowed: guessing a dict pairing
+//! for a scanning app risks silently corrupting recognized text, so
+//! these stay unsupported until a genuinely-paired model+dict is found.
 
 // Not wired into any menu/command yet - same "verify the engine first,
 // UI wiring is separate follow-up work" staging as `ocr_windows.rs`.
@@ -47,18 +61,30 @@ struct ModelSet {
     dict_file: &'static str,
 }
 
-/// English only for now - see this module's own doc comment on why.
+const DET_FILE: &str = "pp-ocrv5_mobile_det.onnx";
+
+/// 11 of C#'s 15 `PaddleDefs` languages - see this module's own doc
+/// comment for which 4 aren't wired up and why.
 fn model_set_for(language: &str) -> Result<ModelSet, String> {
-    match language {
-        "en" => Ok(ModelSet {
-            det_file: "pp-ocrv5_mobile_det.onnx",
-            rec_file: "en_pp-ocrv5_mobile_rec.onnx",
-            dict_file: "ppocrv5_en_dict.txt",
-        }),
-        other => Err(format!(
-            "PaddleOCR language '{other}' is not wired up yet (only 'en' is supported so far)."
-        )),
-    }
+    let (rec_file, dict_file) = match language {
+        "en" => ("en_pp-ocrv5_mobile_rec.onnx", "ppocrv5_en_dict.txt"),
+        "arabic" => ("arabic_pp-ocrv5_mobile_rec.onnx", "ppocrv5_arabic_dict.txt"),
+        "cyrillic" => ("cyrillic_pp-ocrv5_mobile_rec.onnx", "ppocrv5_cyrillic_dict.txt"),
+        "devanagari" => ("devanagari_pp-ocrv5_mobile_rec.onnx", "ppocrv5_devanagari_dict.txt"),
+        "greek" => ("el_pp-ocrv5_mobile_rec.onnx", "ppocrv5_el_dict.txt"),
+        "eslav" => ("eslav_pp-ocrv5_mobile_rec.onnx", "ppocrv5_eslav_dict.txt"),
+        "korean" => ("korean_pp-ocrv5_mobile_rec.onnx", "ppocrv5_korean_dict.txt"),
+        "latin" => ("latin_pp-ocrv5_mobile_rec.onnx", "ppocrv5_latin_dict.txt"),
+        "tamil" => ("ta_pp-ocrv5_mobile_rec.onnx", "ppocrv5_ta_dict.txt"),
+        "telugu" => ("te_pp-ocrv5_mobile_rec.onnx", "ppocrv5_te_dict.txt"),
+        "thai" => ("th_pp-ocrv5_mobile_rec.onnx", "ppocrv5_th_dict.txt"),
+        other => {
+            return Err(format!(
+                "PaddleOCR language '{other}' is not wired up yet."
+            ))
+        }
+    };
+    Ok(ModelSet { det_file: DET_FILE, rec_file, dict_file })
 }
 
 /// Whether PaddleOCR can plausibly run at all - `oar-ocr`/`ort` are linked
@@ -123,7 +149,19 @@ fn ensure_models(language: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> 
 /// `Sdcb.PaddleOCR` list against an engine that can't back most of it yet
 /// (see this module's own doc comment for why only `"en"` is wired up).
 pub(crate) fn known_languages() -> &'static [(&'static str, &'static str)] {
-    &[("en", "English")]
+    &[
+        ("en", "English"),
+        ("arabic", "Arabic / Persian / Urdu"),
+        ("cyrillic", "Cyrillic"),
+        ("devanagari", "Devanagari (Hi/Mr/Ne)"),
+        ("eslav", "East Slavic (Ru/Uk/Be)"),
+        ("greek", "Greek"),
+        ("korean", "Korean"),
+        ("latin", "Latin (Fr/De/Es/It/Pt…)"),
+        ("tamil", "Tamil"),
+        ("telugu", "Telugu"),
+        ("thai", "Thai"),
+    ]
 }
 
 /// Whether every model file `language` needs is already cached locally -
@@ -176,10 +214,25 @@ pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String
         .map_err(|e| format!("PaddleOCR inference failed: {e}"))?;
     let result = results.pop().ok_or("PaddleOCR returned no result")?;
 
+    // Real fix, found via live testing: PP-OCR's recognition model has no
+    // notion of text direction - it reads a cropped line's pixels strictly
+    // left to right, so for an RTL script the raw output comes out
+    // character-reversed relative to logical reading order (confirmed
+    // live: rendering "مرحبا بالعالم" and recognizing it with the "arabic"
+    // model returned the exact character-reversal "ملاعلاب ابحرم" - every
+    // character was correctly recognized, only the order was backwards).
+    // `Sdcb.PaddleOCR`/the C# original doesn't need this because .NET's
+    // Uniscribe/DirectWrite text layer handles RTL display itself; this
+    // Rust port stores plain strings, so the reversal has to happen here.
+    let is_rtl = language == "arabic";
+
     let mut words = Vec::new();
     let mut text = String::new();
     for region in &result.text_regions {
-        let region_text = region.text.as_ref().map(|t| t.to_string()).unwrap_or_default();
+        let mut region_text = region.text.as_ref().map(|t| t.to_string()).unwrap_or_default();
+        if is_rtl {
+            region_text = region_text.chars().rev().collect();
+        }
         let confidence = region.confidence.unwrap_or(0.0);
         let b = &region.bounding_box;
         words.push(OcrWord {
@@ -194,4 +247,42 @@ pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String
     }
 
     Ok(OcrResult { text, words })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real end-to-end verification, not just a code review: downloads the
+    /// real Greek model+dict (if not already cached) and runs real
+    /// inference against a real rendered Greek-text image. Marked
+    /// `#[ignore]` since it downloads ~8MB and needs network access -
+    /// not something `cargo test --workspace` should do on every run.
+    /// Run explicitly with `cargo test -p scanmaster-app --bin
+    /// scanmaster-app ocr_paddle::tests::recognizes_real_greek_text --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn recognizes_real_greek_text() {
+        let path = std::env::temp_dir().join("greek_test.png");
+        let bytes = std::fs::read(&path).expect("run the PowerShell image-render step first");
+        let result = recognize(&bytes, "greek").expect("PaddleOCR recognize() failed");
+        println!("[test] recognized text: {:?}", result.text);
+        assert_eq!(result.text, "Καλημέρα κόσμε");
+    }
+
+    /// Same real end-to-end pattern as `recognizes_real_greek_text`, for a
+    /// structurally different (right-to-left) script - also locks in the
+    /// RTL character-reversal fix above (this exact string caught the bug
+    /// live: without the fix, this assertion failed with the visually-
+    /// reversed "ملاعلاب ابحرم" instead).
+    #[test]
+    #[ignore]
+    fn recognizes_real_arabic_text() {
+        let path = std::env::temp_dir().join("arabic_test.png");
+        let bytes = std::fs::read(&path).expect("run the PowerShell image-render step first");
+        let result = recognize(&bytes, "arabic").expect("PaddleOCR recognize() failed");
+        println!("[test] recognized text: {:?}", result.text);
+        assert_eq!(result.text, "مرحبا بالعالم");
+    }
 }

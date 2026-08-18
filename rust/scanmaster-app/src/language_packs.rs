@@ -7,11 +7,12 @@
 //!
 //! Real, deliberate differences from C#, not missed steps:
 //! - PaddleOCR here reflects this Rust port's REAL engine capability
-//!   (`ocr_paddle.rs` currently only has English wired up - a
-//!   pre-existing, already-documented scope cut, not new to this file)
-//!   rather than C#'s full 15-language `Sdcb.PaddleOCR.Models.Online`
-//!   list. Offering a checkbox for a language this port's PaddleOCR
-//!   engine cannot actually recognize would be a UI lie, not real parity.
+//!   (`ocr_paddle.rs` has 11 of C#'s 15 languages wired up - a
+//!   pre-existing, already-documented scope cut for the remaining 4, not
+//!   new to this file) rather than C#'s full 15-language
+//!   `Sdcb.PaddleOCR.Models.Online` list. Offering a checkbox for a
+//!   language this port's PaddleOCR engine cannot actually recognize
+//!   would be a UI lie, not real parity.
 //! - Tesseract packs download to `tools/tesseract/tessdata` (the same
 //!   directory `ocr_tesseract.rs::find_tessdata` actually reads from),
 //!   not C#'s installed-vs-portable `AppPaths.WritableTessDataDirectory`
