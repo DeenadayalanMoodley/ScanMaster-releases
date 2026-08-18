@@ -158,7 +158,10 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     let bold_check = framework::control(hwnd, instance, &button_class, "&Bold", framework::CHECKBOX_STYLE, 290, 30, 80, 20, FONT_ID_BOLD);
     let italic_check = framework::control(hwnd, instance, &button_class, "&Italic", framework::CHECKBOX_STYLE, 290, 54, 80, 20, FONT_ID_ITALIC);
     let underline_check = framework::control(hwnd, instance, &button_class, "&Underline", framework::CHECKBOX_STYLE, 290, 78, 80, 20, FONT_ID_UNDERLINE);
-    let strike_check = framework::control(hwnd, instance, &button_class, "&Strikethrough", framework::CHECKBOX_STYLE, 290, 102, 100, 20, FONT_ID_STRIKE);
+    // Widened from 100px - a live screenshot showed "Strikethrough" (13
+    // chars, the longest label in this checkbox column) rendering with
+    // its final character visibly clipped against the checkbox's right edge.
+    let strike_check = framework::control(hwnd, instance, &button_class, "&Strikethrough", framework::CHECKBOX_STYLE, 290, 102, 120, 20, FONT_ID_STRIKE);
     let super_check = framework::control(hwnd, instance, &button_class, "Su&perscript", framework::CHECKBOX_STYLE, 290, 126, 100, 20, FONT_ID_SUPER);
     let sub_check = framework::control(hwnd, instance, &button_class, "Su&bscript", framework::CHECKBOX_STYLE, 290, 150, 100, 20, FONT_ID_SUB);
 
