@@ -124,6 +124,16 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     let combobox_class = framework::to_wide("COMBOBOX");
     let listbox_class = framework::to_wide("LISTBOX");
     let tab_class = framework::to_wide("SysTabControl32");
+    // Real bug found via a live screenshot: the Rate/Volume sliders were
+    // created as `&static_class` ("STATIC") with trackbar style bits
+    // (TBS_HORZ/TBS_AUTOTICKS) applied - a plain STATIC control has no
+    // idea what those bits mean, so they rendered as a blank line and
+    // every `TBM_SETPOS`/`TBM_GETPOS` call elsewhere in this file was
+    // silently a no-op against a control that was never really a
+    // trackbar. `msctls_trackbar32` (registered at startup via
+    // `InitCommonControlsEx`'s `ICC_BAR_CLASSES`, which covers trackbar
+    // controls) is the real window class.
+    let trackbar_class = framework::to_wide("msctls_trackbar32");
 
     // Tab strip
     let tab_ctrl = framework::control(hwnd, instance, &tab_class, "",
@@ -150,19 +160,37 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     // Rate slider
     voice_group.push(framework::control(hwnd, instance, &static_class, "&Rate:", 0, 366, 84, 40, 18, 0));
-    voice_group.push(framework::control(hwnd, instance, &static_class, "",
+    let rate_slider = framework::control(hwnd, instance, &trackbar_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | 0x0001 /* TBS_HORZ */
             | 0x0010 /* TBS_AUTOTICKS */,
-        366, 104, 280, 24, SS_ID_RATE_SLIDER));
+        366, 104, 280, 24, SS_ID_RATE_SLIDER);
+    voice_group.push(rate_slider);
     voice_group.push(framework::control(hwnd, instance, &static_class, "0", 0, 652, 104, 40, 18, SS_ID_RATE_LABEL));
 
     // Volume slider
-    voice_group.push(framework::control(hwnd, instance, &static_class, "Volu&me:", 0, 366, 134, 40, 18, 0));
-    voice_group.push(framework::control(hwnd, instance, &static_class, "",
+    // "Volume:" label widened from 40px - too narrow for its own text,
+    // clipped to "Volum" (found via the same live screenshot).
+    voice_group.push(framework::control(hwnd, instance, &static_class, "Volu&me:", 0, 366, 134, 70, 18, 0));
+    let volume_slider = framework::control(hwnd, instance, &trackbar_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0010,
-        366, 154, 280, 24, SS_ID_VOLUME_SLIDER));
+        366, 154, 280, 24, SS_ID_VOLUME_SLIDER);
+    voice_group.push(volume_slider);
     voice_group.push(framework::control(hwnd, instance, &static_class, "100", 0, 652, 154, 40, 18, SS_ID_VOLUME_LABEL));
+
+    // Trackbars default to a 0..100 range - correct for Volume, but Rate
+    // is a signed -10..+10 SAPI-scale value (same convention as
+    // Preferences' Rate field), so its range needs setting explicitly or
+    // negative rates would silently clamp to 0.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        use windows::Win32::UI::Controls::{TBM_SETRANGEMIN, TBM_SETRANGEMAX};
+        use windows::Win32::Foundation::{WPARAM, LPARAM};
+        let _ = SendMessageW(rate_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(-10)));
+        let _ = SendMessageW(rate_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(10)));
+        let _ = SendMessageW(volume_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(0)));
+        let _ = SendMessageW(volume_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(100)));
+    }
 
     // Test button
     voice_group.push(framework::control(hwnd, instance, &button_class, "&Test Voice", framework::PUSHBUTTON_STYLE, 366, 188, 100, 24, SS_ID_TEST_BTN));
