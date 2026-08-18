@@ -2229,14 +2229,31 @@ being worked through in priority order in the same session; items are
 marked as they land. This list is the durable record - if work is
 interrupted, resume from whatever's still unmarked.
 
+**Deferred, user-requested - tackle after everything else on this list is
+done (2026-08-18):**
+- **PaddleOCR: wire up the 14 remaining languages.** `ocr_paddle.rs`'s
+  `model_set_for()` currently only has a match arm for `"en"` - every
+  other language (C#'s `Sdcb.PaddleOCR.Models.Online` covers 15:
+  Chinese Simplified/Traditional, Japanese, Korean, Arabic, a
+  Latin-script bundle, Cyrillic, East Slavic, Devanagari, Greek, Tamil,
+  Telugu, Thai, Kannada) genuinely can't be recognized by this port's
+  engine today, which is why `dialogs::language_packs`'s PaddleOCR list
+  honestly only offers English. Nothing architectural blocks adding the
+  rest - it needs, per language: the correct detector/recognizer/dict
+  ONNX filenames from the `oar-ocr` GitHub releases (or another ONNX
+  source), a new `model_set_for` match arm, and a real live-verification
+  pass (actually recognizing real text in that language, the same
+  discipline used for English) - not just "the file downloaded."
+
 **Confirmed real gaps (not yet fixed unless marked DONE):**
 
 Menu-level stubs (real menu item exists, handler is a no-op/println):
 - View > Continuous, Text Only/Image Only/Both, Browse Mode - stubs (blocked on page-image sidebar, not yet built)
 - View > Formatting Toolbar, Page Sidebar toggles - stubs (same blocker)
 - ~~Edit > Paste Special - falls back to plain paste, no format choice~~ **DONE** - real per-format clipboard detection + choice (see writeup below)
-- Insert > Equation/Object - literal placeholder text, not real
-- Insert > Header and Footer - message-box stub
+- Insert > Equation - literal placeholder text, not real
+- ~~Insert > Object - literal placeholder text, not real~~ **DONE** - real `InsertObjectDialog` (file browse + image embed/text insert + 4 special elements), live-verified all 3 paths
+- ~~Insert > Header and Footer - message-box stub~~ **DONE** - real `HeaderFooterDialog`, plus a major save-path data-loss bug found and fixed alongside it (see writeup below)
 - ~~Format > Language - hardcoded to English-US, no picker~~ **DONE** - real `LanguageDialog` (`dialogs/language.rs`), genuine `EnumSystemLocalesEx` enumeration (927 real locales, live-verified), live filter-as-you-type
 - File > Print Preview - message-box stub
 - ~~Scan > Capture from Camera - println stub~~ **DONE** - real `CameraCaptureDialog` + WinRT `MediaCapture` backend, live-verified (real enumeration, correctly reports "no cameras" on this machine, no crash)
@@ -2249,14 +2266,14 @@ Dialogs missing entirely (no Rust file, no menu handler beyond a stub):
 - ~~OcrLanguageManagerDialog~~ **DONE**
 - PrintPreviewDialog
 - ~~LanguageDialog~~ **DONE**
-- LanguagePacksDialog (OCR language pack install/remove UI - distinct from OcrLanguageManagerDialog)
-- HeaderFooterDialog
+- ~~LanguagePacksDialog (OCR language pack install/remove UI - distinct from OcrLanguageManagerDialog)~~ **DONE** - real 3-list dialog (Windows/Tesseract/PaddleOCR), native `SysListView32` + `LVS_EX_CHECKBOXES`, live-verified real GitHub Tesseract catalog fetch + real download-with-progress (see writeup below)
+- ~~HeaderFooterDialog~~ **DONE**
 - ~~HeadingLintDialog (real port - `do_heading_lint` exists in main.rs but no dedicated dialog/listview was confirmed - verify before rebuilding)~~ **DONE** - real listbox + Go To dialog, all 3 C# issue kinds now checked (was 1 of 3), live-verified with a real skipped-level + real empty-heading document
-- InsertObjectDialog
+- ~~InsertObjectDialog~~ **DONE**
 - AddonDownloadDialog (real progress UI for addon installs - backend `addon_manager.rs` is real, just no progress dialog)
-- AudioExportDialog / AudioOptionsPanel (format/split-mode/voice/priority picker for "Save as Audio")
-- SplashScreen (cosmetic, low priority)
-- ZipPickerDialog (check what actually needs it before building)
+- ~~AudioExportDialog / AudioOptionsPanel (format/split-mode/voice/priority picker for "Save as Audio")~~ **DONE**
+- ~~SplashScreen (cosmetic, low priority)~~ **ASSESSED, deliberately not built** - C#'s splash exists only to mask WPF's slow JIT startup; this port's native binary has no equivalent delay to hide (see writeup below)
+- ~~ZipPickerDialog (check what actually needs it before building)~~ **DONE**
 
 Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~FontDialog - doesn't pre-populate current selection's font/size/style~~ **DONE** - see dedicated writeup below (also found 2 more real bugs in the same dialog while fixing this)
@@ -2273,7 +2290,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~PluginManagerDialog - install runs synchronously, no progress bar/cancel~~ **DONE** - install now runs on a background thread with a real progress bar + working Cancel; found and fixed a real UI race in the process (see writeup below)
 - ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **PARTIAL** - Voice now has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices enumerated, selecting one inserts the real voice name, not a typo-prone free-text guess); Rate/Volume/Pitch/Silence still use `show_input_dialog` text prompts rather than C#'s sliders - lower-risk gap (any number is valid, unlike a voice name) and `show_input_dialog` is now a real, functional, *visible* dialog (see the WS_VISIBLE fix above), so this remains a polish gap, not a functional one.
 - ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview
-- ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing
+- ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing (**IN PROGRESS** - native-controls-only rebuild, per explicit user instruction)
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
 - SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress
 - TableDialog - two sequential generic prompts instead of one combined dialog (minor)
