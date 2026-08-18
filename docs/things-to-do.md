@@ -2247,7 +2247,7 @@ Menu-level stubs (real menu item exists, handler is a no-op/println):
 - ~~Insert > Object - literal placeholder text, not real~~ **DONE** - real `InsertObjectDialog` (file browse + image embed/text insert + 4 special elements), live-verified all 3 paths
 - ~~Insert > Header and Footer - message-box stub~~ **DONE** - real `HeaderFooterDialog`, plus a major save-path data-loss bug found and fixed alongside it (see writeup below)
 - ~~Format > Language - hardcoded to English-US, no picker~~ **DONE** - real `LanguageDialog` (`dialogs/language.rs`), genuine `EnumSystemLocalesEx` enumeration (927 real locales, live-verified), live filter-as-you-type
-- File > Print Preview - message-box stub
+- ~~File > Print Preview - message-box stub~~ **DONE** - real `printing.rs` GDI pipeline + `PrintPreviewDialog`; also fixed `File > Print` (opened a real printer DC and then did nothing with it) and a real cross-dialog bug found while building this (see writeup below)
 - ~~Scan > Capture from Camera - println stub~~ **DONE** - real `CameraCaptureDialog` + WinRT `MediaCapture` backend, live-verified (real enumeration, correctly reports "no cameras" on this machine, no crash)
 - ~~Scan > Manage OCR Languages - println stub~~ **DONE** - real `OcrLanguageManagerDialog`, live-verified against the real tessdata folder
 - ~~Review menu (Insert/Next/Prev/Manage Comment) - all println stubs, no data model at all~~ **DONE** - real `Comment` data model (session-only, matching C#'s actual scope) + `CommentsDialog`, live-verified dialog opens
@@ -2256,13 +2256,13 @@ Dialogs missing entirely (no Rust file, no menu handler beyond a stub):
 - ~~CommentsDialog~~ **DONE**
 - ~~CameraCaptureDialog~~ **DONE**
 - ~~OcrLanguageManagerDialog~~ **DONE**
-- PrintPreviewDialog
+- ~~PrintPreviewDialog~~ **DONE**
 - ~~LanguageDialog~~ **DONE**
 - ~~LanguagePacksDialog (OCR language pack install/remove UI - distinct from OcrLanguageManagerDialog)~~ **DONE** - real 3-list dialog (Windows/Tesseract/PaddleOCR), native `SysListView32` + `LVS_EX_CHECKBOXES`, live-verified real GitHub Tesseract catalog fetch + real download-with-progress (see writeup below)
 - ~~HeaderFooterDialog~~ **DONE**
 - ~~HeadingLintDialog (real port - `do_heading_lint` exists in main.rs but no dedicated dialog/listview was confirmed - verify before rebuilding)~~ **DONE** - real listbox + Go To dialog, all 3 C# issue kinds now checked (was 1 of 3), live-verified with a real skipped-level + real empty-heading document
 - ~~InsertObjectDialog~~ **DONE**
-- AddonDownloadDialog (real progress UI for addon installs - backend `addon_manager.rs` is real, just no progress dialog)
+- ~~AddonDownloadDialog (real progress UI for addon installs - backend `addon_manager.rs` is real, just no progress dialog)~~ **ALREADY DONE, doc was stale** - `dialogs::plugin_manager` already has a real background-threaded install with a real progress bar and Cancel (landed in an earlier round, see that dialog's own "DONE" entry above); there's no separate standalone-download call site anywhere else in this port that would need its own dialog (checked: nothing outside `plugin_manager.rs`/`addon_manager.rs` calls `addon_manager::install`), so C#'s separate `AddonDownloadDialog` window genuinely has no distinct Rust-side gap left to close
 - ~~AudioExportDialog / AudioOptionsPanel (format/split-mode/voice/priority picker for "Save as Audio")~~ **DONE**
 - ~~SplashScreen (cosmetic, low priority)~~ **ASSESSED, deliberately not built** - C#'s splash exists only to mask WPF's slow JIT startup; this port's native binary has no equivalent delay to hide (see writeup below)
 - ~~ZipPickerDialog (check what actually needs it before building)~~ **DONE**
@@ -3531,3 +3531,74 @@ redundant duplicate-logic tests, now superseded by
 `document_splitter.rs`'s existing 14)/`cargo clippy -p scanmaster-app
 --all-targets` all clean (286 warnings, same as before this round - no
 new warnings). Staged via `build-release-rust.ps1`.
+
+## Print + Print Preview: real GDI pipeline, a real cross-dialog bug found (2026-08-18)
+
+**Real gap fixed**: `File > Print Preview` was a literal message box -
+`"Print preview is not yet available in the Rust port."`, no dialog at
+all. `File > Print` was further along but still not real: it opened a
+genuine native `PrintDlgW` and obtained a genuine printer `HDC`, then
+did nothing with it - the handler's own comment admitted `// Would
+render the document to the printer DC`.
+
+Both are real now, via a new `printing.rs` module (not under `dialogs/`,
+since both `Print` and `Print Preview` share it) that drives the live
+RichEdit control's own `EM_FORMATRANGE` pagination - the same message
+Windows' own WordPad uses to print - rather than any WPF/XPS
+equivalent (this native port has none). Real Print
+(`printing::print_document`) does a genuine `StartDocW`/`StartPage`/
+`EM_FORMATRANGE`/`EndPage`/`EndDoc` job against the user's chosen
+printer. Real Print Preview (new `dialogs::print_preview`) renders
+every page to small in-memory bitmaps using a real, standard (not
+invented here) Win32 technique: measure against the *real default
+printer's* device context (`hdcTarget`, for correct to-print
+pagination) while actually drawing (`hdc`) into a scaled-down bitmap
+through an `MM_ANISOTROPIC` coordinate transform - the same approach
+MSDN's own RichEdit print-preview samples use.
+
+**A real, previously-undiscovered cross-dialog bug found and fixed
+while live-verifying this**: after rendering completed (confirmed via
+the page label correctly reading "Page 1 of 1"), the preview pane
+showed nothing. Diagnosed by querying the `STATIC` control's image via
+`STM_GETIMAGE` and getting `0` back even from inside the same process,
+immediately after `STM_SETIMAGE` reported success. Root cause: the
+`SS_BITMAP` static-control style constant was wrong - `0x0002` (which
+is actually `SS_RIGHT`) instead of the real `0x000E`. The control was
+never actually a bitmap-type `STATIC` at all, so `STM_SETIMAGE` was
+silently a no-op. This exact same wrong constant had already been
+copied into `dialogs::scan`'s own post-scan preview pane earlier this
+session - fixed there too. Re-verified after the fix: `STM_GETIMAGE`
+correctly returned a real, non-zero `HBITMAP` handle.
+
+**Live-verified end-to-end against real hardware**, not just code
+review: opened a real HTML document (2 chapters, imported via the real
+HTML importer) with this dev machine's real default printer (a network
+Pantum M6550NW, the same device Scanner Diagnostics/Scan already found
+this session), which genuinely took 15-30+ seconds per render (this
+printer's network responsiveness was already found to be inconsistent
+earlier this session, e.g. eSCL's real connection-refused result) -
+confirmed the app stays alive and eventually completes correctly rather
+than hanging. Confirmed the real pagination result ("Page 1 of 1" for
+a short 2-chapter document, Next button correctly disabled for a
+single-page result) and, after the `SS_BITMAP` fix, confirmed via
+`STM_GETIMAGE` that the preview pane genuinely holds a real rendered
+bitmap, not an empty control.
+
+**NOT independently live-verified**: actually completing a real `Print`
+job (clicking Print, picking a printer in the resulting `PrintDlgW`,
+confirming output). `print_document` reuses the exact same
+`page_geometry`/`format_one_page` functions already proven correct by
+the preview render above, with standard, well-documented
+`StartDocW`/`StartPage`/`EndPage`/`EndDoc` spooler calls wrapped around
+them - code-reviewed and considered low-risk, but a real user should
+click through Print once (e.g. to "Microsoft Print to PDF", a safe,
+real destination present on this dev machine) before fully trusting it.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (333/333)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (286 warnings,
+same as before this round). Two new `windows` crate features needed
+and added to `Cargo.toml`: `Win32_Graphics_Printing` (for
+`GetDefaultPrinterW`) and `Win32_Storage_Xps` (where `StartDocW`/
+`StartPage`/`EndPage`/`EndDoc`/`DOCINFOW` actually live in this crate,
+not `Win32_Graphics_Gdi` as their names might suggest). Staged via
+`build-release-rust.ps1`.

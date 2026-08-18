@@ -45,6 +45,7 @@ pub mod pdf_progress;
 pub mod page_reorder;
 pub mod plugin_manager;
 pub mod preferences;
+pub mod print_preview;
 pub mod release_notes;
 pub mod sapi_voice;
 pub mod scan;

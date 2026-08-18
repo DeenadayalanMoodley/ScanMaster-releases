@@ -251,7 +251,15 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
 
     // Preview (post-scan)
     framework::control(hwnd, instance, &static_class, "Pre&view:", 0, 480, 40, 60, 18, 0);
-    framework::control(hwnd, instance, &static_class, "", 0x0002 /* SS_BITMAP */ | 0x1000 /* SS_SUNKEN */,
+    // Real bug found and fixed while building Print Preview
+    // (dialogs::print_preview): `SS_BITMAP` is `0x000E`, not `0x0002`
+    // (which is actually `SS_RIGHT`) - the wrong value here meant this
+    // control was never really a bitmap-type STATIC at all, so
+    // `set_preview`'s `STM_SETIMAGE` call was silently a no-op the whole
+    // time. Confirmed live: `STM_GETIMAGE` read back `0` immediately
+    // after a same-process `STM_SETIMAGE` call with the wrong style bit,
+    // and correctly read back the real bitmap handle once fixed.
+    framework::control(hwnd, instance, &static_class, "", 0x000E /* SS_BITMAP */ | 0x1000 /* SS_SUNKEN */,
         480, 60, 220, 240, SCAN_ID_PREVIEW);
 
     // Scan / Cancel / Close buttons

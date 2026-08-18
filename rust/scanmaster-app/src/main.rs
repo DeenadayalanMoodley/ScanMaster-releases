@@ -49,6 +49,9 @@ mod pandoc;
 mod pdf_render;
 mod piper_espeak;
 mod piper_inference;
+// `pub(crate)` so the `dialogs` module can render/print via
+// `dialogs::print_preview`.
+pub(crate) mod printing;
 // `pub(crate)` so the `dialogs` module can read/write preferences
 // through the `preferences_db_for_dialogs` accessor.
 pub(crate) mod preferences_db;
@@ -1971,6 +1974,7 @@ fn run_app(
                 || dialogs::describe_image::route_describe_image_is_dialog_message(&msg)
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
+                || dialogs::print_preview::route_print_preview_is_dialog_message(&msg)
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
                 || dialogs::pdf_import::route_pdf_import_is_dialog_message(&msg)
                 || dialogs::manage_bookmarks::route_manage_bookmarks_is_dialog_message(&msg)
@@ -4741,31 +4745,35 @@ fn do_page_setup(hwnd: HWND) {
     }
 }
 
-/// Print the current document using the native print dialog.
+/// Print the current document - real gap fixed: this used to open the
+/// native Print dialog, get a real printer `HDC`, and then do nothing
+/// with it (`// Would render the document to the printer DC`). Now
+/// delegates to `printing::print_document`, which does the real
+/// `StartDocW`/`StartPage`/`EM_FORMATRANGE`/`EndPage`/`EndDoc` job -
+/// see that module's own doc comment for the pagination technique.
 fn do_print(hwnd: HWND) {
-    // Use the native PrintDlg for printing
-    use windows::Win32::UI::Controls::Dialogs::*;
-    let mut pd = PRINTDLGW {
-        lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
-        hwndOwner: hwnd,
-        hDevMode: windows::Win32::Foundation::HGLOBAL::default(),
-        hDevNames: windows::Win32::Foundation::HGLOBAL::default(),
-        hDC: windows::Win32::Graphics::Gdi::HDC::default(),
-        Flags: PD_RETURNDC,
-        nFromPage: 1,
-        nToPage: 1,
-        nMinPage: 1,
-        nMaxPage: 1,
-        nCopies: 1,
-        ..Default::default()
+    let Some(bridge) = RICHEDIT.with(|cell| cell.borrow().clone()) else {
+        let _ = show_message_box(hwnd, "No document is open.", "Print");
+        return;
     };
-    unsafe {
-        if PrintDlgW(&mut pd).as_bool() {
-            // Would render the document to the printer DC
-            let _ = show_message_box(hwnd, "Print dialog accepted. Rendering to printer...", "Print");
-            // Full printing would use the RichEdit EM_FORMATRANGE message
-            // to render pages to the printer DC.
-        }
+    let doc_len = bridge.get_document_length();
+    let title = with_active_tab(|t| t.file_path.clone())
+        .flatten()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "Untitled".to_string());
+    let margins = preferences_db_for_dialogs()
+        .map(|db| printing::MarginsTwips {
+            left: db.get_setting_int("prefs.page_setup_margin_l", 1800),
+            top: db.get_setting_int("prefs.page_setup_margin_t", 1440),
+            right: db.get_setting_int("prefs.page_setup_margin_r", 1800),
+            bottom: db.get_setting_int("prefs.page_setup_margin_b", 1440),
+        })
+        .unwrap_or(printing::MarginsTwips { left: 1800, top: 1440, right: 1800, bottom: 1440 });
+
+    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins, &title) {
+        Ok(true) => println!("[scanmaster-app] File > Print: job sent"),
+        Ok(false) => {} // user cancelled the Print dialog
+        Err(e) => { let _ = show_message_box(hwnd, &format!("Print failed: {e}"), "Print"); }
     }
 }
 
@@ -5487,7 +5495,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             do_page_setup(hwnd);
         }
         ID_FILE_PRINT_PREVIEW => {
-            let _ = show_message_box(hwnd, "Print preview is not yet available in the Rust port.", "Print Preview");
+            dialogs::print_preview::show_print_preview_dialog(hwnd);
         }
         ID_FILE_PRINT => {
             do_print(hwnd);
