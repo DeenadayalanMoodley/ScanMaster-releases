@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{BSTR, Interface};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP, CreateDIBSection, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
+use windows::Win32::Graphics::Gdi::{BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -35,18 +35,16 @@ use windows::Win32::UI::Controls::{
     EM_LINELENGTH, EM_POSFROMCHAR, EM_SETREADONLY, EM_UNDO,
 };
 use windows::Win32::UI::Controls::RichEdit::{
-    EM_GETOLEINTERFACE, EM_GETLANGOPTIONS, EM_REDO, EM_SETBKGNDCOLOR, EM_SETEDITSTYLE,
+    EM_GETOLEINTERFACE, EM_REDO, EM_SETBKGNDCOLOR, EM_SETEDITSTYLE,
     EM_SETLANGOPTIONS, EM_SETTEXTMODE, EM_SETZOOM, SES_CTFALLOWEMBED, SES_CTFALLOWPROOFING,
     SES_CTFNOLOCK,
     SES_CTFALLOWSMARTTAG, SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO, TM_RICHTEXT,
 };
-use windows::Win32::UI::Controls::RichEdit::{
-    CHARRANGE, ITextDocument, ITextFont, ITextPara, ITextRange,
-};
+use windows::Win32::UI::Controls::RichEdit::ITextDocument;
 use windows::Win32::UI::Controls::RichEdit::{EM_GETEVENTMASK, EM_SETEVENTMASK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SendMessageW, WM_COPY, WM_CUT,
-    WM_PASTE, WM_GETTEXT, WM_SETREDRAW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
+    CreateWindowExW, SendMessageW, WM_COPY, WM_CUT,
+    WM_PASTE, WM_SETREDRAW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD, WS_VISIBLE,
     WS_VSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_WANTRETURN,
 };
 use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
@@ -1299,7 +1297,7 @@ impl RichEditBridge {
         &self,
         rows: i32,
         cols: i32,
-        cell_text: Option<&[Vec<String>]>,
+        _cell_text: Option<&[Vec<String>]>,
     ) {
         // Use ITextRange2::InsertTable if available, otherwise degrade to
         // a text placeholder. For now, insert a simple text representation.
@@ -1555,7 +1553,7 @@ impl RichEditBridge {
     }
 
     /// Loads multiple pages into the editor.
-    pub fn load_pages(&self, pages: &[Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
+    pub fn load_pages(&self, pages: &[Page], _image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
         let saved_mask = self.begin_bulk_load();
 
         // Clear existing content first
@@ -2271,8 +2269,8 @@ fn to_wide(s: &str) -> Vec<u16> {
 /// Gets the ITextDocument COM interface from a RichEdit window via
 /// EM_GETOLEINTERFACE.
 unsafe fn get_text_document(hwnd: HWND) -> windows::core::Result<ITextDocument> {
-    use windows::Win32::System::Com::CoCreateInstance;
-    use windows::core::GUID;
+    
+    
 
     // EM_GETOLEINTERFACE returns an IRichEditOle pointer in lParam.
     // We then QueryInterface for IID_ITextDocument.
@@ -2494,7 +2492,7 @@ pub(crate) fn create_bitmap_from_bytes(bytes: &[u8], width: Option<i32>, height:
     use windows::Win32::Graphics::Gdi::CreateDIBSection;
 
     unsafe {
-        let mut bmi = BITMAPINFO {
+        let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: final_w as i32,

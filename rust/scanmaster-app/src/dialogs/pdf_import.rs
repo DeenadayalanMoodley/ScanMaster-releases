@@ -38,7 +38,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -102,6 +102,7 @@ pub(crate) fn show_pdf_import_dialog(hwnd_owner: HWND, path: PathBuf) {
     let hwnd = ensure_dialog();
     populate_info(hwnd, &path);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_pdf_import_is_dialog_message(msg: &MSG) -> bool {
@@ -234,12 +235,12 @@ unsafe extern "system" fn wndproc(
     match msg {
         WM_CLOSE => {
             if !RUNNING.with(Cell::get) {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 && !RUNNING.with(Cell::get) => {
-            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            framework::hide_dialog(hwnd);
             LRESULT(0)
         }
         PDF_WM_IMPORT_DONE => {
@@ -249,7 +250,7 @@ unsafe extern "system" fn wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                PDF_ID_CANCEL_BTN if !RUNNING.with(Cell::get) => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                PDF_ID_CANCEL_BTN if !RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 PDF_ID_IMPORT_BTN => do_import(hwnd),
                 _ => {}
             }
@@ -346,7 +347,7 @@ fn do_import(hwnd: HWND) {
             return;
         }
     };
-    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+    framework::hide_dialog(hwnd);
 
     let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
     let phase_label = if method == Method::Text { "Extracting page" } else { "Recognising page" };
@@ -426,9 +427,7 @@ fn on_import_done(hwnd: HWND) {
     RUNNING.with(|c| c.set(false));
     set_enabled(hwnd, PDF_ID_IMPORT_BTN, true);
     match PENDING_RESULT.lock().unwrap().take() {
-        Some(Ok(())) => unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        },
+        Some(Ok(())) => framework::hide_dialog(hwnd),
         Some(Err(e)) => {
             set_text(hwnd, PDF_ID_STATUS, "Import failed - see the message box.");
             let _ = unsafe {

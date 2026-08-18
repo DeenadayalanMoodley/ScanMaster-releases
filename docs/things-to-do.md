@@ -3602,3 +3602,101 @@ and added to `Cargo.toml`: `Win32_Graphics_Printing` (for
 `StartPage`/`EndPage`/`EndDoc`/`DOCINFOW` actually live in this crate,
 not `Win32_Graphics_Gdi` as their names might suggest). Staged via
 `build-release-rust.ps1`.
+
+## Dialog focus/Tab-navigation fix + visual QA pass (2026-08-18)
+
+**Two real, systemic accessibility bugs, reported directly by the user
+(a screen-reader user) and confirmed via genuine cross-process focus
+queries, not synthetic message checks:**
+
+1. **Every one of this app's ~47 hand-built dialogs opened with
+   keyboard focus stuck on the dialog frame itself, never on any
+   control.** Root cause: these dialogs are all built with raw
+   `CreateWindowExW` (not `DialogBoxParamW`), so none of them ever get
+   Windows' automatic `WM_INITDIALOG`-driven first-control focus
+   assignment - `ShowWindow(hwnd, SW_SHOW)` alone never moves keyboard
+   focus. Fixed with a new `framework::focus_first_control(hwnd)` (uses
+   the real `GetNextDlgTabItem(hwnd, None, false)` API to find the
+   first `WS_TABSTOP` child and `SetFocus` it), called immediately
+   after every dialog's `ShowWindow(SW_SHOW)` across all ~47 dialog
+   files (bulk `sed`-based insertion, then individually hand-fixed the
+   6 dialogs whose modal `GetMessageW` pump loop lives in the same
+   `unsafe` block as the `ShowWindow` call, since focus has to be set
+   *before* that loop starts pumping, not after).
+2. **Tab navigation inside a dialog didn't work reliably** - the user
+   had to switch to another application and back before Tab would move
+   between controls. Root cause: `IsDialogMessageW` (which drives
+   Tab/Shift+Tab/Enter routing) only works correctly when the
+   currently-focused window is already inside the target dialog's own
+   window tree - closing a dialog via plain `ShowWindow(hwnd, SW_HIDE)`
+   left focus stranded on that now-invisible dialog's child, so the
+   *next* dialog's Tab presses had nowhere valid to route from. Fixed
+   with a new `framework::hide_dialog(hwnd)` (looks up the dialog's
+   owner via `GetWindow(hwnd, GW_OWNER)`, hides it, then explicitly
+   `SetFocus`s the owner - almost always the main frame, whose existing
+   `WM_SETFOCUS` handler already correctly forwards into the RichEdit
+   editor), replacing every `ShowWindow(hwnd, SW_HIDE)` call the same
+   way (bulk `sed`, then 6 individual fixes for the same
+   modal-loop-shaped files, plus `pdf_import.rs`/`spell_check.rs` whose
+   close paths didn't match the blind single-line pattern).
+
+**Live-verified with real OS-level input, not just code review:**
+`GetGUIThreadInfo` (queries another process/thread's actual focus
+state, unlike `GetFocus()` which only sees the calling thread's own)
+confirmed focus lands correctly on the first tabstop control
+immediately after both the About and Word Count dialogs open (different
+control-type layouts). Four consecutive real `keybd_event` Tab presses
+in the About dialog correctly cycled through all 4 of its controls with
+zero failures and no app-switch needed - directly refuting the reported
+symptom. A real `keybd_event` Escape press followed by `GetGUIThreadInfo`
+on the main window's thread confirmed focus correctly lands back on the
+RichEdit editor (not stranded on the closed dialog), and no stale state
+leaked from a closed About dialog into a subsequently-opened Word Count
+dialog.
+
+**Visual QA pass (the user's separate "check all dialog controls are
+visible and looks good" request):** real screenshots (via
+`SetForegroundWindow` + `GetWindowRect` + `Graphics.CopyFromScreen`) of
+the live Scan dialog found 4 real bugs invisible to this session's
+earlier `SendMessage`/`WM_GETTEXT`-based "verification" (which never
+actually rendered/inspected pixels): the Driver combo box was never
+given a default selection (`set_combo_sel`) unlike every other combo in
+the same dialog, so it rendered completely blank; and four labels
+("Scan &mode:", "&Countdown (s):", "OCR &engine:", "OCR &language:")
+were too narrow for their own text at the real rendered font, clipping
+to "Scan", "Countdown", "OCR", "OCR". All fixed in `dialogs/scan.rs`
+(wider label widths, repositioned neighboring controls to avoid
+overlap within the dialog's 720px width) and reconfirmed via a fresh
+screenshot showing every label and the combo fully correct.
+
+**A background worktree-isolated agent attempted the "sweep the other
+~46 dialogs" continuation of this visual QA pass and failed structurally**
+(its worktree's branch had forked before the `rust/` directory existed
+on this branch, and it was correctly sandboxed from merging/re-pointing
+itself to fix that) - **not yet completed for any dialog beyond Scan.**
+This remains open: the same screenshot methodology should be applied to
+the other ~46 dialogs, prioritizing the ones with dense hand-laid-out
+multi-control forms (Preferences, Speech Settings, Font, Paragraph,
+Bullets & Numbering, Borders & Shading, Tabs, Print Preview, Split and
+Convert, Batch Convert, Page Setup, Camera Capture, Scanner Diagnostics,
+Keyboard Manager, Plugin Manager) over simple single-prompt dialogs.
+
+Separately, while investigating the RTF-import "content after a table is
+lost" issue previously flagged in this doc as a suspected real
+`msftedit.dll` limitation: **re-investigated and found to be a false
+alarm.** The original repro RTF was malformed (a `\trowd`/`\row` table
+with no `\pard` closing the row/table scope afterward), which leaves
+RichEdit's own parser stuck in table mode and silently swallows
+everything after. A new `rtf_table_import_tests::content_after_a_table_survives_import`
+unit test using a well-formed table (the shape any real RTF exporter -
+Word, LibreOffice, this app's own `scanmaster_core::rtf::export_rtf` -
+actually produces, with an explicit `\pard` after `\row`) round-trips
+content after the table correctly. Not a real product-facing bug against
+real RTF files; doc comment on `import_rtf_via_richedit` corrected.
+
+`cargo build -p scanmaster-app` clean, `cargo test --workspace` clean
+(0 failures, one new test added), `cargo clippy -p scanmaster-app
+--all-targets` at 257 warnings (down from the 286 baseline, no
+regression). Not yet committed as of this writing - large diff (2 new
+`framework.rs` helpers + ~47 dialog files + `scan.rs` layout fixes +
+`main.rs` RTF test/doc-comment fix).

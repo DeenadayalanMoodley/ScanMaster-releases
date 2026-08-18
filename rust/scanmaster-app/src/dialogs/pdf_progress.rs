@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, KillTimer, RegisterClassW, SetTimer, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_TIMER, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU,
 };
 
@@ -241,7 +241,7 @@ unsafe extern "system" fn wndproc(
             // dialog gets automatically from `ShowDialog()` blocking until
             // `DialogResult` is set. Cancel is the only way out while running.
             if !IMPORT_RUNNING.with(Cell::get) {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
@@ -295,13 +295,13 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
             set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Done — {total} / {total} ({phase} complete)."));
             set_progress_pos(hwnd, total);
             set_text(hwnd, PROG_ID_ETA, "Complete");
-            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            framework::hide_dialog(hwnd);
         }
         FinishOutcome::Cancelled => {
-            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            framework::hide_dialog(hwnd);
         }
         FinishOutcome::Failed(e) => {
-            unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            framework::hide_dialog(hwnd);
             // Real bug fixed here (found live via Audio Export, which
             // reuses this dialog per its own doc comment): this message
             // and its title were hardcoded to say "PDF import failed" /

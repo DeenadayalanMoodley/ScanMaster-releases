@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -108,6 +108,7 @@ pub(crate) fn show_update_dialog(hwnd_owner: HWND, current: &crate::update_check
     INSTALL_RUNNING.with(|c| c.set(false));
 
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_update_is_dialog_message(msg: &MSG) -> bool {
@@ -236,13 +237,13 @@ unsafe extern "system" fn wndproc(
     match msg {
         WM_CLOSE => {
             if !INSTALL_RUNNING.with(Cell::get) {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
             if !INSTALL_RUNNING.with(Cell::get) {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
@@ -261,7 +262,7 @@ unsafe extern "system" fn wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                UPD_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                UPD_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 UPD_ID_OK_BTN => do_ok(hwnd),
                 _ => {}
             }
@@ -276,7 +277,7 @@ fn do_ok(hwnd: HWND) {
 
     if is_checked(hwnd, UPD_ID_REMIND_LATER) {
         mark_checked();
-        unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+        framework::hide_dialog(hwnd);
         return;
     }
     if is_checked(hwnd, UPD_ID_IGNORE) {
@@ -284,7 +285,7 @@ fn do_ok(hwnd: HWND) {
         if let Some(tag) = tag {
             ignore_version(&tag);
         }
-        unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+        framework::hide_dialog(hwnd);
         return;
     }
 

@@ -39,7 +39,7 @@ use windows::Win32::UI::Controls::{LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_PARAM,
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, SendMessageW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT,
     WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
@@ -103,6 +103,7 @@ pub(crate) fn show_language_packs_dialog(hwnd_owner: HWND) {
     refresh_paddle(hwnd);
     start_tesseract_fetch(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_language_packs_is_dialog_message(msg: &MSG) -> bool {
@@ -417,11 +418,11 @@ unsafe extern "system" fn wndproc(
 ) -> LRESULT {
     match msg {
         WM_CLOSE => {
-            if !DOWNLOAD_RUNNING.with(Cell::get) { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+            if !DOWNLOAD_RUNNING.with(Cell::get) { framework::hide_dialog(hwnd); }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
-            if !DOWNLOAD_RUNNING.with(Cell::get) { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+            if !DOWNLOAD_RUNNING.with(Cell::get) { framework::hide_dialog(hwnd); }
             LRESULT(0)
         }
         LP_WM_CATALOG_DONE => {
@@ -478,7 +479,7 @@ unsafe extern "system" fn wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                LP_ID_CLOSE_BTN if !DOWNLOAD_RUNNING.with(Cell::get) => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                LP_ID_CLOSE_BTN if !DOWNLOAD_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 LP_ID_WIN_REFRESH_BTN => refresh_windows(hwnd),
                 LP_ID_WIN_SETTINGS_BTN => do_open_windows_settings(hwnd),
                 LP_ID_TESS_REFRESH_BTN => start_tesseract_fetch(hwnd),

@@ -22,7 +22,6 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use windows::Win32::Foundation::HWND;
 
 use crate::richedit_bridge::RichEditBridge;
 use crate::sapi5::Sapi5Voice;
@@ -119,7 +118,7 @@ fn speak_async_winrt(text: &str) {
 /// then play through WASAPI.
 fn speak_async_neural(text: &str, engine: NeuralEngine) {
     let rate = SPEECH_RATE.with(|c| c.get());
-    let volume = SPEECH_VOLUME.with(|c| c.get());
+    let _volume = SPEECH_VOLUME.with(|c| c.get());
     let text = text.to_string();
     std::thread::spawn(move || {
         // Resolve the model paths from app_paths

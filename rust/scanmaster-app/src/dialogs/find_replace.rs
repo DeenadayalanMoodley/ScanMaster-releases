@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WNDCLASSW, WM_CLOSE, WM_COMMAND,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WNDCLASSW, WM_CLOSE, WM_COMMAND,
     WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_POPUPWINDOW,
 };
 

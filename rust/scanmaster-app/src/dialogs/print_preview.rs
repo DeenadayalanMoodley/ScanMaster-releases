@@ -34,7 +34,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, SendMessageW,
-    ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW,
+    ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW,
     WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT,
     WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -96,6 +96,7 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     render_pages(hwnd, bridge.hwnd());
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_print_preview_is_dialog_message(msg: &MSG) -> bool {
@@ -229,12 +230,12 @@ unsafe extern "system" fn wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { framework::hide_dialog(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 ID_PREV_BTN => {
                     CURRENT_PAGE.with(|c| { let v = c.get(); if v > 0 { c.set(v - 1); } });
                     show_current_page(hwnd);

@@ -47,7 +47,7 @@ use windows::Win32::UI::Controls::{LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_TEXT, 
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, PostMessageW, RegisterClassW,
-    SendMessageW, ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW,
+    SendMessageW, ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW,
     WINDOW_STYLE, WNDCLASSW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_BORDER, WS_CAPTION,
     WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -135,6 +135,7 @@ pub(crate) fn show_split_convert_dialog(hwnd_owner: HWND, doc: Document, source_
     set_enabled(hwnd, ID_RUN_BTN, false);
 
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_split_convert_is_dialog_message(msg: &MSG) -> bool {
@@ -453,13 +454,13 @@ unsafe extern "system" fn wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { framework::hide_dialog(hwnd); LRESULT(0) }
         WM_SPLIT_DONE => { on_split_done(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 ID_BROWSE_BTN => do_browse_output(hwnd),
                 ID_PREVIEW_BTN => do_preview(hwnd),
                 ID_RUN_BTN => do_run(hwnd),

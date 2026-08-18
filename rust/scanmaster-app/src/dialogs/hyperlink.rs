@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -41,6 +41,7 @@ pub(crate) fn show_hyperlink_dialog(hwnd_owner: HWND) {
         }
     }
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_hyperlink_is_dialog_message(msg: &MSG) -> bool {
@@ -109,12 +110,12 @@ unsafe extern "system" fn hyperlink_wndproc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                HL_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                HL_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 HL_ID_OK_BTN => {
                     let text = get_text(hwnd, HL_ID_TEXT_BOX);
                     let url = get_text(hwnd, HL_ID_URL_BOX).trim().to_string();
@@ -143,7 +144,7 @@ unsafe extern "system" fn hyperlink_wndproc(
                         let hyperlink_text = format!("{display} ({url})");
                         bridge.insert_text_at_caret(&hyperlink_text);
                     }
-                    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                    framework::hide_dialog(hwnd);
                 }
                 _ => {}
             }

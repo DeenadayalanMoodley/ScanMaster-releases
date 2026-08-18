@@ -33,7 +33,7 @@ use windows::Win32::UI::Controls::{LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_PARAM,
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, SendMessageW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT,
     WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
@@ -123,6 +123,7 @@ pub(crate) fn show_scanner_diagnostics_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     update_backend_status(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_scanner_diagnostics_is_dialog_message(msg: &MSG) -> bool {
@@ -699,11 +700,11 @@ unsafe extern "system" fn wndproc(
 ) -> LRESULT {
     match msg {
         WM_CLOSE => {
-            if !PROBE_RUNNING.with(Cell::get) { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+            if !PROBE_RUNNING.with(Cell::get) { framework::hide_dialog(hwnd); }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-            if !PROBE_RUNNING.with(Cell::get) { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+            if !PROBE_RUNNING.with(Cell::get) { framework::hide_dialog(hwnd); }
             LRESULT(0)
         }
         SD_WM_LOG => { drain_log(hwnd); LRESULT(0) }
@@ -717,7 +718,7 @@ unsafe extern "system" fn wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                SD_ID_CLOSE_BTN if !PROBE_RUNNING.with(Cell::get) => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                SD_ID_CLOSE_BTN if !PROBE_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 SD_ID_LOCAL_BTN => do_scan_local(hwnd),
                 SD_ID_MDNS_BTN => do_browse_mdns(hwnd),
                 SD_ID_SUBNET_BTN => do_subnet_sweep(hwnd),

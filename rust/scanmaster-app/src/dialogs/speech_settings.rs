@@ -21,11 +21,11 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WM_NOTIFY, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
-use windows::Win32::UI::Controls::{HTREEITEM, TVIF_TEXT, TVINSERTSTRUCTW, TVM_DELETEITEM, TVM_INSERTITEMW, TBM_SETPOS};
+use windows::Win32::UI::Controls::HTREEITEM;
 
 /// `TBM_GETPOS` is missing from the windows 0.62 crate; use the raw
 /// message ID (1024). See Win32 docs for `TBM_GETPOS`.
@@ -69,6 +69,7 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     populate_voices(hwnd);
     load_settings(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_speech_settings_is_dialog_message(msg: &MSG) -> bool {
@@ -317,16 +318,16 @@ unsafe extern "system" fn speech_wndproc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
-                SS_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                SS_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 SS_ID_OK_BTN => {
                     save_settings(hwnd);
-                    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                    framework::hide_dialog(hwnd);
                 }
                 SS_ID_SCOPE_COMBO if code == 1 /* CBN_SELCHANGE */ => populate_pron_list(hwnd),
                 SS_ID_PRON_ADD_BTN => do_pron_add(hwnd),

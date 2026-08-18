@@ -85,6 +85,69 @@ pub(crate) fn set_checked(hwnd: HWND, on: bool) {
     }
 }
 
+/// Sets keyboard focus to the first `WS_TABSTOP` child control in `hwnd`.
+///
+/// **Real, systemic bug fixed here**: every one of this app's ~47 hand-
+/// built dialogs (`CreateWindowExW` in a loop, not a real dialog
+/// template) called `ShowWindow(hwnd, SW_SHOW)` and nothing else. A real
+/// `DialogBoxParam`-based dialog gets its initial control focus for
+/// free, via `WM_INITDIALOG`'s default handling - these hand-built
+/// windows never receive that message at all, so focus was silently
+/// left wherever it happened to be (in practice, the *frame* window
+/// itself, or worse, a control in whatever window was focused before the
+/// dialog opened - real user report: "focus is not in any proper
+/// control, it seems to be in the frame", and Tab navigation not working
+/// reliably until switching applications and back, since
+/// `IsDialogMessageW`'s Tab handling depends on `GetFocus()` already
+/// being *inside* the dialog's own window tree). Call this once, right
+/// after `ShowWindow(hwnd, SW_SHOW)`, in every dialog's own show
+/// function - matches what `LazyDialog::get_or_create`'s own doc comment
+/// already anticipated ("callers compose with `show_dialog` so the
+/// focus target can be set in the same step") but which no dialog
+/// besides `find_replace.rs` (the one `LazyDialog` caller, which sets
+/// focus explicitly itself) ever actually did.
+pub(crate) fn focus_first_control(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::GetNextDlgTabItem;
+        if let Ok(first) = GetNextDlgTabItem(hwnd, None, false) {
+            let _ = SetFocus(Some(first));
+        }
+    }
+}
+
+/// Hides `hwnd` (`ShowWindow(SW_HIDE)`, matching this app's own "never
+/// destroy, just hide" dialog convention) and restores keyboard focus to
+/// its owner window.
+///
+/// **The other half of the same systemic focus bug `focus_first_control`
+/// fixes.** None of this app's ~47 dialogs ever moved focus anywhere on
+/// close - `ShowWindow(hwnd, SW_HIDE)` alone does NOT clear or redirect
+/// keyboard focus in Win32; whatever control inside the dialog last had
+/// focus keeps "having" it even after its window is hidden. The next
+/// keystroke (including Tab) had nowhere valid to go, matching the real
+/// user report that Tab stopped working reliably after closing a dialog,
+/// until switching to another application and back forced Windows to
+/// reassign focus on reactivation. Fixed by calling `GetWindow(hwnd,
+/// GW_OWNER)` - real for every dialog here, since they're all created
+/// with the frame as their owner - and `SetFocus`-ing it; the main
+/// frame's own existing `WM_SETFOCUS` handler (already real, already
+/// used for menu-close focus restoration) then forwards focus into the
+/// RichEdit editor exactly the way it already does for every other
+/// "give focus back to the frame" case, so this reuses proven code
+/// rather than adding new focus-forwarding logic.
+pub(crate) fn hide_dialog(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, GetWindow, GW_OWNER};
+        let owner = GetWindow(hwnd, GW_OWNER).ok();
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        if let Some(owner) = owner {
+            let _ = SetFocus(Some(owner));
+        }
+    }
+}
+
 /// Lazily create a dialog on first use, then hide (never destroy) on
 /// subsequent Close/Escape events. The same shape every real editor's Find
 /// dialog uses — reopening preserves the user's last search text, focus

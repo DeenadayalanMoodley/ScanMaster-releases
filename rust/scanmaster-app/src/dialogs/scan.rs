@@ -51,13 +51,13 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, PostMessageW, RegisterClassW,
-    SendMessageW, ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW,
+    SendMessageW, ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW,
     WINDOW_STYLE, WNDCLASSW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT,
     WS_EX_DLGMODALFRAME, WS_POPUPWINDOW, WS_SYSMENU,
 };
 
 use super::framework;
-use crate::scanner::{self, ColorMode, InsertPosition, OcrEngine, ScanMode, ScanOperation, ScannedPage, ScannerProtocol};
+use crate::scanner::{self, ColorMode, InsertPosition, ScanMode, ScanOperation, ScannedPage, ScannerProtocol};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterScanDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Scan";
@@ -128,6 +128,7 @@ pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, inser
     });
     start_refresh_devices(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
     None
 }
 
@@ -187,6 +188,10 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     framework::control(hwnd, instance, &static_class, "&Driver:", 0, 12, 10, 60, 18, 0);
     let driver_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 76, 8, 150, 200, SCAN_ID_DRIVER_COMBO);
     populate_combo(driver_combo, &["WIA (Default)", "WIA 1", "WIA 2", "TWAIN", "eSCL (Network)"]);
+    set_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO, 0); // WIA (Default) - real bug fixed: every other
+    // combo in this dialog got an explicit default selection except this
+    // one, so it rendered genuinely blank until the user picked something -
+    // found via a real screenshot of the live dialog, not code review.
 
     // Device
     framework::control(hwnd, instance, &static_class, "De&vice:", 0, 240, 10, 50, 18, 0);
@@ -212,28 +217,35 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     set_combo_sel(hwnd, SCAN_ID_COLOR_COMBO, 1); // Grayscale
 
     // Scan mode
-    framework::control(hwnd, instance, &static_class, "Scan &mode:", 0, 190, 70, 60, 18, 0);
-    let mode_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 254, 68, 100, 200, SCAN_ID_MODE_COMBO);
+    // Real layout bug fixed: label widths here used to be too narrow for
+    // their own text ("Scan &mode:"/"&Countdown (s):" both got visually
+    // clipped against the very next control), found via a real screenshot
+    // of the live dialog, not just code review.
+    framework::control(hwnd, instance, &static_class, "Scan &mode:", 0, 190, 70, 75, 18, 0);
+    let mode_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 268, 68, 100, 200, SCAN_ID_MODE_COMBO);
     populate_combo(mode_combo, &["Single Page", "ADF (Multi-page)", "Manual", "Timed"]);
     set_combo_sel(hwnd, SCAN_ID_MODE_COMBO, 0); // Single
 
     // Timed seconds
-    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 360, 70, 90, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 378, 70, 110, 18, 0);
     framework::control(hwnd, instance, &edit_class, "5",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
-        454, 68, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
+        492, 68, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
 
     // OCR engine
-    framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, 12, 100, 70, 18, 0);
-    let ocr_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 86, 98, 120, 200, SCAN_ID_OCR_ENGINE_COMBO);
+    // Real layout bug fixed: both OCR labels were too narrow for their own
+    // text ("OCR &engine:"/"OCR &language:" both clipped to just "OCR"),
+    // found via a real screenshot of the live dialog.
+    framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, 12, 100, 90, 18, 0);
+    let ocr_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 106, 98, 120, 200, SCAN_ID_OCR_ENGINE_COMBO);
     populate_combo(ocr_combo, &["Windows OCR", "Tesseract", "PaddleOCR"]);
     set_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO, 0); // Windows
 
     // OCR language
-    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 220, 100, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 240, 100, 100, 18, 0);
     let lang_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002 /* CBS_DROPDOWN */,
-        300, 98, 80, 200, SCAN_ID_OCR_LANG_COMBO);
+        340, 98, 80, 200, SCAN_ID_OCR_LANG_COMBO);
     populate_combo(lang_combo, &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"]);
     set_combo_sel(hwnd, SCAN_ID_OCR_LANG_COMBO, 0); // en
 
@@ -244,7 +256,10 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     set_combo_sel(hwnd, SCAN_ID_INSERT_COMBO, 0); // After
 
     // New document checkbox
-    framework::control(hwnd, instance, &button_class, "New &document", framework::CHECKBOX_STYLE, 180, 130, 100, 20, SCAN_ID_NEW_DOC_CHECK);
+    // Real layout bug fixed: 100px was too narrow for the checkbox glyph +
+    // "New &document" text, clipping to "New docume" - found via a real
+    // screenshot of the live dialog.
+    framework::control(hwnd, instance, &button_class, "New &document", framework::CHECKBOX_STYLE, 180, 130, 140, 20, SCAN_ID_NEW_DOC_CHECK);
 
     // Status
     framework::control(hwnd, instance, &static_class, "", 0, 12, 160, 456, 36, SCAN_ID_STATUS);
@@ -637,8 +652,8 @@ unsafe extern "system" fn scan_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { framework::hide_dialog(hwnd); LRESULT(0) }
         SCAN_WM_STATUS => { on_status(hwnd); LRESULT(0) }
         SCAN_WM_DEVICES_DONE => { on_devices_done(hwnd); LRESULT(0) }
         SCAN_WM_DPI_DONE => { on_dpi_done(hwnd); LRESULT(0) }
@@ -649,7 +664,7 @@ unsafe extern "system" fn scan_wndproc(
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
-                SCAN_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                SCAN_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 SCAN_ID_REFRESH_BTN => start_refresh_devices(hwnd),
                 SCAN_ID_DRIVER_COMBO if code == 1 /* CBN_SELCHANGE */ => start_refresh_devices(hwnd),
                 SCAN_ID_DEVICE_COMBO if code == 1 => start_dpi_query(hwnd),

@@ -50,7 +50,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush, HBRUSH};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW,
-    ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW,
+    ShowWindow, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW,
     WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -697,9 +697,7 @@ fn dispatch_command(hwnd: HWND, id: i32, code: u16, lparam: LPARAM) {
 }
 
 fn close_dialog(hwnd: HWND) {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-    }
+    framework::hide_dialog(hwnd);
     // Clear session-scoped state so the next F7 re-flags previously
     // ignored words (matches the C# "Ignored" HashSet's per-instance
     // scope — the dialog is single-instance so closing == discarding).

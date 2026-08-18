@@ -7,7 +7,6 @@
 //! Threading: all COM operations run on dedicated STA threads to match C# behavior.
 
 use crate::{scan_escl, scan_twain, scan_wia};
-use std::collections::HashMap;
 
 // ============================================================================
 // Public types

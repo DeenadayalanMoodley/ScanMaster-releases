@@ -13,7 +13,6 @@
 
 use std::sync::Arc;
 
-use windows::Win32::Foundation::HWND;
 
 use crate::richedit_bridge::{RichEditBridge, PAGE_BREAK_CHAR};
 

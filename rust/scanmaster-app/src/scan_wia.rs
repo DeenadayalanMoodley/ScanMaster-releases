@@ -283,7 +283,7 @@ fn wia_connect(prog_id: &str, device_id: &str) -> Result<IDispatch, String> {
 
     // Call Connect() on the device info - this returns the root item
     let id = dispid_for(&device, "Connect").map_err(|e| format!("Connect not found: {e}"))?;
-    let mut result = invoke(&device, id, DISPATCH_METHOD, &mut [])
+    let result = invoke(&device, id, DISPATCH_METHOD, &mut [])
         .map_err(|e| format!("Connect failed: {e}"))?;
     IDispatch::try_from(&result)
         .map_err(|e| format!("Connect did not return IDispatch: {e}"))

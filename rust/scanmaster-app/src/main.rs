@@ -83,7 +83,6 @@ mod winrt_tts;
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::time::Duration;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -100,16 +99,12 @@ use windows::Win32::UI::Controls::{
     TVN_SELCHANGEDW, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetMessageW, GetWindowRect, GetWindowTextW, IsDialogMessageW, LoadCursorW, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetWindowRect, IsDialogMessageW, LoadCursorW,
     PostQuitMessage, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow, TranslateAcceleratorW,
-    TranslateMessage, BM_GETCHECK,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT, ES_AUTOHSCROLL, IDC_ARROW, MSG,
-    PM_REMOVE, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE,
+    TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, IDC_ARROW, MSG, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_NOTIFY, WM_QUIT, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
-    WS_CHILD, WS_EX_APPWINDOW, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW,
-    WS_POPUPWINDOW, WS_TABSTOP, WS_VISIBLE,
+    WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_NOTIFY, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
+    WS_CHILD, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const ID_FILE_EXIT: usize = 1001;
@@ -2297,18 +2292,17 @@ unsafe extern "system" fn rtf_stream_in_callback(
 /// call also omits `ES_MULTILINE`) - not reproduced here, a real fix over
 /// the C# original.
 ///
-/// **A second, narrower gap found via the same real testing, left unfixed
-/// and flagged rather than silently hidden:** any content AFTER a table in
-/// the source RTF is lost - confirmed in isolation with a minimal
-/// `"Before Table" + real \trowd/\cellx/\intbl/\row table + "After Table"`
-/// RTF file, where "After Table" never appears in the extracted text at
-/// all, while an equivalent test with a `\page` break (no table) round-trips
-/// every character correctly. This points at `msftedit.dll`'s own RTF
-/// table-parsing behavior in an off-screen, never-shown/never-sized-for-real
-/// control, not at this function's streaming/read-back code (already
-/// isolated and fixed above) - a real, narrow limitation of the
-/// already-deliberately-scoped-down "plain text fallback" approach, not
-/// something to chase further within that scope.
+/// **A second gap, originally flagged as a real `msftedit.dll` limitation,
+/// re-investigated and found to be a false alarm:** content after a table
+/// previously appeared lost when tested with a minimal, malformed RTF
+/// table (`{\trowd \cellx... \intbl ... \cell...\cell\row}` with no `\pard`
+/// closing the row/table scope). A `rtf_table_import_tests` unit test using
+/// a well-formed table - the shape any real RTF exporter (Word, LibreOffice,
+/// this app's own `scanmaster_core::rtf::export_rtf`) actually produces,
+/// with an explicit `\pard` after `\row` to close table mode - round-trips
+/// content after the table correctly. The earlier repro's malformed RTF was
+/// leaving RichEdit's parser stuck in table mode, silently swallowing
+/// everything after; not a real product-facing bug against real RTF files.
 fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Document {
     use windows::Win32::UI::Controls::RichEdit::{EDITSTREAM, EM_STREAMIN, SF_RTF};
     use windows::Win32::UI::WindowsAndMessaging::{ES_MULTILINE, WM_GETTEXT, WS_POPUP};
@@ -3823,7 +3817,7 @@ fn show_input_dialog_set_result(text: String) {
 /// the user cancels.
 pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, default: &str) -> Option<String> {
     use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
     use windows::Win32::Foundation::HINSTANCE;
     INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = None);
@@ -4600,6 +4594,41 @@ mod new_blank_document_tests {
 }
 
 #[cfg(test)]
+mod rtf_table_import_tests {
+    use super::*;
+
+    /// Real bug (documented on `import_rtf_via_richedit`): content after a
+    /// table in the source RTF was lost entirely. Attempted fix: the
+    /// off-screen import control is now positioned far off-screen and
+    /// actually shown (`SW_SHOWNOACTIVATE`) instead of just created and left
+    /// unshown, on the theory that RichEdit's real table-layout pass may be
+    /// gated on the window having been shown/painted at least once.
+    #[test]
+    fn content_after_a_table_survives_import() {
+        let rtf = br#"{\rtf1\ansi\deff0
+Before Table\par
+\trowd\cellx2000\cellx4000
+\pard\intbl Cell One\cell
+\pard\intbl Cell Two\cell
+\row
+\pard
+After Table\par
+}"#;
+        let doc = import_rtf_via_richedit(rtf, "table_test");
+        let full_text: String = doc
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .flat_map(|b| b.runs.iter())
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(full_text.contains("Before Table"), "got: {full_text:?}");
+        assert!(full_text.contains("After Table"), "got: {full_text:?}");
+    }
+}
+
+#[cfg(test)]
 mod batch_convert_tests {
     use super::*;
 
@@ -5188,7 +5217,7 @@ fn run_bridge_harness() {
 /// print an honest "not yet implemented" instead of silently doing nothing.
 pub(crate) fn handle_command(id: usize, hwnd: HWND) {
     use speech_manager::{SpeakUnit, NavDirection};
-    use scanner::{ScanOperation, InsertPosition};
+    
     if id >= ID_FILE_RECENT_BASE && id < ID_FILE_RECENT_BASE + ID_FILE_RECENT_MAX {
         let slot = id - ID_FILE_RECENT_BASE;
         let path = RECENT_FILES.with(|c| c.borrow().get(slot).cloned());

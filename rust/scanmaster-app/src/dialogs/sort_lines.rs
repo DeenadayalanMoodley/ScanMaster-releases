@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -42,6 +42,7 @@ pub(crate) fn show_sort_lines_dialog(hwnd_owner: HWND) {
     set_checked(hwnd, SL_ID_DESC, false);
     set_checked(hwnd, SL_ID_CASE_CHECK, false);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_sort_lines_is_dialog_message(msg: &MSG) -> bool {
@@ -143,7 +144,7 @@ fn do_sort(hwnd: HWND) {
     let sorted = lines.join("\r");
     bridge.replace_range(range_start, range_end, &sorted);
     println!("[scanmaster-app] Tools > Sort Lines -> {} line(s) sorted (ascending={ascending}, case_sensitive={case_sensitive})", lines.len());
-    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+    framework::hide_dialog(hwnd);
 }
 
 unsafe extern "system" fn wndproc(
@@ -152,12 +153,12 @@ unsafe extern "system" fn wndproc(
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } windows::Win32::Foundation::LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                SL_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                SL_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 SL_ID_SORT_BTN => do_sort(hwnd),
                 _ => {}
             }

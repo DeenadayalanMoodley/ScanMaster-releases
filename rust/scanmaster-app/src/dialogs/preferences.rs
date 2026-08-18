@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -206,6 +206,7 @@ pub(crate) fn show_preferences_dialog(hwnd_owner: HWND) {
     load_all_settings(hwnd);
     show_page(hwnd, 0);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_preferences_is_dialog_message(msg: &MSG) -> bool {
@@ -658,14 +659,14 @@ unsafe extern "system" fn preferences_wndproc(
     hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_CLOSE => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } LRESULT(0) }
+        WM_CLOSE => { framework::hide_dialog(hwnd); LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
-                PREF_ID_CLOSE_BTN => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
-                PREF_ID_OK_BTN => { save_all_settings(hwnd); unsafe { let _ = ShowWindow(hwnd, SW_HIDE); } }
+                PREF_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
+                PREF_ID_OK_BTN => { save_all_settings(hwnd); framework::hide_dialog(hwnd); }
                 PREF_ID_CATEGORY_LIST if code == 1 => {
                     let sel = get_list_sel(hwnd, PREF_ID_CATEGORY_LIST);
                     if sel >= 0 { show_page(hwnd, sel as usize); }

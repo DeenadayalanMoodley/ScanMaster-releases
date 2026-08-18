@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
-    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_HIDE, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
+    CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
@@ -62,6 +62,7 @@ pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     populate_addons(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    framework::focus_first_control(hwnd);
 }
 
 pub(crate) fn route_plugin_manager_is_dialog_message(msg: &MSG) -> bool {
@@ -164,13 +165,13 @@ unsafe extern "system" fn plugin_wndproc(
         WM_CLOSE => {
             // Same "can't close while running" invariant as pdf_progress.rs.
             if !INSTALL_RUNNING.with(Cell::get) {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
             if !INSTALL_RUNNING.with(Cell::get) {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+                framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
@@ -192,7 +193,7 @@ unsafe extern "system" fn plugin_wndproc(
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
-                PM_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => unsafe { let _ = ShowWindow(hwnd, SW_HIDE); },
+                PM_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 PM_ID_INSTALL_BTN => do_install(hwnd),
                 PM_ID_REMOVE_BTN => do_remove(hwnd),
                 // Real race fixed here: if the background install had
