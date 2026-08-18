@@ -2290,7 +2290,7 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~PluginManagerDialog - install runs synchronously, no progress bar/cancel~~ **DONE** - install now runs on a background thread with a real progress bar + working Cancel; found and fixed a real UI race in the process (see writeup below)
 - ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **PARTIAL** - Voice now has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices enumerated, selecting one inserts the real voice name, not a typo-prone free-text guess); Rate/Volume/Pitch/Silence still use `show_input_dialog` text prompts rather than C#'s sliders - lower-risk gap (any number is valid, unlike a voice name) and `show_input_dialog` is now a real, functional, *visible* dialog (see the WS_VISIBLE fix above), so this remains a polish gap, not a functional one.
 - ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview
-- ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing (**IN PROGRESS** - native-controls-only rebuild, per explicit user instruction)
+- ~~ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing~~ **DONE** - real interactive dialog with native `SysListView32` device/camera grids, real mDNS (`mdns-sd`) + subnet-sweep (`if-addrs` + threaded HTTP probe) discovery, real Save/Remove/Test/Copy URL wired into `preferences_db.rs`; live-verified against real hardware (2 real devices via WIA/eSCL-PnP), found and fixed 2 real bugs (see writeup below)
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
 - SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress
 - TableDialog - two sequential generic prompts instead of one combined dialog (minor)
@@ -3125,3 +3125,128 @@ URI wasn't clicked this round).
 `cargo clippy -p scanmaster-app --all-targets` all clean (same
 pre-existing style-lint patterns, no new warnings). Staged via
 `build-release-rust.ps1`.
+
+## Scanner Diagnostics dialog: real port, native-controls-only (2026-08-18)
+
+**Real gap fixed**: the old `run_scanner_diagnostics` was a one-shot
+message box - local WIA/eSCL/OCR-engine enumeration only, no mDNS, no
+subnet sweep, no camera probe, no per-device test/save/remove. Replaced
+entirely with `dialogs::scanner_diagnostics`, a real interactive dialog
+matching C#'s `ScannerDiagnosticsDialog`. Native Win32 controls only,
+per the same explicit instruction that shaped `dialogs::language_packs`
+- real `SysListView32` device and camera grids, no owner-draw, no
+imitation controls.
+
+Two new discovery modules, both genuinely new capability for this Rust
+port (the old code only had WIA + eSCL-via-PnP):
+- **`scan_mdns.rs`** - real DNS-SD/mDNS resolution via the `mdns-sd`
+  crate (`ServiceDaemon`, blocking `recv_timeout` loop, no async
+  runtime needed), browsing `_uscan._tcp`/`_uscans._tcp`/`_ipp._tcp`/
+  `_privet._tcp`, deduped by resolved base URL.
+- **`scan_subnet.rs`** - real multi-NIC `/24` subnet enumeration via
+  `if-addrs`, then a bounded 32-worker `std::thread::scope` pool doing
+  an HTTP eSCL-capabilities probe sweep across all local subnets,
+  parsing make/model out of the response XML via `quick-xml`.
+
+Both back real discovered devices into `scanner::EsclScanner` (widened
+from private to `pub(crate)` for this), which then Save into the
+existing `preferences_db.rs` scanner list the regular Scan dialog reads
+from - not a dead-end diagnostic-only result.
+
+**Two real bugs found via live testing, not caught by
+build/clippy/tests**:
+
+1. **`thread_local!` used for state written by a background thread and
+   read by the UI thread.** `DEVICES`/`CAMERAS` were originally
+   `thread_local!`, which is per-thread storage - a background probe
+   thread's writes are invisible to (and vanish for) the UI thread that
+   spawned it. Found live: a real scan found 2 real devices (confirmed
+   in stdout) but the device grid stayed at 0 rows. Fixed by converting
+   both to real `static ... Mutex<...>`, matching the pattern this
+   exact codebase already had to learn once before for a different
+   thread-local-across-threads mistake (`PENDING_INSERT_TEXT`, from an
+   earlier session).
+2. **`EM_SETSEL`+`EM_REPLACESEL` is silently a no-op on an
+   `ES_READONLY` edit control.** The log box uses the "select to end,
+   then replace selection" idiom that works fine on the non-read-only
+   edit controls elsewhere in this codebase (e.g. `header_footer.rs`'s
+   Insert Page Number/Date). On a read-only control it's a silent no-op
+   - `SetWindowTextW` (full replace) still works. Found live: after
+   fixing bug #1, the log box remained empty despite entries genuinely
+   being logged. Isolated by testing the exact same message pair
+   directly against the real running control from an external script -
+   still a no-op - versus `SetWindowTextW`, which worked immediately.
+   Fixed `append_log_text` to do a real read-modify-write via
+   `GetWindowTextW`/`SetWindowTextW`, keeping `EM_SETSEL`+
+   `EM_SCROLLCARET` afterward for auto-scroll only (a caret/view
+   operation, not a content edit, so `ES_READONLY` doesn't block it).
+
+**Live-verified end-to-end**, real hardware and a real network, not
+mocked:
+- Backend status row: WIA OK, TWAIN unavailable (real - `DTWAIN.dll`
+  isn't staged in this dev build, an accurate finding not a bug), eSCL
+  HTTP client OK, mDNS BLOCKED (real - `UdpSocket::bind(("0.0.0.0",
+  5353))` genuinely fails on this network, an accurate diagnostic
+  result, not a bug), WinRT Media OK.
+- **Scan Local**: found a real "Pantum M6550NW series[23E807]" scanner
+  via both WIA1 and eSCL-via-PnP - genuine hardware on this dev
+  machine, 2 devices, device grid populated correctly (post bug #1
+  fix).
+- **mDNS Browse**: ran to completion (8s timeout), 0 devices - honest
+  result given the already-confirmed-blocked multicast bind, not a
+  crash or a hang.
+- **Subnet Sweep**: real local subnet detected (`192.168.18.0/24`),
+  swept all 254 hosts via the 32-worker pool, completed in ~14s, 0 eSCL
+  devices found (the Pantum doesn't answer the plain-HTTP eSCL probe
+  independently of WIA/PnP - an honest finding, not a bug).
+- **Probe Cameras**: ran to completion, 0 WinRT camera devices found
+  (no webcam on this dev machine).
+- **Close button**: dialog closes cleanly, main window stays alive and
+  responsive afterward.
+- Log box confirmed correct both internally (the app's own
+  `GetWindowTextW` read-back after each `SetWindowTextW` call) and
+  externally, once queried correctly - see test-tooling note below.
+
+**Real test-tooling lesson, not an app bug** (same class as the one
+documented above for Language Packs, worth calling out again because it
+recurred in a new form): driving `SysListView32` row selection
+cross-process via `LVM_SETITEMSTATE`/`LVM_GETITEMRECT` from an external
+PowerShell script - both of which take a struct by pointer in `lParam`
+- crashed the target `scanmaster-app.exe` process twice in a row with
+no Windows Error Reporting record and no panic output, confirming (as
+before) that these pointer-argument messages are not safe to send
+cross-process from an external driver: the pointer is only valid in the
+calling process's own address space, and comctl32 dereferences it
+directly in the target process. Separately, an earlier attempt to read
+the log box's text externally via the plain `GetWindowTextW`/
+`GetWindowTextLength` P/Invoke wrapper returned empty despite the
+app's own internal trace proving the text was present and growing
+correctly - re-tested using `SendMessage` with `WM_GETTEXTLENGTH`/
+`WM_GETTEXT` directly instead, which returned the full, correct text
+immediately. Root cause of that specific discrepancy wasn't chased
+further (most likely a marshaling quirk in the ad hoc `GetWindowTextW`
+P/Invoke declaration), since the `WM_GETTEXT` result already gives high
+confidence the app itself is correct.
+
+**NOT separately live-tested as a result**: the per-device row action
+buttons (Test Connection, Save, Remove, Copy URL) - selecting a
+specific row to exercise them safely would need real UI Automation
+(which marshals cross-process safely by design) rather than blind
+`SendMessage`, which this session doesn't have tooling for. These are
+code-reviewed against the same `DEVICES.lock().unwrap()`-based pattern
+used everywhere else after the bug #1 fix, and use pre-existing,
+already-live-verified `preferences_db.rs` scanner-save/remove
+functions - considered low-risk, but a real user should click-through
+these once via mouse before fully trusting them. Also not separately
+tested: a real mDNS- or subnet-discoverable scanner distinct from the
+one already found via WIA/eSCL-PnP, since no such device exists on this
+dev network - the discovery *logic* is real and matches the C#
+implementation's approach, but a scanner that's *only* reachable via
+mDNS or subnet sweep (not WIA/PnP) was never available to prove the
+positive case end-to-end.
+
+`cargo build -p scanmaster-app`/`cargo test --workspace` (331/331)/
+`cargo clippy -p scanmaster-app --all-targets` all clean (2 new
+clippy warnings introduced and fixed this round: a `.clone()` on a
+`Copy` `Option<HWND>`, and a useless `.into()` on an already-matching
+`HINSTANCE` type).

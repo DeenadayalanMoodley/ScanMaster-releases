@@ -61,6 +61,8 @@ mod dialogs;
 pub(crate) mod sapi5;
 mod scan_escl;
 mod scan_image;
+mod scan_mdns;
+mod scan_subnet;
 mod scan_twain;
 mod scan_wia;
 mod scanner;
@@ -1980,7 +1982,8 @@ fn run_app(
                 || dialogs::sapi_voice::route_sapi_voice_is_dialog_message(&msg)
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
                 || dialogs::update::route_update_is_dialog_message(&msg)
-                || dialogs::language_packs::route_language_packs_is_dialog_message(&msg);
+                || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
+                || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()
@@ -5465,7 +5468,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_TOOLS_WORD_COUNT => dialogs::word_count::show_word_count_dialog(hwnd),
         ID_TOOLS_SORT_LINES => dialogs::sort_lines::show_sort_lines_dialog(hwnd),
-        ID_TOOLS_SCANNER_DIAGNOSTICS => run_scanner_diagnostics(hwnd),
+        ID_TOOLS_SCANNER_DIAGNOSTICS => dialogs::scanner_diagnostics::show_scanner_diagnostics_dialog(hwnd),
 
         ID_HELP_ABOUT => dialogs::about::show_about_dialog(hwnd),
         ID_FORMAT_FONT_DIALOG => dialogs::font::show_font_dialog(hwnd),
@@ -6005,86 +6008,6 @@ fn set_heading_level(level: i32) {
     }
 }
 
-/// Runs scanner diagnostics - enumerates WIA, eSCL scanners and shows results.
-/// Direct port of ScannerDiagnosticsDialog functionality.
-fn run_scanner_diagnostics(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
-
-    // Ensure COM is initialized for WIA
-    scan_wia::ensure_com_initialized();
-
-    let mut report = String::from("Scanner Diagnostics\n============================\n\n");
-
-    // WIA enumeration
-    report.push_str("WIA Devices (WIA.DeviceManager):\n");
-    match scan_wia::get_devices("WIA.DeviceManager") {
-        Ok(devices) => {
-            if devices.is_empty() {
-                report.push_str("  (none found)\n");
-            } else {
-                for dev in &devices {
-                    report.push_str(&format!("  - {} ({})\n", dev.name, dev.device_id));
-                }
-            }
-        }
-        Err(e) => report.push_str(&format!("  Error: {}\n", e)),
-    }
-
-    report.push_str("\nWIA Devices (WIA.DeviceManager2):\n");
-    match scan_wia::get_devices("WIA.DeviceManager2") {
-        Ok(devices) => {
-            if devices.is_empty() {
-                report.push_str("  (none found)\n");
-            } else {
-                for dev in &devices {
-                    report.push_str(&format!("  - {} ({})\n", dev.name, dev.device_id));
-                }
-            }
-        }
-        Err(e) => report.push_str(&format!("  Error: {}\n", e)),
-    }
-
-    // eSCL enumeration
-    report.push_str("\neSCL Network Scanners:\n");
-    match scan_escl::discover_devices() {
-        Ok(devices) => {
-            if devices.is_empty() {
-                report.push_str("  (none found)\n");
-            } else {
-                for dev in &devices {
-                    report.push_str(&format!("  - {} at {}\n", dev.name, dev.url));
-                }
-            }
-        }
-        Err(e) => report.push_str(&format!("  Error: {}\n", e)),
-    }
-
-    // OCR engines
-    report.push_str("\nOCR Engines:\n");
-    report.push_str(&format!("  Windows OCR: available (always present on Windows)\n"));
-    report.push_str(&format!(
-        "  PaddleOCR: {}\n",
-        if ocr_paddle::is_available() {
-            "available"
-        } else {
-            "not available"
-        }
-    ));
-
-    println!("[scanmaster-app] Tools > Scanner Diagnostics\n{}", report);
-
-    // Show results in a message box
-    let title = to_wide("Scanner Diagnostics");
-    let text = to_wide(&report);
-    unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            PCWSTR(text.as_ptr()),
-            PCWSTR(title.as_ptr()),
-            MB_ICONINFORMATION | MB_OK | MB_SETFOREGROUND,
-        );
-    }
-}
 
 /// Toggles a native child window's visibility (`ShowWindow(SW_SHOW/SW_HIDE)`,
 /// then `reflow_layout` so the WebView2 area reclaims/cedes the space) and

@@ -48,6 +48,7 @@ pub mod preferences;
 pub mod release_notes;
 pub mod sapi_voice;
 pub mod scan;
+pub mod scanner_diagnostics;
 pub mod sort_lines;
 pub mod speech_settings;
 pub mod spell_check;

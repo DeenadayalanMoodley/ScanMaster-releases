@@ -485,13 +485,17 @@ impl ScannerDevice for WiaScanner {
 // ============================================================================
 
 /// eSCL (AirPrint Scan) scanner implementation.
-struct EsclScanner {
+pub(crate) struct EsclScanner {
     name: String,
     base_url: String,
 }
 
 impl EsclScanner {
-    fn new(name: String, url: String) -> Self {
+    /// `pub(crate)` so `dialogs::scanner_diagnostics` can wrap a real
+    /// mDNS/subnet-discovered or saved-scanner base URL into a real
+    /// `ScannerDevice` for its Test/Save actions, the same way local PnP
+    /// discovery already does via `get_devices`.
+    pub(crate) fn new(name: String, url: String) -> Self {
         Self { name, base_url: url }
     }
 }

@@ -34,3 +34,5 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 zspell = { version = "0.5.5", features = ["unstable-suggestions"] }
 regex = "1"
 chrono = "0.4"
+mdns-sd = "0.21.0"
+if-addrs = "0.15.0"
