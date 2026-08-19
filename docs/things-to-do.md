@@ -3953,3 +3953,48 @@ recur. **~29 dialogs still haven't been visually screenshotted** -
 that work remains open and complementary to this static pass (this
 audit only catches wrong *constant values*, not layout/sizing bugs
 like the clipped labels and undersized windows found earlier).
+
+## Continued sweep, round 3 (same session)
+
+Checked 12 more dialogs: Hyperlink, Goto Line, Autocorrect, Sort
+Lines, Clips, Comments, Language, Page Reorder, Thesaurus, Update,
+Insert Object, SAPI Voice. 8 confirmed clean. 3 more real bugs found
+and fixed, all confirmed via `GetWindowRect`/screenshot:
+
+- **Manage Clips**: Category combo's dropdown arrow and the list/
+  content boxes' right edges clipped against the real client
+  boundary. Widened window 560→580px.
+- **Reorder Pages**: OK/Cancel clipped below the window (same outer-
+  vs-client-rect mismatch as Bullets & Numbering). Heightened
+  380→420px.
+- **Insert SAPI Voice Tag**: OK button's bottom edge was *literally
+  past the window's own outer rect* (349 vs window bottom 340) - a
+  genuine clip, not just a tight margin. Heightened 340→370px.
+
+**Methodology refinement**: tried a quick heuristic script (parse
+window height vs. max control `y+height` per file, flag <45px
+margin) to prioritize candidates instead of screenshotting
+sequentially. It's noisy - both Preferences and Autocorrect flagged
+as "tight" but are already confirmed clean, almost certainly because
+the naive regex misparses multi-line `framework::control` calls and
+GROUPBOX width/height pairs. **Useful only as a rough prioritization
+signal, not a substitute for the GetWindowRect/screenshot
+cross-check** - every flagged candidate still needs individual
+verification before treating a margin as a real bug (as the Thesaurus
+case showed: computed margin looked tight, but the real
+`GetWindowRect` numbers proved it wasn't actually clipped).
+
+Also surfaced, incidentally, while testing Update: this dev build
+(v0.0.1) found a real newer release (v2.21.6) on GitHub via a live
+update check. Not acted on (no update/install triggered) since it's
+outside this task's scope - flagging here only because it's a
+side-observation, not a dialog bug.
+
+`cargo test --workspace` clean throughout. All committed individually.
+**~17 dialogs remain unchecked**: Batch Convert, Page Setup, Print
+Preview, Split and Convert (needs a real document), Table dialog,
+Zip Picker, PDF Import/PDF Progress, Audio Export/Batch Audio, Header
+and Footer (style-only fixed, not yet screenshotted), Styles,
+Manage Bookmarks, Describe Image, Borders and Shading (only
+label-width checked, not full layout), Sapi Tag sliders (already
+flagged elsewhere as text-input-only, not custom sliders).
