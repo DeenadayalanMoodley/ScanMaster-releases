@@ -79,7 +79,11 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 560, 500,
+                // Widened from 560 - a live screenshot showed the Category
+                // combo's dropdown arrow (and the list/content boxes'
+                // right edges) clipped against the window's real client
+                // boundary, which sits a bit inside the outer window rect.
+                CW_USEDEFAULT, CW_USEDEFAULT, 580, 500,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(clips) failed")
