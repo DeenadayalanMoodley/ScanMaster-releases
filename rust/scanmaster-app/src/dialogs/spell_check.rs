@@ -274,15 +274,17 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
     );
 
     framework::control(hwnd, instance, &static_class, "C&ontext:", 0, 10, 64, 130, 18, 0);
+    // Real bug found via the same wrong-constant pattern as
+    // ES_READONLY/ES_MULTILINE elsewhere: `0x0020` was labeled
+    // ES_AUTOVSCROLL in a comment, but real ES_AUTOVSCROLL is 0x0040 -
+    // 0x0020 is actually ES_PASSWORD, which would have masked this
+    // context-sentence display as a row of password dots.
     let context_box = framework::control(
         hwnd,
         instance,
         &edit_class,
         "",
-        framework::EDIT_STYLE
-            | 0x0800 /* ES_READONLY */
-            | 0x0004 /* ES_MULTILINE */
-            | 0x0020 /* ES_AUTOVSCROLL */,
+        framework::MULTILINE_READONLY_STYLE,
         10,
         84,
         470,

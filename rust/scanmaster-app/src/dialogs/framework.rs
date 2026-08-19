@@ -255,6 +255,24 @@ pub(crate) fn module_handle() -> windows::Win32::Foundation::HINSTANCE {
 pub(crate) const EDIT_STYLE: u32 =
     WS_TABSTOP.0 | 0x0080 /* ES_AUTOHSCROLL */ | WS_BORDER.0;
 
+/// Style for multiline text boxes that should word-wrap (prompt/preview/
+/// content boxes, read-only or not) - deliberately NOT built from
+/// `EDIT_STYLE`, since `ES_AUTOHSCROLL` (correct for the single-line
+/// inputs `EDIT_STYLE` targets) suppresses a multiline `EDIT` control's
+/// automatic word-wrap entirely, forcing every line to run off the right
+/// edge until scrolled. Found via a live screenshot of the Help dialog's
+/// topic content box - long unwrapped paragraphs ran off-screen - while
+/// the same bug was invisible in About's license text and Release Notes'
+/// bundled changelog purely because both of those source texts happen to
+/// already be hard-wrapped at the file level, not because the control was
+/// actually wrapping anything.
+pub(crate) const MULTILINE_STYLE: u32 =
+    WS_TABSTOP.0 | 0x0004 /* ES_MULTILINE */ | WS_BORDER.0 | 0x200000 /* WS_VSCROLL */;
+
+/// [`MULTILINE_STYLE`] plus `ES_READONLY`, for display-only multiline
+/// boxes (previews, content panes, logs).
+pub(crate) const MULTILINE_READONLY_STYLE: u32 = MULTILINE_STYLE | 0x0800 /* ES_READONLY */;
+
 /// Convenience: combined `BUTTON` checkbox style (`BS_AUTOCHECKBOX` +
 /// tab-stop). Mirrors the `check_style` value in
 /// `main.rs::create_find_replace_dialog`.

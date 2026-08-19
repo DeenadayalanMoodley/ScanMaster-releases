@@ -98,7 +98,7 @@ fn create_rn_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 
     // Notes box (read-only multiline)
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
+        framework::MULTILINE_READONLY_STYLE,
         12, 34, 660, 460, RN_ID_NOTES_BOX);
 
     // Refresh + Close

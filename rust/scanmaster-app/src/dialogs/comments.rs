@@ -102,7 +102,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     framework::control(hwnd, instance, &static_class, "Comment &text:", 0, 12, 216, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0004 /* ES_MULTILINE */ | 0x200000,
+        framework::MULTILINE_STYLE,
         12, 236, 440, 60, CM_ID_TEXT_BOX);
 
     framework::control(hwnd, instance, &button_class, "&Go To", framework::PUSHBUTTON_STYLE, 12, 306, 80, 24, CM_ID_GOTO_BTN);

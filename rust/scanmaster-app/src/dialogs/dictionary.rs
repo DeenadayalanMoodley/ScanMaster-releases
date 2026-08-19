@@ -132,7 +132,7 @@ fn create_dict_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Definitions box
     framework::control(hwnd, instance, &static_class, "Definitions:", 0, 272, 40, 270, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
+        framework::MULTILINE_READONLY_STYLE,
         272, 60, 276, 300, DICT_ID_DEFINITIONS_BOX);
 
     // Status

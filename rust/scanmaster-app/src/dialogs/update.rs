@@ -212,7 +212,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     framework::control(hwnd, instance, &static_class, "Release notes:", 0, 12, 52, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
+        framework::MULTILINE_READONLY_STYLE,
         12, 70, 480, 220, UPD_ID_NOTES);
 
     let radio_style = framework::RADIO_STYLE;

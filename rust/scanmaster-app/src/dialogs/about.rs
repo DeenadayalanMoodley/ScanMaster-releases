@@ -129,7 +129,7 @@ fn create_about_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
     );
     framework::control(
         hwnd, instance, &edit_class, &version_text,
-        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 /* WS_VSCROLL */,
+        framework::MULTILINE_READONLY_STYLE,
         12, 40, 536, 80, ABOUT_ID_VERSION,
     );
 
@@ -140,7 +140,7 @@ fn create_about_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
     let license = read_license_text();
     framework::control(
         hwnd, instance, &edit_class, &license,
-        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 /* WS_VSCROLL */ | 0x100000 /* WS_HSCROLL */,
+        framework::MULTILINE_READONLY_STYLE,
         12, 150, 536, 300, ABOUT_ID_LICENSE,
     );
 

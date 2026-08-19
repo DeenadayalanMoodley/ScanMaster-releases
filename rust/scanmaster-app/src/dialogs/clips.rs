@@ -136,7 +136,7 @@ fn create_clips_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
     // Content
     framework::control(hwnd, instance, &static_class, "&Content:", 0, 12, 300, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
+        framework::MULTILINE_STYLE,
         12, 320, 534, 120, CL_ID_CONTENT_BOX);
 
     // Buttons
