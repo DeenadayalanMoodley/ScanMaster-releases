@@ -25,7 +25,19 @@ pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterDictionaryDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Dictionary Lookup";
 
 pub(crate) const DICT_ID_WORD_BOX: i32 = 5201;
-pub(crate) const DICT_ID_LOOKUP_BTN: i32 = 5202;
+// Real bug fixed here: `IsDialogMessageW`'s Enter-key handling does NOT
+// look at which control has `BS_DEFPUSHBUTTON` style - it hardcodes
+// `WM_COMMAND` with id `IDOK (1)` whenever focus isn't already on a
+// button (confirmed live via a title-bar debug probe: pressing Enter
+// with focus in the Word box fired `WM_COMMAND id=1`, not this dialog's
+// real Lookup id). `framework::ok_cancel_buttons`'s own doc comment
+// already documents this exact convention ("id_ok is typically IDOK (1)
+// ... so IsDialogMessageW routes Enter ... correctly") - Lookup just
+// wasn't using it. This is also the actual root cause of "second lookup
+// needs two tries": the first Enter silently did nothing (id 1 hit the
+// `_ => {}` catch-all), and only a direct click/Tab-then-activate on the
+// real button (its own id) ever worked.
+pub(crate) const DICT_ID_LOOKUP_BTN: i32 = 1;
 pub(crate) const DICT_ID_RESULTS_LIST: i32 = 5203;
 pub(crate) const DICT_ID_DEFINITIONS_BOX: i32 = 5204;
 pub(crate) const DICT_ID_STATUS: i32 = 5205;
