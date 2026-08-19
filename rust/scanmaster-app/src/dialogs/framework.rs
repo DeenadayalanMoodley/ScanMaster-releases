@@ -346,6 +346,14 @@ pub(crate) const CHECKBOX_STYLE: u32 = WS_TABSTOP.0 | 0x0003; // BS_AUTOCHECKBOX
 /// trapped).
 pub(crate) const PUSHBUTTON_STYLE: u32 = WS_TABSTOP.0; // BS_PUSHBUTTON (0x0000)
 
+/// [`PUSHBUTTON_STYLE`] plus `BS_DEFPUSHBUTTON`, for the ONE primary/
+/// submit button in a dialog (e.g. "Lookup", "OK") that should draw with
+/// the bold default-button border and respond to Enter pressed anywhere
+/// else in the dialog via `IsDialogMessageW`'s default-button lookup. Use
+/// on at most one button per dialog - see the `PUSHBUTTON_STYLE` doc
+/// comment for why two default-style siblings breaks Tab navigation.
+pub(crate) const DEFAULT_PUSHBUTTON_STYLE: u32 = WS_TABSTOP.0 | 0x0001; // BS_DEFPUSHBUTTON
+
 /// Convenience: `BS_GROUPBOX` style for visual grouping of radio buttons
 /// / checkboxes. Not tab-stoppable (the group box itself is non-interactive).
 pub(crate) const GROUPBOX_STYLE: u32 = 0x0007; // BS_GROUPBOX

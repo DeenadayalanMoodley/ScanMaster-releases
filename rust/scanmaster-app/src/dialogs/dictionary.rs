@@ -119,7 +119,13 @@ fn create_dict_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Word input
     framework::control(hwnd, instance, &static_class, "&Word:", 0, 12, 10, 40, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 56, 8, 300, 22, DICT_ID_WORD_BOX);
-    framework::control(hwnd, instance, &button_class, "&Lookup", framework::PUSHBUTTON_STYLE, 362, 8, 80, 22, DICT_ID_LOOKUP_BTN);
+    // Real bug fixed here: Lookup is the dialog's one primary/submit
+    // action - it needs BS_DEFPUSHBUTTON so IsDialogMessageW fires it when
+    // Enter is pressed while focus is in the Word box (matches the C#
+    // original's WordBox_KeyDown Enter handler). Confirmed live: typing a
+    // word and pressing Enter did nothing until this changed from the
+    // plain PUSHBUTTON_STYLE.
+    framework::control(hwnd, instance, &button_class, "&Lookup", framework::DEFAULT_PUSHBUTTON_STYLE, 362, 8, 80, 22, DICT_ID_LOOKUP_BTN);
     let back_btn = framework::control(hwnd, instance, &button_class, "&Back", framework::PUSHBUTTON_STYLE, 446, 8, 90, 22, DICT_ID_BACK_BTN);
     unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(back_btn, false); }
 
