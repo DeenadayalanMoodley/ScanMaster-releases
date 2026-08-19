@@ -145,11 +145,14 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let button_class = framework::to_wide("BUTTON");
     let listbox_class = framework::to_wide("LISTBOX");
 
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 480, 18, HL_ID_SUMMARY);
+    // Widened + given a second line - a live screenshot showed the
+    // "Heading structure is well-formed..." summary clipped mid-sentence,
+    // losing "and the document starts at level 1." entirely at 480x18.
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 496, 36, HL_ID_SUMMARY);
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
-        12, 32, 496, 260, HL_ID_LIST);
+        12, 50, 496, 242, HL_ID_LIST);
 
     framework::control(hwnd, instance, &button_class, "&Go To", framework::PUSHBUTTON_STYLE, 328, 302, 85, 26, HL_ID_GOTO_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 420, 302, 85, 26, HL_ID_CLOSE_BTN);
