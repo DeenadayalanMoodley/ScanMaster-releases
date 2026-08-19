@@ -43,25 +43,40 @@ pub(crate) const DICT_ID_DEFINITIONS_BOX: i32 = 5204;
 pub(crate) const DICT_ID_STATUS: i32 = 5205;
 pub(crate) const DICT_ID_INSERT_BTN: i32 = 5206;
 pub(crate) const DICT_ID_BACK_BTN: i32 = 5207;
+pub(crate) const DICT_ID_FORWARD_BTN: i32 = 5208;
 pub(crate) const DICT_ID_CLOSE_BTN: i32 = 2;
+
+const CBN_SELCHANGE: u16 = 1;
 
 thread_local! {
     static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static LOOKUP: RefCell<Option<scanmaster_core::wordnet::WordNetLookup>> = const { RefCell::new(None) };
-    // Real gap fixed: no history/back navigation existed at all - direct
-    // port of the C# dialog's `Stack<string> _history`. Holds every word
-    // actually looked up, in order; `do_back` pops the current word then
-    // re-looks-up whatever's now on top, matching C#'s `BackButton_Click`.
+    // Real gap fixed: back-only, stack-based navigation replaced with real
+    // browser-style Back/Forward - `HISTORY` is the linear sequence of
+    // words actually navigated to, `HISTORY_INDEX` is where in that
+    // sequence the dialog currently sits. `do_back`/`do_forward` just
+    // move the index and re-look-up without touching the sequence; a
+    // fresh lookup (Lookup button, Enter, picking a related word or a
+    // combo history entry) truncates anything past the current index
+    // before appending, matching how a real browser's history works when
+    // you navigate somewhere new after going back. Session-only by
+    // design (a thread_local, not persisted) - forgotten when the app
+    // closes, per the user's explicit requirement.
     static HISTORY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static HISTORY_INDEX: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn show_dictionary_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     init_lookup();
-    HISTORY.with(|c| c.borrow_mut().clear());
-    update_back_button(hwnd);
+    // Deliberately NOT clearing HISTORY/the combo's dropdown here - the
+    // user wants the word history to persist across re-opening this
+    // dialog within the same running session, only forgotten when the
+    // whole application closes (which happens for free: HISTORY is a
+    // thread_local, gone the moment the process exits).
+    update_nav_buttons(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -127,19 +142,37 @@ fn create_dict_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     let edit_class = framework::to_wide("EDIT");
     let button_class = framework::to_wide("BUTTON");
     let listbox_class = framework::to_wide("LISTBOX");
+    let combobox_class = framework::to_wide("COMBOBOX");
 
-    // Word input
+    // Word input - real gap fixed: was a plain EDIT box with no memory of
+    // anything the user had already looked up. Now a real editable combo
+    // box (CBS_DROPDOWN: typing works exactly like before, but the
+    // dropdown arrow reveals every word looked up so far this session).
+    // The `h` parameter on a combo box sets the DROPPED-DOWN list's
+    // height, not the closed control's height (that's fixed to one line
+    // by the OS) - 200 gives the dropdown room for ~8 visible entries.
     framework::control(hwnd, instance, &static_class, "&Word:", 0, 12, 10, 40, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 56, 8, 300, 22, DICT_ID_WORD_BOX);
+    const CBS_DROPDOWN: u32 = 0x0002;
+    const CBS_AUTOHSCROLL: u32 = 0x0040;
+    let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | CBS_DROPDOWN | CBS_AUTOHSCROLL | windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL.0;
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 56, 8, 260, 200, DICT_ID_WORD_BOX);
     // Real bug fixed here: Lookup is the dialog's one primary/submit
     // action - it needs BS_DEFPUSHBUTTON so IsDialogMessageW fires it when
     // Enter is pressed while focus is in the Word box (matches the C#
     // original's WordBox_KeyDown Enter handler). Confirmed live: typing a
     // word and pressing Enter did nothing until this changed from the
     // plain PUSHBUTTON_STYLE.
-    framework::control(hwnd, instance, &button_class, "&Lookup", framework::DEFAULT_PUSHBUTTON_STYLE, 362, 8, 80, 22, DICT_ID_LOOKUP_BTN);
-    let back_btn = framework::control(hwnd, instance, &button_class, "&Back", framework::PUSHBUTTON_STYLE, 446, 8, 90, 22, DICT_ID_BACK_BTN);
-    unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(back_btn, false); }
+    framework::control(hwnd, instance, &button_class, "&Lookup", framework::DEFAULT_PUSHBUTTON_STYLE, 322, 8, 58, 22, DICT_ID_LOOKUP_BTN);
+    // Real gap fixed: Back existed but had no Forward counterpart - direct
+    // port of ordinary browser-style history navigation (see the
+    // HISTORY/HISTORY_INDEX doc comment above for how the two buttons
+    // cooperate with the combo box's persistent word history).
+    let back_btn = framework::control(hwnd, instance, &button_class, "&Back", framework::PUSHBUTTON_STYLE, 386, 8, 50, 22, DICT_ID_BACK_BTN);
+    let forward_btn = framework::control(hwnd, instance, &button_class, "&Forward", framework::PUSHBUTTON_STYLE, 442, 8, 62, 22, DICT_ID_FORWARD_BTN);
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(back_btn, false);
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(forward_btn, false);
+    }
 
     // Results list (synonyms/antonyms/related)
     framework::control(hwnd, instance, &static_class, "Synonyms / Antonyms / Related:", 0, 12, 40, 250, 18, 0);
@@ -176,6 +209,7 @@ unsafe extern "system" fn dict_wndproc(
                 DICT_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 DICT_ID_LOOKUP_BTN => do_lookup(hwnd, true),
                 DICT_ID_BACK_BTN => do_back(hwnd),
+                DICT_ID_FORWARD_BTN => do_forward(hwnd),
                 DICT_ID_INSERT_BTN => {
                     // Insert the selected word from the results list
                     let word = get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST);
@@ -193,6 +227,17 @@ unsafe extern "system" fn dict_wndproc(
                         do_lookup(hwnd, true);
                     }
                 }
+                DICT_ID_WORD_BOX if code == CBN_SELCHANGE => {
+                    // User picked a word straight from the combo's history
+                    // dropdown (mouse click, or Up/Down while it's closed -
+                    // both fire this same notification) - look it up
+                    // immediately, matching the results list's own
+                    // follow-selection behavior above.
+                    let word = get_text(hwnd, DICT_ID_WORD_BOX);
+                    if !word.trim().is_empty() {
+                        do_lookup(hwnd, true);
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -201,19 +246,35 @@ unsafe extern "system" fn dict_wndproc(
     }
 }
 
-/// Real gap fixed: no history/back navigation existed - direct port of
-/// C#'s `_history` stack. `add_to_history` mirrors the C# parameter of the
-/// same name: `true` for a fresh user-driven lookup (Lookup button, Enter,
-/// clicking a related word), `false` when re-showing a word popped off the
-/// stack by Back (which must not push it right back on).
+/// `add_to_history` mirrors the C# dialog's own parameter of the same
+/// name: `true` for a fresh user-driven lookup (Lookup button, Enter, a
+/// combo history pick, or clicking a related word), `false` when
+/// re-showing a word `do_back`/`do_forward` already navigated to (which
+/// must not re-append it or the index would never advance past it).
 fn do_lookup(hwnd: HWND, add_to_history: bool) {
     let word = get_text(hwnd, DICT_ID_WORD_BOX);
     let word = word.trim().to_string();
     if word.is_empty() { return; }
 
     if add_to_history {
-        HISTORY.with(|c| c.borrow_mut().push(word.clone()));
-        update_back_button(hwnd);
+        HISTORY.with(|c| {
+            let mut h = c.borrow_mut();
+            let index = HISTORY_INDEX.with(|i| i.get());
+            // Real gap fixed: this used to be an append-only stack with
+            // no concept of "forward" - browser-style navigation means a
+            // fresh lookup after going Back must discard whatever was
+            // ahead of the current position, exactly like visiting a new
+            // page after clicking Back in a real browser.
+            if let Some(i) = index {
+                h.truncate(i + 1);
+            }
+            if h.last().map(|w| w.eq_ignore_ascii_case(&word)) != Some(true) {
+                h.push(word.clone());
+            }
+            HISTORY_INDEX.with(|i| i.set(Some(h.len() - 1)));
+        });
+        add_to_combo_history(hwnd, &word);
+        update_nav_buttons(hwnd);
     }
 
     let available = LOOKUP.with(|cell| cell.borrow().as_ref().map(|l| l.available()).unwrap_or(false));
@@ -277,30 +338,86 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
     populate_list(hwnd, DICT_ID_RESULTS_LIST, &results);
 }
 
-/// Pops the current word, then re-looks-up whatever's now on top of the
-/// stack (without re-pushing it) - direct port of C#'s `BackButton_Click`.
+/// Moves one step back in the navigation history and re-looks-up that
+/// word, without disturbing the history sequence itself (`add_to_history:
+/// false`) - direct browser-style counterpart to `do_forward` below.
 fn do_back(hwnd: HWND) {
-    let before = HISTORY.with(|c| c.borrow().clone());
-    let prev = HISTORY.with(|c| {
-        let mut h = c.borrow_mut();
-        if h.len() < 2 { return None; }
-        h.pop(); // current word
-        h.last().cloned()
+    let target = HISTORY.with(|c| {
+        let h = c.borrow();
+        HISTORY_INDEX.with(|i| {
+            let idx = i.get()?;
+            if idx == 0 { return None; }
+            let new_idx = idx - 1;
+            i.set(Some(new_idx));
+            h.get(new_idx).cloned()
+        })
     });
-    println!("[scanmaster-app] Dictionary > Back: history before={before:?} popped-to={prev:?}");
-    if let Some(prev) = prev {
-        set_text(hwnd, DICT_ID_WORD_BOX, &prev);
+    if let Some(word) = target {
+        set_text(hwnd, DICT_ID_WORD_BOX, &word);
         do_lookup(hwnd, false);
     }
-    update_back_button(hwnd);
+    update_nav_buttons(hwnd);
 }
 
-fn update_back_button(hwnd: HWND) {
-    let enabled = HISTORY.with(|c| c.borrow().len() > 1);
+/// Moves one step forward in the navigation history - only reachable
+/// after `do_back` has moved off the most recent entry (a fresh lookup
+/// always truncates anything ahead of it, so Forward has nothing to do
+/// unless the user just came from Back).
+fn do_forward(hwnd: HWND) {
+    let target = HISTORY.with(|c| {
+        let h = c.borrow();
+        HISTORY_INDEX.with(|i| {
+            let idx = i.get()?;
+            if idx + 1 >= h.len() { return None; }
+            let new_idx = idx + 1;
+            i.set(Some(new_idx));
+            h.get(new_idx).cloned()
+        })
+    });
+    if let Some(word) = target {
+        set_text(hwnd, DICT_ID_WORD_BOX, &word);
+        do_lookup(hwnd, false);
+    }
+    update_nav_buttons(hwnd);
+}
+
+fn update_nav_buttons(hwnd: HWND) {
+    let (back_enabled, forward_enabled) = HISTORY.with(|c| {
+        let h = c.borrow();
+        HISTORY_INDEX.with(|i| match i.get() {
+            Some(idx) => (idx > 0, idx + 1 < h.len()),
+            None => (false, false),
+        })
+    });
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
         if let Ok(btn) = GetDlgItem(Some(hwnd), DICT_ID_BACK_BTN) {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, enabled);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, back_enabled);
+        }
+        if let Ok(btn) = GetDlgItem(Some(hwnd), DICT_ID_FORWARD_BTN) {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, forward_enabled);
+        }
+    }
+}
+
+/// Adds `word` to the Word combo's dropdown list if it isn't already
+/// there (case-insensitive, matching `CB_FINDSTRINGEXACT`'s own
+/// matching) - this is the persistent "history of words looked up" the
+/// user asked for, separate from the linear Back/Forward sequence above
+/// (which can legitimately revisit the same word more than once; the
+/// dropdown should only ever list it the once). New entries go in at
+/// the top so the most recently looked-up word is the first thing the
+/// dropdown shows.
+fn add_to_combo_history(hwnd: HWND, word: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        const CB_FINDSTRINGEXACT: u32 = 0x0158;
+        const CB_INSERTSTRING: u32 = 0x014A;
+        let Ok(combo) = GetDlgItem(Some(hwnd), DICT_ID_WORD_BOX) else { return };
+        let wide = framework::to_wide(word);
+        let found = SendMessageW(combo, CB_FINDSTRINGEXACT, Some(WPARAM(usize::MAX)), Some(LPARAM(wide.as_ptr() as isize))).0;
+        if found == -1 {
+            let _ = SendMessageW(combo, CB_INSERTSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
         }
     }
 }
