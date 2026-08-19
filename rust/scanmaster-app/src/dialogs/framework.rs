@@ -219,7 +219,7 @@ pub(crate) fn control(
     id: i32,
 ) -> HWND {
     let text_wide = to_wide(text);
-    unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
             PCWSTR(class_name.as_ptr()),
@@ -235,7 +235,59 @@ pub(crate) fn control(
             None,
         )
         .expect("CreateWindowExW(dialog control) failed")
+    };
+    // Real bug fixed here: a multiline EDIT control's default WndProc
+    // answers WM_GETDLGCODE with DLGC_WANTTAB set (Win32's documented
+    // behavior - multiline edits normally want literal Tab characters
+    // for text indenting), so IsDialogMessageW never gets a chance to
+    // move focus off it and Tab appears "trapped." Read-only display-only
+    // boxes (previews/logs/content panes built via MULTILINE_READONLY_
+    // STYLE) never need that indent behavior, so strip DLGC_WANTTAB for
+    // exactly this combination - editable multiline boxes are left alone
+    // since real text entry there may legitimately want Tab.
+    let is_edit_class = class_name == to_wide("EDIT").as_slice();
+    let is_readonly_multiline = style_bits & 0x0004 /* ES_MULTILINE */ != 0
+        && style_bits & 0x0800 /* ES_READONLY */ != 0;
+    if is_edit_class && is_readonly_multiline {
+        disable_tab_capture(hwnd);
     }
+    hwnd
+}
+
+std::thread_local! {
+    static TAB_CAPTURE_ORIG_PROC: std::cell::RefCell<std::collections::HashMap<isize, isize>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Subclasses a read-only multiline `EDIT` control so its `WM_GETDLGCODE`
+/// answer no longer includes `DLGC_WANTTAB` — see the call site in
+/// [`control`] for why this is needed. Every other message passes through
+/// to the real edit control unchanged via `CallWindowProcW`.
+fn disable_tab_capture(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWLP_WNDPROC, SetWindowLongPtrW};
+    unsafe {
+        let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, tab_capture_subclass_proc as usize as isize);
+        TAB_CAPTURE_ORIG_PROC.with(|m| m.borrow_mut().insert(hwnd.0 as isize, previous));
+    }
+}
+
+extern "system" fn tab_capture_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WM_GETDLGCODE, WNDPROC};
+    let Some(previous) = TAB_CAPTURE_ORIG_PROC.with(|m| m.borrow().get(&(hwnd.0 as isize)).copied()) else {
+        return unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    let previous_proc: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(previous) };
+    if msg == WM_GETDLGCODE {
+        let result = unsafe { CallWindowProcW(previous_proc, hwnd, msg, wparam, lparam) };
+        // DLGC_WANTTAB = 0x0002, DLGC_WANTALLKEYS = 0x0004.
+        return windows::Win32::Foundation::LRESULT(result.0 & !0x0006);
+    }
+    unsafe { CallWindowProcW(previous_proc, hwnd, msg, wparam, lparam) }
 }
 
 /// Resolve the module handle for the current process — used as the
