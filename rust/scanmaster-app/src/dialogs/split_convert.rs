@@ -192,8 +192,14 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let edit_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | WS_BORDER.0;
 
     // Split mode
-    framework::control(hwnd, instance, &static_class, "Split &mode:", 0, 12, 12, 70, 18, 0);
-    let mode_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 90, 10, 200, 200, ID_MODE_COMBO);
+    // Real bug found via a live screenshot: "Split &mode:", "Pa&ges per
+    // file:", "&Words per file:", "Output for&mat:", and "Output
+    // &folder:" were all too narrow for their own text, clipping to
+    // "Split", "Pages per", "Words per", and "Output" (twice). Widened
+    // all five and repositioned their neighboring controls to avoid
+    // overlap.
+    framework::control(hwnd, instance, &static_class, "Split &mode:", 0, 12, 12, 86, 18, 0);
+    let mode_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 100, 10, 190, 200, ID_MODE_COMBO);
     populate_combo(mode_combo, &["Heading Level", "Section Break", "Volume (Level 1 Heading)", "Regex Pattern", "Every N Pages", "Every N Words"]);
     set_combo_sel(hwnd, ID_MODE_COMBO, 0);
 
@@ -212,21 +218,21 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "Rege&x pattern:", 0, 200, 42, 90, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", edit_style, 296, 40, 240, 20, ID_REGEX_EDIT);
 
-    framework::control(hwnd, instance, &static_class, "Pa&ges per file:", 0, 12, 70, 80, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "50", edit_style, 96, 68, 50, 20, ID_PAGE_INTERVAL_EDIT);
+    framework::control(hwnd, instance, &static_class, "Pa&ges per file:", 0, 12, 70, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "50", edit_style, 116, 68, 50, 20, ID_PAGE_INTERVAL_EDIT);
 
-    framework::control(hwnd, instance, &static_class, "&Words per file:", 0, 160, 70, 85, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "5000", edit_style, 250, 68, 60, 20, ID_WORD_INTERVAL_EDIT);
+    framework::control(hwnd, instance, &static_class, "&Words per file:", 0, 180, 70, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "5000", edit_style, 284, 68, 60, 20, ID_WORD_INTERVAL_EDIT);
 
     // Output format
-    framework::control(hwnd, instance, &static_class, "Output for&mat:", 0, 340, 70, 80, 18, 0);
-    let format_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 424, 68, 190, 200, ID_FORMAT_COMBO);
+    framework::control(hwnd, instance, &static_class, "Output for&mat:", 0, 356, 70, 100, 18, 0);
+    let format_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 460, 68, 168, 200, ID_FORMAT_COMBO);
     populate_combo(format_combo, &FORMATS.iter().map(|(_, label)| *label).collect::<Vec<_>>());
     set_combo_sel(hwnd, ID_FORMAT_COMBO, 0);
 
     // Output folder
-    framework::control(hwnd, instance, &static_class, "Output &folder:", 0, 12, 100, 80, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "", edit_style | 0x0800 /* ES_READONLY */, 96, 98, 420, 20, ID_OUTPUT_EDIT);
+    framework::control(hwnd, instance, &static_class, "Output &folder:", 0, 12, 100, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", edit_style | 0x0800 /* ES_READONLY */, 116, 98, 400, 20, ID_OUTPUT_EDIT);
     framework::control(hwnd, instance, &button_class, "&Browse...", framework::PUSHBUTTON_STYLE, 522, 96, 92, 22, ID_BROWSE_BTN);
 
     // Preview button + list
