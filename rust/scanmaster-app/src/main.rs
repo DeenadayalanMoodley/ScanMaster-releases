@@ -4481,6 +4481,15 @@ fn do_batch_convert(hwnd: HWND) {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 32768]; // large buffer for multiple file paths
     let filter = to_wide("All supported\0*.docx;*.epub;*.md;*.txt;*.html;*.rtf;*.odt;*.doc;*.chm;*.pdf;*.smdx\0Word Documents\0*.docx\0EPUB\0*.epub\0Markdown\0*.md\0Text\0*.txt\0HTML\0*.html\0All Files\0*.*\0\0");
+    // Real bug found via a live screenshot: the dialog's title bar showed
+    // garbled text instead of "Batch Convert - Select Files". Root cause:
+    // unlike `filter` above (bound to a local that outlives this
+    // function), `lpstrTitle` used to build its `to_wide(...)` Vec<u16>
+    // inline inside the struct literal - that temporary is dropped at the
+    // end of THIS statement, before `GetOpenFileNameW(&mut ofn)` (a later,
+    // separate statement) ever reads the now-dangling pointer. A genuine
+    // use-after-free, not just a cosmetic issue.
+    let title = to_wide("Batch Convert - Select Files");
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -4494,7 +4503,7 @@ fn do_batch_convert(hwnd: HWND) {
         lpstrFileTitle: windows::core::PWSTR::null(),
         nMaxFileTitle: 0,
         lpstrInitialDir: windows::core::PCWSTR::null(),
-        lpstrTitle: PCWSTR(to_wide("Batch Convert — Select Files").as_ptr()),
+        lpstrTitle: PCWSTR(title.as_ptr()),
         Flags: OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST,
         nFileExtension: 0,
         lpstrDefExt: windows::core::PCWSTR::null(),
