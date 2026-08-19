@@ -485,22 +485,42 @@ fn set_status(hwnd: HWND, text: &str) {
 
 /// Real bug fixed here: `WM_SETTEXT` on an `EDIT` control that currently
 /// has keyboard focus selects the ENTIRE new text - a well-known Win32
-/// quirk, not something `SetWindowTextW` callers get for free. Since the
-/// Definitions box can genuinely hold focus when a lookup is triggered
-/// (e.g. clicking a related word in the results list while browsing),
-/// every lookup was leaving a screen reader sitting on a fully-selected
-/// block of text instead of the start of it - direct port of the C#
-/// dialog's own `DefinitionsBox.CaretIndex = 0; DefinitionsBox.
-/// ScrollToHome();`, which the Rust port never replicated.
+/// quirk. Sending `EM_SETSEL(0,0)` immediately after `WM_SETTEXT` is the
+/// usual textbook fix, but it was reported still selecting everything in
+/// practice, so this takes the more bulletproof route instead of trying
+/// a second time to win whatever race was defeating it: if the
+/// Definitions box currently has keyboard focus, move focus away
+/// *before* the text changes (to the Word combo, a reasonable place to
+/// land - ready for the next search) so the "has focus at WM_SETTEXT
+/// time" trigger condition for the auto-select-all never occurs in the
+/// first place, then restore focus afterward so a screen reader user
+/// who'd tabbed into the box to read isn't unexpectedly bounced out of
+/// it. `EM_SETSEL(0,0)`/`EM_SCROLLCARET` stay as a second layer, matching
+/// the C# dialog's own `DefinitionsBox.CaretIndex = 0; DefinitionsBox.
+/// ScrollToHome();`, which the Rust port never replicated at all before
+/// this fix.
 fn set_definitions_text(hwnd: HWND, text: &str) {
-    set_text(hwnd, DICT_ID_DEFINITIONS_BOX, text);
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, SetWindowTextW};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
         const EM_SETSEL: u32 = 0x00B1;
         const EM_SCROLLCARET: u32 = 0x00B7;
-        if let Ok(child) = GetDlgItem(Some(hwnd), DICT_ID_DEFINITIONS_BOX) {
-            let _ = SendMessageW(child, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
-            let _ = SendMessageW(child, EM_SCROLLCARET, Some(WPARAM(0)), Some(LPARAM(0)));
+
+        let Ok(child) = GetDlgItem(Some(hwnd), DICT_ID_DEFINITIONS_BOX) else { return };
+        let had_focus = GetFocus() == child;
+        if had_focus {
+            if let Ok(word_box) = GetDlgItem(Some(hwnd), DICT_ID_WORD_BOX) {
+                let _ = SetFocus(Some(word_box));
+            }
+        }
+
+        let wide = framework::to_wide(text);
+        let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+        let _ = SendMessageW(child, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+        let _ = SendMessageW(child, EM_SCROLLCARET, Some(WPARAM(0)), Some(LPARAM(0)));
+
+        if had_focus {
+            let _ = SetFocus(Some(child));
         }
     }
 }
