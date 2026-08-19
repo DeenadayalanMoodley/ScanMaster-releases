@@ -81,7 +81,10 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 500, 440,
+                // Heightened from 440 - same outer-vs-client-rect mismatch
+                // fixed in Bullets & Numbering/Reorder Pages: Insert/Close
+                // were sitting right at the window's bottom edge.
+                CW_USEDEFAULT, CW_USEDEFAULT, 500, 470,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(thesaurus) failed")
