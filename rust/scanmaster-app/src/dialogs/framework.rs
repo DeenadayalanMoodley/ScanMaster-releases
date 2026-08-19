@@ -266,7 +266,7 @@ std::thread_local! {
 fn disable_tab_capture(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{GWLP_WNDPROC, SetWindowLongPtrW};
     unsafe {
-        let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, tab_capture_subclass_proc as usize as isize);
+        let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, tab_capture_subclass_proc as *const () as usize as isize);
         TAB_CAPTURE_ORIG_PROC.with(|m| m.borrow_mut().insert(hwnd.0 as isize, previous));
     }
 }
