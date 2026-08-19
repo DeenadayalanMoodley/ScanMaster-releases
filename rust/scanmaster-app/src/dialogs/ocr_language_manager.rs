@@ -104,11 +104,16 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let listbox_class = framework::to_wide("LISTBOX");
 
     framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 420, 18, OL_ID_PATH_LABEL);
+    // List height reduced from 240 to make room below for the status
+    // label to wrap onto two lines instead of clipping.
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
-        12, 34, 420, 240, OL_ID_LIST);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 280, 420, 18, OL_ID_STATUS);
+        12, 34, 420, 220, OL_ID_LIST);
+    // Widened + given a second line of height - a live screenshot showed
+    // the "No language packs installed..." status text clipped mid-word,
+    // losing "Tesseract OCR." entirely at 420x18.
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 258, 440, 36, OL_ID_STATUS);
 
     framework::control(hwnd, instance, &button_class, "&Add…", framework::PUSHBUTTON_STYLE, 12, 306, 90, 24, OL_ID_ADD_BTN);
     framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 108, 306, 90, 24, OL_ID_REMOVE_BTN);
