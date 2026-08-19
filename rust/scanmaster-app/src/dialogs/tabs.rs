@@ -122,8 +122,12 @@ fn create_tabs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     framework::control(hwnd, instance, &button_class, "Clear &All", framework::PUSHBUTTON_STYLE, 12, 330, 80, 24, TAB_ID_CLEAR_ALL_BTN);
 
     // OK + Cancel
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 280, 330, 50, 24, TAB_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 338, 330, 50, 24, TAB_ID_CLOSE_BTN);
+    // "Cancel" was clipped against the window's right edge at 50px -
+    // found via a live screenshot. Widened and repositioned to fit within
+    // the dialog's real client width (the "Alignment"/"Current tab stops"
+    // group boxes above end at x=386, the real usable boundary).
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 226, 330, 60, 24, TAB_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 296, 330, 80, 24, TAB_ID_CLOSE_BTN);
 }
 
 fn refresh_list(hwnd: HWND) {
