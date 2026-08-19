@@ -58,6 +58,7 @@ pub mod spell_check_logic;
 pub mod split_convert;
 pub mod styles;
 pub mod symbol;
+pub mod table;
 pub mod tabs;
 pub mod thesaurus;
 pub mod update;

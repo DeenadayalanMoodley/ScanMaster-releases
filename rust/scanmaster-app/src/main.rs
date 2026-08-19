@@ -3471,11 +3471,10 @@ fn do_insert_image(hwnd: HWND) {
 /// Insert > Table - shows a simple dialog asking for rows/columns, then
 /// inserts a table via `bridge.insert_table_at_caret`.
 fn do_insert_table(hwnd: HWND) {
-    let (rows, cols) = show_table_dialog(hwnd);
-    if rows <= 0 || cols <= 0 {
+    let Some((rows, cols)) = dialogs::table::show_table_dialog(hwnd) else {
         println!("[scanmaster-app] Insert > Table cancelled");
         return;
-    }
+    };
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] Insert > Table ignored - RichEdit bridge not ready yet");
@@ -3876,31 +3875,39 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
             WS_CHILD | WS_VISIBLE, 12, 10, 376, 18,
             Some(hwnd_dlg), None, Some(instance), None,
         ).expect("static");
+        // Real bug fixed here: the edit box used to be id=1 and OK id=2.
+        // IsDialogMessageW's Enter-key handling hardcodes WM_COMMAND
+        // id=IDOK(1) whenever focus isn't already on a button - with the
+        // edit box squatting on id 1, Enter's synthesized command hit the
+        // edit box's id, which this wndproc's `_ => {}` catch-all
+        // silently ignored, so Enter never submitted ANY dialog built
+        // through this shared helper (Insert Equation, Insert Comment,
+        // Go to Page, SAPI tag prompts, and more). Edit moved to a
+        // non-reserved id (100); OK is now the real IDOK (1), Cancel the
+        // real IDCANCEL (2) matching this app's own established
+        // convention (see framework.rs's dialog-conventions doc comment).
         let edit = CreateWindowExW(
             Default::default(), PCWSTR(edit_class.as_ptr()), PCWSTR(default_w.as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0080 | WS_BORDER.0),
             12, 34, 376, 24,
-            Some(hwnd_dlg), Some(HMENU(1 as *mut _)), Some(instance), None,
+            Some(hwnd_dlg), Some(HMENU(100 as *mut _)), Some(instance), None,
         ).expect("edit");
         let _ = SetFocus(Some(edit));
-        // Real bug fixed here: 0x0001 is BS_DEFPUSHBUTTON, not
-        // BS_PUSHBUTTON (which is 0x0000). Both OK and Cancel were marked
-        // BS_DEFPUSHBUTTON, and IsDialogMessageW's default-button-toggling
-        // logic trips over two default-style sibling buttons - Tab would
-        // reach Cancel and then stop cycling instead of wrapping back to
-        // the first control. OK keeps BS_DEFPUSHBUTTON (it's the primary
-        // action); Cancel is plain BS_PUSHBUTTON.
+        // 0x0001 is BS_DEFPUSHBUTTON (OK is the dialog's one default
+        // button); Cancel stays plain BS_PUSHBUTTON (0x0000) - two
+        // sibling default-style buttons breaks Tab-wrap, see the
+        // PUSHBUTTON_STYLE doc comment in dialogs/framework.rs.
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("OK").as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001),
             200, 70, 80, 24,
-            Some(hwnd_dlg), Some(HMENU(2 as *mut _)), Some(instance), None,
+            Some(hwnd_dlg), Some(HMENU(1 as *mut _)), Some(instance), None,
         ).expect("ok");
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("Cancel").as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0000),
             290, 70, 80, 24,
-            Some(hwnd_dlg), Some(HMENU(3 as *mut _)), Some(instance), None,
+            Some(hwnd_dlg), Some(HMENU(2 as *mut _)), Some(instance), None,
         ).expect("cancel");
     }
 
@@ -3939,9 +3946,9 @@ unsafe extern "system" fn input_dialog_wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                2 /* OK */ => {
+                1 /* OK (IDOK) */ => {
                     unsafe {
-                        if let Ok(edit) = GetDlgItem(Some(hwnd), 1) {
+                        if let Ok(edit) = GetDlgItem(Some(hwnd), 100) {
                             let mut buf = [0u16; 512];
                             let len = GetWindowTextW(edit, &mut buf);
                             let text = String::from_utf16_lossy(&buf[..len as usize]);
@@ -3951,7 +3958,7 @@ unsafe extern "system" fn input_dialog_wndproc(
                     INPUT_DIALOG_DONE.with(|c| c.set(true));
                     windows::Win32::Foundation::LRESULT(0)
                 }
-                3 /* Cancel */ => {
+                2 /* Cancel (IDCANCEL) */ => {
                     INPUT_DIALOG_RESULT.with(|c| *c.borrow_mut() = None);
                     INPUT_DIALOG_DONE.with(|c| c.set(true));
                     windows::Win32::Foundation::LRESULT(0)
@@ -4831,6 +4838,33 @@ fn do_print(hwnd: HWND) {
 /// content inserted; the 4 special elements mirror C#'s own `switch`
 /// exactly, including the documented "hr" approximation (a plain-text
 /// Unicode box-drawing rule, not a real bordered paragraph).
+/// Real gap fixed here: this used to insert a hardcoded, unprompted
+/// `"[Equation]"` literal with no way for the user to type an actual
+/// expression. Direct port of C#'s `InsertEquation` - not a visual
+/// equation editor (a screen reader can't voice one), just a plain-text/
+/// LaTeX-style expression typed by the user and rendered in Cambria Math
+/// so it's visually distinguishable, exactly like the C# original's own
+/// doc comment describes.
+fn do_insert_equation(hwnd: HWND) {
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let Some(expr) = show_input_dialog(
+        hwnd,
+        "Enter equation (plain text or LaTeX, e.g. x^2 + y^2 = z^2):",
+        "Insert Equation",
+        "",
+    ) else { return };
+    let expr = expr.trim();
+    if expr.is_empty() { return; }
+
+    let (start, _) = bridge.get_selection();
+    bridge.insert_text_at_caret(expr);
+    let end = start + expr.encode_utf16().count() as i32;
+    bridge.select(start, end);
+    bridge.set_selection_font_family("Cambria Math");
+    bridge.select(end, end);
+    bridge.mark_dirty();
+}
+
 fn do_insert_object(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
     let Some(choice) = dialogs::insert_object::show_insert_object_dialog(hwnd) else {
@@ -5180,18 +5214,6 @@ fn show_image_file_dialog(hwnd: HWND) -> Option<std::path::PathBuf> {
 /// numeric fields. Returns `(0, 0)` if the user cancels either prompt,
 /// matching `do_insert_table`'s existing "rows <= 0 || cols <= 0 -> treat
 /// as cancelled" contract.
-fn show_table_dialog(hwnd: HWND) -> (i32, i32) {
-    let Some(rows_text) = show_input_dialog(hwnd, "Number of rows:", "Insert Table", "3") else {
-        return (0, 0);
-    };
-    let Ok(rows) = rows_text.trim().parse::<i32>() else { return (0, 0) };
-    let Some(cols_text) = show_input_dialog(hwnd, "Number of columns:", "Insert Table", "3") else {
-        return (0, 0);
-    };
-    let Ok(cols) = cols_text.trim().parse::<i32>() else { return (0, 0) };
-    (rows.clamp(1, 100), cols.clamp(1, 50))
-}
-
 /// Shows the Win32 color picker dialog.
 fn show_color_dialog(hwnd: HWND) -> Option<i32> {
     use windows::Win32::UI::Controls::Dialogs::{
@@ -5553,12 +5575,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
 
         // Insert features
-        ID_INSERT_EQUATION => {
-            // Insert equation — insert a placeholder equation marker
-            if let Some(bridge) = richedit_bridge_clone() {
-                bridge.insert_text_at_caret("[Equation]");
-            }
-        }
+        ID_INSERT_EQUATION => do_insert_equation(hwnd),
         ID_INSERT_OBJECT => do_insert_object(hwnd),
         ID_INSERT_ENDNOTE => {
             // Insert endnote reference — same pattern as footnote
