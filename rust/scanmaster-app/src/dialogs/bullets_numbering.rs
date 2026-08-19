@@ -67,7 +67,18 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 340, 260,
+                // Real bug found via a live screenshot: `CreateWindowExW`'s
+                // width/height are the OUTER window rect (title bar +
+                // borders included), not the client area - this dialog's
+                // content goes down to y=260 but a 260px-tall outer window
+                // only leaves ~220px of client area, clipping the OK/Cancel
+                // buttons and the bottom of the Number style group box
+                // below the visible window. Most other dialogs have enough
+                // slack in their own sizing to hide this same
+                // (codebase-wide, not yet systemically fixed) mismatch;
+                // this one was tightly fit enough to expose it. Widened by
+                // ~50px to give the real title-bar/border overhead room.
+                CW_USEDEFAULT, CW_USEDEFAULT, 340, 310,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(bullets) failed")
