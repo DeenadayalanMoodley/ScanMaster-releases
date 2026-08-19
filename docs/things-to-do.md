@@ -3769,3 +3769,25 @@ shared `framework.rs` helper that computes the real outer size via
 size parameter means what its author actually intended - worth doing
 as its own pass rather than one-off widening every time a screenshot
 happens to catch it.
+
+**Important caveat discovered while continuing the sweep to Keyboard
+Manager, Plugin Manager, and Scanner Diagnostics**: this dev/test
+environment's screen resolution is only 480px tall
+(`GetSystemMetrics(SM_CYSCREEN)` confirmed = 480). Plugin Manager
+(500px) and Scanner Diagnostics (760px) both initially *looked*
+broken in screenshots - bottom controls (Install/Remove, Log section,
+Close button) appeared entirely missing - but `GetWindowRect` +
+`GetDlgItem` + `IsWindowVisible` on those specific controls confirmed
+they are real, correctly-positioned, and marked visible; the
+screenshot simply couldn't capture pixels below the physical screen's
+480px bottom edge. **Both were false alarms, not fixed.** This means
+the screenshot methodology is unreliable for any dialog taller than
+~480px in this specific environment - such dialogs need the
+`GetWindowRect`/`GetDlgItem`/`IsWindowVisible` cross-check (or a
+future run in an environment with a taller display) rather than being
+judged from a screenshot alone. Keyboard Manager (smaller, fits
+within 480px) was screenshotted normally and found clean. Confirmed
+NOT an issue for the earlier Bullets & Numbering fix specifically -
+that dialog was only 260-310px tall, well under the 480px limit, so
+its clipping was real and the fix was independently verified by a
+correct post-fix screenshot showing the previously-missing buttons.
