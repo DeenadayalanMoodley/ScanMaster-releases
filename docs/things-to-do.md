@@ -3791,3 +3791,18 @@ NOT an issue for the earlier Bullets & Numbering fix specifically -
 that dialog was only 260-310px tall, well under the 480px limit, so
 its clipping was real and the fix was independently verified by a
 correct post-fix screenshot showing the previously-missing buttons.
+
+**AI Assistant checked, found clean** - its Close button (y=511..535)
+is real and correctly positioned, confirmed via the same
+`GetWindowRect`/`IsWindowVisible` cross-check (window is 560px tall,
+past the 480px screenshot limit).
+
+**Sweep status after this round: 14 dialogs checked** (Scan,
+Preferences, Speech Settings, Font, Paragraph, Bullets & Numbering,
+Borders & Shading, Tabs, Split and Convert [skipped, needs a document],
+Keyboard Manager, Plugin Manager, Scanner Diagnostics, AI Assistant).
+7 real bugs found and fixed, 4 confirmed clean, 2 false alarms
+correctly identified via the GetWindowRect cross-check and left
+unchanged, 1 skipped. **~33 dialogs remain unchecked.** For any dialog
+taller than ~480px, prefer the GetWindowRect/GetDlgItem/IsWindowVisible
+cross-check over a bare screenshot in this environment.
