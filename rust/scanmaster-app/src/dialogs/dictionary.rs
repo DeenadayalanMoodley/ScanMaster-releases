@@ -228,7 +228,7 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
 
     let Some(entry) = entry else {
         set_status(hwnd, &format!("No entry for \"{word}\"."));
-        set_text(hwnd, DICT_ID_DEFINITIONS_BOX, &format!("No entry for \"{word}\".\r\nWordNet has no exact match. Try a different spelling or a singular form."));
+        set_definitions_text(hwnd, &format!("No entry for \"{word}\".\r\nWordNet has no exact match. Try a different spelling or a singular form."));
         clear_list(hwnd, DICT_ID_RESULTS_LIST);
         return;
     };
@@ -257,7 +257,7 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
         }
         defs.push('\n');
     }
-    set_text(hwnd, DICT_ID_DEFINITIONS_BOX, defs.trim());
+    set_definitions_text(hwnd, defs.trim());
 
     // Populate results list with synonyms + antonyms + related
     let mut results: Vec<String> = Vec::new();
@@ -364,4 +364,26 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 
 fn set_status(hwnd: HWND, text: &str) {
     set_text(hwnd, DICT_ID_STATUS, text);
+}
+
+/// Real bug fixed here: `WM_SETTEXT` on an `EDIT` control that currently
+/// has keyboard focus selects the ENTIRE new text - a well-known Win32
+/// quirk, not something `SetWindowTextW` callers get for free. Since the
+/// Definitions box can genuinely hold focus when a lookup is triggered
+/// (e.g. clicking a related word in the results list while browsing),
+/// every lookup was leaving a screen reader sitting on a fully-selected
+/// block of text instead of the start of it - direct port of the C#
+/// dialog's own `DefinitionsBox.CaretIndex = 0; DefinitionsBox.
+/// ScrollToHome();`, which the Rust port never replicated.
+fn set_definitions_text(hwnd: HWND, text: &str) {
+    set_text(hwnd, DICT_ID_DEFINITIONS_BOX, text);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        const EM_SETSEL: u32 = 0x00B1;
+        const EM_SCROLLCARET: u32 = 0x00B7;
+        if let Ok(child) = GetDlgItem(Some(hwnd), DICT_ID_DEFINITIONS_BOX) {
+            let _ = SendMessageW(child, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            let _ = SendMessageW(child, EM_SCROLLCARET, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+    }
 }
