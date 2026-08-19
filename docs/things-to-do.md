@@ -3844,3 +3844,63 @@ confidence is high.
 **~31 dialogs remain unchecked.** For any dialog taller than ~480px,
 prefer the GetWindowRect/GetDlgItem/IsWindowVisible cross-check over a
 bare screenshot in this environment.
+
+## Continued sweep (same session, next batch)
+
+Checked: Camera Capture (clean), OCR Language Manager, Heading
+Structure Check, Symbol, Dictionary (layout clean, couldn't visually
+confirm wrap fix - async lookup didn't populate in time in this
+environment). Two more real label-clipping bugs fixed the same way as
+before (widen + second line, shift sibling controls to avoid overlap):
+OCR Language Manager's "No language packs installed..." status text,
+and Heading Structure Check's "...well-formed..." summary. Both
+confirmed via before/after screenshot.
+
+**Major additional discovery - a fourth instance of the wrong-hex-
+constant bug class, this time in `LBS_*` listbox styles, causing two
+dialogs' listboxes to render completely blank:**
+
+- **Symbol dialog**: the grid was 100% empty despite `populate_symbols`
+  adding hundreds of real Unicode characters via `LB_ADDSTRING`. Root
+  cause: `0x0010` was labeled `LBS_MULTICOLUMN` in a comment, but real
+  `LBS_MULTICOLUMN` is `0x0200` - `0x0010` is actually
+  `LBS_OWNERDRAWFIXED`, and with no `WM_DRAWITEM` handler anywhere in
+  the file, an owner-drawn listbox never paints anything. Also fixed
+  two mislabeled `LBS_NOTIFY` occurrences on the same control (real
+  value `0x0001`; `0x0080` is `LBS_USETABSTOPS`, `0x0002` is
+  `LBS_SORT`). Confirmed via before/after screenshot: real characters
+  now render in real columns.
+- **Spell Check's Suggestions list - same mechanism, found by pattern-
+  searching for the bug class rather than screenshotting**: `0x0020`
+  was labeled `LBS_NOTIFY` but is actually `LBS_OWNERDRAWVARIABLE`.
+  With no `WM_DRAWITEM`/`WM_MEASUREITEM` handler in that file either,
+  the Suggestions list has been rendering completely blank - a major,
+  high-impact bug given how central Spell Check is. **Not
+  independently visually confirmed with real suggestion content**,
+  since this environment has no `en` Hunspell dictionary installed
+  (`"Spell-check dictionary for 'en' is not installed."` shown when
+  tested) - the fix is code-identical to Symbol's just-confirmed
+  working fix, so confidence is high, but a real run with a dictionary
+  installed should confirm suggestions actually populate and render.
+- **Lower-severity instances of the same pattern**: font.rs's font
+  list and grammar.rs's issues list both had `0x0080` mislabeled
+  `LBS_NOTIFY` (real value `0x0001`) - grammar.rs's `WM_COMMAND`
+  handler already waits for `LBN_SELCHANGE` to call
+  `on_issue_selected()`, so clicking a grammar issue has never
+  actually fired that notification until this fix.
+- **Two more low-impact instances in the `CBS_*` combobox family**
+  (font.rs, spell_check.rs's Language combo): mislabeled
+  `CBS_SORT`/`CBS_DROPDOWN` values. Harmless in both cases since the
+  wrong bits were already a subset of the intended `CBS_DROPDOWNLIST`
+  style, so nothing actually regressed - fixed for correctness.
+
+All confirmed via `cargo test --workspace` (clean throughout) and
+committed individually. **Given how many real, sometimes serious bugs
+this wrong-hex-constant pattern has produced (ES_READONLY/ES_MULTILINE/
+ES_AUTOHSCROLL, LBS_MULTICOLUMN/LBS_NOTIFY/LBS_SORT, CBS_SORT/
+CBS_DROPDOWN, and the earlier BS_AUTORADIOBUTTON bug in Preferences),
+a dedicated audit of every remaining raw hex Win32 constant across all
+~47 dialog files - not just the ones this visual sweep happens to
+reach - would likely turn up more.** Worth doing as its own pass,
+independent of continuing to screenshot the ~29 still-unchecked
+dialogs.
