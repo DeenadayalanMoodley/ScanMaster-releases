@@ -99,7 +99,10 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 460, 380,
+                // Heightened from 380 - same outer-vs-client-rect mismatch
+                // fixed in Bullets & Numbering: a live screenshot showed
+                // OK/Cancel clipped against the window's bottom edge.
+                CW_USEDEFAULT, CW_USEDEFAULT, 460, 420,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(page reorder) failed")
