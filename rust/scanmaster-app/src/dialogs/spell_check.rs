@@ -339,9 +339,14 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         instance,
         &combobox_class,
         "",
+        // Real values: CBS_DROPDOWNLIST is 0x0003 (not CBS_DROPDOWN, which
+        // is 0x0002), CBS_SORT is 0x0100 (not 0x0002, which is
+        // CBS_DROPDOWN) - low-impact here since 0x0002 is already a subset
+        // of 0x0003 so the OR was a no-op, but fixed for correctness while
+        // hunting the same wrong-constant class elsewhere in this file.
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
-            | 0x0003 /* CBS_DROPDOWN */
-            | 0x0002 /* CBS_SORT */,
+            | 0x0003 /* CBS_DROPDOWNLIST */
+            | 0x0100 /* CBS_SORT */,
         490,
         34,
         130,

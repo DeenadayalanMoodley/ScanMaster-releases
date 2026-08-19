@@ -174,7 +174,7 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Color
     framework::control(hwnd, instance, &static_class, "Color:", 0, 12, 240, 60, 18, 0);
     let color_combo = framework::control(hwnd, instance, &combobox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */ | 0x0002 /* CBS_SORT */,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */ | 0x0100 /* CBS_SORT */,
         12, 260, 120, 200, FONT_ID_COLOR);
     populate_combo(color_combo, &["Auto", "Black", "Red", "Blue", "Green", "White", "Gray"]);
 
