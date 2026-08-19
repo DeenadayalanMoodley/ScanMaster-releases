@@ -59,7 +59,11 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 400, 340,
+                // Heightened from 340 - GetWindowRect on the live OK button
+                // showed its bottom edge (349) literally past the window's
+                // own outer bottom edge (340), a genuine clip (not just a
+                // tight-but-fitting margin).
+                CW_USEDEFAULT, CW_USEDEFAULT, 400, 370,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(sapi voice) failed")
