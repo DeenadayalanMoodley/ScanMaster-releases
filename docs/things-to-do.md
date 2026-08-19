@@ -3895,12 +3895,61 @@ dialogs' listboxes to render completely blank:**
   style, so nothing actually regressed - fixed for correctness.
 
 All confirmed via `cargo test --workspace` (clean throughout) and
-committed individually. **Given how many real, sometimes serious bugs
-this wrong-hex-constant pattern has produced (ES_READONLY/ES_MULTILINE/
-ES_AUTOHSCROLL, LBS_MULTICOLUMN/LBS_NOTIFY/LBS_SORT, CBS_SORT/
-CBS_DROPDOWN, and the earlier BS_AUTORADIOBUTTON bug in Preferences),
-a dedicated audit of every remaining raw hex Win32 constant across all
-~47 dialog files - not just the ones this visual sweep happens to
-reach - would likely turn up more.** Worth doing as its own pass,
-independent of continuing to screenshot the ~29 still-unchecked
-dialogs.
+committed individually.
+
+## Dedicated wrong-hex-constant audit (completed same session)
+
+Followed through on the recommendation above: extracted every
+`0x.. /* CONST_NAME */` style comment across every dialog file (`grep
+-rhoP '0x[0-9A-Fa-f]+ /\* [A-Z_0-9]+ \*/'`) and cross-checked each
+against real documented Win32 constant values, rather than waiting to
+stumble onto more via screenshots. Found and fixed four more real bugs
+this way, none of which the visual sweep had reached yet:
+
+- **`header_footer.rs` (most severe)**: `0x2000` was labeled
+  ES_WANTRETURN, but real ES_WANTRETURN is `0x1000` - `0x2000` is
+  actually ES_NUMBER, which restricts an edit control to digit input
+  only. The header/footer text boxes were silently rejecting any
+  non-numeric text - a severe usability bug (can't type actual header/
+  footer text). Also switched off `EDIT_STYLE` (ES_AUTOHSCROLL,
+  wrap-suppressing) to `MULTILINE_STYLE`. **Confirmed fixed via
+  `GetWindowLong(GWL_STYLE)` on the live control** (keystroke
+  simulation via a background script was inconclusive due to
+  focus-stealing restrictions, so this is the rigorous verification):
+  ES_NUMBER now absent, ES_MULTILINE/ES_WANTRETURN present,
+  ES_AUTOHSCROLL absent.
+- **`batch_audio.rs`**: `0x0100` was labeled LBS_MULTIPLESEL, but real
+  LBS_MULTIPLESEL is `0x0008` (`0x0100` is LBS_NOINTEGRALHEIGHT) - the
+  "Books to convert" file list was silently single-select-only. The
+  rest of the file already uses `LB_GETSELCOUNT`/`LB_GETSELITEMS`
+  (multi-select-only APIs) to read the selection, confirming
+  multi-select was always the real intent and this logic has been
+  dead code the whole time.
+- **`speech_settings.rs`**: real TBS_AUTOTICKS is `0x0001` (not
+  `0x0010`, which is TBS_NOTICKS) - the Rate/Volume sliders fixed
+  earlier this session were accidentally setting both AUTOTICKS's and
+  NOTICKS's real bits (via two different mislabeled constants), with
+  NOTICKS winning, so they never showed tick marks.
+- **`spell_check.rs`**: real SS_ETCHEDHORZ is `0x0010` (not `0x0006`,
+  which is SS_WHITERECT) - three decorative separator lines between
+  the button groups were rendering as invisible white rectangles
+  instead of visible etched lines.
+
+Also fixed a cosmetic-only (zero functional impact, since both bits
+were always OR'd together in every call site) TVS_HASLINES/
+TVS_HASBUTTONS label swap in `help.rs`/`keyboard_manager.rs`/
+`speech_settings.rs`.
+
+`cargo test --workspace` clean throughout. Committed (`0bf8385`).
+
+**This static-audit technique proved higher-yield than continuing to
+screenshot one dialog at a time** - it found real bugs (including the
+most severe one, ES_NUMBER) in dialogs the visual sweep hadn't even
+reached yet. Worth re-running (`grep -rhoP '0x[0-9A-Fa-f]+ /\*
+[A-Z_0-9]+ \*/' dialogs/*.rs main.rs | sort -u`, cross-check each
+against a real Win32 header) any time more of these dialogs are
+touched, since the same copy-paste-a-wrong-value mistake could easily
+recur. **~29 dialogs still haven't been visually screenshotted** -
+that work remains open and complementary to this static pass (this
+audit only catches wrong *constant values*, not layout/sizing bugs
+like the clipped labels and undersized windows found earlier).
