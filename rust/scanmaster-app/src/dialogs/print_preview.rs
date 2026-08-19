@@ -117,7 +117,10 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 500, 640,
+                // Heightened from 640 - GetWindowRect on the live Close
+                // button showed its bottom edge (647) literally past the
+                // window's own outer bottom edge (640), a genuine clip.
+                CW_USEDEFAULT, CW_USEDEFAULT, 500, 670,
                 OWNER_HWND.with(|c| *c.borrow()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(print preview) failed")
