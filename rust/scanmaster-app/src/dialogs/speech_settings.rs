@@ -150,8 +150,8 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0
             | 0x200000 /* WS_VSCROLL */
-            | 0x0001 /* TVS_HASLINES */
-            | 0x0002 /* TVS_HASBUTTONS */
+            | 0x0001 /* TVS_HASBUTTONS */
+            | 0x0002 /* TVS_HASLINES */
             | 0x0004 /* TVS_LINESATROOT */,
         24, 60, 330, 380, SS_ID_VOICE_TREE));
 
@@ -160,10 +160,17 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     // Rate slider
     voice_group.push(framework::control(hwnd, instance, &static_class, "&Rate:", 0, 366, 84, 40, 18, 0));
+    // Real bug found via a static audit: real TBS_HORZ is 0x0000 (the
+    // default - horizontal is what you get in the absence of TBS_VERT,
+    // there's no dedicated bit to set), and real TBS_AUTOTICKS is 0x0001,
+    // not 0x0010 (which is TBS_NOTICKS). The old flags accidentally set
+    // AUTOTICKS's bit via the mislabeled "TBS_HORZ" AND NOTICKS's bit via
+    // the mislabeled "TBS_AUTOTICKS" - the two contradict, and NOTICKS
+    // wins, so these sliders never showed tick marks despite the code's
+    // own evident intent.
     let rate_slider = framework::control(hwnd, instance, &trackbar_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
-            | 0x0001 /* TBS_HORZ */
-            | 0x0010 /* TBS_AUTOTICKS */,
+            | 0x0001 /* TBS_AUTOTICKS */,
         366, 104, 280, 24, SS_ID_RATE_SLIDER);
     voice_group.push(rate_slider);
     voice_group.push(framework::control(hwnd, instance, &static_class, "0", 0, 652, 104, 40, 18, SS_ID_RATE_LABEL));
@@ -173,7 +180,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     // clipped to "Volum" (found via the same live screenshot).
     voice_group.push(framework::control(hwnd, instance, &static_class, "Volu&me:", 0, 366, 134, 70, 18, 0));
     let volume_slider = framework::control(hwnd, instance, &trackbar_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0010,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* TBS_AUTOTICKS */,
         366, 154, 280, 24, SS_ID_VOLUME_SLIDER);
     voice_group.push(volume_slider);
     voice_group.push(framework::control(hwnd, instance, &static_class, "100", 0, 652, 154, 40, 18, SS_ID_VOLUME_LABEL));

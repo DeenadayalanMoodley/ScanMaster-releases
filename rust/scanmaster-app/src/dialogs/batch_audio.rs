@@ -121,8 +121,13 @@ fn create_ba_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     let listbox_class = framework::to_wide("LISTBOX");
 
     framework::control(hwnd, instance, &static_class, "&Books to convert:", 0, 12, 10, 200, 18, 0);
+    // Real bug: `0x0100` was labeled LBS_MULTIPLESEL, but real
+    // LBS_MULTIPLESEL is 0x0008 (0x0100 is LBS_NOINTEGRALHEIGHT) - this
+    // file list was silently single-select-only despite the multi-select
+    // intent. The bare `0x0080` (same recurring mislabel found elsewhere
+    // this session) is fixed to the real LBS_NOTIFY value.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | 0x0100 /* LBS_MULTIPLESEL */
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0008 /* LBS_MULTIPLESEL */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 30, 530, 220, BA_ID_FILE_LIST);
 

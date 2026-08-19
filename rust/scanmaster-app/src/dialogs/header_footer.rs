@@ -128,8 +128,15 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let static_class = framework::to_wide("STATIC");
     let edit_class = framework::to_wide("EDIT");
     let button_class = framework::to_wide("BUTTON");
-    let multiline_style = framework::EDIT_STYLE | 0x0004 /* ES_MULTILINE */ | 0x2000 /* ES_WANTRETURN */
-        | windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL.0;
+    // Real, severe bug found via a static audit of raw hex Win32
+    // constants across the codebase: `0x2000` was labeled ES_WANTRETURN,
+    // but real ES_WANTRETURN is 0x1000 - 0x2000 is actually ES_NUMBER,
+    // which restricts the edit control to digit input only. This box
+    // was silently rejecting any header/footer text that wasn't a
+    // number. Also switched off `framework::EDIT_STYLE` (which carries
+    // ES_AUTOHSCROLL, suppressing multiline word-wrap - the same bug
+    // fixed elsewhere this session) to `framework::MULTILINE_STYLE`.
+    let multiline_style = framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */;
 
     framework::control(hwnd, instance, &static_class, "&Header text (appears at top of every page):", 0, 12, 12, 400, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", multiline_style, 12, 32, 400, 90, HF_ID_HEADER_EDIT);

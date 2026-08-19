@@ -369,7 +369,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
 
     framework::control(
         hwnd, instance, &static_class, "",
-        0x0006 /* SS_ETCHEDHORZ */, 490, 156, 130, 2, 0,
+        0x0010 /* SS_ETCHEDHORZ */, 490, 156, 130, 2, 0,
     );
 
     let ignore_btn = framework::control(
@@ -395,7 +395,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
 
     framework::control(
         hwnd, instance, &static_class, "",
-        0x0006 /* SS_ETCHEDHORZ */, 490, 316, 130, 2, 0,
+        0x0010 /* SS_ETCHEDHORZ */, 490, 316, 130, 2, 0,
     );
     let undo_btn = framework::control(
         hwnd, instance, &button_class, "&Undo change",
@@ -405,7 +405,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
 
     framework::control(
         hwnd, instance, &static_class, "",
-        0x0006 /* SS_ETCHEDHORZ */, 490, 356, 130, 2, 0,
+        0x0010 /* SS_ETCHEDHORZ */, 490, 356, 130, 2, 0,
     );
     let close_btn = framework::control(
         hwnd, instance, &button_class, "Cl&ose",

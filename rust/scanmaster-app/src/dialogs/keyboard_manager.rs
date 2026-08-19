@@ -432,8 +432,8 @@ fn create_km_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0
             | 0x200000
-            | 0x0001 /* TVS_HASLINES */
-            | 0x0002 /* TVS_HASBUTTONS */
+            | 0x0001 /* TVS_HASBUTTONS */
+            | 0x0002 /* TVS_HASLINES */
             | 0x0004 /* TVS_LINESATROOT */,
         12, 60, 560, 330, KM_ID_FEATURE_TREE);
 
