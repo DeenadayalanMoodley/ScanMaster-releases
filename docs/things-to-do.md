@@ -3797,12 +3797,50 @@ is real and correctly positioned, confirmed via the same
 `GetWindowRect`/`IsWindowVisible` cross-check (window is 560px tall,
 past the 480px screenshot limit).
 
-**Sweep status after this round: 14 dialogs checked** (Scan,
+**Sweep status after this round: 16 dialogs checked** (Scan,
 Preferences, Speech Settings, Font, Paragraph, Bullets & Numbering,
 Borders & Shading, Tabs, Split and Convert [skipped, needs a document],
-Keyboard Manager, Plugin Manager, Scanner Diagnostics, AI Assistant).
-7 real bugs found and fixed, 4 confirmed clean, 2 false alarms
-correctly identified via the GetWindowRect cross-check and left
-unchanged, 1 skipped. **~33 dialogs remain unchecked.** For any dialog
-taller than ~480px, prefer the GetWindowRect/GetDlgItem/IsWindowVisible
-cross-check over a bare screenshot in this environment.
+Keyboard Manager, Plugin Manager, Scanner Diagnostics, AI Assistant,
+Word Count, About, Release Notes, Help). 9 real bugs found and fixed,
+4 confirmed clean, 2 false alarms correctly identified via the
+GetWindowRect cross-check and left unchanged, 1 skipped.
+
+**Two more major, widespread bugs found while re-checking About:**
+
+1. **Wrong `ES_READONLY`/`ES_MULTILINE` hex values, affecting 12
+   dialogs.** The code used `0x0008` for ES_READONLY and `0x0040` for
+   ES_MULTILINE - both wrong (real values are `0x0800` and `0x0004`;
+   `0x0008` is actually ES_UPPERCASE, `0x0040` is ES_AUTOVSCROLL). This
+   made About's version/license text render ALL CAPS with zero line
+   wrapping, and meant every affected "read-only" box (About, AI
+   Assistant, Clips, Describe Image, Dictionary, Comments, Font preview,
+   Help, Keyboard Manager, Release Notes, Spell Check, Update) was
+   silently NOT actually read-only. Fixed via `sed` across all 12 files
+   plus two bare uncommented reuses of the wrong value. Commit `12e0af5`.
+2. **Multiline boxes still didn't word-wrap even after fix #1**, found
+   by re-screenshotting Help (long lines ran off-screen; About/Release
+   Notes looked fine only because their source text happens to already
+   be hard-wrapped). Root cause: every multiline box was built on
+   `framework::EDIT_STYLE`, which carries `ES_AUTOHSCROLL` - correct
+   for the single-line inputs that constant targets, but it disables a
+   multiline control's automatic word-wrap entirely. Added
+   `framework::MULTILINE_STYLE`/`MULTILINE_READONLY_STYLE` (built
+   without `ES_AUTOHSCROLL`/`WS_HSCROLL`) and switched all the same 12
+   files' multiline boxes to use them. While touching `spell_check.rs`,
+   found a **third instance of the same wrong-constant bug class**: its
+   Context box used `0x0020` labeled `ES_AUTOVSCROLL`, but that's
+   actually `ES_PASSWORD` (real ES_AUTOVSCROLL is `0x0040`) - would have
+   rendered the misspelled word's surrounding sentence as password dots.
+   Fixed. Commit `3b936a4`. Confirmed via before/after screenshots of
+   About and Help.
+
+Both fixes retroactively repair several dialogs not yet individually
+screenshotted (Update, Dictionary, Clips, Comments, Describe Image,
+AI Assistant's response box, Keyboard Manager's binding display) -
+worth a quick visual re-confirmation pass when next continuing this
+sweep, though the fix is mechanically identical across all of them so
+confidence is high.
+
+**~31 dialogs remain unchecked.** For any dialog taller than ~480px,
+prefer the GetWindowRect/GetDlgItem/IsWindowVisible cross-check over a
+bare screenshot in this environment.
