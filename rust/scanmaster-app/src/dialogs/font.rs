@@ -182,7 +182,7 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Preview
     framework::control(hwnd, instance, &static_class, "Preview:", 0, 12, 290, 200, 18, 0);
     let preview = framework::control(hwnd, instance, &edit_class, "The quick brown fox jumps over the lazy dog.",
-        framework::EDIT_STYLE | 0x0008 /* ES_READONLY */ | 0x0040 /* ES_MULTILINE */ | 0x200000 /* WS_VSCROLL */,
+        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 /* WS_VSCROLL */,
         12, 310, 476, 60, FONT_ID_PREVIEW);
 
     // OK + Close

@@ -442,7 +442,7 @@ fn create_km_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 
     // Current binding
     framework::control(hwnd, instance, &static_class, "Current &binding:", 0, 320, 400, 80, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE | 0x0008 /* ES_READONLY */, 406, 398, 160, 22, KM_ID_BINDING_BOX);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE | 0x0800 /* ES_READONLY */, 406, 398, 160, 22, KM_ID_BINDING_BOX);
 
     // Conflict warning
     framework::control(hwnd, instance, &static_class, "", 0, 12, 425, 554, 18, KM_ID_CONFLICT_LABEL);

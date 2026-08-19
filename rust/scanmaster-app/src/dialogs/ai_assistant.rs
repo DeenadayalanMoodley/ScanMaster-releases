@@ -131,7 +131,7 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     // Prompt
     framework::control(hwnd, instance, &static_class, "&Prompt (Ctrl+Enter to send):", 0, 12, 62, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0040 /* ES_MULTILINE */ | 0x200000 | 0x100000,
+        framework::EDIT_STYLE | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
         12, 82, 516, 100, AI_ID_PROMPT_BOX);
 
     framework::control(hwnd, instance, &button_class, "&Send", framework::PUSHBUTTON_STYLE, 12, 190, 80, 24, AI_ID_SEND_BTN);
@@ -140,7 +140,7 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     // Response
     framework::control(hwnd, instance, &static_class, "Response:", 0, 12, 224, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0008 /* ES_READONLY */ | 0x0040 | 0x200000 | 0x100000,
+        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
         12, 244, 516, 200, AI_ID_RESPONSE_BOX);
 
     // Status

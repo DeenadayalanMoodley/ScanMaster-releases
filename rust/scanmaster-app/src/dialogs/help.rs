@@ -137,7 +137,7 @@ fn create_help_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Content (right)
     framework::control(hwnd, instance, &static_class, "Content:", 0, 264, 10, 500, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0008 /* ES_READONLY */ | 0x0040 /* ES_MULTILINE */ | 0x200000 | 0x100000,
+        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000 | 0x100000,
         264, 30, 516, 500, HELP_ID_CONTENT_BOX);
 
     // Close

@@ -103,14 +103,14 @@ fn create_di_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 
     framework::control(hwnd, instance, &static_class, "Additional &prompt (optional):", 0, 12, 44, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0040 /* ES_MULTILINE */ | 0x200000,
+        framework::EDIT_STYLE | 0x0004 /* ES_MULTILINE */ | 0x200000,
         12, 64, 456, 60, DI_ID_PROMPT_BOX);
 
     framework::control(hwnd, instance, &button_class, "&Describe", framework::PUSHBUTTON_STYLE, 12, 130, 100, 24, DI_ID_DESCRIBE_BTN);
 
     framework::control(hwnd, instance, &static_class, "Generated description:", 0, 12, 162, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
-        framework::EDIT_STYLE | 0x0008 /* ES_READONLY */ | 0x0040 | 0x200000,
+        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */ | 0x0004 /* ES_MULTILINE */ | 0x200000,
         12, 182, 456, 120, DI_ID_RESULT_BOX);
 
     framework::control(hwnd, instance, &static_class, "", 0, 12, 308, 456, 18, DI_ID_STATUS);

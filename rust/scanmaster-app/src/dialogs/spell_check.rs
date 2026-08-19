@@ -265,7 +265,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         instance,
         &edit_class,
         "",
-        framework::EDIT_STYLE | 0x0008 /* ES_READONLY */,
+        framework::EDIT_STYLE | 0x0800 /* ES_READONLY */,
         10,
         34,
         470,
@@ -280,8 +280,8 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         &edit_class,
         "",
         framework::EDIT_STYLE
-            | 0x0008 /* ES_READONLY */
-            | 0x0040 /* ES_MULTILINE */
+            | 0x0800 /* ES_READONLY */
+            | 0x0004 /* ES_MULTILINE */
             | 0x0020 /* ES_AUTOVSCROLL */,
         10,
         84,
