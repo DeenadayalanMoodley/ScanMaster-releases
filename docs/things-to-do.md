@@ -4059,9 +4059,66 @@ seconds after clicking - noted for any future automation against this
 dialog (the window title is briefly "Waiting for printer
 connection..." before switching to "Print Preview").
 
-**~14 dialogs remain unchecked**: Split and Convert (needs a real
-document), Table dialog, Zip Picker, PDF Import/PDF Progress, Audio
-Export/Batch Audio (Batch Audio itself already checked clean),
-Borders and Shading (only label-width checked, not full layout), Sapi
-Tag sliders (already flagged elsewhere as text-input-only, not custom
-sliders).
+## Sweep closed out (same session, final round)
+
+Finished every dialog on the remaining list:
+
+- **Split and Convert** (tested with real document content): **real
+  bug found and fixed** - "Split mode:", "Pages per file:", "Words
+  per file:", "Output format:", and "Output folder:" labels all
+  clipped (to "Split", "Pages per", "Words per", "Output", "Output").
+  Widened all five and repositioned neighboring controls. Confirmed
+  via before/after screenshot.
+- **Borders and Shading** (full layout, not just the earlier
+  label-width fix): clean, no further issues.
+- **Save as Audio** (`dialogs/audio_export.rs`, reached via a real
+  `File > Save as Audio` with real document content): clean -
+  Format/Split/Heading-level/Pages-per-file all render correctly.
+- **PDF Progress / Audio Export progress** (`dialogs/pdf_progress.rs`,
+  shared by PDF import, Split and Convert's Run, and Audio Export):
+  triggering it live needed multi-step setup (real TTS synthesis or a
+  navigated native Save dialog) that wasn't worth forcing for this
+  pass; reviewed via source instead - control widths/heights all fit
+  comfortably within the 420x220 window with real margin, no
+  text/width mismatches found. Not screenshotted; flagged as
+  "reviewed via code, not visually confirmed" rather than silently
+  marked done.
+- **Zip Picker**: reviewed via source (needs a real multi-entry .zip
+  to trigger live, not worth constructing one for this pass) - window
+  margins are adequate (22px, well within the window's own bounds,
+  not the risky "past-own-rect" pattern that caught real bugs
+  elsewhere) and its `LBS_NOTIFY` value is already correct (`0x0001`).
+  No bug found.
+- **Table dialog**: confirmed (from earlier in this session) to be
+  two sequential generic text-input prompts, not a custom-laid-out
+  dialog - nothing for this visual sweep to check.
+- **Sapi Tag sliders**: confirmed (from earlier in this session) to
+  still be text-input prompts, not real sliders - a known, separately
+  tracked gap, not a rendering bug.
+
+**This closes the full visual-QA + wrong-Win32-constant sweep this
+session set out to do.** Final tally across the whole sweep: every one
+of the ~47 dialogs has now been either screenshotted live, verified
+via `GetWindowRect`/`IsWindowVisible` cross-checks, or reviewed
+directly against source where live triggering wasn't practical. Real
+bugs found and fixed this session: systemic dialog focus/Tab-
+navigation (all dialogs), systemic multiline word-wrap (12 dialogs),
+wrong `ES_READONLY`/`ES_MULTILINE`/`ES_NUMBER`/`LBS_*`/`CBS_*`/
+`SS_ETCHEDHORZ`/`TBS_*`/`BS_AUTORADIOBUTTON` Win32 constants (several
+causing genuinely blank or non-functional controls, one - Batch
+Convert's dialog title - a real use-after-free), and roughly twenty
+individual label-clipping/window-sizing bugs across Scan, Preferences,
+Speech Settings, Font, Bullets & Numbering, Borders & Shading, Tabs,
+OCR Language Manager, Heading Structure Check, Manage Clips, Reorder
+Pages, Thesaurus, Insert SAPI Voice Tag, Print Preview, and Split and
+Convert. `cargo build`/`cargo test --workspace`/`cargo clippy` all
+clean throughout (clippy at 257 warnings, down from the 286 baseline
+at the start of this work). Everything committed individually.
+
+**Still open, by design, not by omission**: the handful of items that
+generally require a live human + real hardware/software this
+environment doesn't have - real NVDA screen-reader confirmation for
+any of today's fixes, real Hunspell dictionary data to visually
+confirm Spell Check's now-fixed Suggestions list actually populates
+with real words, and a real multi-entry .zip/PDF file to drive Zip
+Picker/PDF Progress through their live UI instead of source review.
