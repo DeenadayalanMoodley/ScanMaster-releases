@@ -3991,10 +3991,55 @@ outside this task's scope - flagging here only because it's a
 side-observation, not a dialog bug.
 
 `cargo test --workspace` clean throughout. All committed individually.
-**~17 dialogs remain unchecked**: Batch Convert, Page Setup, Print
-Preview, Split and Convert (needs a real document), Table dialog,
-Zip Picker, PDF Import/PDF Progress, Audio Export/Batch Audio, Header
-and Footer (style-only fixed, not yet screenshotted), Styles,
-Manage Bookmarks, Describe Image, Borders and Shading (only
+
+## Continued sweep, round 4 (same session)
+
+Checked: Header and Footer (clean, confirms the earlier ES_NUMBER fix
+works visually), Styles Manager (button row at y=449-473 - initially
+looked missing from a screenshot, but `GetWindowRect` confirmed it's
+mathematically within both the window's own bounds (500) and this
+environment's 480px screen height, matching the established Plugin
+Manager/Scanner Diagnostics false-positive pattern - **not a real
+bug**), Manage Bookmarks (clean), Describe Image (initially looked
+broken - text from a *different*, still-open Styles Manager window
+bled through at the bottom - re-tested after a full app restart and
+confirmed clean; this was a test-methodology artifact from not closing
+prior dialogs before opening the next one, not a real bug), Page
+Setup (clean - native `PAGESETUPDLGW` common dialog), Batch Convert.
+
+**Real, more serious bug found in Batch Convert**: the file-picker's
+title bar rendered as garbled/garbage text instead of "Batch Convert -
+Select Files". Root cause: a genuine **use-after-free**, not a
+cosmetic issue. `lpstrTitle` built its `to_wide(...)` `Vec<u16>`
+inline inside the `OPENFILENAMEW` struct literal - unlike `lpstrFilter`
+right above it (correctly bound to a local `filter` variable that
+outlives the function), this inline temporary is dropped at the end of
+the `let mut ofn = ...` statement, before `GetOpenFileNameW(&mut ofn)`
+(a later, separate statement) ever reads the now-dangling pointer -
+the title bytes were read back from freed/reused heap memory. Fixed by
+binding it to a local `title` variable, matching the pattern already
+used correctly everywhere else. Searched the whole codebase for the
+same inline-temporary-in-struct-literal pattern across every
+`OPENFILENAMEW`/`PAGESETUPDLGW` usage (`batch_audio.rs`,
+`insert_object.rs`, `ocr_language_manager.rs`,
+`scanner_diagnostics.rs`, and 4 other call sites in `main.rs`) -
+**all of them already correctly use a bound local variable; this was
+an isolated instance, not a systemic pattern.** Two other inline
+`PCWSTR(to_wide(...).as_ptr())` occurrences (OK/Cancel button labels
+in `show_input_dialog`) were checked and confirmed safe, since they're
+consumed synchronously within the same `CreateWindowExW` statement
+rather than stored in a struct read later. Confirmed fixed via
+screenshot (title now reads correctly). `cargo test --workspace`
+clean.
+
+**~15 dialogs remain unchecked**: Print Preview, Split and Convert
+(needs a real document), Table dialog, Zip Picker, PDF Import/PDF
+Progress, Audio Export/Batch Audio, Borders and Shading (only
 label-width checked, not full layout), Sapi Tag sliders (already
 flagged elsewhere as text-input-only, not custom sliders).
+
+**Methodology note for future continuation**: always kill/relaunch
+the app (or explicitly close the prior dialog) before opening the
+next one - leaving dialogs open and stacking new ones on top risks
+exactly the kind of window-overlap artifact seen with Describe Image
+above, which can look like a real bug but isn't.
