@@ -1969,6 +1969,7 @@ fn run_app(
                 || dialogs::describe_image::route_describe_image_is_dialog_message(&msg)
                 || dialogs::scan::route_scan_is_dialog_message(&msg)
                 || dialogs::split_convert::route_split_convert_is_dialog_message(&msg)
+                || dialogs::batch_document_convert::route_batch_document_convert_is_dialog_message(&msg)
                 || dialogs::print_preview::route_print_preview_is_dialog_message(&msg)
                 || dialogs::batch_audio::route_batch_audio_is_dialog_message(&msg)
                 || dialogs::pdf_import::route_pdf_import_is_dialog_message(&msg)
@@ -3029,7 +3030,7 @@ fn switch_to_tab_with_announcement(hwnd_frame: HWND, new_index: usize) {
 /// per file). Blocking file I/O, deliberately - acceptable for a spike's
 /// small files; see `open_document_at_path`'s prior version of this same
 /// comment for the real-app caveat.
-fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
+pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanmaster_core::Document, String> {
     let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     match file_format_for(path) {
         FileFormat::PlainText => {
@@ -4484,85 +4485,16 @@ fn parse_multiselect_paths(buf: &[u16]) -> Vec<std::path::PathBuf> {
     strings[1..].iter().map(|f| dir.join(f)).collect()
 }
 
-/// Batch Convert — real logic (2026-08-16). Was a "looks wired, does
-/// nothing" Phase B stub that only listed selected files in a message box.
-/// Imports each selected file via `import_document_from_path` (the same
-/// real importer File > Open uses) and re-encodes it in the user-chosen
-/// target format via `encode_document_bytes`, writing one output file per
-/// input file (same directory, same stem, new extension). Reports a real
-/// success/failure summary instead of silently discarding errors.
+/// Batch Convert — real dialog (2026-08-20). `main.rs` used to drive this
+/// itself (native multi-select file picker + a single text-prompt for
+/// the target extension, run synchronously with a message-box summary at
+/// the end) - real conversion logic, but no real UI around it. Now opens
+/// `dialogs::batch_document_convert`'s real dialog: a file list (add/
+/// remove/remove-all), an output-folder picker, a format combo, and a
+/// real background-threaded conversion phase with progress/Cancel. See
+/// that module's own doc comment for the full writeup.
 fn do_batch_convert(hwnd: HWND) {
-    use windows::Win32::UI::Controls::Dialogs::*;
-    let mut buf = vec![0u16; 32768]; // large buffer for multiple file paths
-    let filter = to_wide("All supported\0*.docx;*.epub;*.md;*.txt;*.html;*.rtf;*.odt;*.doc;*.chm;*.pdf;*.smdx\0Word Documents\0*.docx\0EPUB\0*.epub\0Markdown\0*.md\0Text\0*.txt\0HTML\0*.html\0All Files\0*.*\0\0");
-    // Real bug found via a live screenshot: the dialog's title bar showed
-    // garbled text instead of "Batch Convert - Select Files". Root cause:
-    // unlike `filter` above (bound to a local that outlives this
-    // function), `lpstrTitle` used to build its `to_wide(...)` Vec<u16>
-    // inline inside the struct literal - that temporary is dropped at the
-    // end of THIS statement, before `GetOpenFileNameW(&mut ofn)` (a later,
-    // separate statement) ever reads the now-dangling pointer. A genuine
-    // use-after-free, not just a cosmetic issue.
-    let title = to_wide("Batch Convert - Select Files");
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: hwnd,
-        hInstance: windows::Win32::Foundation::HINSTANCE::default(),
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrCustomFilter: windows::core::PWSTR::null(),
-        nMaxCustFilter: 0,
-        nFilterIndex: 1,
-        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
-        nMaxFile: buf.len() as u32,
-        lpstrFileTitle: windows::core::PWSTR::null(),
-        nMaxFileTitle: 0,
-        lpstrInitialDir: windows::core::PCWSTR::null(),
-        lpstrTitle: PCWSTR(title.as_ptr()),
-        Flags: OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST,
-        nFileExtension: 0,
-        lpstrDefExt: windows::core::PCWSTR::null(),
-        ..Default::default()
-    };
-    let paths = unsafe {
-        if !GetOpenFileNameW(&mut ofn).as_bool() {
-            return;
-        }
-        parse_multiselect_paths(&buf)
-    };
-    if paths.is_empty() {
-        return;
-    }
-    let Some(target_ext) = show_input_dialog(
-        hwnd,
-        "Convert to format (docx, epub, txt, html, md, rtf, odt, pdf, smdx):",
-        "Batch Convert",
-        "docx",
-    ) else {
-        return;
-    };
-    let target_ext = target_ext.trim().trim_start_matches('.').to_lowercase();
-    if target_ext.is_empty() {
-        return;
-    }
-    let mut ok = 0usize;
-    let mut failed: Vec<String> = Vec::new();
-    for path in &paths {
-        let result = import_document_from_path(path).and_then(|doc| {
-            let out_path = path.with_extension(&target_ext);
-            let bytes = encode_document_bytes(&doc, file_format_for(&out_path))?;
-            std::fs::write(&out_path, &bytes).map_err(|e| format!("write failed: {e}"))
-        });
-        match result {
-            Ok(()) => ok += 1,
-            Err(e) => failed.push(format!("{}: {e}", path.display())),
-        }
-    }
-    let mut summary = format!("Batch Convert finished: {ok} succeeded, {} failed.", failed.len());
-    if !failed.is_empty() {
-        summary.push_str("\n\nFailures:\n");
-        summary.push_str(&failed.join("\n"));
-    }
-    let _ = show_message_box(hwnd, &summary, "Batch Convert");
+    dialogs::batch_document_convert::show_batch_document_convert_dialog(hwnd);
 }
 
 /// Split and Convert — opens `dialogs::split_convert`'s real dialog (all 6
@@ -5753,22 +5685,32 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SPEECH_SAPI_VOICE => {
             dialogs::sapi_voice::show_sapi_voice_dialog(hwnd);
         }
+        // Real gap + real bug fixed here: these six used the generic
+        // `show_input_dialog` text prompt (no range enforcement) instead
+        // of C#'s real `Slider` control - and three of the six built the
+        // WRONG SAPI XML attribute/range, making them produce identical
+        // output to a DIFFERENT menu item ("Rate" == "Rate (Absolute)",
+        // "Pitch" == "Pitch (Absolute)", "Volume (Relative)" used plain
+        // Volume's attribute). See `dialogs::sapi_slider`'s own doc
+        // comment for the full writeup; the correct (attribute, min, max,
+        // default) per tag type now lives in one place instead of being
+        // copy-pasted at each call site.
         ID_SPEECH_SAPI_RATE => {
-            let val = show_input_dialog(hwnd, "Enter rate (-10 to +10):", "SAPI Rate", "0");
-            if let Some(v) = val {
-                insert_sapi_tag(&format!("<rate absspeed=\"{v}\">"), "</rate>");
+            if let Some(v) = dialogs::sapi_slider::show_sapi_slider_dialog(hwnd, &dialogs::sapi_slider::RATE) {
+                let (open, close) = dialogs::sapi_slider::RATE.build_tags(v);
+                insert_sapi_tag(&open, &close);
             }
         }
         ID_SPEECH_SAPI_VOLUME => {
-            let val = show_input_dialog(hwnd, "Enter volume (0-100):", "SAPI Volume", "100");
-            if let Some(v) = val {
-                insert_sapi_tag(&format!("<volume level=\"{v}\">"), "</volume>");
+            if let Some(v) = dialogs::sapi_slider::show_sapi_slider_dialog(hwnd, &dialogs::sapi_slider::VOLUME) {
+                let (open, close) = dialogs::sapi_slider::VOLUME.build_tags(v);
+                insert_sapi_tag(&open, &close);
             }
         }
         ID_SPEECH_SAPI_PITCH => {
-            let val = show_input_dialog(hwnd, "Enter pitch (-100 to +100):", "SAPI Pitch", "0");
-            if let Some(v) = val {
-                insert_sapi_tag(&format!("<pitch absmiddle=\"{v}\">"), "</pitch>");
+            if let Some(v) = dialogs::sapi_slider::show_sapi_slider_dialog(hwnd, &dialogs::sapi_slider::PITCH) {
+                let (open, close) = dialogs::sapi_slider::PITCH.build_tags(v);
+                insert_sapi_tag(&open, &close);
             }
         }
         ID_SPEECH_SAPI_SILENCE => {
@@ -5784,21 +5726,21 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             insert_sapi_tag("<spell>", "</spell>");
         }
         ID_SPEECH_SAPI_RATE_ABS => {
-            let val = show_input_dialog(hwnd, "Enter absolute rate (-10 to +10):", "SAPI Rate (Absolute)", "0");
-            if let Some(v) = val {
-                insert_sapi_tag(&format!("<rate absspeed=\"{v}\">"), "</rate>");
+            if let Some(v) = dialogs::sapi_slider::show_sapi_slider_dialog(hwnd, &dialogs::sapi_slider::RATE_ABS) {
+                let (open, close) = dialogs::sapi_slider::RATE_ABS.build_tags(v);
+                insert_sapi_tag(&open, &close);
             }
         }
         ID_SPEECH_SAPI_PITCH_ABS => {
-            let val = show_input_dialog(hwnd, "Enter absolute pitch (-100 to +100):", "SAPI Pitch (Absolute)", "0");
-            if let Some(v) = val {
-                insert_sapi_tag(&format!("<pitch absmiddle=\"{v}\">"), "</pitch>");
+            if let Some(v) = dialogs::sapi_slider::show_sapi_slider_dialog(hwnd, &dialogs::sapi_slider::PITCH_ABS) {
+                let (open, close) = dialogs::sapi_slider::PITCH_ABS.build_tags(v);
+                insert_sapi_tag(&open, &close);
             }
         }
         ID_SPEECH_SAPI_VOLUME_REL => {
-            let val = show_input_dialog(hwnd, "Enter relative volume change (-100 to +100):", "SAPI Volume (Relative)", "0");
-            if let Some(v) = val {
-                insert_sapi_tag(&format!("<volume level=\"{v}\">"), "</volume>");
+            if let Some(v) = dialogs::sapi_slider::show_sapi_slider_dialog(hwnd, &dialogs::sapi_slider::VOLUME_REL) {
+                let (open, close) = dialogs::sapi_slider::VOLUME_REL.build_tags(v);
+                insert_sapi_tag(&open, &close);
             }
         }
 
