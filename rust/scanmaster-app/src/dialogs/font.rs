@@ -145,7 +145,13 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     framework::control(hwnd, instance, &static_class, "&Font:", 0, 12, 10, 200, 18, 0);
     let font_list = framework::control(
         hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 /* LBS_NOTIFY */ | 0x1000 /* LBS_SORT */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
+        // Real bug: `0x0080`/`0x1000` were mislabeled LBS_NOTIFY/LBS_SORT
+        // (real values 0x0001/0x0002; 0x0080 is LBS_USETABSTOPS, 0x1000 is
+        // LBS_DISABLENOSCROLL) - found while fixing the same wrong-constant
+        // class in symbol.rs. Harmless here since it didn't blank the
+        // list, but selection-change notifications and sorting were both
+        // silently not actually happening.
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0002 /* LBS_SORT */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
         12, 30, 200, 200, FONT_ID_FONT_LIST,
     );
     populate_font_list(font_list);

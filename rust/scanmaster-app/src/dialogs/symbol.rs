@@ -97,13 +97,20 @@ fn create_symbol_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     populate_font_combo(font_combo);
 
     // Symbol list
+    // Real bug found via a live screenshot: the grid rendered completely
+    // blank. Root cause: `0x0010` was labeled LBS_MULTICOLUMN in a
+    // comment, but real LBS_MULTICOLUMN is 0x0200 - 0x0010 is actually
+    // LBS_OWNERDRAWFIXED, which makes the listbox owner-drawn with no
+    // WM_DRAWITEM handler wired up anywhere in this file, so nothing was
+    // ever painted. Also fixed two mislabeled LBS_NOTIFY occurrences
+    // (real value 0x0001; 0x0080 is LBS_USETABSTOPS, 0x0002 is LBS_SORT -
+    // neither wanted here, this list should stay in Unicode order).
     let symbol_list = framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
-            | 0x0080 /* LBS_NOTIFY */
+            | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0
             | 0x200000 /* WS_VSCROLL */
-            | 0x0010 /* LBS_MULTICOLUMN */
-            | 0x0002 /* LBS_NOTIFY */,
+            | 0x0200 /* LBS_MULTICOLUMN */,
         12, 34, 476, 340, SYM_ID_SYMBOL_LIST);
     populate_symbols(symbol_list, 0);
 

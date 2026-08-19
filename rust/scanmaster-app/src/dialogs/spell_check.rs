@@ -307,14 +307,21 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
     );
 
     framework::control(hwnd, instance, &static_class, "&Suggestions:", 0, 10, 222, 130, 18, 0);
+    // Real, major bug: `0x0020` was mislabeled LBS_NOTIFY (real value
+    // 0x0001; 0x0020 is actually LBS_OWNERDRAWVARIABLE) - with no
+    // WM_DRAWITEM handler anywhere in this file, an owner-drawn listbox
+    // never paints anything, so this Suggestions list has been rendering
+    // completely blank. `0x1000` was likewise mislabeled LBS_SORT (real
+    // value 0x0002; 0x1000 is LBS_DISABLENOSCROLL). Found while fixing the
+    // same wrong-constant class in symbol.rs/font.rs/grammar.rs.
     let suggestions_list = framework::control(
         hwnd,
         instance,
         &listbox_class,
         "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
-            | 0x0020 /* LBS_NOTIFY */
-            | 0x1000 /* LBS_SORT */
+            | 0x0001 /* LBS_NOTIFY */
+            | 0x0002 /* LBS_SORT */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
         10,
         242,

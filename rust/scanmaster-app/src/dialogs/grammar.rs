@@ -124,8 +124,15 @@ fn create_grammar_controls(hwnd: HWND, instance: windows::Win32::Foundation::HIN
     framework::control(hwnd, instance, &button_class, "&Check", framework::PUSHBUTTON_STYLE, 466, 8, 80, 22, GRAM_ID_CHECK_BTN);
 
     framework::control(hwnd, instance, &static_class, "Issues:", 0, 12, 40, 200, 18, 0);
+    // Real, functional bug: `0x0080` was mislabeled LBS_NOTIFY (real value
+    // 0x0001; 0x0080 is LBS_USETABSTOPS) - the WM_COMMAND handler below
+    // waits for this listbox's LBN_SELCHANGE to call on_issue_selected,
+    // but since real LBS_NOTIFY was never actually set, clicking a
+    // grammar issue in this list has never fired that notification at
+    // all. Found while fixing the same wrong-constant class in
+    // symbol.rs/font.rs.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 /* LBS_NOTIFY */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 60, 534, 280, GRAM_ID_ISSUE_LIST);
 
     framework::control(hwnd, instance, &static_class, "", 0, 12, 350, 534, 18, GRAM_ID_STATUS);
