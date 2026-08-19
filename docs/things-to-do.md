@@ -3746,3 +3746,26 @@ Preview, Split and Convert, Batch Convert, Page Setup, Camera Capture,
 Scanner Diagnostics, Keyboard Manager, Plugin Manager, AI Assistant).
 This sweep is NOT complete - continuing it should be a priority over
 starting new feature work.
+
+**Font and Paragraph dialogs checked and mostly clean**: Font had one
+clipped checkbox label ("Strikethrough" at 100px, widened to 120px,
+fixed and committed). Paragraph had no visible issues.
+
+**Bullets and Numbering had its OK/Cancel buttons and part of the
+Number style group box clipped entirely below the visible window** -
+a distinct bug class from the label-width issues above. Root cause:
+`CreateWindowExW`'s width/height parameters are the OUTER window rect
+(title bar + borders included), but every hand-built dialog in this
+codebase picks those numbers as if they were the client area its
+control coordinates are laid out against. Most dialogs happen to have
+enough slack in their own sizing to hide the resulting ~30-40px
+vertical shortfall; this one was tightly fit enough to expose it.
+Fixed narrowly (widened this dialog's window by 50px) rather than
+systemically. **This same mismatch is very likely silently present
+elsewhere too** - any dialog whose lowest control sits close to its
+declared window height is a candidate. A proper fix would add a
+shared `framework.rs` helper that computes the real outer size via
+`AdjustWindowRectEx` from a desired client size, so every dialog's
+size parameter means what its author actually intended - worth doing
+as its own pass rather than one-off widening every time a screenshot
+happens to catch it.
