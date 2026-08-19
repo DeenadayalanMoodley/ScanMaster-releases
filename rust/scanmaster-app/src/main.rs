@@ -3883,6 +3883,13 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
             Some(hwnd_dlg), Some(HMENU(1 as *mut _)), Some(instance), None,
         ).expect("edit");
         let _ = SetFocus(Some(edit));
+        // Real bug fixed here: 0x0001 is BS_DEFPUSHBUTTON, not
+        // BS_PUSHBUTTON (which is 0x0000). Both OK and Cancel were marked
+        // BS_DEFPUSHBUTTON, and IsDialogMessageW's default-button-toggling
+        // logic trips over two default-style sibling buttons - Tab would
+        // reach Cancel and then stop cycling instead of wrapping back to
+        // the first control. OK keeps BS_DEFPUSHBUTTON (it's the primary
+        // action); Cancel is plain BS_PUSHBUTTON.
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("OK").as_ptr()),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001),
@@ -3891,7 +3898,7 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
         ).expect("ok");
         let _ = CreateWindowExW(
             Default::default(), PCWSTR(button_class.as_ptr()), PCWSTR(to_wide("Cancel").as_ptr()),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0000),
             290, 70, 80, 24,
             Some(hwnd_dlg), Some(HMENU(3 as *mut _)), Some(instance), None,
         ).expect("cancel");

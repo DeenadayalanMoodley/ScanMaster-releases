@@ -281,7 +281,18 @@ pub(crate) const CHECKBOX_STYLE: u32 = WS_TABSTOP.0 | 0x0003; // BS_AUTOCHECKBOX
 /// Convenience: combined `BUTTON` push-button style (`BS_PUSHBUTTON` +
 /// tab-stop). Mirrors the `button_style` value in
 /// `main.rs::create_find_replace_dialog`.
-pub(crate) const PUSHBUTTON_STYLE: u32 = WS_TABSTOP.0 | 0x0001; // BS_PUSHBUTTON
+///
+/// Real bug fixed here: `BS_PUSHBUTTON` is `0x0000`, not `0x0001` -
+/// `0x0001` is `BS_DEFPUSHBUTTON`. Every button built through this shared
+/// helper (OK *and* Cancel, in nearly every dialog in the app) was
+/// therefore marked `BS_DEFPUSHBUTTON`. With two-or-more sibling
+/// `BS_DEFPUSHBUTTON` buttons in the same window, `IsDialogMessageW`'s
+/// internal default-button-toggling logic gets confused switching
+/// between them, which is what caused Tab to stop cycling once it
+/// reached the last button instead of wrapping back to the first
+/// control (reported live: Insert Comment dialog, Tab -> Cancel -> Tab
+/// trapped).
+pub(crate) const PUSHBUTTON_STYLE: u32 = WS_TABSTOP.0; // BS_PUSHBUTTON (0x0000)
 
 /// Convenience: `BS_GROUPBOX` style for visual grouping of radio buttons
 /// / checkboxes. Not tab-stoppable (the group box itself is non-interactive).
