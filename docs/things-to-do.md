@@ -4032,14 +4032,36 @@ rather than stored in a struct read later. Confirmed fixed via
 screenshot (title now reads correctly). `cargo test --workspace`
 clean.
 
-**~15 dialogs remain unchecked**: Print Preview, Split and Convert
-(needs a real document), Table dialog, Zip Picker, PDF Import/PDF
-Progress, Audio Export/Batch Audio, Borders and Shading (only
-label-width checked, not full layout), Sapi Tag sliders (already
-flagged elsewhere as text-input-only, not custom sliders).
-
 **Methodology note for future continuation**: always kill/relaunch
 the app (or explicitly close the prior dialog) before opening the
 next one - leaving dialogs open and stacking new ones on top risks
 exactly the kind of window-overlap artifact seen with Describe Image
 above, which can look like a real bug but isn't.
+
+## Continued sweep, round 5 (same session)
+
+Checked Print Preview with real document content (pasted real text
+first). The preview bitmap itself rendered correctly (re-confirms the
+earlier `SS_BITMAP` fix). **Real bug found**: window height 640 vs.
+outer window rect - `GetWindowRect` on the live Close button showed
+its bottom edge (647) literally past the window's own outer bottom
+edge (640), the same "genuinely past the window's own rect" class of
+bug as the SAPI Voice fix (not just a tight-but-fitting margin, and
+not the 480px-screen-height false-positive pattern either, since this
+was confirmed by comparing the button's bounds against the *window's
+own* GetWindowRect, not the physical screen). Heightened window
+640→670px. Confirmed via a second `GetWindowRect` check after
+rebuilding: Close button (621-647) now sits well inside the new
+window bottom (670).
+
+Real network-printer rendering in this environment took about 20-25
+seconds after clicking - noted for any future automation against this
+dialog (the window title is briefly "Waiting for printer
+connection..." before switching to "Print Preview").
+
+**~14 dialogs remain unchecked**: Split and Convert (needs a real
+document), Table dialog, Zip Picker, PDF Import/PDF Progress, Audio
+Export/Batch Audio (Batch Audio itself already checked clean),
+Borders and Shading (only label-width checked, not full layout), Sapi
+Tag sliders (already flagged elsewhere as text-input-only, not custom
+sliders).
