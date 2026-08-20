@@ -68,7 +68,7 @@ Also implemented `ITextProvider::GetSelection`/`GetVisibleRanges` for real (prev
 | ~~Live spellcheck squiggles~~ | `richedit_bridge.rs`/`main.rs`/`dialogs/preferences.rs` | ~~Flag exists, not wired to a live-check loop~~ | **DONE (2026-08-15) — turned out to be the same "never called" bug as autocorrect, not a missing mechanism.** `set_live_spell_check` was already a fully correct implementation of RichEdit's real native TSF-based squiggle mechanism (`EM_SETEDITSTYLE`/`EM_SETLANGOPTIONS` with real `SES_USECTF`/`IMF_SPELLCHECKING` flags — no idle-loop needed, RichEdit draws squiggles natively once told to). The real preference (`prefs.spell_as_you_type`) was persisted by the Preferences dialog too. Neither was ever connected: new `main::reload_live_spell_check()` applies the saved preference at startup and again every time Preferences is saved. | — |
 | WIA scan transfer | `scan_wia.rs` (`wia_transfer()`) | Enumeration/connect/props real; actual transfer is a hard `Err(...)` stub | Real COM IDispatch-based WIA image transfer | Large |
 | ~~Batch Audio export~~ | `dialogs/batch_audio.rs` | ~~Message box; single-doc pipeline real, no split-mode dialog~~ | **Found already DONE (2026-08-16), this row was stale.** Real dialog exists (file list with Add/Remove/Remove All, output-folder browse via `SHBrowseForFolderW`, background-thread conversion loop over `import_document_from_path` + SAPI5/WinRT synthesis + optional ffmpeg MP3 encode, per-file failure collection, `BA_WM_CONVERSION_DONE` cross-thread completion signal). Matches C#'s `BatchAudioDialog` loop shape; scope is narrower only in not having split-mode options, which the underlying single-doc pipeline doesn't support yet either (documented in the file's own doc comment, not a regression). | — |
-| ~~Batch Document Convert~~ | `main.rs` (`do_batch_convert`) | ~~Message box listing selected files; never actually converted anything~~ | **DONE (2026-08-16).** Real multi-select-buffer parsing (`parse_multiselect_paths`), imports each file via `import_document_from_path`, prompts once for a target format, re-encodes via new `encode_document_bytes` helper, writes one output per input with a real success/failure summary. 9 new unit tests. | — |
+| ~~Batch Document Convert~~ | `main.rs` (`do_batch_convert`) | ~~Message box listing selected files; never actually converted anything~~ | **DONE (2026-08-16), then superseded (2026-08-20) by a real dialog** (`dialogs/batch_document_convert.rs`) - `SysListView32` file list (Add/Remove/Remove All), output-folder picker (persisted), 9-format combo, background-threaded conversion with the existing `pdf_progress` progress dialog + Cancel, never silently overwrites (disambiguates via `unique_output_path`). See the master gap list below - this was the last "Dialogs present but with real, confirmed behavioral gaps" item on that list. | — |
 | ~~Split and Convert~~ | `main.rs` (`do_split_convert`) | ~~Pure message-box stub, no logic at all~~ | **DONE (2026-08-16).** Splits the active document at every level-1 heading into separate documents, encodes each via `encode_document_bytes`, writes them next to the source file named `<stem> - NN - <heading>.<ext>`. | — |
 | ~~SAPI Pause/Resume~~ | `speech_manager.rs`/`sapi5.rs` | ~~Degraded to stop+restart; comment admits it~~ | **DONE (2026-08-15).** Real `ISpVoice::Pause`/`Resume` added to `Sapi5Voice` — the "windows-rs has no bindings for this" claim in the old comment was false, confirmed by reading the generated bindings directly. New `speech_manager::pause_resume_speech()` tracks paused state (SAPI has no query for it) and toggles Pause/Resume accordingly. Neural engines (Piper/Kokoro/Supertonic) don't go through `ISpVoice` and stay a no-op for this command, flagged in code rather than silently wrong. | — |
 
@@ -2240,10 +2240,12 @@ doesn't host an unambiguous v5 recognizer+dict pair for them.
 **Confirmed real gaps (not yet fixed unless marked DONE):**
 
 Menu-level stubs (real menu item exists, handler is a no-op/println):
-- View > Continuous, Text Only/Image Only/Both, Browse Mode - stubs (blocked on page-image sidebar, not yet built)
-- View > Formatting Toolbar, Page Sidebar toggles - stubs (same blocker)
+- ~~View > Text Only/Image Only/Both, Page Sidebar - stubs (blocked on page-image sidebar, not yet built)~~ **DONE (2026-08-20)** - real native `STATIC`/`SS_BITMAP` panel next to the editor (`PAGE_IMAGE_PANEL`), populated via `attach_scanned_page_image` (scan-time) and `Document.image_data` (any opened doc with page images), `set_page_view_mode`/`toggle_page_sidebar` wire the 4 real menu items to it. Found and fixed a real, separately-notable bug along the way: the main frame's own `WNDCLASSW` had a NULL `hbrBackground`, so shrinking the editor for Image Only left stale pixels on screen no matter how the region was invalidated - see the dedicated writeup below.
+- View > Continuous - genuinely a permanent no-op by design, not a gap: this port's editor is always a single continuous `RICHEDIT50W` control, there's no paginated mode to switch away from.
+- View > Browse Mode - still a stub. Large, distinct feature (screen-reader-style single-letter element navigation - H/T/L/Q/G/1-6, like NVDA/JAWS browse mode), explicitly out of scope for the page-image work above. **Next up.**
+- View > Formatting Toolbar toggle - still a stub, needs a second toolbar built ("filed for Phase G"). Small, unrelated to Browse Mode.
 - ~~Edit > Paste Special - falls back to plain paste, no format choice~~ **DONE** - real per-format clipboard detection + choice (see writeup below)
-- Insert > Equation - literal placeholder text, not real
+- ~~Insert > Equation - literal placeholder text, not real~~ **DONE (2026-08-19)** - real `InsertEquationDialog` (see the PRD/parity sweep writeup below)
 - ~~Insert > Object - literal placeholder text, not real~~ **DONE** - real `InsertObjectDialog` (file browse + image embed/text insert + 4 special elements), live-verified all 3 paths
 - ~~Insert > Header and Footer - message-box stub~~ **DONE** - real `HeaderFooterDialog`, plus a major save-path data-loss bug found and fixed alongside it (see writeup below)
 - ~~Format > Language - hardcoded to English-US, no picker~~ **DONE** - real `LanguageDialog` (`dialogs/language.rs`), genuine `EnumSystemLocalesEx` enumeration (927 real locales, live-verified), live filter-as-you-type
@@ -2275,17 +2277,17 @@ Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~FindReplaceDialog - no regex option at all~~ **DONE** - backend already had real regex support (`build_find_regex`), just unexposed; added a real "Use regular expression" checkbox, threaded through find-next/replace/replace-all
 - ~~BordersShadingDialog - shading combo selection captured but never applied on OK~~ **DONE** - real `set_selection_highlight_color` call
 - ~~BulletsNumberingDialog - collapses both list types to one style stand-in, ignores bullet-char/number-style choice~~ **DONE** - real `ITextPara::SetListType` via new `set_selection_list_type`; bullet-char sub-style is a genuine TOM limitation (flagged in code), number style (Arabic/lc/UC letter) is real and distinguishable
-- BatchDocumentConvertDialog - generic file-picker + typed-extension prompt instead of a real dialog (file list, output folder, format combo, progress)
+- ~~BatchDocumentConvertDialog - generic file-picker + typed-extension prompt instead of a real dialog (file list, output folder, format combo, progress)~~ **DONE (2026-08-20)** - real dialog, see the updated Phase B table entry above
 - ~~ManageBookmarksDialog - read-only message box, no delete/delete-all~~ **DONE**
 - ~~PageReorderDialog - two numeric prompts instead of a real reorderable list~~ **DONE** - real listbox + Move Up/Down, deferred-until-OK (Cancel discards). Building this surfaced 3 more real, serious, pre-existing bugs - see writeup below
 - ~~PageSetupDialog - only margins via common dialog, never actually applied/persisted~~ **PARTIAL** - margins + orientation now genuinely persist to the same `prefs.page_setup_*` keys C# uses, and pre-populate the dialog on reopen; paper-size-as-named-preset and gutter/facing-pages remain unimplemented (no native `PAGESETUPDLGW` equivalent without also parsing `DEVMODEW`) - see writeup below. **Not fully live-verified**: native COMMDLG dialogs resisted the same `WM_COMMAND`-driven automation every hand-rolled dialog in this app accepts; confirmed it opens without crashing, confirmed the persistence math by code review, did not confirm an actual OK-click round-trip live.
 - ~~PluginManagerDialog - install runs synchronously, no progress bar/cancel~~ **DONE** - install now runs on a background thread with a real progress bar + working Cancel; found and fixed a real UI race in the process (see writeup below)
-- ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **PARTIAL** - Voice now has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices enumerated, selecting one inserts the real voice name, not a typo-prone free-text guess); Rate/Volume/Pitch/Silence still use `show_input_dialog` text prompts rather than C#'s sliders - lower-risk gap (any number is valid, unlike a voice name) and `show_input_dialog` is now a real, functional, *visible* dialog (see the WS_VISIBLE fix above), so this remains a polish gap, not a functional one.
+- ~~SapiTagDialog - generic text-input prompts instead of real voice-enumeration + rate/pitch/volume sliders~~ **DONE except Silence (2026-08-20)** - Voice has a real dialog listing all genuinely-installed SAPI voices (live-verified: 320 real voices). Rate/Volume/Pitch/Rate(Absolute)/Pitch(Absolute)/Volume(Relative) now have real `msctls_trackbar32` sliders (`dialogs/sapi_slider.rs`) - building these surfaced 3 real, previously-undiscovered tag-range bugs: Pitch used `absmiddle` with range -100..100 instead of `middle` with -10..10 (same range as Rate/Pitch's own absolute variants); Volume(Relative) used plain `level` (0..100) instead of `relativeLevel` (-100..100), meaning a "reduce volume" tag was silently being encoded as "set volume to X%" instead. Silence remains a `show_input_dialog` text prompt (a duration in ms) - lower-risk gap, any number is valid unlike a voice name, so this is polish not function.
 - ~~ScanDialog - synchronous (blocks UI), no device test, no ADF/timed batch scan, no post-scan preview~~ **DONE** - device enumeration/DPI query/test/scan all moved to background threads (UI thread confirmed responsive with a real scan in flight), real Test Connection (surfaced a real dead-code bug: a working WIA test already existed, just wasn't wired), real DPI capability query, real ADF/Timed loop modes with Cancel, real GDI bitmap preview pane - see writeup below
 - ~~ScannerDiagnosticsDialog - one-shot message box instead of full interactive device grid + mDNS/subnet/camera probing~~ **DONE** - real interactive dialog with native `SysListView32` device/camera grids, real mDNS (`mdns-sd`) + subnet-sweep (`if-addrs` + threaded HTTP probe) discovery, real Save/Remove/Test/Copy URL wired into `preferences_db.rs`; live-verified against real hardware (2 real devices via WIA/eSCL-PnP), found and fixed 2 real bugs (see writeup below)
 - ~~SortLinesDialog - no dialog, sorts whole document (not selection-aware), no case-sensitivity option~~ **DONE** - real dialog with Ascending/Descending + case-sensitivity, selection-aware (sorts just the selected lines if there's a selection, else the whole document like before), live-verified all 4 combinations
 - ~~SplitAndConvertDialog - only 1 of 6 C# split modes (level-1 heading only), no preview, no output folder picker, no progress~~ **DONE** - real dialog with all 6 C# split modes (backed by `scanmaster_core::document_splitter`, already fully ported+tested from an earlier session), real content-derived preview list, real output-folder picker + persistence, real background-threaded write with progress/Cancel. Found and fixed a serious pre-existing bug along the way: `extract_pages()`'s heading detection was a hardcoded stub always returning "not a heading" - see writeup below
-- TableDialog - two sequential generic prompts instead of one combined dialog (minor)
+- ~~TableDialog - two sequential generic prompts instead of one combined dialog (minor)~~ **DONE (2026-08-19)** - real `InsertTableDialog`, see the PRD/parity sweep writeup below
 - ~~UpdateDialog - sequential message boxes, no remind-later/ignore-version persistence, no rendered release notes, no progress bar~~ **DONE** - real dialog with Update Now/Remind Later/Ignore This Version choices (persisted), rendered notes, real progress bar during download - live-verified against the real GitHub releases API (see writeup below)
 - ~~WordCountDialog - hardcodes page count to 1 instead of the real multi-tab page count~~ **DONE**
 
@@ -4122,3 +4124,129 @@ any of today's fixes, real Hunspell dictionary data to visually
 confirm Spell Check's now-fixed Suggestions list actually populates
 with real words, and a real multi-entry .zip/PDF file to drive Zip
 Picker/PDF Progress through their live UI instead of source review.
+
+## Session 2026-08-19/20: Dictionary Lookup rebuild, Equation/Table dialogs, real Batch Convert + SAPI sliders, page-image panel, multi-tab confirmed live, WM_COMMAND spam fix
+
+Closes out the remaining items from the master gap list above (Equation,
+Table, BatchDocumentConvertDialog, most of SapiTagDialog, and the
+page-image-blocked View menu stubs), plus a real Dictionary Lookup
+rebuild and two bugs found live during unrelated verification work.
+
+**Dictionary Lookup (2026-08-19):** real WordNet-backed lookup wired to
+the Lookup button (was previously unconnected), then two further real
+bugs found and fixed in the same feature: a "second word needs two
+tries" root cause (stale combo-box state), and the Definitions box
+showing the whole box selected after every lookup. The first attempt at
+the selection bug (`EM_SETSEL(0,0)` after `WM_SETTEXT`) looked right in
+code review but did not actually fix it - confirmed via a temporary
+in-process debug hook (a `WM_COMMAND` id calling real `SetFocus`/
+`GetFocus` from the app's own thread, since cross-process focus/content
+checks proved unreliable in this sandbox) that the real cause is Win32's
+"a focused EDIT control auto-selects all new text on `WM_SETTEXT`"
+behavior. Real fix: move focus off the Definitions box before setting
+its text, then restore it afterward, sidestepping the OS behavior
+entirely rather than fighting it after the fact. Also added real
+Back/Forward history navigation (direct port of the C# `Stack<string>`
+pattern) and made the Word field an editable combo box with real
+history.
+
+**Insert > Equation, Insert > Table (2026-08-19):** both were literal
+placeholder-text/two-sequential-prompts stubs; both got real dialogs.
+Found and fixed a second Enter-key routing bug in the same pass (same
+family as the earlier `BS_DEFPUSHBUTTON`/`IsDialogMessageW` issues
+already documented above).
+
+**Batch Document Convert, SAPI sliders (2026-08-20):** rebuilt Batch
+Document Convert as a real dialog - `SysListView32` file list (File/
+Status columns), Add Files/Remove/Remove All, output-folder picker
+(persisted to `prefs.batch_doc_output_dir`), 9-format combo, and the
+existing shared `pdf_progress` background-threaded progress dialog
+(fourth reuse of that pattern, after Split/Convert, PDF import, and
+Audio Export) driving the real conversion via `import_document_from_path`
++ `encode_document_bytes_for_split`, disambiguating output filenames
+via `unique_output_path` rather than ever silently overwriting. Built
+real `msctls_trackbar32` sliders for SAPI Rate/Volume/Pitch/Rate
+(Absolute)/Pitch(Absolute)/Volume(Relative) (`dialogs/sapi_slider.rs`),
+which surfaced 3 real, previously-undiscovered tag-range/attribute
+bugs along the way (see the updated master-list entry above for the
+specifics) - the kind of bug that only turns up when you build the real
+UI and have to get the exact XML shape right, not something the old
+text-prompt version could have exposed.
+
+**Page-image panel (2026-08-20):** the last of the View-menu stubs
+blocked "on page-image sidebar, not yet built." Real native `STATIC`/
+`SS_BITMAP` panel next to the editor (matching the C# original's own
+actual design - a single `Image` control toggled by `SetViewMode`, not
+a thumbnail/navigation sidebar, confirmed by reading the C# XAML before
+writing any code). `Page.image_path`/`Document.image_data` already
+existed in `scanmaster-core`'s `dom.rs`, unused until now. New
+`attach_scanned_page_image()` (called from `dialogs::scan`'s
+`on_page_done`) populates them for freshly-scanned pages independent of
+whether the bitmap was also inserted inline. View > Text Only/Image
+Only/Both/Page Sidebar now real; View > Continuous stays a no-op (the
+editor is always continuous, not a gap). Two real bugs found and fixed
+while verifying this live, not just in code review:
+1. Switching to Image Only genuinely shrank the editor to zero width
+   (confirmed via `GetWindowRect`) but its old text stayed visibly on
+   screen regardless of `InvalidateRect`/`UpdateWindow` calls - root
+   cause: the *main frame's own* `WNDCLASSW` had `hbrBackground` at
+   `Default::default()` (a NULL brush), so `WM_ERASEBKGND` had nothing
+   to paint with. Invisible until now because no other pane in this app
+   had ever left frame background exposed by shrinking a control. Fixed
+   by giving the frame a real `COLOR_BTNFACE` brush, matching every
+   dialog in the app already having one.
+2. Belt-and-braces explicit invalidate/update kept alongside fix #1.
+
+**Multi-tab support: confirmed live, not just by stale task markers
+(2026-08-20).** All 5 stages of the multi-tab plan (`document_tab.rs`,
+`TABS`/`ACTIVE_TAB_INDEX`/`TAB_STRIP`/`RICHEDIT_BY_HWND`, real Close Tab,
+per-hwnd UIA resolution) turned out to already be fully implemented from
+an earlier session not covered by this session's own context - re-verified
+rather than re-built: build clean, `cargo test --workspace` 330/330,
+and a live smoke test driving the debug binary directly via `WM_COMMAND`/
+`WM_CHAR` sent straight to its window handles (screenshot/mouse
+automation proved unreliable in this sandbox again - documented
+elsewhere in this file). Confirmed File > New creates a genuinely
+separate tab and that `EnumChildWindows` shows two distinct
+`RICHEDIT50W` child windows (one hidden, one visible) - real per-tab
+RichEdit instances, not one control with content swapped underneath it,
+which was the architectural risk the original plan called out as
+highest-priority to get right.
+
+**Real bug found via that same live-automation session, not from user
+report (2026-08-20): WM_COMMAND console spam on every keystroke.**
+`RICHEDIT50W` is created with no control ID (`richedit_bridge.rs`'s
+`CreateWindowExW` passes `hMenu: None`), and RichEdit - like a plain
+EDIT control - always forwards `EN_CHANGE`/`EN_UPDATE`/`EN_SETFOCUS`/
+`EN_KILLFOCUS` to its parent via `WM_COMMAND` regardless of event mask
+(unlike `EN_SELCHANGE`, which needs `ENM_SELCHANGE` and goes through
+`WM_NOTIFY` instead). The frame's `wndproc` read only `wparam`'s LOWORD
+(the id) and ignored the HIWORD (the notification code), so every one
+of those always-on notifications - control id 0 - fell into
+`handle_command`'s catch-all logging arm, printing
+`[scanmaster-app] unrecognized WM_COMMAND id 0` on every single
+character typed. Fixed by only dispatching to `handle_command` when the
+notification code is 0 (menu) or 1 (accelerator) - the two cases
+`WM_COMMAND` actually means "a command was invoked," per standard Win32
+convention; real menu IDs in this app start at 1000+, so there was never
+a genuine collision risk. Verified live (not just by code review):
+launched the debug binary with stdout redirected to a file, confirmed a
+single `File > New` still logs its real one-line entry immediately
+(proving the redirection pipeline itself works and flushes promptly),
+then injected 3000 keystrokes directly into the editor via `WM_CHAR` and
+confirmed zero bytes of output - previously would have been roughly
+150KB of spam at the old per-character rate.
+
+`cargo build --workspace` clean, `cargo test --workspace` 330/330
+passing throughout. Everything above committed individually.
+
+**Next up**: View > Browse Mode - the largest remaining real gap, a
+distinct screen-reader-style element-navigation feature (single-letter
+H/T/L/Q/G/1-6 navigation, matching NVDA/JAWS browse mode conventions),
+explicitly deferred every time it's come up until now. Also still open:
+View > Formatting Toolbar (small, unrelated - needs a second toolbar),
+SAPI Silence tag (polish, not function), PageSetupDialog's paper-size-
+as-named-preset/gutter/facing-pages (blocked on `DEVMODEW` parsing),
+Dictionary Lookup's AI thesaurus fallback (needs real async AI-provider
+integration), and Help's thin topic set (content-authoring gap - only
+10 `.html` files exist under `help/` - not a code gap).
