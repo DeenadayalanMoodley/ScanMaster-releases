@@ -4348,7 +4348,22 @@ detail on each:
   "blocked on `DEVMODEW` parsing" premise was also wrong - C#'s own
   dialog doesn't use the native common dialog either, it's a fully
   custom window with a hardcoded paper-size table, ported directly. 3
-  new unit tests.
+  new unit tests. **Extended (2026-08-20, user-requested, beyond
+  parity)**: real Units combo (in/mm/cm, re-renders existing values
+  rather than reinterpreting them) and the full ISO 216 A0-A10/B0-B10
+  series alongside Letter/Legal/Custom - 7 more unit tests. Confirmed in
+  the same pass that paper-size selection does NOT reformat/reflow the
+  live document (neither this port nor C# has live pagination tied to
+  margins - page breaks are explicit, not computed) and, separately,
+  that paper width/height were being persisted but never actually
+  consumed by Print/Print Preview either (`printing.rs` derives page
+  geometry from the default printer's own current paper size via
+  `GetDeviceCaps`, not from `prefs.page_setup_width/height`) - flagged
+  as a real, still-open gap, not silently left as dead data. Wiring a
+  custom `DEVMODE` into the print pipeline so a chosen paper size
+  actually drives print/preview output is real, non-trivial Win32 work
+  (`OpenPrinterW`/`GetPrinterW`/`DocumentPropertiesW`) - deliberately
+  not attempted without confirming the user wants that scope.
 - **Help's thin topic set**: assessed and found to already be a false
   gap - `help/` is one directory shared by both the C# and Rust
   builds (confirmed via the real HTML Help table of contents, exactly
