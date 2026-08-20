@@ -1576,13 +1576,13 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_sep(file_menu);
-        let recent_menu = CreatePopupMenu_checked();
-        RECENT_FILES_MENU.with(|cell| *cell.borrow_mut() = Some(recent_menu));
-        append_popup(file_menu, recent_menu, "Recent &Files");
-        append_sep(file_menu);
         append_str(file_menu, ID_FILE_PAGE_SETUP, "Page Set&up");
         append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view");
         append_str(file_menu, ID_FILE_PRINT, "&Print…\tCtrl+P");
+        append_sep(file_menu);
+        let recent_menu = CreatePopupMenu_checked();
+        RECENT_FILES_MENU.with(|cell| *cell.borrow_mut() = Some(recent_menu));
+        append_popup(file_menu, recent_menu, "Recent &Files");
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_EXIT, "E&xit\tAlt+F4");
 
@@ -1898,16 +1898,18 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(review_menu);
         append_str(review_menu, ID_REVIEW_CHECK_HEADING_STRUCTURE, "Check &Heading Structure…");
 
+        // Order matches C#'s MainWindow.xaml menu bar exactly: File, Edit,
+        // View, Insert, Format, Pages, Speech, Scan, Tools, Review, Help.
         let menu_bar = CreateMenu().expect("CreateMenu failed");
         append_popup(menu_bar, file_menu, "&File");
         append_popup(menu_bar, edit_menu, "&Edit");
         append_popup(menu_bar, view_menu, "&View");
-        append_popup(menu_bar, pages_menu, "&Pages");
         append_popup(menu_bar, insert_menu, "&Insert");
         append_popup(menu_bar, format_menu, "F&ormat");
-        append_popup(menu_bar, tools_menu, "&Tools");
+        append_popup(menu_bar, pages_menu, "&Pages");
         append_popup(menu_bar, speech_menu, "Spee&ch");
         append_popup(menu_bar, scan_menu, "Sc&an");
+        append_popup(menu_bar, tools_menu, "&Tools");
         append_popup(menu_bar, review_menu, "&Review");
         append_popup(menu_bar, help_menu, "&Help");
         menu_bar

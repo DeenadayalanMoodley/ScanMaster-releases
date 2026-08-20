@@ -165,8 +165,35 @@ fn load_all_topics() {
             }
         }
     }
-    topics.sort_by(|a, b| a.name.cmp(&b.name));
+    topics.sort_by(|a, b| topic_rank(&a.name).cmp(&topic_rank(&b.name)).then_with(|| a.name.cmp(&b.name)));
     TOPICS.with(|c| *c.borrow_mut() = topics);
+}
+
+/// Reading order for the tree, matching `scan_master.hhc`'s curated TOC -
+/// real bug fixed: this used to be plain alphabetical
+/// (`topics.sort_by(|a, b| a.name.cmp(&b.name))`), which put `ai_features`
+/// before `getting_started` and `system_requirements` before
+/// `speech_navigation` - structurally correct but useless as a guided
+/// reading order for a brand-new user. Any `.html` file not listed here
+/// (a topic added without updating this list) still appears, just sorted
+/// alphabetically after every ranked topic rather than silently dropped.
+const TOPIC_ORDER: &[&str] = &[
+    "index",
+    "getting_started",
+    "formatting",
+    "scanning_ocr",
+    "page_management",
+    "speech_navigation",
+    "comments_and_review",
+    "ai_features",
+    "preferences",
+    "keyboard_manager",
+    "keyboard_shortcuts",
+    "system_requirements",
+];
+
+fn topic_rank(name: &str) -> usize {
+    TOPIC_ORDER.iter().position(|&n| n == name).unwrap_or(usize::MAX)
 }
 
 fn find_help_dir() -> Option<PathBuf> {

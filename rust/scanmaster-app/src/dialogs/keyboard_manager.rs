@@ -551,6 +551,15 @@ fn populate_features(hwnd: HWND) {
                 };
                 let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(WPARAM(0)), Some(LPARAM(&fitem as *const _ as isize)));
             }
+
+            // Real bug fixed: C#'s tree sets `IsExpanded = true` on every
+            // category node (KeyboardManagerDialog.xaml.cs) so all 194
+            // features are visible on open. This port left every category
+            // collapsed by default, so opening the dialog showed only the
+            // ~11 category rows - easy to mistake for "most features are
+            // missing" when they were only ever one un-expanded click away.
+            use windows::Win32::UI::Controls::{TVM_EXPAND, TVE_EXPAND};
+            let _ = SendMessageW(tree, TVM_EXPAND, Some(WPARAM(TVE_EXPAND.0 as usize)), Some(LPARAM(parent)));
         }
     }
 }
