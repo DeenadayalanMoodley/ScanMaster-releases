@@ -2272,7 +2272,7 @@ Dialogs missing entirely (no Rust file, no menu handler beyond a stub):
 Dialogs present but with real, confirmed behavioral gaps vs C#:
 - ~~FontDialog - doesn't pre-populate current selection's font/size/style~~ **DONE** - see dedicated writeup below (also found 2 more real bugs in the same dialog while fixing this)
 - ~~HyperlinkDialog - missing message box on empty URL~~ **DONE**
-- ~~HelpDialog - no search box, thinner topic set than C#'s ~40-topic tree~~ **PARTIAL** - real search box added (filters by topic name OR content), live-verified; also fixed a real use-after-free bug found while building it (see writeup below). Topic-set thinness is a content-authoring gap (only 10 `.html` files exist under `help/`), not a code gap - out of scope for this pass.
+- ~~HelpDialog - no search box, thinner topic set than C#'s ~40-topic tree~~ **DONE (2026-08-20)** - real search box added (filters by topic name OR content), live-verified; also fixed a real use-after-free bug found while building it (see writeup below). The "~40-topic tree" premise was checked and found wrong, not just deprioritized: `D:\Projects\ScanMaster\help\` is a single directory **shared by both the C# and Rust builds** (confirmed via `scan_master.hhc`, the real HTML Help table of contents - exactly 10 entries, matching the 10 real `.html` files exactly, no larger set anywhere). C# was never ahead here - there was no gap to close.
 - ~~DictionaryDialog - no history/back, no AI fallback~~ **PARTIAL** - real history/Back navigation added (direct port of C#'s `Stack<string>`), live-verified; AI fallback deliberately deferred (thesaurus.rs has none either - this needs real async AI-provider network integration, out of scope for this pass)
 - ~~FindReplaceDialog - no regex option at all~~ **DONE** - backend already had real regex support (`build_find_regex`), just unexposed; added a real "Use regular expression" checkbox, threaded through find-next/replace/replace-all
 - ~~BordersShadingDialog - shading combo selection captured but never applied on OK~~ **DONE** - real `set_selection_highlight_color` call
@@ -4330,10 +4330,40 @@ found already correct (matches C#'s own plain-`TextBox` design exactly)
 `cargo build --workspace` clean, `cargo test --workspace` 330/330
 passing.
 
-**Next up**: still open - PageSetupDialog's paper-size-as-named-preset/
-gutter/facing-pages (blocked on `DEVMODEW` parsing), Dictionary
-Lookup's AI thesaurus fallback (needs real async AI-provider
-integration), Help's thin topic set (content-authoring gap - only 10
-`.html` files exist under `help/` - not a code gap), and the
-heading-navigation follow-up flagged above. Everything else from the
-master gap list is now DONE.
+## Final three: Dictionary AI fallback, Page Setup paper-size/gutter, Help topic-set assessment (2026-08-20)
+
+Closed out the whole remaining list from the entry above in one pass -
+see the updated master-list entries and dedicated writeups for full
+detail on each:
+
+- **Dictionary AI fallback**: real, direct port of C#'s `AiThesaurus`/
+  `TryAiFallbackAsync`. The "needs real async AI-provider integration"
+  premise was wrong - `ai_assistant.rs`'s `do_send` already established
+  a synchronous-call precedent for AI requests in this port, reused
+  here unchanged. 5 new unit tests.
+- **Page Setup**: real custom dialog (paper-size preset combo, gutter,
+  facing pages) replacing the native `PAGESETUPDLGW` wrapper. The
+  "blocked on `DEVMODEW` parsing" premise was also wrong - C#'s own
+  dialog doesn't use the native common dialog either, it's a fully
+  custom window with a hardcoded paper-size table, ported directly. 3
+  new unit tests.
+- **Help's thin topic set**: assessed and found to already be a false
+  gap - `help/` is one directory shared by both the C# and Rust
+  builds (confirmed via the real HTML Help table of contents, exactly
+  10 entries matching the 10 real files). No code or content change
+  needed.
+
+Three real, previously-unquestioned "blocked" assessments turned out to
+rest on premises nobody had actually verified against the C# source or
+the shared build layout - worth remembering next time a gap is marked
+blocked rather than done: check the premise first, not just the
+Rust-side symptom.
+
+`cargo build --workspace` clean, `cargo test --workspace` 338/338
+passing throughout.
+
+**What's left**: only the heading-navigation follow-up flagged above
+(inconclusive live-test finding, needs a check with real authored
+content) and the standing "needs real NVDA" caveat that applies to
+every UIA-adjacent feature in this codebase. The master gap list from
+the original parity audit is otherwise fully closed.
