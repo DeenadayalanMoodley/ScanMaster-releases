@@ -12,21 +12,37 @@ table { border-collapse: collapse; width: 100%; margin-bottom: 16px; }
 td, th { border: 1px solid #ccc; padding: 6px 10px; text-align: left; }
 th { background: #f0f0f0; font-weight: bold; }
 tr:nth-child(even) { background: #fafafa; }
+.tip { background: #eef5ff; border-left: 4px solid #2c5aa0; padding: 8px 12px; margin: 12px 0; }
+em.none { color: #777; font-style: italic; }
 </style>
 </head>
 <body>
 <h1>Keyboard Shortcuts Reference</h1>
-<p>All shortcuts can be reassigned in <strong>Tools &rsaquo; Keyboard Manager</strong>.
-The defaults are listed here.</p>
+<p>Every command in Scan Master is a named <em>feature</em> (shown here in
+<code>category.name</code> form) with a default key chord. Any of them can be
+reassigned in <strong>Tools &rsaquo; Keyboard Manager…</strong>
+(<kbd>Ctrl+Alt+K</kbd>) — see <a href="keyboard_manager.html">Keyboard Manager
+and Profiles</a>. The tables below list the defaults. A command with no
+default chord is reached from its menu, or you can give it one yourself in
+the Keyboard Manager.</p>
+<div class="tip">Not every command listed here has a default key — many are
+reachable only from the menus unless you assign a shortcut. That's normal:
+the Keyboard Manager exists precisely so you can promote the commands you use
+most to a key of your choosing.</div>
 
 <h2>File</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>New document (new tab)</td><td><kbd>Ctrl+N</kbd></td></tr>
   <tr><td>Open document</td><td><kbd>Ctrl+O</kbd></td></tr>
+  <tr><td>Close tab</td><td><kbd>Ctrl+W</kbd></td></tr>
   <tr><td>Save</td><td><kbd>Ctrl+S</kbd></td></tr>
   <tr><td>Save As</td><td><kbd>F12</kbd></td></tr>
-  <tr><td>Close tab</td><td><kbd>Ctrl+W</kbd></td></tr>
+  <tr><td>Export As</td><td><em class="none">none</em></td></tr>
+  <tr><td>Batch Document Convert…</td><td><em class="none">none</em></td></tr>
+  <tr><td>Split and Convert…</td><td><em class="none">none</em></td></tr>
+  <tr><td>Page Setup…</td><td><em class="none">none</em></td></tr>
+  <tr><td>Print Preview…</td><td><em class="none">none</em></td></tr>
   <tr><td>Print</td><td><kbd>Ctrl+P</kbd></td></tr>
   <tr><td>Exit</td><td><kbd>Alt+F4</kbd></td></tr>
 </table>
@@ -39,10 +55,40 @@ The defaults are listed here.</p>
   <tr><td>Cut</td><td><kbd>Ctrl+X</kbd></td></tr>
   <tr><td>Copy</td><td><kbd>Ctrl+C</kbd></td></tr>
   <tr><td>Paste</td><td><kbd>Ctrl+V</kbd></td></tr>
+  <tr><td>Paste Plain Text</td><td><kbd>Ctrl+Shift+V</kbd></td></tr>
+  <tr><td>Paste Special…</td><td><em class="none">none</em></td></tr>
   <tr><td>Select All</td><td><kbd>Ctrl+A</kbd></td></tr>
+  <tr><td>Select Current / Previous / Next Page, Page Range, All Pages, Marked</td><td><em class="none">none — Edit &rsaquo; Selection submenu</em></td></tr>
   <tr><td>Find</td><td><kbd>Ctrl+F</kbd></td></tr>
-  <tr><td>Find &amp; Replace</td><td><kbd>Ctrl+H</kbd></td></tr>
+  <tr><td>Find and Replace</td><td><kbd>Ctrl+H</kbd></td></tr>
   <tr><td>Go to Page</td><td><kbd>Ctrl+G</kbd></td></tr>
+  <tr><td>Go to Line…</td><td><em class="none">none</em></td></tr>
+</table>
+
+<h2>View</h2>
+<table>
+  <tr><th>Action</th><th>Shortcut</th></tr>
+  <tr><td>Next panel (menu, toolbar, status bar, editor)</td><td><kbd>F6</kbd></td></tr>
+  <tr><td>Previous panel</td><td><kbd>Shift+F6</kbd></td></tr>
+  <tr><td>Zoom In</td><td><kbd>Ctrl++</kbd></td></tr>
+  <tr><td>Zoom Out</td><td><kbd>Ctrl+-</kbd></td></tr>
+  <tr><td>Reset Zoom</td><td><kbd>Ctrl+0</kbd></td></tr>
+  <tr><td>Next document tab</td><td><kbd>Ctrl+Tab</kbd></td></tr>
+  <tr><td>Previous document tab</td><td><kbd>Ctrl+Shift+Tab</kbd></td></tr>
+  <tr><td>Toggle Styles pane</td><td><kbd>Ctrl+Alt+Shift+S</kbd></td></tr>
+  <tr><td>Toggle Browse Mode</td><td><kbd>Ctrl+Shift+`</kbd></td></tr>
+  <tr><td>Toggle Standard/Formatting toolbar, Status bar, Page sidebar, Navigation panel, view modes, Accessibility templates</td><td><em class="none">none — View menu</em></td></tr>
+</table>
+
+<h2>Insert</h2>
+<table>
+  <tr><th>Action</th><th>Shortcut</th></tr>
+  <tr><td>Hyperlink…</td><td><kbd>Ctrl+K</kbd></td></tr>
+  <tr><td>Page Break</td><td><kbd>Ctrl+Enter</kbd></td></tr>
+  <tr><td>Image…, Table…, Symbol…, Equation…, Insert Object…</td><td><em class="none">none — Insert menu</em></td></tr>
+  <tr><td>Footnote, Endnote</td><td><em class="none">none — Insert menu</em></td></tr>
+  <tr><td>Header and Footer…, Date and Time…, Table of Contents…</td><td><em class="none">none — Insert menu</em></td></tr>
+  <tr><td>Insert / Next / Previous / Manage Bookmarks</td><td><em class="none">none — Insert &rsaquo; Bookmark submenu</em></td></tr>
 </table>
 
 <h2>Format</h2>
@@ -52,51 +98,34 @@ The defaults are listed here.</p>
   <tr><td>Italic</td><td><kbd>Ctrl+I</kbd></td></tr>
   <tr><td>Underline</td><td><kbd>Ctrl+U</kbd></td></tr>
   <tr><td>Strikethrough</td><td><kbd>Ctrl+Shift+K</kbd></td></tr>
-  <tr><td>Font…</td><td><kbd>Ctrl+D</kbd></td></tr>
-  <tr><td>Paragraph…</td><td><kbd>Ctrl+Shift+P</kbd></td></tr>
-  <tr><td>Align Left</td><td><kbd>Ctrl+L</kbd></td></tr>
-  <tr><td>Align Centre</td><td><kbd>Ctrl+E</kbd></td></tr>
-  <tr><td>Align Right</td><td><kbd>Ctrl+R</kbd></td></tr>
-  <tr><td>Justify</td><td><kbd>Ctrl+J</kbd></td></tr>
-  <tr><td>Bulleted List</td><td><kbd>Ctrl+Shift+L</kbd></td></tr>
-  <tr><td>Numbered List</td><td><kbd>Ctrl+Shift+N</kbd></td></tr>
-  <tr><td>Increase Indent</td><td><kbd>Ctrl+M</kbd></td></tr>
-  <tr><td>Decrease Indent</td><td><kbd>Ctrl+Shift+M</kbd></td></tr>
-  <tr><td>Apply Style (focus picker)</td><td><kbd>Ctrl+Shift+S</kbd></td></tr>
-  <tr><td>Heading 1–6</td><td><kbd>Ctrl+Alt+1</kbd> … <kbd>Ctrl+Alt+6</kbd></td></tr>
+  <tr><td>Superscript</td><td><kbd>Ctrl+Shift+=</kbd></td></tr>
+  <tr><td>Subscript</td><td><kbd>Ctrl+=</kbd></td></tr>
+  <tr><td>Toggle Case (cycles UPPER/lower/Title)</td><td><kbd>Shift+F3</kbd></td></tr>
+  <tr><td>UPPERCASE / lowercase / Title Case / Sentence case</td><td><em class="none">none — Format &rsaquo; Change Case</em></td></tr>
+  <tr><td>Text Colour…, Highlight…, Borders and Shading…, Tabs…, Language…</td><td><em class="none">none — Format menu</em></td></tr>
+  <tr><td>Describe Image with AI…</td><td><em class="none">none — Format menu</em></td></tr>
+  <tr><td>Font…, Paragraph…, Bullets and Numbering…, Styles…</td><td><em class="none">none — Format menu</em></td></tr>
+  <tr><td>Apply Style (focus the style picker)</td><td><kbd>Ctrl+Shift+S</kbd></td></tr>
   <tr><td>Normal style</td><td><kbd>Ctrl+Alt+0</kbd></td></tr>
-  <tr><td>Zoom In</td><td><kbd>Ctrl++</kbd></td></tr>
-  <tr><td>Zoom Out</td><td><kbd>Ctrl+-</kbd></td></tr>
-  <tr><td>Reset Zoom</td><td><kbd>Ctrl+0</kbd></td></tr>
-</table>
-
-<h2>Insert</h2>
-<table>
-  <tr><th>Action</th><th>Shortcut</th></tr>
-  <tr><td>Table…</td><td><kbd>Ctrl+T</kbd></td></tr>
-  <tr><td>Hyperlink…</td><td><kbd>Ctrl+K</kbd></td></tr>
-  <tr><td>Image…</td><td><kbd>Ctrl+Shift+I</kbd></td></tr>
-  <tr><td>Footnote…</td><td><kbd>Ctrl+Alt+F</kbd></td></tr>
-  <tr><td>Endnote…</td><td><kbd>Ctrl+Alt+E</kbd></td></tr>
-  <tr><td>Symbol…</td><td><kbd>Ctrl+Shift+Y</kbd></td></tr>
+  <tr><td>Heading 1–6</td><td><kbd>Ctrl+Alt+1</kbd> … <kbd>Ctrl+Alt+6</kbd></td></tr>
 </table>
 
 <h2>Pages</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
-  <tr><td>Next page</td><td><kbd>Ctrl+PgDn</kbd></td></tr>
-  <tr><td>Previous page</td><td><kbd>Ctrl+PgUp</kbd></td></tr>
-  <tr><td>First page</td><td><kbd>Alt+PgUp</kbd></td></tr>
-  <tr><td>Last page</td><td><kbd>Alt+PgDn</kbd></td></tr>
+  <tr><td>Next page</td><td><kbd>Ctrl+Page Down</kbd></td></tr>
+  <tr><td>Previous page</td><td><kbd>Ctrl+Page Up</kbd></td></tr>
+  <tr><td>First page</td><td><kbd>Alt+Page Up</kbd></td></tr>
+  <tr><td>Last page</td><td><kbd>Alt+Page Down</kbd></td></tr>
   <tr><td>Go to page…</td><td><kbd>Ctrl+G</kbd></td></tr>
+  <tr><td>Set page marker</td><td><kbd>Ctrl+M</kbd></td></tr>
   <tr><td>Move page up</td><td><kbd>Ctrl+Shift+Up</kbd></td></tr>
   <tr><td>Move page down</td><td><kbd>Ctrl+Shift+Down</kbd></td></tr>
-  <tr><td>Delete page</td><td><kbd>Ctrl+Shift+Delete</kbd></td></tr>
+  <tr><td>Insert page after/before, Copy page, Delete page, Reorder pages…</td><td><em class="none">none — Pages menu</em></td></tr>
 </table>
 
 <h2>Heading navigation</h2>
-<p>Direct keyboard chords work in normal edit mode. Also exposed as
-<strong>Pages &rsaquo; Navigate by Heading</strong>.</p>
+<p>Also exposed as <strong>Pages &rsaquo; Navigate by Heading</strong>.</p>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>Next heading at level 1–6</td><td><kbd>Alt+1</kbd> … <kbd>Alt+6</kbd></td></tr>
@@ -106,8 +135,9 @@ The defaults are listed here.</p>
 <h2>Browse mode</h2>
 <p>Toggle with <kbd>Ctrl+Shift+`</kbd> or <strong>View &rsaquo; Browse Mode</strong>.
 While on, the active editor is read-only and bare letter keys navigate elements;
-the status bar live region announces entry and exit. Add <kbd>Shift</kbd> to any
-letter to jump backward.</p>
+a live announcement confirms entry, exit, and each jump. Add <kbd>Shift</kbd>
+to any letter to jump backward. Any <kbd>Ctrl</kbd>/<kbd>Alt</kbd> chord (including
+editing shortcuts) still passes through untouched.</p>
 <table>
   <tr><th>Key</th><th>Element</th></tr>
   <tr><td><kbd>H</kbd></td><td>Next heading (any level)</td></tr>
@@ -118,42 +148,54 @@ letter to jump backward.</p>
   <tr><td><kbd>G</kbd></td><td>Next graphic (image)</td></tr>
 </table>
 
-<h2>Review</h2>
-<table>
-  <tr><th>Action</th><th>Shortcut</th></tr>
-  <tr><td>Insert comment</td><td><kbd>Ctrl+Alt+M</kbd></td></tr>
-  <tr><td>Next comment</td><td>(menu)</td></tr>
-  <tr><td>Previous comment</td><td>(menu)</td></tr>
-  <tr><td>Manage comments…</td><td>(menu)</td></tr>
-  <tr><td>Check Heading Structure…</td><td>(menu)</td></tr>
-</table>
-
 <h2>Speech</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
-  <tr><td>Read all</td><td><kbd>Ctrl+F5</kbd></td></tr>
-  <tr><td>Read from cursor</td><td><kbd>F5</kbd></td></tr>
-  <tr><td>Stop speech</td><td><kbd>Escape</kbd></td></tr>
+  <tr><td>Read all</td><td><kbd>Ctrl+F2</kbd></td></tr>
+  <tr><td>Read from cursor</td><td><kbd>F2</kbd></td></tr>
   <tr><td>Pause / Resume</td><td><kbd>F3</kbd></td></tr>
-  <tr><td>Speech Settings…</td><td><kbd>Ctrl+Shift+Alt+S</kbd></td></tr>
+  <tr><td>Stop</td><td><kbd>F4</kbd> or <kbd>Escape</kbd></td></tr>
+  <tr><td>Read word</td><td><kbd>Ctrl+F6</kbd></td></tr>
+  <tr><td>Read line</td><td><kbd>Ctrl+F7</kbd></td></tr>
+  <tr><td>Previous / Next character</td><td><kbd>Alt+Left</kbd> / <kbd>Alt+Right</kbd></td></tr>
+  <tr><td>Increase / Decrease pitch</td><td><kbd>Ctrl+Alt+]</kbd> / <kbd>Ctrl+Alt+[</kbd></td></tr>
+  <tr><td>Increase / Decrease rate</td><td><em class="none">none by default</em></td></tr>
+  <tr><td>Read current/previous/next word, line, sentence, paragraph, page</td><td><em class="none">none — Speech &rsaquo; Navigate submenu</em></td></tr>
+  <tr><td>Speech Settings…</td><td><em class="none">none — Speech menu</em></td></tr>
+  <tr><td>Save book as audio…, Batch Convert to Audio…</td><td><em class="none">none — Speech menu</em></td></tr>
 </table>
 
-<h2>Tools and Navigation</h2>
+<h2>Scan</h2>
 <table>
   <tr><th>Action</th><th>Shortcut</th></tr>
-  <tr><td>Spell Check</td><td><kbd>F7</kbd></td></tr>
-  <tr><td>Word Count</td><td><kbd>Ctrl+Shift+W</kbd></td></tr>
-  <tr><td>Dictionary Lookup / Thesaurus (with AI fallback when WordNet is empty)</td><td><kbd>Ctrl+Shift+D</kbd></td></tr>
+  <tr><td>Scan Document…</td><td><kbd>Ctrl+Shift+Q</kbd></td></tr>
+  <tr><td>Capture from Camera…</td><td><kbd>Ctrl+Shift+C</kbd></td></tr>
+  <tr><td>OCR current page</td><td><em class="none">none by default</em></td></tr>
+  <tr><td>Scan Only, Scan and Recognize, Recognize Pages, Scan Before/After/at Beginning/at End, Manage OCR Languages…</td><td><em class="none">none — Scan menu</em></td></tr>
+</table>
+
+<h2>Tools</h2>
+<table>
+  <tr><th>Action</th><th>Shortcut</th></tr>
+  <tr><td>Spelling…</td><td><kbd>F7</kbd></td></tr>
+  <tr><td>Dictionary Lookup / Thesaurus…</td><td><kbd>Ctrl+Shift+D</kbd></td></tr>
   <tr><td>Add autocorrect entry for word at caret</td><td><kbd>Ctrl+Space</kbd></td></tr>
-  <tr><td>Preferences…</td><td><kbd>Ctrl+,</kbd></td></tr>
   <tr><td>Keyboard Manager…</td><td><kbd>Ctrl+Alt+K</kbd></td></tr>
-  <tr><td>Scan Document</td><td><kbd>Ctrl+Shift+Q</kbd></td></tr>
-  <tr><td>Scan with Camera</td><td><kbd>Ctrl+Shift+C</kbd></td></tr>
-  <tr><td>Next panel</td><td><kbd>F6</kbd></td></tr>
-  <tr><td>Previous panel</td><td><kbd>Shift+F6</kbd></td></tr>
-  <tr><td>Next tab</td><td><kbd>Ctrl+Tab</kbd></td></tr>
-  <tr><td>Previous tab</td><td><kbd>Ctrl+Shift+Tab</kbd></td></tr>
+  <tr><td>Grammar…, Word Count…, Autocorrect…, Manage Clips…, AI Assistant…, Plugin Manager…, Preferences…</td><td><em class="none">none — Tools menu</em></td></tr>
+</table>
+
+<h2>Review</h2>
+<table>
+  <tr><th>Action</th><th>Shortcut</th></tr>
+  <tr><td>Insert Comment…</td><td><kbd>Ctrl+Alt+M</kbd></td></tr>
+  <tr><td>Next Comment, Previous Comment, Manage Comments…, Check Heading Structure…</td><td><em class="none">none — Review menu</em></td></tr>
+</table>
+
+<h2>Help</h2>
+<table>
+  <tr><th>Action</th><th>Shortcut</th></tr>
   <tr><td>User Manual</td><td><kbd>F1</kbd></td></tr>
+  <tr><td>Quick Start Guide, Keyboard Shortcuts…, Release Notes…, Check for updates…, About ScanMaster…</td><td><em class="none">none — Help menu</em></td></tr>
 </table>
 
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">

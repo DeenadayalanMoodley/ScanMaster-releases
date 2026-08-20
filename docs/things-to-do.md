@@ -4481,3 +4481,90 @@ mocked one.
 
 `cargo build --workspace` clean (no warnings in any touched file),
 `cargo test --workspace` 350/350 passing.
+
+## Shared help content overhaul + About dialog cleanup (2026-08-20)
+
+User-flagged: "update the help to incorporate all the features of
+scanmaster" and "the about dialog take the text from the C# and we do
+not need to say that this is a rust port... the copyright should be
+'Deenadayalan Moodley'".
+
+**About dialog** (`dialogs/about.rs`): version/tagline/copyright text
+replaced to match C#'s own `ShowAbout()` wording exactly (`MainWindow.
+xaml.cs` - "Accessible word processor for Windows." /
+"Copyright © 2026 Deenadayalan Moodley.") in place of the old "(Rust
+rewrite)" tagline and a stale "DeenadayalanMoodley" copyright. Live-verified via
+`WM_COMMAND`-triggered `ID_HELP_ABOUT` + `EnumChildWindows`/
+`GetWindowText` on control 3401 against the real compiled binary - the
+text renders exactly as written, no "Rust" mention anywhere in it.
+
+**Shared `help/` directory**: discovered mid-task that this only feeds
+the *Rust* build's in-app Help dialog (`dialogs/help.rs` scans the
+directory for `.html` files at runtime) and a standalone CHM project
+(`scan_master.hhc`/`.hhp`) - the **C# build has its own, separate,
+already-comprehensive 78-topic hardcoded help system**
+(`HelpDialog.xaml.cs`'s `Content_*()` FlowDocument builders), untouched
+by this session and not in need of this pass. The shared HTML topics
+were real gaps by comparison: last touched a long way back (`index.
+html` still said "Version V2.18.1"), thin on anything shipped since,
+and contained several outright wrong shortcuts inherited from old
+copy-paste rather than the real defaults.
+
+- Cross-checked every shortcut claim in the shared help against the
+  real source of truth - the C# `KeyboardManager.cs` `FeatureRegistry.
+  All` default-chord table (194 entries) and `MainWindow.xaml`'s
+  `Window.InputBindings` - rather than trusting the existing help text.
+  Found and fixed real errors: Save As was documented as
+  `Ctrl+Shift+S` (that's actually Save *As* only via `F12`; `Ctrl+
+  Shift+S` is unrelated - Apply Style focus), Read All/Read from
+  Cursor were documented as `Ctrl+F5`/`F5` (really `Ctrl+F2`/`F2`,
+  with `F4`/`Escape` to stop - the old text didn't even mention `F4`),
+  First/Last Page were documented as `Ctrl+Home`/`Ctrl+End` (there is
+  no such binding - it's `Alt+Page Up`/`Alt+Page Down`), and the
+  keyboard shortcuts reference table listed a full page of shortcuts
+  for Table/Image/Footnote/Endnote/Symbol/Font/Paragraph/Bullets/
+  alignment/indent that don't exist as defaults at all - the whole
+  table was rewritten from the real registry, correctly marking
+  shortcut-less commands as menu-only instead of inventing chords for
+  them.
+- `keyboard_shortcuts.html` rewritten section-by-section from the real
+  registry with a File/Edit/View/Insert/Format/Pages/heading-nav/
+  browse-mode/Speech/Scan/Tools/Review/Help layout matching the real
+  menu bar, instead of the old five-menu subset.
+- Two new topic pages, since neither existed before: `ai_features.
+  html` (AI Assistant, post-OCR proofread/layout/describe-images and
+  how their defaults are configured, AI-assisted dictionary/thesaurus
+  fallback, AI Vision OCR, privacy notes) and `comments_and_review.
+  html` (Insert/Next/Previous/Manage Comments, Check Heading
+  Structure). Both added to `scan_master.hhc`/`.hhp` alongside the
+  existing pages; the Rust Help dialog needed no code change since it
+  already scans the directory rather than using a hardcoded list.
+- `formatting.html` extended with everything from the Insert and
+  Format menus that was previously undocumented: symbols/equations/
+  objects, header/footer, table of contents, bookmarks, text colour/
+  highlight/change-case/borders-shading/tabs/language, spelling/
+  grammar/dictionary/word-count/sort-lines, and Clips - plus a link out
+  to the new Comments and AI Features pages.
+- `scanning_ocr.html` extended with the rest of the Scan menu (Scan
+  Only, Scan and Recognize, Recognize Pages, the four before/after/
+  begin/end scan-position variants), Batch Document Convert and Split
+  and Convert, cloud OCR engines and AI Vision OCR, and the PDF
+  import dialog's AI assistance checkboxes (this session's earlier PDF
+  Import AI parity work) - plus fixed the menu item's real name
+  ("Capture from Camera", not "Scan with Camera").
+- `page_management.html` gained Select Page Range/Current/Previous/
+  Next/All/Marked, the page-marker shortcut, and a link to Browse
+  Mode; `speech_navigation.html` gained a real Browse Mode section
+  (previously undocumented in this file even though it has its own
+  entry in the shortcuts reference) and a SAPI Tags mention;
+  `preferences.html` gained an Accessibility Template note.
+- `index.html` rewritten: dropped the stale hardcoded version number
+  (about-dialog `env!("CARGO_PKG_VERSION")` is the one live source of
+  truth now, and this file is shared across two builds with different
+  version schemes anyway), fixed the "five things to remember" list's
+  same `Ctrl+F5` error, and added the two new topics plus AI/audiobook
+  mentions to the intro paragraph and guide list.
+
+`cargo build --workspace` clean, `cargo test --workspace` unaffected
+(no Rust logic changed besides the About dialog's static strings) -
+350/350 still passing.

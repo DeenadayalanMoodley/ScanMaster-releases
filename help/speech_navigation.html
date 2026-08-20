@@ -126,6 +126,30 @@ is missing, only WAV will work; ask whoever installed Scan Master to add it (it 
       <kbd>Space</kbd> to press one, and <kbd>Escape</kbd> to return to the editor.</li>
 </ul>
 
+<h2>Browse mode — jump between elements with one letter</h2>
+<p>Turn on <strong>View &rsaquo; Browse Mode</strong> (<kbd>Ctrl+Shift+`</kbd>) for
+screen-reader-style navigation: the document becomes read-only and single letters jump you
+straight to the next element of that kind, so you never have to arrow through a whole page to
+find the next table or image.</p>
+<table>
+  <tr><th>Key</th><th>Jumps to</th></tr>
+  <tr><td><kbd>H</kbd></td><td>Next heading (any level)</td></tr>
+  <tr><td><kbd>1</kbd>–<kbd>6</kbd></td><td>Next heading at that level</td></tr>
+  <tr><td><kbd>T</kbd></td><td>Next table</td></tr>
+  <tr><td><kbd>L</kbd></td><td>Next list</td></tr>
+  <tr><td><kbd>Q</kbd></td><td>Next quote</td></tr>
+  <tr><td><kbd>G</kbd></td><td>Next graphic (image)</td></tr>
+</table>
+<p>Add <kbd>Shift</kbd> to any of these to jump backward instead. Any key combination with
+<kbd>Ctrl</kbd> or <kbd>Alt</kbd> — including <kbd>Ctrl+C</kbd> to copy — still works normally
+while browse mode is on. Press <kbd>Ctrl+Shift+`</kbd> again to turn it off and resume editing.</p>
+
+<h2>SAPI tags — control how a passage is spoken</h2>
+<p>For fine control over one specific passage, <strong>Speech &rsaquo; SAPI Tags</strong> lets you
+insert markers that change voice, rate, pitch, add a pause, or add emphasis for the text that
+follows, without changing your overall speech settings. Each marker is invisible in the printed
+document but is honoured only by the SAPI 5 engine when reading aloud.</p>
+
 <h2>Works with your screen reader</h2>
 <p>Scan Master works with Narrator, NVDA, and JAWS. The editor reports headings, lets the screen reader
 move character by character, and follows the cursor, so you always know where you are.</p>

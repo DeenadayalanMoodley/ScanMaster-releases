@@ -124,7 +124,7 @@ fn create_about_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
 
     // Version line
     let version_text = format!(
-        "Version {} (Rust rewrite)\r\n\r\nAn accessible document scanning and editing application.\r\nCopyright (c) 2026 DeenadayalanMoodley",
+        "Version {}\r\n\r\nAccessible word processor for Windows.\r\nCopyright \u{00A9} 2026 Deenadayalan Moodley.",
         env!("CARGO_PKG_VERSION")
     );
     framework::control(

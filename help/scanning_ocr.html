@@ -40,23 +40,59 @@ sheet click <strong>Scan Next Page</strong>, and <strong>Done</strong> when fini
 
 <h2>Capture from a camera</h2>
 <ol>
-  <li>Choose <strong>Scan &rsaquo; Scan with Camera</strong> (<kbd>Ctrl+Shift+C</kbd>).</li>
+  <li>Choose <strong>Scan &rsaquo; Capture from Camera…</strong> (<kbd>Ctrl+Shift+C</kbd>).</li>
   <li>Pick your camera and aim it at the page.</li>
   <li>Click <strong>Capture</strong>, then <strong>Insert</strong>. The image is read by OCR and added as a new page.</li>
 </ol>
 
+<h2>More ways to scan</h2>
+<p>The <strong>Scan</strong> menu has several shortcuts to the same underlying scan-and-OCR pipeline
+for particular situations:</p>
+<ul>
+  <li><strong>Scan Only…</strong> — scan a page as an image without running OCR on it.</li>
+  <li><strong>Scan and Recognize…</strong> — scan and OCR in one step (the same as the main Scan
+      Document command).</li>
+  <li><strong>Recognize Pages…</strong> — run OCR on pages already in your document that were
+      scanned as image-only.</li>
+  <li><strong>Scan Before Current Page</strong> / <strong>Scan After Current Page</strong> /
+      <strong>Scan at Beginning</strong> / <strong>Scan at End</strong> — control exactly where the
+      new scanned page lands, instead of always at the end.</li>
+</ul>
+
 <h2>Choosing the OCR engine</h2>
 <p>You can pick which engine reads your scans in <strong>Tools &rsaquo; Preferences &rsaquo; OCR</strong>:</p>
 <ul>
-  <li><strong>Tesseract</strong> (default) — supports 100+ languages; manage language packs on the OCR tab.</li>
+  <li><strong>Tesseract</strong> (default) — supports 100+ languages; manage language packs from
+      <strong>Preferences &rsaquo; OCR &rsaquo; Manage Language Packs…</strong> or
+      <strong>Scan &rsaquo; Manage OCR Languages…</strong>.</li>
   <li><strong>Windows OCR</strong> — built into Windows; uses the languages installed in Windows.</li>
   <li><strong>PaddleOCR</strong> — optional; stronger on some Asian scripts and handwriting. Its models download the first time you use it.</li>
+  <li><strong>Cloud OCR engines</strong> — Mistral OCR, Mathpix, Datalab, Doctly, and Tensorlake —
+      each needs its own API key, entered on the <strong>Cloud OCR</strong> tab in Preferences.</li>
+  <li><strong>AI Vision OCR</strong> — reuses your configured AI provider and a vision-capable model
+      to read a page. Slower and less precise on layout than the engines above, but handles messy
+      handwriting and unusual scripts well. See <a href="ai_features.html">AI Features</a>.</li>
+</ul>
+
+<h2>Batch converting many files</h2>
+<ul>
+  <li><strong>File &rsaquo; Batch Document Convert…</strong> — convert a whole folder of files
+      from one format to another (for example, a folder of Word documents to EPUB) without opening
+      each one by hand. Add the files, choose the output format and folder, and click Convert.</li>
+  <li><strong>File &rsaquo; Split and Convert…</strong> — split one large document into several
+      smaller files at a heading level you choose (for example, one file per chapter), converting
+      each piece to your chosen output format at the same time.</li>
 </ul>
 
 <h2>Open a PDF</h2>
 <ol>
   <li>Choose <strong>File &rsaquo; Open</strong> and select the PDF.</li>
-  <li>If the PDF already contains text, Scan Master extracts it. If it is a scanned/picture PDF, choose to run OCR when prompted.</li>
+  <li>If the PDF already contains text, Scan Master extracts it directly — no OCR needed.</li>
+  <li>If it is a scanned/picture PDF, the <strong>Import PDF</strong> dialog appears: choose the
+      import method, OCR language, and DPI, then optionally tick any of the three
+      <strong>AI assistance</strong> checkboxes (proofread, preserve exact layout, describe
+      embedded images) to have AI clean up and structure the OCR result — see
+      <a href="ai_features.html">AI Features</a> for what each one does.</li>
 </ol>
 
 <h2>OCR diagnostics and privacy</h2>
