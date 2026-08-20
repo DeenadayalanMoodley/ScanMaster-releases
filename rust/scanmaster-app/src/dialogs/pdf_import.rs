@@ -10,15 +10,26 @@
 //! reached.
 //!
 //! Mirrors `ScanMaster.App/Dialogs/PdfImportDialog.xaml.cs` in shape (page
-//! info line, method choice, language, DPI, Import button) with two real,
-//! deliberate scope cuts vs the C# original, both flagged rather than
-//! hidden:
+//! info line, method choice, language, DPI, AI assistance group, Import
+//! button).
+//!
+//! **Real gap closed (2026-08-20, user-confirmed: "the AI features is not
+//! in that dialog... it is not a true reflection from the C# port")**: the
+//! "AI assistance" group (Proofread with AI / Preserve exact layout /
+//! Describe embedded images, `PdfImportDialog.xaml` ~92-109) was
+//! previously entirely absent - not a deliberate cut, a real, unflagged
+//! gap. Now backed by a real port of `OcrProofreader.cs`
+//! (`crate::ocr_proofreader`), run per-page on the OCR path only (matching
+//! that module's own "optional AI step that runs after OCR" framing - the
+//! fast text-extraction path has no OCR errors to fix and is left alone,
+//! same scope line C#'s `OcrProofreader` doc comment implies).
+//!
+//! Two real, deliberate scope cuts remain vs the C# original, both
+//! flagged rather than hidden:
 //!   - No cloud OCR engines (Mistral/Mathpix/Datalab/Doctly/Tensorlake) -
 //!     those don't exist anywhere in this Rust port yet (tracked separately
 //!     in `docs/things-to-do.md` Phase C, Cloud OCR). Only the three local
 //!     engines already real in this codebase are offered.
-//!   - No AI-proofread/preserve-layout/describe-images checkboxes - same
-//!     reason, no AI-OCR-review pipeline exists in this port yet.
 //!   - No "append to current document" option - multi-tab architecture
 //!     means every opened file already gets its own tab; C#'s
 //!     single-document model needed that choice, this one doesn't.
@@ -55,6 +66,11 @@ pub(crate) const PDF_ID_DPI_COMBO: i32 = 6104;
 pub(crate) const PDF_ID_STATUS: i32 = 6105;
 pub(crate) const PDF_ID_IMPORT_BTN: i32 = 6106;
 pub(crate) const PDF_ID_CANCEL_BTN: i32 = 2;
+pub(crate) const PDF_ID_AI_GROUP: i32 = 6107;
+pub(crate) const PDF_ID_AI_PROOFREAD_CHECK: i32 = 6108;
+pub(crate) const PDF_ID_AI_LAYOUT_CHECK: i32 = 6109;
+pub(crate) const PDF_ID_AI_DESCRIBE_CHECK: i32 = 6110;
+pub(crate) const PDF_ID_AI_HINT: i32 = 6111;
 
 /// Custom message the background import thread posts back to THIS dialog
 /// window (distinct from `crate::WM_APP_PDF_IMPORT_DONE`, which is posted
@@ -123,7 +139,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 460, 300,
+                CW_USEDEFAULT, CW_USEDEFAULT, 460, 400,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(pdf import) failed")
@@ -178,10 +194,46 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     }
     set_combo_sel(hwnd, PDF_ID_DPI_COMBO, 1); // 300
 
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 120, 420, 36, PDF_ID_STATUS);
+    // AI assistance group - real gap closed, direct port of C#'s
+    // "AI assistance" GroupBox (`PdfImportDialog.xaml` ~92-109). Applies
+    // to the OCR path only (see this module's own doc comment for why) -
+    // still shown regardless of the currently-selected method, matching
+    // C#'s own always-visible placement (the method combo can be changed
+    // after these are set without losing the choice).
+    framework::control(hwnd, instance, &button_class, "AI assistance", framework::GROUPBOX_STYLE, 12, 116, 420, 130, PDF_ID_AI_GROUP);
+    let proofread_check = framework::control(hwnd, instance, &button_class, "&Proofread with AI", framework::CHECKBOX_STYLE, 24, 136, 200, 20, PDF_ID_AI_PROOFREAD_CHECK);
+    let layout_check = framework::control(hwnd, instance, &button_class, "Preserve e&xact layout", framework::CHECKBOX_STYLE, 24, 160, 200, 20, PDF_ID_AI_LAYOUT_CHECK);
+    let describe_check = framework::control(hwnd, instance, &button_class, "&Describe embedded images", framework::CHECKBOX_STYLE, 24, 184, 220, 20, PDF_ID_AI_DESCRIBE_CHECK);
+    framework::control(hwnd, instance, &static_class, "", 0, 24, 210, 396, 30, PDF_ID_AI_HINT);
 
-    framework::control(hwnd, instance, &button_class, "&Import", framework::PUSHBUTTON_STYLE, 258, 220, 90, 26, PDF_ID_IMPORT_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 358, 220, 90, 26, PDF_ID_CANCEL_BTN);
+    apply_ai_defaults(hwnd, proofread_check, layout_check, describe_check);
+
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 254, 420, 36, PDF_ID_STATUS);
+
+    framework::control(hwnd, instance, &button_class, "&Import", framework::PUSHBUTTON_STYLE, 258, 320, 90, 26, PDF_ID_IMPORT_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 358, 320, 90, 26, PDF_ID_CANCEL_BTN);
+}
+
+/// Direct port of C#'s `ApplyAiDefaults` (`PdfImportDialog.xaml.cs`
+/// ~195-206): reads the same `prefs.ai_*` default keys C# uses (already
+/// consulted elsewhere in this port for an unrelated purpose - see
+/// `dialogs::camera_capture`'s own read of two of these same keys) and
+/// sets the hint text based on whether AI is globally enabled. Checkbox
+/// defaults are read regardless of `prefs.ai_enabled` - matches C#: the
+/// actual proofread call gracefully no-ops if AI turns out to be
+/// disabled, so there's no harm in the checkbox itself defaulting on.
+fn apply_ai_defaults(hwnd: HWND, proofread: HWND, layout: HWND, describe: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    framework::set_checked(proofread, db.get_setting_bool("prefs.ai_proofread_ocr_default", false));
+    framework::set_checked(layout, db.get_setting_bool("prefs.ai_preserve_layout_default", false));
+    framework::set_checked(describe, db.get_setting_bool("prefs.ai_describe_images_default", false));
+
+    let hint = if db.get_setting_bool("prefs.ai_enabled", false) {
+        "AI features use the provider configured in Preferences > AI."
+    } else {
+        "AI is currently disabled. Configure providers in Preferences > AI."
+    };
+    set_text(hwnd, PDF_ID_AI_HINT, hint);
 }
 
 fn populate_info(hwnd: HWND, path: &std::path::Path) {
@@ -268,6 +320,11 @@ fn do_import(hwnd: HWND) {
     let lang = get_combo_text(hwnd, PDF_ID_LANG_COMBO);
     let lang = if lang.is_empty() { "en".to_string() } else { lang };
     let dpi: u32 = get_combo_text(hwnd, PDF_ID_DPI_COMBO).parse().unwrap_or(300);
+    let ai_opts = PdfAiOptions {
+        fix_errors: is_checked_id(hwnd, PDF_ID_AI_PROOFREAD_CHECK),
+        preserve_layout: is_checked_id(hwnd, PDF_ID_AI_LAYOUT_CHECK),
+        describe_images: is_checked_id(hwnd, PDF_ID_AI_DESCRIBE_CHECK),
+    };
 
     if let Some(engine_name) = required_engine_name(method) {
         if !engine_is_available(method) {
@@ -362,7 +419,7 @@ fn do_import(hwnd: HWND) {
                 super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Cancelled);
             }
             Ok(outcome) => {
-                let doc = build_document_from_ocr_pages(outcome.pages, &fallback_title);
+                let doc = build_document_from_ocr_pages(outcome.pages, &fallback_title, &ai_opts, &lang);
                 crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
                 super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
             }
@@ -398,16 +455,53 @@ fn resolve_auto(method: Method, bytes: &[u8]) -> Method {
     }
 }
 
-fn build_document_from_ocr_pages(pages: Vec<(Vec<u8>, String)>, fallback_title: &str) -> scanmaster_core::Document {
+/// The three AI checkboxes' state, read once on the UI thread in
+/// `do_import` and moved into the background thread - matches
+/// `PdfImportDialog`'s own `AiProofread`/`AiPreserveLayout`/
+/// `AiDescribeImages` result properties (`PdfImportDialog.xaml.cs`
+/// ~20-22).
+struct PdfAiOptions {
+    fix_errors: bool,
+    preserve_layout: bool,
+    describe_images: bool,
+}
+
+fn build_document_from_ocr_pages(pages: Vec<(Vec<u8>, String)>, fallback_title: &str, ai: &PdfAiOptions, lang: &str) -> scanmaster_core::Document {
+    // Real gap closed: previously every page's raw OCR text went straight
+    // to `text_to_blocks` with zero post-processing. `OcrProofreader`
+    // ("optional AI step that runs after OCR") only has real work to do
+    // when at least one checkbox is on and a provider is actually
+    // configured - `preferences_db_for_dialogs()` returning `None` (or
+    // AI being disabled/unconfigured) is exactly the pre-existing
+    // graceful-degrade path `ocr_proofreader::proofread_page` itself
+    // already handles, so this doesn't need its own separate check here.
+    let db = crate::preferences_db_for_dialogs();
+    let opt = crate::ocr_proofreader::ProofreadOptions {
+        fix_errors: ai.fix_errors,
+        preserve_layout: ai.preserve_layout,
+        describe_images: ai.describe_images,
+        language: lang,
+    };
+
     let mut out_pages = Vec::with_capacity(pages.len());
     let mut image_data = std::collections::HashMap::new();
     for (i, (png, text)) in pages.into_iter().enumerate() {
         let image_key = format!("images/page_{:04}.png", i + 1);
+
+        let (blocks, image_alt) = if let Some(db) = &db {
+            let result = crate::ocr_proofreader::proofread_page(db, &text, &png, &opt);
+            let blocks = result.structured_blocks.unwrap_or_else(|| text_to_blocks(&result.text));
+            (blocks, result.image_alt)
+        } else {
+            (text_to_blocks(&text), None)
+        };
+
         image_data.insert(image_key.clone(), png);
         out_pages.push(scanmaster_core::dom::Page {
             number: (i + 1) as i32,
             image_path: Some(image_key),
-            blocks: text_to_blocks(&text),
+            image_alt,
+            blocks,
             ..Default::default()
         });
     }
@@ -547,6 +641,13 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
             let wide = framework::to_wide(text);
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
         }
+    }
+}
+
+fn is_checked_id(hwnd: HWND, id: i32) -> bool {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        GetDlgItem(Some(hwnd), id).map(framework::is_checked).unwrap_or(false)
     }
 }
 

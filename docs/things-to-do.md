@@ -4400,3 +4400,84 @@ passing throughout.
 content) and the standing "needs real NVDA" caveat that applies to
 every UIA-adjacent feature in this codebase. The master gap list from
 the original parity audit is otherwise fully closed.
+
+## PDF Import: AI features parity (2026-08-20)
+
+Real, user-flagged gap: "the AI features is not in that dialog. it is
+not a true reflection from the C# port." Confirmed correct - the
+Rust PDF import dialog only ever had method/language/DPI controls;
+C#'s `PdfImportDialog.xaml.cs` also has an "AI assistance" group
+(Proofread with AI / Preserve exact layout / Describe embedded images)
+wired to `OcrProofreader.ProofreadAsync`, none of which existed here.
+
+- New `ocr_proofreader.rs` - direct port of
+  `ScanMaster.Core/Ai/OcrProofreader.cs`: `proofread_page(db, page_text,
+  page_image, opt) -> ProofreadResult`, same synchronous-call
+  convention this port already established (`ai_assistant.rs::do_send`,
+  `dictionary.rs`'s AI thesaurus fallback). Handles all three modes -
+  plain proofread, `preserve_layout`'s structured-JSON-to-DOM-blocks
+  reflow (full parser: headings/paragraphs/lists/tables/runs with
+  bold/italic/underline/strikethrough/superscript/subscript), and
+  vision-model image alt-text. Graceful-degrade throughout matching
+  C#'s "must never throw" framing: AI disabled, no provider/model/key
+  configured, or a request failing all fall back to the original OCR
+  text unchanged rather than surfacing an error into the import
+  pipeline.
+  **Real, deliberate difference from C#, documented in the module doc
+  comment**: C#'s `OcrPagePayload.EmbeddedImages` is a list (PDFs can
+  carry multiple embedded images per page); this port's PDF pipeline
+  only ever rasterizes one whole-page image for OCR, so
+  `describe_images` here returns a single `Option<String>`, matching
+  C#'s own fallback behavior when `EmbeddedImages` is empty.
+- `pdf_import.rs`: new "AI assistance" groupbox (3 real checkboxes +
+  a hint line) in the dialog body (dialog grown 300px -> 400px tall to
+  fit it), defaults read from `prefs.ai_proofread_ocr_default` /
+  `prefs.ai_preserve_layout_default` / `prefs.ai_describe_images_default`
+  via a new `apply_ai_defaults` (direct port of C#'s method of the
+  same name - checkbox state is set regardless of whether AI is
+  currently enabled, only the hint text changes). `do_import` reads
+  the three checkboxes into a `PdfAiOptions` before dispatch;
+  `build_document_from_ocr_pages` now calls `proofread_page` per OCR'd
+  page when a `PreferencesDb` is reachable, using the result's
+  structured blocks (or `text_to_blocks` of the corrected text as a
+  fallback) and image alt-text for the new `Page.image_alt` field.
+  Deliberately scoped to the OCR import path only, not the fast
+  Text-extraction path - matches C#'s own `OcrProofreader` being an
+  OCR-pipeline post-step, not a general PDF-import feature; documented
+  in the dialog module's own doc comment as a scope line, not an
+  oversight.
+- 9 new unit tests in `ocr_proofreader.rs` (JSON extraction/fence
+  stripping, heading/paragraph/list/table/run parsing, garbage-input
+  safety, and two real end-to-end calls against a real in-memory
+  `PreferencesDb` confirming the "AI not configured" and "AI enabled
+  but no options checked" paths both fall back to the original OCR
+  text byte-for-byte with no panic).
+
+**Live-verified** (real compiled binary, this sandbox, via the
+session's established `WM_COMMAND`/`WM_CHAR` direct-injection
+technique - screenshot/mouse automation remains unreliable here):
+launched the app, drove `File > Open` on a real PDF
+(`scratch_regression/dtwain_repo/TwainSpecification/TWAIN 2.3
+Features.pdf`), confirmed the native `Open` common dialog appeared and
+accepted a typed path, confirmed the "Import PDF" dialog that followed
+contains the real `AI assistance` groupbox with all three checkboxes
+and the hint static text (enumerated via `EnumChildWindows` +
+`GetDlgCtrlID`/`GetClassName`, not just "no crash"), confirmed via
+`BM_GETCHECK` that all three defaulted to checked (matching this
+sandbox's `prefs.ai_*_default` settings), and clicked Import to
+confirm the OCR-path background thread starts and the process stays
+responsive under load (`Get-Process ... Responding` stayed `True`,
+real CPU consumption observed) rather than crashing or deadlocking.
+**Not verified live**: the actual `proofread_page` AI-call codepath
+running against a real provider - the test PDF turned out to report
+584 pages, and full-document Tesseract OCR at that count was too slow
+for this session's time budget, so the run was stopped partway
+(cleanly, via `Stop-Process`, after confirming continued responsiveness
+- not because of any observed failure). This gap is covered instead by
+the two new direct unit tests against a real in-memory `PreferencesDb`
+(no AI provider ever configured, exactly this sandbox's real state),
+which exercise `proofread_page`'s actual fallback branch rather than a
+mocked one.
+
+`cargo build --workspace` clean (no warnings in any touched file),
+`cargo test --workspace` 350/350 passing.

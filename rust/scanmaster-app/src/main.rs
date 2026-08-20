@@ -27,6 +27,7 @@
 
 mod addon_manager;
 mod ai_providers;
+mod ocr_proofreader;
 // `pub(crate)` so the `dialogs` module can resolve dictionary
 // directories via the `app_paths_for_dialogs` accessor.
 pub(crate) mod app_paths;
