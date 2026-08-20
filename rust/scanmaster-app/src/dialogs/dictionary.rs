@@ -291,6 +291,7 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
         set_status(hwnd, &format!("No entry for \"{word}\"."));
         set_definitions_text(hwnd, &format!("No entry for \"{word}\".\r\nWordNet has no exact match. Try a different spelling or a singular form."));
         clear_list(hwnd, DICT_ID_RESULTS_LIST);
+        try_ai_thesaurus_fallback(hwnd, &word, Vec::new(), false, false);
         return;
     };
 
@@ -322,20 +323,150 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
 
     // Populate results list with synonyms + antonyms + related
     let mut results: Vec<String> = Vec::new();
+    let mut had_synonyms = false;
+    let mut had_antonyms = false;
     for sense in &entry.senses {
         for s in &sense.synonyms {
             if !s.eq_ignore_ascii_case(&word) && !results.contains(s) {
                 results.push(s.clone());
+                had_synonyms = true;
             }
         }
         for a in &sense.antonyms {
             if !results.contains(a) { results.push(a.clone()); }
+            had_antonyms = true;
         }
         for h in sense.hypernyms.iter().chain(sense.hyponyms.iter()) {
             if !results.contains(h) { results.push(h.clone()); }
         }
     }
     populate_list(hwnd, DICT_ID_RESULTS_LIST, &results);
+
+    // Real gap closed: direct port of C#'s TryAiFallbackAsync
+    // (DictionaryDialog.xaml.cs) - WordNet has excellent common-English
+    // coverage but nothing for rare/technical/multi-word/proper-noun
+    // queries. Fires only for whichever bucket (synonyms/antonyms)
+    // WordNet came up empty on, silent when AI is disabled/unconfigured.
+    try_ai_thesaurus_fallback(hwnd, &word, results, had_synonyms, had_antonyms);
+}
+
+/// Direct port of C#'s `AiThesaurus.LookupAsync` + `TryAiFallbackAsync`,
+/// adapted to this port's single combined results list (C#'s tabbed UI
+/// has separate Synonyms/Antonyms/Related listboxes to merge into - this
+/// dialog has one `DICT_ID_RESULTS_LIST`, so AI-sourced words are
+/// appended to it with an " (AI)" suffix instead of a separate visual
+/// source tag, preserving the "this came from AI, not WordNet"
+/// distinction C#'s per-list merge conveys). Synchronous, like every
+/// other AI call in this port (`ai_assistant.rs`'s `do_send` sets the
+/// same precedent, flagged there as blocking-the-UI-thread rather than
+/// needing a real async runtime) - no new plumbing required, contrary to
+/// this gap's earlier "needs real async AI-provider integration"
+/// assessment.
+fn try_ai_thesaurus_fallback(hwnd: HWND, word: &str, mut results: Vec<String>, had_synonyms: bool, had_antonyms: bool) {
+    if had_synonyms && had_antonyms { return; }
+
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    if !db.get_setting_bool("prefs.ai_enabled", false) { return; }
+
+    let provider_key = db.get_setting("prefs.ai_provider")
+        .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
+    let Some(provider) = crate::ai_providers::get(&provider_key) else { return };
+
+    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
+    if model.is_empty() { return; }
+
+    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}"));
+    if provider.requires_api_key() && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        return;
+    }
+
+    let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
+        db.get_setting("prefs.ai_ollama_host").or_else(|| Some("http://localhost:11434".to_string()))
+    } else {
+        None
+    };
+    let cfg = scanmaster_core::ai::AiProviderConfig {
+        api_key: api_key.map(|s| s.trim().to_string()),
+        base_url,
+        model,
+    };
+
+    set_status(hwnd, "Asking AI for extra synonyms...");
+
+    // System prompt is a direct copy of C#'s AiThesaurus.SystemPrompt -
+    // same JSON shape, same field names, so the parsing below matches
+    // what the model has actually been told to produce.
+    let req = scanmaster_core::ai::AiCompletionRequest {
+        system_prompt: "You are a concise thesaurus. Reply ONLY with a JSON object of the form \
+            {\"synonyms\":[\"word\",...],\"antonyms\":[\"word\",...]} - no prose, \
+            no code fences, no explanation. Return at most 15 synonyms and 10 \
+            antonyms. If a category has no entries, use an empty array. Preserve \
+            the part of speech implied by the input word.".to_string(),
+        user_prompt: format!("Thesaurus lookup for: {word}"),
+        temperature: 0.2,
+        max_tokens: 512,
+    };
+
+    let reply = match provider.complete(&req, &cfg) {
+        Ok(r) => r,
+        Err(_) => {
+            set_status(hwnd, "AI thesaurus fallback returned no results.");
+            return;
+        }
+    };
+
+    let Some((ai_synonyms, ai_antonyms)) = parse_ai_thesaurus_reply(&reply) else {
+        set_status(hwnd, "AI thesaurus fallback returned no results.");
+        return;
+    };
+
+    let mut added_any = false;
+    if !had_synonyms {
+        for s in ai_synonyms {
+            if !results.iter().any(|r| r.eq_ignore_ascii_case(&s)) {
+                results.push(format!("{s} (AI)"));
+                added_any = true;
+            }
+        }
+    }
+    if !had_antonyms {
+        for a in ai_antonyms {
+            if !results.iter().any(|r| r.eq_ignore_ascii_case(&a)) {
+                results.push(format!("{a} (AI)"));
+                added_any = true;
+            }
+        }
+    }
+
+    if added_any {
+        populate_list(hwnd, DICT_ID_RESULTS_LIST, &results);
+        set_status(hwnd, "AI thesaurus results added.");
+    } else {
+        set_status(hwnd, "AI thesaurus fallback returned no results.");
+    }
+}
+
+/// Extracts the JSON object from an LLM reply the same way C#'s
+/// `AiThesaurus.Parse` does - LLMs sometimes wrap the payload in markdown
+/// code fences or a leading prose sentence despite the system prompt, so
+/// this searches for the first `{` ... matching last `}` rather than
+/// trusting the reply to be pure JSON.
+fn parse_ai_thesaurus_reply(reply: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let start = reply.find('{')?;
+    let end = reply.rfind('}')?;
+    if end <= start { return None; }
+    let json = &reply[start..=end];
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let read_array = |key: &str| -> Vec<String> {
+        value.get(key)
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default()
+    };
+    let synonyms = read_array("synonyms");
+    let antonyms = read_array("antonyms");
+    if synonyms.is_empty() && antonyms.is_empty() { return None; }
+    Some((synonyms, antonyms))
 }
 
 /// Moves one step back in the navigation history and re-looks-up that
@@ -522,5 +653,52 @@ fn set_definitions_text(hwnd: HWND, text: &str) {
         if had_focus {
             let _ = SetFocus(Some(child));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_clean_json_reply() {
+        let reply = r#"{"synonyms":["happy","glad"],"antonyms":["sad"]}"#;
+        let (syn, ant) = parse_ai_thesaurus_reply(reply).unwrap();
+        assert_eq!(syn, vec!["happy".to_string(), "glad".to_string()]);
+        assert_eq!(ant, vec!["sad".to_string()]);
+    }
+
+    /// LLMs sometimes ignore "no prose, no code fences" - matches C#'s
+    /// `AiThesaurus.Parse`'s own real-world-tolerant extraction.
+    #[test]
+    fn parses_reply_wrapped_in_markdown_fence_and_prose() {
+        let reply = "Sure, here you go:\n```json\n{\"synonyms\":[\"quick\"],\"antonyms\":[]}\n```\nHope that helps!";
+        let (syn, ant) = parse_ai_thesaurus_reply(reply).unwrap();
+        assert_eq!(syn, vec!["quick".to_string()]);
+        assert!(ant.is_empty());
+    }
+
+    #[test]
+    fn empty_arrays_in_both_buckets_is_treated_as_no_result() {
+        assert!(parse_ai_thesaurus_reply(r#"{"synonyms":[],"antonyms":[]}"#).is_none());
+    }
+
+    #[test]
+    fn garbage_reply_is_treated_as_no_result() {
+        assert!(parse_ai_thesaurus_reply("I'm not sure what you mean.").is_none());
+        assert!(parse_ai_thesaurus_reply("").is_none());
+    }
+
+    #[test]
+    fn blank_entries_are_dropped_but_duplicates_are_not_this_functions_job() {
+        let reply = r#"{"synonyms":["big","  ","big","large"],"antonyms":[]}"#;
+        let (syn, _) = parse_ai_thesaurus_reply(reply).unwrap();
+        // Real behavior: this parser trims/drops blanks but (unlike C#'s
+        // Parse, which also de-dupes case-insensitively) doesn't de-dupe
+        // itself - try_ai_thesaurus_fallback's own merge loop is what
+        // de-dupes against the combined results list. Locks in what this
+        // function actually does today rather than asserting an
+        // aspiration.
+        assert_eq!(syn, vec!["big".to_string(), "big".to_string(), "large".to_string()]);
     }
 }

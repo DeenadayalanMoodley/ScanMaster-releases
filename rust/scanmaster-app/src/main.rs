@@ -4953,74 +4953,61 @@ mod batch_convert_tests {
     }
 }
 
-/// Page setup — set page margins, paper size, orientation.
+/// Page setup — set page margins, paper size (named preset), gutter,
+/// facing pages, orientation.
 ///
-/// Real gap fixed here: the dialog opened and captured real values into
-/// `rtMargin`/`ptPaperSize`, but nothing was ever read back out of them -
-/// every OK click just showed "Page setup applied." and threw the values
-/// away, matching neither of the C# dialog's two real jobs (apply to the
-/// active document, persist as the default for new ones). This now
-/// persists margins + orientation to the SAME preference keys the C#
-/// `PageSetupDialog` uses (`prefs.page_setup_*`), pre-populates the native
-/// dialog from them next time, and applies the persisted defaults to the
-/// active document's real page-boundary rendering... except there IS no
-/// such rendering yet - the Rust port has no print/page-layout pipeline
-/// at all (`do_print` is still a stub) - so "apply to the active document"
-/// has no real consumer to hand off to. What's genuinely fixed is the
-/// round-trip: values now survive Cancel-vs-OK and persist across
-/// launches, which the old code never did. Paper-size-as-a-named-preset
-/// and gutter/facing-pages have no equivalent in the native `PAGESETUPDLGW`
-/// struct without also parsing its `DEVMODEW`, so those two C#-only
-/// fields remain a real, flagged gap.
+/// **Real gap closed**: this used to wrap the native `PAGESETUPDLGW`
+/// common dialog, which has no field for a named paper-size preset or
+/// gutter/facing-pages without also parsing its `DEVMODEW` - previously
+/// flagged as blocked on that. Reading C#'s own `PageSetupDialog.xaml.cs`
+/// directly showed the premise was wrong: C# doesn't use the native
+/// dialog either, it's a fully custom window with its own paper-size
+/// name table (see `dialogs::page_setup::PAPER_SIZES`). This now uses a
+/// real custom dialog (`dialogs::page_setup::show_page_setup_dialog`)
+/// matching that design instead, closing the actual gap rather than
+/// continuing to work around the wrong dialog.
+///
+/// Persists every field to the same `prefs.page_setup_*` keys C# uses
+/// (now including `_gutter`/`_facing`, previously untracked), pre-
+/// populates the dialog from them next time. As before, there's no
+/// print/page-layout pipeline yet to hand "apply to the active document"
+/// off to (`do_print` renders margins only) - what's real here is the
+/// round-trip: every field now survives Cancel-vs-OK and persists across
+/// launches.
 fn do_page_setup(hwnd: HWND) {
-    use windows::Win32::UI::Controls::Dialogs::*;
-
     let Some(db) = preferences_db_for_dialogs() else { return };
-    // 1440 twips/inch; PSD_INTHOUSANDTHSOFINCHES makes both rtMargin and
-    // ptPaperSize thousandths-of-an-inch, so twips = value * 1440 / 1000.
-    let to_twips = |v: i32| v * 1440 / 1000;
-    let from_twips = |v: i32| v * 1000 / 1440;
 
-    let saved_top = db.get_setting_int("prefs.page_setup_margin_t", 1440);
-    let saved_bottom = db.get_setting_int("prefs.page_setup_margin_b", 1440);
-    let saved_left = db.get_setting_int("prefs.page_setup_margin_l", 1800);
-    let saved_right = db.get_setting_int("prefs.page_setup_margin_r", 1800);
-
-    let mut psd = PAGESETUPDLGW {
-        lStructSize: std::mem::size_of::<PAGESETUPDLGW>() as u32,
-        hwndOwner: hwnd,
-        hDevMode: windows::Win32::Foundation::HGLOBAL::default(),
-        hDevNames: windows::Win32::Foundation::HGLOBAL::default(),
-        Flags: PSD_MARGINS | PSD_INTHOUSANDTHSOFINCHES,
-        rtMargin: windows::Win32::Foundation::RECT {
-            left: from_twips(saved_left),
-            top: from_twips(saved_top),
-            right: from_twips(saved_right),
-            bottom: from_twips(saved_bottom),
-        },
-        ..Default::default()
+    let current = dialogs::page_setup::PageSetupResult {
+        margin_top: db.get_setting_int("prefs.page_setup_margin_t", 1440),
+        margin_bottom: db.get_setting_int("prefs.page_setup_margin_b", 1440),
+        margin_left: db.get_setting_int("prefs.page_setup_margin_l", 1800),
+        margin_right: db.get_setting_int("prefs.page_setup_margin_r", 1800),
+        gutter: db.get_setting_int("prefs.page_setup_gutter", 0),
+        landscape: db.get_setting_int("prefs.page_setup_landscape", 0) != 0,
+        facing_pages: db.get_setting_int("prefs.page_setup_facing", 0) != 0,
+        width: db.get_setting_int("prefs.page_setup_width", 0),
+        height: db.get_setting_int("prefs.page_setup_height", 0),
     };
-    unsafe {
-        if PageSetupDlgW(&mut psd).as_bool() {
-            let top = to_twips(psd.rtMargin.top);
-            let bottom = to_twips(psd.rtMargin.bottom);
-            let left = to_twips(psd.rtMargin.left);
-            let right = to_twips(psd.rtMargin.right);
-            let landscape = psd.ptPaperSize.x > psd.ptPaperSize.y;
 
-            let _ = db.set_setting_int("prefs.page_setup_margin_t", top);
-            let _ = db.set_setting_int("prefs.page_setup_margin_b", bottom);
-            let _ = db.set_setting_int("prefs.page_setup_margin_l", left);
-            let _ = db.set_setting_int("prefs.page_setup_margin_r", right);
-            let _ = db.set_setting_int("prefs.page_setup_landscape", if landscape { 1 } else { 0 });
-            if psd.ptPaperSize.x > 0 && psd.ptPaperSize.y > 0 {
-                let _ = db.set_setting_int("prefs.page_setup_width", to_twips(psd.ptPaperSize.x));
-                let _ = db.set_setting_int("prefs.page_setup_height", to_twips(psd.ptPaperSize.y));
-            }
-
-            println!("[scanmaster-app] File > Page Setup -> margins T{top} B{bottom} L{left} R{right} twips, landscape={landscape} persisted");
-            let _ = show_message_box(hwnd, "Page setup saved as the default for new documents.", "Page Setup");
+    if let Some(result) = dialogs::page_setup::show_page_setup_dialog(hwnd, current) {
+        let _ = db.set_setting_int("prefs.page_setup_margin_t", result.margin_top);
+        let _ = db.set_setting_int("prefs.page_setup_margin_b", result.margin_bottom);
+        let _ = db.set_setting_int("prefs.page_setup_margin_l", result.margin_left);
+        let _ = db.set_setting_int("prefs.page_setup_margin_r", result.margin_right);
+        let _ = db.set_setting_int("prefs.page_setup_gutter", result.gutter);
+        let _ = db.set_setting_int("prefs.page_setup_landscape", if result.landscape { 1 } else { 0 });
+        let _ = db.set_setting_int("prefs.page_setup_facing", if result.facing_pages { 1 } else { 0 });
+        if result.width > 0 && result.height > 0 {
+            let _ = db.set_setting_int("prefs.page_setup_width", result.width);
+            let _ = db.set_setting_int("prefs.page_setup_height", result.height);
         }
+
+        println!(
+            "[scanmaster-app] File > Page Setup -> margins T{} B{} L{} R{} gutter {} twips, landscape={} facing={} persisted",
+            result.margin_top, result.margin_bottom, result.margin_left, result.margin_right,
+            result.gutter, result.landscape, result.facing_pages,
+        );
+        let _ = show_message_box(hwnd, "Page setup saved as the default for new documents.", "Page Setup");
     }
 }
 

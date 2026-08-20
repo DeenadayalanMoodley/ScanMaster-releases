@@ -44,6 +44,7 @@ pub mod paragraph;
 pub mod pdf_import;
 pub mod pdf_progress;
 pub mod page_reorder;
+pub mod page_setup;
 pub mod plugin_manager;
 pub mod preferences;
 pub mod print_preview;
