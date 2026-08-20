@@ -454,6 +454,20 @@ thread_local! {
     /// window exists. Read from `wndproc`'s WM_SIZE handler to reflow the
     /// RichEdit control's bounds around them.
     static TOOLBAR: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    /// View > Formatting Toolbar - real gap closed, direct port of C#'s
+    /// separate `FormattingToolbar` (`MainWindow.xaml` ~470). A second
+    /// native `ToolbarWindow32`, docked below the Standard toolbar, with
+    /// real `TBSTYLE_CHECK` Bold/Italic/Underline buttons whose command
+    /// IDs are the SAME `ID_FORMAT_BOLD`/`ID_FORMAT_ITALIC`/
+    /// `ID_FORMAT_UNDERLINE` the Format menu already uses - clicking a
+    /// button fires the identical `WM_COMMAND` a menu click would, no
+    /// separate dispatch path to keep in sync. Checked-state is kept live
+    /// by `refresh_formatting_toolbar`, called from the same
+    /// `update_status_bar` cadence as everything else in this app that
+    /// needs to reflect "whatever the caret is currently sitting in."
+    /// Defaults visible, matching C#'s `IsChecked="True"`.
+    static FMT_TOOLBAR: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    static FMT_TOOLBAR_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static STATUSBAR: RefCell<Option<HWND>> = const { RefCell::new(None) };
     /// The View menu's own HMENU, set once in `build_menu`. Read from
     /// `handle_command` to flip the real Win32 checkmark
@@ -830,6 +844,113 @@ fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
         SendMessageW(hwnd_toolbar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
 
         hwnd_toolbar
+    }
+}
+
+/// Native Formatting toolbar - real gap closed, direct port of C#'s
+/// separate `FormattingToolbar` (Bold/Italic/Underline, `MainWindow.xaml`
+/// ~470-479; the Style/Zoom combos on the same C# toolbar already have
+/// real equivalents elsewhere in this port - the Styles pane and View >
+/// Zoom - so aren't duplicated here). `TBSTYLE_CHECK` (not the plain
+/// `TBSTYLE_BUTTON` the Standard toolbar's Open/Save use) gives each
+/// button real Win32 toggle-button semantics (`TB_CHECKBUTTON`/
+/// `TB_ISBUTTONCHECKED`), matching the checkbox-like behavior these
+/// buttons need. Command IDs are `ID_FORMAT_BOLD`/`ID_FORMAT_ITALIC`/
+/// `ID_FORMAT_UNDERLINE` - the exact same IDs the Format menu's items
+/// already use, so a button click reaches `toggle_format` through the
+/// same `WM_COMMAND` dispatch, not a parallel toolbar-specific path.
+fn create_formatting_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
+    unsafe {
+        let class_name = to_wide("ToolbarWindow32");
+        let hwnd_toolbar = CreateWindowExW(
+            Default::default(),
+            PCWSTR(class_name.as_ptr()),
+            None,
+            WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TBSTYLE_FLAT | TBSTYLE_TOOLTIPS),
+            0,
+            0,
+            0,
+            0,
+            Some(hwnd_parent),
+            None,
+            Some(instance),
+            None,
+        )
+        .expect("CreateWindowExW(ToolbarWindow32) failed for the Formatting toolbar");
+
+        SendMessageW(
+            hwnd_toolbar,
+            TB_BUTTONSTRUCTSIZE,
+            Some(WPARAM(std::mem::size_of::<TBBUTTON>())),
+            None,
+        );
+
+        const TBSTYLE_CHECK: u32 = 0x0002;
+        let bold_label = to_wide("Bold");
+        let italic_label = to_wide("Italic");
+        let underline_label = to_wide("Underline");
+        let buttons = [
+            TBBUTTON {
+                iBitmap: -2,
+                idCommand: ID_FORMAT_BOLD as i32,
+                fsState: TBSTATE_ENABLED as u8,
+                fsStyle: TBSTYLE_CHECK as u8,
+                bReserved: [0; 6],
+                dwData: 0,
+                iString: bold_label.as_ptr() as isize,
+            },
+            TBBUTTON {
+                iBitmap: -2,
+                idCommand: ID_FORMAT_ITALIC as i32,
+                fsState: TBSTATE_ENABLED as u8,
+                fsStyle: TBSTYLE_CHECK as u8,
+                bReserved: [0; 6],
+                dwData: 0,
+                iString: italic_label.as_ptr() as isize,
+            },
+            TBBUTTON {
+                iBitmap: -2,
+                idCommand: ID_FORMAT_UNDERLINE as i32,
+                fsState: TBSTATE_ENABLED as u8,
+                fsStyle: TBSTYLE_CHECK as u8,
+                bReserved: [0; 6],
+                dwData: 0,
+                iString: underline_label.as_ptr() as isize,
+            },
+        ];
+        SendMessageW(
+            hwnd_toolbar,
+            TB_ADDBUTTONSW,
+            Some(WPARAM(buttons.len())),
+            Some(LPARAM(buttons.as_ptr() as isize)),
+        );
+        SendMessageW(hwnd_toolbar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+
+        hwnd_toolbar
+    }
+}
+
+/// Keeps the Formatting toolbar's Bold/Italic/Underline `TB_CHECKBUTTON`
+/// state in sync with the active tab's current selection formatting -
+/// called from `update_status_bar`'s own "refresh after anything that
+/// could have changed" cadence, matching `refresh_page_image_panel`'s
+/// precedent. A `None` (mixed-selection) formatting value is treated as
+/// unchecked rather than left in a stale state - real Win32 toolbar
+/// buttons have no built-in tri-state/indeterminate visual, so this
+/// matches the plain two-state semantics `TB_CHECKBUTTON` actually has,
+/// same simplification `toggle_format`'s own `.unwrap_or(false)` already
+/// makes for the click behavior itself.
+fn refresh_formatting_toolbar() {
+    let Some(hwnd_fmt) = FMT_TOOLBAR.with(|c| *c.borrow()) else { return };
+    const TB_CHECKBUTTON: u32 = 0x0402;
+    let fmt = active_bridge().map(|b| b.get_selection_formatting());
+    let bold = fmt.as_ref().and_then(|f| f.bold).unwrap_or(false);
+    let italic = fmt.as_ref().and_then(|f| f.italic).unwrap_or(false);
+    let underline = fmt.as_ref().and_then(|f| f.underline).unwrap_or(false);
+    unsafe {
+        SendMessageW(hwnd_fmt, TB_CHECKBUTTON, Some(WPARAM(ID_FORMAT_BOLD)), Some(LPARAM(bold as isize)));
+        SendMessageW(hwnd_fmt, TB_CHECKBUTTON, Some(WPARAM(ID_FORMAT_ITALIC)), Some(LPARAM(italic as isize)));
+        SendMessageW(hwnd_fmt, TB_CHECKBUTTON, Some(WPARAM(ID_FORMAT_UNDERLINE)), Some(LPARAM(underline as isize)));
     }
 }
 
@@ -1230,6 +1351,33 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
+    // Formatting toolbar band, docked full-width below the Standard
+    // toolbar - same reserve-a-band pattern, toggled via View > Formatting
+    // Toolbar (`toggle_checkable_window`). Zero height when hidden, same
+    // "present but zero-size" convention the outline/styles panes use.
+    let fmt_toolbar_visible = FMT_TOOLBAR_VISIBLE.with(std::cell::Cell::get);
+    let fmt_toolbar_height = if fmt_toolbar_visible {
+        FMT_TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0))
+    } else {
+        0
+    };
+    FMT_TOOLBAR.with(|cell| {
+        if let Some(hwnd_fmt) = *cell.borrow() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd_fmt,
+                    None,
+                    0,
+                    toolbar_height,
+                    client_rect.right - client_rect.left,
+                    fmt_toolbar_height,
+                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+                );
+            }
+        }
+    });
+    let toolbar_height = toolbar_height + fmt_toolbar_height;
+
     // Tab strip band, docked full-width below the toolbar - same
     // reserve-a-band-and-subtract pattern already used for the toolbar and
     // status bar above. Uses the fixed TAB_STRIP_HEIGHT constant, not a
@@ -1330,8 +1478,13 @@ fn position_editor_hwnd(hwnd_frame: HWND, editor_hwnd: HWND) {
         let _ = GetClientRect(hwnd_frame, &mut client_rect);
     }
     let toolbar_height = TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
+    let fmt_toolbar_height = if FMT_TOOLBAR_VISIBLE.with(std::cell::Cell::get) {
+        FMT_TOOLBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0))
+    } else {
+        0
+    };
     let statusbar_height = STATUSBAR.with(|cell| cell.borrow().map(window_height).unwrap_or(0));
-    let content_top = toolbar_height + TAB_STRIP_HEIGHT;
+    let content_top = toolbar_height + fmt_toolbar_height + TAB_STRIP_HEIGHT;
     let outline_visible = OUTLINE_VISIBLE.with(std::cell::Cell::get);
     let outline_width = if outline_visible { OUTLINE_WIDTH } else { 0 };
     let styles_pane_visible = STYLES_PANE_VISIBLE.with(std::cell::Cell::get);
@@ -1501,6 +1654,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         // startup state (both native controls are created visible).
         use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED};
         let _ = CheckMenuItem(view_menu, ID_VIEW_STD_TOOLBAR as u32, (MF_BYCOMMAND | MF_CHECKED).0);
+        let _ = CheckMenuItem(view_menu, ID_VIEW_FMT_TOOLBAR as u32, (MF_BYCOMMAND | MF_CHECKED).0);
         let _ = CheckMenuItem(view_menu, ID_VIEW_STATUS_BAR as u32, (MF_BYCOMMAND | MF_CHECKED).0);
         VIEW_MENU.with(|cell| *cell.borrow_mut() = Some(view_menu));
 
@@ -3881,6 +4035,7 @@ fn update_status_bar() {
     // enough to "whenever the caret's page might have changed" for a
     // display-only preview panel.
     refresh_page_image_panel();
+    refresh_formatting_toolbar();
     let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
     let page_part = richedit_bridge_clone().map(|b| page_manager::page_status_string(&b));
     let speech_part = speech_manager::speech_status_string();
@@ -5624,9 +5779,11 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             }
         }
 
-        // Formatting toolbar toggle — needs a second toolbar
+        // Formatting toolbar toggle - real gap closed, see FMT_TOOLBAR's
+        // own doc comment. Same real show/hide + checkmark mechanism
+        // already used for Standard Toolbar/Status Bar.
         ID_VIEW_FMT_TOOLBAR => {
-            println!("[scanmaster-app] View > Formatting Toolbar: needs a second toolbar (filed for Phase G)");
+            toggle_checkable_window(ID_VIEW_FMT_TOOLBAR, &FMT_TOOLBAR, &FMT_TOOLBAR_VISIBLE, "View > Formatting Toolbar");
         }
 
         // Page sidebar toggle
@@ -7037,11 +7194,13 @@ fn main() -> windows::core::Result<()> {
         // created, for where its creation now actually happens.
         let hinstance: windows::Win32::Foundation::HINSTANCE = instance.into();
         let hwnd_toolbar = create_toolbar(hwnd, hinstance);
+        let hwnd_fmt_toolbar = create_formatting_toolbar(hwnd, hinstance);
         let hwnd_tabstrip = create_tab_strip(hwnd, hinstance);
         let hwnd_outline = create_outline(hwnd, hinstance);
         let hwnd_styles = create_styles_pane(hwnd, hinstance);
         let hwnd_page_image = create_page_image_panel(hwnd, hinstance);
         TOOLBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_toolbar));
+        FMT_TOOLBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_fmt_toolbar));
         TAB_STRIP.with(|cell| *cell.borrow_mut() = Some(hwnd_tabstrip));
         OUTLINE.with(|cell| *cell.borrow_mut() = Some(hwnd_outline));
         STYLES_PANE.with(|cell| *cell.borrow_mut() = Some(hwnd_styles));
