@@ -106,6 +106,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WM_NOTIFY, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
     WS_CHILD, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
+use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 
 const ID_FILE_EXIT: usize = 1001;
 const ID_TB_OPEN: usize = 2001;
@@ -480,6 +481,20 @@ thread_local! {
     /// built for the document model, not placeholder/hardcoded UI strings.
     static STYLES_PANE: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static STYLES_PANE_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Real gap fixed (View > Text Only/Image Only/Both/Page Sidebar): a
+    /// native `STATIC`/`SS_BITMAP` control, right-docked next to
+    /// `STYLES_PANE`, showing the scanned page image (if any) associated
+    /// with whichever page the caret is currently in. Populated via
+    /// `attach_scanned_page_image` (called from `dialogs::scan`'s
+    /// `on_page_done`) and kept in sync by `refresh_page_image_panel`,
+    /// called everywhere `update_status_bar` already is - see that
+    /// function's own doc comment for why that's this app's established
+    /// "refresh after anything that could have changed" cadence. The C#
+    /// original never built a thumbnail/navigation sidebar either (only a
+    /// single `PageImage` shown/hidden by `SetViewMode` next to the
+    /// editor column) - this matches that shape, not a lesser subset of it.
+    static PAGE_IMAGE_PANEL: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    static PAGE_VIEW_MODE: std::cell::Cell<PageViewMode> = const { std::cell::Cell::new(PageViewMode::TextOnly) };
     /// The document last loaded into or extracted from the editor - the
     /// `metadata_source` `EditorBridge::extract_document` needs (page
     /// layout/styles/notes aren't carried by the ProseMirror doc tree
@@ -1029,6 +1044,30 @@ fn create_styles_pane(hwnd_parent: HWND, instance: windows::Win32::Foundation::H
     }
 }
 
+/// Native page-image panel - a plain `STATIC`/`SS_BITMAP` control, same
+/// creation shape as `create_styles_pane` (starts hidden/zero-size,
+/// `toggle_*`-style functions elsewhere own showing/hiding it). Content
+/// is set via `STM_SETIMAGE`, not drawn here - see `refresh_page_image_panel`.
+fn create_page_image_panel(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_CLIENTEDGE;
+    const SS_BITMAP: u32 = 0x000E;
+    const SS_CENTERIMAGE: u32 = 0x0200;
+    unsafe {
+        let class_name = to_wide("STATIC");
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            PCWSTR(class_name.as_ptr()),
+            None,
+            WS_CHILD | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(SS_BITMAP | SS_CENTERIMAGE),
+            0, 0, 0, 0,
+            Some(hwnd_parent),
+            None,
+            Some(instance),
+            None,
+        ).expect("CreateWindowExW(page image panel) failed")
+    }
+}
+
 /// Fills the styles pane from `scanmaster_core::builtin_styles::all()` - the
 /// SAME real style list `scanmaster-core`'s document model already knows
 /// about (used for `.smdx` round-tripping and the ProseMirror JSON mapper),
@@ -1081,6 +1120,25 @@ const OUTLINE_WIDTH: i32 = 220;
 /// Fixed width of the right-docked styles pane when visible, in pixels -
 /// same no-splitter simplification as `OUTLINE_WIDTH`.
 const STYLES_PANE_WIDTH: i32 = 180;
+
+/// Fixed width of the right-docked page-image panel when visible (View >
+/// Image Only/Both), in pixels - same no-splitter simplification as
+/// `OUTLINE_WIDTH`. Docked just left of `STYLES_PANE` so the two never
+/// overlap on the rare occasion both happen to be visible at once.
+const PAGE_IMAGE_PANEL_WIDTH: i32 = 320;
+
+/// Direct port of C#'s `DocumentView.ViewMode` enum (`Text`/`Image`/`Both`/
+/// `Continuous`) minus `Continuous` - the Rust editor is always continuous
+/// (a single scrolling `RICHEDIT50W`, no separate paginated rendering
+/// mode to switch away from), so `ID_VIEW_CONTINUOUS`'s handler stays the
+/// pre-existing no-op rather than adding a fourth variant nothing would
+/// ever read differently.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageViewMode {
+    TextOnly,
+    ImageOnly,
+    Both,
+}
 
 /// Fixed height of the tab strip band, in pixels. Real bug found and fixed
 /// via a screenshot (not just a launch/crash smoke test): unlike the
@@ -1226,6 +1284,26 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
+    let page_image_width = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
+        PageViewMode::TextOnly => 0,
+        PageViewMode::ImageOnly | PageViewMode::Both => PAGE_IMAGE_PANEL_WIDTH,
+    };
+    PAGE_IMAGE_PANEL.with(|cell| {
+        if let Some(hwnd_image) = *cell.borrow() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd_image,
+                    None,
+                    (client_rect.right - client_rect.left - styles_pane_width - page_image_width).max(0),
+                    content_top,
+                    page_image_width,
+                    content_height,
+                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+                );
+            }
+        }
+    });
+
     RICHEDIT.with(|cell| {
         if let Some(bridge) = cell.borrow().as_ref() {
             position_editor_hwnd(hwnd_parent, bridge.hwnd());
@@ -1253,8 +1331,25 @@ fn position_editor_hwnd(hwnd_frame: HWND, editor_hwnd: HWND) {
     let styles_pane_width = if styles_pane_visible { STYLES_PANE_WIDTH } else { 0 };
     let content_height =
         (client_rect.bottom - client_rect.top - content_top - statusbar_height).max(0);
+    // View > Image Only shrinks the editor to zero width, matching the
+    // same "present but zero-size, not ShowWindow-hidden" convention
+    // `outline_width`/`styles_pane_width` already use above - the editor
+    // itself never needs to be truly hidden, just given no room to show.
+    let page_image_width = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
+        PageViewMode::TextOnly => 0,
+        PageViewMode::Both => PAGE_IMAGE_PANEL_WIDTH,
+        PageViewMode::ImageOnly => {
+            unsafe {
+                let _ = SetWindowPos(
+                    editor_hwnd, None, outline_width, content_top, 0, content_height,
+                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
+                );
+            }
+            return;
+        }
+    };
     let editor_width =
-        (client_rect.right - client_rect.left - outline_width - styles_pane_width).max(0);
+        (client_rect.right - client_rect.left - outline_width - styles_pane_width - page_image_width).max(0);
     unsafe {
         let _ = SetWindowPos(
             editor_hwnd,
@@ -3741,6 +3836,12 @@ fn update_speech_status_bar() {
 /// composed Name, not per-item AutomationProperties.Name, is what NVDA+End
 /// should read).
 fn update_status_bar() {
+    // Piggybacks on this function's own established "refresh after
+    // anything that could have changed" cadence - see
+    // `refresh_page_image_panel`'s doc comment for why that's close
+    // enough to "whenever the caret's page might have changed" for a
+    // display-only preview panel.
+    refresh_page_image_panel();
     let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
     let page_part = richedit_bridge_clone().map(|b| page_manager::page_status_string(&b));
     let speech_part = speech_manager::speech_status_string();
@@ -5430,21 +5531,15 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
 
         // View modes — the continuous editor is always in "continuous" mode;
-        // text-only/image-only/both toggle the page sidebar image display.
+        // text-only/image-only/both toggle the real page-image panel (see
+        // `set_page_view_mode`'s own doc comment for the full writeup).
         ID_VIEW_CONTINUOUS => {
             // Already in continuous mode — no-op (the editor is always continuous)
             println!("[scanmaster-app] View > Continuous: already in continuous mode");
         }
-        ID_VIEW_TEXT_ONLY => {
-            // Hide the page sidebar if visible
-            println!("[scanmaster-app] View > Text Only: hiding page images (filed for sidebar integration)");
-        }
-        ID_VIEW_IMAGE_ONLY => {
-            println!("[scanmaster-app] View > Image Only: showing only page images (filed for sidebar integration)");
-        }
-        ID_VIEW_BOTH => {
-            println!("[scanmaster-app] View > Both: showing text and images (filed for sidebar integration)");
-        }
+        ID_VIEW_TEXT_ONLY => set_page_view_mode(hwnd, PageViewMode::TextOnly),
+        ID_VIEW_IMAGE_ONLY => set_page_view_mode(hwnd, PageViewMode::ImageOnly),
+        ID_VIEW_BOTH => set_page_view_mode(hwnd, PageViewMode::Both),
 
         // Browse mode toggle
         ID_VIEW_BROWSE_MODE => {
@@ -5476,9 +5571,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
 
         // Page sidebar toggle
-        ID_VIEW_PAGE_SIDEBAR => {
-            println!("[scanmaster-app] View > Page Sidebar: needs sidebar implementation (filed for Phase C extension)");
-        }
+        ID_VIEW_PAGE_SIDEBAR => toggle_page_sidebar(hwnd),
 
         // File operations
         ID_FILE_CLOSE_TAB => {
@@ -6042,6 +6135,164 @@ fn toggle_styles_pane() {
     println!("[scanmaster-app] View > Styles Pane -> {}", if now_visible { "shown" } else { "hidden" });
 }
 
+/// Real gap fixed: switches the page-image panel's mode and shows/hides
+/// it - same `ShowWindow`+`reflow_layout`+`CheckMenuItem` shape as
+/// `toggle_styles_pane`/`toggle_outline_panel`, except three menu items
+/// share one underlying mode instead of a single item toggling a bool, so
+/// the checkmarks are mutually exclusive (only the active mode's item is
+/// checked) rather than independent.
+fn set_page_view_mode(hwnd: HWND, mode: PageViewMode) {
+    use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
+    PAGE_VIEW_MODE.with(|c| c.set(mode));
+
+    PAGE_IMAGE_PANEL.with(|cell| {
+        if let Some(panel) = *cell.borrow() {
+            unsafe {
+                let visible = mode != PageViewMode::TextOnly;
+                let _ = ShowWindow(panel, if visible { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    });
+    reflow_layout(hwnd);
+    refresh_page_image_panel();
+
+    // Real bug found and fixed here (confirmed live via `GetWindowRect`:
+    // the editor's width genuinely was 0 after switching to Image Only,
+    // yet its old text stayed visibly on screen): `SetWindowPos` shrinking
+    // a child does NOT itself repaint the parent's now-exposed
+    // background - the RichEdit control's own previously-painted pixels
+    // just sat there until something invalidated that region. A plain
+    // resize is silent about this because most child-to-child layout
+    // changes in this app swap one opaque control for another that
+    // covers the same pixels; this is the first one where a control
+    // shrinks and nothing else immediately paints over where it used to
+    // be. Forcing a full-client repaint after every mode switch fixes it
+    // unconditionally rather than trying to compute the exact
+    // newly-exposed rectangle.
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = UpdateWindow(hwnd);
+    }
+
+    VIEW_MENU.with(|cell| {
+        if let Some(menu) = *cell.borrow() {
+            unsafe {
+                for (id, checked) in [
+                    (ID_VIEW_TEXT_ONLY, mode == PageViewMode::TextOnly),
+                    (ID_VIEW_IMAGE_ONLY, mode == PageViewMode::ImageOnly),
+                    (ID_VIEW_BOTH, mode == PageViewMode::Both),
+                ] {
+                    let flag = if checked { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = CheckMenuItem(menu, id as u32, (MF_BYCOMMAND | flag).0);
+                }
+            }
+        }
+    });
+
+    let label = match mode { PageViewMode::TextOnly => "Text Only", PageViewMode::ImageOnly => "Image Only", PageViewMode::Both => "Both" };
+    println!("[scanmaster-app] View > {label}");
+}
+
+/// `View > Page Sidebar` - the C# comment this port already carried
+/// ("text-only/image-only/both toggle the page sidebar image display")
+/// makes clear this menu item and the three view-mode items control the
+/// SAME underlying panel, not a separate thumbnail/navigation sidebar
+/// (the C# original never built one either - see `dialogs::scan`'s doc
+/// comment on `attach_scanned_page_image` for the full research writeup).
+/// Simplest real behavior consistent with that: toggle between Text Only
+/// and Both, i.e. show-or-hide the image panel without disturbing
+/// whether the editor itself is also visible.
+fn toggle_page_sidebar(hwnd: HWND) {
+    let next = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
+        PageViewMode::TextOnly => PageViewMode::Both,
+        PageViewMode::ImageOnly | PageViewMode::Both => PageViewMode::TextOnly,
+    };
+    set_page_view_mode(hwnd, next);
+}
+
+/// Repopulates the page-image panel with whichever page image is
+/// associated with the caret's current page, or clears it if there is
+/// none (e.g. a plain typed document with no scanned pages at all).
+/// Called from `set_page_view_mode` and everywhere `update_status_bar`
+/// already is - see that function's own doc comment for why that's this
+/// app's established "refresh after anything that could have changed"
+/// cadence, which doubles as "whenever the caret's page might have
+/// changed" closely enough for a display-only preview panel.
+fn refresh_page_image_panel() {
+    let Some(panel) = PAGE_IMAGE_PANEL.with(|c| *c.borrow()) else { return };
+    if PAGE_VIEW_MODE.with(std::cell::Cell::get) == PageViewMode::TextOnly {
+        return; // hidden - nothing to refresh
+    }
+    let image_bytes = (|| {
+        let bridge = richedit_bridge_clone()?;
+        let page_index = page_manager::current_page_index(&bridge) as usize;
+        let doc = with_active_tab(|t| t.document.clone()).flatten()?;
+        let page = doc.pages.get(page_index)?;
+        let path = page.image_path.as_ref()?;
+        doc.image_data.get(path).cloned()
+    })();
+
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, STM_SETIMAGE, IMAGE_BITMAP};
+        use windows::Win32::Graphics::Gdi::HGDIOBJ;
+        let mut rect = RECT::default();
+        let _ = GetClientRect(panel, &mut rect);
+        let (w, h) = ((rect.right - rect.left).max(1), (rect.bottom - rect.top).max(1));
+
+        let new_bitmap = image_bytes.and_then(|bytes| richedit_bridge::create_bitmap_from_bytes(&bytes, Some(w), Some(h)));
+        let old = SendMessageW(
+            panel, STM_SETIMAGE,
+            Some(WPARAM(IMAGE_BITMAP.0 as usize)),
+            Some(LPARAM(new_bitmap.unwrap_or(0))),
+        );
+        // STM_SETIMAGE returns the previous bitmap handle - delete it so
+        // switching pages/documents repeatedly doesn't leak one GDI
+        // bitmap per switch (same cleanup `dialogs::scan`'s own
+        // `set_preview` already established for this exact message).
+        if old.0 != 0 {
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(HGDIOBJ(old.0 as *mut _));
+        }
+    }
+}
+
+/// Associates a just-scanned page's raw image bytes with the page the
+/// caret is now in, so `refresh_page_image_panel` has something real to
+/// show in Image Only/Both view - called from `dialogs::scan`'s
+/// `on_page_done`, in addition to (not instead of) that function's
+/// existing inline `insert_image_at_caret`/OCR-text insertion.
+///
+/// **Real architectural gap this closes**: the Rust editor's live
+/// document is the `RICHEDIT50W` control itself, not a DOM tree like
+/// C#'s ProseMirror editor - so unlike C#'s `InsertScannedPage` (which
+/// builds a `DomPage { ImagePath = imgKey, Blocks = ocrBlocks }` directly
+/// since its live document already IS the DOM), there was no page-level
+/// place to remember "this page came from this scan" at all before this
+/// function existed. Uses the ACTIVE tab's cached `document` snapshot
+/// (same "last known extraction, not continuously live-synced" model
+/// `do_insert_header_footer` already established for the identical
+/// reason - re-deriving via `bridge.extract_pages()` on every keystroke
+/// would be wasteful for a rarely-read field), re-extracting fresh only
+/// if the snapshot's page count hasn't caught up with the page the scan
+/// just landed on.
+pub(crate) fn attach_scanned_page_image(image_bytes: &[u8]) {
+    if image_bytes.is_empty() { return; }
+    let Some(bridge) = richedit_bridge_clone() else { return };
+    let page_index = page_manager::current_page_index(&bridge) as usize;
+
+    let mut doc = with_active_tab(|t| t.document.clone()).flatten()
+        .unwrap_or_else(|| bridge.extract_pages().0);
+    if page_index >= doc.pages.len() {
+        doc = bridge.extract_pages().0;
+    }
+    if page_index >= doc.pages.len() { return; }
+
+    let key = format!("images/scan_{}.png", doc.image_data.len());
+    doc.image_data.insert(key.clone(), image_bytes.to_vec());
+    doc.pages[page_index].image_path = Some(key);
+    with_active_tab_mut(|t| t.document = Some(doc));
+    refresh_page_image_panel();
+}
+
 /// The panes F6/Shift+F6 cycle between, in on-screen order (top toolbar,
 /// left outline, center editor, right styles pane, bottom status bar).
 /// Mirrors the C# app's `MainWindow.xaml.cs` `CyclePane` pane array, minus
@@ -6563,11 +6814,30 @@ fn main() -> windows::core::Result<()> {
         let instance = GetModuleHandleW(None)?;
         let class_name = to_wide("ScanMasterRustSpikeWindowClass");
 
+        // Real bug fixed here (found live: switching to View > Image Only
+        // genuinely shrank the editor to zero width - confirmed via
+        // GetWindowRect - yet its old text stayed visibly on screen no
+        // matter how long the wait or how aggressively the region was
+        // invalidated afterward): this class had `hbrBackground` at its
+        // `Default::default()` value, i.e. a NULL brush. With no brush,
+        // WM_ERASEBKGND has nothing to paint with and silently no-ops -
+        // any client-area pixels not actively covered by a child window
+        // just keep showing whatever was drawn there last, forever. Every
+        // OTHER pane in this app (toolbar, status bar, outline, styles
+        // pane) always fully covers its own screen area whenever it's
+        // shown, so this was invisible until the page-image panel became
+        // the first case where a child shrinks and something needs to
+        // paint over where it used to be. A real background brush makes
+        // `InvalidateRect(..., true)` (which requests exactly this erase)
+        // actually erase something.
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(
+                windows::Win32::Graphics::Gdi::GetSysColorBrush(windows::Win32::Graphics::Gdi::COLOR_BTNFACE).0,
+            ),
             ..Default::default()
         };
         let atom = RegisterClassW(&wc);
@@ -6626,10 +6896,12 @@ fn main() -> windows::core::Result<()> {
         let hwnd_tabstrip = create_tab_strip(hwnd, hinstance);
         let hwnd_outline = create_outline(hwnd, hinstance);
         let hwnd_styles = create_styles_pane(hwnd, hinstance);
+        let hwnd_page_image = create_page_image_panel(hwnd, hinstance);
         TOOLBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_toolbar));
         TAB_STRIP.with(|cell| *cell.borrow_mut() = Some(hwnd_tabstrip));
         OUTLINE.with(|cell| *cell.borrow_mut() = Some(hwnd_outline));
         STYLES_PANE.with(|cell| *cell.borrow_mut() = Some(hwnd_styles));
+        PAGE_IMAGE_PANEL.with(|cell| *cell.borrow_mut() = Some(hwnd_page_image));
         reflow_layout(hwnd);
 
         let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);

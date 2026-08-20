@@ -597,6 +597,14 @@ fn on_page_done(hwnd: HWND) {
                 bridge.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
             }
         }
+        // Real gap fixed: associates this page's own scanned image with
+        // the page it just landed on (`Document.image_data`/`Page.
+        // image_path`, the same fields C#'s `InsertScannedPage` sets),
+        // independent of whether it was ALSO inserted inline above - so
+        // View > Image Only/Both has something real to show even for an
+        // OCR-to-text-only scan where the bitmap itself never enters the
+        // RichEdit flow at all.
+        crate::attach_scanned_page_image(&page.image_bytes);
         set_preview(hwnd, &page.image_bytes);
     }
 }
