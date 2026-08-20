@@ -2242,7 +2242,7 @@ doesn't host an unambiguous v5 recognizer+dict pair for them.
 Menu-level stubs (real menu item exists, handler is a no-op/println):
 - ~~View > Text Only/Image Only/Both, Page Sidebar - stubs (blocked on page-image sidebar, not yet built)~~ **DONE (2026-08-20)** - real native `STATIC`/`SS_BITMAP` panel next to the editor (`PAGE_IMAGE_PANEL`), populated via `attach_scanned_page_image` (scan-time) and `Document.image_data` (any opened doc with page images), `set_page_view_mode`/`toggle_page_sidebar` wire the 4 real menu items to it. Found and fixed a real, separately-notable bug along the way: the main frame's own `WNDCLASSW` had a NULL `hbrBackground`, so shrinking the editor for Image Only left stale pixels on screen no matter how the region was invalidated - see the dedicated writeup below.
 - View > Continuous - genuinely a permanent no-op by design, not a gap: this port's editor is always a single continuous `RICHEDIT50W` control, there's no paginated mode to switch away from.
-- View > Browse Mode - still a stub. Large, distinct feature (screen-reader-style single-letter element navigation - H/T/L/Q/G/1-6, like NVDA/JAWS browse mode), explicitly out of scope for the page-image work above. **Next up.**
+- ~~View > Browse Mode - still a stub. Large, distinct feature (screen-reader-style single-letter element navigation - H/T/L/Q/G/1-6, like NVDA/JAWS browse mode), explicitly out of scope for the page-image work above.~~ **DONE (2026-08-20)** - direct port of C#'s `HandleBrowseModeKey`/`NavigateByBlockKind`. Real `WM_KEYDOWN` interception in `richedit_subclass_proc` (per-hwnd correct via `RICHEDIT_BY_HWND`, same pattern already used there), real read-only toggle, real Ctrl+Shift+` accelerator, real `UiaRaiseNotificationEvent` announcements (reusing the existing multi-tab-switch notification channel rather than inventing a new one - see the full session writeup for why: there's no app-wide transient status-bar-message channel anywhere in this app, a real pre-existing gap this worked around rather than silently accepted). H/1-6 reuse existing real heading navigation; new `page_manager::navigate_by_block_kind` covers T/L/Q/G. Live-verified toggle/read-only-enforcement/modifier-passthrough; one inconclusive finding around heading navigation landing on an unexpected paragraph in a hand-built test document, reproduced identically via the pre-existing (untouched) `ID_PAGES_HEADING2_NEXT` command - flagged as likely a test-harness artifact, not confirmed as a real regression either way. See the full writeup below.
 - View > Formatting Toolbar toggle - still a stub, needs a second toolbar built ("filed for Phase G"). Small, unrelated to Browse Mode.
 - ~~Edit > Paste Special - falls back to plain paste, no format choice~~ **DONE** - real per-format clipboard detection + choice (see writeup below)
 - ~~Insert > Equation - literal placeholder text, not real~~ **DONE (2026-08-19)** - real `InsertEquationDialog` (see the PRD/parity sweep writeup below)
@@ -4240,13 +4240,89 @@ confirmed zero bytes of output - previously would have been roughly
 `cargo build --workspace` clean, `cargo test --workspace` 330/330
 passing throughout. Everything above committed individually.
 
-**Next up**: View > Browse Mode - the largest remaining real gap, a
-distinct screen-reader-style element-navigation feature (single-letter
-H/T/L/Q/G/1-6 navigation, matching NVDA/JAWS browse mode conventions),
-explicitly deferred every time it's come up until now. Also still open:
-View > Formatting Toolbar (small, unrelated - needs a second toolbar),
-SAPI Silence tag (polish, not function), PageSetupDialog's paper-size-
-as-named-preset/gutter/facing-pages (blocked on `DEVMODEW` parsing),
-Dictionary Lookup's AI thesaurus fallback (needs real async AI-provider
-integration), and Help's thin topic set (content-authoring gap - only
-10 `.html` files exist under `help/` - not a code gap).
+## View > Browse Mode (2026-08-20)
+
+The last large real gap from the parity audit. Direct port of C#'s
+`MainWindow.xaml.cs` (`_browseMode`/`ToggleBrowseMode`/
+`ApplyBrowseModeToActiveEditor`/`HandleBrowseModeKey`/
+`NavigateByBlockKind`/`NavigateByHeadingLevel`) - a screen-reader-style
+navigation mode: toggled via Ctrl+Shift+`` ` `` or the View menu, the
+active tab goes read-only and bare H/T/L/Q/G/1-6 keys jump between
+elements (heading/table/list/quote/image, or a specific heading level),
+Shift+letter reverses direction, any Ctrl/Alt/Win-held chord passes
+through untouched.
+
+Found more of the underlying machinery already real than expected:
+`page_manager::navigate_by_heading`/`navigate_by_any_heading` (the
+latter dead code until now, nothing called it), `RichEditBridge::
+set_read_only`, and the exact `BlockType` enum C# uses were all already
+there. Built: app-wide `BROWSE_MODE` toggle (matches C#'s single
+`_browseMode` field, not per-document - reapplied to whichever tab
+becomes active in `switch_to_tab`, same slot as the existing zoom-
+reapply), the real Ctrl+Shift+` accelerator (the menu's own label was
+cosmetic-only before this), and the key interception itself - a new
+`WM_KEYDOWN` case in `richedit_subclass_proc`, resolving the bridge via
+`RICHEDIT_BY_HWND` (the same per-hwnd-correct pattern already used
+there for `WM_GETOBJECT`/`WM_CHAR`, not the active-tab-only global) so
+a background tab's subclass can never misattribute a keystroke. New
+`page_manager::navigate_by_block_kind` covers T/L/Q/G - deliberately
+re-extracts the document fresh via `bridge.extract_pages()` on every
+call rather than trusting the cached `DocumentTab.document` snapshot
+(only refreshed at Save/Header-Footer-edit/scan-attach elsewhere), a
+real staleness risk this port's continuous-RichEdit model has that
+C#'s live-synced ProseMirror DOM doesn't - more correct than a literal
+port, not just different for its own sake.
+
+**Real, pre-existing gap found and worked around, not silently
+accepted**: scoping turned up that there is no app-wide transient
+status-bar-message channel anywhere in this app -
+`update_status_bar()` unconditionally rebuilds the status bar from
+page/word-count state on every `WM_COMMAND`, clobbering anything else
+written there, so every other one-off command in this codebase just
+`println!`s with no real UI/AT feedback channel at all. A screen-
+reader-first navigation mode needs its "no more headings" / mode-
+toggle feedback to actually be *heard*, so this reuses the existing
+`PENDING_TAB_NOTIFICATION`/`WM_APP_RAISE_TAB_NOTIFICATION`/
+`UiaRaiseNotificationEvent` channel (already proven live for multi-tab
+switch announcements, despite the "tab" naming already generic) via a
+new small `announce_text()` helper, instead of inventing a second
+mechanism or accepting the pre-existing gap for this specific feature.
+
+Verified live (not just code review): launched the debug binary with
+stdout redirected to a file, drove it directly via `WM_COMMAND`/
+`WM_KEYDOWN`/`WM_CHAR` sent straight to its window handles (screenshot/
+mouse automation proved unreliable in this sandbox again). Confirmed:
+toggle on/off both log and flip real state; read-only genuinely blocks
+a direct `WM_CHAR` edit attempt while on (text length unchanged) and
+editing resumes immediately after toggling off; a Ctrl-held 'H' is
+correctly NOT intercepted (selection unchanged, confirming the modifier
+gate); the interception/dispatch path for H reaches real navigation
+code and does move the selection (proving `WM_KEYDOWN` case +
+`RICHEDIT_BY_HWND` resolution + dispatch all wire together end-to-end).
+
+**One inconclusive finding, disclosed rather than buried**: a hand-
+built test document (created via direct `WM_CHAR`/`EM_SETSEL`
+injection, heading styles applied at manually-computed character
+offsets) had H land on an unexpected paragraph. Reproduced the
+IDENTICAL result via the pre-existing, already-shipped
+`ID_PAGES_HEADING2_NEXT` command (which calls the exact same
+`navigate_by_heading` this work didn't touch) - so this is very likely
+an artifact of the manual test's own offset math or setup sequencing,
+not a Browse Mode regression, but a pre-existing bug in
+`navigate_by_heading`/`get_paragraph_style_ranges` couldn't be fully
+ruled out given the time already spent. **Worth a follow-up check with
+real authored content** (type a document normally, apply headings via
+the actual UI, not console-injected test text) rather than treating
+this as confirmed either way.
+
+`cargo build --workspace` clean, `cargo test --workspace` 330/330
+passing.
+
+**Next up**: still open - View > Formatting Toolbar (small, unrelated -
+needs a second toolbar), SAPI Silence tag (polish, not function),
+PageSetupDialog's paper-size-as-named-preset/gutter/facing-pages
+(blocked on `DEVMODEW` parsing), Dictionary Lookup's AI thesaurus
+fallback (needs real async AI-provider integration), Help's thin topic
+set (content-authoring gap - only 10 `.html` files exist under `help/`
+- not a code gap), and the heading-navigation follow-up flagged just
+above.
