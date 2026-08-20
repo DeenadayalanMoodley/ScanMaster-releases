@@ -464,6 +464,13 @@ thread_local! {
     static VIEW_MENU: RefCell<Option<windows::Win32::UI::WindowsAndMessaging::HMENU>> = const { RefCell::new(None) };
     static STD_TOOLBAR_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static STATUS_BAR_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// View > Browse Mode - real gap closed, direct port of C#
+    /// `MainWindow.xaml.cs`'s `_browseMode` field. App-wide, not per-tab
+    /// (matches C#): the active editor becomes read-only and bare H/T/L/
+    /// Q/G/1-6 keys navigate by element (heading/table/list/quote/image),
+    /// Shift+letter reverses. Reapplied to whichever tab becomes active in
+    /// `switch_to_tab`, same as C#'s `ApplyBrowseModeToActiveEditor`.
+    static BROWSE_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Current zoom numerator (denominator fixed at 100), for View > Zoom
     /// In/Out/Normal Size - real state backing real `EditorBridge::set_zoom`
     /// calls, not just a menu-shell placeholder.
@@ -1774,7 +1781,7 @@ struct AccelSpec {
 }
 
 fn accelerator_specs() -> Vec<AccelSpec> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_F7, VK_NEXT, VK_PRIOR, VK_TAB, VK_UP};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_F7, VK_NEXT, VK_OEM_3, VK_PRIOR, VK_TAB, VK_UP};
     let a = |ctrl: bool, shift: bool, alt: bool, key: u16, cmd: usize| AccelSpec { ctrl, shift, alt, key, cmd };
     let mut specs = vec![
         // Pane cycling - no menu entry, keyboard-only (matches the C# app's
@@ -1820,6 +1827,9 @@ fn accelerator_specs() -> Vec<AccelSpec> {
         a(true, true, false, b'C' as u16, ID_SCAN_CAMERA),
         // Review menu.
         a(true, false, true, b'M' as u16, ID_REVIEW_INSERT_COMMENT),
+        // View > Browse Mode toggle - the menu's own "Ctrl+Shift+`" label
+        // was cosmetic only until now; this is the real binding.
+        a(true, true, false, VK_OEM_3.0, ID_VIEW_BROWSE_MODE),
     ];
     for (i, id) in [
         ID_PAGES_HEADING1_NEXT, ID_PAGES_HEADING2_NEXT, ID_PAGES_HEADING3_NEXT,
@@ -3048,6 +3058,11 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
         // whichever tab just became active.
         let zoom = ZOOM_NUMERATOR.with(std::cell::Cell::get);
         new.set_zoom(zoom, 100);
+        // Browse mode is likewise an app-wide display/interaction mode, not
+        // per-document - reapply it to whichever tab just became active.
+        // Matches C#'s ApplyBrowseModeToActiveEditor, called both on toggle
+        // and on tab switch.
+        new.set_read_only(BROWSE_MODE.with(std::cell::Cell::get));
         // The outline pane's content is document-specific (real headings
         // from the live editor, not static UI) - refresh it for the newly
         // active tab if it's currently visible, the same "repopulate, don't
@@ -3114,6 +3129,30 @@ fn switch_to_tab_with_announcement(hwnd_frame: HWND, new_index: usize) {
                     let _ = PostMessageW(Some(main_hwnd), WM_APP_RAISE_TAB_NOTIFICATION, WPARAM(0), LPARAM(0));
                 }
             }
+        }
+    }
+}
+
+/// Queue a real UIA live announcement on `bridge`'s own hwnd - despite the
+/// "tab notification" naming this channel is generic (see
+/// `WM_APP_RAISE_TAB_NOTIFICATION`'s own doc comment), and Browse Mode
+/// reuses it as-is rather than inventing a second mechanism. There is no
+/// app-wide transient status-bar-message channel anywhere in this app
+/// (`update_status_bar()` unconditionally rebuilds the status bar from
+/// page/word-count state on every `WM_COMMAND`, clobbering anything else
+/// written there) - every other one-off command just `println!`s with no
+/// real UI/AT feedback. A screen-reader-first navigation mode needs its
+/// own feedback to actually be heard, so this reuses the stronger
+/// mechanism already proven live for multi-tab switch announcements
+/// instead of accepting that pre-existing gap.
+fn announce_text(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String) {
+    PENDING_TAB_NOTIFICATION.with(|cell| {
+        *cell.borrow_mut() = Some((bridge.hwnd().0 as isize, text));
+    });
+    if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+            let _ = PostMessageW(Some(main_hwnd), WM_APP_RAISE_TAB_NOTIFICATION, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -5541,10 +5580,30 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_IMAGE_ONLY => set_page_view_mode(hwnd, PageViewMode::ImageOnly),
         ID_VIEW_BOTH => set_page_view_mode(hwnd, PageViewMode::Both),
 
-        // Browse mode toggle
+        // Browse mode toggle - real gap closed, direct port of C#
+        // MainWindow.xaml.cs's ToggleBrowseMode. See BROWSE_MODE's own doc
+        // comment and richedit_subclass_proc's new WM_KEYDOWN case for the
+        // actual H/T/L/Q/G/1-6 navigation this turns on.
         ID_VIEW_BROWSE_MODE => {
-            // Browse mode is a keyboard navigation mode — filed for future
-            println!("[scanmaster-app] View > Browse Mode: toggle (filed for browse mode implementation)");
+            let now_on = !BROWSE_MODE.with(std::cell::Cell::get);
+            BROWSE_MODE.with(|c| c.set(now_on));
+            if let Some(bridge) = active_bridge() {
+                bridge.set_read_only(now_on);
+                let text = if now_on {
+                    "Browse mode on — H heading, T table, L list, Q quote, \
+                     G image, 1-6 heading level. Shift+letter reverses. \
+                     Ctrl+Shift+` to exit."
+                } else {
+                    "Browse mode off — editing resumed."
+                };
+                announce_text(&bridge, text.to_string());
+            }
+            if let Some(view_menu) = VIEW_MENU.with(|c| *c.borrow()) {
+                use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
+                let flag = if now_on { MF_CHECKED } else { MF_UNCHECKED };
+                unsafe { let _ = CheckMenuItem(view_menu, ID_VIEW_BROWSE_MODE as u32, (MF_BYCOMMAND | flag).0); }
+            }
+            println!("[scanmaster-app] View > Browse Mode -> {}", if now_on { "on" } else { "off" });
         }
 
         // Multi-tab Stage 4: real Ctrl+Tab/Ctrl+Shift+Tab tab cycling,
@@ -6557,6 +6616,65 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
             }
         }
         return forward_to_original_richedit_wndproc(hwnd, msg, wparam, lparam);
+    }
+    // View > Browse Mode - real gap closed, direct port of C#
+    // MainWindow.xaml.cs's HandleBrowseModeKey. When browse mode is on,
+    // bare H/T/L/Q/G/1-6 (Shift+ reverses) are swallowed here and drive
+    // page/heading navigation instead of reaching RichEdit as ordinary
+    // keystrokes - matches C#'s `e.Handled = true` early-return. Any
+    // Ctrl/Alt/Win-held chord (including the toggle itself) is let through
+    // untouched, same as C#'s modifier gate.
+    if msg == WM_KEYDOWN && BROWSE_MODE.with(std::cell::Cell::get) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        };
+        let held = |vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
+            GetKeyState(vk.0 as i32) < 0
+        };
+        let no_command_modifier =
+            !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN);
+        if no_command_modifier {
+            let forward = !held(VK_SHIFT);
+            use scanmaster_core::dom::BlockType;
+            // (label, action) - action returns true if it moved the caret/
+            // selection, used below to decide "jumped to X" vs "no more X
+            // in that direction" (navigate_by_heading/navigate_by_any_heading
+            // don't report hit/miss themselves - a before/after selection
+            // compare is the uniform signal for every case here, block-kind
+            // navigation included, rather than plumbing a separate return
+            // value through 3 different navigation functions with different
+            // shapes).
+            let target: Option<(String, Box<dyn FnOnce(&Arc<richedit_bridge::RichEditBridge>)>)> =
+                match wparam.0 as u16 {
+                    0x48 /* H */ => Some(("heading".to_string(), Box::new(move |b| page_manager::navigate_by_any_heading(b, forward)))),
+                    0x54 /* T */ => Some(("table".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Table, forward); }))),
+                    0x4C /* L */ => Some(("list".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::List, forward); }))),
+                    0x51 /* Q */ => Some(("quote".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Quote, forward); }))),
+                    0x47 /* G */ => Some(("image".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Image, forward); }))),
+                    0x31..=0x36 => {
+                        let level = (wparam.0 as u16 - 0x30) as i32;
+                        Some((format!("heading {level}"), Box::new(move |b| page_manager::navigate_by_heading(b, level, forward))))
+                    }
+                    _ => None,
+                };
+            if let Some((label, action)) = target {
+                if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned()) {
+                    let before = bridge.get_selection();
+                    action(&bridge);
+                    let moved = bridge.get_selection() != before;
+                    let text = if moved {
+                        let page = page_manager::current_page_index(&bridge);
+                        format!("{}{} on page {}", label[..1].to_uppercase(), &label[1..], page + 1)
+                    } else if forward {
+                        format!("No more {label} after this point.")
+                    } else {
+                        format!("No more {label} before this point.")
+                    };
+                    announce_text(&bridge, text);
+                }
+                return LRESULT(0);
+            }
+        }
     }
     // Autocorrect trigger: space/tab/newline. Real "replace-after" design
     // (see `RichEditBridge::apply_autocorrect_at_caret`'s own doc comment

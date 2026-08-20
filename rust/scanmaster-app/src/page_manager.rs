@@ -115,6 +115,57 @@ pub(crate) fn navigate_by_heading(bridge: &Arc<RichEditBridge>, level: i32, forw
     }
 }
 
+/// Browse Mode (View > Browse Mode) - navigate to the next/previous page
+/// containing a block of the given kind (table/list/quote/image). Direct
+/// port of C#'s `NavigateByBlockKind`, page-granularity only, matching
+/// C#'s own actual behavior for these 4 keys (not a limitation introduced
+/// by this port - C#'s `NavigateByHeadingLevel` is page-granularity too,
+/// only working around WPF's separate-rendered-page-panel model; this
+/// port's headings use `navigate_by_heading` above instead, which is
+/// genuinely more precise since there's one continuous control to place a
+/// caret in directly).
+///
+/// Deliberately re-extracts the document fresh on every call via
+/// `bridge.extract_pages()` rather than trusting the active tab's cached
+/// `DocumentTab.document` snapshot (which is only refreshed at Save/
+/// Header-Footer-edit/scan-attach elsewhere in this codebase) - C#'s own
+/// `model.Dom.Pages` is a live-synced DOM by construction (ProseMirror),
+/// this port's continuous-RichEdit model has no equivalent, so a stale
+/// cached snapshot here would be a real, silent staleness bug (Browse Mode
+/// navigating to a page that no longer has the table/list/quote/image the
+/// user just typed). `extract_pages()` is already used at several
+/// existing interactive call sites (Save, Insert Header/Footer, the
+/// page-image panel refresh), so its cost is already accepted here.
+///
+/// Returns the target page index (0-based) on a match, `None` if there's
+/// no more matching page in that direction.
+pub(crate) fn navigate_by_block_kind(
+    bridge: &Arc<RichEditBridge>,
+    kind: scanmaster_core::dom::BlockType,
+    forward: bool,
+) -> Option<i32> {
+    let (document, _) = bridge.extract_pages();
+    let pages = &document.pages;
+    if pages.is_empty() {
+        return None;
+    }
+    let cur = current_page_index(bridge);
+    let has_kind = |page: &scanmaster_core::dom::Page| {
+        page.blocks.iter().any(|b| b.block_kind == kind)
+    };
+
+    let target = if forward {
+        ((cur + 1)..pages.len() as i32).find(|&pi| has_kind(&pages[pi as usize]))
+    } else {
+        (0..cur).rev().find(|&pi| has_kind(&pages[pi as usize]))
+    };
+
+    if let Some(target) = target {
+        go_to_page(bridge, target);
+    }
+    target
+}
+
 /// Navigate to the next/previous heading of any level (1-6).
 pub(crate) fn navigate_by_any_heading(bridge: &Arc<RichEditBridge>, forward: bool) {
     let ranges = bridge.get_paragraph_style_ranges();
