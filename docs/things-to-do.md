@@ -4359,11 +4359,27 @@ detail on each:
   consumed by Print/Print Preview either (`printing.rs` derives page
   geometry from the default printer's own current paper size via
   `GetDeviceCaps`, not from `prefs.page_setup_width/height`) - flagged
-  as a real, still-open gap, not silently left as dead data. Wiring a
-  custom `DEVMODE` into the print pipeline so a chosen paper size
-  actually drives print/preview output is real, non-trivial Win32 work
-  (`OpenPrinterW`/`GetPrinterW`/`DocumentPropertiesW`) - deliberately
-  not attempted without confirming the user wants that scope.
+  as a real, still-open gap, not silently left as dead data.
+  **Closed (2026-08-20, user confirmed: "People will expect that")** -
+  `printing::build_custom_devmode_bytes` builds a real custom `DEVMODEW`
+  via the standard `OpenPrinterW`/`GetPrinterW`/`DocumentPropertiesW`
+  sequence; Print Preview now opens the printer DC with it directly,
+  and `File > Print` pre-populates the OS Print dialog's own initial
+  DEVMODE with it (the dialog opens showing the requested size but the
+  user can still pick something else, matching how Word/every other
+  app handles a document's preferred paper size - never silently
+  overridden back after the user chooses). Found and fixed a real,
+  separate, pre-existing leak while wiring this: `PRINTDLGW`'s
+  `hDevMode`/`hDevNames` were never `GlobalFree`'d (that API is missing
+  from this `windows` crate version's bindings - declared directly via
+  a raw `extern "system"` block, same class of gap `sapi_slider.rs`
+  already documents for `TBM_GETPOS`). Verified live against this
+  sandbox's real default printer (a physical Pantum driver): a custom
+  size round-tripped to a correctly-computed device-pixel page rect
+  when the printer was reachable, and failed gracefully to the existing
+  "no printer configured" message (not a crash) when the OS's own
+  "Waiting for printer connection..." dialog was cancelled for an
+  offline device - both are correct, expected behavior.
 - **Help's thin topic set**: assessed and found to already be a false
   gap - `help/` is one directory shared by both the C# and Rust
   builds (confirmed via the real HTML Help table of contents, exactly
