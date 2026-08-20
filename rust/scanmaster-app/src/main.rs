@@ -27,6 +27,7 @@
 
 mod addon_manager;
 mod ai_providers;
+mod keybindings;
 mod ocr_proofreader;
 // `pub(crate)` so the `dialogs` module can resolve dictionary
 // directories via the `app_paths_for_dialogs` accessor.
@@ -2009,6 +2010,171 @@ fn accelerator_specs() -> Vec<AccelSpec> {
     specs
 }
 
+/// Maps every `dialogs::keyboard_manager::FEATURE_REGISTRY` feature name
+/// that has a real, dispatchable `WM_COMMAND` id in this build to that id -
+/// the missing piece that let `build_accelerators` turn the Keyboard
+/// Manager's live (default-or-saved-override) bindings into real shortcuts
+/// instead of a completely separate, hardcoded `accelerator_specs()` list
+/// the dialog had no influence over at all. A feature with no entry here
+/// either has no Rust-side command yet (`file.export_as`,
+/// `view.read_status_bar`, `scan.ocr_page`, `scan.ocr_all`) or is wired
+/// through a different mechanism already (`tools.autocorrect_add`'s
+/// Ctrl+Space, Browse Mode's in-mode H/T/L/Q/G letters) - both real,
+/// pre-existing scope boundaries, not oversights introduced here.
+const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
+    ("file.new", ID_FILE_NEW), ("file.open", ID_FILE_OPEN), ("file.save", ID_FILE_SAVE),
+    ("file.save_as", ID_FILE_SAVE_AS), ("file.close_tab", ID_FILE_CLOSE_TAB),
+    ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
+    ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
+    ("file.batch_document_convert", ID_FILE_BATCH_CONVERT),
+    ("file.split_and_convert", ID_FILE_SPLIT_CONVERT),
+
+    ("edit.undo", ID_EDIT_UNDO), ("edit.redo", ID_EDIT_REDO), ("edit.cut", ID_EDIT_CUT),
+    ("edit.copy", ID_EDIT_COPY), ("edit.paste", ID_EDIT_PASTE),
+    ("edit.paste_plain", ID_EDIT_PASTE_PLAIN), ("edit.paste_special", ID_EDIT_PASTE_SPECIAL),
+    ("edit.select_all", ID_EDIT_SELECT_ALL),
+    ("edit.select_current_page", ID_EDIT_SELECT_CURRENT_PAGE),
+    ("edit.select_prev_page", ID_EDIT_SELECT_PREV_PAGE),
+    ("edit.select_next_page", ID_EDIT_SELECT_NEXT_PAGE),
+    ("edit.select_page_range", ID_EDIT_SELECT_PAGE_RANGE),
+    ("edit.select_all_pages", ID_EDIT_SELECT_ALL_PAGES),
+    ("edit.select_marked", ID_EDIT_SELECT_MARKED),
+    ("edit.find", ID_EDIT_FIND), ("edit.replace", ID_EDIT_REPLACE),
+    ("edit.goto_page", ID_EDIT_GOTO_PAGE), ("edit.goto_line", ID_EDIT_GOTO_LINE),
+
+    ("tools.word_count", ID_TOOLS_WORD_COUNT),
+
+    ("view.zoom_in", ID_VIEW_ZOOM_IN), ("view.zoom_out", ID_VIEW_ZOOM_OUT),
+    ("view.zoom_reset", ID_VIEW_ZOOM_NORMAL), ("view.next_document", ID_VIEW_NEXT_DOCUMENT),
+    ("view.prev_document", ID_VIEW_PREV_DOCUMENT), ("view.next_pane", ID_VIEW_CYCLE_PANE_NEXT),
+    ("view.prev_pane", ID_VIEW_CYCLE_PANE_PREV), ("view.styles_pane", ID_VIEW_STYLES_PANE),
+    ("view.toolbar.standard", ID_VIEW_STD_TOOLBAR), ("view.toolbar.formatting", ID_VIEW_FMT_TOOLBAR),
+    ("view.status_bar", ID_VIEW_STATUS_BAR), ("view.sidebar", ID_VIEW_PAGE_SIDEBAR),
+    ("view.continuous", ID_VIEW_CONTINUOUS), ("view.text_only", ID_VIEW_TEXT_ONLY),
+    ("view.image_only", ID_VIEW_IMAGE_ONLY), ("view.both", ID_VIEW_BOTH),
+    ("view.navigation", ID_VIEW_NAVIGATION),
+    ("view.template.default", ID_VIEW_TEMPLATE_DEFAULT),
+    ("view.template.low_vision", ID_VIEW_TEMPLATE_LOW_VISION),
+    ("view.template.dyslexia", ID_VIEW_TEMPLATE_DYSLEXIA),
+    ("view.template.high_contrast", ID_VIEW_TEMPLATE_HIGH_CONTRAST),
+    ("view.template.screen_reader", ID_VIEW_TEMPLATE_SCREEN_READER),
+
+    ("insert.page_break", ID_INSERT_PAGE_BREAK), ("insert.image", ID_INSERT_IMAGE),
+    ("insert.table", ID_INSERT_TABLE), ("insert.datetime", ID_INSERT_DATETIME),
+    ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
+    ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
+    ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
+    ("insert.manage_bookmarks", ID_INSERT_BOOKMARK_MANAGE),
+    ("insert.hyperlink", ID_INSERT_HYPERLINK), ("insert.symbol", ID_INSERT_SYMBOL),
+    ("insert.equation", ID_INSERT_EQUATION), ("insert.object", ID_INSERT_OBJECT),
+    ("insert.footnote", ID_INSERT_FOOTNOTE), ("insert.endnote", ID_INSERT_ENDNOTE),
+    ("insert.header_footer", ID_INSERT_HEADER_FOOTER), ("insert.toc", ID_INSERT_TOC),
+
+    ("format.bold", ID_FORMAT_BOLD), ("format.italic", ID_FORMAT_ITALIC),
+    ("format.underline", ID_FORMAT_UNDERLINE), ("format.strikethrough", ID_FORMAT_STRIKETHROUGH),
+    ("format.superscript", ID_FORMAT_SUPERSCRIPT), ("format.subscript", ID_FORMAT_SUBSCRIPT),
+    ("format.heading1", ID_FORMAT_STYLE_H1), ("format.heading2", ID_FORMAT_STYLE_H2),
+    ("format.heading3", ID_FORMAT_STYLE_H3), ("format.heading4", ID_FORMAT_STYLE_H4),
+    ("format.heading5", ID_FORMAT_STYLE_H5), ("format.heading6", ID_FORMAT_STYLE_H6),
+    ("format.normal", ID_FORMAT_STYLE_NORMAL), ("format.font", ID_FORMAT_FONT_DIALOG),
+    ("format.paragraph", ID_FORMAT_PARAGRAPH_DIALOG), ("format.styles", ID_FORMAT_STYLES_DIALOG),
+    ("format.apply_style", ID_FORMAT_STYLES_APPLY), ("format.bullets", ID_FORMAT_BULLETS_NUMBERING),
+    ("format.text_color", ID_FORMAT_TEXT_COLOR), ("format.highlight", ID_FORMAT_HIGHLIGHT),
+    ("format.borders", ID_FORMAT_BORDERS_SHADING), ("format.tabs", ID_FORMAT_TABS),
+    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE),
+    ("format.case.upper", ID_FORMAT_CASE_UPPER), ("format.case.lower", ID_FORMAT_CASE_LOWER),
+    ("format.case.title", ID_FORMAT_CASE_TITLE), ("format.case.sentence", ID_FORMAT_CASE_SENTENCE),
+    ("format.case.toggle", ID_FORMAT_CASE_TOGGLE),
+
+    ("pages.first", ID_PAGES_FIRST), ("pages.prev", ID_PAGES_PREV),
+    ("pages.next", ID_PAGES_NEXT), ("pages.last", ID_PAGES_LAST),
+    ("pages.insert_after", ID_PAGES_INSERT_AFTER), ("pages.insert_before", ID_PAGES_INSERT_BEFORE),
+    ("pages.delete", ID_PAGES_DELETE), ("pages.move_up", ID_PAGES_MOVE_UP),
+    ("pages.move_down", ID_PAGES_MOVE_DOWN), ("pages.set_marker", ID_PAGES_SET_MARKER),
+    ("pages.copy", ID_PAGES_COPY), ("pages.reorder", ID_PAGES_REORDER),
+
+    ("speech.read_all", ID_SPEECH_READ_ALL), ("speech.read_selection", ID_SPEECH_READ_FROM_CURSOR),
+    ("speech.stop", ID_SPEECH_STOP), ("speech.pause", ID_SPEECH_PAUSE_RESUME),
+    ("speech.read_char", ID_SPEECH_NAV_CHAR_CURRENT), ("speech.read_word", ID_SPEECH_NAV_WORD_CURRENT),
+    ("speech.read_line", ID_SPEECH_NAV_LINE_CURRENT), ("speech.read_sentence", ID_SPEECH_NAV_SENTENCE_CURRENT),
+    ("speech.read_paragraph", ID_SPEECH_NAV_PARA_CURRENT), ("speech.read_page", ID_SPEECH_NAV_PAGE_CURRENT),
+    ("speech.prev_word", ID_SPEECH_NAV_WORD_PREV), ("speech.next_word", ID_SPEECH_NAV_WORD_NEXT),
+    ("speech.prev_line", ID_SPEECH_NAV_LINE_PREV), ("speech.next_line", ID_SPEECH_NAV_LINE_NEXT),
+    ("speech.prev_sentence", ID_SPEECH_NAV_SENTENCE_PREV), ("speech.next_sentence", ID_SPEECH_NAV_SENTENCE_NEXT),
+    ("speech.prev_paragraph", ID_SPEECH_NAV_PARA_PREV), ("speech.next_paragraph", ID_SPEECH_NAV_PARA_NEXT),
+    ("speech.rate_up", ID_SPEECH_RATE_UP), ("speech.rate_down", ID_SPEECH_RATE_DOWN),
+    ("speech.rate_reset", ID_SPEECH_RATE_RESET), ("speech.volume_up", ID_SPEECH_VOLUME_UP),
+    ("speech.volume_down", ID_SPEECH_VOLUME_DOWN), ("speech.volume_reset", ID_SPEECH_VOLUME_RESET),
+    ("speech.settings", ID_SPEECH_SETTINGS), ("speech.prev_char", ID_SPEECH_NAV_CHAR_PREV),
+    ("speech.next_char", ID_SPEECH_NAV_CHAR_NEXT), ("speech.pitch_up", ID_SPEECH_PITCH_UP),
+    ("speech.pitch_down", ID_SPEECH_PITCH_DOWN), ("speech.pitch_reset", ID_SPEECH_PITCH_RESET),
+    ("speech.save_as_audio", ID_SPEECH_SAVE_AS_AUDIO), ("speech.batch_audio", ID_SPEECH_BATCH_AUDIO),
+    ("speech.next_page", ID_SPEECH_NAV_PAGE_NEXT), ("speech.prev_page", ID_SPEECH_NAV_PAGE_PREV),
+
+    ("scan.scan", ID_SCAN_DOCUMENT), ("scan.camera", ID_SCAN_CAMERA),
+    ("scan.scan_only", ID_SCAN_ONLY), ("scan.scan_and_recognize", ID_SCAN_AND_RECOGNIZE),
+    ("scan.recognize", ID_SCAN_RECOGNIZE_ONLY), ("scan.before", ID_SCAN_BEFORE),
+    ("scan.after", ID_SCAN_AFTER), ("scan.at_begin", ID_SCAN_AT_BEGIN),
+    ("scan.at_end", ID_SCAN_AT_END), ("scan.ocr_languages", ID_SCAN_OCR_LANGUAGE_MANAGER),
+
+    ("tools.spell_check", ID_TOOLS_SPELLING), ("tools.grammar", ID_TOOLS_GRAMMAR),
+    ("tools.dictionary", ID_TOOLS_DICTIONARY), ("tools.autocorrect", ID_TOOLS_AUTOCORRECT),
+    ("tools.keyboard_manager", ID_TOOLS_KEYBOARD_MANAGER),
+    ("tools.scanner_diagnostics", ID_TOOLS_SCANNER_DIAGNOSTICS),
+    ("tools.preferences", ID_TOOLS_PREFERENCES), ("tools.sort_lines", ID_TOOLS_SORT_LINES),
+    ("tools.clips_insert", ID_TOOLS_CLIPS_INSERT), ("tools.clips_manage", ID_TOOLS_CLIPS_MANAGE),
+    ("tools.ai_assistant", ID_TOOLS_AI_ASSISTANT), ("tools.plugin_manager", ID_TOOLS_PLUGIN_MANAGER),
+
+    ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
+    ("review.comment_prev", ID_REVIEW_PREV_COMMENT), ("review.comment_list", ID_REVIEW_MANAGE_COMMENTS),
+    ("review.heading_lint", ID_REVIEW_CHECK_HEADING_STRUCTURE),
+
+    ("help.manual", ID_HELP_USER_MANUAL), ("help.keyboard", ID_HELP_KEYBOARD_SHORTCUTS),
+    ("help.release_notes", ID_HELP_RELEASE_NOTES), ("help.check_for_updates", ID_HELP_CHECK_UPDATES),
+    ("help.about", ID_HELP_ABOUT), ("help.quick_start", ID_HELP_QUICK_START),
+
+    ("navigate.heading_1_next", ID_PAGES_HEADING1_NEXT), ("navigate.heading_2_next", ID_PAGES_HEADING2_NEXT),
+    ("navigate.heading_3_next", ID_PAGES_HEADING3_NEXT), ("navigate.heading_4_next", ID_PAGES_HEADING4_NEXT),
+    ("navigate.heading_5_next", ID_PAGES_HEADING5_NEXT), ("navigate.heading_6_next", ID_PAGES_HEADING6_NEXT),
+    ("navigate.heading_1_prev", ID_PAGES_HEADING1_PREV), ("navigate.heading_2_prev", ID_PAGES_HEADING2_PREV),
+    ("navigate.heading_3_prev", ID_PAGES_HEADING3_PREV), ("navigate.heading_4_prev", ID_PAGES_HEADING4_PREV),
+    ("navigate.heading_5_prev", ID_PAGES_HEADING5_PREV), ("navigate.heading_6_prev", ID_PAGES_HEADING6_PREV),
+    ("navigate.toggle_browse_mode", ID_VIEW_BROWSE_MODE),
+];
+
+thread_local! {
+    /// The currently-live accelerator table, swappable at runtime. Real gap
+    /// closed here: `build_accelerators` used to run exactly once at
+    /// startup with a hardcoded `accelerator_specs()` list the Keyboard
+    /// Manager dialog had no way to influence - rebinding or resetting a
+    /// shortcut updated the database and the dialog's own display and
+    /// nothing else. `rebuild_live_accelerators` (called from
+    /// `dialogs::keyboard_manager` after every binding/profile change)
+    /// recreates the table from the ACTIVE profile's live bindings and
+    /// swaps it in here; `run_app`'s message loop reads this cell fresh
+    /// every iteration instead of closing over a single table forever.
+    static LIVE_HACCEL: std::cell::Cell<Option<windows::Win32::UI::WindowsAndMessaging::HACCEL>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Recreates the accelerator table from the Keyboard Manager's current
+/// active-profile bindings and installs it as the live table. Safe to call
+/// any number of times; the previous table (if any) is destroyed first so
+/// this doesn't leak a `HACCEL` per rebind.
+pub(crate) fn rebuild_live_accelerators() {
+    use windows::Win32::UI::WindowsAndMessaging::DestroyAcceleratorTable;
+    let new_table = build_accelerators();
+    LIVE_HACCEL.with(|cell| {
+        if let Some(old) = cell.replace(Some(new_table)) {
+            unsafe { let _ = DestroyAcceleratorTable(old); }
+        }
+    });
+}
+
+fn live_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
+    LIVE_HACCEL.with(|cell| cell.get()).expect("rebuild_live_accelerators was never called")
+}
+
 /// Standard-shortcut accelerator table for the Edit/File menu items that
 /// carry an `InputGestureText` in the C# XAML - so Ctrl+Z/Y/X/C/V/A/N/O/W/S/P
 /// work app-wide via keyboard, not just via menu clicks, matching Phase 1's
@@ -2020,24 +2186,46 @@ fn accelerator_specs() -> Vec<AccelSpec> {
 /// nothing) has focus. When focus is inside WebView2's own content, these
 /// same commands are reached via `accelerator_command_for` instead - see
 /// that function's doc comment for why.
+///
+/// Real fix: entries are now built from TWO sources instead of one static
+/// list. `FEATURE_COMMAND_MAP` drives the live, rebindable set - each
+/// entry's chord comes from `dialogs::keyboard_manager::effective_chord`
+/// (the active profile's saved override, or the registry default if none),
+/// parsed via `keybindings::parse_chord`. The old `accelerator_specs()`
+/// list still contributes any command id NOT covered by
+/// `FEATURE_COMMAND_MAP` (a few pane-cycling/legacy entries not yet
+/// registered as reassignable features), so nothing regresses for those.
+/// A command covered by `FEATURE_COMMAND_MAP` always wins over its
+/// `accelerator_specs()` counterpart even when the user cleared its
+/// binding entirely (an intentionally *empty* live chord correctly removes
+/// the shortcut rather than falling back to the old hardcoded one).
 fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
     use windows::Win32::UI::WindowsAndMessaging::{CreateAcceleratorTableW, ACCEL, ACCEL_VIRT_FLAGS, FALT, FCONTROL, FSHIFT, FVIRTKEY};
-    let accels: Vec<ACCEL> = accelerator_specs()
-        .into_iter()
-        .map(|s| {
-            let mut flags = FVIRTKEY.0;
-            if s.ctrl {
-                flags |= FCONTROL.0;
-            }
-            if s.shift {
-                flags |= FSHIFT.0;
-            }
-            if s.alt {
-                flags |= FALT.0;
-            }
-            ACCEL { fVirt: ACCEL_VIRT_FLAGS(flags), key: s.key, cmd: s.cmd as u16 }
-        })
-        .collect();
+    let flags_for = |ctrl: bool, shift: bool, alt: bool| {
+        let mut flags = FVIRTKEY.0;
+        if ctrl { flags |= FCONTROL.0; }
+        if shift { flags |= FSHIFT.0; }
+        if alt { flags |= FALT.0; }
+        flags
+    };
+
+    let profile_id = dialogs::keyboard_manager::active_profile_id();
+    let mut accels: Vec<ACCEL> = Vec::new();
+    let mut covered_cmds = std::collections::HashSet::new();
+
+    for &(feature, cmd) in FEATURE_COMMAND_MAP {
+        covered_cmds.insert(cmd);
+        let chord = dialogs::keyboard_manager::effective_chord(profile_id, feature);
+        if let Some((ctrl, shift, alt, vk)) = keybindings::parse_chord(&chord) {
+            accels.push(ACCEL { fVirt: ACCEL_VIRT_FLAGS(flags_for(ctrl, shift, alt)), key: vk, cmd: cmd as u16 });
+        }
+    }
+
+    for s in accelerator_specs() {
+        if covered_cmds.contains(&s.cmd) { continue; }
+        accels.push(ACCEL { fVirt: ACCEL_VIRT_FLAGS(flags_for(s.ctrl, s.shift, s.alt)), key: s.key, cmd: s.cmd as u16 });
+    }
+
     unsafe { CreateAcceleratorTableW(&accels).expect("CreateAcceleratorTableW failed") }
 }
 
@@ -2089,6 +2277,10 @@ fn run_app(
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
+    // Install the startup table as the live one so `rebuild_live_accelerators`
+    // (called from the Keyboard Manager dialog after any binding change) has
+    // something real to replace - see `LIVE_HACCEL`'s own doc comment.
+    LIVE_HACCEL.with(|cell| cell.set(Some(haccel)));
     MAIN_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd));
     load_recent_files(hwnd);
 
@@ -2248,7 +2440,7 @@ fn run_app(
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
-                if TranslateAcceleratorW(hwnd, haccel, &mut msg) == 0
+                if TranslateAcceleratorW(hwnd, live_accelerators(), &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()
                 {
                     let _ = TranslateMessage(&msg);

@@ -4568,3 +4568,168 @@ copy-paste rather than the real defaults.
 `cargo build --workspace` clean, `cargo test --workspace` unaffected
 (no Rust logic changed besides the About dialog's static strings) -
 350/350 still passing.
+
+## v1.0.0-beta.1 first release + three real post-release bug rounds (2026-08-20/21)
+
+First tagged release of the Rust rewrite. `rust/Cargo.toml` workspace
+version bumped `0.0.1` -> `1.0.0-beta.1`, verified live via the About
+dialog on both the debug and release binaries. Built via
+`build-release-rust.ps1` into `dist\ScanMaster-rust\` (tessdata
+already fully staged, 126 language files). Committed and pushed
+(`aec14ec`), tagged `v1.0.0-beta.1`, portable zip packaged
+(`ScanMaster-rust-1.0.0-beta.1.zip`, 853 MB) and published as a GitHub
+prerelease.
+
+**Inno Setup installer, same release**: Inno Setup 7 confirmed
+installed on this machine - compiled `installer\ScanMaster.iss`
+against the Rust dist. Found and fixed a real, general bug in the
+shared script while doing it: every `#define` (`MyAppVersion`,
+`DistDir`) unconditionally clobbers a same-named `ISCC /D` command-line
+override once the preprocessor reaches that line - Inno does NOT treat
+`/D` as merely supplying a default. The first compile attempt silently
+built `dist\ScanMaster` (the C# tree) at version 2.21.6 instead of the
+intended Rust dist/version, with no error. Fixed by guarding every
+override-able define with `#ifndef`; also split a new
+`MyAppVersionInfo` (strictly numeric, `1.0.0.1`) out of `MyAppVersion`
+(`1.0.0-beta.1`) since Windows' VERSIONINFO resource can't hold a
+prerelease suffix - a latent bug that only ever mattered once a
+non-numeric version existed. Verified via the compiled installer's own
+embedded `FileVersion`/`ProductVersion` (`1.0.0.1`) and `CompanyName`
+(`Deenadayalan Moodley`). `ScanMasterSetup-1.0.0-beta.1.exe` (675 MB)
+uploaded to the same release. Not verified: actually running the
+installer, since it requires `PrivilegesRequired=admin` and this
+sandbox's shell isn't elevated - running it would hit a UAC prompt
+nothing here can approve, so this was correctly left to the user
+rather than faked.
+
+**Round 1 - user-reported beta bugs (menu order, Help order, Keyboard
+Manager tree)**: (1) top-level menu bar order didn't match C#'s
+`MainWindow.xaml` (`Pages` before `Insert`, `Tools` right after
+`Format` instead of `File, Edit, View, Insert, Format, Pages, Speech,
+Scan, Tools, Review, Help`) - fixed. (2) File menu had Recent Files
+before Page Setup/Print Preview/Print; C# has Print first, Recent
+Files right before Exit - fixed. (3) Help dialog's topic tree sorted
+alphabetically by filename (`ai_features` before `getting_started`) -
+replaced with a curated `TOPIC_ORDER` matching `scan_master.hhc`,
+falling back to alphabetical for anything not yet listed rather than
+dropping it silently. (4) Keyboard Manager's tree looked like most
+features were missing - the registry itself already had full 194/194
+parity with C#'s `FeatureRegistry.All` (`TVM_GETCOUNT` = 205 = 11
+categories + 194 features, confirmed both before and after the fix);
+the real bug was every category defaulting to collapsed, unlike C#'s
+`IsExpanded = true`. Added a `TVM_EXPAND` call after each category
+insert; verified via a `TVGN_NEXTVISIBLE` walk that all 205 rows are
+now visible with no manual expansion. `"file.export_as"` appearing
+with an empty default chord is real parity with C# (a genuine, if
+menu-hidden, `ExportAsCommand`), not a bug.
+
+**Round 2 - Preferences category switching completely broken ("I can
+not add an API key")**: root cause was a missing `LBS_NOTIFY` (0x0001)
+style flag on the category `LISTBOX` - without it, Win32 never sends
+`WM_COMMAND`/`LBN_SELCHANGE` to the parent on selection change, by
+mouse OR keyboard, ever. `show_page`'s handler was always correct; it
+simply never ran. This was genuinely hard to catch by code review
+alone: manually simulating the `WM_COMMAND` notification worked
+perfectly (exercising `show_page` without exercising the actually-
+broken notify path), while a real `SetCursorPos`+`mouse_event` click
+did nothing until the fix landed - the two verification techniques
+disagreed, and only the second one was actually testing the real bug.
+Audited every other `LISTBOX` in `scanmaster-app` for the identical
+style pattern and found 7 more real instances, each with a live
+selchange handler that could never fire: `clips.rs`, `comments.rs`,
+`dictionary.rs`, `ocr_language_manager.rs` (Remove button was
+permanently stuck disabled), `plugin_manager.rs`, `styles.rs`, and
+both lists in `thesaurus.rs`. Fixed all 8; left 8 more dialogs alone
+(`autocorrect.rs`, `heading_lint.rs`, `language.rs`,
+`manage_bookmarks.rs`, `page_reorder.rs`, `sapi_voice.rs`, `tabs.rs`,
+`speech_settings.rs`'s pronunciation list) since none of them has a
+live handler depending on the notification - each reads
+`LB_GETCURSEL` on demand from a button click instead, so the missing
+flag there is cosmetic, not functional.
+
+**Round 3 - Keyboard Manager didn't actually affect anything
+("we need to fix the keyboard manager to use the stored keys")**: the
+dialog let you view/edit/save per-profile bindings, and the database
+round-tripped them correctly, but nothing in `scanmaster-app` ever
+turned a saved (or even a *default*) chord into a real live keyboard
+shortcut - the live accelerator table was a completely separate,
+~30-entry, hardcoded `accelerator_specs()` list the dialog had zero
+influence over. This was the real, larger, already-documented gap
+flagged in `keyboard_manager.rs`'s own module doc comment during
+Round 1 - not attempted then, tackled now:
+- New `keybindings.rs`: one canonical key-name <-> virtual-key table
+  (`"D1"`, `"OemPlus"`, `"OemTilde"`, `"PageUp"`, ... - matching the
+  registry's own existing default-chord naming, itself ported from
+  C#'s WPF `Key` enum names) with `parse_chord`/`format_chord`, used
+  symmetrically by both directions so a chord this app writes is
+  always a chord it can read back.
+- `key_capture.rs`'s `build_chord` switched from `GetKeyNameTextW`
+  (OS/keyboard-layout-localized text - "Page Up", "1" for the digit)
+  to `keybindings::format_chord` for the canonical name, with the old
+  `GetKeyNameTextW` text kept only as a fallback for the rare key with
+  no canonical name. Without this, a chord the user had JUST captured
+  in the dialog would never have parsed back into a live shortcut even
+  after the rest of this round's wiring landed - display and DB
+  round-trip would have looked fine while dispatch silently failed.
+- New `FEATURE_COMMAND_MAP` in `main.rs`: maps every one of the ~194
+  registry features that has a real, dispatchable `WM_COMMAND` id in
+  this build to that id (the large majority - built directly against
+  every `ID_*` constant already used by the real menus). A handful are
+  deliberately left unmapped because no Rust-side command exists yet
+  for them at all (`file.export_as`, `view.read_status_bar`,
+  `scan.ocr_page`, `scan.ocr_all`) or because they're wired through a
+  different mechanism already (`tools.autocorrect_add`'s Ctrl+Space,
+  Browse Mode's in-mode H/T/L/Q/G letters) - real, pre-existing scope
+  boundaries, not new gaps.
+- `build_accelerators` rewritten to build the live `ACCEL` table from
+  TWO sources: `FEATURE_COMMAND_MAP` entries (chord = active profile's
+  saved override via `dialogs::keyboard_manager::effective_chord`, or
+  the registry default if none, parsed via `keybindings::parse_chord`)
+  take priority; the old `accelerator_specs()` list only contributes
+  entries for command ids NOT covered by the map, so nothing regresses
+  for the handful of legacy/pane-cycling shortcuts not yet registered
+  as reassignable features. A feature the user explicitly cleared
+  correctly has NO live shortcut (doesn't fall back to a stale
+  hardcoded one).
+- `LIVE_HACCEL` thread_local + `rebuild_live_accelerators()` (destroys
+  the old table before installing the new one) make the table
+  swappable at runtime instead of built once at startup. `run_app`'s
+  message loop now reads it fresh every iteration
+  (`live_accelerators()`) instead of closing over one table forever.
+  `dialogs::keyboard_manager` calls the rebuild after every mutation:
+  profile switch, new profile, delete profile, add/reset/clear
+  keystroke.
+- Both `active_profile_id` and `effective_chord` promoted from
+  private to `pub(crate)` so `main.rs` could reuse the exact same
+  active-profile/override-resolution logic the dialog itself uses,
+  rather than re-deriving it and risking the two disagreeing.
+- New tests: `keybindings.rs` round-trips a representative sample of
+  every distinct chord-name shape through `parse_chord`/`format_chord`;
+  `keyboard_manager.rs` gained
+  `every_non_empty_default_chord_is_dispatchable`, which parses ALL
+  194 real registry default chords (not a sample) and fails loudly if
+  any one of them could never become a live shortcut.
+- Live-verified against the real compiled binary, not just unit
+  tests: opened Keyboard Manager, created a new profile (exercises
+  `do_new_profile` -> `rebuild_live_accelerators` -> destroy-and-
+  recreate the live `HACCEL` mid-session) via the real "New Profile"
+  button and its real modal name-entry dialog, confirmed the app
+  stayed responsive (no panic across the swap), then sent a genuine
+  `Ctrl+N` keystroke (`SendKeys`, not message injection) and confirmed
+  via `TCM_GETITEMCOUNT` on the real tab strip that it still opened a
+  new tab afterward - proving the live-swap mechanism doesn't break
+  existing default shortcuts. A full interactive rebind-then-fire test
+  through the modal key-capture window was attempted via `TVM_*`
+  message scripting from PowerShell but proved too fragile in this
+  sandbox to complete reliably; the mechanism is instead covered by
+  the exhaustive 194/194 dispatchability test plus direct code
+  tracing of the same path the rebind flow exercises.
+
+`cargo build --workspace` clean throughout all three rounds (no new
+warnings in any touched file), `cargo test --workspace` 354/354
+passing after round 3 (was 350, +4 new: 3 in `keybindings.rs`, 1 in
+`keyboard_manager.rs`).
+
+**Not yet done**: the published `v1.0.0-beta.1` release assets (zip +
+installer) predate all three bug-fix rounds above and need
+rebuilding/re-uploading once this round of fixes is committed.

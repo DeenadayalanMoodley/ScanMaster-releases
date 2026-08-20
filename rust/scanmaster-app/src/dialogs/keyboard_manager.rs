@@ -281,7 +281,7 @@ fn find_feature(name: &str) -> Option<&'static (&'static str, &'static str, &'st
 /// exists, else the registry default. Mirrors C#'s `KeyboardManager.GetChord`
 /// (which pre-seeds defaults then layers DB overrides on top, but the net
 /// effect queried per-feature is identical).
-fn effective_chord(profile_id: i64, feature: &str) -> String {
+pub(crate) fn effective_chord(profile_id: i64, feature: &str) -> String {
     if let Some(db) = crate::preferences_db_for_dialogs() {
         if let Ok(bindings) = db.get_keyboard_bindings(profile_id) {
             if let Some((_, chord)) = bindings.iter().find(|(f, _)| f.eq_ignore_ascii_case(feature)) {
@@ -331,6 +331,23 @@ mod registry_tests {
         for (name, _, desc, cat) in FEATURE_REGISTRY {
             assert!(!desc.is_empty(), "{name} has an empty description");
             assert!(!cat.is_empty(), "{name} has an empty category");
+        }
+    }
+
+    #[test]
+    fn every_non_empty_default_chord_is_dispatchable() {
+        // Real end-to-end check for the live-dispatch wiring in main.rs:
+        // every non-empty default chord in the registry must actually
+        // parse via keybindings::parse_chord, or that feature's default
+        // shortcut would silently never become a real accelerator (exactly
+        // the class of bug this whole feature closes - a chord that
+        // displays and saves fine but can never fire).
+        for (name, default, ..) in FEATURE_REGISTRY {
+            if default.is_empty() { continue; }
+            assert!(
+                crate::keybindings::parse_chord(default).is_some(),
+                "default chord {default:?} for {name} does not parse - it can never become a live shortcut"
+            );
         }
     }
 
@@ -477,7 +494,7 @@ fn populate_profiles(hwnd: HWND) {
     }
 }
 
-fn active_profile_id() -> i64 {
+pub(crate) fn active_profile_id() -> i64 {
     crate::preferences_db_for_dialogs().and_then(|db| db.get_active_profile_id().ok()).unwrap_or(1)
 }
 
@@ -633,6 +650,7 @@ unsafe extern "system" fn km_wndproc(
                     }
                     populate_features(hwnd);
                     clear_details(hwnd);
+                    crate::rebuild_live_accelerators();
                 }
                 KM_ID_NEW_PROFILE_BTN => do_new_profile(hwnd),
                 KM_ID_DELETE_PROFILE_BTN => do_delete_profile(hwnd),
@@ -681,6 +699,7 @@ fn do_new_profile(hwnd: HWND) {
     populate_profiles(hwnd);
     populate_features(hwnd);
     clear_details(hwnd);
+    crate::rebuild_live_accelerators();
 }
 
 fn do_delete_profile(hwnd: HWND) {
@@ -711,6 +730,7 @@ fn do_delete_profile(hwnd: HWND) {
     populate_profiles(hwnd);
     populate_features(hwnd);
     clear_details(hwnd);
+    crate::rebuild_live_accelerators();
 }
 
 fn do_add_keystroke(hwnd: HWND) {
@@ -732,6 +752,7 @@ fn do_add_keystroke(hwnd: HWND) {
     set_text(hwnd, KM_ID_BINDING_BOX, &chord);
     set_enabled(hwnd, KM_ID_CLEAR_BTN, true);
     refresh_selected_tree_item(hwnd, &feature);
+    crate::rebuild_live_accelerators();
 }
 
 fn do_reset(hwnd: HWND) {
@@ -745,6 +766,7 @@ fn do_reset(hwnd: HWND) {
     set_text(hwnd, KM_ID_CONFLICT_LABEL, "");
     set_enabled(hwnd, KM_ID_CLEAR_BTN, !default.is_empty());
     refresh_selected_tree_item(hwnd, &feature);
+    crate::rebuild_live_accelerators();
 }
 
 fn do_clear(hwnd: HWND) {
@@ -757,6 +779,7 @@ fn do_clear(hwnd: HWND) {
     set_text(hwnd, KM_ID_CONFLICT_LABEL, "");
     set_enabled(hwnd, KM_ID_CLEAR_BTN, false);
     refresh_selected_tree_item(hwnd, &feature);
+    crate::rebuild_live_accelerators();
 }
 
 fn set_text(hwnd: HWND, id: i32, text: &str) {

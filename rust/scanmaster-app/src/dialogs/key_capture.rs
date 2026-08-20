@@ -130,13 +130,29 @@ fn build_chord(vk: u16, lparam: u32) -> Option<String> {
         return None;
     }
 
-    let mut parts = Vec::new();
-    unsafe {
-        if GetKeyState(VK_CONTROL.0 as i32) < 0 { parts.push("Ctrl".to_string()); }
-        if GetKeyState(VK_SHIFT.0 as i32) < 0 { parts.push("Shift".to_string()); }
-        if GetKeyState(VK_MENU.0 as i32) < 0 { parts.push("Alt".to_string()); }
+    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+
+    // Real bug fixed: this used to build the key-name part from
+    // `GetKeyNameTextW`, which returns OS/keyboard-layout-localized text
+    // ("Page Up", "1" for the digit vs the registry's own "PageUp"/"D1")
+    // - a captured chord could never match `keybindings::parse_chord`'s
+    // naming convention, so a custom binding would silently fail to ever
+    // become a real live shortcut even though it displayed and saved fine.
+    // `keybindings::format_chord` uses the SAME canonical table
+    // `parse_chord` reads, so anything captured here is guaranteed
+    // round-trippable. Only truly exotic keys with no canonical name (rare)
+    // fall back to the old `GetKeyNameTextW` text, which still displays
+    // sensibly even though it won't parse into a live accelerator.
+    if let Some(chord) = crate::keybindings::format_chord(ctrl, shift, alt, vk) {
+        return Some(chord);
     }
 
+    let mut parts = Vec::new();
+    if ctrl { parts.push("Ctrl".to_string()); }
+    if shift { parts.push("Shift".to_string()); }
+    if alt { parts.push("Alt".to_string()); }
     let scan_code = ((lparam >> 16) & 0xFF) as u32;
     let extended = (lparam >> 24) & 1;
     let key_name_lparam = (scan_code << 16) | (extended << 24);
