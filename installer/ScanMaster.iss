@@ -24,12 +24,32 @@
 ; specifically a C#-only-artifact cleanup, now vestigial-but-harmless for
 ; a from-scratch Rust install (see that section's own comment).
 
+; Every #define below is guarded with #ifndef so `ISCC /DName=Value` on the
+; command line can actually override it. A plain #define unconditionally
+; clobbers a same-named /D value once the preprocessor reaches this line
+; (Inno Setup does NOT treat /D as merely a "default" - the script's own
+; #define always wins if it isn't guarded) - discovered the hard way when an
+; /DDistDir override silently compiled dist\ScanMaster (C#) instead of the
+; intended dist\ScanMaster-rust, with no error or warning.
 #define MyAppName "ScanMaster"
-#define MyAppVersion "2.21.6"
+#ifndef MyAppVersion
+  #define MyAppVersion "2.21.6"
+#endif
+; Windows' VERSIONINFO resource (VersionInfoVersion/VersionInfoProductVersion)
+; only accepts a strictly-numeric major.minor.rev.build format - it can't hold
+; a prerelease suffix like "-beta.1". Kept as a separate define, defaulting to
+; MyAppVersion + ".0", so a build with a non-numeric MyAppVersion (e.g. a Rust
+; beta passed via /DMyAppVersion=1.0.0-beta.1 /DMyAppVersionInfo=1.0.0.1) can
+; override just this one without needing two unrelated numeric guesses.
+#ifndef MyAppVersionInfo
+  #define MyAppVersionInfo "2.21.6.0"
+#endif
 #define MyAppPublisher "Deenadayalan Moodley"
 #define MyAppURL "https://github.com/DeenadayalanMoodley/ScanMaster-releases"
 #define MyAppExeName "ScanMaster.exe"
-#define DistDir "..\dist\ScanMaster"
+#ifndef DistDir
+  #define DistDir "..\dist\ScanMaster"
+#endif
 
 [Setup]
 AppId={{B3F7A2E1-9C4D-4F8B-A1D6-7E2C5B8F3A90}
@@ -63,8 +83,8 @@ DisableDirPage=no
 CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0
-VersionInfoVersion={#MyAppVersion}.0
-VersionInfoProductVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersionInfo}
+VersionInfoProductVersion={#MyAppVersionInfo}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Setup
 VersionInfoProductName={#MyAppName}
