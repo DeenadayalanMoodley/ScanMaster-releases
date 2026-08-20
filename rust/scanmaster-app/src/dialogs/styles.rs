@@ -106,8 +106,11 @@ fn create_styles_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     // Style list (left)
     framework::control(hwnd, instance, &static_class, "&Styles:", 0, 12, 10, 160, 18, 0);
+    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
+    // sent LBN_SELCHANGE, so the selchange handler below never ran - same
+    // class of bug as preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 30, 160, 380, ST_ID_STYLE_LIST);
     framework::control(hwnd, instance, &button_class, "_New", framework::PUSHBUTTON_STYLE, 12, 418, 50, 24, ST_ID_NEW_BTN);
     framework::control(hwnd, instance, &button_class, "_Delete", framework::PUSHBUTTON_STYLE, 68, 418, 50, 24, ST_ID_DELETE_BTN);

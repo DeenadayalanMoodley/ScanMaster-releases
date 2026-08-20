@@ -139,8 +139,11 @@ fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         "Manage speech engine and voice addons. Select an addon to see details.",
         0, 12, 10, 596, 30, 0);
 
+    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
+    // sent LBN_SELCHANGE, so the selchange handler below never ran - same
+    // class of bug as preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 44, 596, 280, PM_ID_ADDON_LIST);
 
     framework::control(hwnd, instance, &button_class, "Description", 0x0007 /* BS_GROUPBOX */, 12, 330, 596, 60, 0);

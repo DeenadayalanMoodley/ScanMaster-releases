@@ -124,14 +124,18 @@ fn create_th_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 
     // Synonyms
     framework::control(hwnd, instance, &static_class, "&Synonyms:", 0, 12, 40, 230, 18, 0);
+    // Real bug fixed: both listboxes below were missing LBS_NOTIFY
+    // (0x0001), so neither ever sent LBN_SELCHANGE and the selchange
+    // handlers further down never ran - same class of bug as
+    // preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 60, 230, 300, TH_ID_SYNONYMS_LIST);
 
     // Antonyms
     framework::control(hwnd, instance, &static_class, "&Antonyms:", 0, 252, 40, 230, 18, 0);
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         252, 60, 230, 300, TH_ID_ANTONYMS_LIST);
 
     // Status

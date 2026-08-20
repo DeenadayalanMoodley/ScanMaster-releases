@@ -309,9 +309,20 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let radio_style = (framework::CHECKBOX_STYLE & !0x000F) | 0x0009;
     let x = 184i32;
 
-    // Category list (left side)
+    // Category list (left side). Real bug fixed here: this style was
+    // missing LBS_NOTIFY (0x0001) - without it, a Win32 LISTBOX never
+    // sends WM_COMMAND/LBN_SELCHANGE to its parent on selection change at
+    // all, by mouse OR by arrow keys after Tab-ing into it. `show_page`'s
+    // WM_COMMAND handler (below) was always correct and DOES get called
+    // when the notification is simulated directly, which is exactly why
+    // this bug wasn't caught by code review alone - only a real click (or
+    // an honestly-simulated LBN_SELCHANGE) exposes it. The category list
+    // itself worked fine (you could see/scroll it and Tab into it); it
+    // just never told the dialog anything had changed, so `show_page`
+    // simply never ran and the General page stayed on screen regardless
+    // of what was actually selected.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 12, 160, 500, PREF_ID_CATEGORY_LIST);
     populate_categories(hwnd);
 

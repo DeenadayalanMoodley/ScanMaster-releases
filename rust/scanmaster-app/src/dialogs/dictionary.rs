@@ -176,8 +176,11 @@ fn create_dict_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
 
     // Results list (synonyms/antonyms/related)
     framework::control(hwnd, instance, &static_class, "Synonyms / Antonyms / Related:", 0, 12, 40, 250, 18, 0);
+    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
+    // sent LBN_SELCHANGE, so the selchange handler below never ran - same
+    // class of bug as preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 60, 250, 300, DICT_ID_RESULTS_LIST);
 
     // Definitions box

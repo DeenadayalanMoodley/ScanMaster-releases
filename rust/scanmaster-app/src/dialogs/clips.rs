@@ -129,8 +129,11 @@ fn create_clips_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
 
     // Clip list
     framework::control(hwnd, instance, &static_class, "Clips:", 0, 12, 40, 200, 18, 0);
+    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
+    // sent LBN_SELCHANGE, so the selchange handler below never ran - same
+    // class of bug as preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 60, 534, 200, CL_ID_CLIP_LIST);
 
     // Name

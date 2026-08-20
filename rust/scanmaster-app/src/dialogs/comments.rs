@@ -95,8 +95,11 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let edit_class = framework::to_wide("EDIT");
 
     framework::control(hwnd, instance, &static_class, "&Comments:", 0, 12, 10, 200, 18, 0);
+    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
+    // sent LBN_SELCHANGE, so on_selection_changed below never ran - same
+    // class of bug as preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
         12, 30, 440, 180, CM_ID_LIST);
 

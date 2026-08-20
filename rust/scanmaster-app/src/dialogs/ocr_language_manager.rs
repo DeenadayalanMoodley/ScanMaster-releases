@@ -106,8 +106,12 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 420, 18, OL_ID_PATH_LABEL);
     // List height reduced from 240 to make room below for the status
     // label to wrap onto two lines instead of clipping.
+    // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never
+    // sent LBN_SELCHANGE, so the Remove button below was permanently
+    // disabled (never re-enabled on selection) - same class of bug as
+    // preferences.rs's category list.
     framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
         12, 34, 420, 220, OL_ID_LIST);
     // Widened + given a second line of height - a live screenshot showed
