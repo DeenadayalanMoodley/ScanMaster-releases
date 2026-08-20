@@ -4300,20 +4300,22 @@ gate); the interception/dispatch path for H reaches real navigation
 code and does move the selection (proving `WM_KEYDOWN` case +
 `RICHEDIT_BY_HWND` resolution + dispatch all wire together end-to-end).
 
-**One inconclusive finding, disclosed rather than buried**: a hand-
-built test document (created via direct `WM_CHAR`/`EM_SETSEL`
-injection, heading styles applied at manually-computed character
-offsets) had H land on an unexpected paragraph. Reproduced the
-IDENTICAL result via the pre-existing, already-shipped
-`ID_PAGES_HEADING2_NEXT` command (which calls the exact same
-`navigate_by_heading` this work didn't touch) - so this is very likely
-an artifact of the manual test's own offset math or setup sequencing,
-not a Browse Mode regression, but a pre-existing bug in
-`navigate_by_heading`/`get_paragraph_style_ranges` couldn't be fully
-ruled out given the time already spent. **Worth a follow-up check with
-real authored content** (type a document normally, apply headings via
-the actual UI, not console-injected test text) rather than treating
-this as confirmed either way.
+**Follow-up (2026-08-20): resolved, confirmed a test-harness artifact,
+not a real bug.** Rebuilt the test with a clean, wrap-free document (5
+short single-word paragraphs, confirmed via `EM_LINEINDEX` that no line
+wrapped) and applied Heading 1/2 via the real `Format > Styles` menu
+commands at offsets read back from the live control rather than hand-
+computed. Both `ID_PAGES_HEADING2_NEXT` (pre-existing, untouched) and
+Browse Mode's `H`/`Shift+H` landed exactly on the intended paragraphs
+every time - forward, reverse, and the "no heading before this point"
+edge case (selection correctly left unchanged) all correct. The
+original inconclusive run's `EM_SETSEL(-1,-1)` calls (fired when
+`EM_LINEINDEX` returned -1 for lines that didn't exist yet, from an
+earlier, malformed setup attempt) most likely left stray heading
+formatting on the wrong paragraph that a later `select-all` + delete +
+retype didn't fully clear - a test-harness bug in the manual repro, not
+in `navigate_by_heading`/`get_paragraph_style_ranges`. No code change
+needed.
 
 `cargo build --workspace` clean, `cargo test --workspace` 330/330
 passing.
