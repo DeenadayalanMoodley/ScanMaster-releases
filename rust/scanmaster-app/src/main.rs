@@ -5038,7 +5038,9 @@ fn do_print(hwnd: HWND) {
         .flatten()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_else(|| "Untitled".to_string());
-    let margins = preferences_db_for_dialogs()
+    let db = preferences_db_for_dialogs();
+    let margins = db
+        .as_ref()
         .map(|db| printing::MarginsTwips {
             left: db.get_setting_int("prefs.page_setup_margin_l", 1800),
             top: db.get_setting_int("prefs.page_setup_margin_t", 1440),
@@ -5046,8 +5048,12 @@ fn do_print(hwnd: HWND) {
             bottom: db.get_setting_int("prefs.page_setup_margin_b", 1440),
         })
         .unwrap_or(printing::MarginsTwips { left: 1800, top: 1440, right: 1800, bottom: 1440 });
+    let (paper_w, paper_h) = db
+        .as_ref()
+        .map(|db| (db.get_setting_int("prefs.page_setup_width", 0), db.get_setting_int("prefs.page_setup_height", 0)))
+        .unwrap_or((0, 0));
 
-    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins, &title) {
+    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins, &title, paper_w, paper_h) {
         Ok(true) => println!("[scanmaster-app] File > Print: job sent"),
         Ok(false) => {} // user cancelled the Print dialog
         Err(e) => { let _ = show_message_box(hwnd, &format!("Print failed: {e}"), "Print"); }

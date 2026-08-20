@@ -43,6 +43,21 @@ use windows::Win32::UI::Controls::RichEdit::{EM_FORMATRANGE, FORMATRANGE};
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 use windows::Win32::Storage::Xps::{StartDocW, StartPage, EndPage, EndDoc, DOCINFOW};
 
+// `GlobalFree` is missing from this version of the `windows` crate
+// (same class of gap `sapi_slider.rs` already documents for
+// `TBM_GETPOS` - a real, still-current kernel32 export the generated
+// bindings just don't happen to include). Declared directly rather
+// than working around it, since `PRINTDLGW`'s `hDevMode`/`hDevNames`
+// genuinely must be freed with this exact API, not any GDI/COM
+// equivalent.
+extern "system" {
+    fn GlobalFree(hmem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+}
+
+unsafe fn global_free(h: windows::Win32::Foundation::HGLOBAL) {
+    unsafe { GlobalFree(h.0); }
+}
+
 /// A page's margins, in twips (1/1440 inch) - matches
 /// `prefs.page_setup_margin_*`, the same unit `do_page_setup` already
 /// persists.
@@ -68,6 +83,14 @@ pub(crate) struct PreviewPage {
 /// checks already found had no reachable scanner either).
 fn open_default_printer_dc() -> Option<HDC> {
     unsafe {
+        let name = default_printer_name()?;
+        let dc = CreateDCW(PCWSTR::null(), PCWSTR(name.as_ptr()), None, None);
+        if dc.is_invalid() { None } else { Some(dc) }
+    }
+}
+
+fn default_printer_name() -> Option<Vec<u16>> {
+    unsafe {
         let mut buf = [0u16; 260];
         let mut len = buf.len() as u32;
         if !windows::Win32::Graphics::Printing::GetDefaultPrinterW(
@@ -82,12 +105,116 @@ fn open_default_printer_dc() -> Option<HDC> {
         if name_len == 0 {
             return None;
         }
-        let dc = CreateDCW(PCWSTR::null(), PCWSTR(buf.as_ptr()), None, None);
-        if dc.is_invalid() {
-            None
-        } else {
-            Some(dc)
+        Some(buf[..=name_len].to_vec())
+    }
+}
+
+/// Builds a genuinely custom `DEVMODEW` for the default printer with
+/// `dmPaperSize = DMPAPER_USER` and `dmPaperWidth`/`dmPaperLength` set
+/// from Page Setup's chosen size (in the driver's own tenths-of-a-
+/// millimeter unit), validated through the driver via
+/// `DocumentPropertiesW` - the standard Win32 sequence for a custom
+/// paper size (`OpenPrinterW` -> `GetPrinterW` for the printer's own
+/// current `DEVMODEW` to start from -> mutate -> `DocumentPropertiesW`
+/// to let the driver sanity-check/merge it). Returns the validated
+/// `DEVMODEW`'s own bytes (copied out of `GetPrinterW`'s buffer, which
+/// doesn't outlive this function) - `None` on ANY failure along this
+/// chain (no default printer, a driver that rejects arbitrary custom
+/// sizes, or one that doesn't support them at all are all real,
+/// expected possibilities, not hard errors). Callers fall back to
+/// today's existing default-paper-size behavior when this returns
+/// `None`.
+fn build_custom_devmode_bytes(width_twips: i32, height_twips: i32) -> Option<(Vec<u16>, Vec<u8>)> {
+    use windows::Win32::Graphics::Printing::{
+        ClosePrinter, DocumentPropertiesW, GetPrinterW, OpenPrinterW, PRINTER_HANDLE,
+        PRINTER_INFO_2W,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, DM_IN_BUFFER, DM_OUT_BUFFER, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH,
+    };
+
+    if width_twips <= 0 || height_twips <= 0 {
+        return None;
+    }
+
+    unsafe {
+        let name = default_printer_name()?;
+
+        let mut hprinter = PRINTER_HANDLE::default();
+        if OpenPrinterW(PCWSTR(name.as_ptr()), &mut hprinter, None).is_err() {
+            return None;
         }
+
+        // First GetPrinterW call (with a zero-size buffer) asks the
+        // spooler how many bytes PRINTER_INFO_2 + its embedded DEVMODE
+        // actually need - the standard two-call Win32 sizing pattern.
+        let mut needed: u32 = 0;
+        let _ = GetPrinterW(hprinter, 2, None, &mut needed);
+        if needed == 0 {
+            let _ = ClosePrinter(hprinter);
+            return None;
+        }
+        let mut buf: Vec<u8> = vec![0; needed as usize];
+        let got = GetPrinterW(hprinter, 2, Some(&mut buf), &mut needed).is_ok();
+        if !got {
+            let _ = ClosePrinter(hprinter);
+            return None;
+        }
+        let pi2 = &mut *(buf.as_mut_ptr() as *mut PRINTER_INFO_2W);
+        if pi2.pDevMode.is_null() {
+            let _ = ClosePrinter(hprinter);
+            return None;
+        }
+
+        // Twips -> tenths of a millimeter, the unit DEVMODEW's
+        // dmPaperWidth/dmPaperLength use: 1 twip = 1/1440 in = 25.4/1440
+        // mm = 254/1440 tenths-of-mm.
+        let to_tenths_mm = |twips: i32| (twips as i64 * 254 / 1440) as i16;
+
+        let dm: *mut DEVMODEW = pi2.pDevMode;
+        (*dm).dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
+        (*dm).Anonymous1.Anonymous1.dmPaperSize = 256; // DMPAPER_USER
+        (*dm).Anonymous1.Anonymous1.dmPaperWidth = to_tenths_mm(width_twips);
+        (*dm).Anonymous1.Anonymous1.dmPaperLength = to_tenths_mm(height_twips);
+
+        // Let the driver validate/merge the custom size - some drivers
+        // reject arbitrary dimensions outright; DocumentPropertiesW's
+        // return value (< 0 on failure) is the real signal to give up,
+        // not just "did it not crash."
+        let ret = DocumentPropertiesW(
+            None,
+            hprinter,
+            PCWSTR(name.as_ptr()),
+            Some(dm),
+            Some(dm),
+            (DM_IN_BUFFER.0 | DM_OUT_BUFFER.0) as u32,
+        );
+        let _ = ClosePrinter(hprinter);
+        if ret < 0 {
+            return None;
+        }
+
+        let dm_size = (*dm).dmSize as usize + (*dm).dmDriverExtra as usize;
+        let dm_bytes = std::slice::from_raw_parts(dm as *const u8, dm_size).to_vec();
+        Some((name, dm_bytes))
+    }
+}
+
+/// Opens the default printer's DC using Page Setup's chosen paper size
+/// (`build_custom_devmode_bytes`), falling back to
+/// `open_default_printer_dc()` (the printer's own current paper size,
+/// unchanged from before this feature existed) when `width`/`height`
+/// are 0/0 ("Custom" - use the printer's default, matching
+/// `PAGESETUPDLGW`'s own semantics) or when the custom size couldn't be
+/// built/validated for any reason.
+fn open_printer_dc_for_paper_size(width_twips: i32, height_twips: i32) -> Option<HDC> {
+    let Some((name, dm_bytes)) = build_custom_devmode_bytes(width_twips, height_twips) else {
+        return open_default_printer_dc();
+    };
+    unsafe {
+        let dm = dm_bytes.as_ptr() as *const windows::Win32::Graphics::Gdi::DEVMODEW;
+        let dc = CreateDCW(PCWSTR::null(), PCWSTR(name.as_ptr()), None, Some(dm));
+        if dc.is_invalid() { open_default_printer_dc() } else { Some(dc) }
     }
 }
 
@@ -152,9 +279,11 @@ fn release_format_range(richedit_hwnd: HWND) {
 /// the real content behind `dialogs::print_preview`. Returns an empty
 /// `Vec` if there's no default printer to measure against (the dialog
 /// shows a real "no printer configured" message in that case, rather
-/// than silently showing nothing).
-pub(crate) fn render_preview_pages(richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, preview_width: i32) -> Vec<PreviewPage> {
-    let Some(printer_dc) = open_default_printer_dc() else { return Vec::new() };
+/// than silently showing nothing). `paper_width_twips`/`_height` are
+/// Page Setup's chosen size (0/0 for "use the printer's own default" -
+/// see `open_printer_dc_for_paper_size`'s own doc comment).
+pub(crate) fn render_preview_pages(richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32) -> Vec<PreviewPage> {
+    let Some(printer_dc) = open_printer_dc_for_paper_size(paper_width_twips, paper_height_twips) else { return Vec::new() };
     let (rc_page, rc) = page_geometry(printer_dc, margins);
     let preview_height = if rc_page.right > 0 {
         (preview_width as i64 * rc_page.bottom as i64 / rc_page.right as i64) as i32
@@ -221,8 +350,37 @@ pub(crate) fn free_preview_pages(pages: &[PreviewPage]) {
 /// comment admitted was missing ("Would render the document to the
 /// printer DC"). Returns `Ok(false)` if the user cancelled the Print
 /// dialog (not an error), `Ok(true)` on a real completed print job.
-pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str) -> Result<bool, String> {
+///
+/// `paper_width_twips`/`_height` (Page Setup's chosen size, 0/0 for
+/// "printer default") are passed as the Print dialog's OWN initial
+/// `DEVMODEW` (`pd.hDevMode`) rather than silently overriding whatever
+/// the user picks - the standard Windows convention for a document's
+/// preferred paper size (the same thing Word/every other app does):
+/// the dialog opens already showing the requested size, but the user
+/// can still pick something else in the dialog itself, and whatever
+/// they actually choose is what gets used to print, not overridden
+/// back to Page Setup's suggestion afterward.
+pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32) -> Result<bool, String> {
     use windows::Win32::UI::Controls::Dialogs::{PrintDlgW, PRINTDLGW, PD_RETURNDC};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
+
+    // Pre-populate the dialog's initial DEVMODE with Page Setup's chosen
+    // size, if one was set and a custom DEVMODE could be built/validated
+    // for it - a real global-memory handle, per PRINTDLGW's documented
+    // contract for hDevMode (NOT a plain pointer/Vec, the dialog itself
+    // reads/writes through GlobalLock on whatever handle we give it).
+    let init_devmode = build_custom_devmode_bytes(paper_width_twips, paper_height_twips)
+        .and_then(|(_, dm_bytes)| unsafe {
+            let hmem = GlobalAlloc(GHND, dm_bytes.len()).ok()?;
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                global_free(hmem);
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(dm_bytes.as_ptr(), ptr as *mut u8, dm_bytes.len());
+            let _ = GlobalUnlock(hmem);
+            Some(hmem)
+        });
 
     let mut pd = PRINTDLGW {
         lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
@@ -233,10 +391,18 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
         nMinPage: 1,
         nMaxPage: 1,
         nCopies: 1,
+        hDevMode: init_devmode.unwrap_or_default(),
         ..Default::default()
     };
 
     let printed = unsafe { PrintDlgW(&mut pd) }.as_bool();
+    // PRINTDLGW's own documented contract: the caller owns hDevMode/
+    // hDevNames after the call (whether we passed one in or the dialog
+    // allocated its own) and must GlobalFree them - a real, separate,
+    // pre-existing leak this fixes alongside the paper-size wiring,
+    // not introduced by it.
+    if !pd.hDevMode.is_invalid() { unsafe { global_free(pd.hDevMode); } }
+    if !pd.hDevNames.is_invalid() { unsafe { global_free(windows::Win32::Foundation::HGLOBAL(pd.hDevNames.0)); } }
     if !printed || pd.hDC.is_invalid() {
         return Ok(false);
     }

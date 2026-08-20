@@ -60,6 +60,11 @@ thread_local! {
     static CURRENT_PAGE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DOC_LEN: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static MARGINS: std::cell::Cell<(i32, i32, i32, i32)> = const { std::cell::Cell::new((1800, 1440, 1800, 1440)) };
+    /// Page Setup's chosen paper size in twips, (0, 0) for "use the
+    /// printer's own default" - see `printing::open_printer_dc_for_
+    /// paper_size`'s own doc comment for why this is real, consumed
+    /// data now rather than a persisted-but-inert preference.
+    static PAPER_SIZE: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
     static DOC_TITLE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
@@ -77,7 +82,9 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_else(|| "Untitled".to_string());
 
-    let margins = crate::preferences_db_for_dialogs()
+    let db = crate::preferences_db_for_dialogs();
+    let margins = db
+        .as_ref()
         .map(|db| {
             (
                 db.get_setting_int("prefs.page_setup_margin_l", 1800),
@@ -87,10 +94,20 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
             )
         })
         .unwrap_or((1800, 1440, 1800, 1440));
+    let paper_size = db
+        .as_ref()
+        .map(|db| {
+            (
+                db.get_setting_int("prefs.page_setup_width", 0),
+                db.get_setting_int("prefs.page_setup_height", 0),
+            )
+        })
+        .unwrap_or((0, 0));
 
     OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
     DOC_LEN.with(|c| c.set(doc_len));
     MARGINS.with(|c| c.set(margins));
+    PAPER_SIZE.with(|c| c.set(paper_size));
     DOC_TITLE.with(|c| *c.borrow_mut() = title);
 
     let hwnd = ensure_dialog();
@@ -176,7 +193,8 @@ fn render_pages(hwnd: HWND, richedit_hwnd: HWND) {
 
     let doc_len = DOC_LEN.with(|c| c.get());
     set_text(hwnd, ID_STATUS, "Rendering pages...");
-    let pages = printing::render_preview_pages(richedit_hwnd, doc_len, margins_from_state(), 420);
+    let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
+    let pages = printing::render_preview_pages(richedit_hwnd, doc_len, margins_from_state(), 420, paper_w, paper_h);
 
     if pages.is_empty() {
         set_text(hwnd, ID_STATUS, "No default printer is configured - Print Preview needs a printer to measure real page geometry against.");
@@ -220,7 +238,8 @@ fn do_print(hwnd: HWND) {
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
     let doc_len = DOC_LEN.with(|c| c.get());
     let title = DOC_TITLE.with(|c| c.borrow().clone());
-    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins_from_state(), &title) {
+    let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
+    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins_from_state(), &title, paper_w, paper_h) {
         Ok(true) => set_text(hwnd, ID_STATUS, "Print job sent."),
         Ok(false) => {} // user cancelled the Print dialog - not an error
         Err(e) => set_text(hwnd, ID_STATUS, &format!("Print failed: {e}")),
