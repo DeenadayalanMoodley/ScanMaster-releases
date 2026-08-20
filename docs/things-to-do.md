@@ -4730,6 +4730,42 @@ warnings in any touched file), `cargo test --workspace` 354/354
 passing after round 3 (was 350, +4 new: 3 in `keybindings.rs`, 1 in
 `keyboard_manager.rs`).
 
-**Not yet done**: the published `v1.0.0-beta.1` release assets (zip +
-installer) predate all three bug-fix rounds above and need
-rebuilding/re-uploading once this round of fixes is committed.
+**Round 4 - PDF Import says Tesseract "is not installed" when it is**:
+user report: "the pdf import dialog when you select tessaract as the
+ocr engine, says it is not installed. it is installed in tools."
+Root cause: `ocr_tesseract.rs::find_tesseract` (and, found by auditing
+for the identical pattern, `pandoc.rs::find_pandoc` and
+`ffmpeg.rs::find_ffmpeg`) looked for `tools/<name>/<name>.exe` directly
+next to `current_exe()`. Correct for a flat dev-build layout
+(`target/debug/scanmaster-app.exe`, no `tools/` there at all - silently
+covered by each function's own PATH fallback on this dev machine, which
+happens to have a real `tesseract` installed) but wrong for the real
+shipped layout: the running binary is `app\ScanMaster.exe`, and
+`tools\` is a SIBLING of `app\`, one level up, not inside it. The
+correct fix already existed and was already unit-tested:
+`app_paths.rs`'s `AppPaths::resolve()` (a real port of C#'s
+`AppPaths.cs`) walks up from the exe's directory to find the real
+install root - it was simply never plugged into any of the three
+tool-finders, each of which had independently reinvented a simpler,
+wrong version instead. Fixed all three to try
+`AppPaths::resolve().find_tool(name)` first, falling back to the old
+guess for a dev/cargo-run build.
+
+Live-verified against the real `dist\ScanMaster-rust\app\ScanMaster.exe`
+layout (not the flat dev binary, which never exposed this bug): opened
+a real PDF, selected Tesseract, clicked Import - no "not available"
+error, and real CPU consumption over several seconds confirmed the
+bundled `tesseract.exe` subprocess was genuinely running OCR.
+
+`cargo build --workspace` clean, `cargo test --workspace` 354/354
+passing (app_paths.rs's own logic untouched, just newly wired up).
+
+**Release assets rebuilt and re-uploaded** (2026-08-21): full clean
+`build-release-rust.ps1` run, portable zip repackaged, Inno Setup
+installer recompiled - all incorporating every fix from rounds 1-4
+above. Both `ScanMaster-rust-1.0.0-beta.1.zip` and
+`ScanMasterSetup-1.0.0-beta.1.exe` re-uploaded to the existing
+`v1.0.0-beta.1` GitHub release via `gh release upload --clobber`
+(same filenames/version - this is a beta-testing iteration, not a new
+version number). Release notes updated with a dated changelog section
+describing what changed since the initial publish.
