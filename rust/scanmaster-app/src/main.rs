@@ -6613,7 +6613,33 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // established practice. `WM_SETFOCUS`'s focus-changed
                 // event (a separate, independently-confirmed-working fix)
                 // is untouched by this revert.
-                handle_command(wparam.0 & 0xFFFF, hwnd);
+                //
+                // Real bug fixed here: WM_COMMAND's HIWORD carries the
+                // notification code, not just an extra bitfield to discard.
+                // The RICHEDIT50W child (`richedit_bridge::create`) is
+                // created with no control ID (`hMenu: None`, i.e. ID 0) -
+                // and RichEdit, like a plain EDIT control, always forwards
+                // EN_CHANGE/EN_UPDATE/EN_SETFOCUS/EN_KILLFOCUS to its parent
+                // via WM_COMMAND regardless of the event mask (unlike
+                // EN_SELCHANGE, which needs ENM_SELCHANGE and goes through
+                // WM_NOTIFY instead - see `RichEditBridge::create`). Reading
+                // only the LOWORD meant every single keystroke produced a
+                // WM_COMMAND(id=0, code=EN_CHANGE) that fell through
+                // `handle_command`'s exhaustive match into its catch-all
+                // arm, spamming `[scanmaster-app] unrecognized WM_COMMAND id
+                // 0` to the console on every character typed - reproduced
+                // live via direct WM_CHAR injection, confirmed to be the
+                // RichEdit control's own always-on notification (not
+                // anything this session's automation triggered). Menu items
+                // and accelerators are HIWORD 0/1 respectively (real menu
+                // command IDs here start at 1000+, so there's no risk of a
+                // genuine command colliding with a filtered-out control
+                // notification); anything else is a child control telling
+                // its parent something happened, not a command to dispatch.
+                let notify_code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                if notify_code == 0 || notify_code == 1 {
+                    handle_command(wparam.0 & 0xFFFF, hwnd);
+                }
                 // Refresh the status bar after every menu/toolbar command,
                 // regardless of which one - simpler and more complete than
                 // trying to call `update_status_bar` from every individual
