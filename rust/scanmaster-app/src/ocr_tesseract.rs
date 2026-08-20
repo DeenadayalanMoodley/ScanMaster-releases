@@ -252,7 +252,29 @@ fn map_language_prefix(prefix: &str) -> &'static str {
 /// subfolder next to the running executable, else bare name on `PATH`),
 /// rooted at `tools/tesseract/tesseract.exe` to match this repo's real
 /// existing bundle layout.
+/// Real bug fixed here: this used to look for `tools/tesseract/tesseract.exe`
+/// next to `current_exe()` directly - correct for a flat dev-build layout
+/// (`target/debug/scanmaster-app.exe`), but wrong for the actual shipped
+/// layout, where the running binary is `app\ScanMaster.exe` and `tools\`
+/// is a SIBLING of `app\`, one level up, not inside it. That mismatch
+/// masked itself throughout most of this port's testing because this dev
+/// machine happens to have a real `tesseract` on `PATH` (the
+/// `which_on_path` fallback in `is_available`/`recognize` silently covered
+/// for it) - only visible in a real packaged install/portable build with
+/// no system-wide Tesseract, which is exactly what a user reported: "PDF
+/// import says Tesseract is not installed. It is installed in tools."
+/// `AppPaths::resolve()` already has the correct, already-tested walk-up-
+/// to-the-real-install-root logic (`find_home` checks whether app_base's
+/// PARENT has a `tools/`/`help/` folder) - it just was never plugged into
+/// this module. Falls back to the old flat-layout guess, then bare
+/// `tesseract` on PATH, so nothing regresses for a dev/cargo-run layout.
 fn find_tesseract() -> PathBuf {
+    if let Ok(paths) = crate::app_paths::AppPaths::resolve() {
+        let bundled = paths.find_tool("tesseract");
+        if bundled.exists() {
+            return bundled;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let bundled = exe_dir.join("tools").join("tesseract").join("tesseract.exe");

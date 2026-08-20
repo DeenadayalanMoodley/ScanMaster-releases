@@ -22,7 +22,21 @@ use std::time::{Duration, Instant};
 const ENCODE_TIMEOUT: Duration = Duration::from_secs(300);
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Real bug fixed here: same class of bug as `ocr_tesseract.rs::
+/// find_tesseract` and `pandoc.rs::find_pandoc` (see the former's doc
+/// comment for the full story) - looked for `tools/ffmpeg*` next to
+/// `current_exe()` directly, wrong once the running binary lives in the
+/// real shipped `app\` subfolder with `tools\` as a sibling, not a child.
+/// `AppPaths::resolve()` walks up to the real install root correctly;
+/// tried first, falling back to the old flat-layout guess for a dev/
+/// cargo-run build.
 pub fn find_ffmpeg() -> PathBuf {
+    if let Ok(paths) = crate::app_paths::AppPaths::resolve() {
+        let bundled = paths.find_tool("ffmpeg");
+        if bundled.exists() {
+            return bundled;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let sub_folder = exe_dir.join("tools").join("ffmpeg").join("ffmpeg.exe");

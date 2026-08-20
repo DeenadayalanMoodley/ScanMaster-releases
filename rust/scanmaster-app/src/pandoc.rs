@@ -167,7 +167,22 @@ fn is_pandoc_available(pandoc: &Path) -> bool {
     }
 }
 
+/// Real bug fixed here: looked for `tools/pandoc*` next to `current_exe()`
+/// directly, which is wrong once the running binary lives in an `app\`
+/// subfolder (the real shipped layout) with `tools\` as a SIBLING of
+/// `app\`, not inside it - same class of bug found and fixed in
+/// `ocr_tesseract.rs::find_tesseract` (see that function's own doc comment
+/// for the full story - a real user report about Tesseract, but this
+/// module had the identical latent bug). `AppPaths::resolve()` already
+/// walks up to the real install root correctly; tried first, falling back
+/// to the old flat-layout guess for a dev/cargo-run build.
 fn find_pandoc() -> PathBuf {
+    if let Ok(paths) = crate::app_paths::AppPaths::resolve() {
+        let bundled = paths.find_tool("pandoc");
+        if bundled.exists() {
+            return bundled;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let sub_folder = exe_dir.join("tools").join("pandoc").join("pandoc.exe");
