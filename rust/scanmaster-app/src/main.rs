@@ -4987,6 +4987,7 @@ fn do_page_setup(hwnd: HWND) {
         facing_pages: db.get_setting_int("prefs.page_setup_facing", 0) != 0,
         width: db.get_setting_int("prefs.page_setup_width", 0),
         height: db.get_setting_int("prefs.page_setup_height", 0),
+        unit: dialogs::page_setup::Unit::from_index(db.get_setting_int("prefs.page_setup_unit", 0) as usize),
     };
 
     if let Some(result) = dialogs::page_setup::show_page_setup_dialog(hwnd, current) {
@@ -4997,15 +4998,25 @@ fn do_page_setup(hwnd: HWND) {
         let _ = db.set_setting_int("prefs.page_setup_gutter", result.gutter);
         let _ = db.set_setting_int("prefs.page_setup_landscape", if result.landscape { 1 } else { 0 });
         let _ = db.set_setting_int("prefs.page_setup_facing", if result.facing_pages { 1 } else { 0 });
-        if result.width > 0 && result.height > 0 {
-            let _ = db.set_setting_int("prefs.page_setup_width", result.width);
-            let _ = db.set_setting_int("prefs.page_setup_height", result.height);
-        }
+        let _ = db.set_setting_int("prefs.page_setup_unit", result.unit.index() as i32);
+        // Real gap closed alongside the unit/ISO-size additions: paper
+        // width/height used to be persisted but never actually consumed
+        // anywhere - Print/Print Preview derived their page dimensions
+        // purely from the default printer's OWN currently-selected paper
+        // size (see printing.rs's open_default_printer_dc), making the
+        // paper-size picker here silently inert for print output. Persist
+        // 0/0 for "Custom" (print falls back to the printer's default
+        // paper, same as before) so do_print/do_print_preview can tell
+        // "a real size was chosen" apart from "keep whatever's already
+        // set up," matching PAGESETUPDLGW's own semantics for a Custom
+        // selection.
+        let _ = db.set_setting_int("prefs.page_setup_width", result.width);
+        let _ = db.set_setting_int("prefs.page_setup_height", result.height);
 
         println!(
-            "[scanmaster-app] File > Page Setup -> margins T{} B{} L{} R{} gutter {} twips, landscape={} facing={} persisted",
+            "[scanmaster-app] File > Page Setup -> margins T{} B{} L{} R{} gutter {} twips, landscape={} facing={} unit={:?} paper={}x{} persisted",
             result.margin_top, result.margin_bottom, result.margin_left, result.margin_right,
-            result.gutter, result.landscape, result.facing_pages,
+            result.gutter, result.landscape, result.facing_pages, result.unit, result.width, result.height,
         );
         let _ = show_message_box(hwnd, "Page setup saved as the default for new documents.", "Page Setup");
     }
