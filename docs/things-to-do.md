@@ -2243,7 +2243,7 @@ Menu-level stubs (real menu item exists, handler is a no-op/println):
 - ~~View > Text Only/Image Only/Both, Page Sidebar - stubs (blocked on page-image sidebar, not yet built)~~ **DONE (2026-08-20)** - real native `STATIC`/`SS_BITMAP` panel next to the editor (`PAGE_IMAGE_PANEL`), populated via `attach_scanned_page_image` (scan-time) and `Document.image_data` (any opened doc with page images), `set_page_view_mode`/`toggle_page_sidebar` wire the 4 real menu items to it. Found and fixed a real, separately-notable bug along the way: the main frame's own `WNDCLASSW` had a NULL `hbrBackground`, so shrinking the editor for Image Only left stale pixels on screen no matter how the region was invalidated - see the dedicated writeup below.
 - View > Continuous - genuinely a permanent no-op by design, not a gap: this port's editor is always a single continuous `RICHEDIT50W` control, there's no paginated mode to switch away from.
 - ~~View > Browse Mode - still a stub. Large, distinct feature (screen-reader-style single-letter element navigation - H/T/L/Q/G/1-6, like NVDA/JAWS browse mode), explicitly out of scope for the page-image work above.~~ **DONE (2026-08-20)** - direct port of C#'s `HandleBrowseModeKey`/`NavigateByBlockKind`. Real `WM_KEYDOWN` interception in `richedit_subclass_proc` (per-hwnd correct via `RICHEDIT_BY_HWND`, same pattern already used there), real read-only toggle, real Ctrl+Shift+` accelerator, real `UiaRaiseNotificationEvent` announcements (reusing the existing multi-tab-switch notification channel rather than inventing a new one - see the full session writeup for why: there's no app-wide transient status-bar-message channel anywhere in this app, a real pre-existing gap this worked around rather than silently accepted). H/1-6 reuse existing real heading navigation; new `page_manager::navigate_by_block_kind` covers T/L/Q/G. Live-verified toggle/read-only-enforcement/modifier-passthrough; one inconclusive finding around heading navigation landing on an unexpected paragraph in a hand-built test document, reproduced identically via the pre-existing (untouched) `ID_PAGES_HEADING2_NEXT` command - flagged as likely a test-harness artifact, not confirmed as a real regression either way. See the full writeup below.
-- View > Formatting Toolbar toggle - still a stub, needs a second toolbar built ("filed for Phase G"). Small, unrelated to Browse Mode.
+- ~~View > Formatting Toolbar toggle - still a stub, needs a second toolbar built ("filed for Phase G"). Small, unrelated to Browse Mode.~~ **DONE (2026-08-20)** - real second `ToolbarWindow32` with `TBSTYLE_CHECK` Bold/Italic/Underline buttons (command IDs shared with the Format menu's own items, no parallel dispatch path), live checked-state sync via a new `refresh_formatting_toolbar()` hooked into `update_status_bar`'s cadence, real show/hide toggle via the existing `toggle_checkable_window` helper. Live-verified via `TB_BUTTONCOUNT`/`TB_ISBUTTONCHECKED`/`IsWindowVisible`. **Also assessed SAPI Silence tag in the same pass and found it already correct** - Rust's `show_input_dialog` prompt already builds the identical `<silence msec="..."/>` XML C#'s own `SapiTagDialog` does (C# uses a plain `TextBox` for Silence too, not a slider - unlike Rate/Volume/Pitch, which genuinely needed the slider work done earlier). Not a real gap; no code change made.
 - ~~Edit > Paste Special - falls back to plain paste, no format choice~~ **DONE** - real per-format clipboard detection + choice (see writeup below)
 - ~~Insert > Equation - literal placeholder text, not real~~ **DONE (2026-08-19)** - real `InsertEquationDialog` (see the PRD/parity sweep writeup below)
 - ~~Insert > Object - literal placeholder text, not real~~ **DONE** - real `InsertObjectDialog` (file browse + image embed/text insert + 4 special elements), live-verified all 3 paths
@@ -4318,11 +4318,22 @@ this as confirmed either way.
 `cargo build --workspace` clean, `cargo test --workspace` 330/330
 passing.
 
-**Next up**: still open - View > Formatting Toolbar (small, unrelated -
-needs a second toolbar), SAPI Silence tag (polish, not function),
-PageSetupDialog's paper-size-as-named-preset/gutter/facing-pages
-(blocked on `DEVMODEW` parsing), Dictionary Lookup's AI thesaurus
-fallback (needs real async AI-provider integration), Help's thin topic
-set (content-authoring gap - only 10 `.html` files exist under `help/`
-- not a code gap), and the heading-navigation follow-up flagged just
-above.
+## View > Formatting Toolbar + SAPI Silence assessment (2026-08-20)
+
+See the updated master-list entry above for the full writeup - real
+second `ToolbarWindow32` (Bold/Italic/Underline, `TBSTYLE_CHECK`,
+sharing the Format menu's own command IDs), live checked-state sync,
+real show/hide toggle, all live-verified. SAPI Silence was assessed and
+found already correct (matches C#'s own plain-`TextBox` design exactly)
+- no code change needed there.
+
+`cargo build --workspace` clean, `cargo test --workspace` 330/330
+passing.
+
+**Next up**: still open - PageSetupDialog's paper-size-as-named-preset/
+gutter/facing-pages (blocked on `DEVMODEW` parsing), Dictionary
+Lookup's AI thesaurus fallback (needs real async AI-provider
+integration), Help's thin topic set (content-authoring gap - only 10
+`.html` files exist under `help/` - not a code gap), and the
+heading-navigation follow-up flagged above. Everything else from the
+master gap list is now DONE.
