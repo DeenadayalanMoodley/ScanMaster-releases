@@ -241,13 +241,14 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     populate_combo(ocr_combo, &["Windows OCR", "Tesseract", "PaddleOCR"]);
     set_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO, 0); // Windows
 
-    // OCR language
+    // OCR language - real per-engine list (was the same hardcoded 10-code
+    // list regardless of which OCR engine was selected above; see
+    // `language_packs::installed_codes_for_engine`'s own doc comment).
     framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 240, 100, 100, 18, 0);
-    let lang_combo = framework::control(hwnd, instance, &combobox_class, "",
+    framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002 /* CBS_DROPDOWN */,
         340, 98, 80, 200, SCAN_ID_OCR_LANG_COMBO);
-    populate_combo(lang_combo, &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"]);
-    set_combo_sel(hwnd, SCAN_ID_OCR_LANG_COMBO, 0); // en
+    repopulate_lang_combo(hwnd, "Windows OCR");
 
     // Insert position
     framework::control(hwnd, instance, &static_class, "&Insert:", 0, 12, 130, 50, 18, 0);
@@ -676,6 +677,7 @@ unsafe extern "system" fn scan_wndproc(
                 SCAN_ID_REFRESH_BTN => start_refresh_devices(hwnd),
                 SCAN_ID_DRIVER_COMBO if code == 1 /* CBN_SELCHANGE */ => start_refresh_devices(hwnd),
                 SCAN_ID_DEVICE_COMBO if code == 1 => start_dpi_query(hwnd),
+                SCAN_ID_OCR_ENGINE_COMBO if code == 1 => repopulate_lang_combo_from_current_engine(hwnd),
                 SCAN_ID_TEST_BTN => start_test_connection(hwnd),
                 SCAN_ID_SCAN_BTN => start_scan(hwnd),
                 SCAN_ID_CANCEL_BTN => {
@@ -690,6 +692,26 @@ unsafe extern "system" fn scan_wndproc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+fn repopulate_lang_combo(hwnd: HWND, engine_label: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SCAN_ID_OCR_LANG_COMBO) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        for (code, display) in crate::language_packs::installed_codes_for_engine(engine_label) {
+            let label = crate::language_packs::combo_label(&code, &display);
+            let wide = framework::to_wide(&label);
+            let _ = SendMessageW(combo, windows::Win32::UI::WindowsAndMessaging::CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
+fn repopulate_lang_combo_from_current_engine(hwnd: HWND) {
+    const ENGINE_LABELS: &[&str] = &["Windows OCR", "Tesseract", "PaddleOCR"];
+    let label = ENGINE_LABELS.get(get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO)).copied().unwrap_or("Windows OCR");
+    repopulate_lang_combo(hwnd, label);
 }
 
 fn populate_combo(combo: HWND, items: &[&str]) {

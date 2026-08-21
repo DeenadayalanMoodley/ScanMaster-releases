@@ -4820,3 +4820,82 @@ initializes unconditionally at Info level even before anyone touches
 Preferences), `%LOCALAPPDATA%\ScanMaster\scanmaster.log` should show
 exactly how far startup/open got before it stopped responding - real
 data to root-cause from, instead of speculation.
+
+## Round 6 - OCR-language dropdowns never reflected the real installed set (2026-08-21)
+
+User question: "does scanmaster automatically present the correct languages
+when you select any of the OCR engines? For instance, If I pick tesseract,
+it should show me all installed languages... different if I pick paddleocr
+and also different if I pick windows ocr."
+
+Answer at the time of asking: no. All three OCR-language dropdowns
+(`dialogs::pdf_import`, `dialogs::scan`, and BOTH OCR-language combos in
+`dialogs::preferences` - the "OCR" page's and the "Scanning" page's own
+separate one) showed the exact same hardcoded 10-code list
+(`en fr de es it pt ru ja ko zh`) no matter which engine was selected, and
+never asked any engine what was actually installed - despite the real
+per-engine queries (`windows_packs`/`installed_tesseract_codes`+
+`tesseract_display_name`/`paddle_packs`) already existing in
+`language_packs.rs` and already being used by the Language Packs manager
+dialog. Same "built the pieces, never wired them into the feature that
+actually needed them" pattern as Round 3's Keyboard Manager and Round 4's
+Tesseract PDF-import bug.
+
+Fixed by adding `language_packs::installed_codes_for_engine(engine_label)`
+- the real per-engine installed-only lookup - plus `combo_label`/
+`code_from_combo_label` (a plain `"Display Name (code)"` string round-trip,
+not the item-data/heap-pointer pattern `dialogs::spell_check`'s combo uses,
+since these three combos repopulate far less often per session) - then
+wired it into all four combos: each now repopulates on the engine combo's
+real `CBN_SELCHANGE`, not just at dialog creation.
+
+Two more real bugs found and fixed along the way, both only visible once
+the dropdowns started asking engines what's *actually* installed instead
+of offering the same 10 codes regardless:
+
+- **`ocr_tesseract::map_language`** only ever covered ~35 BCP-47 codes,
+  silently collapsing anything else to English - invisible while the
+  dropdown only ever offered those same ~35 codes anyway, but a real
+  correctness bug the instant the dropdown could offer any of this app's
+  other ~80 bundled languages (Chinese Traditional, Bengali, Tamil,
+  Gujarati, ...). Fixed: `recognize()` now checks whether the language
+  string already exactly matches an installed `.traineddata` stem (exactly
+  what the dropdown now populates the combo with) and uses it verbatim,
+  only falling through to the old narrow BCP-47 mapper for some other
+  caller passing a real BCP-47 tag (e.g. a document's own
+  `metadata.language`).
+- **`dialogs::ocr_language_manager::tessdata_dir()`** had the exact same
+  "flat dev-layout" bug already found and fixed in Round 4
+  (`ocr_tesseract.rs`/`pandoc.rs`/`ffmpeg.rs`) - looked for
+  `tools/tesseract/tessdata` directly next to `current_exe()`, wrong for
+  the real shipped `app\`-with-sibling-`tools\` layout. This particular
+  copy of the bug was never touched in Round 4 because the Language
+  Packs manager dialog wasn't part of that report or that live test - only
+  surfaced here because `language_packs::tessdata_dir()` (which
+  `installed_codes_for_engine` calls) delegates to it. Fixed the same way:
+  `AppPaths::resolve()` tried first, old guess kept as the dev-build
+  fallback.
+
+**Live-verified against the real `dist\ScanMaster-rust\app\ScanMaster.exe`
+layout** (not a flat dev build, which never exposed either bug above): real
+mouse clicks and a real `CB_SETCURSEL`+`WM_COMMAND(CBN_SELCHANGE)` pair (the
+exact message pair Windows itself sends a combo's parent on a genuine
+selection change - not a forged bypass of any notify-gating flag, unlike
+the `LBS_NOTIFY` case) switched Preferences' OCR-page engine combo from
+Windows OCR (showing this machine's real 3 installed language packs: `en`,
+`en-GB`, `en-US`) to Tesseract - the language combo immediately repopulated
+with all 116 real bundled `.traineddata` files, sorted by display name
+("Afrikaans (afr)" ... "Yoruba (yor)"), read back via real
+`CB_GETCOUNT`/`CB_GETLBTEXT`, not assumed.
+
+`cargo build --workspace` clean, `cargo test --workspace` 358/358 passing
+(4 new tests in `language_packs.rs`, including one that writes a real
+`.traineddata` file into the real tessdata directory and confirms it's
+picked up - not mocked).
+
+**Explicitly out of scope, flagged not fixed**: `dialogs::scan`'s
+"Scan + OCR"/"OCR Only" operation modes don't actually run OCR after a scan
+at all yet (`run_scan_job` never calls into any OCR engine) - a real,
+separate, pre-existing gap noticed while fixing that dialog's language
+combo. That dialog's language selection is now honestly per-engine and
+installed-only, but nothing downstream consumes it yet.

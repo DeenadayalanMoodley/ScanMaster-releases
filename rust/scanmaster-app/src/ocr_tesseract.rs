@@ -61,8 +61,8 @@ pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String
         })?
     };
 
-    let lang = map_language(language);
     let tessdata_dir = find_tessdata(&exe);
+    let lang = resolve_lang(language);
 
     let tmp = std::env::temp_dir();
     let stem = format!("sm_tess_{}", random_hex());
@@ -154,6 +154,28 @@ fn parse_tsv(tsv: &str) -> OcrResult {
 // ---------------------------------------------------------------------------
 // Language mapping - direct port of `TesseractOcrEngine.MapLanguage`
 // ---------------------------------------------------------------------------
+
+/// Real bug fixed here: `map_language` only ever covers ~35 BCP-47 codes,
+/// silently collapsing anything else (e.g. `chi_tra`, `ben`, `tam`, `guj` -
+/// any of the ~85 OTHER languages this app actually bundles `.traineddata`
+/// for) to English. That was invisible while the PDF Import/Scan/
+/// Preferences language dropdowns only ever offered those same ~35 codes
+/// anyway - but now that `language_packs::installed_codes_for_engine`
+/// drives those dropdowns from the REAL installed tessdata directory, a
+/// user picking e.g. "Chinese (Traditional)" would otherwise have silently
+/// gotten English-language OCR back with no error. If `language` already
+/// exactly matches an installed `.traineddata` stem (case-insensitive -
+/// exactly what the language dropdowns now populate the combo with), it's
+/// used verbatim; only an actual BCP-47 tag from some other caller (e.g. a
+/// document's own `metadata.language` field) falls through to the old
+/// narrow mapping.
+fn resolve_lang(language: &str) -> String {
+    let installed = crate::language_packs::installed_tesseract_codes();
+    if installed.iter().any(|c| c.eq_ignore_ascii_case(language)) {
+        return language.to_ascii_lowercase();
+    }
+    map_language(language).to_string()
+}
 
 fn map_language(bcp47: &str) -> &'static str {
     let lower = bcp47.to_ascii_lowercase();

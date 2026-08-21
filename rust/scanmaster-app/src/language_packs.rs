@@ -293,3 +293,125 @@ pub(crate) fn paddle_packs() -> Vec<LanguagePack> {
 pub(crate) fn download_paddle_pack(code: &str, progress: impl FnMut(f64)) -> Result<(), String> {
     crate::ocr_paddle::download_with_progress(code, progress)
 }
+
+// ── OCR-language dropdowns (Scan / PDF Import / Preferences) ────────────
+
+/// Real bug fixed here: the OCR-language combos in `dialogs::scan`,
+/// `dialogs::pdf_import`, and `dialogs::preferences` all showed the exact
+/// same hardcoded 10-code list (`en fr de es it pt ru ja ko zh`) no matter
+/// which OCR engine was selected - never actually asking Windows OCR what
+/// language packs are installed, never reading the bundled Tesseract
+/// `tessdata/` directory, never checking which PaddleOCR models are
+/// downloaded. The real per-engine queries already existed and were
+/// already used by the Language Packs manager dialog (`windows_packs`/
+/// `installed_tesseract_codes`+`tesseract_display_name`/`paddle_packs`
+/// above) - this is the missing link wiring them into the OCR-language
+/// dropdowns themselves, filtered to installed-only (an OCR run needs a
+/// language that's actually usable right now, unlike the manager dialog
+/// which also lists downloadable-but-not-installed packs).
+///
+/// Returns `(code, display_name)` pairs, `code` being exactly the string
+/// each engine's own `recognize()` expects verbatim (a real BCP-47 tag for
+/// Windows OCR, an exact `.traineddata` stem for Tesseract, PaddleOCR's own
+/// model-name convention) - never a value that needs a second translation
+/// step before it reaches the engine.
+pub(crate) fn installed_codes_for_engine(engine_label: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = match engine_label {
+        "Tesseract" => installed_tesseract_codes().iter().map(|c| (c.clone(), tesseract_display_name(c))).collect(),
+        "PaddleOCR" => paddle_packs()
+            .into_iter()
+            .filter(|p| p.status == LanguagePackStatus::Installed)
+            .map(|p| (p.code, p.display_name))
+            .collect(),
+        _ => windows_packs()
+            .into_iter()
+            .filter(|p| p.status == LanguagePackStatus::Installed)
+            .map(|p| (p.code, p.display_name))
+            .collect(),
+    };
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+
+    if out.is_empty() {
+        // Defensive fallback so a dropdown is never left empty (e.g. a
+        // fresh/broken install with no traineddata files at all) - a
+        // reasonable single default per engine, not a silent lie about
+        // what's "installed".
+        let (code, name) = match engine_label {
+            "Tesseract" => ("eng", "English"),
+            "PaddleOCR" => ("en", "English"),
+            _ => ("en-US", "English (US)"),
+        };
+        out.push((code.to_string(), name.to_string()));
+    }
+    out
+}
+
+/// Builds the single combo-item string for one `(code, display_name)` pair
+/// - `"English (en-US)"` - readable by a screen reader and unambiguous to
+/// parse back with `code_from_combo_label`, without the item-data
+/// heap-allocation/leak bookkeeping `dialogs::spell_check::populate_lang_combo`
+/// needs (that dialog repopulates its combo far more often per session;
+/// these three don't, so the simpler plain-string round-trip is a real,
+/// deliberate choice, not a missed pattern).
+pub(crate) fn combo_label(code: &str, display_name: &str) -> String {
+    format!("{display_name} ({code})")
+}
+
+/// Inverse of `combo_label`: pulls the code out of the LAST parenthesized
+/// group, so display names that already contain their own parens (e.g.
+/// "Chinese (Traditional)" -> "Chinese (Traditional) (chi_tra)") still
+/// parse correctly. Falls back to the trimmed whole string for any old
+/// plain-code value (defensive - no live call site should hit this today).
+pub(crate) fn code_from_combo_label(text: &str) -> String {
+    if let (Some(open), Some(close)) = (text.rfind('('), text.rfind(')')) {
+        if open < close {
+            return text[open + 1..close].to_string();
+        }
+    }
+    text.trim().to_string()
+}
+
+#[cfg(test)]
+mod ocr_lang_dropdown_tests {
+    use super::*;
+
+    #[test]
+    fn combo_label_round_trips_through_code_from_combo_label() {
+        assert_eq!(code_from_combo_label(&combo_label("fr", "French")), "fr");
+        // A display name that already contains its own parens must still
+        // yield the trailing code, not the display name's inner group.
+        assert_eq!(code_from_combo_label(&combo_label("chi_tra", "Chinese (Traditional)")), "chi_tra");
+    }
+
+    #[test]
+    fn code_from_combo_label_falls_back_to_the_whole_string_for_a_plain_code() {
+        assert_eq!(code_from_combo_label("en"), "en");
+    }
+
+    #[test]
+    fn installed_codes_for_engine_is_never_empty_even_with_nothing_installed() {
+        // This dev-build sandbox has no bundled tessdata/ and no real
+        // PaddleOCR models on disk, so both engines exercise the real
+        // "nothing installed" fallback path, not a mock.
+        for engine in ["Tesseract", "PaddleOCR", "Windows OCR", "unknown-engine"] {
+            let codes = installed_codes_for_engine(engine);
+            assert!(!codes.is_empty(), "{engine} should never return an empty dropdown");
+        }
+    }
+
+    #[test]
+    fn installed_codes_for_engine_uses_real_tesseract_display_names() {
+        // Real, not mocked: writes an actual .traineddata file into the
+        // real tessdata directory this dev binary resolves to, so this
+        // exercises the genuine directory-listing code path.
+        let dir = tessdata_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let marker = dir.join("kor.traineddata");
+        std::fs::write(&marker, b"fake").unwrap();
+
+        let codes = installed_codes_for_engine("Tesseract");
+        assert!(codes.iter().any(|(code, name)| code == "kor" && name == "Korean"), "got: {codes:?}");
+
+        let _ = std::fs::remove_file(&marker);
+    }
+}

@@ -37,7 +37,29 @@ thread_local! {
     static FILE_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Real bug found live while verifying the OCR-language-dropdown fix
+/// (`language_packs::installed_codes_for_engine`, which delegates here via
+/// `language_packs::tessdata_dir`): same "flat dev-layout" bug already
+/// found and fixed in `ocr_tesseract.rs`/`pandoc.rs`/`ffmpeg.rs` (Round 4,
+/// see `docs/things-to-do.md`) - looked for `tools/tesseract/tessdata`
+/// directly next to `current_exe()`, correct only for a flat dev build,
+/// wrong for the real shipped layout where the running binary is
+/// `app\ScanMaster.exe` and `tools\` is a SIBLING of `app\`. This
+/// particular copy of the bug was invisible in Round 4 because the OCR
+/// Language Manager dialog was never part of that report or that live
+/// test - confirmed live here: running the real `dist\ScanMaster-rust\
+/// app\ScanMaster.exe`, Tesseract's language dropdown showed only the
+/// single English fallback despite 116 real `.traineddata` files being
+/// genuinely bundled one level up. `AppPaths::resolve()` (already correct,
+/// already used by the other three) tried first, falling back to the old
+/// flat-layout guess for a dev/cargo-run build.
 pub(crate) fn tessdata_dir() -> std::path::PathBuf {
+    if let Ok(paths) = crate::app_paths::AppPaths::resolve() {
+        let dir = paths.tessdata_directory();
+        if dir.is_dir() {
+            return dir;
+        }
+    }
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|p| p.join("tools").join("tesseract").join("tessdata")))

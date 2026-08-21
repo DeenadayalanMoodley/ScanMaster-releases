@@ -95,7 +95,6 @@ const METHODS: &[(Method, &str)] = &[
     (Method::Paddle, "PaddleOCR"),
 ];
 
-const LANGS: &[&str] = &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"];
 const DPIS: &[u32] = &[150, 300, 600];
 
 thread_local! {
@@ -181,11 +180,10 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     }
 
     framework::control(hwnd, instance, &static_class, "OCR &language:", 0, 12, 86, 100, 18, 0);
-    let lang_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 120, 84, 100, 200, PDF_ID_LANG_COMBO);
-    for lang in LANGS {
-        add_combo_item(lang_combo, lang);
-    }
-    set_combo_sel(hwnd, PDF_ID_LANG_COMBO, 0); // en
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 120, 84, 100, 200, PDF_ID_LANG_COMBO);
+    // Real content installed below by `repopulate_lang_combo` once the
+    // method combo's real default (set by `populate_info`, which needs the
+    // actual PDF's content) is known - see that function's own call.
 
     framework::control(hwnd, instance, &static_class, "&DPI:", 0, 240, 86, 40, 18, 0);
     let dpi_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 280, 84, 80, 200, PDF_ID_DPI_COMBO);
@@ -277,6 +275,41 @@ fn populate_info(hwnd: HWND, path: &std::path::Path) {
         0 // Auto
     };
     set_combo_sel(hwnd, PDF_ID_METHOD_COMBO, default_idx);
+    repopulate_lang_combo(hwnd, METHODS[default_idx].0);
+}
+
+/// Real per-engine language list, replacing what used to be the same
+/// hardcoded 10-code list regardless of which OCR method was selected -
+/// see `language_packs::installed_codes_for_engine`'s own doc comment for
+/// the full bug this fixes. `Auto` shows Windows OCR's list since
+/// `resolve_auto` only ever resolves to `Text` or `Windows`, never
+/// Tesseract/Paddle; `Text` (no OCR at all) keeps the same list rather than
+/// going empty, since the combo stays visible and the user may switch
+/// methods again without reopening the dialog.
+fn method_engine_label(method: Method) -> &'static str {
+    match method {
+        Method::Tesseract => "Tesseract",
+        Method::Paddle => "PaddleOCR",
+        Method::Windows | Method::Auto | Method::Text => "Windows OCR",
+    }
+}
+
+fn repopulate_lang_combo(hwnd: HWND, method: Method) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), PDF_ID_LANG_COMBO) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        for (code, display) in crate::language_packs::installed_codes_for_engine(method_engine_label(method)) {
+            add_combo_item(combo, &crate::language_packs::combo_label(&code, &display));
+        }
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
+fn repopulate_lang_combo_from_current_method(hwnd: HWND) {
+    let method_idx = get_combo_sel(hwnd, PDF_ID_METHOD_COMBO);
+    let method = METHODS.get(method_idx).map(|(m, _)| *m).unwrap_or(Method::Auto);
+    repopulate_lang_combo(hwnd, method);
 }
 
 unsafe extern "system" fn wndproc(
@@ -301,9 +334,11 @@ unsafe extern "system" fn wndproc(
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 PDF_ID_CANCEL_BTN if !RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
                 PDF_ID_IMPORT_BTN => do_import(hwnd),
+                PDF_ID_METHOD_COMBO if code == 1 /* CBN_SELCHANGE */ => repopulate_lang_combo_from_current_method(hwnd),
                 _ => {}
             }
             LRESULT(0)
@@ -317,7 +352,7 @@ fn do_import(hwnd: HWND) {
     let Some(path) = PDF_PATH.with(|c| c.borrow().clone()) else { return };
     let method_idx = get_combo_sel(hwnd, PDF_ID_METHOD_COMBO);
     let method = METHODS.get(method_idx).map(|(m, _)| *m).unwrap_or(Method::Auto);
-    let lang = get_combo_text(hwnd, PDF_ID_LANG_COMBO);
+    let lang = crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, PDF_ID_LANG_COMBO));
     let lang = if lang.is_empty() { "en".to_string() } else { lang };
     let dpi: u32 = get_combo_text(hwnd, PDF_ID_DPI_COMBO).parse().unwrap_or(300);
     let ai_opts = PdfAiOptions {

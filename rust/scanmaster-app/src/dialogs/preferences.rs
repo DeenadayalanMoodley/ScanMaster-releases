@@ -385,8 +385,11 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let ocr_eng = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+28, 150, 200, PREF_ID_OCR_ENGINE_COMBO);
     populate_combo(ocr_eng, &["Windows OCR", "Tesseract", "PaddleOCR"]);
     framework::control(hwnd, instance, &static_class, "OCR &language:", 0, x, y+60, 80, 18, 4717);
-    let ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+58, 150, 200, PREF_ID_OCR_LANG_COMBO);
-    populate_combo(ocr_lang, &["en", "fr", "de", "es", "it", "pt", "ru", "ja", "ko", "zh"]);
+    // Real content installed by `load_all_settings`/`repopulate_ocr_lang_combo`
+    // (needs to know which engine is selected first) - was previously the
+    // same hardcoded 10-code list regardless of engine, see
+    // `language_packs::installed_codes_for_engine`'s own doc comment.
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+58, 150, 200, PREF_ID_OCR_LANG_COMBO);
     framework::control(hwnd, instance, &button_class, "Manage &Language Packs...", framework::PUSHBUTTON_STYLE, x, y+96, 200, 24, PREF_ID_MANAGE_LANGUAGE_PACKS);
 
     // ── Cloud OCR page ──
@@ -429,8 +432,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let scan_ocr = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+260, y+148, 80, 200, PREF_ID_SCAN_OCR_ENGINE);
     populate_combo(scan_ocr, &["Windows", "Tesseract", "Paddle"]);
     framework::control(hwnd, instance, &static_class, "OCR lang:", 0, x, y+180, 60, 18, 4732);
-    let scan_ocr_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+178, 60, 200, PREF_ID_SCAN_OCR_LANG);
-    populate_combo(scan_ocr_lang, &["en", "fr", "de", "es"]);
+    // Real content installed by `load_all_settings`/`repopulate_ocr_lang_combo`.
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+178, 60, 200, PREF_ID_SCAN_OCR_LANG);
     framework::control(hwnd, instance, &button_class, "&Background scan", framework::CHECKBOX_STYLE, x, y+210, 120, 20, PREF_ID_SCAN_BACKGROUND);
     framework::control(hwnd, instance, &button_class, "Show &preview", framework::CHECKBOX_STYLE, x+130, y+210, 100, 20, PREF_ID_SCAN_PREVIEW);
     framework::control(hwnd, instance, &static_class, "Max A&DF pages:", 0, x, y+240, 80, 18, 4733);
@@ -579,7 +582,8 @@ fn load_all_settings(hwnd: HWND) {
     set_text(hwnd, PREF_ID_LT_PORT, &db.get_setting("prefs.lt_port").unwrap_or_else(|| "8081".to_string()));
     // OCR
     set_combo_sel_by_text(hwnd, PREF_ID_OCR_ENGINE_COMBO, &db.get_setting("prefs.ocr_engine").unwrap_or_else(|| "windows".to_string()));
-    set_combo_sel_by_text(hwnd, PREF_ID_OCR_LANG_COMBO, &db.get_setting("prefs.ocr_lang").unwrap_or_else(|| "en".to_string()));
+    repopulate_ocr_lang_combo(hwnd, PREF_ID_OCR_LANG_COMBO, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_OCR_ENGINE_COMBO));
+    set_combo_sel_by_code(hwnd, PREF_ID_OCR_LANG_COMBO, &db.get_setting("prefs.ocr_lang").unwrap_or_else(|| "en".to_string()));
     // Cloud OCR
     set_text(hwnd, PREF_ID_MISTRAL_KEY, &db.get_setting("prefs.ocr_mistral_key").unwrap_or_default());
     set_text(hwnd, PREF_ID_MATHPIX_APP_ID, &db.get_setting("prefs.ocr_mathpix_app_id").unwrap_or_default());
@@ -594,7 +598,8 @@ fn load_all_settings(hwnd: HWND) {
     set_combo_sel_by_text(hwnd, PREF_ID_SCAN_INSERT, &db.get_setting("prefs.scan_insert_pos").unwrap_or_else(|| "after".to_string()));
     set_combo_sel(hwnd, PREF_ID_SCAN_DEST, if db.get_setting("prefs.scan_destination").as_deref() == Some("new") { 1 } else { 0 });
     set_combo_sel_by_text(hwnd, PREF_ID_SCAN_OCR_ENGINE, &db.get_setting("prefs.scan_ocr_engine").unwrap_or_else(|| "windows".to_string()));
-    set_combo_sel_by_text(hwnd, PREF_ID_SCAN_OCR_LANG, &db.get_setting("prefs.scan_ocr_lang").unwrap_or_else(|| "en".to_string()));
+    repopulate_ocr_lang_combo(hwnd, PREF_ID_SCAN_OCR_LANG, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_SCAN_OCR_ENGINE));
+    set_combo_sel_by_code(hwnd, PREF_ID_SCAN_OCR_LANG, &db.get_setting("prefs.scan_ocr_lang").unwrap_or_else(|| "en".to_string()));
     set_check(hwnd, PREF_ID_SCAN_BACKGROUND, db.get_setting_bool("prefs.scan_background", false));
     set_check(hwnd, PREF_ID_SCAN_PREVIEW, db.get_setting_bool("prefs.scan_preview", true));
     set_text(hwnd, PREF_ID_SCAN_MAX_ADF, &db.get_setting_int("prefs.scan_max_adf_pages", 50).to_string());
@@ -652,7 +657,7 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting("prefs.lt_port", &get_text(hwnd, PREF_ID_LT_PORT));
     // OCR
     let _ = db.set_setting("prefs.ocr_engine", &get_combo_text(hwnd, PREF_ID_OCR_ENGINE_COMBO).to_lowercase());
-    let _ = db.set_setting("prefs.ocr_lang", &get_combo_text(hwnd, PREF_ID_OCR_LANG_COMBO));
+    let _ = db.set_setting("prefs.ocr_lang", &crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, PREF_ID_OCR_LANG_COMBO)));
     // Cloud OCR
     let _ = db.set_setting("prefs.ocr_mistral_key", &get_text(hwnd, PREF_ID_MISTRAL_KEY));
     let _ = db.set_setting("prefs.ocr_mathpix_app_id", &get_text(hwnd, PREF_ID_MATHPIX_APP_ID));
@@ -668,7 +673,7 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting("prefs.scan_insert_pos", &get_combo_text(hwnd, PREF_ID_SCAN_INSERT).to_lowercase());
     let _ = db.set_setting("prefs.scan_destination", if get_combo_sel(hwnd, PREF_ID_SCAN_DEST) == 1 { "new" } else { "current" });
     let _ = db.set_setting("prefs.scan_ocr_engine", &get_combo_text(hwnd, PREF_ID_SCAN_OCR_ENGINE).to_lowercase());
-    let _ = db.set_setting("prefs.scan_ocr_lang", &get_combo_text(hwnd, PREF_ID_SCAN_OCR_LANG));
+    let _ = db.set_setting("prefs.scan_ocr_lang", &crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, PREF_ID_SCAN_OCR_LANG)));
     let _ = db.set_setting_bool("prefs.scan_background", get_check(hwnd, PREF_ID_SCAN_BACKGROUND));
     let _ = db.set_setting_bool("prefs.scan_preview", get_check(hwnd, PREF_ID_SCAN_PREVIEW));
     if let Ok(v) = get_text(hwnd, PREF_ID_SCAN_MAX_ADF).parse::<i32>() { let _ = db.set_setting_int("prefs.scan_max_adf_pages", v); }
@@ -726,6 +731,12 @@ unsafe extern "system" fn preferences_wndproc(
                     super::language_packs::show_language_packs_dialog(hwnd);
                 }
                 PREF_ID_AI_PROVIDER if code == 1 /* CBN_SELCHANGE */ => on_ai_provider_changed(hwnd),
+                PREF_ID_OCR_ENGINE_COMBO if code == 1 => {
+                    repopulate_ocr_lang_combo(hwnd, PREF_ID_OCR_LANG_COMBO, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_OCR_ENGINE_COMBO));
+                }
+                PREF_ID_SCAN_OCR_ENGINE if code == 1 => {
+                    repopulate_ocr_lang_combo(hwnd, PREF_ID_SCAN_OCR_LANG, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_SCAN_OCR_ENGINE));
+                }
                 PREF_ID_AI_REFRESH => {
                     let provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
                     let api_key = get_text(hwnd, PREF_ID_AI_API_KEY);
@@ -855,6 +866,58 @@ fn get_combo_text(hwnd: HWND, id: i32) -> String {
             if sel >= 0 { let mut buf = [0u16; 128]; let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(sel as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize; return String::from_utf16_lossy(&buf[..len]); } } }
     String::new()
 }
+/// Real per-engine OCR-language list, replacing what used to be the same
+/// hardcoded ~10-code list regardless of which OCR engine was selected -
+/// see `language_packs::installed_codes_for_engine`'s own doc comment for
+/// the full bug this fixes (also present, and fixed the same way, in
+/// `dialogs::pdf_import` and `dialogs::scan`).
+fn repopulate_ocr_lang_combo(hwnd: HWND, lang_combo_id: i32, engine_label: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), lang_combo_id) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        for (code, display) in crate::language_packs::installed_codes_for_engine(engine_label) {
+            let label = crate::language_packs::combo_label(&code, &display);
+            let wide = framework::to_wide(&label);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
+/// Maps either OCR-engine combo's own item text ("Windows OCR"/"Tesseract"/
+/// "PaddleOCR" for the OCR page, "Windows"/"Tesseract"/"Paddle" for the
+/// shorter Scanning-page combo) to the label `language_packs::
+/// installed_codes_for_engine` actually expects.
+fn ocr_engine_label_for_lang_lookup(hwnd: HWND, engine_combo_id: i32) -> &'static str {
+    match get_combo_text(hwnd, engine_combo_id).as_str() {
+        "Tesseract" => "Tesseract",
+        "PaddleOCR" | "Paddle" => "PaddleOCR",
+        _ => "Windows OCR",
+    }
+}
+
+/// Matches a saved plain OCR-language code (e.g. `"fr"`, `"chi_tra"`)
+/// against a lang combo now populated with `"Display (code)"` items -
+/// `set_combo_sel_by_text` can't be reused here since it matches the whole
+/// item text, not just the code portion.
+fn set_combo_sel_by_code(hwnd: HWND, id: i32, code: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_GETLBTEXT, CB_SETCURSEL};
+        let Ok(c) = GetDlgItem(Some(hwnd), id) else { return };
+        let count = SendMessageW(c, CB_GETCOUNT, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
+        for i in 0..count {
+            let mut buf = [0u16; 128];
+            let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(i as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+            let item = String::from_utf16_lossy(&buf[..len]);
+            if crate::language_packs::code_from_combo_label(&item).eq_ignore_ascii_case(code) {
+                let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(i as usize)), Some(LPARAM(0)));
+                return;
+            }
+        }
+    }
+}
+
 fn set_combo_sel_by_text(hwnd: HWND, id: i32, text: &str) {
     unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_GETLBTEXT, CB_SETCURSEL};
         if let Ok(c) = GetDlgItem(Some(hwnd), id) { let count = SendMessageW(c, CB_GETCOUNT, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
