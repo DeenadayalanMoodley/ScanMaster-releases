@@ -7310,6 +7310,36 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 }
 
 fn main() -> windows::core::Result<()> {
+    // Real bug fixed here: `scanmaster_core::logging` (a complete, tested,
+    // direct port of `AppLogger.cs` - rotating file, background writer
+    // thread, level filtering) existed but was never actually called
+    // anywhere in this binary. Preferences let a user pick "Debug" logging
+    // and persisted `prefs.log_level` to the database, but with
+    // `logging::initialize` never invoked there was no writer thread, no
+    // log file, and no sink for any `log_*` call in the codebase to reach -
+    // a user turning on debug logging to diagnose a freeze got nothing,
+    // exactly the report that surfaced this. Initialized here, first thing
+    // in `main`, so every subsystem's logging (including whatever turns
+    // out to be hanging on file-open) has somewhere to go from the very
+    // start, not just after the window exists.
+    if let Ok(paths) = app_paths::AppPaths::resolve() {
+        if let Some(log_dir) = paths.log_file_path().parent() {
+            scanmaster_core::logging::initialize(log_dir);
+        }
+        // "none"/unset -> `from_tag(None)` -> Info, so a user who never
+        // opens Preferences still gets a real Info-level log file, matching
+        // `Level::from_tag`'s own documented default.
+        let level = preferences_db::PreferencesDb::open(&paths.preferences_db_path())
+            .ok()
+            .and_then(|db| db.get_setting("prefs.log_level"))
+            .and_then(|tag| match tag.as_str() {
+                "none" => None,
+                "verbose" => Some("iotrace".to_string()),
+                other => Some(other.to_string()),
+            });
+        scanmaster_core::logging::set_min_level(scanmaster_core::logging::Level::from_tag(level.as_deref()));
+    }
+
     let hwnd = unsafe {
         let instance = GetModuleHandleW(None)?;
         let class_name = to_wide("ScanMasterRustSpikeWindowClass");
@@ -7416,11 +7446,12 @@ fn main() -> windows::core::Result<()> {
     // No tokio runtime needed for the editor - RichEdit/TOM is synchronous
     // COM. tokio is still available for OCR/TTS subsystems but the main
     // message loop is a simple blocking GetMessageW loop.
-    if let Err(e) = run_app(hwnd, haccel) {
+    let result = run_app(hwnd, haccel);
+    if let Err(e) = &result {
+        scanmaster_core::logging::log_error("Main", &format!("run_app failed: {e:?}"));
         eprintln!("[scanmaster-app] run_app failed: {e:?}");
-        return Err(e);
     }
-
-    Ok(())
+    scanmaster_core::logging::shutdown();
+    result.map(|_| ())
 }
 

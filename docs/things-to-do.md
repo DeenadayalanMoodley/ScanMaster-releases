@@ -4769,3 +4769,54 @@ above. Both `ScanMaster-rust-1.0.0-beta.1.zip` and
 (same filenames/version - this is a beta-testing iteration, not a new
 version number). Release notes updated with a dated changelog section
 describing what changed since the initial publish.
+
+## Round 5 - the debug-logging pipeline was never wired up at all (2026-08-21)
+
+User report, from a portable install on a second machine: "When ever I
+opened a file, ScanMaster kept freezing. I had to close the
+application. I then turned on debug logging but, no log was created."
+
+Two separate things here, and only one is fixable from this side yet.
+
+**The "no log was created" half - a real, confirmed bug, now fixed.**
+`scanmaster_core::logging` is a complete, already-tested, direct port
+of `AppLogger.cs`: rotating `scanmaster.log`/`scanmaster.old`, a
+background writer thread, per-line flush, level filtering
+(`IoTrace`/`Debug`/`Info`/`Warn`/`Error`/`Off`), even a `TimeScope`
+helper. Preferences already had a working "Debug Logging" combo that
+persists `prefs.log_level` to the database
+(`dialogs/preferences.rs:626,700`). What was missing: nothing, in the
+entire `scanmaster-app` binary, ever called `logging::initialize()`.
+Grepping the whole app for the only public entry points
+(`logging::initialize`, `use scanmaster_core::logging`) turned up zero
+call sites outside the module's own tests. With no writer thread ever
+started, every `log_*` call anywhere in the codebase was a silent
+no-op (`SENDER.get()` returns `None`, the whole `log()` function
+returns immediately) - a user turning on Debug logging to diagnose a
+freeze got nothing, because there was no logging pipeline to turn on
+in the first place. Fixed by calling `logging::initialize()` and
+`logging::set_min_level()` (reading the already-persisted
+`prefs.log_level`, defaulting to Info like `Level::from_tag`'s own
+documented default) as the very first thing in `main()`, before any
+window is even created - and `logging::shutdown()` after `run_app`
+returns, so the writer thread flushes and joins cleanly on a normal
+exit. Live-verified: ran the real compiled binary, confirmed a genuine
+`scanmaster.log` appears under `%LOCALAPPDATA%\ScanMaster\` with a
+real timestamped "---- ScanMaster started ----" line, and confirmed
+per-line flushing means the log survives even a hard `taskkill /F`
+(the same "had to close the application" scenario the user described)
+rather than losing buffered-but-unflushed entries.
+
+**The freeze itself - not yet root-caused.** Nothing in
+`open_document_at_path`/`import_document_from_path` synchronously
+calls out to network or an external process for the plain-text/RTF/
+HTML/Markdown/DOCX/EPUB/SMDX paths (only ODT/DOC via Pandoc and PDF
+via the OCR-capable import dialog do, and both already have timeouts).
+No smoking gun found by reading the file-open code path alone, and
+guessing at a fix with no repro or log data from the affected machine
+risks fixing the wrong thing. This logging fix is the prerequisite for
+actually diagnosing it: next time the freeze happens (now that logging
+initializes unconditionally at Info level even before anyone touches
+Preferences), `%LOCALAPPDATA%\ScanMaster\scanmaster.log` should show
+exactly how far startup/open got before it stopped responding - real
+data to root-cause from, instead of speculation.
