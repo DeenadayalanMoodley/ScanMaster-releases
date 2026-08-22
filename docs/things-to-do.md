@@ -5423,3 +5423,37 @@ fresh Read All now tracks and speaks correctly instead of staying
 permanently dead. The very first fix attempt (`stop()` then `resume()`)
 was caught as still-broken by this same live repro before being
 corrected, not assumed correct from the code alone.
+
+## Round 13 - Release ZIP/installer bundling leftover runtime state since beta.2 (2026-08-23)
+
+Found incidentally while rebuilding the Round 12 fix's release assets:
+the freshly-repackaged `v1.0.0-beta.5` portable ZIP came out at 1165 MB -
+noticeably larger than beta.4's 853 MB despite no real content growth.
+Traced to `dist\ScanMaster-rust\app\` containing two directories that
+don't belong in a shipped build at all: `ScanMaster.exe.WebView2\` (a
+real WebView2 browser user-data folder - cache, GPU shader cache, crash
+dumps, ~64 MB) and `speech\kokoro\` (an on-demand-downloaded Kokoro
+speech model, ~338 MB) - genuine runtime state written by the staged
+`app\ScanMaster.exe` the first time it's actually run in place (portable
+mode uses app-relative paths), left behind from testing the staged build
+directly rather than the separate `target\debug\` copy this session's
+live-verification work normally uses.
+
+Checked via `unzip -l` against the actual already-published release
+assets: this same contamination is present in `v1.0.0-beta.2`'s and
+`v1.0.0-beta.4`'s shipped ZIPs too (340 matching entries in each) -
+meaning every beta since beta.2 has been shipping several hundred MB of
+someone's local browser cache and a redistributed speech model as if it
+were install content, not just this session's own build. `beta.3`'s
+check timed out mid-download (a ~900 MB file) but there's no reason to
+expect it differs from its neighbors.
+
+Fixed at the source: `build-release-rust.ps1`'s staging step now
+unconditionally wipes `app\ScanMaster.exe.WebView2\` and `app\speech\`
+before copying the real binaries in, so a dev machine with prior local
+testing residue can never leak it into a release build again, regardless
+of which build produced the residue. Not fixed retroactively for
+beta.2/beta.3/beta.4's already-published assets - all three are
+superseded by beta.5, and beta.5's own assets were rebuilt clean and
+verified (807.9 MB, both the WebView2 folder and the speech model gone)
+before publishing.

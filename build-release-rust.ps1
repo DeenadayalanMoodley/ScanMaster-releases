@@ -82,6 +82,26 @@ Write-Host "--- [2/4] Staging binaries ---" -ForegroundColor Yellow
 
 New-Item -ItemType Directory -Force $AppDir | Out-Null
 
+# Real bug fixed here: running the STAGED app\ScanMaster.exe directly (as
+# this session's own live verification testing does, against a real
+# compiled binary) writes portable-mode runtime state next to itself -
+# a WebView2 user-data folder (browser cache, GPU shader cache, crash
+# dumps - hundreds of MB) and an on-demand-downloaded Kokoro speech model
+# (another ~300 MB) under app\speech\. Confirmed via `unzip -l` that this
+# leftover state had been silently bundled into every shipped release ZIP
+# since v1.0.0-beta.2 (340 matching entries in beta.2's, beta.3's, and
+# beta.4's own zips) - nearly doubling the download size with real user
+# runtime data, not distributable install content. Wiped unconditionally
+# before staging so a dev machine with prior local testing residue can
+# never leak it into a release build again.
+foreach ($leftover in @("ScanMaster.exe.WebView2", "speech")) {
+    $leftoverPath = Join-Path $AppDir $leftover
+    if (Test-Path $leftoverPath) {
+        Write-Host "  Removing leftover runtime state: app\$leftover" -ForegroundColor DarkGray
+        Remove-Item $leftoverPath -Recurse -Force
+    }
+}
+
 $binaries = @(
     @{ Src = "scanmaster-launcher.exe";     Dst = (Join-Path $DistPath "ScanMaster.exe") }
     @{ Src = "scanmaster-updatehelper.exe"; Dst = (Join-Path $DistPath "ScanMaster.UpdateHelper.exe") }
