@@ -5225,3 +5225,51 @@ already-proven pattern from Round 7, but the specific "does this
 particular huge file's focus behavior come back cleanly" claim is
 inference from the Win32 hung-window mechanism, not a full slow-file
 reproduction.
+
+## Round 10 - Speech went completely dead on the same huge EPUB (2026-08-22)
+
+User report, same session as Round 9, same 725,000-entry dictionary
+EPUB: "I tried to read and nothing happens. I tried F2 and also read
+from cursor from the menu and nothing happened."
+
+Real regression, self-introduced in Round 8 (Speech Profiles/Document
+Elements): `start_tracked_speech` unconditionally called
+`speech_manager::build_styled_blocks` the instant ANY speech profile
+existed - which after Round 8 is true for nearly every real user, since
+a profile named "default" already existed in this user's own database
+from normal use, whether or not Document Elements was ever touched.
+`build_styled_blocks` calls `RichEditBridge::get_paragraph_style_ranges`,
+which walks the ENTIRE document paragraph-by-paragraph via real TOM COM
+calls, SYNCHRONOUSLY, on the UI thread, BEFORE the background speech
+thread was even spawned - for a normal document, cheap and invisible;
+for a document with hundreds of thousands of paragraphs, expensive
+enough to look completely dead (and since it blocks the UI thread
+itself, Stop/F4 wouldn't even have been able to interrupt it - the
+whole app would have been unresponsive for the duration, not just
+speech).
+
+Fixed by checking `PreferencesDb::get_element_speech_styles` FIRST - a
+cheap SQL query, not a document walk - and only running the expensive
+paragraph-range scan when the active profile genuinely has at least one
+per-element override configured. A user who's never touched Document
+Elements (the common case) now never pays this cost at all, regardless
+of document size.
+
+**Real, deliberate scope note**: for the rare case where a user HAS
+configured real Document Elements overrides, opening a similarly huge
+document would still hit the same synchronous full-document scan - a
+real, smaller-blast-radius follow-up (`build_styled_blocks` itself could
+move to the background thread, deferring the styled-vs-plain decision
+until after parsing starts) not attempted here, since the reported bug
+is specifically "nearly everyone with a default profile and no element
+overrides," not "the small population who's configured them."
+
+`cargo test --workspace` clean throughout. Live-verified against the
+real compiled binary with a real speech profile present (this user's
+actual database, which already has one) - F2/Read From Cursor and F4/
+Stop both dispatch and complete correctly and immediately for a normal
+document. Not reproduced against the actual 725,000-entry EPUB (not
+available in this environment) - the fix removes the exact code path
+identified as the cause by reading `start_tracked_speech`/
+`build_styled_blocks`/`get_paragraph_style_ranges` together, not
+inferred from a symptom alone.

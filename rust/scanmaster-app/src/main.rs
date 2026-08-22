@@ -4332,8 +4332,29 @@ fn start_tracked_speech(bridge: &Arc<richedit_bridge::RichEditBridge>, text: Str
     let cancel = install_speech_cancel_flag();
     let hwnd_raw = hwnd.0 as usize;
 
+    // Real bug fixed here (user-reported: after opening a very large EPUB,
+    // F2/Read From Cursor did nothing at all - not slow, seemingly dead):
+    // `build_styled_blocks` calls `RichEditBridge::get_paragraph_style_ranges`,
+    // which walks the ENTIRE document paragraph by paragraph via real TOM
+    // COM calls - synchronously, on the UI thread, BEFORE the background
+    // speech thread was even spawned. For a normal document that's cheap;
+    // for a 725,000-entry dictionary EPUB it could take long enough to
+    // look completely unresponsive, and `get_paragraph_style_ranges`'s own
+    // 100,000-iteration safety cap (see its doc comment) means a document
+    // that huge wouldn't even get a complete scan. This ran on EVERY
+    // Read All/Read From Cursor the instant ANY speech profile existed at
+    // all - which is true for nearly everyone now that Speech Profiles
+    // exist, even someone who has never touched the Document Elements tab
+    // and has zero per-style overrides configured. Fixed by checking
+    // `get_element_speech_styles` (a cheap SQL query, not a document
+    // walk) FIRST - the expensive paragraph-range scan only runs when the
+    // active profile genuinely has at least one override to apply.
     let styled = crate::preferences_db_for_dialogs().and_then(|db| {
         let profile = db.get_active_speech_profile().ok().flatten()?;
+        let has_any_element_styles = db.get_element_speech_styles(profile.id).map(|s| !s.is_empty()).unwrap_or(false);
+        if !has_any_element_styles {
+            return None;
+        }
         let blocks = speech_manager::build_styled_blocks(bridge, base_offset, profile.id, &db);
         if blocks.is_empty() { None } else { Some((profile, blocks)) }
     });
