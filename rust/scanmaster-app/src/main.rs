@@ -1629,6 +1629,18 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(view_menu, ID_VIEW_TEXT_ONLY, "Te&xt Only");
         append_str(view_menu, ID_VIEW_IMAGE_ONLY, "&Image Only");
         append_str(view_menu, ID_VIEW_BOTH, "Bot&h");
+        // Real gap fixed (user-reported): these three were plain
+        // MF_CHECKED checkmarks - functionally mutually-exclusive
+        // already (only one ever got MF_CHECKED, in `set_page_view_mode`),
+        // but visually indistinguishable from an independent toggle like
+        // Status Bar. `MFT_RADIOCHECK` makes `CheckMenuRadioItem` (now
+        // used in `set_page_view_mode` instead of three separate
+        // `CheckMenuItem` calls) draw a real radio-button bullet instead
+        // of a checkmark, the standard Win32 signal for "exactly one of
+        // these".
+        for id in [ID_VIEW_TEXT_ONLY, ID_VIEW_IMAGE_ONLY, ID_VIEW_BOTH] {
+            set_menu_item_radio_type(view_menu, id as u32);
+        }
         append_sep(view_menu);
         append_str(view_menu, ID_VIEW_ZOOM_IN, "&Zoom In\tCtrl++");
         append_str(view_menu, ID_VIEW_ZOOM_OUT, "Zoom &Out\tCtrl+-");
@@ -2331,6 +2343,7 @@ fn run_app(
     // silently reset speech rate/volume to defaults (0/100) regardless of
     // what the user had actually configured.
     speech_manager::load_speech_prefs();
+    apply_saved_view_settings(hwnd, &bridge);
     update_status_bar();
     update_window_title();
 
@@ -5956,13 +5969,14 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             bridge_call!("Edit > Selection > Select All", |b: Arc<richedit_bridge::RichEditBridge>| b.select_all());
         }
 
-        ID_VIEW_STD_TOOLBAR => toggle_checkable_window(id, &TOOLBAR, &STD_TOOLBAR_VISIBLE, "View > Standard Toolbar"),
-        ID_VIEW_STATUS_BAR => toggle_checkable_window(id, &STATUSBAR, &STATUS_BAR_VISIBLE, "View > Status Bar"),
+        ID_VIEW_STD_TOOLBAR => toggle_checkable_window(id, &TOOLBAR, &STD_TOOLBAR_VISIBLE, "View > Standard Toolbar", Some("prefs.show_std_toolbar")),
+        ID_VIEW_STATUS_BAR => toggle_checkable_window(id, &STATUSBAR, &STATUS_BAR_VISIBLE, "View > Status Bar", Some("prefs.show_statusbar")),
 
         ID_VIEW_ZOOM_IN => step_zoom(10),
         ID_VIEW_ZOOM_OUT => step_zoom(-10),
         ID_VIEW_ZOOM_NORMAL => {
             ZOOM_NUMERATOR.with(|z| z.set(100));
+            save_zoom_pref(100);
             bridge_call!("View > Normal Size (zoom 100%)", |b: Arc<richedit_bridge::RichEditBridge>| b.set_zoom(100, 100));
         }
 
@@ -6155,6 +6169,9 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 let flag = if now_on { MF_CHECKED } else { MF_UNCHECKED };
                 unsafe { let _ = CheckMenuItem(view_menu, ID_VIEW_BROWSE_MODE as u32, (MF_BYCOMMAND | flag).0); }
             }
+            if let Some(db) = preferences_db_for_dialogs() {
+                let _ = db.set_setting_bool("prefs.browse_mode", now_on);
+            }
             println!("[scanmaster-app] View > Browse Mode -> {}", if now_on { "on" } else { "off" });
         }
 
@@ -6180,7 +6197,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // own doc comment. Same real show/hide + checkmark mechanism
         // already used for Standard Toolbar/Status Bar.
         ID_VIEW_FMT_TOOLBAR => {
-            toggle_checkable_window(ID_VIEW_FMT_TOOLBAR, &FMT_TOOLBAR, &FMT_TOOLBAR_VISIBLE, "View > Formatting Toolbar");
+            toggle_checkable_window(ID_VIEW_FMT_TOOLBAR, &FMT_TOOLBAR, &FMT_TOOLBAR_VISIBLE, "View > Formatting Toolbar", Some("prefs.show_fmt_toolbar"));
         }
 
         // Page sidebar toggle
@@ -6577,11 +6594,98 @@ fn set_heading_level(level: i32) {
 /// then `reflow_layout` so the WebView2 area reclaims/cedes the space) and
 /// flips the real Win32 checkmark on the matching View-menu item via
 /// `CheckMenuItem` - real state both ways, not a menu-shell placeholder.
+/// Real gap closed here (user-reported: "This setting must persist in
+/// the database. Also, all view menu options... so that we don't have to
+/// always make the changes every time"): none of the View menu's
+/// show/hide toggles were ever persisted - every launch silently reset
+/// every pane/toolbar to its hardcoded default regardless of what the
+/// user had last set. `pref_key` is `None` for callers that don't have
+/// (or don't want) a persisted key; every real View-menu toggle passes
+/// `Some("prefs...")` so `apply_saved_view_settings` can restore it at
+/// the next startup.
+/// Real gap closed here (user-reported: none of the View menu's toggles
+/// persisted, "so that we don't have to always make the changes every
+/// time") - restores every real View-menu state from the settings each
+/// toggle handler now writes, called once at startup after every
+/// relevant panel/menu/the editor bridge itself exists. Each
+/// `toggle_*`/`toggle_checkable_window` function FLIPS current state, so
+/// booleans are only re-toggled when the saved value differs from the
+/// hardcoded creation-time default - calling a flip function when
+/// nothing needs to change would incorrectly invert it.
+fn apply_saved_view_settings(hwnd: HWND, bridge: &Arc<richedit_bridge::RichEditBridge>) {
+    let Some(db) = preferences_db_for_dialogs() else { return };
+
+    if db.get_setting_bool("prefs.show_std_toolbar", true) != STD_TOOLBAR_VISIBLE.with(std::cell::Cell::get) {
+        toggle_checkable_window(ID_VIEW_STD_TOOLBAR, &TOOLBAR, &STD_TOOLBAR_VISIBLE, "View > Standard Toolbar", Some("prefs.show_std_toolbar"));
+    }
+    if db.get_setting_bool("prefs.show_fmt_toolbar", true) != FMT_TOOLBAR_VISIBLE.with(std::cell::Cell::get) {
+        toggle_checkable_window(ID_VIEW_FMT_TOOLBAR, &FMT_TOOLBAR, &FMT_TOOLBAR_VISIBLE, "View > Formatting Toolbar", Some("prefs.show_fmt_toolbar"));
+    }
+    if db.get_setting_bool("prefs.show_statusbar", true) != STATUS_BAR_VISIBLE.with(std::cell::Cell::get) {
+        toggle_checkable_window(ID_VIEW_STATUS_BAR, &STATUSBAR, &STATUS_BAR_VISIBLE, "View > Status Bar", Some("prefs.show_statusbar"));
+    }
+    if db.get_setting_bool("prefs.show_outline", false) != OUTLINE_VISIBLE.with(std::cell::Cell::get) {
+        toggle_outline_panel();
+    }
+    if db.get_setting_bool("prefs.show_styles_pane", false) != STYLES_PANE_VISIBLE.with(std::cell::Cell::get) {
+        toggle_styles_pane();
+    }
+
+    // Browse Mode - inlined rather than reusing the WM_COMMAND arm's
+    // logic wholesale, since that also raises a real UIA announcement
+    // (`announce_text`) that makes no sense to fire before the window has
+    // even finished appearing on screen.
+    let saved_browse_mode = db.get_setting_bool("prefs.browse_mode", false);
+    if saved_browse_mode {
+        BROWSE_MODE.with(|c| c.set(true));
+        bridge.set_read_only(true);
+        if let Some(view_menu) = VIEW_MENU.with(|c| *c.borrow()) {
+            use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED};
+            unsafe { let _ = CheckMenuItem(view_menu, ID_VIEW_BROWSE_MODE as u32, (MF_BYCOMMAND | MF_CHECKED).0); }
+        }
+    }
+
+    // Text/Image/Both - always applied unconditionally (idempotent, and
+    // simpler than tracking whether the hardcoded TextOnly default was
+    // already correctly reflected everywhere it needs to be).
+    let saved_mode = match db.get_setting("prefs.page_view_mode").as_deref() {
+        Some("image") => PageViewMode::ImageOnly,
+        Some("both") => PageViewMode::Both,
+        _ => PageViewMode::TextOnly,
+    };
+    set_page_view_mode(hwnd, saved_mode);
+
+    let saved_zoom = db.get_setting_int("prefs.zoom", 100).clamp(10, 500);
+    ZOOM_NUMERATOR.with(|z| z.set(saved_zoom));
+    bridge.set_zoom(saved_zoom, 100);
+}
+
+/// Adds the `MFT_RADIOCHECK` menu-item type bit to an existing item (by
+/// command ID) - see the call site's own comment for why. Existing
+/// `MIIM_FTYPE` fields (a plain string item has none set beyond
+/// `MFT_STRING`, which `MFT_RADIOCHECK` is additive with, not exclusive
+/// of) are read back first via `GetMenuItemInfoW` rather than blindly
+/// overwritten, since `fType` also carries the item's separator/owner-
+/// draw bits.
+fn set_menu_item_radio_type(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemInfoW, SetMenuItemInfoW, MENUITEMINFOW, MFT_RADIOCHECK, MIIM_FTYPE,
+    };
+    unsafe {
+        let mut info = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE, ..Default::default() };
+        if GetMenuItemInfoW(menu, id, false, &mut info).is_ok() {
+            info.fType |= MFT_RADIOCHECK;
+            let _ = SetMenuItemInfoW(menu, id, false, &info);
+        }
+    }
+}
+
 fn toggle_checkable_window(
     menu_id: usize,
     window_cell: &'static std::thread::LocalKey<RefCell<Option<HWND>>>,
     visible_cell: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
     label: &str,
+    pref_key: Option<&str>,
 ) {
     use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
     let now_visible = !visible_cell.with(std::cell::Cell::get);
@@ -6604,6 +6708,12 @@ fn toggle_checkable_window(
             }
         }
     });
+
+    if let Some(key) = pref_key {
+        if let Some(db) = preferences_db_for_dialogs() {
+            let _ = db.set_setting_bool(key, now_visible);
+        }
+    }
 
     println!("[scanmaster-app] {label} -> {}", if now_visible { "shown" } else { "hidden" });
 }
@@ -6708,6 +6818,9 @@ fn toggle_outline_panel() {
         }
     });
 
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting_bool("prefs.show_outline", now_visible);
+    }
     println!("[scanmaster-app] View > Navigation -> {}", if now_visible { "shown" } else { "hidden" });
 
     if now_visible {
@@ -6745,6 +6858,9 @@ fn toggle_styles_pane() {
         }
     });
 
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting_bool("prefs.show_styles_pane", now_visible);
+    }
     println!("[scanmaster-app] View > Styles Pane -> {}", if now_visible { "shown" } else { "hidden" });
 }
 
@@ -6755,7 +6871,6 @@ fn toggle_styles_pane() {
 /// the checkmarks are mutually exclusive (only the active mode's item is
 /// checked) rather than independent.
 fn set_page_view_mode(hwnd: HWND, mode: PageViewMode) {
-    use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
     PAGE_VIEW_MODE.with(|c| c.set(mode));
 
     PAGE_IMAGE_PANEL.with(|cell| {
@@ -6789,18 +6904,22 @@ fn set_page_view_mode(hwnd: HWND, mode: PageViewMode) {
 
     VIEW_MENU.with(|cell| {
         if let Some(menu) = *cell.borrow() {
+            let checked_id = match mode {
+                PageViewMode::TextOnly => ID_VIEW_TEXT_ONLY,
+                PageViewMode::ImageOnly => ID_VIEW_IMAGE_ONLY,
+                PageViewMode::Both => ID_VIEW_BOTH,
+            };
             unsafe {
-                for (id, checked) in [
-                    (ID_VIEW_TEXT_ONLY, mode == PageViewMode::TextOnly),
-                    (ID_VIEW_IMAGE_ONLY, mode == PageViewMode::ImageOnly),
-                    (ID_VIEW_BOTH, mode == PageViewMode::Both),
-                ] {
-                    let flag = if checked { MF_CHECKED } else { MF_UNCHECKED };
-                    let _ = CheckMenuItem(menu, id as u32, (MF_BYCOMMAND | flag).0);
-                }
+                use windows::Win32::UI::WindowsAndMessaging::{CheckMenuRadioItem, MF_BYCOMMAND};
+                let _ = CheckMenuRadioItem(menu, ID_VIEW_TEXT_ONLY as u32, ID_VIEW_BOTH as u32, checked_id as u32, MF_BYCOMMAND.0);
             }
         }
     });
+
+    let key = match mode { PageViewMode::TextOnly => "text", PageViewMode::ImageOnly => "image", PageViewMode::Both => "both" };
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting("prefs.page_view_mode", key);
+    }
 
     let label = match mode { PageViewMode::TextOnly => "Text Only", PageViewMode::ImageOnly => "Image Only", PageViewMode::Both => "Both" };
     println!("[scanmaster-app] View > {label}");
@@ -7067,9 +7186,21 @@ fn step_zoom(delta: i32) {
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     if let Some(bridge) = bridge {
         bridge.set_zoom(new_zoom, 100);
+        save_zoom_pref(new_zoom);
         println!("[scanmaster-app] View > Zoom (now {new_zoom}%)");
     } else {
         println!("[scanmaster-app] View > Zoom ignored - RichEdit bridge not ready yet");
+    }
+}
+
+/// Real gap closed alongside the other View-menu persistence fixes
+/// (shares the same `prefs.zoom` key the Preferences dialog's own zoom
+/// field already reads/writes - see that dialog's `PREF_ID_ZOOM_BOX` -
+/// previously two disconnected settings, neither of which the live View
+/// menu actually applied at startup).
+fn save_zoom_pref(zoom: i32) {
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting_int("prefs.zoom", zoom);
     }
 }
 

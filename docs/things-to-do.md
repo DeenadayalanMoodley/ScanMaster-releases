@@ -5273,3 +5273,82 @@ available in this environment) - the fix removes the exact code path
 identified as the cause by reading `start_tracked_speech`/
 `build_styled_blocks`/`get_paragraph_style_ranges` together, not
 inferred from a symptom alone.
+
+## Round 11 - View menu: real radio group + full settings persistence (2026-08-22)
+
+User report: "Text Only, Image Only and Both should be in a radio menu.
+only one of these options can be enabled at once. This setting must
+persist in the database. Also, all view menu options. so that we don't
+have to always make the changes every time."
+
+Two separate real gaps, both in `main.rs`:
+
+**Visual radio grouping.** The three page-view-mode items were already
+functionally mutually exclusive (`PageViewMode` is a single-value
+`thread_local`), but rendered as plain checkmarks via a 3-item
+`CheckMenuItem` loop - nothing told Win32 these were a radio group, so
+NVDA/Narrator announced them as independent checkboxes rather than a
+radio choice. Fixed with the correct native mechanism: each item gets
+`MFT_RADIOCHECK` OR'd into its `fType` once at menu-build time
+(`GetMenuItemInfoW`/`SetMenuItemInfoW` with `MIIM_FTYPE`, new
+`set_menu_item_radio_type` helper), and `set_page_view_mode` now calls
+`CheckMenuRadioItem(hmenu, ID_VIEW_TEXT_ONLY, ID_VIEW_BOTH, checked_id,
+MF_BYCOMMAND)` instead of looping `CheckMenuItem`. `CheckMenuRadioItem`
+requires contiguous command IDs for its by-command form, which the
+three IDs already were.
+
+**Persistence.** Confirmed via grep that ZERO View menu toggle state was
+ever persisted anywhere in the app before this fix - every toolbar/pane/
+mode reset to a hardcoded default on every launch, matching the user's
+complaint exactly. Also found `prefs.show_statusbar`/`prefs.zoom` DB
+keys already existed but were only ever read/written by the Preferences
+dialog's own controls - never actually applied to real live window
+state - a "built but never wired" disconnect matching a pattern seen
+repeatedly elsewhere this session. Now persisted and applied for real:
+
+- Standard Toolbar / Formatting Toolbar / Status Bar - `toggle_checkable_
+  window` gained an `Option<&str> pref_key` param, writing
+  `db.set_setting_bool` on toggle; shared by all three call sites.
+- Outline panel / Styles pane - inline `set_setting_bool` writes added
+  to `toggle_outline_panel`/`toggle_styles_pane`.
+- Browse Mode - `set_setting_bool` write added to the `ID_VIEW_BROWSE_
+  MODE` handler.
+- Page View Mode (Text/Image/Both) - `set_setting` write added to
+  `set_page_view_mode`, storing "text"/"image"/"both".
+- Zoom - new `save_zoom_pref` helper (`set_setting_int`), called from
+  `step_zoom` and the Normal Size (100%) handler.
+
+New `apply_saved_view_settings(hwnd, bridge)`, called once from
+`run_app` right after the existing `speech_manager::load_speech_prefs()`
+call (by which point `bridge`, all panels, and `VIEW_MENU` already
+exist): reads every key above and reapplies real state - toggling
+panels/toolbars only if the saved value differs from the hardcoded
+startup default (avoids a redundant toggle-and-reannounce), forcing
+`set_read_only(true)` + a live menu checkmark for Browse Mode if it was
+saved on, calling `set_page_view_mode` with the saved mode, and calling
+`bridge.set_zoom` with the saved zoom.
+
+Deliberately scoped OUT: `ID_VIEW_CONTINUOUS` (confirmed a no-op - the
+editor is always continuous, the menu item does nothing today) and the
+Accessibility Template submenu (one-shot formatting actions with no
+persistent "current" concept anywhere in the code). `ID_VIEW_PAGE_
+SIDEBAR`/`toggle_page_sidebar` confirmed to have no separate state at
+all - it's purely a shortcut that flips `PageViewMode` between
+`TextOnly` and `Both`, already fully covered by the page-view-mode
+persistence above.
+
+`cargo build`/`cargo test --workspace` clean throughout (156 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green). Live-verified against the real compiled binary using genuine
+`WM_COMMAND` posts (the safe, non-pointer-bearing class of cross-process
+message - menu clicks are natively delivered this exact way) plus
+read-only `GetMenuItemInfoW`/`IsWindowVisible` queries: confirmed
+`MFT_RADIOCHECK` is set on all three page-view-mode items and Text Only
+is checked by default at first launch; toggled Image Only and hid the
+Status Bar via real menu commands, confirmed the radio flipped correctly
+(only Image Only checked) and the status bar window's checkmark and
+`IsWindowVisible` both went false; killed the process and relaunched
+from a clean start - both settings came back exactly as left (Image
+Only still checked, status bar still hidden and its window still
+actually not visible), confirming the full DB round-trip, not just the
+in-memory toggle.
