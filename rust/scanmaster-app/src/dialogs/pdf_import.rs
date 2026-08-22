@@ -72,12 +72,6 @@ pub(crate) const PDF_ID_AI_LAYOUT_CHECK: i32 = 6109;
 pub(crate) const PDF_ID_AI_DESCRIBE_CHECK: i32 = 6110;
 pub(crate) const PDF_ID_AI_HINT: i32 = 6111;
 
-/// Custom message the background import thread posts back to THIS dialog
-/// window (distinct from `crate::WM_APP_PDF_IMPORT_DONE`, which is posted
-/// separately to the main frame only on real success - this one fires on
-/// both success and failure, so the dialog can re-enable itself either way).
-const PDF_WM_IMPORT_DONE: u32 = 0x8011;
-
 #[derive(Clone, Copy, PartialEq)]
 enum Method {
     Auto,
@@ -103,13 +97,6 @@ thread_local! {
     static PDF_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static RUNNING: Cell<bool> = const { Cell::new(false) };
 }
-
-/// Background-thread outcome, read by the dialog's own `PDF_WM_IMPORT_DONE`
-/// handler. Real cross-thread-write fix reused from `main.rs`'s own
-/// documented `PENDING_INSERT_TEXT` bug: a `thread_local!` here would write
-/// to the background thread's own separate copy and the dialog would never
-/// see it, so this has to be a plain `Mutex`-backed `static`.
-static PENDING_RESULT: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
 
 pub(crate) fn show_pdf_import_dialog(hwnd_owner: HWND, path: PathBuf) {
     OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
@@ -328,10 +315,6 @@ unsafe extern "system" fn wndproc(
             framework::hide_dialog(hwnd);
             LRESULT(0)
         }
-        PDF_WM_IMPORT_DONE => {
-            on_import_done(hwnd);
-            LRESULT(0)
-        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
@@ -395,26 +378,33 @@ fn do_import(hwnd: HWND) {
     let owner_hwnd_raw = OWNER_HWND.with(|c| c.borrow().map(|h| h.0 as usize)).unwrap_or(0);
 
     if effective_method == Method::Text {
-        // Fast path, unchanged: text extraction is near-instant, no
-        // progress dialog needed - matches the C# dialog's own behavior of
-        // only showing per-page progress for the OCR path in practice
-        // (extraction is fast enough that a progress UI would just flash).
-        RUNNING.with(|c| c.set(true));
-        set_enabled(hwnd, PDF_ID_IMPORT_BTN, false);
-        set_text(hwnd, PDF_ID_STATUS, "Importing…");
-        let dialog_hwnd_raw = hwnd.0 as usize;
+        // Real bug fixed here (user-reported: "there is no progress bar
+        // letting you know what is happening. you get the feeling the
+        // application has crashed"): this used to run silently on a
+        // background thread with only a static "Importing…" label and no
+        // visible activity - fine for a small PDF, but `pdf_extract`'s
+        // parse has no chunking/callback to hook a real N/total bar into,
+        // and for a large or complex real-world PDF it can genuinely take
+        // long enough that a frozen, unchanging dialog looks hung. Reuses
+        // the same real progress dialog the OCR path already has, in its
+        // indeterminate/marquee mode (`pdf_progress::show_pdf_progress_dialog`
+        // with `total: 0`) - a visibly moving bar and ticking elapsed time,
+        // not a static label, so a long extraction still reads as "working"
+        // rather than "crashed".
+        framework::hide_dialog(hwnd);
+        let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
+        let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, "Extracting text", 0);
+        let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        let _ = cancel_flag; // no chunked checkpoint to poll for this synchronous parse - Cancel is disabled in indeterminate mode.
         std::thread::spawn(move || {
-            let outcome = match scanmaster_core::pdf::import_pdf(&bytes, &fallback_title) {
+            match scanmaster_core::pdf::import_pdf(&bytes, &fallback_title) {
                 Ok(doc) => {
                     crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
-                    Ok(())
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
                 }
-                Err(e) => Err(e),
-            };
-            *PENDING_RESULT.lock().unwrap() = Some(outcome);
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-                let _ = PostMessageW(Some(HWND(dialog_hwnd_raw as *mut _)), PDF_WM_IMPORT_DONE, WPARAM(0), LPARAM(0));
+                Err(e) => {
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Failed(e));
+                }
             }
         });
         return;
@@ -552,26 +542,6 @@ fn build_document_from_ocr_pages(pages: Vec<(Vec<u8>, String)>, fallback_title: 
     doc
 }
 
-fn on_import_done(hwnd: HWND) {
-    RUNNING.with(|c| c.set(false));
-    set_enabled(hwnd, PDF_ID_IMPORT_BTN, true);
-    match PENDING_RESULT.lock().unwrap().take() {
-        Some(Ok(())) => framework::hide_dialog(hwnd),
-        Some(Err(e)) => {
-            set_text(hwnd, PDF_ID_STATUS, "Import failed - see the message box.");
-            let _ = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(framework::to_wide(&format!("PDF import failed: {e}")).as_ptr()),
-                    PCWSTR(framework::to_wide("Import PDF").as_ptr()),
-                    windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
-                )
-            };
-        }
-        None => {}
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Import logic (runs on the background thread)
 // ---------------------------------------------------------------------------
@@ -683,16 +653,6 @@ fn is_checked_id(hwnd: HWND, id: i32) -> bool {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
         GetDlgItem(Some(hwnd), id).map(framework::is_checked).unwrap_or(false)
-    }
-}
-
-fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
     }
 }
 

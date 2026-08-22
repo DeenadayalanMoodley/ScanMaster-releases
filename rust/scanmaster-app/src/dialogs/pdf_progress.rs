@@ -87,6 +87,19 @@ static PENDING_FINISH: std::sync::Mutex<Option<FinishOutcome>> = std::sync::Mute
 /// N", hardcoded to say "page") were PDF-specific. Rather than duplicate
 /// ~150 lines of working `PostMessage`-based cross-thread progress
 /// reporting for Audio Export, both are now parameters.
+/// Real gap fixed here: plain PDF text extraction (no OCR) ran on a
+/// background thread with nothing but a static "Importing…" label in the
+/// selection dialog itself - no progress bar, no elapsed time, nothing
+/// visibly moving. User-reported: "you get the feeling the application has
+/// crashed." `scanmaster_core::pdf::import_pdf` has no per-page callback
+/// to drive a real N/total bar with (it's one synchronous parse call, not
+/// a chunked loop like the OCR path), so `total == 0` here means
+/// "indeterminate": the progress bar switches to `PBS_MARQUEE` (a real
+/// moving marquee, not a static bar frozen at 0%) and Cancel is disabled,
+/// since there's no chunked checkpoint for a cancel flag to interrupt -
+/// offering a Cancel button with no real effect would be a worse UX than
+/// not offering one. Elapsed time still ticks via the same real `SetTimer`
+/// every other caller of this dialog gets.
 pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &str, total: u32) -> Arc<AtomicBool> {
     OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog(hwnd_owner, title);
@@ -108,12 +121,21 @@ pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, title: &str, filename: 
     IMPORT_RUNNING.with(|c| c.set(true));
 
     set_text(hwnd, PROG_ID_FILENAME, filename);
-    set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Preparing... 0 / {total}"));
-    set_text(hwnd, PROG_ID_ELAPSED, "Elapsed: 0:00");
-    set_text(hwnd, PROG_ID_ETA, "Remaining: calculating…");
     set_progress_range(hwnd, total.max(1));
     set_progress_pos(hwnd, 0);
-    set_enabled(hwnd, PROG_ID_CANCEL_BTN, true);
+    if total == 0 {
+        set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("{phase}…"));
+        set_text(hwnd, PROG_ID_ELAPSED, "Elapsed: 0:00");
+        set_text(hwnd, PROG_ID_ETA, "");
+        set_indeterminate(hwnd, true);
+        set_enabled(hwnd, PROG_ID_CANCEL_BTN, false);
+    } else {
+        set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Preparing... 0 / {total}"));
+        set_text(hwnd, PROG_ID_ELAPSED, "Elapsed: 0:00");
+        set_text(hwnd, PROG_ID_ETA, "Remaining: calculating…");
+        set_indeterminate(hwnd, false);
+        set_enabled(hwnd, PROG_ID_CANCEL_BTN, true);
+    }
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -292,8 +314,12 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
         FinishOutcome::Success => {
             let total = TOTAL.with(Cell::get);
             let phase = PHASE.with(|c| c.borrow().clone());
-            set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Done — {total} / {total} ({phase} complete)."));
-            set_progress_pos(hwnd, total);
+            if total == 0 {
+                set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("{phase} complete."));
+            } else {
+                set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("Done — {total} / {total} ({phase} complete)."));
+                set_progress_pos(hwnd, total);
+            }
             set_text(hwnd, PROG_ID_ETA, "Complete");
             framework::hide_dialog(hwnd);
         }
@@ -330,7 +356,10 @@ fn refresh_time_labels(hwnd: HWND) {
 
     let current = get_progress_pos(hwnd) as f64;
     let total = TOTAL.with(Cell::get) as f64;
-    if current > 0.0 && total > 0.0 {
+    if total == 0.0 {
+        // Indeterminate (no per-page callback to estimate from) - leave
+        // the ETA label blank rather than a permanently-stuck "calculating…".
+    } else if current > 0.0 && total > 0.0 {
         let fraction = current / total;
         let est_total_secs = elapsed.as_secs_f64() / fraction;
         let remaining_secs = (est_total_secs - elapsed.as_secs_f64()).max(0.0);
@@ -360,6 +389,20 @@ fn format_time(d: std::time::Duration) -> String {
 // ---------------------------------------------------------------------------
 // Control helpers
 // ---------------------------------------------------------------------------
+
+fn set_indeterminate(hwnd: HWND, on: bool) {
+    unsafe {
+        use windows::Win32::UI::Controls::{PBM_SETMARQUEE, PBS_MARQUEE};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE};
+        let Ok(bar) = GetDlgItem(Some(hwnd), PROG_ID_BAR) else { return };
+        let style = GetWindowLongPtrW(bar, GWL_STYLE);
+        let new_style = if on { style | (PBS_MARQUEE as isize) } else { style & !(PBS_MARQUEE as isize) };
+        if new_style != style {
+            SetWindowLongPtrW(bar, GWL_STYLE, new_style);
+        }
+        let _ = SendMessageW(bar, PBM_SETMARQUEE, Some(WPARAM(if on { 1 } else { 0 })), Some(LPARAM(30)));
+    }
+}
 
 fn set_progress_range(hwnd: HWND, max: u32) {
     unsafe {

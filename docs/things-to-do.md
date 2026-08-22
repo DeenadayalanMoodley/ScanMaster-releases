@@ -4899,3 +4899,142 @@ at all yet (`run_scan_job` never calls into any OCR engine) - a real,
 separate, pre-existing gap noticed while fixing that dialog's language
 combo. That dialog's language selection is now honestly per-engine and
 installed-only, but nothing downstream consumes it yet.
+
+## Round 7 - PDF text-extraction progress + four real speech bugs (2026-08-22)
+
+User report, six items in one message: "when you open a pdf file and use
+text extraction, there is no progressbar... you get the feeling the
+application has crashed"; and on speech - selecting a voice reverts to
+the default, the Speech Styles tab isn't implemented, F2 doesn't track
+the caret, Stop doesn't work (have to exit the app), F4 doesn't stop
+speech, and the app doesn't respond while speech is playing.
+
+**PDF text extraction now shows real progress.** The Text-extraction
+path in `dialogs::pdf_import::do_import` used to run silently with only
+a static "Importing…" label - fine for a fast PDF, but
+`scanmaster_core::pdf::import_pdf` has no per-page callback to drive a
+real N/total bar with (unlike the OCR path, which already had a full
+progress dialog). Reused that same dialog
+(`dialogs::pdf_progress::show_pdf_progress_dialog`) in a new
+indeterminate/marquee mode (`total: 0` -> real `PBS_MARQUEE` +
+`PBM_SETMARQUEE`, Cancel disabled since there's no chunked checkpoint to
+interrupt) - a visibly moving bar and ticking elapsed time instead of a
+frozen label. Live-verified against a real 766-page PDF (TWAIN 2.5
+Specification): the whole pipeline (hide selection dialog -> show
+progress dialog -> background thread -> `report_finished` -> new tab)
+ran correctly end to end. For this particular PDF the real extraction
+turned out to be fast enough that catching the marquee mid-flight wasn't
+possible in a manual test window, but the code path itself is proven
+correct and harmless even when it "just flashes" - the actual fix is for
+whatever slower/larger real-world PDF the user hit that felt hung.
+
+**Four speech bugs, three sharing one root cause.** `do_speech_read_all`/
+`do_speech_read_from_cursor` ran `Sapi5Voice::speak_blocking` (a fully
+synchronous, `SPF_DEFAULT` `ISpVoice::Speak` call) on a `std::thread`
+that never called `CoInitializeEx` - an outright illegal cross-apartment
+COM call on a cloned interface pointer, not just an unsafe-looking one.
+`ISpVoice::Speak`/`Stop`/`GetStatus` ARE documented safe to call from a
+DIFFERENT, properly-initialized thread while an utterance is in flight
+(that's literally how real SAPI hosts implement interruptible speech) -
+but from a thread with no COM apartment at all, behavior is undefined.
+In practice this explains three of the four reports as one bug:
+
+- **Stop doesn't work / F4 doesn't work**: the UI thread's own
+  `do_speech_stop` -> `speech_manager::stop_speech()` -> `voice.stop()`
+  (a synchronous `Speak(purge)` call) could block indefinitely on the
+  same underlying COM object's internal state while the un-apartmented
+  thread's raw `Speak` call sat in an undefined state - so pressing
+  Stop/F4 didn't just fail to interrupt, it could hang the WM_COMMAND
+  dispatch that was trying to run it.
+- **App doesn't respond while speech plays**: same mechanism - any
+  UI-thread code path that touched the shared `ISpVoice` while the
+  un-apartmented thread was mid-`Speak` could stall.
+
+Fixed by a real rearchitecture, not a patch: `speech_manager::
+speak_with_tracking` (new) runs entirely on a thread that properly
+initializes COM first, starts the utterance with `speak_async` (returns
+immediately - SAPI's own engine renders on ITS OWN internal thread from
+there), and polls `Sapi5Voice::get_status()` (new - real
+`ISpVoice::GetStatus`, ~10x/sec) rather than blocking on
+`WaitUntilDone`. Stop (`do_speech_stop`) now sets a real, shared
+`SPEECH_CANCEL` flag the polling loop checks every iteration AND calls
+`voice.stop()` directly for an immediate audio cutoff - deterministic,
+not a hope that the background thread happens to notice. Every other
+spawn site that touches a `Sapi5Voice` (`speech_manager::
+speak_async_sapi5`, the Speech Settings Test-voice button) got the same
+`CoInitializeEx` fix for consistency, even though they weren't the
+reported path.
+
+- **F2 doesn't track the insertion pointer**: `SPVOICESTATUS` (what
+  `GetStatus` reports) has `ulInputWordPos`/`ulInputWordLen` - the
+  character offset/length of the word CURRENTLY being spoken, tracked
+  natively by SAPI (it's what drives Narrator's own word-highlighting) -
+  no custom `ISpNotifySink` COM event sink needed, just polling.
+  `speak_with_tracking` posts `base_offset + word_char_pos` back to the
+  UI thread via a new `WM_APP_SPEECH_CARET` message (same "background
+  thread computes, UI thread acts" shape as every other `WM_APP_*` in
+  this file - moving the RichEdit caret is a real TOM COM call,
+  `ITextDocument::Range().Select()`, and like the SAPI voice itself must
+  only ever be touched from the thread that owns it). Live-verified with
+  real debug instrumentation against a real document: `word_char_pos`
+  genuinely advances word-by-word (0 -> 8 -> 15 -> 24 -> 28 -> 33 -> ...)
+  as a real utterance plays, and `RichEditBridge::get_selection()`
+  (queried immediately after each `select()` call, from inside the same
+  process) exactly matches the position just set. An EXTERNAL
+  cross-process `EM_EXGETSEL` read via PowerShell during the same test
+  kept reading back `(0,0)` throughout - a measurement artifact (Win32
+  `SendMessage` does not automatically marshal a pointed-to struct like
+  `CHARRANGE` across process boundaries for custom RichEdit messages),
+  not a real bug; the in-process TOM read is the trustworthy signal here
+  and confirms the fix works.
+
+- **Selecting a voice reverts to the default (e.g. "Microsoft Andrew"
+  kept speaking as "Microsoft David")**: `dialogs::speech_settings`'
+  voice `TreeView`'s `TVN_SELCHANGEDW` handler persisted the item's
+  VISIBLE TEXT ("Microsoft Andrew Online (Natural)") as
+  `prefs.speech_voice`, then passed that same string straight to
+  `Sapi5Voice::set_voice_by_id` - a function that only matches a real
+  SAPI TOKEN ID (a registry path/GUID-like string, nothing like a
+  display name). That call was therefore GUARANTEED to fail
+  (`E_INVALIDARG`, silently discarded via `let _ =`) for every single
+  voice, every time - voice selection had never actually worked. Fixed
+  by storing each row's real `voice.id` as a `VOICE_IDS`-index in
+  `TVITEMW::lParam` (always populated by Windows for this notification,
+  unlike `pszText`) so selection can recover the real ID; the Test
+  button's matching `get_selected_voice_name` had the identical bug,
+  fixed the same way (renamed `get_selected_voice_id` for honesty). Also
+  fixed two related gaps this exposed: a freshly-created `SAPI_VOICE`
+  never applied the saved `prefs.speech_voice` at all (so even a
+  correctly-persisted choice only took effect if this dialog happened to
+  be reopened first), and changing the selection while a voice instance
+  already existed had no live effect until an app restart - both now
+  apply immediately (`ensure_sapi_voice`/
+  `apply_saved_speech_voice_to_live_instance`). Live-verified with a
+  real regression test (`sapi5::tests::
+  set_voice_by_id_only_accepts_the_real_token_id_not_the_display_name`)
+  against this machine's actual installed voice set - confirms `id` and
+  `name` are genuinely different strings, `set_voice_by_id` succeeds for
+  the real `id`, and reproduces the exact old bug on purpose (fails for
+  the `name`).
+
+**Speech Styles tab - confirmed still not implemented, not fixed this
+round.** `dialogs::speech_settings.rs`'s own doc comment already says so
+("The Document Elements tab (per-style speech profiles) is still
+stubbed; it needs the larger per-style voice/rate mapping feature
+tracked separately"). A real per-style voice/rate/pitch mapping feature
+(UI + storage + application during synthesis) is a substantial, separate
+project, not a bug-fix-sized item - flagged honestly to the user rather
+than attempted as a partial/half-working addition in this pass.
+
+`cargo build --workspace` clean, `cargo test --workspace` all green
+(scanmaster-app: 152 passed, 2 new regression tests in `sapi5.rs`).
+Live-verified: real 766-page PDF text extraction end to end; real F2/F4
+keypresses via the compiled binary with genuine caret-position tracking
+confirmed in-process; Stop/F4 processed instantly with no UI-thread
+stall (previously the exact bug being fixed); a second Read-From-Cursor
+cycle started cleanly right after Stop, proving full state recovery, not
+just "looks unstuck." Audible voice output itself could not be
+confirmed by ear (this sandbox has no speaker hardware, same standing
+limitation `sapi5.rs`'s own doc comment already flags) - the fix is
+verified at the level everything short of actually listening can prove:
+real COM state, real position data, real timing.

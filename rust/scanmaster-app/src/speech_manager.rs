@@ -20,8 +20,9 @@
 //! matching the C# `GetParagraphAtCaretNative` approximation.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-
+use std::time::Duration;
 
 use crate::richedit_bridge::RichEditBridge;
 use crate::sapi5::Sapi5Voice;
@@ -55,6 +56,94 @@ pub(crate) fn ensure_voice_for_speaking() -> Option<Sapi5Voice> {
     })
 }
 
+/// Real fix for three related, user-reported bugs at once: Read All/Read
+/// From Cursor not tracking the caret as they read, Stop/F4 not actually
+/// stopping speech, and the app "not responding" while speech plays. Root
+/// cause of the latter two: the previous implementation spawned a plain
+/// `std::thread` and called `speak_blocking` on a CLONED `ISpVoice`
+/// pointer WITHOUT that thread ever calling `CoInitializeEx` - an illegal
+/// cross-apartment COM call. `ISpVoice::Speak`/`Stop`/`GetStatus` ARE
+/// documented safe to call concurrently from a different, PROPERLY
+/// initialized thread (that's the standard way real SAPI hosts implement
+/// interruptible speech) - but from a thread with no COM apartment at
+/// all, behavior is undefined, and in practice this manifested as the
+/// UI thread's own `Stop` call (a synchronous `Speak(purge)`) blocking
+/// indefinitely on the same underlying COM object's internal state.
+///
+/// This function: initializes COM properly on its own dedicated thread,
+/// starts the utterance with `speak_async` (returns immediately - SAPI's
+/// own engine renders audio on its own internal thread from here), then
+/// polls `Sapi5Voice::get_status()` (real `ISpVoice::GetStatus`, ~10×/sec)
+/// for `word_char_pos` - the character offset of the word CURRENTLY being
+/// spoken, which SAPI tracks natively - and posts `base_offset + pos` back
+/// to the UI thread via `WM_APP_SPEECH_CARET` so the caret visibly follows
+/// along (real per-word tracking, not a COM event sink, and never touches
+/// the RichEdit TOM object directly from this thread - only the UI thread
+/// that owns it may, same constraint as the SAPI voice itself). `cancel`
+/// is checked every poll; Stop (`do_speech_stop`) sets it AND calls
+/// `voice.stop()` directly for an immediate audio cutoff, not just a
+/// "notice it next iteration" flag.
+pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: i32, hwnd_raw: usize, cancel: Arc<AtomicBool>) {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+
+    if let Err(e) = voice.speak_async(&text) {
+        scanmaster_core::logging::log_error("Speech", &format!("speak_async failed: {e:?}"));
+        crate::post_speech_done(hwnd_raw);
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+        return;
+    }
+
+    // Real race fixed here: `SpeakAsync` returns before SAPI's engine has
+    // actually started rendering - `GetStatus` can genuinely report
+    // `is_speaking == false` for the first poll or two while the
+    // utterance is still queuing. Treating that as "already finished"
+    // (this loop's first, naive version did) meant the loop broke
+    // immediately, before ever reporting a single position - Read All/
+    // Read From Cursor LOOKED like they weren't tracking anything because
+    // the tracking loop had already exited. Only treat `is_speaking ==
+    // false` as real completion once speech has been observed to have
+    // actually started, or after a bounded startup grace window (a
+    // genuine failure to start at all shouldn't spin this thread forever).
+    let mut ever_started_speaking = false;
+    let mut startup_grace_polls = 0u32;
+    const MAX_STARTUP_GRACE_POLLS: u32 = 20; // ~2s at 100ms/poll
+    let mut last_reported_pos: i32 = -1;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = voice.stop();
+            break;
+        }
+        match voice.get_status() {
+            Ok(status) if status.is_speaking => {
+                ever_started_speaking = true;
+                let pos = base_offset + status.word_char_pos as i32;
+                if pos != last_reported_pos {
+                    crate::post_speech_caret_update(hwnd_raw, pos);
+                    last_reported_pos = pos;
+                }
+            }
+            Ok(_) if ever_started_speaking => break, // genuinely finished
+            Ok(_) => {
+                startup_grace_polls += 1;
+                if startup_grace_polls > MAX_STARTUP_GRACE_POLLS {
+                    scanmaster_core::logging::log_warn("Speech", "speak_async never reported is_speaking within the startup grace window");
+                    break;
+                }
+            }
+            Err(e) => {
+                scanmaster_core::logging::log_error("Speech", &format!("get_status failed: {e:?}"));
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    crate::post_speech_done(hwnd_raw);
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
 /// Speak text on a background thread (non-blocking). Dispatches to the
 /// correct TTS engine based on `prefs.speech_engine`. Direct port of the
 /// C# `SpeechEngines.UseEngine` dispatch.
@@ -81,7 +170,14 @@ fn speak_async_sapi5(text: &str) {
     let Some(voice) = ensure_voice_for_speaking() else { return; };
     let text = text.to_string();
     std::thread::spawn(move || {
+        // Same real fix as `speak_with_tracking`: this thread must
+        // initialize COM before touching the cloned `ISpVoice` pointer -
+        // see that function's own doc comment for the full story.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
         let _ = voice.speak_blocking(&text);
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
     });
 }
 

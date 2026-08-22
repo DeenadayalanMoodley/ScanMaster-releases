@@ -61,6 +61,12 @@ thread_local! {
     static PRON_ENTRIES: std::cell::RefCell<Vec<crate::preferences_db::PronunciationEntry>> = const { std::cell::RefCell::new(Vec::new()) };
     static VOICE_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRON_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Real SAPI token IDs for the voices currently listed in
+    /// `SS_ID_VOICE_TREE`, indexed to match `TVITEMW::lParam` on each tree
+    /// row - see `populate_voices`'s own doc comment for the bug this
+    /// fixes (the tree previously had no way to recover a voice's real ID
+    /// from a selection, only its display text).
+    static VOICE_IDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
@@ -275,15 +281,30 @@ fn set_group_visible(hwnd: HWND, voice_visible: bool) {
     }
 }
 
+/// Real bug fixed here (user-reported: selecting "Microsoft Andrew" and
+/// having it silently keep speaking as "Microsoft David" instead):
+/// `TVN_SELCHANGEDW`'s handler could only ever read back a tree item's
+/// visible TEXT ("Microsoft Andrew Online (Natural)"), which then got
+/// passed straight to `Sapi5Voice::set_voice_by_id` - a function that
+/// matches on the voice's real SAPI TOKEN ID (a registry path/GUID-like
+/// string, nothing like the display name). That call was therefore
+/// GUARANTEED to fail (`E_INVALIDARG`, silently discarded via `let _ =`)
+/// for every single voice, every time - selecting a voice in this dialog
+/// had literally never worked. Fixed by storing each row's real
+/// `voice.id` alongside it (as a `VOICE_IDS` index in `TVITEMW::lParam` -
+/// `lParam` is only `isize`-sized, too small for an arbitrary token-ID
+/// string directly) so selection can recover the real ID, not just what's
+/// on screen.
 fn populate_voices(hwnd: HWND) {
     // Populate the TreeView with SAPI5 voices
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
-        use windows::Win32::UI::Controls::{TVM_DELETEITEM, TVM_INSERTITEMW, TVIF_TEXT, TVINSERTSTRUCTW};
+        use windows::Win32::UI::Controls::{TVM_DELETEITEM, TVM_INSERTITEMW, TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW};
         let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) else { return; };
 
         // Clear existing
         let _ = SendMessageW(tree, TVM_DELETEITEM, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+        VOICE_IDS.with(|c| c.borrow_mut().clear());
 
         // Add SAPI5 voices
         if let Ok(voices) = crate::sapi5::list_voices() {
@@ -291,20 +312,33 @@ fn populate_voices(hwnd: HWND) {
             let mut engine_name = framework::to_wide("SAPI5");
             let mut item = TVINSERTSTRUCTW::default();
             item.hParent = HTREEITEM(0);
-            item.Anonymous.item.mask = TVIF_TEXT;
+            item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
             item.Anonymous.item.pszText = windows::core::PWSTR(engine_name.as_mut_ptr());
+            // Sentinel (out-of-range as a usize index) so selecting this
+            // root "SAPI5" grouping node itself doesn't accidentally
+            // resolve to voice index 0 via a default lParam of 0.
+            item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
             let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
 
-            for voice in &voices {
+            for (index, voice) in voices.iter().enumerate() {
                 let mut name_w = framework::to_wide(&voice.name);
                 let mut voice_item = TVINSERTSTRUCTW::default();
                 voice_item.hParent = HTREEITEM(eng_handle as isize);
-                voice_item.Anonymous.item.mask = TVIF_TEXT;
+                voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
                 voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
+                voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
                 let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
             }
+            VOICE_IDS.with(|c| *c.borrow_mut() = voices.iter().map(|v| v.id.clone()).collect());
         }
     }
+}
+
+/// Looks up the real SAPI token ID for a `TVITEMW`'s `lParam` (the
+/// `VOICE_IDS` index `populate_voices` assigned it).
+fn voice_id_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<String> {
+    let index = lparam.0 as usize;
+    VOICE_IDS.with(|c| c.borrow().get(index).cloned())
 }
 
 fn populate_chunk_combo(combo: HWND) {
@@ -370,17 +404,23 @@ unsafe extern "system" fn speech_wndproc(
                 SS_ID_PRON_DELETE_BTN => do_pron_delete(hwnd),
                 SS_ID_TEST_BTN => {
                     // Test with the currently selected voice if one is selected
-                    let selected = get_selected_voice_name(hwnd);
-                    if let Some(name) = selected {
+                    let selected = get_selected_voice_id(hwnd);
+                    if let Some(id) = selected {
                         // Apply the selected voice for the test
                         if let Ok(voice) = crate::sapi5::Sapi5Voice::new() {
-                            let _ = voice.set_voice_by_id(&name);
+                            let _ = voice.set_voice_by_id(&id);
                             let rate = crate::speech_manager::SPEECH_RATE.with(|c| c.get());
                             let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
                             let _ = voice.set_rate(rate);
                             let _ = voice.set_volume(volume as u32);
                             let text = "This is a test of the selected voice.";
-                            std::thread::spawn(move || { let _ = voice.speak_blocking(text); });
+                            std::thread::spawn(move || {
+                                unsafe {
+                                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+                                }
+                                let _ = voice.speak_blocking(text);
+                                unsafe { windows::Win32::System::Com::CoUninitialize() };
+                            });
                         }
                     } else {
                         let _ = crate::speak_text_via_main("This is a test of the selected voice.");
@@ -400,19 +440,32 @@ unsafe extern "system" fn speech_wndproc(
                     if !nmtv.is_null() {
                         let tv = &*nmtv;
                         let item = &tv.itemNew;
-                        // Read the text of the selected item
+                        // Real bug fixed here (user-reported: selecting
+                        // "Microsoft Andrew" kept speaking as "Microsoft
+                        // David") - `lParam` (the `VOICE_IDS` index
+                        // `populate_voices` assigned this row) is always
+                        // populated by Windows for `TVN_SELCHANGEDW`,
+                        // unlike `pszText` (still used below, display-only,
+                        // for the label a screen reader/sighted user sees -
+                        // never for anything `set_voice_by_id` consumes).
+                        if let Some(id) = voice_id_for_lparam(item.lParam) {
+                            // Persist the REAL token ID, not display text.
+                            if let Some(db) = crate::preferences_db_for_dialogs() {
+                                let _ = db.set_setting("prefs.speech_voice", &id);
+                            }
+                            // Apply immediately to the live speaking voice
+                            // (if one already exists) so the change takes
+                            // effect for the very next Read All/Read From
+                            // Cursor, not just after restarting the app.
+                            crate::apply_saved_speech_voice_to_live_instance(&id);
+                        }
                         if !item.pszText.is_null() && item.mask.0 & 0x0001 != 0 /* TVIF_TEXT */ {
                             let mut len = 0usize;
                             let ptr = item.pszText.as_ptr();
                             while *ptr.add(len) != 0 { len += 1; }
                             let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-                            // Update the selected voice label
                             let label = format!("Selected: {text}");
                             set_control_text(hwnd, SS_ID_SELECTED_LABEL, &label);
-                            // Persist the voice choice
-                            if let Some(db) = crate::preferences_db_for_dialogs() {
-                                let _ = db.set_setting("prefs.speech_voice", &text);
-                            }
                         }
                     }
                 } else if hdr.code as i32 == -551 /* TCN_SELCHANGE */ && hdr.idFrom == SS_ID_TAB_CTRL as usize {
@@ -534,24 +587,25 @@ fn save_settings(hwnd: HWND) {
     }
 }
 
-/// Get the SAPI5 voice token ID for the currently selected tree item.
-fn get_selected_voice_name(hwnd: HWND) -> Option<String> {
+/// Real SAPI5 voice token ID for the currently selected tree item - fixed
+/// alongside `populate_voices` (see its doc comment): this used to read
+/// back the item's visible TEXT via `TVIF_TEXT`, which is a display name
+/// like "Microsoft Andrew Online (Natural)", not a token ID
+/// `set_voice_by_id` could ever actually match. Now reads the real ID via
+/// `TVIF_PARAM`'s `lParam` (the `VOICE_IDS` index `populate_voices`
+/// assigned each row).
+fn get_selected_voice_id(hwnd: HWND) -> Option<String> {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
-        use windows::Win32::UI::Controls::{TVM_GETNEXTITEM, TVGN_CARET, TVITEMW, TVIF_TEXT, TVIF_HANDLE};
+        use windows::Win32::UI::Controls::{TVM_GETNEXTITEM, TVGN_CARET, TVITEMW, TVIF_PARAM, TVIF_HANDLE};
         let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) else { return None; };
         let hitem = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
         if hitem == 0 { return None; }
-        let mut buf = [0u16; 512];
         let mut item = TVITEMW::default();
-        item.mask = TVIF_TEXT | TVIF_HANDLE;
+        item.mask = TVIF_PARAM | TVIF_HANDLE;
         item.hItem = windows::Win32::UI::Controls::HTREEITEM(hitem as isize);
-        item.pszText = windows::core::PWSTR(buf.as_mut_ptr());
-        item.cchTextMax = buf.len() as i32;
         let _ = SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        if len == 0 { return None; }
-        Some(String::from_utf16_lossy(&buf[..len]))
+        voice_id_for_lparam(item.lParam)
     }
 }
 

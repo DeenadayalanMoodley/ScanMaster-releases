@@ -20,9 +20,22 @@
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Media::Speech::{
     ISpVoice, SpObjectTokenCategory, SpVoice, SPCAT_VOICES, SPF_ASYNC, SPF_DEFAULT,
-    SPF_PURGEBEFORESPEAK,
+    SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING, SPVOICESTATUS,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+/// Real-time speaking status - direct port of what `ISpVoice::GetStatus`
+/// reports. `word_char_pos`/`word_char_len` are the character offset/length
+/// of the word CURRENTLY BEING SPOKEN, measured into the string passed to
+/// the most recent `Speak`/`speak_async` call - SAPI tracks this natively
+/// (it's what drives Narrator's own word-highlighting), no custom word-
+/// boundary event sink needed to get real, live position data.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VoiceStatus {
+    pub is_speaking: bool,
+    pub word_char_pos: u32,
+    pub word_char_len: u32,
+}
 
 /// Mirrors `ScanMaster.Core.Speech.VoiceInfo` - `Engine` is always
 /// `"SAPI5"` here (the C# record's field exists to distinguish SAPI5 from
@@ -76,9 +89,12 @@ pub fn list_voices() -> Result<Vec<VoiceInfo>> {
 
 /// Thin wrapper around a real `ISpVoice` instance - direct equivalent of
 /// the C# `Sapi5Engine`'s underlying `SpeechSynthesizer`/`SpVoice` COM
-/// object, minus the word/sentence-boundary event plumbing (SAPI notify
-/// events need a window-message or callback sink; out of scope for this
-/// spike-level port - flagged, not silently dropped).
+/// object. Word/sentence-position tracking is done via polling
+/// `get_status()` (real `ISpVoice::GetStatus`) rather than a COM event
+/// sink (`ISpNotifySink` needs a custom COM object implementation and a
+/// window-message or callback dispatch target; `GetStatus` gives the same
+/// real, live word-offset data with a fraction of the plumbing - see
+/// `speech_manager::speak_with_tracking`).
 #[derive(Clone)]
 pub struct Sapi5Voice {
     voice: ISpVoice,
@@ -187,6 +203,23 @@ impl Sapi5Voice {
     pub fn resume(&self) -> Result<()> {
         unsafe { self.voice.Resume() }
     }
+
+    /// Real `ISpVoice::GetStatus` poll - the mechanism a caller drives its
+    /// own word-tracking/caret-following loop from (see
+    /// `speech_manager::speak_with_tracking`), and how it detects that a
+    /// `speak_async` utterance has genuinely finished (`WaitUntilDone`'s
+    /// `Ok(())` alone can't distinguish "finished" from "timed out while
+    /// still speaking" - `GetStatus`'s own `dwRunningState` can).
+    pub fn get_status(&self) -> Result<VoiceStatus> {
+        let mut status = SPVOICESTATUS::default();
+        let mut bookmark = windows::core::PWSTR::null();
+        unsafe { self.voice.GetStatus(&mut status, &mut bookmark)? };
+        Ok(VoiceStatus {
+            is_speaking: status.dwRunningState == SPRS_IS_SPEAKING.0 as u32,
+            word_char_pos: status.ulInputWordPos,
+            word_char_len: status.ulInputWordLen,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -201,5 +234,38 @@ mod tests {
         // panic - the real enumeration is verified via examples/sapi5_test.rs
         // (which does CoInitializeEx first) against real installed voices.
         let _ = list_voices();
+    }
+
+    /// Real regression guard for the bug `dialogs::speech_settings` had
+    /// (user-reported: selecting "Microsoft Andrew" kept speaking as
+    /// "Microsoft David"): the voice tree persisted/looked up a voice's
+    /// DISPLAY NAME and passed that straight to `set_voice_by_id`, which
+    /// only ever matches a real SAPI TOKEN ID - guaranteed to fail for
+    /// every voice, every time. Verifies against this machine's REAL
+    /// installed voice set (not mocked) that `id` and `name` are genuinely
+    /// different strings, `set_voice_by_id` succeeds for the real `id`,
+    /// and - the exact old bug, reproduced on purpose - fails for the
+    /// `name`.
+    #[test]
+    fn set_voice_by_id_only_accepts_the_real_token_id_not_the_display_name() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let Ok(voices) = list_voices() else {
+            eprintln!("skipping: no SAPI5 voices available in this environment");
+            return;
+        };
+        let Some(v) = voices.into_iter().next() else {
+            eprintln!("skipping: SAPI5 reports zero installed voices");
+            return;
+        };
+        assert_ne!(v.id, v.name, "a real voice's token ID and display name should never be identical");
+
+        let Ok(voice) = Sapi5Voice::new() else {
+            eprintln!("skipping: could not create an ISpVoice in this environment");
+            return;
+        };
+        voice.set_voice_by_id(&v.id).expect("selecting by the real token ID must succeed");
+        assert!(voice.set_voice_by_id(&v.name).is_err(), "selecting by display name must fail - this was the actual bug");
     }
 }

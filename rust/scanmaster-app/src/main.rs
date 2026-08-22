@@ -4105,6 +4105,83 @@ const WM_APP_PDF_IMPORT_DONE: u32 = 0x8005;
 const WM_APP_UPDATE_CHECK_DONE: u32 = 0x8006;
 static PENDING_UPDATE_CHECK: std::sync::Mutex<Option<update_checker::CheckResult>> = std::sync::Mutex::new(None);
 
+/// Real bug fixed here (user-reported, "if you start reading using F2 the
+/// application is supposed to track the insertion pointer which it is
+/// not doing"): moving the RichEdit caret is a real TOM COM call
+/// (`RichEditBridge::select` -> `ITextDocument::Range().Select()`), which
+/// like the SAPI5 voice itself must only ever be touched from the UI
+/// thread that created it - a background thread calling it directly
+/// would hit the exact same cross-apartment COM hazard `speak_blocking`
+/// already had. `speech_manager::speak_with_tracking`'s polling loop
+/// (real `ISpVoice::GetStatus` reads, not a COM event sink) posts the
+/// absolute character offset it computed here instead, same
+/// "background thread computes, UI thread acts" shape as every other
+/// `WM_APP_*` message in this file.
+const WM_APP_SPEECH_CARET: u32 = 0x8007;
+static PENDING_SPEECH_CARET: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+/// Posted once (naturally finished, or the user hit Stop/F4) so the UI
+/// thread can reset `SPEECH_READING` and the status bar - the background
+/// reading thread itself has no business touching UI-thread-only state
+/// directly, same reasoning as every other cross-thread report in this
+/// file.
+const WM_APP_SPEECH_DONE: u32 = 0x8008;
+
+/// Real bug fixed here (user-reported: "trying to stop speech does not
+/// work, you have to exit the application"; "F4 is not working to stop
+/// speech"): `do_speech_stop` called `speech_manager::stop_speech()`,
+/// which purges the shared `SAPI_VOICE` instance - a real fix for a
+/// utterance started via that same instance's OWN `Speak` call. But
+/// `do_speech_read_all`/`do_speech_read_from_cursor` ran on a freshly
+/// spawned thread that never called `CoInitializeEx`, using a raw cloned
+/// `ISpVoice` pointer with no established COM apartment of its own - an
+/// illegal cross-apartment COM call, not just an unsafe-looking one.
+/// Concretely: `ISpVoice::Speak` and `ISpVoice::GetStatus`/`Stop` are
+/// documented safe to call from a DIFFERENT, PROPERLY-initialized thread
+/// while one is mid-utterance (this is literally how real SAPI hosts
+/// implement Stop), but a call from a thread with no apartment at all is
+/// undefined - in practice, exactly the kind of hang this report
+/// describes (the UI thread's own `Speak(purge)` call inside
+/// `stop_speech()` blocking on the SAME underlying COM object's internal
+/// state while the un-apartmented thread's raw `Speak` call sits in an
+/// undefined state) rather than a clean error. `speech_manager::
+/// speak_with_tracking` now runs entirely on a thread that properly
+/// initializes COM first, and Stop is driven by this real, shared
+/// cancellation flag PLUS a direct `voice.stop()` call - not a hope that
+/// the background thread happens to notice on its own.
+static SPEECH_CANCEL: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = std::sync::Mutex::new(None);
+
+/// Cross-module accessor for `speech_manager::speak_with_tracking` -
+/// installs a fresh cancellation flag for the utterance about to start,
+/// replacing (and thereby implicitly cancelling) whatever the previous
+/// utterance's flag was, matching the real behavior of starting a new
+/// Read All while one is already in progress.
+pub(crate) fn install_speech_cancel_flag() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *SPEECH_CANCEL.lock().unwrap() = Some(flag.clone());
+    flag
+}
+
+/// Cross-module accessor used by `speech_manager::speak_with_tracking`'s
+/// background thread to post a real caret-position update back to the UI
+/// thread.
+pub(crate) fn post_speech_caret_update(hwnd_raw: usize, absolute_pos: i32) {
+    *PENDING_SPEECH_CARET.lock().unwrap() = Some(absolute_pos);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_SPEECH_CARET, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Cross-module accessor used by `speech_manager::speak_with_tracking`'s
+/// background thread once it's genuinely finished (naturally or via
+/// cancellation).
+pub(crate) fn post_speech_done(hwnd_raw: usize) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_SPEECH_DONE, WPARAM(0), LPARAM(0));
+    }
+}
+
 /// Called from `dialogs::pdf_import`'s background thread once a PDF import
 /// (text or OCR) finishes successfully - queues the result and posts
 /// `WM_APP_PDF_IMPORT_DONE` so `open_new_tab` runs on the UI thread.
@@ -4120,6 +4197,22 @@ fn ensure_sapi_voice() -> bool {
         if cell.borrow().is_none() {
             match sapi5::Sapi5Voice::new() {
                 Ok(v) => {
+                    // Real bug fixed here (user-reported: selecting a
+                    // voice - e.g. "Microsoft Andrew" - didn't stick, it
+                    // kept speaking as the SAPI default instead): a
+                    // freshly-created voice starts on SAPI's own default
+                    // (commonly "Microsoft David" on Windows), and nothing
+                    // ever applied the user's saved `prefs.speech_voice`
+                    // choice to it. Applied here so every FIRST use of
+                    // speech in a session already has the right voice, not
+                    // just after the Speech Settings dialog happens to be
+                    // opened (see `apply_saved_speech_voice_to_live_instance`
+                    // for the other half - applying it live if the dialog
+                    // changes the selection while a voice instance already
+                    // exists).
+                    if let Some(id) = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")) {
+                        let _ = v.set_voice_by_id(&id);
+                    }
                     *cell.borrow_mut() = Some(v);
                     true
                 }
@@ -4134,6 +4227,18 @@ fn ensure_sapi_voice() -> bool {
     })
 }
 
+/// Cross-module accessor used by `dialogs::speech_settings`'s voice-tree
+/// selection handler to apply a NEWLY-selected voice to the ALREADY-
+/// created `SAPI_VOICE` instance immediately, not just persist it for the
+/// next time `ensure_sapi_voice` creates a fresh one.
+pub(crate) fn apply_saved_speech_voice_to_live_instance(id: &str) {
+    SAPI_VOICE.with(|cell| {
+        if let Some(voice) = cell.borrow().as_ref() {
+            let _ = voice.set_voice_by_id(id);
+        }
+    });
+}
+
 fn do_speech_read_all() {
     if !ensure_sapi_voice() { return; }
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
@@ -4144,19 +4249,8 @@ fn do_speech_read_all() {
         println!("[scanmaster-app] Speech > Read All: document is empty");
         return;
     }
-    SPEECH_READING.with(|c| c.set(true));
-    let text_len = text.len();
-    SAPI_VOICE.with(|cell| {
-        if let Some(voice) = cell.borrow().as_ref() {
-            // Spawn a thread so we don't block the UI message loop.
-            let voice = voice.clone();
-            std::thread::spawn(move || {
-                let _ = voice.speak_blocking(&text);
-                SPEECH_READING.with(|c| c.set(false));
-            });
-        }
-    });
-    println!("[scanmaster-app] Speech > Read All -> {} chars", text_len);
+    start_tracked_speech(text, 0);
+    println!("[scanmaster-app] Speech > Read All");
 }
 
 fn do_speech_read_from_cursor() {
@@ -4170,28 +4264,42 @@ fn do_speech_read_from_cursor() {
         println!("[scanmaster-app] Speech > Read from Cursor: nothing to read from cursor");
         return;
     }
+    start_tracked_speech(text, end);
+    println!("[scanmaster-app] Speech > Read from Cursor (from offset {end})");
+}
+
+/// Shared by Read All (`base_offset = 0`) and Read From Cursor
+/// (`base_offset` = the cursor's own document offset) - real caret-
+/// tracking + reliably-stoppable speech, see `speech_manager::
+/// speak_with_tracking`'s own doc comment for the three bugs this fixes
+/// together (no caret tracking, Stop/F4 not working, app not responding
+/// while speech plays).
+fn start_tracked_speech(text: String, base_offset: i32) {
+    let Some(voice) = SAPI_VOICE.with(|cell| cell.borrow().clone()) else { return };
+    let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     SPEECH_READING.with(|c| c.set(true));
-    let text_len = text.len();
-    SAPI_VOICE.with(|cell| {
-        if let Some(voice) = cell.borrow().as_ref() {
-            let voice = voice.clone();
-            std::thread::spawn(move || {
-                let _ = voice.speak_blocking(&text);
-                SPEECH_READING.with(|c| c.set(false));
-            });
-        }
+    let cancel = install_speech_cancel_flag();
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        speech_manager::speak_with_tracking(voice, text, base_offset, hwnd_raw, cancel);
     });
-    println!("[scanmaster-app] Speech > Read from Cursor -> {} chars from offset {end}", text_len);
 }
 
 fn do_speech_stop() {
-    // Real bug found via a sweep for never-called functions: this used to
-    // duplicate `speech_manager::stop_speech`'s logic inline instead of
-    // calling it, which meant the paused-state flag `pause_resume_speech`
-    // tracks (added alongside the real SAPI5 Pause/Resume fix) never got
-    // reset on Stop - pressing Pause then Stop then trying to speak again
-    // could leave the NEXT Pause/Resume toggle calling `resume()` on a
-    // fresh utterance instead of `pause()`.
+    // Real bug fixed here (user-reported: "trying to stop speech does not
+    // work, you have to exit the application"; "F4 is not working to
+    // stop speech") - see `SPEECH_CANCEL`'s and `speech_manager::
+    // speak_with_tracking`'s own doc comments for the real root cause
+    // (a background thread with no COM apartment making the UI thread's
+    // own `Speak(purge)` call block indefinitely on the same underlying
+    // COM object). Setting the flag lets the tracking loop notice and
+    // exit on its own very next poll; `voice.stop()` here still purges
+    // immediately for the audio itself, same as before - the fix is
+    // `speak_with_tracking` now genuinely being able to receive both
+    // signals without deadlocking.
+    if let Some(flag) = SPEECH_CANCEL.lock().unwrap().take() {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     speech_manager::stop_speech();
     SPEECH_READING.with(|c| c.set(false));
     println!("[scanmaster-app] Speech > Stop");
@@ -7185,6 +7293,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                     }
                 }
+                LRESULT(0)
+            }
+            WM_APP_SPEECH_CARET => {
+                if let Some(pos) = PENDING_SPEECH_CARET.lock().unwrap().take() {
+                    if let Some(bridge) = richedit_bridge_clone() {
+                        bridge.select(pos, pos);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_APP_SPEECH_DONE => {
+                SPEECH_READING.with(|c| c.set(false));
+                *SPEECH_CANCEL.lock().unwrap() = None;
+                update_status_bar();
                 LRESULT(0)
             }
             WM_APP_MESSAGE_BOX => {
