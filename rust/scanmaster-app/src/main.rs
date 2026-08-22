@@ -2960,21 +2960,40 @@ fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
         open_zip_path(hwnd, path);
         return;
     }
-    let doc = match import_document_from_path(&path) {
-        Ok(doc) => doc,
-        Err(e) => {
-            println!("[scanmaster-app] File > Open failed for {}: {e}", path.display());
-            return;
-        }
-    };
-
+    // Real bug fixed here (user-reported: opening a very large EPUB "took
+    // a number of seconds" and the editor lost keyboard focus afterward,
+    // needing an Alt-Tab away and back to get it back): this used to
+    // parse AND load the document entirely on the UI thread with zero
+    // feedback - for a genuinely huge document (a 725,000-entry
+    // dictionary EPUB) that's several seconds of a fully unresponsive
+    // window, long enough for Windows' own hung-window handling to kick
+    // in (see `dialogs::pdf_progress::show_pdf_progress_dialog_delayed`'s
+    // own doc comment for the likely mechanism behind the focus symptom
+    // specifically). Now runs on a background thread with a real
+    // (delayed, so a fast .txt/.docx open never flashes anything)
+    // progress indicator, and hands the result back to the UI thread via
+    // the exact same `WM_APP_PDF_IMPORT_DONE`/`post_pdf_import_done`
+    // mechanism the PDF Import dialog already uses for this - not a new,
+    // separately-tested cross-thread path.
     let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-    open_new_tab(hwnd, Some(doc.clone()), Some(path.clone()), label);
-    // Compatibility shim - see `do_file_new`'s matching comment.
-    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
-    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
-    println!("[scanmaster-app] File > Open ({}) loaded in a new tab", path.display());
-    add_recent_file(hwnd, &path);
+    let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog_delayed(hwnd, "Opening File", &label, "Opening", 400);
+    let _ = cancel_flag; // no chunked checkpoint to cancel mid-parse; Cancel is disabled in indeterminate mode.
+    let progress_hwnd_raw = dialogs::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    let hwnd_raw = hwnd.0 as usize;
+    let path_for_thread = path.clone();
+    let label_for_thread = label.clone();
+    std::thread::spawn(move || {
+        match import_document_from_path(&path_for_thread) {
+            Ok(doc) => {
+                post_pdf_import_done(hwnd_raw, doc, path_for_thread, label_for_thread);
+                dialogs::pdf_progress::report_finished(progress_hwnd_raw, dialogs::pdf_progress::FinishOutcome::Success);
+            }
+            Err(e) => {
+                dialogs::pdf_progress::report_finished(progress_hwnd_raw, dialogs::pdf_progress::FinishOutcome::Failed(e));
+            }
+        }
+    });
+    println!("[scanmaster-app] File > Open ({}) started on a background thread", path.display());
 }
 
 /// Real port of C#'s `MainWindow.OpenZip` - real gap fixed: this Rust port

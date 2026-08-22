@@ -37,6 +37,9 @@ pub(crate) const PROG_ID_ETA: i32 = 6205;
 pub(crate) const PROG_ID_CANCEL_BTN: i32 = 6206;
 
 const TIMER_ID: usize = 1;
+/// One-shot delay before `show_pdf_progress_dialog_delayed` actually
+/// reveals the window - see that function's own doc comment.
+const SHOW_DELAY_TIMER_ID: usize = 2;
 
 /// Posted by the background render/OCR thread each time it finishes a page
 /// (`report_progress`) - carries `(current, total)`.
@@ -101,6 +104,49 @@ static PENDING_FINISH: std::sync::Mutex<Option<FinishOutcome>> = std::sync::Mute
 /// not offering one. Elapsed time still ticks via the same real `SetTimer`
 /// every other caller of this dialog gets.
 pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &str, total: u32) -> Arc<AtomicBool> {
+    let (hwnd, cancel_flag) = setup_progress_dialog(hwnd_owner, title, filename, phase, total);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(
+            windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PROG_ID_CANCEL_BTN).ok(),
+        );
+    }
+    cancel_flag
+}
+
+/// Real bug fixed here (user-reported: opening a very large EPUB "took a
+/// number of seconds" and the editor lost keyboard focus afterward,
+/// requiring an Alt-Tab away and back to regain it): the generic file-open
+/// path (`main.rs::open_document_at_path`'s plain-import branch - TXT/RTF/
+/// HTML/Markdown/DOCX/EPUB/CHM/ODT/SMDX) parsed AND loaded the document
+/// entirely on the UI thread with zero feedback, same class of bug as the
+/// PDF text-extraction fix above - except worse here, since a genuinely
+/// huge document (a 725,000-entry dictionary EPUB) can block the message
+/// loop long enough that Windows' own hung-window handling kicks in
+/// (a temporary "ghost window" takes over Alt-Tab/input while the real
+/// window isn't pumping messages), which is the most likely real mechanism
+/// behind the focus not coming back cleanly once the import finally
+/// finished - not something `main.rs`'s own code could "un-hang" after
+/// the fact, since by then the window was never actually unresponsive at
+/// the Win32 level, just running one very long synchronous call.
+///
+/// This variant does NOT show the window immediately - fast opens (a
+/// plain .txt, a small .docx) would otherwise get an unwanted modal flash
+/// for an operation that finishes before a human could even react to it.
+/// Instead it arms a one-shot `SHOW_DELAY_TIMER_ID` timer; the window only
+/// actually appears if the import is STILL running when that timer fires
+/// (see the `WM_TIMER` case below) - genuinely fast imports finish and
+/// `report_finished` hides/no-ops the still-hidden window before the
+/// delay ever elapses, so nothing flashes at all.
+pub(crate) fn show_pdf_progress_dialog_delayed(hwnd_owner: HWND, title: &str, filename: &str, phase: &str, delay_ms: u32) -> Arc<AtomicBool> {
+    let (hwnd, cancel_flag) = setup_progress_dialog(hwnd_owner, title, filename, phase, 0);
+    unsafe {
+        let _ = SetTimer(Some(hwnd), SHOW_DELAY_TIMER_ID, delay_ms, None);
+    }
+    cancel_flag
+}
+
+fn setup_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &str, total: u32) -> (HWND, Arc<AtomicBool>) {
     OWNER_HWND.with(|c| *c.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog(hwnd_owner, title);
     // `ensure_dialog` only sets the title at first-ever creation - if this
@@ -138,13 +184,9 @@ pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, title: &str, filename: 
     }
 
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetTimer(Some(hwnd), TIMER_ID, 1000, None);
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(
-            windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PROG_ID_CANCEL_BTN).ok(),
-        );
     }
-    cancel_flag
+    (hwnd, cancel_flag)
 }
 
 /// Called from the background render/OCR thread after each page.
@@ -271,6 +313,20 @@ unsafe extern "system" fn wndproc(
             refresh_time_labels(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == SHOW_DELAY_TIMER_ID => {
+            let _ = KillTimer(Some(hwnd), SHOW_DELAY_TIMER_ID);
+            // Only reveal the window if the import is STILL running - if
+            // it already finished, `on_finished` already hid/no-op'd this
+            // (still-hidden) window, and showing it now would flash a
+            // completed/stale dialog for no reason.
+            if IMPORT_RUNNING.with(Cell::get) {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(
+                    windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PROG_ID_CANCEL_BTN).ok(),
+                );
+            }
+            LRESULT(0)
+        }
         PROG_WM_REPORT => {
             if let Some((current, total)) = PENDING_PROGRESS.lock().unwrap().take() {
                 apply_progress(hwnd, current, total);
@@ -309,6 +365,7 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
     IMPORT_RUNNING.with(|c| c.set(false));
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_ID);
+        let _ = KillTimer(Some(hwnd), SHOW_DELAY_TIMER_ID);
     }
     match outcome {
         FinishOutcome::Success => {

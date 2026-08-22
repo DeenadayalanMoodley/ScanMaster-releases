@@ -5175,3 +5175,53 @@ confirmed via a fresh out-of-process DB read), then selected Rename,
 retyped the name, and confirmed via another fresh DB read that the SAME
 row (same `id`) now carried the new name - not a third orphan row. Test
 data deleted afterward via the real Delete Profile button.
+
+## Round 9 - File Open blocked the UI thread on large documents (2026-08-22)
+
+User report (v1.0.0-beta.2): "I opened a very large epub file and it took
+a number of seconds. Also, the editor seemed to loose focus. I had to
+switch away to another application and switch back before the editor
+regained focus." (A 725,000-entry dictionary EPUB.)
+
+Root cause: `main.rs::open_document_at_path`'s generic file-open path
+(everything except PDF/ZIP - TXT/RTF/HTML/Markdown/DOCX/EPUB/CHM/ODT/
+SMDX) parsed AND loaded the document entirely on the UI thread, with no
+feedback at all - the exact same class of bug as Round 7's PDF text-
+extraction fix, except worse here: a genuinely huge document can block
+the message loop long enough for Windows' own hung-window handling to
+kick in (a temporary "ghost window" takes over Alt-Tab/input while the
+real window isn't pumping messages) - the most likely real mechanism
+behind the reported focus loss, not something fixable after the fact
+since by the time control returns to `main.rs`, the window was never
+actually Win32-hung, just running one very long synchronous call.
+
+Fixed by moving the parse+load to a background thread, reusing the
+EXACT same `WM_APP_PDF_IMPORT_DONE`/`post_pdf_import_done` cross-thread
+hand-back the PDF Import dialog already uses (not a new, separately-
+tested path) to create the tab back on the UI thread once ready.
+
+Real UX gap avoided while building this, not just copied from the PDF
+fix: showing the progress dialog unconditionally (like the PDF fix does)
+would make EVERY file open - including a trivial, sub-100ms .txt open -
+flash a modal window for an instant most users would never consciously
+register, a real regression for the common case. Added
+`show_pdf_progress_dialog_delayed` (a new one-shot `SetTimer`-gated
+variant): the window only actually appears if the import is STILL
+running when a short delay (400ms) elapses; a fast open finishes and
+hides/no-ops the still-invisible window before the delay ever fires, so
+nothing flashes for the common case, while a genuinely slow one still
+gets real, visible feedback.
+
+`cargo test --workspace` clean throughout. Live-verified against the
+real compiled binary: opening a real file via the real File Open dialog
+(genuine keystrokes, not simulated) loaded correctly through the new
+background-thread path, confirmed via `EnumWindows` that no progress
+dialog was left visible (or ever appeared) for this fast, normal-sized
+open - proving the delayed-show logic suppresses the flash exactly as
+intended. Not verified against an EPUB anywhere near the reported
+725,000-entry scale (no such file available in this environment) - the
+architecture fix (background thread + real progress) is the same
+already-proven pattern from Round 7, but the specific "does this
+particular huge file's focus behavior come back cleanly" claim is
+inference from the Win32 hung-window mechanism, not a full slow-file
+reproduction.
