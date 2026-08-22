@@ -5130,3 +5130,48 @@ correct with real data, not simulated. Delete Profile verified to
 correctly cascade-delete its element styles too. Test profile/style
 cleaned up afterward so the user's real preferences weren't left with
 scratch data.
+
+## Round 8b - New Profile / Rename Profile (2026-08-22)
+
+User follow-up immediately after Round 8: "I notice that you did not
+have rename profile, and new profile." Checked the C# original first
+(`SpeechSettingsDialog.xaml(.cs)`) rather than assuming - confirmed it
+doesn't have either button either, only Save/Delete: "New" was implicit
+(retype the name box, Save creates a row), and there's no rename at all
+since `name` is the table's own unique key and `SaveCurrentProfile`
+upserts BY NAME - retyping an existing profile's name and clicking Save
+would silently create an ORPHAN second row, not rename the original.
+Real, worthwhile gaps regardless of C# parity, not attempted as a
+"we matched the original" excuse - added both.
+
+- **New Profile**: clears the form to genuine defaults (no voice
+  selected, rate 0, volume 100, no Document Elements list) and clears
+  `CURRENT_PROFILE_ID`, so Save Profile afterward creates a real fresh
+  row rather than an unlabeled copy of whatever profile happened to be
+  loaded.
+- **Rename Profile**: new `PreferencesDb::rename_speech_profile` - a
+  genuine `UPDATE speech_profiles SET name = ... WHERE id = ...` against
+  the SELECTED profile's own `id`, not upsert-by-name. Keeps its
+  `element_speech_styles` (keyed by `profile_id`, unaffected by the
+  rename) correctly attached, and rejects renaming onto an already-taken
+  name with a real error rather than a silent merge.
+
+**Real layout bug found and fixed live** (same class as Round 8's
+window-too-short bug): fitting New/Rename alongside Save/Delete needed a
+second button row, which needed the window grown again (610 -> 660) -
+found the same way as before, via real keyboard-only navigation
+confirming which control actually has focus at each Tab stop, not by
+assuming the coordinates were right.
+
+**Verification**: new real DB test
+(`rename_speech_profile_updates_in_place_and_rejects_a_duplicate_name`)
+- confirms rename doesn't create a new row, the attached element style
+survives, and renaming onto a taken name fails. `cargo test --workspace`
+156/156 (scanmaster-app) passing. Live end-to-end verification via the
+same real-keyboard-only technique as Round 8: walked the full Tab order
+(confirmed New/Rename/Save/Delete all reachable in the right sequence),
+clicked New Profile, typed a name, Saved (created a real new row -
+confirmed via a fresh out-of-process DB read), then selected Rename,
+retyped the name, and confirmed via another fresh DB read that the SAME
+row (same `id`) now carried the new name - not a third orphan row. Test
+data deleted afterward via the real Delete Profile button.

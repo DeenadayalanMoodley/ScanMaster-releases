@@ -59,6 +59,8 @@ pub(crate) const SS_ID_PROFILE_COMBO: i32 = 4215;
 pub(crate) const SS_ID_PROFILE_NAME_BOX: i32 = 4216;
 pub(crate) const SS_ID_PROFILE_SAVE_BTN: i32 = 4217;
 pub(crate) const SS_ID_PROFILE_DELETE_BTN: i32 = 4218;
+pub(crate) const SS_ID_PROFILE_NEW_BTN: i32 = 4231;
+pub(crate) const SS_ID_PROFILE_RENAME_BTN: i32 = 4232;
 
 // Document Elements tab - real port of the C# dialog's per-style speech
 // overrides (see `things-to-do.md`'s Round 7 entry for why this was
@@ -161,7 +163,12 @@ fn ensure_dialog() -> HWND {
                 // entirely. Grown to fit everything the layout below
                 // actually places, up to OK/Cancel's own bottom edge
                 // (524) plus margin.
-                CW_USEDEFAULT, CW_USEDEFAULT, 700, 610,
+                // Grown again (610 -> 660) for the New/Rename buttons'
+                // own row - same real "window too short for its real
+                // content" class of bug already found and fixed once for
+                // this dialog when the Profile row was first added; see
+                // that fix's own comment.
+                CW_USEDEFAULT, CW_USEDEFAULT, 700, 660,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(speech settings) failed")
@@ -375,20 +382,35 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     // ── Profile row (docked between the tab control and OK/Cancel,
     // matching the C# dialog's own layout order top-to-bottom: tabs,
     // profile row, OK/Cancel) - real port of the C# dialog's named
-    // speech-profile management (save/switch/delete), previously entirely
-    // absent from this Rust port.
-    framework::control(hwnd, instance, &static_class, "&Profile:", 0, 12, 468, 50, 18, 0);
-    let profile_combo = framework::control(hwnd, instance, &combobox_class, "",
+    // speech-profile management, previously entirely absent from this
+    // Rust port. Two rows, not one: C# itself has only Save/Delete (no
+    // New/Rename either - confirmed by reading the XAML) - "New" was
+    // implicit (type an unused name, Save creates it) and there's no
+    // rename at all (the name is the DB's own unique key; "renaming" by
+    // retyping the box and clicking Save would silently create an
+    // ORPHAN second row instead of updating the original). Real gap
+    // fixed here, user-reported after using the ported dialog: explicit
+    // &New Profile (clears the form to real defaults, not a copy of
+    // whatever was loaded) and &Rename Profile (a real in-place
+    // `UPDATE ... SET name` on the selected row, not upsert-by-name)
+    // buttons added on their own row so the four operations (New/
+    // Rename/Save/Delete) are each unambiguous, rather than overloading
+    // "Save" to mean three different things depending on what's typed.
+    framework::control(hwnd, instance, &static_class, "&Profile:", 0, 12, 466, 50, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
-        66, 466, 180, 200, SS_ID_PROFILE_COMBO);
-    let _ = profile_combo;
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 254, 466, 170, 22, SS_ID_PROFILE_NAME_BOX);
-    framework::control(hwnd, instance, &button_class, "&Save Profile", framework::PUSHBUTTON_STYLE, 432, 464, 110, 24, SS_ID_PROFILE_SAVE_BTN);
-    framework::control(hwnd, instance, &button_class, "&Delete Profile", framework::PUSHBUTTON_STYLE, 548, 464, 120, 24, SS_ID_PROFILE_DELETE_BTN);
+        66, 464, 220, 200, SS_ID_PROFILE_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Name:", 0, 296, 466, 44, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 344, 464, 324, 22, SS_ID_PROFILE_NAME_BOX);
+
+    framework::control(hwnd, instance, &button_class, "&New Profile", framework::PUSHBUTTON_STYLE, 12, 494, 108, 24, SS_ID_PROFILE_NEW_BTN);
+    framework::control(hwnd, instance, &button_class, "&Rename Profile", framework::PUSHBUTTON_STYLE, 124, 494, 130, 24, SS_ID_PROFILE_RENAME_BTN);
+    framework::control(hwnd, instance, &button_class, "&Save Profile", framework::PUSHBUTTON_STYLE, 258, 494, 108, 24, SS_ID_PROFILE_SAVE_BTN);
+    framework::control(hwnd, instance, &button_class, "&Delete Profile", framework::PUSHBUTTON_STYLE, 370, 494, 120, 24, SS_ID_PROFILE_DELETE_BTN);
 
     // OK + Cancel
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 500, 100, 24, SS_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 590, 500, 90, 24, SS_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 530, 100, 24, SS_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 590, 530, 90, 24, SS_ID_CLOSE_BTN);
 }
 
 fn populate_tab_strip(tab: HWND) {
@@ -806,6 +828,63 @@ fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
     (voice_id, "sapi5".to_string())
 }
 
+/// Real gap closed, user-reported: neither the C# original nor this
+/// port's first pass had an explicit "New Profile" - the only way to
+/// create one was to retype the name box over whatever profile happened
+/// to be loaded, which left the new profile carrying that OLD profile's
+/// voice/rate/volume as a silent starting point rather than real
+/// defaults. This clears the form to genuine defaults (no voice
+/// selection, rate 0, volume 100, no Document Elements) and clears
+/// `CURRENT_PROFILE_ID`, so typing a name and clicking Save Profile
+/// creates a real fresh profile, not an unlabeled copy.
+fn do_new_profile(hwnd: HWND) {
+    CURRENT_PROFILE_ID.with(|c| c.set(None));
+    set_control_text(hwnd, SS_ID_PROFILE_NAME_BOX, "");
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
+        use windows::Win32::UI::Controls::{TVM_SELECTITEM, TVGN_CARET};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_PROFILE_COMBO) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(usize::MAX)), Some(windows::Win32::Foundation::LPARAM(0)));
+        }
+        if let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) {
+            let _ = SendMessageW(tree, TVM_SELECTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(0)));
+        }
+    }
+    set_control_text(hwnd, SS_ID_SELECTED_LABEL, "No voice selected");
+    slider_set(hwnd, SS_ID_RATE_SLIDER, 0, SS_ID_RATE_LABEL);
+    slider_set(hwnd, SS_ID_VOLUME_SLIDER, 100, SS_ID_VOLUME_LABEL);
+    reset_elem_controls(hwnd);
+    refresh_elem_list(hwnd);
+    framework::focus_first_control(hwnd);
+}
+
+/// Real gap closed, user-reported: real in-place rename of the SELECTED
+/// profile (via `PreferencesDb::rename_speech_profile`, a genuine
+/// `UPDATE ... SET name` against its own `id`) - distinct from Save
+/// Profile, which upserts BY NAME and would silently create an orphan
+/// second row instead of renaming the original (see that method's own
+/// doc comment for why C# has this same limitation and this Rust port
+/// doesn't have to).
+fn do_rename_profile(hwnd: HWND) {
+    let Some(id) = selected_profile_id(hwnd) else {
+        message_box_ok(hwnd, "Select a profile to rename first.", "Rename Profile");
+        return;
+    };
+    let new_name = get_text(hwnd, SS_ID_PROFILE_NAME_BOX);
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        message_box_ok(hwnd, "Enter a profile name.", "Rename Profile");
+        return;
+    }
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    if let Err(e) = db.rename_speech_profile(id, new_name) {
+        message_box_ok(hwnd, &e, "Rename Profile");
+        return;
+    }
+    CURRENT_PROFILE_ID.with(|c| c.set(Some(id)));
+    load_profiles(hwnd);
+}
+
 fn save_current_profile(hwnd: HWND) {
     let name = get_text(hwnd, SS_ID_PROFILE_NAME_BOX);
     let name = name.trim();
@@ -997,6 +1076,8 @@ unsafe extern "system" fn speech_wndproc(
                 SS_ID_PRON_EDIT_BTN => do_pron_edit(hwnd),
                 SS_ID_PRON_DELETE_BTN => do_pron_delete(hwnd),
                 SS_ID_PROFILE_COMBO if code == 1 /* CBN_SELCHANGE */ => do_profile_selection_changed(hwnd),
+                SS_ID_PROFILE_NEW_BTN => do_new_profile(hwnd),
+                SS_ID_PROFILE_RENAME_BTN => do_rename_profile(hwnd),
                 SS_ID_PROFILE_SAVE_BTN => save_current_profile(hwnd),
                 SS_ID_PROFILE_DELETE_BTN => do_delete_profile(hwnd),
                 SS_ID_ELEM_COMBO if code == 1 => {

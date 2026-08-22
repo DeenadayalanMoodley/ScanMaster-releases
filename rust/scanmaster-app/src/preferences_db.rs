@@ -424,6 +424,32 @@ impl PreferencesDb {
         Ok(())
     }
 
+    /// Real gap closed, user-reported after the initial Speech Profiles
+    /// port: C# itself has no rename either (only Save/Delete - `name` is
+    /// the table's own unique key, and `upsert_speech_profile` matches
+    /// existing rows BY name) - retyping the name box and clicking Save
+    /// would silently create an orphan second row rather than renaming
+    /// the original. This does a real in-place `UPDATE ... SET name`
+    /// against the row's own `id`, so the profile's other settings and
+    /// its `element_speech_styles` (keyed by `profile_id`, not name)
+    /// stay attached to the same profile.
+    pub fn rename_speech_profile(&self, id: i64, new_name: &str) -> Result<(), String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err("Enter a profile name.".to_string());
+        }
+        self.conn
+            .execute("UPDATE speech_profiles SET name = ?1 WHERE id = ?2", params![new_name, id])
+            .map_err(|e| {
+                if e.to_string().to_lowercase().contains("unique") {
+                    format!("A profile named \"{new_name}\" already exists.")
+                } else {
+                    e.to_string()
+                }
+            })?;
+        Ok(())
+    }
+
     pub fn delete_speech_profile(&self, id: i64) -> Result<(), String> {
         self.conn.execute("DELETE FROM speech_profiles WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
         self.conn.execute("DELETE FROM element_speech_styles WHERE profile_id = ?1", params![id]).map_err(|e| e.to_string())?;
@@ -928,6 +954,31 @@ mod tests {
         let active: Vec<_> = profiles.iter().filter(|p| p.is_active).collect();
         assert_eq!(active.len(), 1, "expected exactly one active profile, got {active:?}");
         assert_eq!(active[0].name, "B");
+    }
+
+    #[test]
+    fn rename_speech_profile_updates_in_place_and_rejects_a_duplicate_name() {
+        let db = PreferencesDb::open_in_memory().unwrap();
+        let p1 = SpeechProfile {
+            id: 0, name: "A".to_string(), engine: "sapi5".to_string(), voice: "Zira".to_string(),
+            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects_json: None,
+        };
+        let p2 = SpeechProfile { name: "B".to_string(), is_active: false, ..p1.clone() };
+        db.upsert_speech_profile(&p1).unwrap();
+        db.upsert_speech_profile(&p2).unwrap();
+        let a_id = db.get_speech_profiles().unwrap().into_iter().find(|p| p.name == "A").unwrap().id;
+
+        db.upsert_element_speech_style(a_id, "Heading 1", "Zira", 3, 100, 0, 0.0, None).unwrap();
+
+        db.rename_speech_profile(a_id, "Renamed A").unwrap();
+        let profiles = db.get_speech_profiles().unwrap();
+        assert_eq!(profiles.len(), 2, "rename must not create a new row");
+        assert!(profiles.iter().any(|p| p.id == a_id && p.name == "Renamed A"));
+        // The element style stays attached via profile_id, unaffected by the rename.
+        assert!(db.get_element_speech_style(a_id, "Heading 1").unwrap().is_some());
+
+        // Renaming to an already-taken name must fail, not silently merge.
+        assert!(db.rename_speech_profile(a_id, "B").is_err());
     }
 
     #[test]
