@@ -4239,6 +4239,30 @@ pub(crate) fn apply_saved_speech_voice_to_live_instance(id: &str) {
     });
 }
 
+/// Real port of the C# `SpeechManager.SetVoice`/`SetSapiRate`/`SetVolume`
+/// trio, called together everywhere a speech profile is applied (dialog
+/// load, profile switch, OK) - matches `ApplyProfile`/
+/// `PersistActiveProfileFromUi`'s own "apply immediately, not just
+/// persist" behavior. Updates the live `SAPI_VOICE` instance AND
+/// `speech_manager::SPEECH_RATE`/`SPEECH_VOLUME` (the thread-locals every
+/// OTHER speech path - navigation-speak, spell-check Pronounce, the
+/// multi-engine `speech_manager::speak_async` dispatch - actually reads),
+/// so a profile change takes effect everywhere at once, not just for the
+/// next Read All.
+pub(crate) fn apply_speech_voice_rate_volume(voice_id: Option<&str>, rate: i32, volume: i32) {
+    SAPI_VOICE.with(|cell| {
+        if let Some(voice) = cell.borrow().as_ref() {
+            if let Some(id) = voice_id {
+                let _ = voice.set_voice_by_id(id);
+            }
+            let _ = voice.set_rate(rate);
+            let _ = voice.set_volume(volume as u32);
+        }
+    });
+    speech_manager::SPEECH_RATE.with(|c| c.set(rate));
+    speech_manager::SPEECH_VOLUME.with(|c| c.set(volume));
+}
+
 fn do_speech_read_all() {
     if !ensure_sapi_voice() { return; }
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
@@ -4249,7 +4273,7 @@ fn do_speech_read_all() {
         println!("[scanmaster-app] Speech > Read All: document is empty");
         return;
     }
-    start_tracked_speech(text, 0);
+    start_tracked_speech(&bridge, text, 0);
     println!("[scanmaster-app] Speech > Read All");
 }
 
@@ -4264,7 +4288,7 @@ fn do_speech_read_from_cursor() {
         println!("[scanmaster-app] Speech > Read from Cursor: nothing to read from cursor");
         return;
     }
-    start_tracked_speech(text, end);
+    start_tracked_speech(&bridge, text, end);
     println!("[scanmaster-app] Speech > Read from Cursor (from offset {end})");
 }
 
@@ -4274,15 +4298,41 @@ fn do_speech_read_from_cursor() {
 /// speak_with_tracking`'s own doc comment for the three bugs this fixes
 /// together (no caret tracking, Stop/F4 not working, app not responding
 /// while speech plays).
-fn start_tracked_speech(text: String, base_offset: i32) {
+///
+/// Real port of C#'s `StartSpeakFromCaretNative`: if the active speech
+/// profile has any per-document-element (Heading 1, Quote, ...) voice/
+/// rate overrides that actually apply to this text, reads styled
+/// (`speech_manager::speak_styled_with_tracking`, switching voice/rate at
+/// paragraph-style boundaries) instead of the plain single-voice path -
+/// same real per-word caret tracking and Stop/F4 behavior either way,
+/// `speak_one_segment` is shared by both.
+fn start_tracked_speech(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String, base_offset: i32) {
     let Some(voice) = SAPI_VOICE.with(|cell| cell.borrow().clone()) else { return };
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     SPEECH_READING.with(|c| c.set(true));
     let cancel = install_speech_cancel_flag();
     let hwnd_raw = hwnd.0 as usize;
-    std::thread::spawn(move || {
-        speech_manager::speak_with_tracking(voice, text, base_offset, hwnd_raw, cancel);
+
+    let styled = crate::preferences_db_for_dialogs().and_then(|db| {
+        let profile = db.get_active_speech_profile().ok().flatten()?;
+        let blocks = speech_manager::build_styled_blocks(bridge, base_offset, profile.id, &db);
+        if blocks.is_empty() { None } else { Some((profile, blocks)) }
     });
+
+    match styled {
+        Some((profile, blocks)) => {
+            let default_voice_id = if profile.voice.is_empty() { None } else { Some(profile.voice.clone()) };
+            let default_rate = speech_manager::SPEECH_RATE.with(|c| c.get());
+            std::thread::spawn(move || {
+                speech_manager::speak_styled_with_tracking(voice, default_voice_id, default_rate, text, base_offset, hwnd_raw, cancel, blocks);
+            });
+        }
+        None => {
+            std::thread::spawn(move || {
+                speech_manager::speak_with_tracking(voice, text, base_offset, hwnd_raw, cancel);
+            });
+        }
+    }
 }
 
 fn do_speech_stop() {

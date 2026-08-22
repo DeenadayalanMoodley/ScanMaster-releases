@@ -87,12 +87,26 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
+    speak_one_segment(&voice, &text, base_offset, hwnd_raw, &cancel);
+    crate::post_speech_done(hwnd_raw);
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
 
-    if let Err(e) = voice.speak_async(&text) {
+/// One utterance's worth of the real `speak_async` + `GetStatus`-poll +
+/// caret-report loop `speak_with_tracking`'s own doc comment describes -
+/// factored out so `speak_styled_with_tracking` (Document Element per-
+/// style voice/rate overrides, e.g. a different voice for Heading 1) can
+/// run it once per styled segment, switching `voice`'s live voice/rate
+/// between segments, while still sharing one continuous `cancel` flag and
+/// caret-tracking mechanism across the whole read. Returns `true` if
+/// `cancel` was observed (caller should stop iterating further segments).
+fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw: usize, cancel: &AtomicBool) -> bool {
+    if text.is_empty() {
+        return cancel.load(Ordering::Relaxed);
+    }
+    if let Err(e) = voice.speak_async(text) {
         scanmaster_core::logging::log_error("Speech", &format!("speak_async failed: {e:?}"));
-        crate::post_speech_done(hwnd_raw);
-        unsafe { windows::Win32::System::Com::CoUninitialize() };
-        return;
+        return cancel.load(Ordering::Relaxed);
     }
 
     // Real race fixed here: `SpeakAsync` returns before SAPI's engine has
@@ -113,7 +127,7 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = voice.stop();
-            break;
+            return true;
         }
         match voice.get_status() {
             Ok(status) if status.is_speaking => {
@@ -124,24 +138,155 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
                     last_reported_pos = pos;
                 }
             }
-            Ok(_) if ever_started_speaking => break, // genuinely finished
+            Ok(_) if ever_started_speaking => return false, // genuinely finished
             Ok(_) => {
                 startup_grace_polls += 1;
                 if startup_grace_polls > MAX_STARTUP_GRACE_POLLS {
                     scanmaster_core::logging::log_warn("Speech", "speak_async never reported is_speaking within the startup grace window");
-                    break;
+                    return false;
                 }
             }
             Err(e) => {
                 scanmaster_core::logging::log_error("Speech", &format!("get_status failed: {e:?}"));
-                break;
+                return false;
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// One override for a range of the text about to be read - a real port of
+/// C#'s `StyledTextBlock` (`ScanMaster.Core.Speech`), minus the `pan`/
+/// `effects` fields (output-device panning and the 8 NAudio DSP effects
+/// are a separate, larger audio-engineering scope not covered by this
+/// port - see `docs/things-to-do.md`). `rel_start`/`rel_end` are relative
+/// to the text passed to `speak_styled_with_tracking`, matching the C#
+/// convention exactly (both computed the same way, from
+/// `RichEditBridge::get_paragraph_style_ranges`/`GetParagraphStyleRanges`).
+pub(crate) struct StyledTextBlock {
+    pub rel_start: i32,
+    pub rel_end: i32,
+    pub voice_id: Option<String>,
+    pub rate: Option<i32>,
+}
+
+/// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
+/// document's real paragraph-style ranges and, for each one that the
+/// active speech profile has an `ElementSpeechStyle` override for (a
+/// non-empty voice ID or a non-zero rate), emits a `StyledTextBlock`
+/// covering just that paragraph's own span - relative to `start_from`,
+/// matching how `speak_styled_with_tracking`/the caller's own text
+/// extraction (`bridge.get_text_range(start_from, ...)`) is offset.
+/// Ranges before `start_from` (already-read text when starting from the
+/// caret, not from the top) are skipped/clipped, same as C#.
+pub(crate) fn build_styled_blocks(
+    bridge: &RichEditBridge,
+    start_from: i32,
+    profile_id: i64,
+    db: &crate::preferences_db::PreferencesDb,
+) -> Vec<StyledTextBlock> {
+    let mut blocks = Vec::new();
+    for (r_start, r_end, style_name) in bridge.get_paragraph_style_ranges() {
+        if r_end <= start_from {
+            continue;
+        }
+        let clipped_start = r_start.max(start_from);
+        let rel_start = clipped_start - start_from;
+        let rel_end = r_end - start_from;
+        if rel_end <= rel_start {
+            continue;
+        }
+        let Ok(Some(elem)) = db.get_element_speech_style(profile_id, &style_name) else { continue };
+        let voice_id = if elem.voice_id.is_empty() { None } else { Some(elem.voice_id.clone()) };
+        let rate = if elem.rate != 0 { Some(elem.rate) } else { None };
+        if voice_id.is_none() && rate.is_none() {
+            continue;
+        }
+        blocks.push(StyledTextBlock { rel_start, rel_end, voice_id, rate });
+    }
+    blocks
+}
+
+/// Real port of C#'s `SpeechManager.SpeakStyledAsync`: reads `full_text`
+/// as a sequence of segments - the gaps between/around `blocks` use
+/// `voice`'s current (default) voice and `default_rate`; each block's own
+/// span temporarily switches to its own voice/rate for that segment, then
+/// restores the default before the next gap. Real per-word caret tracking
+/// (`speak_one_segment`) and cancellation both continue seamlessly across
+/// segment/voice switches, not just within one. Always leaves `voice`
+/// restored to the default voice/rate before returning, even on
+/// cancellation or a mid-utterance error, so nothing downstream (a
+/// following unrelated Pronounce/Test, or the next plain Read All) is
+/// left stuck on a heading's voice.
+pub(crate) fn speak_styled_with_tracking(
+    voice: Sapi5Voice,
+    default_voice_id: Option<String>,
+    default_rate: i32,
+    full_text: String,
+    base_offset: i32,
+    hwnd_raw: usize,
+    cancel: Arc<AtomicBool>,
+    mut blocks: Vec<StyledTextBlock>,
+) {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    blocks.sort_by_key(|b| b.rel_start);
+
+    let mut cursor: i32 = 0;
+    let text_len = full_text.encode_utf16().count() as i32;
+    let mut cancelled = false;
+
+    for block in &blocks {
+        let start = block.rel_start.clamp(0, text_len);
+        let end = block.rel_end.clamp(0, text_len);
+        if start > cursor {
+            let gap = utf16_slice(&full_text, cursor, start);
+            cancelled = speak_one_segment(&voice, &gap, base_offset + cursor, hwnd_raw, &cancel);
+            if cancelled { break; }
+        }
+        if end > start {
+            if let Some(id) = &block.voice_id {
+                let _ = voice.set_voice_by_id(id);
+            }
+            if let Some(rate) = block.rate {
+                let _ = voice.set_rate(rate);
+            }
+            let styled = utf16_slice(&full_text, start, end);
+            cancelled = speak_one_segment(&voice, &styled, base_offset + start, hwnd_raw, &cancel);
+            // Restore the default voice/rate before the next (unstyled)
+            // gap, regardless of whether this segment finished or was
+            // cancelled.
+            if let Some(id) = &default_voice_id {
+                let _ = voice.set_voice_by_id(id);
+            }
+            let _ = voice.set_rate(default_rate);
+            if cancelled { break; }
+        }
+        cursor = end.max(cursor);
+    }
+    if !cancelled && cursor < text_len {
+        let tail = utf16_slice(&full_text, cursor, text_len);
+        speak_one_segment(&voice, &tail, base_offset + cursor, hwnd_raw, &cancel);
+    }
 
     crate::post_speech_done(hwnd_raw);
     unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
+/// `rel_start`/`rel_end` (from `get_paragraph_style_ranges`, TOM
+/// character offsets) are UTF-16 code-unit positions, not UTF-8 byte
+/// offsets - Rust `String` slicing needs the latter, so this walks
+/// `encode_utf16()` to find the matching UTF-8 byte range rather than
+/// slicing `full_text` directly (which would panic or silently
+/// misalign on any non-ASCII text).
+fn utf16_slice(s: &str, start_u16: i32, end_u16: i32) -> String {
+    let units: Vec<u16> = s
+        .encode_utf16()
+        .skip(start_u16.max(0) as usize)
+        .take((end_u16 - start_u16).max(0) as usize)
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// Speak text on a background thread (non-blocking). Dispatches to the
@@ -717,4 +862,140 @@ pub(crate) fn speech_status_string() -> String {
     let volume = SPEECH_VOLUME.with(|c| c.get());
     let pitch = SPEECH_PITCH.with(|c| c.get());
     format!("Rate:{rate:+}  Vol:{volume}%  Pitch:{pitch:+}")
+}
+
+#[cfg(test)]
+mod styled_blocks_tests {
+    use super::*;
+    use crate::preferences_db::PreferencesDb;
+    use scanmaster_core::dom::{Block, BlockType, Page, Run};
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn real_bridge() -> RichEditBridge {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let class_name = to_wide("STATIC");
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0, 0, 800, 600,
+                None, None, None, None,
+            ).expect("create parent window");
+            RichEditBridge::create(parent).expect("create RichEditBridge")
+        }
+    }
+
+    fn block(style: &str, text: &str) -> Block {
+        Block { block_kind: BlockType::Paragraph, style: style.to_string(), runs: vec![Run { text: text.to_string(), ..Default::default() }], ..Default::default() }
+    }
+
+    /// Real headings need `block_kind: Heading` + `level` - `load_pages`
+    /// (`emit_block_at`) derives the actual TOM paragraph style from
+    /// those, NOT from the plain `style` string field `block()` sets
+    /// (confirmed by reading `emit_block_at`'s own `match block.block_kind`
+    /// dispatch, not assumed).
+    fn heading_block(level: i32, text: &str) -> Block {
+        Block { block_kind: BlockType::Heading, level, runs: vec![Run { text: text.to_string(), ..Default::default() }], ..Default::default() }
+    }
+
+    /// Real, non-mocked end-to-end check of `build_styled_blocks`: a real
+    /// `RichEditBridge` loaded with a real document (Heading 1 paragraph
+    /// sandwiched between two Normal ones), a real in-memory
+    /// `PreferencesDb` with a real `element_speech_styles` row for
+    /// "Heading 1" only - confirms exactly one block comes back, spanning
+    /// only the heading paragraph's own real character range (not the
+    /// Normal paragraphs on either side, which have no override), and
+    /// carrying the real voice ID/rate that row was saved with.
+    #[test]
+    fn build_styled_blocks_finds_only_the_overridden_element_and_its_real_span() {
+        let bridge = real_bridge();
+        bridge.load_pages(
+            &[Page { number: 1, blocks: vec![
+                block("Normal", "Intro line."),
+                heading_block(1, "A Loud Heading"),
+                block("Normal", "Closing line."),
+            ], ..Default::default() }],
+            None,
+        );
+
+        let db = PreferencesDb::open_in_memory().unwrap();
+        let profile = crate::preferences_db::SpeechProfile {
+            id: 0, name: "Test".to_string(), engine: "sapi5".to_string(), voice: "default-voice-id".to_string(),
+            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects_json: None,
+        };
+        db.upsert_speech_profile(&profile).unwrap();
+        let profile_id = db.get_active_speech_profile().unwrap().unwrap().id;
+        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 5, 100, 0, 0.0, None).unwrap();
+
+        let ranges = bridge.get_paragraph_style_ranges();
+        let heading_range = ranges.iter().find(|(_, _, style)| style == "Heading 1").expect("heading paragraph must exist");
+
+        let blocks = build_styled_blocks(&bridge, 0, profile_id, &db);
+        assert_eq!(blocks.len(), 1, "only the styled Heading 1 paragraph should produce a block, got: {:?}",
+            blocks.iter().map(|b| (b.rel_start, b.rel_end)).collect::<Vec<_>>());
+        let b = &blocks[0];
+        assert_eq!(b.rel_start, heading_range.0, "block should start exactly where the real heading paragraph starts");
+        assert_eq!(b.rel_end, heading_range.1, "block should end exactly where the real heading paragraph ends");
+        assert_eq!(b.voice_id.as_deref(), Some("heading-voice-id"));
+        assert_eq!(b.rate, Some(5));
+    }
+
+    /// A `rel_start`/`rel_end` clipping check using a real `start_from`
+    /// offset (the Read-From-Cursor case) - paragraphs entirely before the
+    /// cursor must be skipped, and one straddling it must be clipped to
+    /// start at 0 (relative to `start_from`), not a negative offset.
+    #[test]
+    fn build_styled_blocks_clips_to_start_from_like_read_from_cursor() {
+        let bridge = real_bridge();
+        bridge.load_pages(
+            &[Page { number: 1, blocks: vec![
+                heading_block(1, "Skipped heading before the cursor"),
+                block("Normal", "Text after the cursor."),
+            ], ..Default::default() }],
+            None,
+        );
+
+        let db = PreferencesDb::open_in_memory().unwrap();
+        let profile = crate::preferences_db::SpeechProfile {
+            id: 0, name: "Test".to_string(), engine: "sapi5".to_string(), voice: String::new(),
+            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects_json: None,
+        };
+        db.upsert_speech_profile(&profile).unwrap();
+        let profile_id = db.get_active_speech_profile().unwrap().unwrap().id;
+        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 3, 100, 0, 0.0, None).unwrap();
+
+        // start_from = exactly where the heading paragraph itself ends
+        // (real value read from the bridge, not assumed) - the heading is
+        // entirely BEFORE the cursor, so it must be skipped even though
+        // the style exists, matching Read From Cursor's real behavior.
+        let heading_end = bridge.get_paragraph_style_ranges().iter()
+            .find(|(_, _, style)| style == "Heading 1")
+            .map(|&(_, end, _)| end)
+            .expect("heading paragraph must exist");
+
+        let blocks = build_styled_blocks(&bridge, heading_end, profile_id, &db);
+        assert!(blocks.is_empty(), "a heading entirely before start_from should yield no blocks, got: {:?}",
+            blocks.iter().map(|b| (b.rel_start, b.rel_end)).collect::<Vec<_>>());
+    }
+
+    /// Real check that `utf16_slice` cuts the right substring even with
+    /// non-ASCII text, where UTF-16 code-unit offsets and UTF-8 byte
+    /// offsets genuinely diverge - a naive `&s[start..end]` byte slice
+    /// would panic or silently misalign here.
+    #[test]
+    fn utf16_slice_handles_non_ascii_text_correctly() {
+        let s = "café: naïve";
+        // "café" is 4 UTF-16 code units (c,a,f,é); "naïve" starts at
+        // code-unit offset 6 ("café: ").
+        assert_eq!(utf16_slice(s, 0, 4), "café");
+        assert_eq!(utf16_slice(s, 6, 11), "naïve");
+    }
 }

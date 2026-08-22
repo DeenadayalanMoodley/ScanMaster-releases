@@ -53,7 +53,40 @@ pub(crate) const SS_ID_PRON_DELETE_BTN: i32 = 4214;
 pub(crate) const SS_ID_OK_BTN: i32 = 1;
 pub(crate) const SS_ID_CLOSE_BTN: i32 = 2;
 
+// Profile row (docked above OK/Cancel, real port of the C# dialog's
+// "Profile:" row - see `create_speech_controls`).
+pub(crate) const SS_ID_PROFILE_COMBO: i32 = 4215;
+pub(crate) const SS_ID_PROFILE_NAME_BOX: i32 = 4216;
+pub(crate) const SS_ID_PROFILE_SAVE_BTN: i32 = 4217;
+pub(crate) const SS_ID_PROFILE_DELETE_BTN: i32 = 4218;
+
+// Document Elements tab - real port of the C# dialog's per-style speech
+// overrides (see `things-to-do.md`'s Round 7 entry for why this was
+// previously just a stub).
+pub(crate) const SS_ID_ELEM_COMBO: i32 = 4219;
+pub(crate) const SS_ID_ELEM_VOICE_COMBO: i32 = 4220;
+pub(crate) const SS_ID_ELEM_RATE_SLIDER: i32 = 4221;
+pub(crate) const SS_ID_ELEM_RATE_LABEL: i32 = 4222;
+pub(crate) const SS_ID_ELEM_VOL_SLIDER: i32 = 4223;
+pub(crate) const SS_ID_ELEM_VOL_LABEL: i32 = 4224;
+pub(crate) const SS_ID_ELEM_PITCH_SLIDER: i32 = 4225;
+pub(crate) const SS_ID_ELEM_PITCH_LABEL: i32 = 4226;
+pub(crate) const SS_ID_ELEM_LIST: i32 = 4227;
+pub(crate) const SS_ID_ELEM_SAVE_BTN: i32 = 4228;
+pub(crate) const SS_ID_ELEM_RESET_BTN: i32 = 4229;
+pub(crate) const SS_ID_ELEM_DELETE_BTN: i32 = 4230;
+
 const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
+
+/// Real port of C#'s static `ElementNames`/`PreferredOrder` fallback list
+/// - the built-in paragraph styles this Rust port's Styles Pane already
+/// shows (`scanmaster_core::builtin_styles::all()`), minus its trailing
+/// character styles (Emphasis/Strong/Code Char), which C#'s own list
+/// doesn't offer as speech-element targets either.
+const ELEMENT_NAMES: &[&str] = &[
+    "Normal", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6",
+    "Quote", "Code", "Header", "Footer", "Caption",
+];
 
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
@@ -61,12 +94,28 @@ thread_local! {
     static PRON_ENTRIES: std::cell::RefCell<Vec<crate::preferences_db::PronunciationEntry>> = const { std::cell::RefCell::new(Vec::new()) };
     static VOICE_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRON_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ELEM_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Real SAPI token IDs for the voices currently listed in
     /// `SS_ID_VOICE_TREE`, indexed to match `TVITEMW::lParam` on each tree
     /// row - see `populate_voices`'s own doc comment for the bug this
     /// fixes (the tree previously had no way to recover a voice's real ID
     /// from a selection, only its display text).
     static VOICE_IDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The speech profile currently loaded into the dialog's controls -
+    /// `None` until a profile is saved/loaded, matching C#'s
+    /// `_currentProfileId`. Element-style Save/Reset/Delete and the
+    /// "Configured elements" list all key off this.
+    static CURRENT_PROFILE_ID: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// Backs `SS_ID_ELEM_LIST`'s rows (same "cache the query results
+    /// alongside the display strings" pattern `PRON_ENTRIES` already
+    /// establishes for the Pronunciation list), so selecting a row can
+    /// recover which element it's for without re-parsing the display text.
+    static ELEM_STYLES: std::cell::RefCell<Vec<crate::preferences_db::ElementSpeechStyle>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Cached `(display_name, token_id)` list backing BOTH the voice tree
+    /// and the Document Elements tab's own voice combo, so the two stay
+    /// in sync without querying SAPI5 twice - populated by
+    /// `populate_voices`.
+    static ALL_VOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
@@ -74,6 +123,12 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     populate_voices(hwnd);
     load_settings(hwnd);
+    // Real port of C#'s `LoadProfiles`, called last so the active
+    // profile's own voice/rate/volume (if any) override whatever
+    // `load_settings` just restored from the plain `prefs.*` keys -
+    // matches C#'s own load order (`LoadProfiles` runs, then `ApplyProfile`
+    // inside it overwrites the sliders again).
+    load_profiles(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -96,7 +151,17 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 700, 560,
+                // Real bug found live (via automated click testing): 560
+                // was the client height budget BEFORE the Profile row was
+                // added below the tab control - `CreateWindowExW`'s size
+                // is the OUTER window (title bar + borders included, not
+                // AdjustWindowRect-compensated), so the actual client area
+                // was only ~500px tall, clipping the Profile row and even
+                // OK/Cancel below the visible/clickable window bounds
+                // entirely. Grown to fit everything the layout below
+                // actually places, up to OK/Cancel's own bottom edge
+                // (524) plus margin.
+                CW_USEDEFAULT, CW_USEDEFAULT, 700, 610,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(speech settings) failed")
@@ -129,6 +194,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     let treeview_class = framework::to_wide("SysTreeView32");
     let combobox_class = framework::to_wide("COMBOBOX");
     let listbox_class = framework::to_wide("LISTBOX");
+    let edit_class = framework::to_wide("EDIT");
     let tab_class = framework::to_wide("SysTabControl32");
     // Real bug found via a live screenshot: the Rate/Volume sliders were
     // created as `&static_class` ("STATIC") with trackbar style bits
@@ -225,17 +291,100 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     pron_group.push(scope_combo);
 
     pron_group.push(framework::control(hwnd, instance, &static_class, "&Pronunciations:", 0, 24, 68, 200, 18, 0));
+    // Real bug fixed alongside the profile/element work (same class as
+    // this session's earlier LBS_NOTIFY sweep across Clips/Comments/
+    // Dictionary Lookup/OCR Language Manager/Plugin Manager/Styles/
+    // Thesaurus - this dialog's own Pronunciation list was missed then,
+    // since Speech Settings wasn't part of that report): without
+    // `LBS_NOTIFY` (0x0001) a LISTBOX never sends `LBN_SELCHANGE`, so
+    // selecting a pronunciation - by mouse OR arrow keys - never enabled
+    // Edit/Delete.
     pron_group.push(framework::control(hwnd, instance, &listbox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         24, 88, 630, 300, SS_ID_PRON_LIST));
 
     pron_group.push(framework::control(hwnd, instance, &button_class, "&Add…", framework::PUSHBUTTON_STYLE, 24, 396, 90, 24, SS_ID_PRON_ADD_BTN));
     pron_group.push(framework::control(hwnd, instance, &button_class, "&Edit…", framework::PUSHBUTTON_STYLE, 122, 396, 90, 24, SS_ID_PRON_EDIT_BTN));
     pron_group.push(framework::control(hwnd, instance, &button_class, "&Delete", framework::PUSHBUTTON_STYLE, 220, 396, 90, 24, SS_ID_PRON_DELETE_BTN));
 
+    // ── Document Elements tab ─────────────────────────────────────────
+    // Real port of the C# dialog's per-style speech overrides - was a
+    // stub in this Rust port (see docs/things-to-do.md's Round 7 entry).
+    let mut elem_group: Vec<HWND> = Vec::new();
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Eleme&nt:", 0, 24, 40, 70, 18, 0));
+    let elem_combo = framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
+        100, 38, 220, 200, SS_ID_ELEM_COMBO);
+    populate_elem_combo(hwnd);
+    elem_group.push(elem_combo);
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Spea&ker:", 0, 24, 68, 70, 18, 0));
+    let elem_voice_combo = framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
+        100, 66, 300, 200, SS_ID_ELEM_VOICE_COMBO);
+    elem_group.push(elem_voice_combo);
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "&Rate:", 0, 24, 96, 70, 18, 0));
+    let elem_rate_slider = framework::control(hwnd, instance, &trackbar_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* TBS_AUTOTICKS */,
+        100, 94, 260, 24, SS_ID_ELEM_RATE_SLIDER);
+    elem_group.push(elem_rate_slider);
+    elem_group.push(framework::control(hwnd, instance, &static_class, "0", 0, 366, 96, 40, 18, SS_ID_ELEM_RATE_LABEL));
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "&Volume:", 0, 24, 126, 70, 18, 0));
+    let elem_vol_slider = framework::control(hwnd, instance, &trackbar_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* TBS_AUTOTICKS */,
+        100, 124, 260, 24, SS_ID_ELEM_VOL_SLIDER);
+    elem_group.push(elem_vol_slider);
+    elem_group.push(framework::control(hwnd, instance, &static_class, "100", 0, 366, 126, 40, 18, SS_ID_ELEM_VOL_LABEL));
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "&Pitch:", 0, 24, 156, 70, 18, 0));
+    let elem_pitch_slider = framework::control(hwnd, instance, &trackbar_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* TBS_AUTOTICKS */,
+        100, 154, 260, 24, SS_ID_ELEM_PITCH_SLIDER);
+    elem_group.push(elem_pitch_slider);
+    elem_group.push(framework::control(hwnd, instance, &static_class, "0", 0, 366, 156, 40, 18, SS_ID_ELEM_PITCH_LABEL));
+
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        use windows::Win32::UI::Controls::{TBM_SETRANGEMIN, TBM_SETRANGEMAX};
+        use windows::Win32::Foundation::{WPARAM, LPARAM};
+        for slider in [elem_rate_slider, elem_pitch_slider] {
+            let _ = SendMessageW(slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(-10)));
+            let _ = SendMessageW(slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(10)));
+        }
+        let _ = SendMessageW(elem_vol_slider, TBM_SETRANGEMIN, Some(WPARAM(1)), Some(LPARAM(0)));
+        let _ = SendMessageW(elem_vol_slider, TBM_SETRANGEMAX, Some(WPARAM(1)), Some(LPARAM(100)));
+    }
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Configured elements:", 0, 24, 190, 200, 18, 0));
+    elem_group.push(framework::control(hwnd, instance, &listbox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
+        24, 210, 630, 176, SS_ID_ELEM_LIST));
+
+    elem_group.push(framework::control(hwnd, instance, &button_class, "Sa&ve Element Style", framework::PUSHBUTTON_STYLE, 24, 396, 140, 24, SS_ID_ELEM_SAVE_BTN));
+    elem_group.push(framework::control(hwnd, instance, &button_class, "&Reset to Default", framework::PUSHBUTTON_STYLE, 172, 396, 130, 24, SS_ID_ELEM_RESET_BTN));
+    elem_group.push(framework::control(hwnd, instance, &button_class, "Delete St&yle", framework::PUSHBUTTON_STYLE, 310, 396, 110, 24, SS_ID_ELEM_DELETE_BTN));
+
     VOICE_GROUP.with(|c| *c.borrow_mut() = voice_group);
     PRON_GROUP.with(|c| *c.borrow_mut() = pron_group);
-    set_group_visible(hwnd, true);
+    ELEM_GROUP.with(|c| *c.borrow_mut() = elem_group);
+    set_group_visible(hwnd, 0);
+
+    // ── Profile row (docked between the tab control and OK/Cancel,
+    // matching the C# dialog's own layout order top-to-bottom: tabs,
+    // profile row, OK/Cancel) - real port of the C# dialog's named
+    // speech-profile management (save/switch/delete), previously entirely
+    // absent from this Rust port.
+    framework::control(hwnd, instance, &static_class, "&Profile:", 0, 12, 468, 50, 18, 0);
+    let profile_combo = framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
+        66, 466, 180, 200, SS_ID_PROFILE_COMBO);
+    let _ = profile_combo;
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 254, 466, 170, 22, SS_ID_PROFILE_NAME_BOX);
+    framework::control(hwnd, instance, &button_class, "&Save Profile", framework::PUSHBUTTON_STYLE, 432, 464, 110, 24, SS_ID_PROFILE_SAVE_BTN);
+    framework::control(hwnd, instance, &button_class, "&Delete Profile", framework::PUSHBUTTON_STYLE, 548, 464, 120, 24, SS_ID_PROFILE_DELETE_BTN);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 500, 100, 24, SS_ID_OK_BTN);
@@ -246,7 +395,7 @@ fn populate_tab_strip(tab: HWND) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         use windows::Win32::UI::Controls::{TCITEMW, TCIF_TEXT, TCM_INSERTITEMW};
-        for (i, label) in ["Voice", "Pronunciation"].iter().enumerate() {
+        for (i, label) in ["Voice", "Pronunciation", "Document Elements"].iter().enumerate() {
             let mut text = framework::to_wide(label);
             let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(text.as_mut_ptr()), ..Default::default() };
             let _ = SendMessageW(tab, TCM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(i)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
@@ -265,18 +414,17 @@ fn populate_scope_combo(combo: HWND) {
     }
 }
 
-/// Show the voice-tab controls or the pronunciation-tab controls
-/// depending on which tab is currently selected, mirroring the C#
-/// `TabControl`'s single-visible-page behavior with plain Win32
-/// `ShowWindow` toggling (this dialog doesn't use real dialog
-/// templates/pages).
-fn set_group_visible(hwnd: HWND, voice_visible: bool) {
+/// Shows only the controls belonging to `tab_index` (0 = Voice, 1 =
+/// Pronunciation, 2 = Document Elements), mirroring the C# `TabControl`'s
+/// single-visible-page behavior with plain Win32 `ShowWindow` toggling
+/// (this dialog doesn't use real dialog templates/pages).
+fn set_group_visible(hwnd: HWND, tab_index: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-    let show = if voice_visible { SW_SHOW } else { SW_HIDE };
-    let hide = if voice_visible { SW_HIDE } else { SW_SHOW };
-    VOICE_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, show); } });
-    PRON_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, hide); } });
-    if !voice_visible {
+    let vis = |want: i32| if tab_index == want { SW_SHOW } else { SW_HIDE };
+    VOICE_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, vis(0)); } });
+    PRON_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, vis(1)); } });
+    ELEM_GROUP.with(|c| for h in c.borrow().iter() { unsafe { let _ = ShowWindow(*h, vis(2)); } });
+    if tab_index == 1 {
         populate_pron_list(hwnd);
     }
 }
@@ -330,8 +478,10 @@ fn populate_voices(hwnd: HWND) {
                 let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
             }
             VOICE_IDS.with(|c| *c.borrow_mut() = voices.iter().map(|v| v.id.clone()).collect());
+            ALL_VOICES.with(|c| *c.borrow_mut() = voices.iter().map(|v| (v.name.clone(), v.id.clone())).collect());
         }
     }
+    refresh_elem_voice_combo(hwnd);
 }
 
 /// Looks up the real SAPI token ID for a `TVITEMW`'s `lParam` (the
@@ -340,6 +490,415 @@ fn voice_id_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<Str
     let index = lparam.0 as usize;
     VOICE_IDS.with(|c| c.borrow().get(index).cloned())
 }
+
+// ── Document Elements tab ────────────────────────────────────────────
+// Real port of C#'s Document Elements tab (`SpeechSettingsDialog.xaml.cs`
+// PopulateElemCombo/RefreshElemVoiceCombo/RefreshElemList/
+// LoadElemControlsFor/ResetElemControls/ElemSave_Click/etc.) - was
+// entirely stubbed in this Rust port.
+
+fn populate_elem_combo(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO) else { return };
+        for name in ELEMENT_NAMES {
+            let wide = framework::to_wide(name);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+        }
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+    }
+}
+
+/// Real port of C#'s `RefreshElemVoiceCombo`: "(use profile default)" plus
+/// every real SAPI5 voice, formatted the same `"Display (id)"` way
+/// `language_packs::combo_label`/`code_from_combo_label` already
+/// establishes for the OCR-language dropdowns (see that module's own doc
+/// comment) - a plain string round-trip, no item-data bookkeeping needed
+/// for a combo that repopulates only when the dialog opens.
+fn refresh_elem_voice_combo(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_RESETCONTENT, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_VOICE_COMBO) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+        let default_w = framework::to_wide("(use profile default)");
+        let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(default_w.as_ptr() as isize)));
+        ALL_VOICES.with(|c| {
+            for (name, id) in c.borrow().iter() {
+                let label = crate::language_packs::combo_label(id, name);
+                let wide = framework::to_wide(&label);
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+            }
+        });
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+    }
+}
+
+fn refresh_elem_list(hwnd: HWND) {
+    let mut styles = Vec::new();
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
+        let Ok(list) = GetDlgItem(Some(hwnd), SS_ID_ELEM_LIST) else { return };
+        let _ = SendMessageW(list, LB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+        if let Some(profile_id) = CURRENT_PROFILE_ID.with(std::cell::Cell::get) {
+            if let Some(db) = crate::preferences_db_for_dialogs() {
+                if let Ok(s) = db.get_element_speech_styles(profile_id) { styles = s; }
+            }
+        }
+        for s in &styles {
+            let voice_label = if s.voice_id.is_empty() { "profile default".to_string() } else { s.voice_id.clone() };
+            let display = format!("{}: {}, rate {}, vol {}, pitch {}", s.element, voice_label, s.rate, s.volume, s.pitch);
+            let wide = framework::to_wide(&display);
+            let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
+        }
+    }
+    ELEM_STYLES.with(|c| *c.borrow_mut() = styles);
+}
+
+/// Real port of C#'s `ElemList_SelectionChanged`: selecting a row in
+/// "Configured elements" jumps the Element combo to match and loads that
+/// element's saved controls, so Save/Reset/Delete act on the row the user
+/// just clicked, not whatever the combo happened to be showing before.
+fn do_elem_list_selection_changed(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+        let Ok(list) = GetDlgItem(Some(hwnd), SS_ID_ELEM_LIST) else { return };
+        let sel = SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if sel < 0 { return; }
+        let Some(element) = ELEM_STYLES.with(|c| c.borrow().get(sel as usize).map(|s| s.element.clone())) else { return };
+        if let Some(index) = ELEMENT_NAMES.iter().position(|&n| n == element) {
+            use windows::Win32::UI::WindowsAndMessaging::CB_SETCURSEL;
+            if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO) {
+                let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(index)), Some(windows::Win32::Foundation::LPARAM(0)));
+            }
+        }
+        load_elem_controls_for(hwnd, &element);
+    }
+}
+
+fn selected_elem_name(hwnd: HWND) -> Option<String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+        let combo = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO).ok()?;
+        let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        ELEMENT_NAMES.get(sel as usize).map(|s| s.to_string())
+    }
+}
+
+fn set_elem_voice_combo_selection(hwnd: HWND, voice_id: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_GETLBTEXT, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_VOICE_COMBO) else { return };
+        if voice_id.is_empty() {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+            return;
+        }
+        let count = SendMessageW(combo, CB_GETCOUNT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as i32;
+        for i in 0..count {
+            let mut buf = [0u16; 256];
+            let len = SendMessageW(combo, CB_GETLBTEXT, Some(windows::Win32::Foundation::WPARAM(i as usize)), Some(windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+            let item = String::from_utf16_lossy(&buf[..len]);
+            if crate::language_packs::code_from_combo_label(&item) == voice_id {
+                let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(i as usize)), Some(windows::Win32::Foundation::LPARAM(0)));
+                return;
+            }
+        }
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+    }
+}
+
+fn selected_elem_voice_id(hwnd: HWND) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL, CB_GETLBTEXT};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_VOICE_COMBO) else { return String::new() };
+        let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if sel <= 0 { return String::new(); } // index 0 = "(use profile default)"
+        let mut buf = [0u16; 256];
+        let len = SendMessageW(combo, CB_GETLBTEXT, Some(windows::Win32::Foundation::WPARAM(sel as usize)), Some(windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+        crate::language_packs::code_from_combo_label(&String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+fn slider_set(hwnd: HWND, id: i32, value: i32, label_id: i32) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, SetWindowTextW};
+        use windows::Win32::UI::Controls::TBM_SETPOS;
+        if let Ok(slider) = GetDlgItem(Some(hwnd), id) {
+            let _ = SendMessageW(slider, TBM_SETPOS, Some(windows::Win32::Foundation::WPARAM(1)), Some(windows::Win32::Foundation::LPARAM(value as isize)));
+        }
+        if let Ok(label) = GetDlgItem(Some(hwnd), label_id) {
+            let wide = framework::to_wide(&value.to_string());
+            let _ = SetWindowTextW(label, PCWSTR(wide.as_ptr()));
+        }
+    }
+}
+
+fn slider_get(hwnd: HWND, id: i32) -> i32 {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        let Ok(slider) = GetDlgItem(Some(hwnd), id) else { return 0 };
+        SendMessageW(slider, TBM_GETPOS, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 as i32
+    }
+}
+
+fn reset_elem_controls(hwnd: HWND) {
+    set_elem_voice_combo_selection(hwnd, "");
+    slider_set(hwnd, SS_ID_ELEM_RATE_SLIDER, 0, SS_ID_ELEM_RATE_LABEL);
+    slider_set(hwnd, SS_ID_ELEM_VOL_SLIDER, 100, SS_ID_ELEM_VOL_LABEL);
+    slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, 0, SS_ID_ELEM_PITCH_LABEL);
+}
+
+fn load_elem_controls_for(hwnd: HWND, element: &str) {
+    let Some(profile_id) = CURRENT_PROFILE_ID.with(std::cell::Cell::get) else {
+        reset_elem_controls(hwnd);
+        return;
+    };
+    let Some(db) = crate::preferences_db_for_dialogs() else { reset_elem_controls(hwnd); return };
+    match db.get_element_speech_style(profile_id, element) {
+        Ok(Some(s)) => {
+            set_elem_voice_combo_selection(hwnd, &s.voice_id);
+            slider_set(hwnd, SS_ID_ELEM_RATE_SLIDER, s.rate, SS_ID_ELEM_RATE_LABEL);
+            slider_set(hwnd, SS_ID_ELEM_VOL_SLIDER, s.volume, SS_ID_ELEM_VOL_LABEL);
+            slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, s.pitch, SS_ID_ELEM_PITCH_LABEL);
+        }
+        _ => reset_elem_controls(hwnd),
+    }
+}
+
+fn do_elem_save(hwnd: HWND) {
+    let profile_id = match CURRENT_PROFILE_ID.with(std::cell::Cell::get) {
+        Some(id) => id,
+        None => {
+            // Real port of C#'s "auto-save profile first" - Document
+            // Elements can't attach to a profile that doesn't exist yet.
+            save_current_profile(hwnd);
+            match CURRENT_PROFILE_ID.with(std::cell::Cell::get) {
+                Some(id) => id,
+                None => return,
+            }
+        }
+    };
+    let Some(element) = selected_elem_name(hwnd) else { return };
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let voice_id = selected_elem_voice_id(hwnd);
+    let rate = slider_get(hwnd, SS_ID_ELEM_RATE_SLIDER);
+    let volume = slider_get(hwnd, SS_ID_ELEM_VOL_SLIDER);
+    let pitch = slider_get(hwnd, SS_ID_ELEM_PITCH_SLIDER);
+    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, None) {
+        message_box_ok(hwnd, &e, "Save Element Style");
+        return;
+    }
+    refresh_elem_list(hwnd);
+}
+
+fn do_elem_delete(hwnd: HWND) {
+    let Some(profile_id) = CURRENT_PROFILE_ID.with(std::cell::Cell::get) else { return };
+    let Some(element) = selected_elem_name(hwnd) else { return };
+    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    if !confirm_yes_no(owner, &format!("Delete element style for \"{element}\"?"), "Delete Element Style") {
+        return;
+    }
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.delete_element_speech_style(profile_id, &element);
+    }
+    reset_elem_controls(hwnd);
+    refresh_elem_list(hwnd);
+}
+
+// ── Speech profiles ───────────────────────────────────────────────────
+// Real port of C#'s profile row (`LoadProfiles`/`ApplyProfile`/
+// `SaveCurrentProfile`/`PersistActiveProfileFromUi`/`DeleteProfile_Click`)
+// - entirely absent from this Rust port until now.
+
+fn load_profiles(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL, CB_SETITEMDATA};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_PROFILE_COMBO) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+        let Some(db) = crate::preferences_db_for_dialogs() else { return };
+        let Ok(profiles) = db.get_speech_profiles() else { return };
+        for p in &profiles {
+            let wide = framework::to_wide(&p.name);
+            let idx = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize))).0;
+            let _ = SendMessageW(combo, CB_SETITEMDATA, Some(windows::Win32::Foundation::WPARAM(idx as usize)), Some(windows::Win32::Foundation::LPARAM(p.id as isize)));
+        }
+        if let Ok(Some(active)) = db.get_active_speech_profile() {
+            if let Some(pos) = profiles.iter().position(|p| p.id == active.id) {
+                let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(pos)), Some(windows::Win32::Foundation::LPARAM(0)));
+            }
+            set_control_text(hwnd, SS_ID_PROFILE_NAME_BOX, &active.name);
+            apply_profile(hwnd, &active);
+        }
+    }
+}
+
+/// Real port of C#'s `ApplyProfile`: loads a saved profile's voice/rate/
+/// volume into the dialog's own controls AND applies them to the live
+/// speaking voice immediately (`crate::apply_speech_voice_rate_volume`),
+/// matching `ApplyProfile`'s own "not just persisted for later" behavior.
+fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
+    CURRENT_PROFILE_ID.with(|c| c.set(Some(p.id)));
+    slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
+    slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
+    if !p.voice.is_empty() {
+        select_voice_in_tree(hwnd, &p.voice);
+        set_control_text(hwnd, SS_ID_SELECTED_LABEL, &p.voice);
+    }
+    crate::apply_speech_voice_rate_volume(if p.voice.is_empty() { None } else { Some(&p.voice) }, p.rate, p.volume);
+    refresh_elem_list(hwnd);
+    if let Some(element) = selected_elem_name(hwnd) {
+        load_elem_controls_for(hwnd, &element);
+    }
+}
+
+/// Selects a voice in the tree by its real token ID - real port of C#'s
+/// `SelectVoiceInTree`, matched against `VOICE_IDS` rather than walking
+/// tree text (that TreeView holds names, not IDs - see `populate_voices`).
+fn select_voice_in_tree(hwnd: HWND, voice_id: &str) {
+    let Some(index) = VOICE_IDS.with(|c| c.borrow().iter().position(|id| id == voice_id)) else { return };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        use windows::Win32::UI::Controls::{
+            TVM_GETNEXTITEM, TVM_GETITEMW, TVM_SELECTITEM, TVGN_CARET, TVGN_CHILD, TVGN_NEXT, TVGN_ROOT,
+            TVITEMW, TVIF_PARAM, TVIF_HANDLE,
+        };
+        let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) else { return };
+        // Walk the single "SAPI5" engine root's children (the flat voice
+        // list `populate_voices` inserts them as).
+        let engine_item = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_ROOT as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if engine_item == 0 { return; }
+        let mut child = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CHILD as usize)), Some(windows::Win32::Foundation::LPARAM(engine_item))).0;
+        while child != 0 {
+            let mut item = TVITEMW::default();
+            item.mask = TVIF_PARAM | TVIF_HANDLE;
+            item.hItem = windows::Win32::UI::Controls::HTREEITEM(child as isize);
+            let _ = SendMessageW(tree, TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
+            if item.lParam.0 as usize == index {
+                let _ = SendMessageW(tree, TVM_SELECTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(child)));
+                return;
+            }
+            child = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_NEXT as usize)), Some(windows::Win32::Foundation::LPARAM(child))).0;
+        }
+    }
+}
+
+fn selected_profile_id(hwnd: HWND) -> Option<i64> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL, CB_GETITEMDATA};
+        let combo = GetDlgItem(Some(hwnd), SS_ID_PROFILE_COMBO).ok()?;
+        let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if sel < 0 { return None; }
+        let data = SendMessageW(combo, CB_GETITEMDATA, Some(windows::Win32::Foundation::WPARAM(sel as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        Some(data as i64)
+    }
+}
+
+fn do_profile_selection_changed(hwnd: HWND) {
+    let Some(id) = selected_profile_id(hwnd) else { return };
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let Ok(profiles) = db.get_speech_profiles() else { return };
+    let Some(p) = profiles.into_iter().find(|p| p.id == id) else { return };
+    set_control_text(hwnd, SS_ID_PROFILE_NAME_BOX, &p.name);
+    apply_profile(hwnd, &p);
+}
+
+fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
+    let voice_id = get_selected_voice_id(hwnd).unwrap_or_default();
+    (voice_id, "sapi5".to_string())
+}
+
+fn save_current_profile(hwnd: HWND) {
+    let name = get_text(hwnd, SS_ID_PROFILE_NAME_BOX);
+    let name = name.trim();
+    if name.is_empty() {
+        message_box_ok(hwnd, "Enter a profile name.", "Save Profile");
+        return;
+    }
+    let (voice, engine) = current_profile_voice_engine(hwnd);
+    let profile = crate::preferences_db::SpeechProfile {
+        id: 0,
+        name: name.to_string(),
+        engine,
+        voice,
+        rate: slider_get(hwnd, SS_ID_RATE_SLIDER),
+        volume: slider_get(hwnd, SS_ID_VOLUME_SLIDER),
+        is_active: true,
+        output_device_id: None,
+        pan: 0.0,
+        effects_json: None,
+    };
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    if let Err(e) = db.upsert_speech_profile(&profile) {
+        message_box_ok(hwnd, &e, "Save Profile");
+        return;
+    }
+    sync_legacy_prefs_to_profile(&db, &profile);
+    if let Ok(profiles) = db.get_speech_profiles() {
+        if let Some(saved) = profiles.iter().find(|p| p.name == name) {
+            CURRENT_PROFILE_ID.with(|c| c.set(Some(saved.id)));
+        }
+    }
+    load_profiles(hwnd);
+}
+
+/// Real port of C#'s `SyncLegacyPrefsToActiveProfile` - keeps the plain
+/// `prefs.*` keys (still read by `ensure_sapi_voice` at startup, etc.) in
+/// step with the profile table, and applies immediately to the live voice.
+fn sync_legacy_prefs_to_profile(db: &crate::preferences_db::PreferencesDb, p: &crate::preferences_db::SpeechProfile) {
+    let _ = db.set_setting("prefs.speech_engine", &p.engine);
+    if !p.voice.is_empty() {
+        let _ = db.set_setting("prefs.speech_voice", &p.voice);
+    }
+    let _ = db.set_setting_int("prefs.speech_sapi_rate", p.rate);
+    let _ = db.set_setting_int("prefs.speech_volume", p.volume);
+    crate::apply_speech_voice_rate_volume(if p.voice.is_empty() { None } else { Some(&p.voice) }, p.rate, p.volume);
+}
+
+fn persist_active_profile_from_ui(hwnd: HWND) {
+    let Some(id) = selected_profile_id(hwnd) else { return };
+    let name = get_text(hwnd, SS_ID_PROFILE_NAME_BOX);
+    if name.trim().is_empty() { return; }
+    let (voice, engine) = current_profile_voice_engine(hwnd);
+    let updated = crate::preferences_db::SpeechProfile {
+        id,
+        name: name.trim().to_string(),
+        engine,
+        voice,
+        rate: slider_get(hwnd, SS_ID_RATE_SLIDER),
+        volume: slider_get(hwnd, SS_ID_VOLUME_SLIDER),
+        is_active: true,
+        output_device_id: None,
+        pan: 0.0,
+        effects_json: None,
+    };
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let _ = db.upsert_speech_profile(&updated);
+    sync_legacy_prefs_to_profile(&db, &updated);
+    CURRENT_PROFILE_ID.with(|c| c.set(Some(id)));
+}
+
+fn do_delete_profile(hwnd: HWND) {
+    let Some(id) = selected_profile_id(hwnd) else { return };
+    let name = get_text(hwnd, SS_ID_PROFILE_NAME_BOX);
+    if name.trim().eq_ignore_ascii_case("Default") {
+        message_box_ok(hwnd, "The Default profile cannot be deleted.", "Delete Profile");
+        return;
+    }
+    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    if !confirm_yes_no(owner, &format!("Delete profile \"{}\"?", name.trim()), "Delete Profile") {
+        return;
+    }
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.delete_speech_profile(id);
+    }
+    CURRENT_PROFILE_ID.with(|c| c.set(None));
+    load_profiles(hwnd);
+}
+
+/// Index -> C# `SpeechChunkGranularity` tag value, matching the XAML
+/// `ComboBoxItem.Tag`s exactly (`SpeechSettingsDialog.xaml`'s
+/// `ChunkGranCombo`) - NOT a simple index+1 mapping (Sentence is first in
+/// display order but tag 4).
+const CHUNK_GRANULARITY_TAGS: [i32; 7] = [4, 1, 2, 3, 5, 6, 7];
 
 fn populate_chunk_combo(combo: HWND) {
     let items = ["Sentence (default)", "Character", "Word", "Line", "Paragraph", "Page", "Section"];
@@ -350,6 +909,29 @@ fn populate_chunk_combo(combo: HWND) {
             let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
         }
         let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
+    }
+}
+
+/// Real gap closed alongside the profile/element work (found while wiring
+/// the OK handler): the chunk-granularity combo was populated but never
+/// actually saved OR restored - always silently reset to "Sentence" on
+/// every dialog open regardless of what was picked last time.
+fn selected_chunk_granularity(hwnd: HWND) -> Option<i32> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+        let combo = GetDlgItem(Some(hwnd), SS_ID_CHUNK_COMBO).ok()?;
+        let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        CHUNK_GRANULARITY_TAGS.get(sel as usize).copied()
+    }
+}
+
+fn select_chunk_granularity(hwnd: HWND, tag: i32) {
+    let Some(index) = CHUNK_GRANULARITY_TAGS.iter().position(|&t| t == tag) else { return };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_CHUNK_COMBO) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(index)), Some(windows::Win32::Foundation::LPARAM(0)));
+        }
     }
 }
 
@@ -378,6 +960,8 @@ fn load_settings(hwnd: HWND) {
                 let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(label, PCWSTR(wide.as_ptr()));
             }
         }
+        let granularity = db.get_setting_int("prefs.speech_chunk_granularity", 4);
+        select_chunk_granularity(hwnd, granularity);
     }
 }
 
@@ -395,13 +979,33 @@ unsafe extern "system" fn speech_wndproc(
             match id {
                 SS_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 SS_ID_OK_BTN => {
+                    // Real port of C#'s `Ok_Click`: persist+apply the
+                    // active profile FIRST (voice/rate/volume), then the
+                    // plain rate/volume prefs mirror - matches C#'s own
+                    // ordering ("Switch engine BEFORE setting voice").
+                    persist_active_profile_from_ui(hwnd);
                     save_settings(hwnd);
+                    if let Some(granularity) = selected_chunk_granularity(hwnd) {
+                        if let Some(db) = crate::preferences_db_for_dialogs() {
+                            let _ = db.set_setting_int("prefs.speech_chunk_granularity", granularity);
+                        }
+                    }
                     framework::hide_dialog(hwnd);
                 }
                 SS_ID_SCOPE_COMBO if code == 1 /* CBN_SELCHANGE */ => populate_pron_list(hwnd),
                 SS_ID_PRON_ADD_BTN => do_pron_add(hwnd),
                 SS_ID_PRON_EDIT_BTN => do_pron_edit(hwnd),
                 SS_ID_PRON_DELETE_BTN => do_pron_delete(hwnd),
+                SS_ID_PROFILE_COMBO if code == 1 /* CBN_SELCHANGE */ => do_profile_selection_changed(hwnd),
+                SS_ID_PROFILE_SAVE_BTN => save_current_profile(hwnd),
+                SS_ID_PROFILE_DELETE_BTN => do_delete_profile(hwnd),
+                SS_ID_ELEM_COMBO if code == 1 => {
+                    if let Some(elem) = selected_elem_name(hwnd) { load_elem_controls_for(hwnd, &elem); }
+                }
+                SS_ID_ELEM_SAVE_BTN => do_elem_save(hwnd),
+                SS_ID_ELEM_RESET_BTN => reset_elem_controls(hwnd),
+                SS_ID_ELEM_DELETE_BTN => do_elem_delete(hwnd),
+                SS_ID_ELEM_LIST if code == 1 /* LBN_SELCHANGE */ => do_elem_list_selection_changed(hwnd),
                 SS_ID_TEST_BTN => {
                     // Test with the currently selected voice if one is selected
                     let selected = get_selected_voice_id(hwnd);
@@ -473,7 +1077,7 @@ unsafe extern "system" fn speech_wndproc(
                     use windows::Win32::UI::Controls::TCM_GETCURSEL;
                     if let Ok(tab) = GetDlgItem(Some(hwnd), SS_ID_TAB_CTRL) {
                         let sel = SendMessageW(tab, TCM_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
-                        set_group_visible(hwnd, sel == 0);
+                        set_group_visible(hwnd, sel as i32);
                     }
                 }
             }
@@ -606,6 +1210,36 @@ fn get_selected_voice_id(hwnd: HWND) -> Option<String> {
         item.hItem = windows::Win32::UI::Controls::HTREEITEM(hitem as isize);
         let _ = SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
         voice_id_for_lparam(item.lParam)
+    }
+}
+
+fn get_text(hwnd: HWND, id: i32) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetWindowTextLengthW, GetWindowTextW};
+        let Ok(ctrl) = GetDlgItem(Some(hwnd), id) else { return String::new() };
+        let len = GetWindowTextLengthW(ctrl);
+        if len <= 0 { return String::new(); }
+        let mut buf = vec![0u16; len as usize + 1];
+        let read = GetWindowTextW(ctrl, &mut buf);
+        String::from_utf16_lossy(&buf[..read as usize])
+    }
+}
+
+fn message_box_ok(hwnd: HWND, text: &str, title: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
+        let text_w = framework::to_wide(text);
+        let title_w = framework::to_wide(title);
+        let _ = MessageBoxW(Some(hwnd), PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_OK);
+    }
+}
+
+fn confirm_yes_no(hwnd: HWND, text: &str, title: &str) -> bool {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONQUESTION, IDYES};
+        let text_w = framework::to_wide(text);
+        let title_w = framework::to_wide(title);
+        MessageBoxW(Some(hwnd), PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES
     }
 }
 

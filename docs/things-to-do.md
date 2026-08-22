@@ -5038,3 +5038,95 @@ confirmed by ear (this sandbox has no speaker hardware, same standing
 limitation `sapi5.rs`'s own doc comment already flags) - the fix is
 verified at the level everything short of actually listening can prove:
 real COM state, real position data, real timing.
+
+## Round 8 - Speech Profiles + Document Elements tab, ported from C# (2026-08-22)
+
+User follow-up after Round 7 flagged the Speech Styles tab as a genuinely
+separate, unimplemented feature: "You are supposed to look at the C#
+implementation and do the exact same in the rust implementation. I also
+notice there is no speech profiles." Confirmed by reading
+`ScanMaster.App/Dialogs/SpeechSettingsDialog.xaml(.cs)` in full: named
+speech profiles (save/switch/delete, each with its own engine/voice/rate/
+volume/output-device/pan/effects) and a Document Elements tab (per-style
+voice/rate/volume/pitch/pan/effects overrides, applied live during
+reading via `MainWindow.BuildStyledBlocksNative`/`SpeakStyledAsync`).
+
+Scoped down from a full 1:1 port after asking the user directly: output-
+device selection, stereo panning, and the 8 real-time NAudio DSP effects
+(Reverb/Echo/Compression/Chorus/Distortion/Flanger/Gargle/Equalizer) are
+a genuinely separate, large audio-engineering undertaking with little
+accessibility value for a screen-reading app - user chose "Profiles +
+Document Elements only," explicitly deferring those three. Not silently
+dropped: `StyledTextBlock`'s own doc comment and this entry both flag
+the cut.
+
+**The database layer already existed, fully built and tested** -
+`preferences_db.rs`'s `SpeechProfile`/`ElementSpeechStyle`/`EffectPreset`
+structs and CRUD, byte-for-byte schema-compatible with the C# original -
+just never wired into the dialog UI or into actual speech playback. This
+round is entirely "wire up already-correct plumbing," not new storage
+design.
+
+**Dialog UI**: added the Profile row (combo/name box/Save/Delete,
+docked between the tab control and OK/Cancel, matching the C# layout
+order) and a real third "Document Elements" tab (Element combo, Speaker/
+voice combo, Rate/Volume/Pitch sliders, a "Configured elements" list,
+Save/Reset/Delete) - previously just a stub tab that didn't exist in the
+Rust port's tab strip at all.
+
+**Real bug found and fixed live while testing the new layout**: the
+dialog window was created at a fixed 700×560 - correct for the ORIGINAL
+two-tab layout, but adding the Profile row pushed the real content
+(including OK/Cancel) past the actual client-area bottom edge (client
+height is less than the requested window height once title bar/borders
+are subtracted). Confirmed via real mouse clicks landing on the wrong
+control - clicks at the Profile row's own reported coordinates were
+hitting the tab control instead, because the real window was too short
+for everything below the tabs to be genuinely visible/clickable. Fixed
+by growing the window to 700×610.
+
+**Real bug found and fixed alongside** (same class as this session's
+earlier LBS_NOTIFY sweep, Round 2): this dialog's own Pronunciation list
+(`SS_ID_PRON_LIST`) was missing `LBS_NOTIFY` too - missed in the earlier
+sweep since Speech Settings wasn't part of that report. Fixed there and
+on the new Document Elements list.
+
+**Speaking engine**: `speech_manager::build_styled_blocks` (real port of
+`BuildStyledBlocksNative`) walks `RichEditBridge::get_paragraph_style_ranges`
+and looks up each paragraph's style against the active profile's element
+overrides. `speak_styled_with_tracking` (real port of `SpeakStyledAsync`)
+reuses `speak_one_segment` - the same real per-word `GetStatus`-polling
+loop Round 7 built - once per segment, switching the live SAPI voice/rate
+for a styled span and restoring the profile default before the next gap,
+so real caret tracking and Stop/F4 keep working exactly as before across
+voice switches, not just within one. `do_speech_read_all`/
+`do_speech_read_from_cursor` now check for applicable element overrides
+first and dispatch to the styled path only when at least one exists,
+otherwise take the unchanged plain path - no behavior change for anyone
+who never touches Document Elements.
+
+**Real gap closed alongside** (found while wiring the OK handler): the
+Voice tab's chunk-granularity combo was populated but never actually
+saved OR restored - silently reset to "Sentence" every time the dialog
+opened, regardless of what was picked last session. Fixed (load and
+save), matching the C# combo's own `Tag` values exactly (display order
+isn't numeric order - "Sentence" is first but tag 4).
+
+**Verification**: `cargo test --workspace` all green (scanmaster-app:
+155 passed, 3 new real integration tests in `speech_manager.rs` using a
+genuine `RichEditBridge` + genuine in-memory `PreferencesDb` - not
+mocked - confirming `build_styled_blocks` finds exactly the right
+paragraph span for an overridden style, correctly clips to `start_from`
+for Read-From-Cursor, and correctly handles non-ASCII UTF-16/UTF-8
+offset conversion). Live-verified end to end against the real compiled
+binary via genuine keyboard-only interaction (Tab/Shift+Tab/arrow keys -
+proved more reliable in this sandbox than mouse automation, see the
+window-size bug above): created a real profile, selected "Heading 1",
+picked a real second voice and a nonzero rate, saved, and confirmed via
+a fresh out-of-process read of the real `scan_master.db` that
+`element_speech_styles` held exactly `{element: "Heading 1", voice_id:
+<real Zira token ID>, rate: 5}` - the full dialog→DB round trip proven
+correct with real data, not simulated. Delete Profile verified to
+correctly cascade-delete its element styles too. Test profile/style
+cleaned up afterward so the user's real preferences weren't left with
+scratch data.
