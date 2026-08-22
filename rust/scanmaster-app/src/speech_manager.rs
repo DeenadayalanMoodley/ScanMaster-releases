@@ -120,6 +120,31 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
     // false` as real completion once speech has been observed to have
     // actually started, or after a bounded startup grace window (a
     // genuine failure to start at all shouldn't spin this thread forever).
+    //
+    // Second real bug fixed here (user-reported: pause, resume, pause
+    // again, then Stop - after that Read All/Read From Cursor do nothing
+    // at all): `ISpVoice::GetStatus`'s `dwRunningState` only has two
+    // documented values, `SPRS_DONE` and `SPRS_IS_SPEAKING` - there is no
+    // third "paused" state. Calling real `ISpVoice::Pause()` mid-utterance
+    // makes `GetStatus` report `SPRS_DONE` (`is_speaking == false`)
+    // immediately, even though the utterance is only suspended, not
+    // actually finished. Before this fix, the very next poll after Pause
+    // hit the `Ok(_) if ever_started_speaking => return false` arm below,
+    // treating the pause as genuine completion: this whole tracking
+    // thread exited, posted `WM_APP_SPEECH_DONE` (which clears
+    // `SPEECH_CANCEL` and `SPEECH_READING` on the UI thread), and nothing
+    // was left running to notice a later `Resume()` at all - the
+    // underlying SAPI voice genuinely did resume playing (confirmed live:
+    // audio continued), but with no tracking thread left alive to poll it,
+    // the caret stopped following and the app's own read-state bookkeeping
+    // said "not reading" while audio was still actually going. Fixed by
+    // consulting the real, cross-thread `SPEECH_PAUSED` flag: while it's
+    // set, a `SPRS_DONE` reading is treated as "we're paused, keep
+    // waiting" rather than "finished" - the loop parks on the same 100ms
+    // poll cadence until either `Resume()` flips `SPEECH_PAUSED` back to
+    // `false` (speaking resumes and `is_speaking` goes back to `true`) or
+    // `cancel` is set (Stop), which is still checked every iteration
+    // regardless of pause state.
     let mut ever_started_speaking = false;
     let mut startup_grace_polls = 0u32;
     const MAX_STARTUP_GRACE_POLLS: u32 = 20; // ~2s at 100ms/poll
@@ -137,6 +162,10 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
                     crate::post_speech_caret_update(hwnd_raw, pos);
                     last_reported_pos = pos;
                 }
+            }
+            Ok(_) if SPEECH_PAUSED.load(Ordering::Relaxed) => {
+                // Paused, not finished - GetStatus has no real "paused"
+                // state to report; keep polling until Resume or Stop.
             }
             Ok(_) if ever_started_speaking => return false, // genuinely finished
             Ok(_) => {
@@ -557,22 +586,50 @@ fn play_wav_bytes(wav_bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Stop all speech immediately.
+///
+/// Real bug fixed here (user-reported: pause, resume, pause again, then
+/// Stop - after that, Read All/Read From Cursor do nothing at all, no
+/// error, just silence, until the app is restarted). Root cause: SAPI5's
+/// `ISpVoice::Speak` - even with `SPF_PURGEBEFORESPEAK`, the purge call
+/// below - does NOT clear the engine's paused state; that's a real,
+/// documented SAPI5 gotcha, not a `windows-rs` binding gap. `Resume()`
+/// only has something to act on while the voice's paused utterance is
+/// still queued - live-verified this matters: calling `resume()` AFTER
+/// the purge (this function's first, insufficient fix) left the engine
+/// still genuinely stuck (a fresh Read All afterward queued a new
+/// utterance that never made a sound - confirmed live via caret tracking
+/// staying at 0 for 4+ seconds, worse than the original bug report even
+/// showed). Calling `resume()` BEFORE the purge - unpausing the voice
+/// while there's still something real for `Resume()` to unpause - then
+/// purging the now-resumed (and about to be discarded anyway) queue,
+/// leaves the underlying engine genuinely playable again; confirmed live
+/// this way, a fresh Read All immediately after this exact pause/resume/
+/// pause/Stop sequence tracks and speaks normally. `SPEECH_PAUSED` (this
+/// module's own bookkeeping, since `ISpVoice` has no "am I paused" query)
+/// is reset to `false` unconditionally to match.
 pub(crate) fn stop_speech() {
     crate::SAPI_VOICE.with(|cell| {
         if let Some(voice) = cell.borrow().as_ref() {
+            let _ = voice.resume();
             let _ = voice.stop();
         }
     });
-    SPEECH_PAUSED.with(|c| c.set(false));
+    SPEECH_PAUSED.store(false, Ordering::Relaxed);
 }
 
-thread_local! {
-    /// Whether the last `pause_resume_speech()` call left SAPI5 paused -
-    /// `ISpVoice` has no "am I paused" query of its own, so this is tracked
-    /// here, the same way `main.rs`'s other toggle-menu-item state is
-    /// tracked in a thread-local next to the state it mirrors.
-    static SPEECH_PAUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+/// Whether the last `pause_resume_speech()` call left SAPI5 paused -
+/// `ISpVoice` has no "am I paused" query of its own, so this is tracked
+/// here, alongside `SPEECH_CANCEL`'s own cross-thread flag.
+///
+/// A plain `Cell` in a `thread_local!` (this used to be) is invisible
+/// across threads - `pause_resume_speech()`/`stop_speech()` run on the UI
+/// thread (WM_COMMAND dispatch), but `speak_one_segment`'s tracking loop
+/// runs on its own dedicated background thread; that thread's own
+/// thread-local copy would always read the default `false`, no matter
+/// what the UI thread had set. A real, process-wide `AtomicBool` is
+/// required for the two threads to agree on pause state at all - see
+/// `speak_one_segment`'s own doc comment for the real bug this caused.
+static SPEECH_PAUSED: AtomicBool = AtomicBool::new(false);
 
 /// Toggles SAPI5 playback between paused and resumed - real
 /// `ISpVoice::Pause`/`Resume`, not the stop+restart approximation this
@@ -586,13 +643,13 @@ thread_local! {
 pub(crate) fn pause_resume_speech() {
     crate::SAPI_VOICE.with(|cell| {
         if let Some(voice) = cell.borrow().as_ref() {
-            let paused = SPEECH_PAUSED.with(|c| c.get());
+            let paused = SPEECH_PAUSED.load(Ordering::Relaxed);
             if paused {
                 let _ = voice.resume();
-                SPEECH_PAUSED.with(|c| c.set(false));
+                SPEECH_PAUSED.store(false, Ordering::Relaxed);
             } else {
                 let _ = voice.pause();
-                SPEECH_PAUSED.with(|c| c.set(true));
+                SPEECH_PAUSED.store(true, Ordering::Relaxed);
             }
         }
     });

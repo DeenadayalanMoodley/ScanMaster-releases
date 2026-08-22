@@ -5352,3 +5352,74 @@ from a clean start - both settings came back exactly as left (Image
 Only still checked, status bar still hidden and its window still
 actually not visible), confirming the full DB round-trip, not just the
 in-memory toggle.
+
+## Round 12 - Speech died permanently after pause/resume/pause/Stop (2026-08-23)
+
+User report: "If I starting with microsoft andrew, it starts reading. I
+then pause the reading, it pauses, I restart the reading, it starts
+reading from where it stopped. I then pause the reading again and then
+press stop, then the reading no longer works." A worse variant of Round
+10's already-fixed regression, and specific to the real
+`ISpVoice::Pause`/`Resume` path added when Speech Profiles landed - two
+separate real bugs found together in `speech_manager.rs`, both live-
+verified via the exact repro sequence against the real compiled binary.
+
+**Bug 1 - `SPEECH_PAUSED` was a `thread_local!`, invisible across
+threads.** `pause_resume_speech()`/`stop_speech()` run on the UI thread
+(WM_COMMAND dispatch); `speak_one_segment`'s tracking loop runs on its
+own dedicated background thread. A `thread_local!` `Cell<bool>` gives
+each thread its own private copy - the background thread's copy always
+read the default `false`, no matter what the UI thread had actually set.
+Changed to a real, process-wide `AtomicBool` so both threads agree on
+pause state.
+
+**Bug 2 - `GetStatus`'s `dwRunningState` has no "paused" value, only
+`SPRS_DONE`/`SPRS_IS_SPEAKING`.** Calling real `ISpVoice::Pause()` mid-
+utterance makes the very next `GetStatus` poll report `SPRS_DONE`
+(`is_speaking == false`), even though the utterance is only suspended,
+not finished. `speak_one_segment`'s loop had no way to tell "paused" from
+"genuinely done" and treated the pause as real completion: it exited,
+posted `WM_APP_SPEECH_DONE` (clearing `SPEECH_CANCEL`/`SPEECH_READING`),
+and left nothing running to ever notice a later `Resume()` - confirmed
+live that the underlying SAPI engine genuinely kept playing regardless
+(audio audibly continued), but with the tracking thread already dead the
+caret stopped following and the app's own bookkeeping said "not reading"
+while audio was still actually going. Fixed by consulting the (now
+correctly shared) `SPEECH_PAUSED` flag: an `SPRS_DONE` reading while
+paused is now treated as "keep waiting," not "finished" - `cancel` is
+still checked every 100ms iteration regardless, so Stop remains
+immediately responsive even while paused.
+
+**Bug 3 - `stop_speech()`'s purge call didn't clear the paused state, and
+calling `Resume()` after purging had nothing left to act on.** SAPI5's
+`ISpVoice::Speak` - even with `SPF_PURGEBEFORESPEAK`, the exact call
+`stop()` makes - does NOT clear the engine's paused state on its own;
+that's a real, documented SAPI5 gotcha, not a `windows-rs` binding gap.
+The first fix attempted (`stop()` then `resume()`) was insufficient -
+live-verified via the exact repro to leave the engine still genuinely
+stuck: a fresh Read All afterward queued a new utterance that never made
+a sound (caret staying at 0 for 4+ seconds, worse than the original
+report). `Resume()` only has something real to act on while the paused
+utterance is still queued - reordered to `resume()` THEN `stop()`
+(purge), unpausing the still-queued utterance first, then purging the
+now-resumed (and about to be discarded anyway) queue. Live-verified this
+way: a fresh Read All immediately after the exact pause/resume/pause/
+Stop sequence tracks and speaks normally again (caret 0->10->15->28->38
+->45->51 over the next few seconds).
+
+`cargo build`/`cargo test --workspace` clean throughout (156 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green). Live-verified against the real compiled binary end-to-end: typed
+a real multi-sentence document via clipboard paste, drove the exact
+reported sequence (Read All -> Pause -> Resume -> Pause -> Stop -> Read
+All again) via genuine `WM_COMMAND` posts (the same safe, non-pointer-
+bearing class of message used throughout this session for menu/command
+verification) while polling the RichEdit's real caret position via
+`EM_GETSEL` (also pointer-free - packed into the return value, not an
+out-pointer) to confirm actual progress at every step, not just "no
+crash": pause froze the caret as expected, resume advanced it again,
+pause again refroze it, and - the actual regression - the post-Stop
+fresh Read All now tracks and speaks correctly instead of staying
+permanently dead. The very first fix attempt (`stop()` then `resume()`)
+was caught as still-broken by this same live repro before being
+corrected, not assumed correct from the code alone.
