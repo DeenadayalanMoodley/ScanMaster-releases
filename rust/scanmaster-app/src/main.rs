@@ -4256,6 +4256,25 @@ static PENDING_SPEECH_CARET: std::sync::Mutex<Option<i32>> = std::sync::Mutex::n
 /// directly, same reasoning as every other cross-thread report in this
 /// file.
 const WM_APP_SPEECH_DONE: u32 = 0x8008;
+/// Real bug fixed here (user-reported: "stop was not stopping the
+/// speech. It seemed to pause for a few seconds and then continue"):
+/// matches a real, ALREADY-DOCUMENTED race in the C# port's own
+/// `RobustSpeechStopper` - "Stop arrives between 'buffer queued for the
+/// audio device' and 'buffer accepted by the audio device'... the user
+/// hears the rest of that chunk before silence" - which needed a
+/// 3-stage escalating stop (Stop, verify silence, Stop again, verify
+/// again, then a full engine Reset as a last resort) to guarantee real
+/// silence. Rust's `stop_speech()` only ever did the equivalent of
+/// Stage 1 with no verification at all. `speech_manager::
+/// speak_one_segment`'s cancel-handling now escalates the same way
+/// (see its own doc comment) - Stage 3 posts this message rather than
+/// recreating `SAPI_VOICE` directly from the background tracking
+/// thread, because (matching a real regression the C# port's own
+/// `RobustSpeechStopper` doc comment warns about) the SAPI voice is a
+/// COM STA object that must be recreated on the SAME thread that
+/// originally created it (the UI thread), not from whatever thread
+/// happens to detect the stuck Stop.
+const WM_APP_SPEECH_RESET_VOICE: u32 = 0x8009;
 
 /// Real bug fixed here (user-reported: "trying to stop speech does not
 /// work, you have to exit the application"; "F4 is not working to stop
@@ -4341,6 +4360,16 @@ pub(crate) fn post_speech_done(hwnd_raw: usize) {
     }
 }
 
+/// Cross-module accessor used by `speech_manager::speak_one_segment`'s
+/// Stage-3 escalation when a real Stop hasn't silenced playback within
+/// 300ms - see `WM_APP_SPEECH_RESET_VOICE`'s own doc comment.
+pub(crate) fn post_speech_reset_voice(hwnd_raw: usize) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_SPEECH_RESET_VOICE, WPARAM(0), LPARAM(0));
+    }
+}
+
 /// Called from `dialogs::pdf_import`'s background thread once a PDF import
 /// (text or OCR) finishes successfully - queues the result and posts
 /// `WM_APP_PDF_IMPORT_DONE` so `open_new_tab` runs on the UI thread.
@@ -4422,33 +4451,59 @@ pub(crate) fn apply_speech_voice_rate_volume(voice_id: Option<&str>, rate: i32, 
     speech_manager::SPEECH_VOLUME.with(|c| c.set(volume));
 }
 
+/// Real Play/Pause toggle - direct port of C#'s `SpeakAll()`: idle ->
+/// move the caret to the document's real start and read from there
+/// (`editor.Select(0, 0)` then `StartSpeakFromCaretNative`, not "read the
+/// raw text without ever moving the visible caret" as this port
+/// previously did - user-reported: "Read from beginning, must only move
+/// the insertion pointer to the beginning and start the playback").
+/// Speaking -> pause; paused -> resume - same three-way switch C#'s
+/// `SpeechState` drives, closing a real gap where this port's "Read All"
+/// always started a brand new read regardless of what was already
+/// playing, with no way to pause/resume from the same command (user
+/// asked: "Should we not... make play a play/pause toggle?" - yes, this
+/// is exactly what C# already does).
 fn do_speech_read_all() {
-    if !ensure_sapi_voice() { return; }
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else { return };
-    let len = bridge.get_document_length();
-    let text = bridge.get_text_range(0, len);
-    if text.trim().is_empty() {
-        println!("[scanmaster-app] Speech > Read All: document is empty");
+    if SPEECH_READING.with(|c| c.get()) {
+        speech_manager::pause_resume_speech();
+        update_speech_status_bar();
         return;
     }
-    start_tracked_speech(&bridge, text, 0);
-    println!("[scanmaster-app] Speech > Read All");
-}
-
-fn do_speech_read_from_cursor() {
     if !ensure_sapi_voice() { return; }
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else { return };
+    bridge.select(0, 0);
+    start_speech_from_cursor(&bridge, "Read All");
+}
+
+/// Same toggle shape as `do_speech_read_all`, direct port of C#'s
+/// `SpeakSelection()` - idle starts reading from wherever the caret
+/// already is (no caret move), speaking/paused pause/resume in place.
+fn do_speech_read_from_cursor() {
+    if SPEECH_READING.with(|c| c.get()) {
+        speech_manager::pause_resume_speech();
+        update_speech_status_bar();
+        return;
+    }
+    if !ensure_sapi_voice() { return; }
+    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+    let Some(bridge) = bridge else { return };
+    start_speech_from_cursor(&bridge, "Read from Cursor");
+}
+
+/// Shared by `do_speech_read_all` (after moving the caret to 0) and
+/// `do_speech_read_from_cursor` (caret left wherever it already was) -
+/// both read from the current selection end to the end of the document.
+fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label: &str) {
     let (_, end) = bridge.get_selection();
     let len = bridge.get_document_length();
     let text = bridge.get_text_range(end, len);
     if text.trim().is_empty() {
-        println!("[scanmaster-app] Speech > Read from Cursor: nothing to read from cursor");
+        println!("[scanmaster-app] Speech > {label}: nothing to read");
         return;
     }
-    start_tracked_speech(&bridge, text, end);
-    println!("[scanmaster-app] Speech > Read from Cursor (from offset {end})");
+    start_tracked_speech(bridge, text, end);
+    println!("[scanmaster-app] Speech > {label} (from offset {end})");
 }
 
 /// Shared by Read All (`base_offset = 0`) and Read From Cursor
@@ -7655,6 +7710,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 SPEECH_READING.with(|c| c.set(false));
                 *SPEECH_CANCEL.lock().unwrap() = None;
                 update_status_bar();
+                LRESULT(0)
+            }
+            WM_APP_SPEECH_RESET_VOICE => {
+                // Stage 3 of the real Stop fix - see `WM_APP_SPEECH_RESET_VOICE`'s
+                // own doc comment. Dropping the instance is enough: the very
+                // next `ensure_sapi_voice()` call (the next Read All/Read
+                // From Cursor/Test Voice) creates a fresh `ISpVoice` and
+                // reapplies the saved `prefs.speech_voice`, exactly as it
+                // already does for a cold start this session.
+                SAPI_VOICE.with(|cell| *cell.borrow_mut() = None);
+                scanmaster_core::logging::log_warn("Speech", "Stop still hadn't silenced playback after 300ms - recreated the SAPI voice");
                 LRESULT(0)
             }
             WM_APP_MESSAGE_BOX => {

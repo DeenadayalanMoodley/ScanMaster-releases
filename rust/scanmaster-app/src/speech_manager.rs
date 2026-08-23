@@ -87,7 +87,32 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
-    speak_one_segment(&voice, &text, base_offset, hwnd_raw, &cancel);
+    // Real gap closed here (user-reported: "in the preferences speech
+    // panel, the sentence pause and paragraph is not wired up at all"):
+    // these two settings existed in the Preferences dialog but were never
+    // read anywhere at synthesis time (true in C# too - the setting has
+    // never actually done anything there either - but honored here since
+    // that's what was asked for). Only applies to this plain, unstyled
+    // path; combining sentence/paragraph pauses with per-element voice/
+    // rate overrides (`speak_styled_with_tracking`) is real follow-up
+    // work, not attempted here.
+    let (pause_sentence, pause_paragraph) = crate::preferences_db_for_dialogs()
+        .map(|db| (
+            db.get_setting_int("prefs.speech_pause_sentence", 0).max(0),
+            db.get_setting_int("prefs.speech_pause_paragraph", 0).max(0),
+        ))
+        .unwrap_or((0, 0));
+    if pause_sentence == 0 && pause_paragraph == 0 {
+        speak_one_segment(&voice, &text, base_offset, hwnd_raw, &cancel);
+    } else {
+        for (start, end, ends_paragraph) in split_into_pause_chunks(&text) {
+            let chunk = utf16_slice(&text, start, end);
+            let cancelled = speak_one_segment(&voice, &chunk, base_offset + start, hwnd_raw, &cancel);
+            if cancelled { break; }
+            let pause_ms = if ends_paragraph { pause_paragraph } else { pause_sentence };
+            if pause_ms > 0 && cancellable_sleep(pause_ms, &cancel) { break; }
+        }
+    }
     crate::post_speech_done(hwnd_raw);
     unsafe { windows::Win32::System::Com::CoUninitialize() };
 }
@@ -151,7 +176,7 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
     let mut last_reported_pos: i32 = -1;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            let _ = voice.stop();
+            escalating_stop(voice, hwnd_raw);
             return true;
         }
         match voice.get_status() {
@@ -184,6 +209,116 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
     }
 }
 
+/// Real, verified Stop - direct port of C#'s `RobustSpeechStopper`
+/// (`ScanMaster.Core/Speech/RobustSpeechStopper.cs`), which exists
+/// because a plain single `Stop()` call has a real, documented race:
+/// "Stop arrives between 'buffer queued for the audio device' and
+/// 'buffer accepted by the audio device'... the user hears the rest of
+/// that chunk before silence" - matching exactly what this port's own
+/// bug report described ("stop was not stopping the speech. It seemed
+/// to pause for a few seconds and then continue"). Escalates the same
+/// three stages C# does: Stop, verify silence within 150ms, Stop again
+/// (catches the same race a second time), verify again, then - only if
+/// SAPI genuinely still won't go quiet - request a full voice
+/// recreation. That last stage runs on the UI thread (`WM_APP_SPEECH_
+/// RESET_VOICE`), not here, for the same apartment-safety reason C#'s
+/// own doc comment on `RobustSpeechStopper` calls out: recreating the
+/// COM STA voice object from the wrong thread is a real regression C#
+/// already hit and fixed once.
+fn escalating_stop(voice: &Sapi5Voice, hwnd_raw: usize) {
+    let _ = voice.stop();
+    if wait_for_silence(voice, 150) {
+        return;
+    }
+    let _ = voice.stop();
+    if wait_for_silence(voice, 150) {
+        return;
+    }
+    scanmaster_core::logging::log_warn("Speech", "Stop ignored after 300ms - requesting a SAPI voice reset");
+    crate::post_speech_reset_voice(hwnd_raw);
+}
+
+/// Polls up to `timeout_ms` (25ms steps, matching C#'s own
+/// `WaitForSilenceAsync`) for `voice` to report real silence. Returns
+/// `true` once silence is observed, `false` if the window elapses while
+/// still speaking.
+fn wait_for_silence(voice: &Sapi5Voice, timeout_ms: u32) -> bool {
+    const STEP_MS: u64 = 25;
+    let mut waited = 0u32;
+    while waited < timeout_ms {
+        match voice.get_status() {
+            Ok(status) if !status.is_speaking => return true,
+            Err(_) => return true, // can't confirm it's still speaking - don't escalate on a query failure alone
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(STEP_MS));
+        waited += STEP_MS as u32;
+    }
+    matches!(voice.get_status(), Ok(status) if !status.is_speaking)
+}
+
+/// Sleeps `ms` in short (50ms) steps, checking `cancel` between each -
+/// used for real silent pauses (per-element pause-before/after, and
+/// pause-after-sentence/paragraph) so a long configured pause doesn't
+/// make Stop wait the whole pause out. Returns `true` if `cancel` was
+/// observed during the sleep.
+fn cancellable_sleep(ms: i32, cancel: &AtomicBool) -> bool {
+    const STEP_MS: u64 = 50;
+    let mut waited = 0i64;
+    let total = ms.max(0) as i64;
+    while waited < total {
+        if cancel.load(Ordering::Relaxed) {
+            return true;
+        }
+        let remaining = (total - waited) as u64;
+        std::thread::sleep(Duration::from_millis(remaining.min(STEP_MS)));
+        waited += STEP_MS as i64;
+    }
+    cancel.load(Ordering::Relaxed)
+}
+
+/// Splits `text` into `(start_utf16, end_utf16, ends_paragraph)` chunks
+/// at sentence boundaries (`.`/`!`/`?` followed by whitespace or
+/// end-of-text) and paragraph boundaries (`\r`/`\n`, matching this
+/// module's own "paragraph = the RichEdit `\r`-delimited unit"
+/// approximation - see this file's own top-level doc comment). Offsets
+/// are UTF-16 code-unit positions, matching every other position this
+/// module tracks (`utf16_slice`, `speak_one_segment`'s `base_offset`).
+fn split_into_pause_chunks(text: &str) -> Vec<(i32, i32, bool)> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut chunks: Vec<(i32, i32, bool)> = Vec::new();
+    let mut chunk_start = 0usize;
+    let mut i = 0usize;
+    while i < units.len() {
+        let ch = char::from_u32(units[i] as u32).unwrap_or(' ');
+        if ch == '\r' || ch == '\n' {
+            if i > chunk_start {
+                chunks.push((chunk_start as i32, i as i32, true));
+            } else if let Some(last) = chunks.last_mut() {
+                last.2 = true;
+            }
+            let mut j = i + 1;
+            while j < units.len() && matches!(char::from_u32(units[j] as u32).unwrap_or(' '), '\r' | '\n') {
+                j += 1;
+            }
+            chunk_start = j;
+            i = j;
+            continue;
+        }
+        let next_is_space = units.get(i + 1).map(|&u| u == b' ' as u16 || u == b'\t' as u16).unwrap_or(true);
+        if matches!(ch, '.' | '!' | '?') && next_is_space {
+            let end = i + 1;
+            chunks.push((chunk_start as i32, end as i32, false));
+            chunk_start = end;
+        }
+        i += 1;
+    }
+    if chunk_start < units.len() {
+        chunks.push((chunk_start as i32, units.len() as i32, false));
+    }
+    chunks
+}
+
 /// One override for a range of the text about to be read - a real port of
 /// C#'s `StyledTextBlock` (`ScanMaster.Core.Speech`), minus the `pan`/
 /// `effects` fields (output-device panning and the 8 NAudio DSP effects
@@ -197,6 +332,11 @@ pub(crate) struct StyledTextBlock {
     pub rel_end: i32,
     pub voice_id: Option<String>,
     pub rate: Option<i32>,
+    /// Real gap closed here (user-reported: "in the speech elements
+    /// panel, we need to have a pause before and a pause after each
+    /// element") - genuinely new, C# has no equivalent.
+    pub pause_before_ms: i32,
+    pub pause_after_ms: i32,
 }
 
 /// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
@@ -228,10 +368,18 @@ pub(crate) fn build_styled_blocks(
         let Ok(Some(elem)) = db.get_element_speech_style(profile_id, &style_name) else { continue };
         let voice_id = if elem.voice_id.is_empty() { None } else { Some(elem.voice_id.clone()) };
         let rate = if elem.rate != 0 { Some(elem.rate) } else { None };
-        if voice_id.is_none() && rate.is_none() {
+        // Real gap closed here: a style with ONLY a pause configured (no
+        // voice/rate override) used to be silently skipped entirely -
+        // this condition originally only asked "does this style change
+        // voice or rate", which a pause-only style answers "no" to.
+        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 {
             continue;
         }
-        blocks.push(StyledTextBlock { rel_start, rel_end, voice_id, rate });
+        blocks.push(StyledTextBlock {
+            rel_start, rel_end, voice_id, rate,
+            pause_before_ms: elem.pause_before_ms,
+            pause_after_ms: elem.pause_after_ms,
+        });
     }
     blocks
 }
@@ -275,6 +423,10 @@ pub(crate) fn speak_styled_with_tracking(
             if cancelled { break; }
         }
         if end > start {
+            if block.pause_before_ms > 0 {
+                cancelled = cancellable_sleep(block.pause_before_ms, &cancel);
+                if cancelled { break; }
+            }
             if let Some(id) = &block.voice_id {
                 let _ = voice.set_voice_by_id(id);
             }
@@ -291,6 +443,10 @@ pub(crate) fn speak_styled_with_tracking(
             }
             let _ = voice.set_rate(default_rate);
             if cancelled { break; }
+            if block.pause_after_ms > 0 {
+                cancelled = cancellable_sleep(block.pause_after_ms, &cancel);
+                if cancelled { break; }
+            }
         }
         cursor = end.max(cursor);
     }
@@ -1145,6 +1301,32 @@ mod voice_discovery_tests {
         let dir = std::env::temp_dir().join(format!("sm_piper_missing_test_{}", std::process::id()));
         assert!(piper_voice_ids(&dir).is_empty());
     }
+
+    #[test]
+    fn split_into_pause_chunks_marks_sentence_and_paragraph_boundaries() {
+        let text = "First sentence. Second sentence! Still paragraph one?\rSecond paragraph starts here.";
+        let chunks = split_into_pause_chunks(text);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let rebuilt: Vec<String> = chunks.iter()
+            .map(|&(s, e, _)| String::from_utf16_lossy(&units[s as usize..e as usize]))
+            .collect();
+        assert_eq!(rebuilt, vec![
+            "First sentence.",
+            " Second sentence!",
+            " Still paragraph one?",
+            "Second paragraph starts here.",
+        ]);
+        // Only the last chunk before the \r should be marked as ending a
+        // paragraph, not every sentence.
+        assert_eq!(chunks.iter().map(|&(_, _, p)| p).collect::<Vec<_>>(), vec![false, false, true, false]);
+    }
+
+    #[test]
+    fn split_into_pause_chunks_handles_text_with_no_sentence_punctuation() {
+        let text = "just one plain chunk with no boundaries";
+        let chunks = split_into_pause_chunks(text);
+        assert_eq!(chunks, vec![(0, text.encode_utf16().count() as i32, false)]);
+    }
 }
 
 #[cfg(test)]
@@ -1216,7 +1398,7 @@ mod styled_blocks_tests {
         };
         db.upsert_speech_profile(&profile).unwrap();
         let profile_id = db.get_active_speech_profile().unwrap().unwrap().id;
-        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 5, 100, 0, 0.0, None).unwrap();
+        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 5, 100, 0, 0.0, None, 0, 0).unwrap();
 
         let ranges = bridge.get_paragraph_style_ranges();
         let heading_range = ranges.iter().find(|(_, _, style)| style == "Heading 1").expect("heading paragraph must exist");
@@ -1253,7 +1435,7 @@ mod styled_blocks_tests {
         };
         db.upsert_speech_profile(&profile).unwrap();
         let profile_id = db.get_active_speech_profile().unwrap().unwrap().id;
-        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 3, 100, 0, 0.0, None).unwrap();
+        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 3, 100, 0, 0.0, None, 0, 0).unwrap();
 
         // start_from = exactly where the heading paragraph itself ends
         // (real value read from the bridge, not assumed) - the heading is

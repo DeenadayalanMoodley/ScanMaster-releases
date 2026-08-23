@@ -91,6 +91,13 @@ pub(crate) const PREF_ID_SPEECH_VOICE: i32 = 4493;
 pub(crate) const PREF_ID_SPEECH_RATE: i32 = 4494;
 pub(crate) const PREF_ID_SPEECH_VOLUME: i32 = 4495;
 pub(crate) const PREF_ID_SPEECH_READ_ON_MOVE: i32 = 4496;
+// Real gap closed here (user-reported: "in the preferences speech panel,
+// the sentence pause and paragraph is not wired up at all as per the C#
+// version") - these two fields existed in C#'s equivalent page
+// (`_pauseSentenceBox`/`_pauseParaBox`) but had no Rust counterpart at
+// all, control or setting.
+pub(crate) const PREF_ID_SPEECH_PAUSE_SENTENCE: i32 = 4504;
+pub(crate) const PREF_ID_SPEECH_PAUSE_PARAGRAPH: i32 = 4505;
 // Highlighting group, ported from C#'s `PreferencesDialog.BuildSpeechPage`
 // ("Highlighting" section) — was entirely missing from this page, both the
 // controls and the `prefs.speech_highlight_*`/`prefs.speech_track_insertion`
@@ -99,9 +106,15 @@ pub(crate) const PREF_ID_SPEECH_HL_WORD: i32 = 4497;
 pub(crate) const PREF_ID_SPEECH_HL_WORD_COLOUR: i32 = 4498;
 pub(crate) const PREF_ID_SPEECH_HL_SENTENCE: i32 = 4499;
 pub(crate) const PREF_ID_SPEECH_HL_SENTENCE_COLOUR: i32 = 4500;
-pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH: i32 = 4501;
-pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR: i32 = 4502;
-pub(crate) const PREF_ID_SPEECH_TRACK_INSERTION: i32 = 4503;
+// Real bug fixed here (found while re-verifying live): this used to be
+// 4501, which silently collided with `PREF_ID_KB_PROFILE` (the Keyboard
+// page's own profile combo, also 4501) - `GetDlgItem` with a duplicate ID
+// returns whichever control happens to match first, making one of the
+// two genuinely unreachable by its own constant depending on creation
+// order. Moved out of the Keyboard page's block entirely.
+pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH: i32 = 4506;
+pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR: i32 = 4507;
+pub(crate) const PREF_ID_SPEECH_TRACK_INSERTION: i32 = 4508;
 
 // Keyboard page (4500 block)
 pub(crate) const PREF_ID_KB_PROFILE: i32 = 4501;
@@ -166,7 +179,9 @@ const PAGE_IDS: &[&[i32]] = &[
       4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF],
     // Speech
     &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
-      4739, PREF_ID_SPEECH_VOLUME, PREF_ID_SPEECH_READ_ON_MOVE, 4900,
+      4739, PREF_ID_SPEECH_VOLUME, PREF_ID_SPEECH_READ_ON_MOVE,
+      4901, PREF_ID_SPEECH_PAUSE_SENTENCE, 4902, 4903, PREF_ID_SPEECH_PAUSE_PARAGRAPH, 4904,
+      4900,
       PREF_ID_SPEECH_HL_WORD, PREF_ID_SPEECH_HL_WORD_COLOUR,
       PREF_ID_SPEECH_HL_SENTENCE, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
       PREF_ID_SPEECH_HL_PARAGRAPH, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
@@ -472,16 +487,26 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
     framework::control(hwnd, instance, &button_class, "&Read on caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
 
+    // Real gap closed here - see `PREF_ID_SPEECH_PAUSE_SENTENCE`'s own
+    // doc comment. Actually wired into playback (`speech_manager::
+    // speak_with_tracking`), unlike C#'s own equivalent fields.
+    framework::control(hwnd, instance, &static_class, "Pause after &sentence:", 0, x, y+206, 130, 18, 4901);
+    framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+140, y+204, 50, 22, PREF_ID_SPEECH_PAUSE_SENTENCE);
+    framework::control(hwnd, instance, &static_class, "ms", 0, x+195, y+206, 30, 18, 4902);
+    framework::control(hwnd, instance, &static_class, "Pause after p&aragraph:", 0, x, y+232, 130, 18, 4903);
+    framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+140, y+230, 50, 22, PREF_ID_SPEECH_PAUSE_PARAGRAPH);
+    framework::control(hwnd, instance, &static_class, "ms", 0, x+195, y+232, 30, 18, 4904);
+
     // Highlighting group — ported from C#'s "Highlighting" section (real
     // gap: this whole group was previously absent from the Rust page).
-    framework::control(hwnd, instance, &static_class, "Highlighting", 0, x, y+210, 200, 18, 4900);
-    framework::control(hwnd, instance, &button_class, "Highlight &word", framework::CHECKBOX_STYLE, x, y+236, 130, 20, PREF_ID_SPEECH_HL_WORD);
-    framework::control(hwnd, instance, &edit_class, "#FFFF00", framework::EDIT_STYLE, x+140, y+234, 70, 22, PREF_ID_SPEECH_HL_WORD_COLOUR);
-    framework::control(hwnd, instance, &button_class, "Highlight &sentence", framework::CHECKBOX_STYLE, x, y+260, 130, 20, PREF_ID_SPEECH_HL_SENTENCE);
-    framework::control(hwnd, instance, &edit_class, "#FFF0A0", framework::EDIT_STYLE, x+140, y+258, 70, 22, PREF_ID_SPEECH_HL_SENTENCE_COLOUR);
-    framework::control(hwnd, instance, &button_class, "Highlight &paragraph", framework::CHECKBOX_STYLE, x, y+284, 130, 20, PREF_ID_SPEECH_HL_PARAGRAPH);
-    framework::control(hwnd, instance, &edit_class, "#E8F4FF", framework::EDIT_STYLE, x+140, y+282, 70, 22, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR);
-    framework::control(hwnd, instance, &button_class, "&Track insertion pointer with speech", framework::CHECKBOX_STYLE, x, y+308, 260, 20, PREF_ID_SPEECH_TRACK_INSERTION);
+    framework::control(hwnd, instance, &static_class, "Highlighting", 0, x, y+270, 200, 18, 4900);
+    framework::control(hwnd, instance, &button_class, "Highlight &word", framework::CHECKBOX_STYLE, x, y+296, 130, 20, PREF_ID_SPEECH_HL_WORD);
+    framework::control(hwnd, instance, &edit_class, "#FFFF00", framework::EDIT_STYLE, x+140, y+294, 70, 22, PREF_ID_SPEECH_HL_WORD_COLOUR);
+    framework::control(hwnd, instance, &button_class, "Highlight &sentence", framework::CHECKBOX_STYLE, x, y+320, 130, 20, PREF_ID_SPEECH_HL_SENTENCE);
+    framework::control(hwnd, instance, &edit_class, "#FFF0A0", framework::EDIT_STYLE, x+140, y+318, 70, 22, PREF_ID_SPEECH_HL_SENTENCE_COLOUR);
+    framework::control(hwnd, instance, &button_class, "Highlight &paragraph", framework::CHECKBOX_STYLE, x, y+344, 130, 20, PREF_ID_SPEECH_HL_PARAGRAPH);
+    framework::control(hwnd, instance, &edit_class, "#E8F4FF", framework::EDIT_STYLE, x+140, y+342, 70, 22, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR);
+    framework::control(hwnd, instance, &button_class, "&Track insertion pointer with speech", framework::CHECKBOX_STYLE, x, y+368, 260, 20, PREF_ID_SPEECH_TRACK_INSERTION);
 
     // ── Effect Presets page ──
     let y = 24i32;
@@ -701,6 +726,8 @@ fn load_all_settings(hwnd: HWND) {
     set_text(hwnd, PREF_ID_SPEECH_RATE, &db.get_setting_int("prefs.speech_rate", 0).to_string());
     set_text(hwnd, PREF_ID_SPEECH_VOLUME, &db.get_setting_int("prefs.speech_volume", 100).to_string());
     set_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE, db.get_setting_bool("prefs.speech_read_on_move", false));
+    set_text(hwnd, PREF_ID_SPEECH_PAUSE_SENTENCE, &db.get_setting_int("prefs.speech_pause_sentence", 0).to_string());
+    set_text(hwnd, PREF_ID_SPEECH_PAUSE_PARAGRAPH, &db.get_setting_int("prefs.speech_pause_paragraph", 0).to_string());
     set_check(hwnd, PREF_ID_SPEECH_HL_WORD, db.get_setting_bool("prefs.speech_highlight_word", true));
     set_text(hwnd, PREF_ID_SPEECH_HL_WORD_COLOUR, &db.get_setting("prefs.speech_highlight_word_colour").unwrap_or_else(|| "#FFFF00".to_string()));
     set_check(hwnd, PREF_ID_SPEECH_HL_SENTENCE, db.get_setting_bool("prefs.speech_highlight_sentence", false));
@@ -786,6 +813,8 @@ fn save_all_settings(hwnd: HWND) {
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_RATE).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_rate", v); }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_VOLUME).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_volume", v); }
     let _ = db.set_setting_bool("prefs.speech_read_on_move", get_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE));
+    if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_PAUSE_SENTENCE).trim().parse::<i32>() { let _ = db.set_setting_int("prefs.speech_pause_sentence", v.max(0)); }
+    if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_PAUSE_PARAGRAPH).trim().parse::<i32>() { let _ = db.set_setting_int("prefs.speech_pause_paragraph", v.max(0)); }
     let _ = db.set_setting_bool("prefs.speech_highlight_word", get_check(hwnd, PREF_ID_SPEECH_HL_WORD));
     let _ = db.set_setting("prefs.speech_highlight_word_colour", get_text(hwnd, PREF_ID_SPEECH_HL_WORD_COLOUR).trim());
     let _ = db.set_setting_bool("prefs.speech_highlight_sentence", get_check(hwnd, PREF_ID_SPEECH_HL_SENTENCE));

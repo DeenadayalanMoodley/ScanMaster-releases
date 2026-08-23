@@ -54,6 +54,8 @@ pub struct ElementSpeechStyle {
     pub pitch: i32,
     pub pan: f32,
     pub effects_json: Option<String>,
+    pub pause_before_ms: i32,
+    pub pause_after_ms: i32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +192,12 @@ impl PreferencesDb {
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN effects TEXT DEFAULT NULL", []);
         let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN pan REAL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN effects TEXT DEFAULT NULL", []);
+        // Real gap closed here (user-reported: "in the speech elements
+        // panel, we need to have a pause before and a pause after each
+        // element") - genuinely new, not a C# parity port: C#'s own
+        // `ElementSpeechStyle` has no equivalent field at all.
+        let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN pause_before_ms INTEGER DEFAULT 0", []);
+        let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN pause_after_ms INTEGER DEFAULT 0", []);
 
         self.seed_built_in_effect_presets()?;
         Ok(())
@@ -462,7 +470,7 @@ impl PreferencesDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, element, voice_id, rate, volume, pitch, pan, effects \
+                "SELECT id, element, voice_id, rate, volume, pitch, pan, effects, pause_before_ms, pause_after_ms \
                  FROM element_speech_styles WHERE profile_id = ?1 ORDER BY element",
             )
             .map_err(|e| e.to_string())?;
@@ -478,6 +486,8 @@ impl PreferencesDb {
                     pitch: r.get::<_, Option<i32>>(5)?.unwrap_or(0),
                     pan: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0) as f32,
                     effects_json: r.get(7)?,
+                    pause_before_ms: r.get::<_, Option<i32>>(8)?.unwrap_or(0),
+                    pause_after_ms: r.get::<_, Option<i32>>(9)?.unwrap_or(0),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -487,7 +497,7 @@ impl PreferencesDb {
     pub fn get_element_speech_style(&self, profile_id: i64, element: &str) -> Result<Option<ElementSpeechStyle>, String> {
         self.conn
             .query_row(
-                "SELECT id, voice_id, rate, volume, pitch, pan, effects \
+                "SELECT id, voice_id, rate, volume, pitch, pan, effects, pause_before_ms, pause_after_ms \
                  FROM element_speech_styles WHERE profile_id = ?1 AND element = ?2",
                 params![profile_id, element],
                 |r| {
@@ -501,6 +511,8 @@ impl PreferencesDb {
                         pitch: r.get::<_, Option<i32>>(4)?.unwrap_or(0),
                         pan: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0) as f32,
                         effects_json: r.get(6)?,
+                        pause_before_ms: r.get::<_, Option<i32>>(7)?.unwrap_or(0),
+                        pause_after_ms: r.get::<_, Option<i32>>(8)?.unwrap_or(0),
                     })
                 },
             )
@@ -519,16 +531,19 @@ impl PreferencesDb {
         pitch: i32,
         pan: f32,
         effects_json: Option<&str>,
+        pause_before_ms: i32,
+        pause_after_ms: i32,
     ) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan, effects) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                "INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan, effects, pause_before_ms, pause_after_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
                  ON CONFLICT(profile_id, element) DO UPDATE SET \
                      voice_id=excluded.voice_id, rate=excluded.rate, \
                      volume=excluded.volume, pitch=excluded.pitch, \
-                     pan=excluded.pan, effects=excluded.effects",
-                params![profile_id, element, voice_id, rate, volume, pitch, pan as f64, effects_json],
+                     pan=excluded.pan, effects=excluded.effects, \
+                     pause_before_ms=excluded.pause_before_ms, pause_after_ms=excluded.pause_after_ms",
+                params![profile_id, element, voice_id, rate, volume, pitch, pan as f64, effects_json, pause_before_ms, pause_after_ms],
             )
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -968,7 +983,7 @@ mod tests {
         db.upsert_speech_profile(&p2).unwrap();
         let a_id = db.get_speech_profiles().unwrap().into_iter().find(|p| p.name == "A").unwrap().id;
 
-        db.upsert_element_speech_style(a_id, "Heading 1", "Zira", 3, 100, 0, 0.0, None).unwrap();
+        db.upsert_element_speech_style(a_id, "Heading 1", "Zira", 3, 100, 0, 0.0, None, 0, 0).unwrap();
 
         db.rename_speech_profile(a_id, "Renamed A").unwrap();
         let profiles = db.get_speech_profiles().unwrap();
@@ -984,7 +999,7 @@ mod tests {
     #[test]
     fn element_speech_style_upsert_and_delete() {
         let db = PreferencesDb::open_in_memory().unwrap();
-        db.upsert_element_speech_style(1, "Heading1", "Zira", 2, 90, -1, 0.3, Some(r#"{"a":1}"#)).unwrap();
+        db.upsert_element_speech_style(1, "Heading1", "Zira", 2, 90, -1, 0.3, Some(r#"{"a":1}"#), 200, 300).unwrap();
         let style = db.get_element_speech_style(1, "Heading1").unwrap().unwrap();
         assert_eq!(style.voice_id, "Zira");
         assert_eq!(style.rate, 2);

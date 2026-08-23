@@ -77,6 +77,11 @@ pub(crate) const SS_ID_ELEM_LIST: i32 = 4227;
 pub(crate) const SS_ID_ELEM_SAVE_BTN: i32 = 4228;
 pub(crate) const SS_ID_ELEM_RESET_BTN: i32 = 4229;
 pub(crate) const SS_ID_ELEM_DELETE_BTN: i32 = 4230;
+/// Real gap closed here (user-reported: "in the speech elements panel,
+/// we need to have a pause before and a pause after each element") -
+/// genuinely new, C# has no equivalent field at all.
+pub(crate) const SS_ID_ELEM_PAUSE_BEFORE: i32 = 4233;
+pub(crate) const SS_ID_ELEM_PAUSE_AFTER: i32 = 4234;
 
 const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
 
@@ -109,6 +114,17 @@ thread_local! {
     /// a SAPI5 voice (`current_profile_voice_engine`'s old hardcoded
     /// `"sapi5"` return did exactly that).
     static VOICE_IDS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Real gap closed here (user-reported: "we need to be able to
+    /// create custom styles for character, paragraph, etc. Those will be
+    /// shown in the speech elements dialog"): `SS_ID_ELEM_COMBO` used to
+    /// always show the fixed `ELEMENT_NAMES` fallback list regardless of
+    /// what styles the open document actually has - direct equivalent of
+    /// C#'s `SpeechSettingsDialog(..., IEnumerable<string>? styleNames)`
+    /// constructor parameter, which this Rust port never had. Backs
+    /// `SS_ID_ELEM_COMBO`'s rows (index-for-index) so
+    /// `selected_elem_name`/`do_elem_list_selection_changed` can resolve
+    /// a selection to a real name without depending on the static array.
+    static CURRENT_ELEM_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The speech profile currently loaded into the dialog's controls -
     /// `None` until a profile is saved/loaded, matching C#'s
     /// `_currentProfileId`. Element-style Save/Reset/Delete and the
@@ -372,6 +388,11 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         100, 154, 260, 24, SS_ID_ELEM_PITCH_SLIDER);
     elem_group.push(elem_pitch_slider);
     elem_group.push(framework::control(hwnd, instance, &static_class, "0", 0, 366, 156, 40, 18, SS_ID_ELEM_PITCH_LABEL));
+
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Pause &before (ms):", 0, 440, 96, 110, 18, 0));
+    elem_group.push(framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 555, 94, 60, 22, SS_ID_ELEM_PAUSE_BEFORE));
+    elem_group.push(framework::control(hwnd, instance, &static_class, "Pause a&fter (ms):", 0, 440, 126, 110, 18, 0));
+    elem_group.push(framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 555, 124, 60, 22, SS_ID_ELEM_PAUSE_AFTER));
 
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
@@ -803,16 +824,44 @@ fn engine_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<Strin
 // LoadElemControlsFor/ResetElemControls/ElemSave_Click/etc.) - was
 // entirely stubbed in this Rust port.
 
+/// Real port of C#'s `ElementNamesForCombo`: the active document's own
+/// real paragraph style names (so a custom style someone has actually
+/// applied in the document shows up here too, not just the fixed
+/// built-in list), in preferred order (`ELEMENT_NAMES`'s own ordering)
+/// first, then any remaining document styles alphabetically. Falls back
+/// to the plain `ELEMENT_NAMES` list when there's no open document or it
+/// has no real paragraph styles at all (e.g. a brand new blank doc).
+fn element_names_for_combo() -> Vec<String> {
+    let doc_styles: std::collections::BTreeSet<String> = crate::richedit_bridge_clone()
+        .map(|bridge| bridge.get_paragraph_style_ranges().into_iter().map(|(_, _, name)| name).collect())
+        .unwrap_or_default();
+    if doc_styles.is_empty() {
+        return ELEMENT_NAMES.iter().map(|s| s.to_string()).collect();
+    }
+    let mut remaining = doc_styles;
+    let mut ordered = Vec::new();
+    for pref in ELEMENT_NAMES {
+        if let Some(name) = remaining.iter().find(|n| n.eq_ignore_ascii_case(pref)).cloned() {
+            remaining.remove(&name);
+            ordered.push(name);
+        }
+    }
+    ordered.extend(remaining); // BTreeSet is already alphabetical
+    ordered
+}
+
 fn populate_elem_combo(hwnd: HWND) {
+    let names = element_names_for_combo();
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_SETCURSEL};
         let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO) else { return };
-        for name in ELEMENT_NAMES {
+        for name in &names {
             let wide = framework::to_wide(name);
             let _ = SendMessageW(combo, CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
         }
         let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
     }
+    CURRENT_ELEM_NAMES.with(|c| *c.borrow_mut() = names);
 }
 
 /// Real port of C#'s `RefreshElemVoiceCombo`: "(use profile default)" plus
@@ -852,7 +901,9 @@ fn refresh_elem_list(hwnd: HWND) {
         }
         for s in &styles {
             let voice_label = if s.voice_id.is_empty() { "profile default".to_string() } else { s.voice_id.clone() };
-            let display = format!("{}: {}, rate {}, vol {}, pitch {}", s.element, voice_label, s.rate, s.volume, s.pitch);
+            let mut display = format!("{}: {}, rate {}, vol {}, pitch {}", s.element, voice_label, s.rate, s.volume, s.pitch);
+            if s.pause_before_ms > 0 { display.push_str(&format!(", pause before {}ms", s.pause_before_ms)); }
+            if s.pause_after_ms > 0 { display.push_str(&format!(", pause after {}ms", s.pause_after_ms)); }
             let wide = framework::to_wide(&display);
             let _ = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
         }
@@ -871,7 +922,7 @@ fn do_elem_list_selection_changed(hwnd: HWND) {
         let sel = SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
         if sel < 0 { return; }
         let Some(element) = ELEM_STYLES.with(|c| c.borrow().get(sel as usize).map(|s| s.element.clone())) else { return };
-        if let Some(index) = ELEMENT_NAMES.iter().position(|&n| n == element) {
+        if let Some(index) = CURRENT_ELEM_NAMES.with(|c| c.borrow().iter().position(|n| *n == element)) {
             use windows::Win32::UI::WindowsAndMessaging::CB_SETCURSEL;
             if let Ok(combo) = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO) {
                 let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(index)), Some(windows::Win32::Foundation::LPARAM(0)));
@@ -882,12 +933,13 @@ fn do_elem_list_selection_changed(hwnd: HWND) {
 }
 
 fn selected_elem_name(hwnd: HWND) -> Option<String> {
-    unsafe {
+    let sel = unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
         let combo = GetDlgItem(Some(hwnd), SS_ID_ELEM_COMBO).ok()?;
-        let sel = SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
-        ELEMENT_NAMES.get(sel as usize).map(|s| s.to_string())
-    }
+        SendMessageW(combo, CB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0
+    };
+    if sel < 0 { return None; }
+    CURRENT_ELEM_NAMES.with(|c| c.borrow().get(sel as usize).cloned())
 }
 
 fn set_elem_voice_combo_selection(hwnd: HWND, voice_id: &str) {
@@ -951,6 +1003,8 @@ fn reset_elem_controls(hwnd: HWND) {
     slider_set(hwnd, SS_ID_ELEM_RATE_SLIDER, 0, SS_ID_ELEM_RATE_LABEL);
     slider_set(hwnd, SS_ID_ELEM_VOL_SLIDER, 100, SS_ID_ELEM_VOL_LABEL);
     slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, 0, SS_ID_ELEM_PITCH_LABEL);
+    set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, "0");
+    set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, "0");
 }
 
 fn load_elem_controls_for(hwnd: HWND, element: &str) {
@@ -965,6 +1019,8 @@ fn load_elem_controls_for(hwnd: HWND, element: &str) {
             slider_set(hwnd, SS_ID_ELEM_RATE_SLIDER, s.rate, SS_ID_ELEM_RATE_LABEL);
             slider_set(hwnd, SS_ID_ELEM_VOL_SLIDER, s.volume, SS_ID_ELEM_VOL_LABEL);
             slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, s.pitch, SS_ID_ELEM_PITCH_LABEL);
+            set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, &s.pause_before_ms.to_string());
+            set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, &s.pause_after_ms.to_string());
         }
         _ => reset_elem_controls(hwnd),
     }
@@ -989,7 +1045,9 @@ fn do_elem_save(hwnd: HWND) {
     let rate = slider_get(hwnd, SS_ID_ELEM_RATE_SLIDER);
     let volume = slider_get(hwnd, SS_ID_ELEM_VOL_SLIDER);
     let pitch = slider_get(hwnd, SS_ID_ELEM_PITCH_SLIDER);
-    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, None) {
+    let pause_before = get_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE).trim().parse::<i32>().unwrap_or(0).max(0);
+    let pause_after = get_text(hwnd, SS_ID_ELEM_PAUSE_AFTER).trim().parse::<i32>().unwrap_or(0).max(0);
+    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, None, pause_before, pause_after) {
         message_box_ok(hwnd, &e, "Save Element Style");
         return;
     }
