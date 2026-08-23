@@ -118,11 +118,26 @@ impl WasapiOutput {
     /// applying the configured effects chain (on the dry mono signal, same
     /// order as the C# original), pan (mono->stereo), volume, and
     /// resampling/channel-adapting to the real device mix format. Blocks
-    /// until playback completes - the Rust equivalent of
-    /// `AudioOutputManager.PlayPcmAsync` awaited synchronously (this
-    /// module doesn't carry the async/cancellation plumbing the C#
-    /// original has; that's real follow-up work, not attempted here).
+    /// until playback completes.
     pub fn play_blocking(&self, samples: &[f32], input_sample_rate: u32) -> WinResult<()> {
+        self.play_blocking_cancellable(samples, input_sample_rate, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// Real gap closed here (user-reported: Stop didn't stop speech read
+    /// through a non-SAPI5 engine at all - this module's own doc comment
+    /// used to admit "this module doesn't carry the async/cancellation
+    /// plumbing the C# original has; that's real follow-up work" - now
+    /// wired in). Checked both in the fill loop (skips writing any more
+    /// buffer once cancelled) and the drain loop (stops waiting for
+    /// already-queued audio to finish playing out) - a real `client.Stop()`
+    /// call on cancellation silences the device immediately rather than
+    /// letting whatever's already buffered keep playing.
+    pub fn play_blocking_cancellable(
+        &self,
+        samples: &[f32],
+        input_sample_rate: u32,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> WinResult<()> {
         unsafe {
             let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let device = self.resolve_device(&enumerator)?;
@@ -165,6 +180,10 @@ impl WasapiOutput {
 
             let mut written_frames = 0usize;
             while written_frames < total_frames {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    client.Stop()?;
+                    return Ok(());
+                }
                 let padding = client.GetCurrentPadding()?;
                 let available = buffer_frames.saturating_sub(padding) as usize;
                 let to_write = available.min(total_frames - written_frames);
@@ -180,6 +199,9 @@ impl WasapiOutput {
                 written_frames += to_write;
             }
             loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 let padding = client.GetCurrentPadding()?;
                 if padding == 0 {
                     break;

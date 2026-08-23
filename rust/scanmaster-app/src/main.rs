@@ -4521,11 +4521,33 @@ fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label
 /// same real per-word caret tracking and Stop/F4 behavior either way,
 /// `speak_one_segment` is shared by both.
 fn start_tracked_speech(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String, base_offset: i32) {
-    let Some(voice) = SAPI_VOICE.with(|cell| cell.borrow().clone()) else { return };
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
+    let hwnd_raw = hwnd.0 as usize;
+
+    // Real gap closed here (user-reported: "Read All/Read From Cursor are
+    // still SAPI5-only regardless of which engine is configured"):
+    // whatever engine is picked in Preferences/Speech Settings was fully
+    // wired for Test Voice (`speech_manager::speak_async`) but Read All/
+    // Read From Cursor always used `SAPI_VOICE` directly regardless -
+    // routed here instead when the configured engine is both non-SAPI5
+    // AND actually ready (`engine_is_ready`), same "fall back to SAPI5"
+    // convention `speak_async_winrt`/`speak_async_neural` already use.
+    let engine = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.speech_engine"))
+        .unwrap_or_else(|| "sapi5".to_string())
+        .to_lowercase();
+    if engine != "sapi5" && speech_manager::engine_is_ready(&engine) {
+        SPEECH_READING.with(|c| c.set(true));
+        let cancel = install_speech_cancel_flag();
+        std::thread::spawn(move || {
+            speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel);
+        });
+        return;
+    }
+
+    let Some(voice) = SAPI_VOICE.with(|cell| cell.borrow().clone()) else { return };
     SPEECH_READING.with(|c| c.set(true));
     let cancel = install_speech_cancel_flag();
-    let hwnd_raw = hwnd.0 as usize;
 
     // Real bug fixed here (user-reported: after opening a very large EPUB,
     // F2/Read From Cursor did nothing at all - not slow, seemingly dead):

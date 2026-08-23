@@ -92,29 +92,58 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
     // these two settings existed in the Preferences dialog but were never
     // read anywhere at synthesis time (true in C# too - the setting has
     // never actually done anything there either - but honored here since
-    // that's what was asked for). Only applies to this plain, unstyled
-    // path; combining sentence/paragraph pauses with per-element voice/
-    // rate overrides (`speak_styled_with_tracking`) is real follow-up
-    // work, not attempted here.
-    let (pause_sentence, pause_paragraph) = crate::preferences_db_for_dialogs()
+    // that's what was asked for). Shared with `speak_styled_with_tracking`
+    // via `speak_chunked_with_pauses` - see that function's own doc
+    // comment for why (user-reported follow-up: these pauses only applied
+    // on this plain path; any document with a per-element override at all
+    // took the OTHER path and lost sentence/paragraph pauses entirely).
+    let (pause_sentence, pause_paragraph) = read_pause_prefs();
+    speak_chunked_with_pauses(&voice, &text, base_offset, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
+    crate::post_speech_done(hwnd_raw);
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
+/// Reads `prefs.speech_pause_sentence`/`prefs.speech_pause_paragraph`,
+/// clamped to non-negative - shared by `speak_with_tracking` and
+/// `speak_styled_with_tracking` so both read the exact same settings the
+/// exact same way.
+fn read_pause_prefs() -> (i32, i32) {
+    crate::preferences_db_for_dialogs()
         .map(|db| (
             db.get_setting_int("prefs.speech_pause_sentence", 0).max(0),
             db.get_setting_int("prefs.speech_pause_paragraph", 0).max(0),
         ))
-        .unwrap_or((0, 0));
-    if pause_sentence == 0 && pause_paragraph == 0 {
-        speak_one_segment(&voice, &text, base_offset, hwnd_raw, &cancel);
-    } else {
-        for (start, end, ends_paragraph) in split_into_pause_chunks(&text) {
-            let chunk = utf16_slice(&text, start, end);
-            let cancelled = speak_one_segment(&voice, &chunk, base_offset + start, hwnd_raw, &cancel);
-            if cancelled { break; }
-            let pause_ms = if ends_paragraph { pause_paragraph } else { pause_sentence };
-            if pause_ms > 0 && cancellable_sleep(pause_ms, &cancel) { break; }
-        }
+        .unwrap_or((0, 0))
+}
+
+/// Speaks `text` applying sentence/paragraph pauses if either is nonzero,
+/// otherwise just speaks it in one shot - shared by the plain path
+/// (`speak_with_tracking`) and every segment (gap or styled) of the
+/// styled path (`speak_styled_with_tracking`), so the two pause systems
+/// (sentence/paragraph from Preferences, pause-before/after per Document
+/// Element) actually combine instead of only one applying depending on
+/// which path a given read happens to take. Returns `true` if `cancel`
+/// was observed.
+fn speak_chunked_with_pauses(
+    voice: &Sapi5Voice,
+    text: &str,
+    base_offset: i32,
+    hwnd_raw: usize,
+    cancel: &AtomicBool,
+    pause_sentence_ms: i32,
+    pause_paragraph_ms: i32,
+) -> bool {
+    if pause_sentence_ms == 0 && pause_paragraph_ms == 0 {
+        return speak_one_segment(voice, text, base_offset, hwnd_raw, cancel);
     }
-    crate::post_speech_done(hwnd_raw);
-    unsafe { windows::Win32::System::Com::CoUninitialize() };
+    for (start, end, ends_paragraph) in split_into_pause_chunks(text) {
+        let chunk = utf16_slice(text, start, end);
+        let cancelled = speak_one_segment(voice, &chunk, base_offset + start, hwnd_raw, cancel);
+        if cancelled { return true; }
+        let pause_ms = if ends_paragraph { pause_paragraph_ms } else { pause_sentence_ms };
+        if pause_ms > 0 && cancellable_sleep(pause_ms, cancel) { return true; }
+    }
+    false
 }
 
 /// One utterance's worth of the real `speak_async` + `GetStatus`-poll +
@@ -408,6 +437,14 @@ pub(crate) fn speak_styled_with_tracking(
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
+    // Real gap closed here (user-reported: merge the two pause systems) -
+    // see `speak_chunked_with_pauses`'s own doc comment. Sentence/
+    // paragraph pauses now fire within every segment below (gap or
+    // styled), on top of pause-before/after firing at each styled block's
+    // own boundary - previously a document with ANY per-element override
+    // took this path and lost sentence/paragraph pauses entirely, only
+    // the plain path (`speak_with_tracking`) ever honored them.
+    let (pause_sentence, pause_paragraph) = read_pause_prefs();
     blocks.sort_by_key(|b| b.rel_start);
 
     let mut cursor: i32 = 0;
@@ -419,7 +456,7 @@ pub(crate) fn speak_styled_with_tracking(
         let end = block.rel_end.clamp(0, text_len);
         if start > cursor {
             let gap = utf16_slice(&full_text, cursor, start);
-            cancelled = speak_one_segment(&voice, &gap, base_offset + cursor, hwnd_raw, &cancel);
+            cancelled = speak_chunked_with_pauses(&voice, &gap, base_offset + cursor, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
             if cancelled { break; }
         }
         if end > start {
@@ -434,7 +471,7 @@ pub(crate) fn speak_styled_with_tracking(
                 let _ = voice.set_rate(rate);
             }
             let styled = utf16_slice(&full_text, start, end);
-            cancelled = speak_one_segment(&voice, &styled, base_offset + start, hwnd_raw, &cancel);
+            cancelled = speak_chunked_with_pauses(&voice, &styled, base_offset + start, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
             // Restore the default voice/rate before the next (unstyled)
             // gap, regardless of whether this segment finished or was
             // cancelled.
@@ -452,11 +489,119 @@ pub(crate) fn speak_styled_with_tracking(
     }
     if !cancelled && cursor < text_len {
         let tail = utf16_slice(&full_text, cursor, text_len);
-        speak_one_segment(&voice, &tail, base_offset + cursor, hwnd_raw, &cancel);
+        speak_chunked_with_pauses(&voice, &tail, base_offset + cursor, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
     }
 
     crate::post_speech_done(hwnd_raw);
     unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
+/// Real gap closed here (user-reported: Read All/Read From Cursor always
+/// used SAPI5 regardless of `prefs.speech_engine` - WinRT/Kokoro/Piper/
+/// Supertonic were fully wired for Test Voice (`speak_async`) but never
+/// dispatched for actual document reading, so picking any of them in
+/// Preferences/Speech Settings silently had no effect on what Read All
+/// actually spoke with). Coarser than the SAPI5 path's real per-word
+/// caret tracking: none of these engines expose word-boundary timing at
+/// all (see `winrt_tts.rs`'s own doc comment on why that was never
+/// ported) - reads one paragraph at a time instead, moving the caret to
+/// each paragraph's end once its audio has finished. Pause/resume is
+/// similarly coarse - checked only between paragraphs, since none of
+/// these engines has a true mid-utterance pause primitive (`pause_resume_
+/// speech`'s own doc comment already documented this as a no-op for
+/// neural engines; toggling Pause/Resume now genuinely holds at the next
+/// paragraph boundary instead of doing nothing at all). Stop IS real and
+/// immediate even mid-paragraph, via `play_wav_bytes_cancellable`'s new
+/// WASAPI cancellation.
+pub(crate) fn speak_multi_engine_with_tracking(
+    engine: String,
+    text: String,
+    base_offset: i32,
+    hwnd_raw: usize,
+    cancel: Arc<AtomicBool>,
+) {
+    let rate = SPEECH_RATE.with(|c| c.get());
+    let voice_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
+    let (_pause_sentence, pause_paragraph) = read_pause_prefs();
+    let home_dir = crate::app_paths_for_dialogs()
+        .map(|p| p.home_directory.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    for (start, end) in split_into_paragraphs(&text) {
+        if cancel.load(Ordering::Relaxed) { break; }
+        // Coarse pause: hold here between paragraphs while paused, same
+        // `SPEECH_PAUSED` flag the SAPI5 path uses.
+        while SPEECH_PAUSED.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
+                crate::post_speech_done(hwnd_raw);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let chunk = utf16_slice(&text, start, end);
+        if chunk.trim().is_empty() { continue; }
+
+        let wav_bytes = match engine.as_str() {
+            "winrt" => {
+                let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
+                crate::winrt_tts::synthesize_to_wav_blocking(&chunk, voice_id.as_deref(), speaking_rate)
+                    .map_err(|e| format!("{e:?}"))
+            }
+            "piper" | "kokoro" | "supertonic" => {
+                let neural = match engine.as_str() {
+                    "piper" => NeuralEngine::Piper,
+                    "kokoro" => NeuralEngine::Kokoro,
+                    _ => NeuralEngine::Supertonic,
+                };
+                neural.synthesize(&chunk, &home_dir, rate, voice_id.as_deref())
+                    .map(|(pcm, sr)| pcm_to_wav(&pcm, sr))
+            }
+            other => Err(format!("unknown speech engine {other:?}")),
+        };
+
+        match wav_bytes {
+            Ok(bytes) => {
+                if let Err(e) = play_wav_bytes_cancellable(&bytes, &cancel) {
+                    scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
+                    break;
+                }
+            }
+            Err(e) => {
+                scanmaster_core::logging::log_error("Speech", &format!("{engine} synthesis failed: {e}"));
+                break;
+            }
+        }
+        if cancel.load(Ordering::Relaxed) { break; }
+        crate::post_speech_caret_update(hwnd_raw, base_offset + end);
+        if pause_paragraph > 0 && cancellable_sleep(pause_paragraph, &cancel) { break; }
+    }
+    crate::post_speech_done(hwnd_raw);
+}
+
+/// Coalesces `split_into_pause_chunks`'s sentence-level chunks back into
+/// whole-paragraph `(start, end)` spans - the granularity
+/// `speak_multi_engine_with_tracking` reads at (synthesizing sentence-by-
+/// sentence would be prohibitively slow for the neural engines' real
+/// per-call model overhead).
+fn split_into_paragraphs(text: &str) -> Vec<(i32, i32)> {
+    let mut result = Vec::new();
+    let mut current_start: Option<i32> = None;
+    for (s, e, is_para_end) in split_into_pause_chunks(text) {
+        if current_start.is_none() {
+            current_start = Some(s);
+        }
+        if is_para_end {
+            result.push((current_start.unwrap(), e));
+            current_start = None;
+        }
+    }
+    if let Some(s) = current_start {
+        let text_len = text.encode_utf16().count() as i32;
+        if text_len > s {
+            result.push((s, text_len));
+        }
+    }
+    result
 }
 
 /// `rel_start`/`rel_end` (from `get_paragraph_style_ranges`, TOM
@@ -605,6 +750,30 @@ pub(crate) fn piper_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
 /// style regardless of what voice was selected.
 pub(crate) fn supertonic_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
     voice_ids_in_dir(&speech_dir.join("supertonic").join("voice_styles"), "json")
+}
+
+/// Whether `engine` (a lowercase `prefs.speech_engine` value) can
+/// actually be used right now - i.e. whether `speak_multi_engine_with_
+/// tracking` would find real models/API support rather than immediately
+/// erroring on the first paragraph. Used by `main.rs`'s Read All/Read
+/// From Cursor dispatch to decide whether to route to the configured
+/// engine or fall back to SAPI5, matching the same "fall back to SAPI5
+/// if unavailable" convention `speak_async_winrt`/`speak_async_neural`
+/// already use for Test Voice.
+pub(crate) fn engine_is_ready(engine: &str) -> bool {
+    match engine {
+        "winrt" => crate::winrt_tts::is_available(),
+        "piper" | "kokoro" | "supertonic" => {
+            let Ok(app_paths) = crate::app_paths_for_dialogs() else { return false };
+            let speech_dir = app_paths.home_directory.join("speech");
+            match engine {
+                "piper" => !piper_voice_ids(&speech_dir).is_empty(),
+                "kokoro" => speech_dir.join("kokoro").join("kokoro-v1.0.onnx").exists(),
+                _ => speech_dir.join("supertonic").join("onnx").join("tts.json").exists(),
+            }
+        }
+        _ => false, // sapi5 (or anything unrecognized) uses the plain SAPI5 path, not this one
+    }
 }
 
 fn voice_ids_in_dir(dir: &std::path::Path, extension: &str) -> Vec<String> {
@@ -790,6 +959,17 @@ fn pcm_to_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
 
 /// Play WAV bytes through WASAPI output.
 fn play_wav_bytes(wav_bytes: &[u8]) -> Result<(), String> {
+    play_wav_bytes_cancellable(wav_bytes, &AtomicBool::new(false))
+}
+
+/// Real gap closed here (user-reported: Stop didn't stop speech read
+/// through any non-SAPI5 engine at all - `WasapiOutput::play_blocking`
+/// had no cancellation of its own, so once a chunk started playing
+/// nothing could interrupt it short of the whole chunk finishing). Used
+/// by `speak_multi_engine_with_tracking` for real reading; the plain
+/// `play_wav_bytes` (Test Voice, which has no cancel flag of its own)
+/// passes a permanently-false flag, same behavior as before.
+fn play_wav_bytes_cancellable(wav_bytes: &[u8], cancel: &AtomicBool) -> Result<(), String> {
     // Parse the WAV header to extract PCM samples and sample rate
     if wav_bytes.len() < 44 {
         return Err("WAV data too short".into());
@@ -844,7 +1024,7 @@ fn play_wav_bytes(wav_bytes: &[u8]) -> Result<(), String> {
 
     // Play through WASAPI
     let output = crate::wasapi_output::WasapiOutput::new();
-    output.play_blocking(&samples, sample_rate)
+    output.play_blocking_cancellable(&samples, sample_rate, cancel)
         .map_err(|e| format!("WASAPI playback failed: {e}"))?;
 
     Ok(())
@@ -1326,6 +1506,27 @@ mod voice_discovery_tests {
         let text = "just one plain chunk with no boundaries";
         let chunks = split_into_pause_chunks(text);
         assert_eq!(chunks, vec![(0, text.encode_utf16().count() as i32, false)]);
+    }
+
+    #[test]
+    fn split_into_paragraphs_coalesces_sentences_within_a_paragraph() {
+        let text = "First sentence. Second sentence!\rSecond paragraph. With two sentences.";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let chunks = split_into_paragraphs(text);
+        let rebuilt: Vec<String> = chunks.iter()
+            .map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]))
+            .collect();
+        assert_eq!(rebuilt, vec![
+            "First sentence. Second sentence!",
+            "Second paragraph. With two sentences.",
+        ]);
+    }
+
+    #[test]
+    fn split_into_paragraphs_handles_a_single_paragraph_with_no_break() {
+        let text = "Just one paragraph, no line breaks at all.";
+        let chunks = split_into_paragraphs(text);
+        assert_eq!(chunks, vec![(0, text.encode_utf16().count() as i32)]);
     }
 }
 
