@@ -5457,3 +5457,136 @@ beta.2/beta.3/beta.4's already-published assets - all three are
 superseded by beta.5, and beta.5's own assets were rebuilt clean and
 verified (807.9 MB, both the WebView2 folder and the speech model gone)
 before publishing.
+
+## Round 14 - Kokoro missing from Speech Settings, wrong paths, and never actually phonemized (2026-08-23)
+
+User report, in three parts as they were found live: "I downloaded
+Kokoro and it does not show up in the speech settings dialog for me to
+pick voices to use"; then, after Kokoro appeared in the tree, "it uses
+microsoft zira instead - it is not actually using the Kokoro voices";
+then, after voice selection was wired up for real, "the voices still
+speak a foreign language." Four separate real bugs, found and fixed one
+layer at a time as each fix exposed the next:
+
+**Bug 1 - Kokoro was never in the tree at all.** `dialogs::
+speech_settings::populate_voices` only ever queried `sapi5::
+list_voices()` - Kokoro/Piper/Supertonic were wired as speakable engines
+(`prefs.speech_engine`) but the Voice tab's tree never surfaced them as
+selectable, regardless of what Preferences' "Speech Engine" dropdown
+offered. Added a second root node, populated via `KokoroVoicePack::load`
+alone (the same lightweight NPZ parse `synthesize` itself uses for
+`voice_ids()`) - deliberately not loading the ~300 MB ONNX model just to
+list names in a dialog - shown only if the model is actually present
+(this download is optional/on-demand).
+
+**Bug 2 - the Kokoro synthesis path looked in the wrong place entirely.**
+While wiring Bug 1's fix, found that `speech_manager::NeuralEngine::
+synthesize`'s Kokoro (AND Piper AND Supertonic) branches all looked for
+their model files under `home_dir/tools/<engine>/...` with invented
+filenames (`kokoro.onnx`/`voices.json`; a Piper voice, "en_US-amy-low",
+that isn't even the one the base Piper add-on installs) - none of which
+match `scanmaster_core::addon_catalog` (the real, single-source-of-truth
+download descriptors Plugin Manager actually uses): `home_dir/speech/
+<engine>/...`, real pinned filenames (`kokoro-v1.0.onnx`/
+`voices-v1.0.bin`, `voices/en_US-lessac-high.onnx(.json)` for Piper's
+real base voice). This meant Kokoro (and Piper, and Supertonic) could
+never possibly have found a model on disk, ever, regardless of a
+successful real download - "Download via Plugin Manager" would fire
+immediately even right after downloading. Fixed all three to the real
+`addon_catalog` locations.
+
+**Bug 3 - selecting a voice never actually took effect, for three
+different reasons stacked together:**
+- `current_profile_voice_engine` hardcoded `engine = "sapi5"` always,
+  regardless of which tree row was actually selected - picking a Kokoro
+  voice and clicking Save Profile still silently saved `engine: "sapi5"`.
+  Added real `VOICE_IDS`/`(engine, voice_id)` tracking and a new
+  `get_selected_engine`/`engine_for_lparam` pair so the real selected
+  engine is read back, not assumed.
+- **`TVN_SELCHANGEDW`'s hardcoded value was wrong** - `0xFFFFFE02u32`
+  instead of the real `0xFFFFFE3Du32` (confirmed against the `windows`
+  crate's own generated constant). This condition could never match, so
+  the "apply the newly selected voice immediately" handler had been
+  completely dead code since it was written - confirmed live: real mouse
+  clicks and real arrow-key selection both visibly moved the tree's own
+  highlight, but the "Selected: ..." label never updated. The exact same
+  wrong constant, and therefore the exact same dead-handler bug, was
+  found and fixed in two OTHER dialogs by the same audit:
+  `dialogs::help` (clicking a Help topic never loaded it into the content
+  pane - the entire topic tree had never worked) and `dialogs::
+  keyboard_manager` (selecting a feature in its tree never loaded its
+  bindings). All three now use the real imported `TVN_SELCHANGEDW`
+  constant instead of a hand-typed literal.
+- **"Test Voice" always used raw SAPI5, regardless of engine** - live-
+  confirmed as the user's exact reported symptom: selecting a Kokoro
+  voice and pressing Test Voice constructs a fresh `Sapi5Voice` and calls
+  `set_voice_by_id("af_bella")`, which has no matching SAPI token to
+  find, silently leaving the freshly-built voice at whatever this
+  machine's system default SAPI5 voice happens to be (Zira, on the
+  machine this was found on) - never touching Kokoro at all. Fixed to
+  route non-SAPI5 selections through `speech_manager::speak_async`
+  instead, which reads the same `prefs.speech_engine`/`prefs.
+  speech_voice` Bug 3's first fix now correctly writes.
+
+**Bug 4 - Kokoro was never actually phonemized at all**, found only
+after real audio finally played and still didn't sound like English.
+`KokoroInference::synthesize`'s first parameter is documented as
+already-phonemized IPA, but `NeuralEngine::synthesize`'s Kokoro branch
+passed raw English TEXT straight through - the entire G2P module (a
+full, real, previously-verified-in-isolation misaki-derived phonemizer,
+`scanmaster_core::kokoro::g2p`) had been built and unit-tested via a
+standalone `examples/kokoro_g2p_test.rs` but never actually called from
+the shipping app at all - `load_g2p` had zero callers anywhere in
+`scanmaster-app`. Raw English letters run through a phoneme-symbol
+tokenizer produce arbitrary, mismatched token IDs; the model still
+produces audio (no error), just not real speech - exactly matching
+"speaks a foreign language," not silence or a crash. Fixed by adding
+`scanmaster_core::kokoro::load_bundled_g2p()` and calling
+`g2p.phonemize(text)` before `inference.synthesize()`. The two lexicon
+files this needs (`us_gold.json`/`us_silver.json`, misaki's real
+pronunciation dictionaries, Apache-2.0, ~7.7 MB combined) are embedded
+directly into the binary via `include_str!` (copied from
+`ScanMaster.Core/Speech/Kokoro/data/`, matching exactly how the C#
+original bundles them - staged into its own build output, not
+downloaded) rather than added to the on-demand `addon_catalog` download
+like the much larger ONNX model/voice pack: they're small and
+universally required by ANY Kokoro usage, not a per-voice/per-model
+choice, so embedding guarantees phonemization can never fail with
+"lexicon not found" regardless of what a user has or hasn't downloaded.
+
+**Also addressed, raised mid-investigation**: the Kokoro voice list
+originally showed all 54 real voices flat, mixing English in with
+Spanish/Hindi/Italian/Japanese/Portuguese/Chinese voices - genuinely
+misleading since the G2P phonemizer is English-only (`scanmaster_core::
+kokoro`'s own doc comment: even GB English is out of scope, only real
+US English). Restructured to `Kokoro -> English -> <voice>`, filtered to
+the `af_`/`am_` (American) and `bf_`/`bm_` (British) ID prefixes only,
+sorted alphabetically (`voice_ids()`'s `HashMap` order is otherwise
+unstable run to run). `select_voice_in_tree`'s tree walk was rewritten
+from a root-plus-direct-children-only walk to a real depth-first
+traversal of every descendant, to keep working at this new nesting depth
+and for any future language branch.
+
+`cargo build`/`cargo test --workspace` clean throughout (157 passed/2
+ignored in scanmaster-app - one new real test added,
+`load_bundled_g2p_produces_real_phonemes_with_no_unknown_markers_for_ordinary_prose`
+- 192 in scanmaster-core, all other crates green). Live-verified
+end-to-end against a REAL previously-downloaded Kokoro model (325 MB
+ONNX + 28 MB voice pack, found already present on this machine from an
+earlier session's own verification work, not a synthetic stand-in):
+`PrintWindow`-based screenshots (switched to after discovering
+`CopyFromScreen`, this session's earlier technique, captures whatever
+window is actually topmost at those screen coordinates, not necessarily
+the target window, if something else happens to be on top - a real
+methodology bug in the verification approach itself, not the app, caught
+and corrected mid-session) confirmed the real `Kokoro -> English ->
+<54-voice pack's real English subset>` tree structure and selection: real
+`(af_alloy, af_aoede, af_bella, af_heart, af_jessica, ... am_adam, ...)`
+IDs, no foreign-language entries. The G2P + full synthesis pipeline was
+verified with a real, temporary test run directly against the actual
+downloaded model (`cargo test ... -- --ignored --nocapture`, removed
+after use): real phonemes for "The quick brown fox jumps over the lazy
+dog." (`"ðə kwˈɪk bɹˈWn fˈɑks ʤˈʌmps ˈOvəɹ ðə lˈAzi dˈɔɡ."`), and 3.25
+real seconds of 24kHz audio, saved to a real WAV file and sent to the
+user directly for their own listening confirmation rather than just
+asserted from the code.

@@ -308,10 +308,20 @@ unsafe extern "system" fn help_wndproc(
         WM_NOTIFY => {
             // TVN_SELCHANGEDW fires when the user selects a topic in the tree.
             // Load the corresponding topic into the content pane.
+            //
+            // Real bug fixed here (found live during a Speech Settings
+            // investigation that hit the identical pattern - see that
+            // dialog's own WM_NOTIFY doc comment for the full story):
+            // `0xFFFFFE02u32` is not the real `TVN_SELCHANGEDW` value -
+            // the real one (confirmed against the `windows` crate's own
+            // generated constant) is `0xFFFFFE3Du32`. This meant clicking
+            // or arrow-keying to a topic in the Help tree never actually
+            // loaded it into the content pane - this whole handler was
+            // silently dead code from the start.
             let nmhdr = lparam.0 as *const windows::Win32::UI::Controls::NMHDR;
             if !nmhdr.is_null() {
                 let hdr = &*nmhdr;
-                if hdr.code == 0xFFFFFE02u32 /* TVN_SELCHANGEDW */ {
+                if hdr.code == windows::Win32::UI::Controls::TVN_SELCHANGEDW {
                     let nmtv = lparam.0 as *const windows::Win32::UI::Controls::NMTREEVIEWW;
                     if !nmtv.is_null() {
                         let tv = &*nmtv;

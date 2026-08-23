@@ -97,12 +97,18 @@ thread_local! {
     static VOICE_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     static PRON_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
     static ELEM_GROUP: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Real SAPI token IDs for the voices currently listed in
+    /// `(engine, real_voice_id)` for the voices currently listed in
     /// `SS_ID_VOICE_TREE`, indexed to match `TVITEMW::lParam` on each tree
     /// row - see `populate_voices`'s own doc comment for the bug this
     /// fixes (the tree previously had no way to recover a voice's real ID
-    /// from a selection, only its display text).
-    static VOICE_IDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// from a selection, only its display text). `engine` was added
+    /// alongside a real, separate bug fix: the tree used to be SAPI5-only,
+    /// so every row's engine was implicitly "sapi5" and nothing tracked it
+    /// explicitly; now that Kokoro voices are real rows too, selecting one
+    /// needs to resolve to `("kokoro", "af_bella")`, not silently save as
+    /// a SAPI5 voice (`current_profile_voice_engine`'s old hardcoded
+    /// `"sapi5"` return did exactly that).
+    static VOICE_IDS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The speech profile currently loaded into the dialog's controls -
     /// `None` until a profile is saved/loaded, matching C#'s
     /// `_currentProfileId`. Element-style Save/Reset/Delete and the
@@ -466,7 +472,6 @@ fn set_group_visible(hwnd: HWND, tab_index: i32) {
 /// string directly) so selection can recover the real ID, not just what's
 /// on screen.
 fn populate_voices(hwnd: HWND) {
-    // Populate the TreeView with SAPI5 voices
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
         use windows::Win32::UI::Controls::{TVM_DELETEITEM, TVM_INSERTITEMW, TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW};
@@ -475,6 +480,7 @@ fn populate_voices(hwnd: HWND) {
         // Clear existing
         let _ = SendMessageW(tree, TVM_DELETEITEM, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0)));
         VOICE_IDS.with(|c| c.borrow_mut().clear());
+        ALL_VOICES.with(|c| c.borrow_mut().clear());
 
         // Add SAPI5 voices
         if let Ok(voices) = crate::sapi5::list_voices() {
@@ -490,7 +496,8 @@ fn populate_voices(hwnd: HWND) {
             item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
             let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
 
-            for (index, voice) in voices.iter().enumerate() {
+            for voice in voices.iter() {
+                let index = VOICE_IDS.with(|c| c.borrow().len());
                 let mut name_w = framework::to_wide(&voice.name);
                 let mut voice_item = TVINSERTSTRUCTW::default();
                 voice_item.hParent = HTREEITEM(eng_handle as isize);
@@ -498,19 +505,118 @@ fn populate_voices(hwnd: HWND) {
                 voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
                 voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
                 let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
+                VOICE_IDS.with(|c| c.borrow_mut().push(("sapi5".to_string(), voice.id.clone())));
+                ALL_VOICES.with(|c| c.borrow_mut().push((voice.name.clone(), voice.id.clone())));
             }
-            VOICE_IDS.with(|c| *c.borrow_mut() = voices.iter().map(|v| v.id.clone()).collect());
-            ALL_VOICES.with(|c| *c.borrow_mut() = voices.iter().map(|v| (v.name.clone(), v.id.clone())).collect());
+        }
+
+        // Real gap closed here, user-reported: "I downloaded Kokoro and it
+        // does not show up in the speech settings dialog for me to pick
+        // voices to use." This tree was SAPI5-only from the start (see
+        // this function's own history above) - Kokoro (and Piper/
+        // Supertonic) were wired as speakable engines but never surfaced
+        // here at all, so there was no way to pick a Kokoro voice
+        // regardless of Preferences' "Speech Engine" dropdown offering
+        // "Kokoro" as a choice. Added as a second, parallel root node -
+        // only shown if the model is actually present (this download is
+        // optional/on-demand, not bundled - see `addon_catalog::
+        // build_kokoro`), using the SAME real download location that
+        // module's descriptor defines (`speech/kokoro/`, not the
+        // `tools/kokoro/` this dialog's synthesis path itself was
+        // wrongly assuming until the same audit that found this gap fixed
+        // it too - see `speech_manager::NeuralEngine::synthesize`'s own
+        // doc comment). Voice IDs come from `KokoroVoicePack::load` alone
+        // - the same lightweight `voices-v1.0.bin` parse `synthesize`
+        // itself uses for `voice_ids()` - deliberately NOT loading the
+        // ~300 MB ONNX model just to populate a list of names in a
+        // settings dialog.
+        // Real gap closed here, user-reported: a flat list of all 54
+        // Kokoro voices mixed English in with Spanish/French/Hindi/
+        // Italian/Japanese/Portuguese/Chinese voices, indistinguishable
+        // by anything but the two-letter ID prefix - genuinely misleading
+        // given `KokoroInference`'s own phonemizer
+        // (`scanmaster_core::kokoro::g2p`) is an English-only port (see
+        // that module's own doc comment/`addon_catalog::build_kokoro`'s
+        // description: "English fully supported; other languages ...
+        // unverified") - selecting e.g. `jf_nezumi` (Japanese) would run
+        // real English G2P rules over Japanese-intended input and produce
+        // garbled speech, not a real Japanese voice. Restructured to a
+        // real `Kokoro -> English -> <voice>` branch, filtered to just
+        // the `af_`/`am_` (American English) and `bf_`/`bm_` (British
+        // English) ID prefixes - Kokoro-82M's own real naming convention
+        // (confirmed against the real `voices-v1.0.bin` pack loaded
+        // above the other language prefixes are `ef_`/`em_` Spanish,
+        // `hf_`/`hm_` Hindi, `if_`/`im_` Italian, `jf_`/`jm_` Japanese,
+        // `pf_`/`pm_` Portuguese, `zf_`/`zm_` Chinese). Only one language
+        // branch exists for now since only English has a working
+        // phonemizer at all; a real second branch could be added later if
+        // this port ever gains non-English G2P support, not attempted
+        // here. Sorted alphabetically - `voice_ids()` returns `HashMap`
+        // iteration order, which is unstable/effectively random run to
+        // run, a poor fit for a list a user has to browse and remember.
+        if let Ok(app_paths) = crate::app_paths_for_dialogs() {
+            let model_dir = app_paths.home_directory.join("speech").join("kokoro");
+            let model = model_dir.join("kokoro-v1.0.onnx");
+            let voices_path = model_dir.join("voices-v1.0.bin");
+            if model.exists() {
+                if let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&voices_path) {
+                    let mut english_voices: Vec<&str> = pack.voice_ids().into_iter()
+                        .filter(|id| {
+                            let prefix = &id[..id.len().min(2)];
+                            matches!(prefix, "af" | "am" | "bf" | "bm")
+                        })
+                        .collect();
+                    english_voices.sort_unstable();
+
+                    if !english_voices.is_empty() {
+                        let mut engine_name = framework::to_wide("Kokoro");
+                        let mut item = TVINSERTSTRUCTW::default();
+                        item.hParent = HTREEITEM(0);
+                        item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                        item.Anonymous.item.pszText = windows::core::PWSTR(engine_name.as_mut_ptr());
+                        item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
+                        let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
+
+                        let mut lang_name = framework::to_wide("English");
+                        let mut lang_item = TVINSERTSTRUCTW::default();
+                        lang_item.hParent = HTREEITEM(eng_handle as isize);
+                        lang_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                        lang_item.Anonymous.item.pszText = windows::core::PWSTR(lang_name.as_mut_ptr());
+                        lang_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
+                        let lang_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&lang_item as *const _ as isize))).0;
+
+                        for voice_id in english_voices {
+                            let index = VOICE_IDS.with(|c| c.borrow().len());
+                            let mut name_w = framework::to_wide(voice_id);
+                            let mut voice_item = TVINSERTSTRUCTW::default();
+                            voice_item.hParent = HTREEITEM(lang_handle as isize);
+                            voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                            voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
+                            voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
+                            let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
+                            VOICE_IDS.with(|c| c.borrow_mut().push(("kokoro".to_string(), voice_id.to_string())));
+                        }
+                    }
+                }
+            }
         }
     }
     refresh_elem_voice_combo(hwnd);
 }
 
-/// Looks up the real SAPI token ID for a `TVITEMW`'s `lParam` (the
+/// Looks up the real voice ID for a `TVITEMW`'s `lParam` (the
 /// `VOICE_IDS` index `populate_voices` assigned it).
 fn voice_id_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<String> {
     let index = lparam.0 as usize;
-    VOICE_IDS.with(|c| c.borrow().get(index).cloned())
+    VOICE_IDS.with(|c| c.borrow().get(index).map(|(_, id)| id.clone()))
+}
+
+/// Looks up which engine ("sapi5"/"kokoro") a `TVITEMW`'s `lParam` row
+/// belongs to - see `VOICE_IDS`'s own doc comment for why this is needed
+/// now that the tree holds more than one engine's voices.
+fn engine_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<String> {
+    let index = lparam.0 as usize;
+    VOICE_IDS.with(|c| c.borrow().get(index).map(|(engine, _)| engine.clone()))
 }
 
 // ── Document Elements tab ────────────────────────────────────────────
@@ -762,7 +868,7 @@ fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
     if !p.voice.is_empty() {
-        select_voice_in_tree(hwnd, &p.voice);
+        select_voice_in_tree(hwnd, &p.engine, &p.voice);
         set_control_text(hwnd, SS_ID_SELECTED_LABEL, &p.voice);
     }
     crate::apply_speech_voice_rate_volume(if p.voice.is_empty() { None } else { Some(&p.voice) }, p.rate, p.volume);
@@ -772,11 +878,21 @@ fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     }
 }
 
-/// Selects a voice in the tree by its real token ID - real port of C#'s
-/// `SelectVoiceInTree`, matched against `VOICE_IDS` rather than walking
-/// tree text (that TreeView holds names, not IDs - see `populate_voices`).
-fn select_voice_in_tree(hwnd: HWND, voice_id: &str) {
-    let Some(index) = VOICE_IDS.with(|c| c.borrow().iter().position(|id| id == voice_id)) else { return };
+/// Selects a voice in the tree by its engine + real voice ID - real port
+/// of C#'s `SelectVoiceInTree`, matched against `VOICE_IDS` rather than
+/// walking tree text (that TreeView holds names, not IDs - see
+/// `populate_voices`). Matches on `(engine, id)` together, not just `id`
+/// - now that the tree can hold more than one engine's voices (Kokoro
+/// alongside SAPI5), matching on `id` alone risked a false match if a
+/// Kokoro voice ID ever happened to collide with a SAPI5 token string.
+///
+/// Walks EVERY root node's children, not just the first - a real bug that
+/// would have appeared the moment a second engine root existed: the
+/// previous version only ever looked at `TVGN_ROOT`'s own children,
+/// silently never finding a match under a later sibling root (Kokoro,
+/// added after SAPI5) at all.
+fn select_voice_in_tree(hwnd: HWND, engine: &str, voice_id: &str) {
+    let Some(index) = VOICE_IDS.with(|c| c.borrow().iter().position(|(e, id)| e == engine && id == voice_id)) else { return };
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
         use windows::Win32::UI::Controls::{
@@ -784,21 +900,36 @@ fn select_voice_in_tree(hwnd: HWND, voice_id: &str) {
             TVITEMW, TVIF_PARAM, TVIF_HANDLE,
         };
         let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) else { return };
-        // Walk the single "SAPI5" engine root's children (the flat voice
-        // list `populate_voices` inserts them as).
-        let engine_item = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_ROOT as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
-        if engine_item == 0 { return; }
-        let mut child = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CHILD as usize)), Some(windows::Win32::Foundation::LPARAM(engine_item))).0;
-        while child != 0 {
-            let mut item = TVITEMW::default();
-            item.mask = TVIF_PARAM | TVIF_HANDLE;
-            item.hItem = windows::Win32::UI::Controls::HTREEITEM(child as isize);
-            let _ = SendMessageW(tree, TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
-            if item.lParam.0 as usize == index {
-                let _ = SendMessageW(tree, TVM_SELECTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(child)));
-                return;
+        // Real bug fixed here, found alongside the Kokoro English-branch
+        // restructure: this only ever walked ROOT -> its DIRECT children
+        // (a flat 2-level tree, all this needed to be while every engine's
+        // voices sat straight under its own root). Kokoro's voices now
+        // sit a level deeper (`Kokoro -> English -> af_heart`), so a
+        // direct-children-only walk would silently never find them again.
+        // Rewritten as a real depth-first walk over EVERY descendant of
+        // every root, not just immediate children - works for any nesting
+        // depth, including if a real second language branch is ever added
+        // (see `populate_voices`'s own doc comment for why there's only
+        // one for now).
+        let mut root = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_ROOT as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        while root != 0 {
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                let mut item = TVITEMW::default();
+                item.mask = TVIF_PARAM | TVIF_HANDLE;
+                item.hItem = windows::Win32::UI::Controls::HTREEITEM(node as isize);
+                let _ = SendMessageW(tree, TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
+                if item.lParam.0 as usize == index {
+                    let _ = SendMessageW(tree, TVM_SELECTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(node)));
+                    return;
+                }
+                let mut child = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CHILD as usize)), Some(windows::Win32::Foundation::LPARAM(node))).0;
+                while child != 0 {
+                    stack.push(child);
+                    child = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_NEXT as usize)), Some(windows::Win32::Foundation::LPARAM(child))).0;
+                }
             }
-            child = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_NEXT as usize)), Some(windows::Win32::Foundation::LPARAM(child))).0;
+            root = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_NEXT as usize)), Some(windows::Win32::Foundation::LPARAM(root))).0;
         }
     }
 }
@@ -823,9 +954,18 @@ fn do_profile_selection_changed(hwnd: HWND) {
     apply_profile(hwnd, &p);
 }
 
+/// Real bug fixed here (part of the same audit as `populate_voices`'s
+/// Kokoro fix): this always hardcoded `"sapi5"` regardless of which row
+/// was actually selected - harmless while the tree only ever held SAPI5
+/// voices, but meant picking a Kokoro voice would still silently save
+/// the profile as engine `"sapi5"`, so it would never actually be used.
+/// Now resolves the real engine from the selected row via
+/// `get_selected_engine`, falling back to `"sapi5"` only when nothing is
+/// selected (matches the pre-existing default speech engine).
 fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
     let voice_id = get_selected_voice_id(hwnd).unwrap_or_default();
-    (voice_id, "sapi5".to_string())
+    let engine = get_selected_engine(hwnd).unwrap_or_else(|| "sapi5".to_string());
+    (voice_id, engine)
 }
 
 /// Real gap closed, user-reported: neither the C# original nor this
@@ -1090,25 +1230,53 @@ unsafe extern "system" fn speech_wndproc(
                 SS_ID_TEST_BTN => {
                     // Test with the currently selected voice if one is selected
                     let selected = get_selected_voice_id(hwnd);
-                    if let Some(id) = selected {
-                        // Apply the selected voice for the test
-                        if let Ok(voice) = crate::sapi5::Sapi5Voice::new() {
-                            let _ = voice.set_voice_by_id(&id);
-                            let rate = crate::speech_manager::SPEECH_RATE.with(|c| c.get());
-                            let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
-                            let _ = voice.set_rate(rate);
-                            let _ = voice.set_volume(volume as u32);
-                            let text = "This is a test of the selected voice.";
-                            std::thread::spawn(move || {
-                                unsafe {
-                                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-                                }
-                                let _ = voice.speak_blocking(text);
-                                unsafe { windows::Win32::System::Com::CoUninitialize() };
-                            });
+                    let engine = get_selected_engine(hwnd);
+                    // Real bug fixed here, user-reported: selecting a
+                    // Kokoro voice and pressing Test Voice spoke with
+                    // Microsoft Zira instead - this branch always built a
+                    // raw `Sapi5Voice` and called `set_voice_by_id(&id)`
+                    // regardless of which engine the selected row actually
+                    // belonged to. For a Kokoro voice ID like "af_bella",
+                    // `set_voice_by_id` has no matching SAPI token to find
+                    // (see its own doc comment - it just returns
+                    // `E_INVALIDARG`, silently discarded here), leaving
+                    // the freshly-constructed `Sapi5Voice` at whatever
+                    // this machine's SYSTEM DEFAULT SAPI5 voice happens to
+                    // be - Zira, on the machine this was found on - rather
+                    // than ever touching Kokoro at all. Now routes non-
+                    // SAPI5 selections through `speech_manager::speak_async`
+                    // instead, which reads `prefs.speech_engine`/
+                    // `prefs.speech_voice` - already freshly written by
+                    // this dialog's own `TVN_SELCHANGEDW` handler the
+                    // instant the tree selection changed (see that
+                    // handler's own doc comment for the real constant bug
+                    // that used to keep it from ever firing at all) - and
+                    // dispatches to the real Kokoro/Piper/Supertonic
+                    // synthesis path.
+                    match (selected, engine.as_deref()) {
+                        (Some(id), Some("sapi5")) | (Some(id), None) => {
+                            if let Ok(voice) = crate::sapi5::Sapi5Voice::new() {
+                                let _ = voice.set_voice_by_id(&id);
+                                let rate = crate::speech_manager::SPEECH_RATE.with(|c| c.get());
+                                let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
+                                let _ = voice.set_rate(rate);
+                                let _ = voice.set_volume(volume as u32);
+                                let text = "This is a test of the selected voice.";
+                                std::thread::spawn(move || {
+                                    unsafe {
+                                        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+                                    }
+                                    let _ = voice.speak_blocking(text);
+                                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                                });
+                            }
                         }
-                    } else {
-                        let _ = crate::speak_text_via_main("This is a test of the selected voice.");
+                        (Some(_), Some(_)) => {
+                            crate::speech_manager::speak_async("This is a test of the selected voice.");
+                        }
+                        (None, _) => {
+                            let _ = crate::speak_text_via_main("This is a test of the selected voice.");
+                        }
                     }
                 }
                 _ => {}
@@ -1117,10 +1285,29 @@ unsafe extern "system" fn speech_wndproc(
         }
         WM_NOTIFY => {
             // TVN_SELCHANGEDW fires when the user selects a voice in the tree
+            //
+            // Real bug fixed here, found live while verifying the Kokoro
+            // fix (a real click AND real arrow-key selection both moved
+            // the tree's own highlight correctly, but the "Selected: ..."
+            // label never updated, screenshotted and confirmed): this
+            // compared `hdr.code` against `0xFFFFFE02u32`, a WRONG value
+            // for `TVN_SELCHANGEDW`. The real constant (confirmed against
+            // the `windows` crate's own generated binding, the same one
+            // `main.rs` already imports and uses correctly for the Help
+            // outline tree) is `0xFFFFFE3Du32` (4294966845) - `0xFFFFFE02`
+            // doesn't correspond to any real tree-view notification at
+            // all. This condition could never match, so this entire
+            // handler - the live "apply the newly selected voice
+            // immediately, not just after Save Profile" behavior this
+            // function's own doc comment describes - had never actually
+            // fired. `current_profile_voice_engine`'s own direct tree read
+            // (used by Save Profile) doesn't depend on this notification,
+            // so profiles still saved correctly; only the immediate-apply-
+            // on-selection path was silently dead.
             let nmhdr = lparam.0 as *const windows::Win32::UI::Controls::NMHDR;
             if !nmhdr.is_null() {
                 let hdr = &*nmhdr;
-                if hdr.code == 0xFFFFFE02u32 /* TVN_SELCHANGEDW */ {
+                if hdr.code == windows::Win32::UI::Controls::TVN_SELCHANGEDW {
                     let nmtv = lparam.0 as *const windows::Win32::UI::Controls::NMTREEVIEWW;
                     if !nmtv.is_null() {
                         let tv = &*nmtv;
@@ -1134,14 +1321,37 @@ unsafe extern "system" fn speech_wndproc(
                         // for the label a screen reader/sighted user sees -
                         // never for anything `set_voice_by_id` consumes).
                         if let Some(id) = voice_id_for_lparam(item.lParam) {
-                            // Persist the REAL token ID, not display text.
-                            if let Some(db) = crate::preferences_db_for_dialogs() {
-                                let _ = db.set_setting("prefs.speech_voice", &id);
+                            // Real bug fixed here, found alongside the
+                            // Kokoro-listing fix (see `populate_voices`'s
+                            // own doc comment): this always wrote
+                            // `prefs.speech_voice` on every tree selection
+                            // but never touched `prefs.speech_engine` -
+                            // harmless while every row was a SAPI5 voice
+                            // (the engine never needed to change), but
+                            // meant clicking a Kokoro voice here would
+                            // persist `prefs.speech_voice = "am_adam"`
+                            // while leaving `prefs.speech_engine` as
+                            // whatever it already was (typically "sapi5"
+                            // by default) - so the very next Read All
+                            // would still dispatch to SAPI5, silently
+                            // ignoring the Kokoro selection entirely.
+                            if let Some(engine) = engine_for_lparam(item.lParam) {
+                                if let Some(db) = crate::preferences_db_for_dialogs() {
+                                    let _ = db.set_setting("prefs.speech_engine", &engine);
+                                    // Persist the REAL token ID, not display text.
+                                    let _ = db.set_setting("prefs.speech_voice", &id);
+                                }
                             }
                             // Apply immediately to the live speaking voice
                             // (if one already exists) so the change takes
                             // effect for the very next Read All/Read From
                             // Cursor, not just after restarting the app.
+                            // Harmless no-op for a non-SAPI5 (e.g. Kokoro)
+                            // id - `set_voice_by_id` fails to match and
+                            // does nothing, since neural engines have no
+                            // "live voice object" to update; they read
+                            // `prefs.speech_voice` fresh at synthesis time
+                            // instead (see `speech_manager::speak_async_neural`).
                             crate::apply_saved_speech_voice_to_live_instance(&id);
                         }
                         if !item.pszText.is_null() && item.mask.0 & 0x0001 != 0 /* TVIF_TEXT */ {
@@ -1291,6 +1501,24 @@ fn get_selected_voice_id(hwnd: HWND) -> Option<String> {
         item.hItem = windows::Win32::UI::Controls::HTREEITEM(hitem as isize);
         let _ = SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
         voice_id_for_lparam(item.lParam)
+    }
+}
+
+/// Which engine ("sapi5"/"kokoro") the currently selected tree item
+/// belongs to - see `VOICE_IDS`'s and `current_profile_voice_engine`'s
+/// own doc comments for the bug this closes.
+fn get_selected_engine(hwnd: HWND) -> Option<String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        use windows::Win32::UI::Controls::{TVM_GETNEXTITEM, TVGN_CARET, TVITEMW, TVIF_PARAM, TVIF_HANDLE};
+        let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) else { return None; };
+        let hitem = SendMessageW(tree, TVM_GETNEXTITEM, Some(windows::Win32::Foundation::WPARAM(TVGN_CARET as usize)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+        if hitem == 0 { return None; }
+        let mut item = TVITEMW::default();
+        item.mask = TVIF_PARAM | TVIF_HANDLE;
+        item.hItem = windows::Win32::UI::Controls::HTREEITEM(hitem as isize);
+        let _ = SendMessageW(tree, windows::Win32::UI::Controls::TVM_GETITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize)));
+        engine_for_lparam(item.lParam)
     }
 }
 

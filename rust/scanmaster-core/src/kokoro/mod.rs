@@ -40,3 +40,33 @@ pub fn load_g2p(gold_path: &Path, silver_path: &Path) -> Result<KokoroG2P, Strin
     let silvers = lexicon_data::load(silver_path)?;
     Ok(KokoroG2P::new(KokoroLexicon::new(golds, silvers)))
 }
+
+/// Real bug fixed here (user-reported: Kokoro voices "speak a foreign
+/// language" - not an accent difference, genuinely unintelligible):
+/// `load_g2p` (and the G2P module as a whole) was fully built and unit-
+/// tested (`examples/kokoro_g2p_test.rs`, real IPA output verified
+/// against real prose) but never actually CALLED from the shipping app -
+/// `scanmaster-app::speech_manager`'s Kokoro synthesis path fed raw
+/// English TEXT directly into `KokoroInference::synthesize`, whose first
+/// parameter is documented as already-phonemized IPA. Raw English letters
+/// run through a phoneme-symbol tokenizer produce essentially arbitrary,
+/// mismatched token IDs - the model still produces SOME audio (it never
+/// errors), just not real English speech, matching the report exactly.
+///
+/// The two lexicon files this needs (`us_gold.json`/`us_silver.json`,
+/// misaki's real pronunciation dictionaries, Apache-2.0, ~7.7 MB
+/// combined) are bundled directly into this binary via `include_str!`
+/// rather than following the on-demand-download pattern the much larger
+/// Kokoro ONNX model/voice pack use (`scanmaster_core::addon_catalog::
+/// build_kokoro`) - they're small, universally required by ANY Kokoro
+/// usage (not a per-voice or per-model choice), and the C# original
+/// bundles them the same way (`ScanMaster.Core/Speech/Kokoro/data/`,
+/// staged to `data/kokoro/` in its own build output) rather than
+/// downloading them. Embedding here guarantees phonemization can never
+/// fail with "lexicon file not found" regardless of what a user has or
+/// hasn't downloaded via Plugin Manager.
+pub fn load_bundled_g2p() -> Result<KokoroG2P, String> {
+    let golds = lexicon_data::parse(include_str!("../../data/kokoro/us_gold.json"))?;
+    let silvers = lexicon_data::parse(include_str!("../../data/kokoro/us_silver.json"))?;
+    Ok(KokoroG2P::new(KokoroLexicon::new(golds, silvers)))
+}

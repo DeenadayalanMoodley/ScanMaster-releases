@@ -390,6 +390,13 @@ fn speak_async_neural(text: &str, engine: NeuralEngine) {
     let rate = SPEECH_RATE.with(|c| c.get());
     let _volume = SPEECH_VOLUME.with(|c| c.get());
     let text = text.to_string();
+    // Real port of the same `prefs.speech_voice` lookup `speak_async_winrt`
+    // already does - previously only Kokoro's synthesis path existed, and
+    // it ignored this entirely, always using whichever voice happened to
+    // be first in the voice pack regardless of what the user picked in
+    // Speech Settings (see `NeuralEngine::synthesize`'s own doc comment).
+    let voice_id = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.speech_voice"));
     std::thread::spawn(move || {
         // Resolve the model paths from app_paths
         let app_paths = match crate::app_paths_for_dialogs() {
@@ -403,7 +410,7 @@ fn speak_async_neural(text: &str, engine: NeuralEngine) {
 
         // Synthesize to PCM samples
         let home_dir = app_paths.home_directory.to_string_lossy().into_owned();
-        let (pcm, sample_rate) = match engine.synthesize(&text, &home_dir, rate) {
+        let (pcm, sample_rate) = match engine.synthesize(&text, &home_dir, rate, voice_id.as_deref()) {
             Ok(result) => result,
             Err(e) => {
                 eprintln!("[speech] {:?} synthesis failed: {e}, falling back to SAPI5", engine);
@@ -430,14 +437,38 @@ enum NeuralEngine {
 
 impl NeuralEngine {
     /// Synthesize text to PCM samples. Returns `(f32_samples, sample_rate)`.
-    fn synthesize(&self, text: &str, home_dir: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
+    ///
+    /// Real bug fixed here (user-reported: downloaded Kokoro, but it never
+    /// showed up in Speech Settings to pick a voice from - see
+    /// `dialogs::speech_settings::populate_voices`'s own doc comment for
+    /// that half of the fix). This half: even with a voice picked, Kokoro
+    /// (and, found by the same audit, Piper and Supertonic too) could
+    /// never actually have spoken at all. Every one of these three engines
+    /// looked for its model files under `home_dir/tools/<engine>/...` with
+    /// made-up filenames (`kokoro.onnx`/`voices.json`, a Piper voice
+    /// ("en_US-amy-low") that isn't even the one the base Piper add-on
+    /// installs) - none of which match where `scanmaster_core::
+    /// addon_catalog` (the actual on-demand-download descriptors, the
+    /// single source of truth for what Plugin Manager fetches and where)
+    /// puts them: `home_dir/speech/<engine>/...`, real pinned filenames
+    /// (`kokoro-v1.0.onnx`/`voices-v1.0.bin` for Kokoro,
+    /// `voices/en_US-lessac-high.onnx(.json)` for Piper's base bundled
+    /// voice). This mismatch meant these three engines could never
+    /// possibly have found a model on disk regardless of what was
+    /// downloaded - "Download via Plugin Manager" would fire even
+    /// immediately after a real, successful download. Fixed by pointing
+    /// each engine at its addon_catalog-real location. `voice_id` (new
+    /// parameter) is the real port of `speak_async_winrt`'s existing
+    /// `prefs.speech_voice` lookup, previously entirely missing here -
+    /// Kokoro always spoke with whichever voice was first in the pack file
+    /// regardless of what a user picked.
+    fn synthesize(&self, text: &str, home_dir: &str, sapi_rate: i32, voice_id: Option<&str>) -> Result<(Vec<f32>, u32), String> {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             NeuralEngine::Piper => {
-                let model_dir = std::path::Path::new(home_dir).join("tools").join("piper");
-                // Find the first available voice model
-                let onnx = model_dir.join("en_US-amy-low.onnx");
-                let json = model_dir.join("en_US-amy-low.onnx.json");
+                let model_dir = std::path::Path::new(home_dir).join("speech").join("piper");
+                let onnx = model_dir.join("voices").join("en_US-lessac-high.onnx");
+                let json = model_dir.join("voices").join("en_US-lessac-high.onnx.json");
                 if !onnx.exists() {
                     return Err("Piper voice model not found. Download via Plugin Manager.".into());
                 }
@@ -461,19 +492,34 @@ impl NeuralEngine {
                 Ok((pcm, inference.sample_rate()))
             }
             NeuralEngine::Kokoro => {
-                let model_dir = std::path::Path::new(home_dir).join("tools").join("kokoro");
-                let model = model_dir.join("kokoro.onnx");
-                let voices = model_dir.join("voices.json");
+                let model_dir = std::path::Path::new(home_dir).join("speech").join("kokoro");
+                let model = model_dir.join("kokoro-v1.0.onnx");
+                let voices = model_dir.join("voices-v1.0.bin");
                 if !model.exists() {
                     return Err("Kokoro model not found. Download via Plugin Manager.".into());
                 }
                 let mut inference = crate::kokoro_inference::KokoroInference::load(&model, &voices)?;
-                let voice_id = inference.voice_ids().first().copied().unwrap_or("af_heart").to_string();
-                let pcm = inference.synthesize(text, &voice_id, speed)?;
+                let resolved_voice_id = voice_id
+                    .filter(|id| inference.voice_ids().contains(id))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
+                // Real bug fixed here (user-reported: Kokoro voices
+                // "speak a foreign language" - genuinely unintelligible,
+                // not just accented): `KokoroInference::synthesize`'s
+                // first parameter is documented as already-phonemized IPA
+                // (see its own doc comment), but raw `text` was being
+                // passed straight through - this whole G2P step was
+                // simply never wired in. See `scanmaster_core::kokoro::
+                // load_bundled_g2p`'s own doc comment for the full story
+                // and why its lexicon data is embedded rather than
+                // downloaded.
+                let g2p = scanmaster_core::kokoro::load_bundled_g2p()?;
+                let phonemes = g2p.phonemize(text);
+                let pcm = inference.synthesize(&phonemes, &resolved_voice_id, speed)?;
                 Ok((pcm, 24000)) // Kokoro uses 24kHz
             }
             NeuralEngine::Supertonic => {
-                let model_dir = std::path::Path::new(home_dir).join("tools").join("supertonic");
+                let model_dir = std::path::Path::new(home_dir).join("speech").join("supertonic");
                 if !model_dir.exists() {
                     return Err("Supertonic model not found. Download via Plugin Manager.".into());
                 }
@@ -1054,5 +1100,23 @@ mod styled_blocks_tests {
         // code-unit offset 6 ("café: ").
         assert_eq!(utf16_slice(s, 0, 4), "café");
         assert_eq!(utf16_slice(s, 6, 11), "naïve");
+    }
+
+    #[test]
+    fn load_bundled_g2p_produces_real_phonemes_with_no_unknown_markers_for_ordinary_prose() {
+        // Real regression coverage for the bug fixed here (user-reported:
+        // Kokoro voices "speak a foreign language") without depending on
+        // the ~350 MB downloaded ONNX model - this covers the half of the
+        // fix that's real, deterministic, and CI-safe (the embedded
+        // lexicon data parses and produces real English IPA); the other
+        // half (real ONNX inference producing real audio) was verified
+        // once, live, against the actual downloaded model outside this
+        // suite - see this session's own verification record, not
+        // repeated here since it can't run without that large external
+        // asset.
+        let g2p = scanmaster_core::kokoro::load_bundled_g2p().expect("bundled lexicons must parse");
+        let phonemes = g2p.phonemize("The quick brown fox jumps over the lazy dog.");
+        assert!(!phonemes.is_empty());
+        assert!(!phonemes.contains('❓'), "unexpected unknown-word marker for ordinary prose: {phonemes:?}");
     }
 }

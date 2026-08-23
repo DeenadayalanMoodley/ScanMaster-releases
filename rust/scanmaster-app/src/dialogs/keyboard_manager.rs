@@ -662,10 +662,17 @@ unsafe extern "system" fn km_wndproc(
             LRESULT(0)
         }
         WM_NOTIFY => {
+            // Real bug fixed here (same wrong constant found and fixed in
+            // `dialogs::speech_settings`/`dialogs::help` - see either doc
+            // comment for the full story): `0xFFFFFE02u32` is not the real
+            // `TVN_SELCHANGEDW` value (`0xFFFFFE3Du32`, confirmed against
+            // the `windows` crate's own generated constant), so selecting
+            // a feature in this tree never actually loaded its bindings
+            // into the list below - this whole handler was dead.
             let nmhdr = lparam.0 as *const windows::Win32::UI::Controls::NMHDR;
             if !nmhdr.is_null() {
                 let hdr = &*nmhdr;
-                if hdr.code == 0xFFFFFE02u32 /* TVN_SELCHANGEDW */ && hdr.idFrom == KM_ID_FEATURE_TREE as usize {
+                if hdr.code == windows::Win32::UI::Controls::TVN_SELCHANGEDW && hdr.idFrom == KM_ID_FEATURE_TREE as usize {
                     let nmtv = lparam.0 as *const windows::Win32::UI::Controls::NMTREEVIEWW;
                     if !nmtv.is_null() {
                         let tv = &*nmtv;
