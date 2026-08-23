@@ -967,6 +967,92 @@ pub(crate) fn speech_status_string() -> String {
     format!("Rate:{rate:+}  Vol:{volume}%  Pitch:{pitch:+}")
 }
 
+// -----------------------------------------------------------------------
+// Flat cross-engine voice list — for PreferencesDialog's Speech page
+// -----------------------------------------------------------------------
+
+/// All voices across every installed engine, as `(display name, id)`
+/// pairs — direct port of C#'s `SpeechManager.GetVoices()`, which
+/// `PreferencesDialog.PopulateVoices` uses to fill its single flat Voice
+/// combo (as opposed to `SpeechSettingsDialog`'s richer per-engine tree).
+/// `id` is whatever `prefs.speech_voice` must hold for that engine to
+/// find the voice again — a real SAPI5 token id (`ensure_sapi_voice`'s
+/// `set_voice_by_id`), a WinRT display name (`speak_async_winrt`'s
+/// `voice_name` lookup), or a Kokoro voice id
+/// (`NeuralEngine::synthesize`'s `voice_ids().contains(id)` check).
+///
+/// Real gap closed here (user-reported): this combo existed in the
+/// Preferences dialog (`PREF_ID_SPEECH_VOICE`) but was never populated at
+/// all — no `CB_ADDSTRING` call anywhere, so it always showed empty
+/// regardless of which engine was selected.
+///
+/// Piper and Supertonic each expose only their single bundled default
+/// voice here (`speech_manager::NeuralEngine::synthesize` hardcodes one
+/// fixed model path for both, unlike C#'s `PiperEngine.GetVoices()`,
+/// which scans `speech\piper\voices` for however many `.onnx` files are
+/// present — multi-voice Piper discovery isn't ported yet, so only the
+/// one bundled voice can show up here).
+pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+
+    if let Ok(voices) = crate::sapi5::list_voices() {
+        for v in voices {
+            out.push((v.name, v.id));
+        }
+    }
+
+    if crate::winrt_tts::is_available() {
+        if let Ok(voices) = crate::winrt_tts::list_voices() {
+            for v in voices {
+                out.push((v.name.clone(), v.name));
+            }
+        }
+    }
+
+    if let Ok(app_paths) = crate::app_paths_for_dialogs() {
+        let speech_dir = app_paths.home_directory.join("speech");
+
+        // Kokoro — same English-only filter/sort as
+        // `dialogs::speech_settings::populate_voices`'s tree branch.
+        let kokoro_model = speech_dir.join("kokoro").join("kokoro-v1.0.onnx");
+        let kokoro_voices = speech_dir.join("kokoro").join("voices-v1.0.bin");
+        if kokoro_model.exists() {
+            if let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&kokoro_voices) {
+                let mut ids: Vec<&str> = pack
+                    .voice_ids()
+                    .into_iter()
+                    .filter(|id| matches!(&id[..id.len().min(2)], "af" | "am" | "bf" | "bm"))
+                    .collect();
+                ids.sort_unstable();
+                for id in ids {
+                    out.push((format!("{id} (Kokoro)"), id.to_string()));
+                }
+            }
+        }
+
+        // Piper — single bundled voice only, see doc comment above.
+        let piper_onnx = speech_dir
+            .join("piper")
+            .join("voices")
+            .join("en_US-lessac-high.onnx");
+        if piper_onnx.exists() {
+            out.push(("Lessac (Piper)".to_string(), "en_US-lessac-high".to_string()));
+        }
+
+        // Supertonic — single bundled voice, see doc comment above.
+        let supertonic_ready = speech_dir
+            .join("supertonic")
+            .read_dir()
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false);
+        if supertonic_ready {
+            out.push(("Default (Supertonic)".to_string(), "default".to_string()));
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod styled_blocks_tests {
     use super::*;

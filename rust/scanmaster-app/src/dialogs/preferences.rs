@@ -91,6 +91,17 @@ pub(crate) const PREF_ID_SPEECH_VOICE: i32 = 4493;
 pub(crate) const PREF_ID_SPEECH_RATE: i32 = 4494;
 pub(crate) const PREF_ID_SPEECH_VOLUME: i32 = 4495;
 pub(crate) const PREF_ID_SPEECH_READ_ON_MOVE: i32 = 4496;
+// Highlighting group, ported from C#'s `PreferencesDialog.BuildSpeechPage`
+// ("Highlighting" section) — was entirely missing from this page, both the
+// controls and the `prefs.speech_highlight_*`/`prefs.speech_track_insertion`
+// load/save wiring.
+pub(crate) const PREF_ID_SPEECH_HL_WORD: i32 = 4497;
+pub(crate) const PREF_ID_SPEECH_HL_WORD_COLOUR: i32 = 4498;
+pub(crate) const PREF_ID_SPEECH_HL_SENTENCE: i32 = 4499;
+pub(crate) const PREF_ID_SPEECH_HL_SENTENCE_COLOUR: i32 = 4500;
+pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH: i32 = 4501;
+pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR: i32 = 4502;
+pub(crate) const PREF_ID_SPEECH_TRACK_INSERTION: i32 = 4503;
 
 // Keyboard page (4500 block)
 pub(crate) const PREF_ID_KB_PROFILE: i32 = 4501;
@@ -155,7 +166,11 @@ const PAGE_IDS: &[&[i32]] = &[
       4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF],
     // Speech
     &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
-      4739, PREF_ID_SPEECH_VOLUME, PREF_ID_SPEECH_READ_ON_MOVE],
+      4739, PREF_ID_SPEECH_VOLUME, PREF_ID_SPEECH_READ_ON_MOVE, 4900,
+      PREF_ID_SPEECH_HL_WORD, PREF_ID_SPEECH_HL_WORD_COLOUR,
+      PREF_ID_SPEECH_HL_SENTENCE, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
+      PREF_ID_SPEECH_HL_PARAGRAPH, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
+      PREF_ID_SPEECH_TRACK_INSERTION],
     // Effect Presets
     &[4740, 4741, PREF_ID_EFFECT_TYPE, 4742, PREF_ID_EFFECT_NAME],
     // Keyboard
@@ -457,6 +472,17 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
     framework::control(hwnd, instance, &button_class, "&Read on caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
 
+    // Highlighting group — ported from C#'s "Highlighting" section (real
+    // gap: this whole group was previously absent from the Rust page).
+    framework::control(hwnd, instance, &static_class, "Highlighting", 0, x, y+210, 200, 18, 4900);
+    framework::control(hwnd, instance, &button_class, "Highlight &word", framework::CHECKBOX_STYLE, x, y+236, 130, 20, PREF_ID_SPEECH_HL_WORD);
+    framework::control(hwnd, instance, &edit_class, "#FFFF00", framework::EDIT_STYLE, x+140, y+234, 70, 22, PREF_ID_SPEECH_HL_WORD_COLOUR);
+    framework::control(hwnd, instance, &button_class, "Highlight &sentence", framework::CHECKBOX_STYLE, x, y+260, 130, 20, PREF_ID_SPEECH_HL_SENTENCE);
+    framework::control(hwnd, instance, &edit_class, "#FFF0A0", framework::EDIT_STYLE, x+140, y+258, 70, 22, PREF_ID_SPEECH_HL_SENTENCE_COLOUR);
+    framework::control(hwnd, instance, &button_class, "Highlight &paragraph", framework::CHECKBOX_STYLE, x, y+284, 130, 20, PREF_ID_SPEECH_HL_PARAGRAPH);
+    framework::control(hwnd, instance, &edit_class, "#E8F4FF", framework::EDIT_STYLE, x+140, y+282, 70, 22, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR);
+    framework::control(hwnd, instance, &button_class, "&Track insertion pointer with speech", framework::CHECKBOX_STYLE, x, y+308, 260, 20, PREF_ID_SPEECH_TRACK_INSERTION);
+
     // ── Effect Presets page ──
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "Effect Presets", 0, x, y, 200, 18, 4740);
@@ -538,6 +564,70 @@ fn populate_combo(combo: HWND, items: &[&str]) {
     }
 }
 
+thread_local! {
+    /// Parallel to `PREF_ID_SPEECH_VOICE`'s items (index-for-index) - the
+    /// real id each row needs `prefs.speech_voice` to hold (SAPI5 token,
+    /// WinRT display name, Kokoro voice id - see `speech_manager::
+    /// all_voices_flat`'s own doc comment). NOT recovered by parsing the
+    /// visible combo text (`language_packs::code_from_combo_label`'s
+    /// "last parenthesized group" convention, used elsewhere in this
+    /// file): real WinRT neural voice display names routinely contain
+    /// their OWN parens (e.g. "Microsoft Aria Online (Natural)"), and
+    /// since a WinRT voice's id here just IS its display name, wrapping
+    /// it as `combo_label(id, name)` produced strings like `"X (Natural)
+    /// (X (Natural))"` where the last paren pair captures a fragment, not
+    /// the real id - silently resolving to the wrong voice. An index
+    /// lookup sidesteps this regardless of what the display text
+    /// contains.
+    static PREF_VOICE_IDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fills `PREF_ID_SPEECH_VOICE` with every voice across every installed
+/// engine — real gap closed here (user-reported: "the voice combobox is
+/// not populating with voices for the current engine"): the control was
+/// created but nothing ever called `CB_ADDSTRING` on it.
+fn populate_voice_combo(hwnd: HWND) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_RESETCONTENT};
+        let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_SPEECH_VOICE) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        PREF_VOICE_IDS.with(|c| c.borrow_mut().clear());
+        for (name, id) in crate::speech_manager::all_voices_flat() {
+            let wide = framework::to_wide(&name);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            PREF_VOICE_IDS.with(|c| c.borrow_mut().push(id));
+        }
+    }
+}
+
+/// Selects the combo row whose real id (per `PREF_VOICE_IDS`) matches
+/// `id`, or leaves the current selection alone if nothing matches (e.g. a
+/// saved voice that's no longer installed) - same "leave as-is" fallback
+/// `set_combo_sel_by_code`/`set_combo_sel_by_text` already use elsewhere
+/// in this file.
+fn set_voice_combo_sel_by_id(hwnd: HWND, id: &str) {
+    if id.is_empty() { return; }
+    let Some(index) = PREF_VOICE_IDS.with(|c| c.borrow().iter().position(|v| v == id)) else { return };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_SPEECH_VOICE) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(index)), Some(LPARAM(0)));
+        }
+    }
+}
+
+/// Real id (per `PREF_VOICE_IDS`) for whichever row is currently
+/// selected in `PREF_ID_SPEECH_VOICE`, or `None` if nothing's selected.
+fn selected_voice_id(hwnd: HWND) -> Option<String> {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
+        let combo = GetDlgItem(Some(hwnd), PREF_ID_SPEECH_VOICE).ok()?;
+        let sel = SendMessageW(combo, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0;
+        if sel < 0 { return None; }
+        PREF_VOICE_IDS.with(|c| c.borrow().get(sel as usize).cloned())
+    }
+}
+
 fn show_page(hwnd: HWND, page_idx: usize) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, ShowWindow, SW_HIDE, SW_SHOW};
@@ -606,9 +696,18 @@ fn load_all_settings(hwnd: HWND) {
     // Speech
     set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_ENGINE, &db.get_setting("prefs.speech_engine").unwrap_or_else(|| "sapi5".to_string()));
     set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_CHUNK, &db.get_setting("prefs.speech_chunk_granularity").unwrap_or_else(|| "sentence".to_string()));
+    populate_voice_combo(hwnd);
+    set_voice_combo_sel_by_id(hwnd, &db.get_setting("prefs.speech_voice").unwrap_or_default());
     set_text(hwnd, PREF_ID_SPEECH_RATE, &db.get_setting_int("prefs.speech_rate", 0).to_string());
     set_text(hwnd, PREF_ID_SPEECH_VOLUME, &db.get_setting_int("prefs.speech_volume", 100).to_string());
     set_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE, db.get_setting_bool("prefs.speech_read_on_move", false));
+    set_check(hwnd, PREF_ID_SPEECH_HL_WORD, db.get_setting_bool("prefs.speech_highlight_word", true));
+    set_text(hwnd, PREF_ID_SPEECH_HL_WORD_COLOUR, &db.get_setting("prefs.speech_highlight_word_colour").unwrap_or_else(|| "#FFFF00".to_string()));
+    set_check(hwnd, PREF_ID_SPEECH_HL_SENTENCE, db.get_setting_bool("prefs.speech_highlight_sentence", false));
+    set_text(hwnd, PREF_ID_SPEECH_HL_SENTENCE_COLOUR, &db.get_setting("prefs.speech_highlight_sentence_colour").unwrap_or_else(|| "#FFF0A0".to_string()));
+    set_check(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH, db.get_setting_bool("prefs.speech_highlight_paragraph", false));
+    set_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR, &db.get_setting("prefs.speech_highlight_paragraph_colour").unwrap_or_else(|| "#E8F4FF".to_string()));
+    set_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION, db.get_setting_bool("prefs.speech_track_insertion", true));
     // Autocorrect
     set_check(hwnd, PREF_ID_AC_ENABLED, db.get_setting_bool("prefs.autocorrect_enabled", false));
     set_check(hwnd, PREF_ID_AC_ON_SPACE, db.get_setting_bool("prefs.autocorrect_on_space", false));
@@ -680,9 +779,20 @@ fn save_all_settings(hwnd: HWND) {
     // Speech
     let _ = db.set_setting("prefs.speech_engine", &get_combo_text(hwnd, PREF_ID_SPEECH_ENGINE).to_lowercase());
     let _ = db.set_setting("prefs.speech_chunk_granularity", &get_combo_text(hwnd, PREF_ID_SPEECH_CHUNK).to_lowercase());
+    if let Some(voice_id) = selected_voice_id(hwnd) {
+        let _ = db.set_setting("prefs.speech_voice", &voice_id);
+        crate::apply_saved_speech_voice_to_live_instance(&voice_id);
+    }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_RATE).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_rate", v); }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_VOLUME).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_volume", v); }
     let _ = db.set_setting_bool("prefs.speech_read_on_move", get_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE));
+    let _ = db.set_setting_bool("prefs.speech_highlight_word", get_check(hwnd, PREF_ID_SPEECH_HL_WORD));
+    let _ = db.set_setting("prefs.speech_highlight_word_colour", get_text(hwnd, PREF_ID_SPEECH_HL_WORD_COLOUR).trim());
+    let _ = db.set_setting_bool("prefs.speech_highlight_sentence", get_check(hwnd, PREF_ID_SPEECH_HL_SENTENCE));
+    let _ = db.set_setting("prefs.speech_highlight_sentence_colour", get_text(hwnd, PREF_ID_SPEECH_HL_SENTENCE_COLOUR).trim());
+    let _ = db.set_setting_bool("prefs.speech_highlight_paragraph", get_check(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH));
+    let _ = db.set_setting("prefs.speech_highlight_paragraph_colour", get_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR).trim());
+    let _ = db.set_setting_bool("prefs.speech_track_insertion", get_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION));
     // Autocorrect
     let _ = db.set_setting_bool("prefs.autocorrect_enabled", get_check(hwnd, PREF_ID_AC_ENABLED));
     let _ = db.set_setting_bool("prefs.autocorrect_on_space", get_check(hwnd, PREF_ID_AC_ON_SPACE));
@@ -860,10 +970,37 @@ fn get_combo_sel(hwnd: HWND, id: i32) -> usize {
         if let Ok(c) = GetDlgItem(Some(hwnd), id) { return SendMessageW(c, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as usize; } }
     0
 }
+/// Real bug fixed here (found live, via a genuine crash-dump analysis of
+/// a `FAST_FAIL_FATAL_APP_EXIT`/`c0000409` "stack buffer overrun"
+/// security-check failure): every `CB_GETLBTEXT` read in this file used a
+/// fixed `[0u16; 128]` stack buffer with no `CB_GETLBTEXTLEN` check first
+/// - `CB_GETLBTEXT` writes the FULL string into whatever buffer it's
+/// given regardless of the buffer's actual size, so any combo item text
+/// longer than 128 UTF-16 units (easily reached by real WinRT neural
+/// voice display names, e.g. once doubled into the Speech-page voice
+/// combo's `"name (id)"` label - see `speech_manager::all_voices_flat`)
+/// silently smashed the stack past the buffer's end. Windows' own /GS
+/// cookie caught it as a fatal security-check failure rather than letting
+/// it corrupt memory silently, which is a real crash either way. Fixed by
+/// sizing the buffer from a real `CB_GETLBTEXTLEN` query first, same
+/// pattern this module already uses correctly elsewhere (e.g.
+/// `set_elem_voice_combo_selection` doesn't apply here, that's
+/// `speech_settings.rs` - but the fix is the same shape).
+fn combo_item_text(combo: HWND, index: usize) -> String {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETLBTEXT, CB_GETLBTEXTLEN};
+        let len = SendMessageW(combo, CB_GETLBTEXTLEN, Some(WPARAM(index)), Some(LPARAM(0))).0;
+        if len < 0 { return String::new(); }
+        let mut buf = vec![0u16; len as usize + 1];
+        let written = SendMessageW(combo, CB_GETLBTEXT, Some(WPARAM(index)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+}
+
 fn get_combo_text(hwnd: HWND, id: i32) -> String {
-    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL, CB_GETLBTEXT};
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCURSEL};
         if let Ok(c) = GetDlgItem(Some(hwnd), id) { let sel = SendMessageW(c, CB_GETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
-            if sel >= 0 { let mut buf = [0u16; 128]; let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(sel as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize; return String::from_utf16_lossy(&buf[..len]); } } }
+            if sel >= 0 { return combo_item_text(c, sel as usize); } } }
     String::new()
 }
 /// Real per-engine OCR-language list, replacing what used to be the same
@@ -903,13 +1040,11 @@ fn ocr_engine_label_for_lang_lookup(hwnd: HWND, engine_combo_id: i32) -> &'stati
 /// item text, not just the code portion.
 fn set_combo_sel_by_code(hwnd: HWND, id: i32, code: &str) {
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_GETLBTEXT, CB_SETCURSEL};
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_SETCURSEL};
         let Ok(c) = GetDlgItem(Some(hwnd), id) else { return };
         let count = SendMessageW(c, CB_GETCOUNT, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
         for i in 0..count {
-            let mut buf = [0u16; 128];
-            let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(i as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
-            let item = String::from_utf16_lossy(&buf[..len]);
+            let item = combo_item_text(c, i as usize);
             if crate::language_packs::code_from_combo_label(&item).eq_ignore_ascii_case(code) {
                 let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(i as usize)), Some(LPARAM(0)));
                 return;
@@ -919,10 +1054,9 @@ fn set_combo_sel_by_code(hwnd: HWND, id: i32, code: &str) {
 }
 
 fn set_combo_sel_by_text(hwnd: HWND, id: i32, text: &str) {
-    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_GETLBTEXT, CB_SETCURSEL};
+    unsafe { use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT, CB_SETCURSEL};
         if let Ok(c) = GetDlgItem(Some(hwnd), id) { let count = SendMessageW(c, CB_GETCOUNT, Some(WPARAM(0)), Some(LPARAM(0))).0 as i32;
-            for i in 0..count { let mut buf = [0u16; 128]; let len = SendMessageW(c, CB_GETLBTEXT, Some(WPARAM(i as usize)), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
-                let item = String::from_utf16_lossy(&buf[..len]);
+            for i in 0..count { let item = combo_item_text(c, i as usize);
                 if item.eq_ignore_ascii_case(text) { let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(i as usize)), Some(LPARAM(0))); return; } } } }
 }
 fn get_list_sel(hwnd: HWND, id: i32) -> i32 {
