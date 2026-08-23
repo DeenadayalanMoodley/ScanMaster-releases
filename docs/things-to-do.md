@@ -5841,3 +5841,69 @@ rather than claimed fixed.
 `cargo build`/`cargo test --workspace` clean throughout (157 passed/2
 ignored in scanmaster-app, 192 in scanmaster-core, all other crates
 green) both for the attempted pump fix and for the revert.
+
+## Round 19 - Page-at-a-time chunked loading tried and also reverted (2026-08-23)
+
+User, after Round 18's plain-language explanation, asked directly:
+"can we render the book in small chunks and load the rest in the
+background?" - a real, well-motivated request given Round 18's own
+finding that a mid-block message pump made crashes worse, not better.
+
+Implemented the safer version of that idea: `RichEditBridge::
+start_incremental_load` loaded exactly ONE page synchronously, then
+armed a real `SetTimer` (10ms - `USER_TIMER_MINIMUM`, the real floor
+Windows enforces) to load one more page per `WM_TIMER` tick, handled in
+`main.rs`'s existing `richedit_subclass_proc` (resolved per-hwnd via
+`RICHEDIT_BY_HWND`, so multiple tabs could each have their own load in
+flight without interfering). `begin_bulk_load`'s redraw/undo/event
+suspension stayed active across the WHOLE incremental operation (not
+toggled per page), so unlike the reverted Round 18 pump, nothing was
+ever mid-`ITextRange`-call when the message loop got control back
+between pages - genuinely different in kind, not just degree, from the
+reverted attempt.
+
+**Also reverted, after live measurement**: stress-tested the exact same
+repro file 10 times with this change in place - 5 of 10 crashed, a real
+regression against the plain `EM_SETUNDOLIMIT`-only fix's clean runs
+(0 of 6, 5 of 5, 6 of 6 in earlier rounds' testing). A crash-dump
+analysis of one failure (same `cdb.exe !analyze -v` technique as Rounds
+17-18) showed a NEW, more severe signature this round hadn't seen
+before: an EXECUTE-class access violation inside `msftedit!CDefaultDpi`
+- an attempt to run code at a non-executable address, consistent with
+real memory corruption, not just a null-pointer read. The crash stack
+went through the perfectly ordinary top-level `IsDialogMessageW`/
+`DispatchMessageWorker` path, not through this round's own `WM_TIMER`
+handler - meaning even yielding ONLY at clean page boundaries (never
+mid-edit) still left enough of a window for something to corrupt
+`msftedit.dll`'s internal state during a large multi-page load whenever
+the real message loop got to run between chunks at all.
+
+Reverted in full (both files, verified via `git status`/`git diff`
+showing only these two touched before discarding); re-verified the
+revert alone restores the clean state: 4 of 4 further consecutive opens,
+no crashes.
+
+**Real, honest status, unchanged in substance from Round 18 but now with
+much stronger evidence behind it**: the ONLY configuration that has
+shown reliably zero crashes across every stress test this session is
+the fully synchronous load (Round 17's `EM_SETUNDOLIMIT` fix, nothing
+else touching `load_pages`). Both attempts at letting anything else run
+during a load - a mid-block pump (Round 18) and page-boundary chunked
+loading with a real timer (this round) - measurably increased crash
+risk instead of only fixing the freeze, worse each time real crash-dump
+evidence was gathered rather than just reasoned about. This now reads
+less like "this specific technique was wrong" and more like a genuine,
+narrower constraint: this document, loaded through this RichEdit
+control, appears to tolerate large synchronous bulk edits fine, but
+NOT the real Win32 message loop regaining control partway through one -
+regardless of how carefully the resumption point is chosen. A real fix
+would need to either avoid triggering this msftedit.dll behavior
+entirely (an approach not yet identified) or accept the freeze as a
+real, current limitation rather than trade it for an intermittent
+crash - which is the call made here for now: stopped after this second
+live-measured regression rather than attempting a third variant without
+first understanding why msftedit.dll's own internal state is sensitive
+to this in the first place.
+
+`cargo build`/`cargo test --workspace` clean throughout for both the
+attempted chunked-load implementation and the revert.
