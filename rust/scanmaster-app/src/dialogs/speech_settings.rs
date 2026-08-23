@@ -138,7 +138,21 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     // inside it overwrites the sliders again).
     load_profiles(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
-    framework::focus_first_control(hwnd);
+    // Real gap closed here (user-reported): C#'s dialog explicitly focuses
+    // `VoiceTree` on load (`OnLoaded`'s `Dispatcher.BeginInvoke(() =>
+    // VoiceTree.Focus())`), so a screen-reader user lands directly on the
+    // voice list - the single most important control in this dialog.
+    // `focus_first_control` here would instead land on whatever happens to
+    // be first in tab order, which is not guaranteed to be the tree.
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(tree) = GetDlgItem(Some(hwnd), SS_ID_VOICE_TREE) {
+            let _ = SetFocus(Some(tree));
+        } else {
+            framework::focus_first_control(hwnd);
+        }
+    }
 }
 
 pub(crate) fn route_speech_settings_is_dialog_message(msg: &MSG) -> bool {
@@ -485,6 +499,23 @@ fn sapi5_language_group(language: &str) -> String {
     }
 }
 
+/// Same purpose as `sapi5_language_group` (a real English display name
+/// for a tree grouping node), for WinRT's `Windows.Media.SpeechSynthesis`
+/// voices - these report their language as a BCP-47 tag directly (e.g.
+/// `"en-US"`, via `SpeechSynthesizer::AllVoices`'s `Language` property),
+/// not SAPI5's hex-LCID registry attribute, so `GetLocaleInfoEx` can be
+/// called directly on it without the LCID lookup step SAPI5 needs first.
+fn bcp47_language_group(bcp47: &str) -> String {
+    unsafe {
+        use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SENGLISHLANGUAGENAME};
+        let wide = framework::to_wide(bcp47);
+        let mut buf = [0u16; 100];
+        let n = GetLocaleInfoEx(windows::core::PCWSTR(wide.as_ptr()), LOCALE_SENGLISHLANGUAGENAME, Some(&mut buf));
+        if n <= 1 { return bcp47.to_string(); }
+        String::from_utf16_lossy(&buf[..(n as usize - 1)])
+    }
+}
+
 /// Real bug fixed here (user-reported: selecting "Microsoft Andrew" and
 /// having it silently keep speaking as "Microsoft David" instead):
 /// `TVN_SELCHANGEDW`'s handler could only ever read back a tree item's
@@ -655,6 +686,95 @@ fn populate_voices(hwnd: HWND) {
                             VOICE_IDS.with(|c| c.borrow_mut().push(("kokoro".to_string(), voice_id.to_string())));
                         }
                     }
+                }
+            }
+        }
+
+        // WinRT, Piper, Supertonic — real gap closed here (user-reported:
+        // "we need to see all the voices that is in the speech settings
+        // dialog"). All three engines were fully working end-to-end via
+        // `speech_manager`'s dispatch, but this tree only ever listed
+        // SAPI5 and Kokoro - there was no way to browse or pick a WinRT/
+        // Piper/Supertonic voice except by already knowing its exact
+        // name/id from elsewhere. Piper and Supertonic in particular were
+        // ALSO only ever synthesizing with a single hardcoded voice
+        // regardless of selection until `speech_manager::NeuralEngine::
+        // synthesize`'s own real-discovery fix (see `piper_voice_ids`/
+        // `supertonic_voice_ids`'s doc comments) - this tree now reflects
+        // exactly what synthesis can actually use.
+        if let Ok(app_paths) = crate::app_paths_for_dialogs() {
+            let speech_dir = app_paths.home_directory.join("speech");
+
+            // WinRT — grouped by language, same shape as the SAPI5 branch.
+            if crate::winrt_tts::is_available() {
+                if let Ok(voices) = crate::winrt_tts::list_voices() {
+                    if !voices.is_empty() {
+                        let mut engine_name = framework::to_wide("WinRT");
+                        let mut item = TVINSERTSTRUCTW::default();
+                        item.hParent = HTREEITEM(0);
+                        item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                        item.Anonymous.item.pszText = windows::core::PWSTR(engine_name.as_mut_ptr());
+                        item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
+                        let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
+
+                        let mut by_language: std::collections::BTreeMap<String, Vec<&scanmaster_core::speech::VoiceInfo>> = std::collections::BTreeMap::new();
+                        for voice in voices.iter() {
+                            by_language.entry(bcp47_language_group(&voice.language)).or_default().push(voice);
+                        }
+
+                        for (language, mut lang_voices) in by_language {
+                            lang_voices.sort_by(|a, b| a.name.cmp(&b.name));
+                            let mut lang_name = framework::to_wide(&language);
+                            let mut lang_item = TVINSERTSTRUCTW::default();
+                            lang_item.hParent = HTREEITEM(eng_handle as isize);
+                            lang_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                            lang_item.Anonymous.item.pszText = windows::core::PWSTR(lang_name.as_mut_ptr());
+                            lang_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
+                            let lang_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&lang_item as *const _ as isize))).0;
+
+                            for voice in lang_voices {
+                                let index = VOICE_IDS.with(|c| c.borrow().len());
+                                let mut name_w = framework::to_wide(&voice.name);
+                                let mut voice_item = TVINSERTSTRUCTW::default();
+                                voice_item.hParent = HTREEITEM(lang_handle as isize);
+                                voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                                voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
+                                voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
+                                let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
+                                VOICE_IDS.with(|c| c.borrow_mut().push(("winrt".to_string(), voice.name.clone())));
+                                ALL_VOICES.with(|c| c.borrow_mut().push((voice.name.clone(), voice.name.clone())));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Piper and Supertonic — flat lists (no language grouping;
+            // every voice either engine currently offers is English).
+            for (engine_key, engine_label, ids) in [
+                ("piper", "Piper", crate::speech_manager::piper_voice_ids(&speech_dir)),
+                ("supertonic", "Supertonic", crate::speech_manager::supertonic_voice_ids(&speech_dir)),
+            ] {
+                if ids.is_empty() { continue; }
+                let mut engine_name = framework::to_wide(engine_label);
+                let mut item = TVINSERTSTRUCTW::default();
+                item.hParent = HTREEITEM(0);
+                item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                item.Anonymous.item.pszText = windows::core::PWSTR(engine_name.as_mut_ptr());
+                item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
+                let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
+
+                for voice_id in ids {
+                    let index = VOICE_IDS.with(|c| c.borrow().len());
+                    let mut name_w = framework::to_wide(&voice_id);
+                    let mut voice_item = TVINSERTSTRUCTW::default();
+                    voice_item.hParent = HTREEITEM(eng_handle as isize);
+                    voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                    voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
+                    voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
+                    let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
+                    VOICE_IDS.with(|c| c.borrow_mut().push((engine_key.to_string(), voice_id.clone())));
+                    ALL_VOICES.with(|c| c.borrow_mut().push((voice_id.clone(), voice_id)));
                 }
             }
         }

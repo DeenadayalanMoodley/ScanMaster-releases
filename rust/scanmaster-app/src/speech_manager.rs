@@ -428,6 +428,43 @@ fn speak_async_neural(text: &str, engine: NeuralEngine) {
     });
 }
 
+/// Discovers Piper voice ids present on disk under
+/// `<speech_dir>/piper/voices/*.onnx` — direct port of C#'s
+/// `PiperEngine.GetVoices()`'s directory scan. The base Piper addon ships
+/// one starter voice, but `scanmaster_core::addon_catalog::
+/// build_piper_voice` already lets the Plugin Manager download ~28 more
+/// into this same folder — previously never read back here, so only the
+/// one hardcoded starter voice could ever be selected regardless of what
+/// had actually been downloaded.
+pub(crate) fn piper_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
+    voice_ids_in_dir(&speech_dir.join("piper").join("voices"), "onnx")
+}
+
+/// Discovers Supertonic voice-style ids present on disk under
+/// `<speech_dir>/supertonic/voice_styles/*.json` — direct port of C#'s
+/// `SupertonicEngine.GetVoices()`'s directory scan.
+/// `scanmaster_core::addon_catalog::build_supertonic` already bundles 9
+/// style files (M1-M5, F1-F4) into this exact folder; synthesis
+/// previously never read them, always using a hardcoded empty `"{}"`
+/// style regardless of what voice was selected.
+pub(crate) fn supertonic_voice_ids(speech_dir: &std::path::Path) -> Vec<String> {
+    voice_ids_in_dir(&speech_dir.join("supertonic").join("voice_styles"), "json")
+}
+
+fn voice_ids_in_dir(dir: &std::path::Path, extension: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new(); };
+    let mut ids: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) != Some(extension) { return None; }
+            path.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
 #[derive(Debug, Clone, Copy)]
 enum NeuralEngine {
     Piper,
@@ -466,12 +503,19 @@ impl NeuralEngine {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             NeuralEngine::Piper => {
-                let model_dir = std::path::Path::new(home_dir).join("speech").join("piper");
-                let onnx = model_dir.join("voices").join("en_US-lessac-high.onnx");
-                let json = model_dir.join("voices").join("en_US-lessac-high.onnx.json");
-                if !onnx.exists() {
+                let speech_dir = std::path::Path::new(home_dir).join("speech");
+                let model_dir = speech_dir.join("piper");
+                let available = piper_voice_ids(&speech_dir);
+                let resolved_id = voice_id
+                    .filter(|id| available.iter().any(|a| a == id))
+                    .map(str::to_string)
+                    .or_else(|| available.iter().find(|a| a.as_str() == "en_US-lessac-high").cloned())
+                    .or_else(|| available.first().cloned());
+                let Some(resolved_id) = resolved_id else {
                     return Err("Piper voice model not found. Download via Plugin Manager.".into());
-                }
+                };
+                let onnx = model_dir.join("voices").join(format!("{resolved_id}.onnx"));
+                let json = model_dir.join("voices").join(format!("{resolved_id}.onnx.json"));
                 let mut inference = crate::piper_inference::PiperInference::load(&onnx, &json)?;
                 let dll_path = model_dir.join("libespeak-ng.dll");
                 let data_root = model_dir.join("espeak-ng-data");
@@ -519,13 +563,32 @@ impl NeuralEngine {
                 Ok((pcm, 24000)) // Kokoro uses 24kHz
             }
             NeuralEngine::Supertonic => {
-                let model_dir = std::path::Path::new(home_dir).join("speech").join("supertonic");
-                if !model_dir.exists() {
+                // Real bug fixed here (found while wiring real voice-style
+                // selection through): `SupertonicInference::load` reads
+                // `tts.json`/`unicode_indexer.json`/the 4 `.onnx` models
+                // directly out of whatever directory it's given, but
+                // `scanmaster_core::addon_catalog::build_supertonic`
+                // actually downloads them into an `onnx/` subfolder (to
+                // match `SupertonicEngine.cs`'s own `ModelsRoot/onnx`
+                // layout) - this was pointed at `speech/supertonic`
+                // itself, one level too high, so a real Supertonic
+                // download could never actually be found.
+                let speech_dir = std::path::Path::new(home_dir).join("speech");
+                let onnx_dir = speech_dir.join("supertonic").join("onnx");
+                if !onnx_dir.join("tts.json").exists() {
                     return Err("Supertonic model not found. Download via Plugin Manager.".into());
                 }
-                let mut inference = crate::supertonic_inference::SupertonicInference::load(&model_dir)?;
-                let style_json = "{}"; // default style
-                let style = crate::supertonic_inference::SupertonicInference::load_style(style_json)?;
+                let mut inference = crate::supertonic_inference::SupertonicInference::load(&onnx_dir)?;
+                let styles_dir = speech_dir.join("supertonic").join("voice_styles");
+                let available = supertonic_voice_ids(&speech_dir);
+                let resolved_id = voice_id
+                    .filter(|id| available.iter().any(|a| a == id))
+                    .map(str::to_string)
+                    .or_else(|| available.first().cloned());
+                let style_json = resolved_id
+                    .and_then(|id| std::fs::read_to_string(styles_dir.join(format!("{id}.json"))).ok())
+                    .unwrap_or_else(|| "{}".to_string());
+                let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
                 let (pcm, _duration) = inference.synthesize(text, "en", &style, 8, speed, 0.3)?;
                 Ok((pcm, inference.sample_rate() as u32))
             }
@@ -986,12 +1049,12 @@ pub(crate) fn speech_status_string() -> String {
 /// all — no `CB_ADDSTRING` call anywhere, so it always showed empty
 /// regardless of which engine was selected.
 ///
-/// Piper and Supertonic each expose only their single bundled default
-/// voice here (`speech_manager::NeuralEngine::synthesize` hardcodes one
-/// fixed model path for both, unlike C#'s `PiperEngine.GetVoices()`,
-/// which scans `speech\piper\voices` for however many `.onnx` files are
-/// present — multi-voice Piper discovery isn't ported yet, so only the
-/// one bundled voice can show up here).
+/// Piper and Supertonic each list every voice actually present on disk
+/// (`piper_voice_ids`/`supertonic_voice_ids`), matching whatever the
+/// Plugin Manager has downloaded beyond the one bundled starter voice —
+/// real gap closed here (user-reported: "we need to see all the voices
+/// that is in the speech settings dialog"), see those functions' own doc
+/// comments for what was wrong before.
 pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
     let mut out = Vec::new();
 
@@ -1030,27 +1093,58 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
             }
         }
 
-        // Piper — single bundled voice only, see doc comment above.
-        let piper_onnx = speech_dir
-            .join("piper")
-            .join("voices")
-            .join("en_US-lessac-high.onnx");
-        if piper_onnx.exists() {
-            out.push(("Lessac (Piper)".to_string(), "en_US-lessac-high".to_string()));
+        // Piper — every voice actually present on disk, not just the one
+        // starter voice (see `piper_voice_ids`'s own doc comment).
+        for id in piper_voice_ids(&speech_dir) {
+            out.push((format!("{id} (Piper)"), id));
         }
 
-        // Supertonic — single bundled voice, see doc comment above.
-        let supertonic_ready = speech_dir
-            .join("supertonic")
-            .read_dir()
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false);
-        if supertonic_ready {
-            out.push(("Default (Supertonic)".to_string(), "default".to_string()));
+        // Supertonic — every voice style actually present on disk, not
+        // just a single hardcoded default (see `supertonic_voice_ids`'s
+        // own doc comment).
+        for id in supertonic_voice_ids(&speech_dir) {
+            out.push((format!("{id} (Supertonic)"), id));
         }
     }
 
     out
+}
+
+#[cfg(test)]
+mod voice_discovery_tests {
+    use super::*;
+
+    #[test]
+    fn piper_voice_ids_lists_every_onnx_file_present_sorted() {
+        let dir = std::env::temp_dir().join(format!("sm_piper_test_{}", std::process::id()));
+        let voices_dir = dir.join("piper").join("voices");
+        std::fs::create_dir_all(&voices_dir).unwrap();
+        for name in ["en_US-ryan-high.onnx", "en_US-amy-low.onnx", "en_US-amy-low.onnx.json"] {
+            std::fs::write(voices_dir.join(name), b"").unwrap();
+        }
+        let ids = piper_voice_ids(&dir);
+        assert_eq!(ids, vec!["en_US-amy-low".to_string(), "en_US-ryan-high".to_string()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn supertonic_voice_ids_lists_every_style_json_present_sorted() {
+        let dir = std::env::temp_dir().join(format!("sm_supertonic_test_{}", std::process::id()));
+        let styles_dir = dir.join("supertonic").join("voice_styles");
+        std::fs::create_dir_all(&styles_dir).unwrap();
+        for name in ["M1.json", "F1.json", "M2.json"] {
+            std::fs::write(styles_dir.join(name), b"{}").unwrap();
+        }
+        let ids = supertonic_voice_ids(&dir);
+        assert_eq!(ids, vec!["F1".to_string(), "M1".to_string(), "M2".to_string()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn piper_voice_ids_is_empty_when_the_voices_folder_does_not_exist() {
+        let dir = std::env::temp_dir().join(format!("sm_piper_missing_test_{}", std::process::id()));
+        assert!(piper_voice_ids(&dir).is_empty());
+    }
 }
 
 #[cfg(test)]
