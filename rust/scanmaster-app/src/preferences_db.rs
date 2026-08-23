@@ -556,6 +556,70 @@ impl PreferencesDb {
         Ok(())
     }
 
+    // ── Custom styles ────────────────────────────────────────────────
+    //
+    // Real gap closed here (user-reported: "let's do the custom styles
+    // now"): the `styles` table above existed in the schema but nothing
+    // ever read or wrote it - the Styles Manager dialog's "New" button
+    // had no handler at all. Genuinely new relative to C#, not a parity
+    // port: C#'s own custom styles live as part of each document's own
+    // `Dom.Styles` dictionary (round-tripped through the document file,
+    // never the preferences DB) - not viable here, since this Rust
+    // port's live editor is a single continuous RichEdit control whose
+    // real TOM style API (`ITextPara::SetStyle`/`GetStyle`) only
+    // understands a small closed set (Normal + Heading 1-9), with no way
+    // to natively tag a paragraph with an arbitrary style name at all
+    // (confirmed by reading the actual `windows-rs` RichEdit bindings -
+    // `ITextStyleSheet`/`ITextStyle` genuinely don't exist for the
+    // classic `msftedit.dll` control this app uses, unlike the separate,
+    // much larger RichEdit implementation Office/OneNote use
+    // internally). Stored globally instead (available to every
+    // document, not scoped to one) and recognized again on reopen via a
+    // real formatting-fingerprint match - see `richedit_bridge::
+    // get_paragraph_style_ranges_with_custom_styles`'s own doc comment
+    // for that half.
+
+    /// All custom styles, alphabetical by name.
+    pub fn get_custom_styles(&self) -> Result<Vec<scanmaster_core::dom::Style>, String> {
+        let mut stmt = self.conn.prepare("SELECT data FROM styles ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let json = row.map_err(|e| e.to_string())?;
+            if let Ok(style) = serde_json::from_str::<scanmaster_core::dom::Style>(&json) {
+                out.push(style);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_custom_style(&self, name: &str) -> Result<Option<scanmaster_core::dom::Style>, String> {
+        let json: Option<String> = self.conn
+            .query_row("SELECT data FROM styles WHERE name = ?1 COLLATE NOCASE", params![name], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    pub fn upsert_custom_style(&self, style: &scanmaster_core::dom::Style) -> Result<(), String> {
+        let json = serde_json::to_string(style).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO styles (name, data) VALUES (?1, ?2) \
+                 ON CONFLICT(name) DO UPDATE SET data = excluded.data",
+                params![style.name, json],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_custom_style(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM styles WHERE name = ?1 COLLATE NOCASE", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     // ── Effect presets ───────────────────────────────────────────────
 
     pub fn get_effect_presets(&self, effect_type: &str) -> Result<Vec<EffectPreset>, String> {
@@ -882,6 +946,36 @@ mod tests {
             let decoded = base64_decode(&encoded).unwrap();
             assert_eq!(decoded, data, "round-trip failed for {data:?}");
         }
+    }
+
+    #[test]
+    fn custom_styles_round_trip_and_delete_real() {
+        let db = PreferencesDb::open_in_memory().unwrap();
+        assert!(db.get_custom_styles().unwrap().is_empty());
+
+        let mut quote = scanmaster_core::dom::Style { name: "My Quote".to_string(), ..Default::default() };
+        quote.italic = Some(true);
+        quote.font_size = Some(24);
+        db.upsert_custom_style(&quote).unwrap();
+
+        let all = db.get_custom_styles().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "My Quote");
+        assert_eq!(all[0].italic, Some(true));
+        assert_eq!(all[0].font_size, Some(24));
+
+        let fetched = db.get_custom_style("my quote").unwrap(); // case-insensitive lookup
+        assert_eq!(fetched.map(|s| s.name), Some("My Quote".to_string()));
+
+        // Upsert again with a changed property - real UPDATE, not a
+        // second row.
+        quote.italic = Some(false);
+        db.upsert_custom_style(&quote).unwrap();
+        assert_eq!(db.get_custom_styles().unwrap().len(), 1);
+        assert_eq!(db.get_custom_styles().unwrap()[0].italic, Some(false));
+
+        db.delete_custom_style("My Quote").unwrap();
+        assert!(db.get_custom_styles().unwrap().is_empty());
     }
 
     #[test]

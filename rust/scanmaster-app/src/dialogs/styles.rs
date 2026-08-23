@@ -42,7 +42,19 @@ pub(crate) const ST_ID_CLOSE_BTN: i32 = 2;
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    /// Backs `ST_ID_STYLE_LIST` (index-for-index): built-ins first, then
+    /// custom styles from the DB - real gap closed here (user-reported:
+    /// "let's do the custom styles now"), see `preferences_db::
+    /// get_custom_styles`'s own doc comment for why custom styles are
+    /// stored globally rather than per-document. A "New" style not yet
+    /// saved lives here too (added to the list, not yet in the DB) so
+    /// Apply has something to read and persist.
+    static CURRENT_STYLES: std::cell::RefCell<Vec<scanmaster_core::dom::Style>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+
+/// `CB_SELECTSTRING` - missing from the `windows` 0.62 crate's own
+/// bindings (same class of gap as `speech_settings.rs`'s `TBM_GETPOS`).
+const CB_SELECTSTRING: u32 = 0x014D;
 
 pub(crate) fn show_styles_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
@@ -161,8 +173,15 @@ fn create_styles_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 }
 
 fn populate_styles(hwnd: HWND) {
-    // Populate the style list with built-in styles from scanmaster-core
-    let styles = scanmaster_core::builtin_styles::all();
+    // Built-ins, then real custom styles from the DB - previously only
+    // ever the built-in list, so nothing created via "New" could ever
+    // show up again after the dialog was reopened.
+    let mut styles = scanmaster_core::builtin_styles::all();
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        if let Ok(custom) = db.get_custom_styles() {
+            styles.extend(custom);
+        }
+    }
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
         if let Ok(list) = GetDlgItem(Some(hwnd), ST_ID_STYLE_LIST) {
@@ -182,6 +201,56 @@ fn populate_styles(hwnd: HWND) {
                 let _ = SendMessageW(combo, windows::Win32::UI::WindowsAndMessaging::CB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
             }
         }
+    }
+    CURRENT_STYLES.with(|c| *c.borrow_mut() = styles);
+}
+
+fn is_builtin_style_name(name: &str) -> bool {
+    scanmaster_core::builtin_styles::all().iter().any(|s| s.name.eq_ignore_ascii_case(name))
+}
+
+fn select_style_in_list(hwnd: HWND, name: &str) {
+    let index = CURRENT_STYLES.with(|c| c.borrow().iter().position(|s| s.name.eq_ignore_ascii_case(name)));
+    if let Some(index) = index {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_SETCURSEL};
+            if let Ok(list) = GetDlgItem(Some(hwnd), ST_ID_STYLE_LIST) {
+                let _ = SendMessageW(list, LB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(index)), Some(windows::Win32::Foundation::LPARAM(0)));
+            }
+        }
+        load_style_into_editor(hwnd, index);
+    }
+}
+
+/// Loads a style's full properties into every editor field - real gap
+/// closed here (previously selecting a style only ever set the Name box;
+/// every other field - font, size, colour, bold/italic/underline,
+/// alignment, spacing - stayed whatever was last typed, so the dialog
+/// never actually showed what a style WAS).
+fn load_style_into_editor(hwnd: HWND, index: usize) {
+    let Some(style) = CURRENT_STYLES.with(|c| c.borrow().get(index).cloned()) else { return };
+    set_text(hwnd, ST_ID_NAME_BOX, &style.name);
+    select_combo_text(get_dlg(hwnd, ST_ID_BASED_ON_COMBO), style.based_on.as_deref().unwrap_or("(none)"));
+    framework::set_control_text(get_dlg(hwnd, ST_ID_FONT_COMBO), style.font_face.as_deref().unwrap_or(""));
+    set_text(hwnd, ST_ID_SIZE_BOX, &style.font_size.map(|hp| format!("{:.1}", hp as f32 / 2.0)).unwrap_or_default());
+    set_text(hwnd, ST_ID_COLOUR_BOX, style.colour.as_deref().unwrap_or(""));
+    framework::set_checked(get_dlg(hwnd, ST_ID_BOLD), style.bold.unwrap_or(false));
+    framework::set_checked(get_dlg(hwnd, ST_ID_ITALIC), style.italic.unwrap_or(false));
+    framework::set_checked(get_dlg(hwnd, ST_ID_UNDERLINE), style.underline.unwrap_or(false));
+    let align_label = match style.alignment.as_deref() {
+        Some("left") => "Left", Some("center") => "Center", Some("right") => "Right", Some("justify") => "Justify",
+        _ => "(inherited)",
+    };
+    select_combo_text(get_dlg(hwnd, ST_ID_ALIGN_COMBO), align_label);
+    set_text(hwnd, ST_ID_SPACE_BEFORE_BOX, &style.space_before.map(|v| v.to_string()).unwrap_or_default());
+    set_text(hwnd, ST_ID_SPACE_AFTER_BOX, &style.space_after.map(|v| v.to_string()).unwrap_or_default());
+}
+
+fn select_combo_text(combo: HWND, text: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let wide = framework::to_wide(text);
+        let _ = SendMessageW(combo, CB_SELECTSTRING, Some(windows::Win32::Foundation::WPARAM(usize::MAX)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize)));
     }
 }
 
@@ -217,11 +286,19 @@ unsafe extern "system" fn styles_wndproc(
                 ST_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 ST_ID_OK_BTN => { apply_style(hwnd); framework::hide_dialog(hwnd); }
                 ST_ID_APPLY_BTN => { apply_style(hwnd); }
+                ST_ID_NEW_BTN => do_new_style(hwnd),
+                ST_ID_DELETE_BTN => do_delete_style(hwnd),
                 ST_ID_STYLE_LIST if code == 1 /* LBN_SELCHANGE */ => {
-                    // Load the selected style's properties into the editor
-                    let style_name = get_selected_list_text(hwnd, ST_ID_STYLE_LIST);
-                    if !style_name.is_empty() {
-                        set_text(hwnd, ST_ID_NAME_BOX, &style_name);
+                    // Real gap closed here (previously only the Name box
+                    // was populated on selection) - load every field.
+                    unsafe {
+                        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETCURSEL};
+                        if let Ok(list) = GetDlgItem(Some(hwnd), ST_ID_STYLE_LIST) {
+                            let sel = SendMessageW(list, LB_GETCURSEL, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0;
+                            if sel >= 0 {
+                                load_style_into_editor(hwnd, sel as usize);
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -232,12 +309,148 @@ unsafe extern "system" fn styles_wndproc(
     }
 }
 
+/// Real gap closed here (user-reported: "let's do the custom styles
+/// now"): previously this only ever called `set_selection_paragraph_
+/// style_name`, which is a silent no-op for anything but Normal/
+/// Heading 1-9 (RichEdit's TOM has no real named-style API - see
+/// `RichEditBridge::apply_style_formatting`'s own doc comment). Now
+/// reads every editor field (not just the list selection - a user may
+/// have just edited them) into a real `Style`, applies it as direct
+/// formatting via `apply_style_formatting`, and - unless the name
+/// matches a built-in, which stays read-only - persists it to the DB so
+/// it survives closing this dialog and reopening the document later.
 fn apply_style(hwnd: HWND) {
-    let style_name = get_selected_list_text(hwnd, ST_ID_STYLE_LIST);
-    if style_name.is_empty() { return; }
+    let name = framework::get_control_text(get_dlg(hwnd, ST_ID_NAME_BOX)).trim().to_string();
+    if name.is_empty() { return; }
+    let style = read_style_from_editor(hwnd, &name);
+
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        // Apply the selected style to the current selection
-        bridge.set_selection_paragraph_style_name(&style_name);
+        bridge.apply_style_formatting(&style);
+    }
+
+    if !is_builtin_style_name(&name) {
+        if let Some(db) = crate::preferences_db_for_dialogs() {
+            let _ = db.upsert_custom_style(&style);
+        }
+        populate_styles(hwnd);
+        select_style_in_list(hwnd, &name);
+    }
+}
+
+fn read_style_from_editor(hwnd: HWND, name: &str) -> scanmaster_core::dom::Style {
+    let based_on_text = framework::get_control_text(get_dlg(hwnd, ST_ID_BASED_ON_COMBO));
+    let based_on = if based_on_text.is_empty() || based_on_text == "(none)" { None } else { Some(based_on_text) };
+    let font_face = {
+        let t = framework::get_control_text(get_dlg(hwnd, ST_ID_FONT_COMBO));
+        if t.is_empty() { None } else { Some(t) }
+    };
+    let font_size = framework::get_control_text(get_dlg(hwnd, ST_ID_SIZE_BOX))
+        .trim().parse::<f32>().ok().map(|pts| (pts * 2.0).round() as i32);
+    let colour = {
+        let t = framework::get_control_text(get_dlg(hwnd, ST_ID_COLOUR_BOX));
+        if t.is_empty() { None } else { Some(t) }
+    };
+    let alignment = match framework::get_control_text(get_dlg(hwnd, ST_ID_ALIGN_COMBO)).to_lowercase().as_str() {
+        "left" => Some("left".to_string()),
+        "center" => Some("center".to_string()),
+        "right" => Some("right".to_string()),
+        "justify" => Some("justify".to_string()),
+        _ => None,
+    };
+    let space_before = framework::get_control_text(get_dlg(hwnd, ST_ID_SPACE_BEFORE_BOX)).trim().parse::<i32>().ok();
+    let space_after = framework::get_control_text(get_dlg(hwnd, ST_ID_SPACE_AFTER_BOX)).trim().parse::<i32>().ok();
+
+    scanmaster_core::dom::Style {
+        name: name.to_string(),
+        based_on,
+        font_face,
+        font_size,
+        colour,
+        bold: Some(framework::is_checked(get_dlg(hwnd, ST_ID_BOLD))),
+        italic: Some(framework::is_checked(get_dlg(hwnd, ST_ID_ITALIC))),
+        underline: Some(framework::is_checked(get_dlg(hwnd, ST_ID_UNDERLINE))),
+        alignment,
+        space_before,
+        space_after,
+        ..Default::default()
+    }
+}
+
+/// Real gap closed here: the "New" button had NO handler at all - it
+/// created nothing, since a `WM_COMMAND` for `ST_ID_NEW_BTN` fell
+/// through the wndproc's `_ => {}` arm unnoticed.
+fn do_new_style(hwnd: HWND) {
+    let Some(name) = crate::show_input_dialog(hwnd, "Style name:", "New Style", "") else { return };
+    let name = name.trim().to_string();
+    if name.is_empty() { return; }
+    let exists = CURRENT_STYLES.with(|c| c.borrow().iter().any(|s| s.name.eq_ignore_ascii_case(&name)));
+    if exists {
+        message_box_ok(hwnd, &format!("A style named \"{name}\" already exists."), "New Style");
+        return;
+    }
+    let new_style = scanmaster_core::dom::Style { name: name.clone(), ..Default::default() };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_ADDSTRING, LB_SETCURSEL};
+        if let Ok(list) = GetDlgItem(Some(hwnd), ST_ID_STYLE_LIST) {
+            let wide = framework::to_wide(&name);
+            let idx = SendMessageW(list, LB_ADDSTRING, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize))).0;
+            if idx >= 0 {
+                let _ = SendMessageW(list, LB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(idx as usize)), Some(windows::Win32::Foundation::LPARAM(0)));
+            }
+        }
+    }
+    CURRENT_STYLES.with(|c| c.borrow_mut().push(new_style));
+    // Reset the editor to plain defaults for the new (as-yet-unsaved)
+    // style rather than showing whatever the last-selected style left
+    // behind, then focus the name box so it's immediately editable.
+    set_text(hwnd, ST_ID_NAME_BOX, &name);
+    select_combo_text(get_dlg(hwnd, ST_ID_BASED_ON_COMBO), "(none)");
+    framework::set_control_text(get_dlg(hwnd, ST_ID_FONT_COMBO), "");
+    set_text(hwnd, ST_ID_SIZE_BOX, "");
+    set_text(hwnd, ST_ID_COLOUR_BOX, "");
+    framework::set_checked(get_dlg(hwnd, ST_ID_BOLD), false);
+    framework::set_checked(get_dlg(hwnd, ST_ID_ITALIC), false);
+    framework::set_checked(get_dlg(hwnd, ST_ID_UNDERLINE), false);
+    select_combo_text(get_dlg(hwnd, ST_ID_ALIGN_COMBO), "(inherited)");
+    set_text(hwnd, ST_ID_SPACE_BEFORE_BOX, "");
+    set_text(hwnd, ST_ID_SPACE_AFTER_BOX, "");
+    unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(get_dlg(hwnd, ST_ID_NAME_BOX))); }
+}
+
+/// Real gap closed here: the "Delete" button also had no handler at
+/// all. Built-in styles stay protected, matching the same rule C#'s own
+/// `DeleteStyleFromPane` enforces.
+fn do_delete_style(hwnd: HWND) {
+    let name = get_selected_list_text(hwnd, ST_ID_STYLE_LIST);
+    if name.is_empty() { return; }
+    if is_builtin_style_name(&name) {
+        message_box_ok(hwnd, &format!("The built-in style \"{name}\" cannot be deleted."), "Delete Style");
+        return;
+    }
+    if !confirm_yes_no(hwnd, &format!("Delete the style \"{name}\"?"), "Delete Style") {
+        return;
+    }
+    if let Some(db) = crate::preferences_db_for_dialogs() {
+        let _ = db.delete_custom_style(&name);
+    }
+    populate_styles(hwnd);
+}
+
+fn message_box_ok(hwnd: HWND, text: &str, title: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
+        let text_w = framework::to_wide(text);
+        let title_w = framework::to_wide(title);
+        let _ = MessageBoxW(Some(hwnd), PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_OK);
+    }
+}
+
+fn confirm_yes_no(hwnd: HWND, text: &str, title: &str) -> bool {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONQUESTION, IDYES};
+        let text_w = framework::to_wide(text);
+        let title_w = framework::to_wide(title);
+        MessageBoxW(Some(hwnd), PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES
     }
 }
 

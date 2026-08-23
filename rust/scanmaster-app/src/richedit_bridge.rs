@@ -800,6 +800,53 @@ impl RichEditBridge {
         }
     }
 
+    /// Applies a `Style`'s formatting directly to the current selection -
+    /// real gap closed here (user-reported: "let's do the custom styles
+    /// now"): the ONLY way to apply a "style" here is via the small
+    /// closed set `set_selection_paragraph_style_name` understands
+    /// (Normal + Heading 1-9), since RichEdit's real TOM style API has no
+    /// concept of an arbitrary named style at all (see that function's
+    /// own doc comment). Every OTHER style (built-in or custom) is
+    /// applied as direct formatting instead - the actual visible result
+    /// is the same, and unlike a real named-style tag, direct formatting
+    /// genuinely survives save/reload through any of this app's export
+    /// formats, since it's real character/paragraph formatting they
+    /// already all preserve. `set_selection_paragraph_style_name` is
+    /// still called too, so a style based on "Heading 2" etc. keeps
+    /// getting the real semantic heading tag alongside its look.
+    pub fn apply_style_formatting(&self, style: &scanmaster_core::dom::Style) {
+        if let Some(face) = &style.font_face {
+            self.set_selection_font_family(face);
+        }
+        if let Some(half_points) = style.font_size {
+            self.set_selection_font_size(half_points as f32 / 2.0);
+        }
+        if let Some(b) = style.bold {
+            self.set_selection_bold(b);
+        }
+        if let Some(i) = style.italic {
+            self.set_selection_italic(i);
+        }
+        if let Some(u) = style.underline {
+            self.set_selection_underline(u);
+        }
+        if let Some(colour) = &style.colour {
+            if let Some(rgb) = parse_colour(colour) {
+                self.set_selection_foreground_color(rgb);
+            }
+        }
+        if let Some(alignment) = &style.alignment {
+            self.set_selection_alignment(alignment);
+        }
+        if let Some(twips) = style.space_before {
+            self.set_selection_space_before(twips);
+        }
+        if let Some(twips) = style.space_after {
+            self.set_selection_space_after(twips);
+        }
+        self.set_selection_paragraph_style_name(&style.name);
+    }
+
     /// Sets the heading level (0=Normal, 1-9) on the current selection.
     pub fn set_selection_heading_level(&self, level: i32) {
         unsafe {
@@ -2028,6 +2075,43 @@ impl RichEditBridge {
         result
     }
 
+    /// Same as `get_paragraph_style_ranges`, but for any paragraph whose
+    /// real TOM style is "Normal" (RichEdit has no way to natively store
+    /// anything else - see `preferences_db::get_custom_styles`'s own doc
+    /// comment for the full story), additionally checks whether the
+    /// paragraph's actual direct formatting matches one of
+    /// `custom_styles` closely enough to identify it. Used only by
+    /// speech-related consumers (Document Elements combo, per-element
+    /// speech overrides) where a best-effort match is useful; NOT used by
+    /// `extract_pages` (the save path), which stays on the plain,
+    /// non-guessing `get_paragraph_style_ranges` deliberately - a
+    /// false-positive match there would silently mislabel an ordinary
+    /// paragraph in the saved file.
+    pub fn get_paragraph_style_ranges_with_custom_styles(
+        &self,
+        custom_styles: &[scanmaster_core::dom::Style],
+    ) -> Vec<(i32, i32, String)> {
+        let mut ranges = self.get_paragraph_style_ranges();
+        if custom_styles.is_empty() {
+            return ranges;
+        }
+        unsafe {
+            if let Some(doc) = &self.doc {
+                for (start, end, name) in ranges.iter_mut() {
+                    if name != "Normal" {
+                        continue;
+                    }
+                    let Ok(range) = doc.Range(*start, *end) else { continue };
+                    let fp = read_range_fingerprint(&range);
+                    if let Some(matched) = match_custom_style(&fp, custom_styles) {
+                        *name = matched;
+                    }
+                }
+            }
+        }
+        ranges
+    }
+
     /// Scans the live document text for page-break markers (`\f`,
     /// `PAGE_BREAK_CHAR`) and returns their absolute positions, in the same
     /// UTF-16-code-unit coordinate space TOM's `Range`/`GetSelection` use
@@ -2387,6 +2471,115 @@ fn rgb_to_colorref(rgb: i32) -> i32 {
     (b << 16) | (g << 8) | r
 }
 
+/// Inverse of `rgb_to_colorref` - COLORREF (0xBBGGRR) back to RGB (0xRRGGBB).
+fn colorref_to_rgb(colorref: i32) -> i32 {
+    let b = colorref & 0xFF;
+    let g = (colorref >> 8) & 0xFF;
+    let r = (colorref >> 16) & 0xFF;
+    (r << 16) | (g << 8) | b
+}
+
+/// A paragraph's real direct formatting, read for comparison against
+/// saved custom styles - see `RichEditBridge::
+/// get_paragraph_style_ranges_with_custom_styles`'s own doc comment for
+/// why this exists.
+struct ParagraphFingerprint {
+    font_face: Option<String>,
+    font_size_pts: Option<f32>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    colour_rgb: Option<i32>,
+    alignment: Option<String>,
+}
+
+unsafe fn read_range_fingerprint(range: &windows::Win32::UI::Controls::RichEdit::ITextRange) -> ParagraphFingerprint {
+    let mut fp = ParagraphFingerprint {
+        font_face: None, font_size_pts: None, bold: None, italic: None,
+        underline: None, colour_rgb: None, alignment: None,
+    };
+    unsafe {
+        if let Ok(font) = range.GetFont() {
+            let name = font.GetName().map(|b| b.to_string()).unwrap_or_default();
+            if !name.is_empty() {
+                fp.font_face = Some(name);
+            }
+            if let Ok(size) = font.GetSize() {
+                fp.font_size_pts = Some(size);
+            }
+            fp.bold = tom_tri_to_bool(font.GetBold().unwrap_or(TOM_UNDEFINED));
+            fp.italic = tom_tri_to_bool(font.GetItalic().unwrap_or(TOM_UNDEFINED));
+            fp.underline = tom_tri_to_bool(font.GetUnderline().unwrap_or(TOM_UNDEFINED));
+            if let Ok(color) = font.GetForeColor() {
+                fp.colour_rgb = Some(colorref_to_rgb(color));
+            }
+        }
+        if let Ok(para) = range.GetPara() {
+            let align = para.GetAlignment().unwrap_or(TOM_ALIGN_LEFT);
+            fp.alignment = match align {
+                TOM_ALIGN_LEFT => Some("left".to_string()),
+                TOM_ALIGN_CENTER => Some("center".to_string()),
+                TOM_ALIGN_RIGHT => Some("right".to_string()),
+                TOM_ALIGN_JUSTIFY => Some("justify".to_string()),
+                _ => None,
+            };
+        }
+    }
+    fp
+}
+
+/// Finds a custom style every one of whose DEFINED properties matches
+/// `fp` (undefined style properties are "don't care"); requires at least
+/// one property to be defined at all, so an empty style (nothing set)
+/// can never "match" everything. Not a proof of identity - two different
+/// custom styles with identical formatting, or hand-formatted text that
+/// happens to match one, are both real, accepted limitations of
+/// recognizing a style by its look rather than a real stored tag.
+fn match_custom_style(fp: &ParagraphFingerprint, custom_styles: &[scanmaster_core::dom::Style]) -> Option<String> {
+    custom_styles.iter().find(|style| {
+        let mut any_defined = false;
+        let mut all_match = true;
+
+        if let Some(want) = &style.font_face {
+            any_defined = true;
+            if !matches!(&fp.font_face, Some(have) if have.eq_ignore_ascii_case(want)) {
+                all_match = false;
+            }
+        }
+        if let Some(want_half_pts) = style.font_size {
+            any_defined = true;
+            let want_pts = want_half_pts as f32 / 2.0;
+            if !matches!(fp.font_size_pts, Some(have) if (have - want_pts).abs() < 0.5) {
+                all_match = false;
+            }
+        }
+        if let Some(want) = style.bold {
+            any_defined = true;
+            if fp.bold != Some(want) { all_match = false; }
+        }
+        if let Some(want) = style.italic {
+            any_defined = true;
+            if fp.italic != Some(want) { all_match = false; }
+        }
+        if let Some(want) = style.underline {
+            any_defined = true;
+            if fp.underline != Some(want) { all_match = false; }
+        }
+        if let Some(want) = &style.colour {
+            any_defined = true;
+            if !matches!((parse_colour(want), fp.colour_rgb), (Some(w), Some(h)) if w == h) {
+                all_match = false;
+            }
+        }
+        if let Some(want) = &style.alignment {
+            any_defined = true;
+            if fp.alignment.as_deref() != Some(want.as_str()) { all_match = false; }
+        }
+
+        any_defined && all_match
+    }).map(|s| s.name.clone())
+}
+
 /// Converts a BCP-47 language tag to a Windows LCID.
 /// Returns None for unsupported or unknown languages.
 fn lang_to_lcid(lang: &str) -> Option<u16> {
@@ -2470,6 +2663,60 @@ fn build_find_regex(
     let mut builder = regex::RegexBuilder::new(&final_pattern);
     builder.case_insensitive(!match_case);
     builder.build().ok()
+}
+
+#[cfg(test)]
+mod custom_style_matching_tests {
+    use super::{match_custom_style, ParagraphFingerprint};
+    use scanmaster_core::dom::Style;
+
+    fn style(name: &str) -> Style {
+        Style { name: name.to_string(), ..Default::default() }
+    }
+
+    fn empty_fingerprint() -> ParagraphFingerprint {
+        ParagraphFingerprint {
+            font_face: None, font_size_pts: None, bold: None, italic: None,
+            underline: None, colour_rgb: None, alignment: None,
+        }
+    }
+
+    #[test]
+    fn matches_when_every_defined_property_agrees() {
+        let quote = Style { bold: Some(false), italic: Some(true), ..style("Quote") };
+        let fp = ParagraphFingerprint { italic: Some(true), bold: Some(false), ..empty_fingerprint() };
+        assert_eq!(match_custom_style(&fp, &[quote]), Some("Quote".to_string()));
+    }
+
+    #[test]
+    fn does_not_match_when_one_defined_property_disagrees() {
+        let quote = Style { bold: Some(true), italic: Some(true), ..style("Quote") };
+        let fp = ParagraphFingerprint { italic: Some(true), bold: Some(false), ..empty_fingerprint() };
+        assert_eq!(match_custom_style(&fp, &[quote]), None);
+    }
+
+    #[test]
+    fn an_empty_style_never_matches_anything() {
+        let blank = style("Blank");
+        let fp = ParagraphFingerprint { bold: Some(true), italic: Some(false), ..empty_fingerprint() };
+        assert_eq!(match_custom_style(&fp, &[blank]), None);
+    }
+
+    #[test]
+    fn font_face_comparison_is_case_insensitive() {
+        let s = Style { font_face: Some("Calibri".to_string()), ..style("Body") };
+        let fp = ParagraphFingerprint { font_face: Some("CALIBRI".to_string()), ..empty_fingerprint() };
+        assert_eq!(match_custom_style(&fp, &[s]), Some("Body".to_string()));
+    }
+
+    #[test]
+    fn font_size_allows_small_rounding_tolerance() {
+        // 24 half-points = 12.0pt; a fingerprint reporting 12.05pt should
+        // still match (real TOM float readback isn't always exact).
+        let s = Style { font_size: Some(24), ..style("Body") };
+        let fp = ParagraphFingerprint { font_size_pts: Some(12.05), ..empty_fingerprint() };
+        assert_eq!(match_custom_style(&fp, &[s]), Some("Body".to_string()));
+    }
 }
 
 #[cfg(test)]

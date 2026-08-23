@@ -384,7 +384,12 @@ pub(crate) fn build_styled_blocks(
     db: &crate::preferences_db::PreferencesDb,
 ) -> Vec<StyledTextBlock> {
     let mut blocks = Vec::new();
-    for (r_start, r_end, style_name) in bridge.get_paragraph_style_ranges() {
+    // Real gap closed here (user-reported: "let's do the custom styles
+    // now"): a paragraph actually formatted as a custom style used to
+    // always read back as "Normal" here, so per-element speech overrides
+    // configured for that custom style could never actually apply to it.
+    let custom_styles = db.get_custom_styles().unwrap_or_default();
+    for (r_start, r_end, style_name) in bridge.get_paragraph_style_ranges_with_custom_styles(&custom_styles) {
         if r_end <= start_from {
             continue;
         }

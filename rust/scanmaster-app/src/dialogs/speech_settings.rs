@@ -832,13 +832,29 @@ fn engine_for_lparam(lparam: windows::Win32::Foundation::LPARAM) -> Option<Strin
 /// to the plain `ELEMENT_NAMES` list when there's no open document or it
 /// has no real paragraph styles at all (e.g. a brand new blank doc).
 fn element_names_for_combo() -> Vec<String> {
-    let doc_styles: std::collections::BTreeSet<String> = crate::richedit_bridge_clone()
-        .map(|bridge| bridge.get_paragraph_style_ranges().into_iter().map(|(_, _, name)| name).collect())
+    // Real gap closed here (user-reported: "let's do the custom styles
+    // now" - custom styles need to show up here too, not just built-ins/
+    // whatever the document already happens to use): unions the active
+    // document's real in-use paragraph styles (via the custom-aware
+    // reader, so a paragraph actually formatted as a custom style is
+    // recognized as that style, not "Normal" - see `RichEditBridge::
+    // get_paragraph_style_ranges_with_custom_styles`'s own doc comment)
+    // with every custom style DEFINED at all, applied or not, matching
+    // the spirit of C#'s own `Dom.Styles.Keys` (every style the document
+    // KNOWS about, not just ones currently used somewhere).
+    let custom_styles = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_custom_styles().ok())
         .unwrap_or_default();
-    if doc_styles.is_empty() {
+    let doc_styles: std::collections::BTreeSet<String> = crate::richedit_bridge_clone()
+        .map(|bridge| bridge.get_paragraph_style_ranges_with_custom_styles(&custom_styles).into_iter().map(|(_, _, name)| name).collect())
+        .unwrap_or_default();
+    let mut remaining: std::collections::BTreeSet<String> = doc_styles;
+    for style in &custom_styles {
+        remaining.insert(style.name.clone());
+    }
+    if remaining.is_empty() {
         return ELEMENT_NAMES.iter().map(|s| s.to_string()).collect();
     }
-    let mut remaining = doc_styles;
     let mut ordered = Vec::new();
     for pref in ELEMENT_NAMES {
         if let Some(name) = remaining.iter().find(|n| n.eq_ignore_ascii_case(pref)).cloned() {
