@@ -5626,3 +5626,106 @@ Chinese (Simplified), Chinese (Traditional), Croatian, Czech, Danish,
 Dutch, English, ...) rather than "Other" fallback text, and counted 60
 distinct language branches under this machine's real installed SAPI5
 voice set via a safe `TVM_GETNEXTITEM` tree walk.
+
+## Round 16 - Four separate real bugs from one user report (2026-08-23)
+
+User report, four items in one message: PDF text extraction crashes;
+enabling logging in a portable run produces no log file; opening two
+large documents leaves the app non-responsive; switching documents and
+reading with speech doesn't reliably work.
+
+**1 - PDF text extraction crash.** `pdf_extract` (a third-party parser
+handling arbitrary, possibly malformed real-world PDF bytes) has a real,
+documented history of panicking - not just returning `Err` - on unusual
+xref tables and corrupt object streams. Neither of this codebase's two
+call sites (`pdf::import_pdf`, `pdf::check_text_pages`) ever wrapped it in
+`catch_unwind`. A panic on the background import thread
+(`dialogs::pdf_import::do_import`'s `Method::Text` branch) silently kills
+just that thread, leaving the progress dialog it opened waiting forever
+for a `report_finished` call that was never coming - exactly what "the
+app crashes" looks like from a stuck, unresponsive progress dialog with
+no error shown. Fixed with a shared
+`extract_text_from_mem_by_pages_catching_panics` helper wrapping both
+call sites - a real caught panic now surfaces as a normal `Err` through
+the existing `FinishOutcome::Failed` UI path, with a message suggesting
+OCR as a fallback. **Not reproduced against the user's actual PDF** (not
+available in this environment) - the fix is a real, standard, low-risk
+mitigation for exactly this class of third-party-parser risk, verified
+by code review and a clean `cargo build`/`cargo test`, not by triggering
+the specific panic.
+
+**2 - No log file in a portable run.** Root cause: the portable ZIP
+distribution never contained a `portable.marker` file -
+`scanmaster_core::app_paths::is_portable()` checks ONLY for that file's
+presence (nothing about the actual directory layout), so it returned
+`false` for every real portable install ever shipped. With `is_portable`
+false, `resolve_user_data` silently redirected the log file (and the
+preferences DB, and the cache dir) to `%LOCALAPPDATA%\ScanMaster`
+instead of staying self-contained next to the exe - not a logging-
+specific bug, a portable-mode bug that happened to be first noticed via
+logging. `build-release-rust.ps1` gained a `-Portable` switch that
+writes (or, by default, defensively removes) `portable.marker` in the
+staged output, since the SAME staged folder feeds both the ZIP
+(needs the marker) and the installer (must NOT have it baked in, since
+the installer's own wizard decides portable-vs-installed at runtime -
+see `ScanMaster.iss`'s `CurStepChanged`). Live-verified end-to-end: built
+with `-Portable`, launched the real staged exe, confirmed `scanmaster.log`
+(with real content, "---- ScanMaster started ----") AND `scan_master.db`
+both appeared directly in the portable folder, not `%LOCALAPPDATA%`.
+
+**3 - Two large documents make the app look non-responsive.** Real
+concurrency bug, not a raw performance problem: every file-open path
+(generic file open in `main.rs::open_document_at_path`, and the PDF
+Import dialog) shares ONE single-instance progress dialog
+(`dialogs::pdf_progress`) and its `PENDING_PROGRESS`/`PENDING_FINISH`/
+`CANCEL_FLAG`/`TOTAL`/`PHASE`/`TITLE` state, plus a single shared
+`PENDING_PDF_IMPORT` hand-off mutex in `main.rs`. None of it is per-
+operation. Opening a second large file before the first one's background
+import thread finishes let both operations race on that shared state -
+whichever background thread's completion callback landed second
+overwrote whichever landed first, silently dropping the first document's
+tab entirely and potentially leaving the progress dialog stuck in
+whichever operation's state won the race. New `pdf_progress::
+is_import_running()` accessor, checked at the top of both
+`open_document_at_path`'s generic-import branch and `pdf_import::
+do_import` - a second import attempt while one is already running now
+shows a clear "please wait" message instead of silently racing.
+**Not reproduced with two genuinely large documents** (none available in
+this environment) - the race itself was found and confirmed by reading
+the shared-state code paths together, not by triggering the specific
+timing live; the fix prevents the race from being possible at all rather
+than patching a race-dependent symptom.
+
+**4 - Speech unreliable after switching documents.** Real bug in
+`install_speech_cancel_flag`: its own doc comment claimed replacing
+`SPEECH_CANCEL`'s slot "implicitly cancels" whatever utterance was
+already running - false. Replacing the MUTEX's reference to the old flag
+does nothing to the old flag itself; the old background tracking thread
+(`speech_manager::speak_one_segment`'s polling loop) still holds its own
+`Arc` clone from when it started and has no way to learn a new read has
+begun, so it just kept polling a flag nobody would ever set to `true`
+again. Two compounding effects: the old utterance's thread stayed alive
+indefinitely in the background, and the old and new utterances then
+raced on the one shared `SAPI_VOICE` instance - `speak_async` with no
+purge flag QUEUES behind whatever's still playing rather than replacing
+it, so a new read on a newly-switched-to tab could sit silently queued
+behind whatever the PREVIOUS tab was still reading, or the old thread's
+eventual real Stop-triggered `voice.stop()` could purge the NEW
+utterance instead of the one actually open when Stop was pressed -
+"sometimes it works, sometimes it doesn't" is exactly what an unresolved
+race like this produces. Fixed by actually signalling the old flag (if
+any) AND calling `speech_manager::stop_speech()` to purge the SAPI queue
+before installing the new flag, so starting a read always leaves exactly
+one utterance live regardless of which tab it came from or whether
+anything was already playing.
+
+`cargo build`/`cargo test --workspace` clean throughout (157 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green) for all four fixes together. Item 2 was fully live-verified
+end-to-end against the real compiled binary; items 1, 3, and 4 are real,
+targeted fixes for root causes confirmed by reading the actual code
+paths involved, not verified against the user's own exact repro
+conditions (a specific crashing PDF, two genuinely large documents,
+precise multi-tab speech timing) since none of those were available in
+this environment - flagged honestly rather than claimed as fully
+reproduced.

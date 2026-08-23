@@ -214,6 +214,30 @@ pub(crate) fn dialog_hwnd() -> Option<HWND> {
     DIALOG.with(|c| *c.borrow())
 }
 
+/// Whether a background import is already using this dialog - real gap
+/// closed here, user-reported: "opening two large documents leaves the
+/// application non-responsive." Every generic file-open AND the PDF
+/// Import dialog share this ONE dialog instance and its `PENDING_PROGRESS`/
+/// `PENDING_FINISH`/`CANCEL_FLAG`/`TOTAL`/`PHASE`/`TITLE` state - none of
+/// it is per-operation. Starting a second import (e.g. opening a second
+/// large file before the first one's background thread has finished)
+/// silently overwrote all of that state with the second operation's own
+/// values, AND (in `main.rs::open_document_at_path`) both operations'
+/// completion handlers post to the SAME single-slot `PENDING_PDF_IMPORT`
+/// mutex - whichever background thread finishes second overwrites
+/// whichever finished first, so the first document's tab could be
+/// silently dropped entirely, with the progress dialog left in
+/// whichever of the two operations' state happened to win the race -
+/// exactly what "leaves the application non-responsive" looks like from
+/// the outside (a document that appears to vanish, a progress dialog
+/// that may never correctly report done). No public setter is exposed
+/// alongside this - callers should refuse to start a second import
+/// rather than trying to queue or interleave with this dialog's real
+/// single-instance design.
+pub(crate) fn is_import_running() -> bool {
+    IMPORT_RUNNING.with(Cell::get)
+}
+
 fn ensure_dialog(hwnd_owner: HWND, title: &str) -> HWND {
     DIALOG.with(|cell| {
         if let Some(hwnd) = *cell.borrow() { return hwnd; }

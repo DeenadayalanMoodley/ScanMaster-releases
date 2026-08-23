@@ -2988,6 +2988,30 @@ fn open_document_at_path(hwnd: HWND, path: std::path::PathBuf) {
     // the exact same `WM_APP_PDF_IMPORT_DONE`/`post_pdf_import_done`
     // mechanism the PDF Import dialog already uses for this - not a new,
     // separately-tested cross-thread path.
+    //
+    // Second real bug fixed here (user-reported: "opening two large
+    // documents leaves the application non-responsive"): the progress
+    // dialog and the `PENDING_PDF_IMPORT` hand-off slot below are BOTH
+    // single-instance, shared by every import - see `pdf_progress::
+    // is_import_running`'s own doc comment for the full story. Starting a
+    // second background import while the first one's thread is still
+    // running let both operations' completion data race on that one
+    // shared slot, silently dropping whichever document's data lost the
+    // race - not a hang in the literal sense, but exactly what "opens two
+    // large documents, becomes unresponsive" looks like when one of them
+    // never actually finishes opening. Guarded here instead of allowing
+    // the race to happen at all.
+    if dialogs::pdf_progress::is_import_running() {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                Some(hwnd),
+                PCWSTR(to_wide("Another file is still opening. Please wait for it to finish before opening another.").as_ptr()),
+                PCWSTR(to_wide("Open File").as_ptr()),
+                windows::Win32::UI::WindowsAndMessaging::MB_OK,
+            );
+        }
+        return;
+    }
     let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
     let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog_delayed(hwnd, "Opening File", &label, "Opening", 400);
     let _ = cancel_flag; // no chunked checkpoint to cancel mid-parse; Cancel is disabled in indeterminate mode.
@@ -4183,13 +4207,41 @@ const WM_APP_SPEECH_DONE: u32 = 0x8008;
 static SPEECH_CANCEL: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = std::sync::Mutex::new(None);
 
 /// Cross-module accessor for `speech_manager::speak_with_tracking` -
-/// installs a fresh cancellation flag for the utterance about to start,
-/// replacing (and thereby implicitly cancelling) whatever the previous
-/// utterance's flag was, matching the real behavior of starting a new
-/// Read All while one is already in progress.
+/// installs a fresh cancellation flag for the utterance about to start.
+///
+/// Real bug fixed here (user-reported: "switching documents and trying
+/// to read using speech, does not reliably work"): this doc comment used
+/// to claim replacing `SPEECH_CANCEL`'s slot "implicitly cancels" the
+/// previous utterance - false. Replacing the MUTEX'S OWN reference to the
+/// old flag does nothing to the old flag ITSELF; the old background
+/// thread (`speech_manager::speak_one_segment`'s polling loop) is still
+/// holding its own `Arc` clone of that same old flag from when it
+/// started, completely unaware a new read has begun, and keeps polling
+/// `cancel.load()` on a flag nobody will ever set to `true` again. Two
+/// real, compounding effects: (1) starting a new Read All on a different
+/// tab (or the same one) left the OLD utterance's tracking thread running
+/// forever in the background, still alive, still polling, never told to
+/// stop; (2) the OLD and NEW utterances then raced on the one shared
+/// `SAPI_VOICE` instance - `speak_async` with no purge flag QUEUES behind
+/// whatever's still playing rather than replacing it, so the new read
+/// could sit silently queued behind the old tab's still-running speech,
+/// or the old thread's eventual real `voice.stop()` (if the user later
+/// pressed Stop) could purge the NEW utterance instead of the one that
+/// was actually still open when Stop was pressed - "sometimes it works,
+/// sometimes it doesn't" is exactly what an unresolved race like this
+/// produces. Fixed by actually signalling the OLD flag (if one exists)
+/// AND calling `speech_manager::stop_speech()` to purge the SAPI queue
+/// before installing the new one, so starting a new read always leaves
+/// exactly one utterance live, regardless of which tab it was started
+/// from or whether anything was already playing.
 pub(crate) fn install_speech_cancel_flag() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let mut slot = SPEECH_CANCEL.lock().unwrap();
+    if let Some(old_flag) = slot.take() {
+        old_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    speech_manager::stop_speech();
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    *SPEECH_CANCEL.lock().unwrap() = Some(flag.clone());
+    *slot = Some(flag.clone());
     flag
 }
 

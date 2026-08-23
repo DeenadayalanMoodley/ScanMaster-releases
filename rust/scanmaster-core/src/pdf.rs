@@ -62,9 +62,31 @@ use crate::html::{esc, esc_attr};
 // Import
 // ---------------------------------------------------------------------------
 
+/// Real bug fixed here (user-reported: "when opening a .pdf file and
+/// selecting text extraction, the app crashes"): `pdf_extract` is a
+/// third-party parser being handed arbitrary, possibly malformed
+/// real-world PDF bytes - it has a real, documented history of panicking
+/// (not just returning `Err`) on unusual xref tables, corrupt object
+/// streams, and other edge cases a hand-picked test PDF would never hit.
+/// Neither call site here ever wrapped it in `catch_unwind`, so a panic
+/// on the background import thread (`dialogs::pdf_import::do_import`'s
+/// `Method::Text` branch) would silently kill just that thread - the
+/// progress dialog it left behind would then wait forever for a
+/// `report_finished` call that was never coming, which is exactly what
+/// "the app crashes" looks like to a user staring at a stuck progress
+/// dialog with no error and no way forward. Catches the panic and turns
+/// it into a real `Err` the existing `FinishOutcome::Failed` UI path
+/// already knows how to show, instead of losing the thread silently.
+/// `bytes: &[u8]` is genuinely `UnwindSafe` (a shared reference to
+/// immutable data), so no `AssertUnwindSafe` escape hatch is needed here.
+fn extract_text_from_mem_by_pages_catching_panics(bytes: &[u8]) -> Result<Vec<String>, String> {
+    std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+        .map_err(|_| "PDF text extraction crashed (the PDF's internal structure could not be parsed safely) - try a different import method, such as OCR.".to_string())?
+        .map_err(|e| format!("failed to extract PDF text: {e}"))
+}
+
 pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String> {
-    let pages_text = pdf_extract::extract_text_from_mem_by_pages(bytes)
-        .map_err(|e| format!("failed to extract PDF text: {e}"))?;
+    let pages_text = extract_text_from_mem_by_pages_catching_panics(bytes)?;
 
     let (title, author) = read_metadata(bytes, fallback_title);
 
@@ -128,7 +150,7 @@ pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String
 /// would actually produce. A page counts as "has text" at >=20 non-
 /// whitespace characters, matching the C# threshold.
 pub fn check_text_pages(bytes: &[u8]) -> (usize, usize) {
-    let Ok(pages_text) = pdf_extract::extract_text_from_mem_by_pages(bytes) else {
+    let Ok(pages_text) = extract_text_from_mem_by_pages_catching_panics(bytes) else {
         return (0, 0);
     };
     let total = pages_text.len();

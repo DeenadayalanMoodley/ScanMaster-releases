@@ -332,6 +332,26 @@ unsafe extern "system" fn wndproc(
 
 fn do_import(hwnd: HWND) {
     if RUNNING.with(Cell::get) { return; }
+    // Real bug fixed here (part of the same audit as `pdf_progress::
+    // is_import_running`'s own doc comment): `RUNNING` above only guards
+    // against double-clicking Import within THIS dialog - it says nothing
+    // about `main.rs::open_document_at_path`'s generic file-open path,
+    // which shares the exact same single-instance progress dialog and
+    // `PENDING_PDF_IMPORT` hand-off slot. Opening a large EPUB via File >
+    // Open, then opening THIS dialog for a different PDF and clicking
+    // Import before the first one finishes, would race the same way -
+    // caught here too.
+    if super::pdf_progress::is_import_running() {
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                Some(hwnd),
+                PCWSTR(framework::to_wide("Another file is still opening. Please wait for it to finish before importing another.").as_ptr()),
+                PCWSTR(framework::to_wide("Import PDF").as_ptr()),
+                windows::Win32::UI::WindowsAndMessaging::MB_OK,
+            );
+        }
+        return;
+    }
     let Some(path) = PDF_PATH.with(|c| c.borrow().clone()) else { return };
     let method_idx = get_combo_sel(hwnd, PDF_ID_METHOD_COMBO);
     let method = METHODS.get(method_idx).map(|(m, _)| *m).unwrap_or(Method::Auto);

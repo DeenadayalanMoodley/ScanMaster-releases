@@ -43,7 +43,30 @@
 #>
 
 param(
-    [string]$DistDir = "dist\ScanMaster-rust"
+    [string]$DistDir = "dist\ScanMaster-rust",
+    # Real bug fixed here (user-reported: enabled logging in a portable
+    # run, no scanmaster.log ever appeared next to the exe): the portable
+    # ZIP distribution never contained a `portable.marker` file, so
+    # `scanmaster_core::app_paths::is_portable()` - which ONLY checks for
+    # that file's presence, nothing about the actual directory layout -
+    # returned false for every real portable install ever shipped. With
+    # `is_portable` false, `resolve_user_data` takes the installed-mode
+    # branch and silently writes the log file (and the preferences DB,
+    # and the cache dir) to `%LOCALAPPDATA%\ScanMaster` instead of staying
+    # self-contained next to the exe - defeating the entire point of a
+    # portable distribution, not just the log file specifically. The
+    # installer already knows how to write this marker correctly
+    # (`ScanMaster.iss`'s `CurStepChanged`, conditional on the user
+    # picking portable mode in the wizard) - the ZIP distribution had no
+    # equivalent at all. This switch adds one: pass `-Portable` when
+    # staging for the ZIP; omit it (the default) when staging for the
+    # installer's own input, since a stray marker baked into THAT staged
+    # folder would incorrectly make every installed (Program Files) copy
+    # behave as portable too, regardless of what the installer wizard's
+    # own runtime choice was. The marker is written/removed unconditionally
+    # each run to match this flag, so re-running the script always leaves
+    # the folder in a well-defined state regardless of a prior run's flag.
+    [switch]$Portable
 )
 
 Set-StrictMode -Version Latest
@@ -189,6 +212,19 @@ if ((Test-Path $ExistingCSharpTools) -and -not (Test-Path $ToolsDir)) {
         Write-Host "  No tools source found; creating empty scaffold." -ForegroundColor DarkGray
         New-Item -ItemType Directory -Force (Join-Path $ToolsDir "tesseract\tessdata") | Out-Null
     }
+}
+
+# ---------------------------------------------------------------------------
+# 5. Write or remove portable.marker to match -Portable - see that
+#    parameter's own doc comment for the real bug this fixes.
+# ---------------------------------------------------------------------------
+$MarkerPath = Join-Path $DistPath "portable.marker"
+if ($Portable) {
+    Set-Content -Path $MarkerPath -Value "portable" -NoNewline
+    Write-Host "  Wrote portable.marker (this build is for the ZIP distribution)" -ForegroundColor DarkGray
+} elseif (Test-Path $MarkerPath) {
+    Remove-Item $MarkerPath -Force
+    Write-Host "  Removed stray portable.marker (this build feeds the installer)" -ForegroundColor DarkGray
 }
 
 # ---------------------------------------------------------------------------
