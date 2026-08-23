@@ -5907,3 +5907,69 @@ to this in the first place.
 
 `cargo build`/`cargo test --workspace` clean throughout for both the
 attempted chunked-load implementation and the revert.
+
+## Round 20 - A real progress dialog for the freeze, plus a genuine crash root-caused and fixed along the way (2026-08-23)
+
+User, after Round 19's honest "no safe fix found yet" report: "let's just
+have a progress window while loading with a progressbar" - a real,
+well-scoped, much lower-risk request than either previous attempt, since
+it doesn't require interrupting `load_pages` at all.
+
+**The dialog itself.** `open_document_at_path`'s existing delayed-show
+progress dialog (`dialogs::pdf_progress::show_pdf_progress_dialog_delayed`,
+400ms delay) is armed at the very start of the whole open (parse + load)
+and only reveals itself if the operation is STILL running when its timer
+fires. For this exact repro file, PARSE is fast but LOAD is slow - so by
+the time the 400ms delay would elapse, `load_pages` has ALREADY started
+blocking the same UI thread's message queue, the very queue that
+one-shot delay timer needs to fire through. The dialog could end up
+never actually appearing at all - exactly the "looks like nothing is
+happening, might have crashed" impression from the original report.
+Fixed by showing a SECOND, IMMEDIATE (no delay) call to the existing
+`show_pdf_progress_dialog` specifically around `load_pages` itself, but
+only for large-enough documents (a real threshold - `total_blocks > 300`
+- to avoid an unwanted flash for ordinary documents that load
+instantly). Real `SetFocus` on a native control (already inside that
+function) delivers its accessibility focus event via the OS's own
+WinEvent hook mechanism, which does NOT require this thread to keep
+pumping messages afterward - so NVDA genuinely gets real, immediate
+feedback ("Loading into editor...") before the thread goes silent for
+the freeze, even though the freeze itself remains unfixed.
+
+**A genuine NEW crash, found via a controlled comparison, not assumed.**
+Live-tested this dialog-only change (nothing touching `load_pages`
+itself) against the same repro file: 1 of 5 crashed - a real regression
+against a freshly-re-confirmed 8-of-8 clean baseline WITHOUT the dialog.
+A crash-dump analysis (`cdb.exe !analyze -v`, same technique as Rounds
+17-19) showed yet another distinct signature: a null-pointer read inside
+`msftedit!CTxtRange::~CTxtRange` - a DESTRUCTOR crashing, not a
+`SetText`/`ReplaceRange` call this time. Root cause identified by
+recognizing a real, ALREADY-DOCUMENTED crash class in this exact
+codebase: `show_pdf_progress_dialog`'s `SetFocus` call steals focus AWAY
+from whatever RichEdit control currently has it (the previously-active
+tab - `switch_to_tab` hasn't run yet at this point in `open_new_tab`, so
+the old tab's control is still genuinely focused). `RichEditBridge::
+set_ctf_paused`'s own doc comment already documents this exact class of
+bug: a real `STATUS_FATAL_USER_CALLBACK_EXCEPTION` inside `msftedit.dll`'s
+own TSF (Text Services Framework) integration, previously found and
+fixed for Ctrl+Tab tab-switching via pausing TSF (`SES_CTFNOLOCK`) on
+the outgoing control before transferring focus away from it. That
+existing fix only covers `switch_to_tab`'s own hide/show transition -
+this dialog's focus-stealing call happens earlier, through a different
+path, and was never covered. Fixed by calling the SAME `set_ctf_paused(true)`
+on the currently-active tab before showing the dialog.
+
+Re-verified with the TSF-pause fix in place: 14 of 14 consecutive opens
+of the exact repro file, all clean, no crashes - both confirming the
+root-cause diagnosis and giving real confidence given the stakes
+(crashes are worse than freezes) after two earlier rounds' worth of
+regressions from well-intentioned attempts.
+
+`cargo build`/`cargo test --workspace` clean throughout (157 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green). The underlying multi-second freeze itself remains real and
+unfixed (see Round 18/19) - this round makes it far less alarming (real
+audible/visual feedback before it starts, for documents large enough
+that it's likely to happen) without touching the freeze's own root
+cause at all, and without repeating either of the two previous rounds'
+crash-risk regressions.

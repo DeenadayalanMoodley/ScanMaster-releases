@@ -3332,7 +3332,82 @@ fn open_new_tab(
         // multi-tab document silently failed to load, not just PDF's new
         // OCR page images.
         let images = if doc.image_data.is_empty() { None } else { Some(&doc.image_data) };
+
+        // Real gap closed here, user-reported and live-measured (a real
+        // concurrent UI Automation query blocked for 4+ seconds during
+        // this exact call, on this exact repro file): `load_pages` itself
+        // can't safely be interrupted mid-way - two independent live-
+        // tested attempts (a mid-block pump, then page-boundary chunked
+        // loading with a real timer) both measurably made real msftedit.dll
+        // crashes MORE frequent, not less, and were reverted (see
+        // `docs/things-to-do.md`'s Round 18/19 write-ups for the full
+        // story). This doesn't touch `load_pages` itself at all - it just
+        // makes sure the user gets real, guaranteed feedback BEFORE the
+        // freeze starts, via the SAME progress dialog `open_document_at_path`
+        // already uses for the (usually fast) parse phase. That existing
+        // delayed-show dialog is armed at the START of the whole open
+        // (parse + load), with a 400ms delay - for a document where PARSE
+        // is fast but LOAD is slow (confirmed to be exactly this repro
+        // file's case), the delay can elapse only AFTER `load_pages` has
+        // already started blocking this same UI thread's message queue -
+        // the very queue that one-shot delay timer needs to fire through -
+        // so the dialog can end up never actually appearing at all, giving
+        // the "looks like nothing is happening, might have crashed"
+        // impression the original report described. Shown IMMEDIATELY
+        // here instead (no delay, so no race against the freeze it's
+        // meant to announce), but only when the document is large enough
+        // that a flash for a normal-sized document isn't a real risk -
+        // `SetFocus` on a real native control (already inside
+        // `show_pdf_progress_dialog`) delivers its accessibility focus
+        // event via the OS's own WinEvent hook mechanism, which does NOT
+        // require this thread to keep pumping messages afterward - so
+        // NVDA genuinely can announce "Loading into editor..." before
+        // this thread goes silent for the freeze, even though the freeze
+        // itself remains unfixed.
+        let total_blocks: usize = doc.pages.iter().map(|p| p.blocks.len()).sum();
+        const SHOW_PROGRESS_BLOCK_THRESHOLD: usize = 300;
+        let show_progress = total_blocks > SHOW_PROGRESS_BLOCK_THRESHOLD;
+        if show_progress {
+            // Real crash found and fixed here via a controlled before/after
+            // comparison, not assumed: 8 of 8 baseline opens of the exact
+            // repro file were clean without this dialog; adding just the
+            // dialog show/hide above (nothing touching `load_pages` itself)
+            // measurably introduced a real crash (1 of 5, a genuine
+            // `msftedit!CTxtRange::~CTxtRange` access violation, confirmed
+            // via crash-dump analysis). Root cause: `show_pdf_progress_dialog`
+            // calls real `SetFocus` on the dialog's Cancel button - stealing
+            // focus AWAY from whatever RichEdit control currently has it
+            // (the previously-active tab; `switch_to_tab` hasn't run yet at
+            // this point in `open_new_tab`, so the OLD tab's control is
+            // still genuinely focused) - exactly the "rapid focus transfer
+            // away from an `SES_USECTF`-enabled RichEdit control" crash
+            // class this codebase already found and fixed ONCE before for
+            // Ctrl+Tab tab-switching (`RichEditBridge::set_ctf_paused`'s own
+            // doc comment: a real `STATUS_FATAL_USER_CALLBACK_EXCEPTION`
+            // inside `msftedit.dll`'s own TSF integration, confirmed via
+            // Windows Event Viewer at the time). That existing fix only
+            // covers `switch_to_tab`'s own hide/show transition - it never
+            // covered THIS new focus transfer, which happens earlier and
+            // through a different path. Paused here the same way, on
+            // whatever tab is still actually focused at this point.
+            if let Some(active) = active_bridge() {
+                active.set_ctf_paused(true);
+            }
+            let _ = dialogs::pdf_progress::show_pdf_progress_dialog(
+                hwnd_frame, "Opening File", &tab_label, "Loading into editor", 0,
+            );
+        }
+
         bridge.load_pages(&doc.pages, images);
+
+        if show_progress {
+            if let Some(progress_hwnd) = dialogs::pdf_progress::dialog_hwnd() {
+                dialogs::pdf_progress::report_finished(
+                    progress_hwnd.0 as usize,
+                    dialogs::pdf_progress::FinishOutcome::Success,
+                );
+            }
+        }
     }
 
     let mut tab = document_tab::DocumentTab::new(bridge, tab_label.clone());
@@ -7849,4 +7924,3 @@ fn main() -> windows::core::Result<()> {
     scanmaster_core::logging::shutdown();
     result.map(|_| ())
 }
-
