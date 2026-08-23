@@ -457,6 +457,34 @@ fn set_group_visible(hwnd: HWND, tab_index: i32) {
     }
 }
 
+/// Resolves a SAPI5 voice's registry `Language` attribute (one or more
+/// semicolon-separated hex LCIDs - e.g. `"409"`, or `"409;407;40c"` for a
+/// multilingual voice like "AndrewMultilingual") to a real, human-
+/// readable language name (e.g. `"English"`) via the real
+/// `LCIDToLocaleName`/`GetLocaleInfoEx` Win32 APIs, not a hand-maintained
+/// lookup table - Windows' "Online (Natural)" cloud neural voices alone
+/// span dozens of locales, a moving target no static table could keep up
+/// with. Only the FIRST LCID is used for a multilingual voice's grouping
+/// (its primary/base locale). Falls back to `"Other"` for anything that
+/// fails to parse or resolve (a malformed/missing registry value) rather
+/// than panicking or silently dropping the voice from the tree.
+fn sapi5_language_group(language: &str) -> String {
+    let first = language.split(';').next().unwrap_or("").trim();
+    let Ok(lcid) = u32::from_str_radix(first, 16) else { return "Other".to_string() };
+    unsafe {
+        use windows::Win32::Globalization::{GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SENGLISHLANGUAGENAME};
+        // LOCALE_NAME_MAX_LENGTH per the real Win32 header (winnls.h) -
+        // not exposed as a constant by the `windows` crate's own bindings.
+        let mut locale_name = [0u16; 85];
+        let len = LCIDToLocaleName(lcid, Some(&mut locale_name), 0);
+        if len == 0 { return "Other".to_string(); }
+        let mut buf = [0u16; 100];
+        let n = GetLocaleInfoEx(windows::core::PCWSTR(locale_name.as_ptr()), LOCALE_SENGLISHLANGUAGENAME, Some(&mut buf));
+        if n <= 1 { return "Other".to_string(); }
+        String::from_utf16_lossy(&buf[..(n as usize - 1)])
+    }
+}
+
 /// Real bug fixed here (user-reported: selecting "Microsoft Andrew" and
 /// having it silently keep speaking as "Microsoft David" instead):
 /// `TVN_SELCHANGEDW`'s handler could only ever read back a tree item's
@@ -482,9 +510,23 @@ fn populate_voices(hwnd: HWND) {
         VOICE_IDS.with(|c| c.borrow_mut().clear());
         ALL_VOICES.with(|c| c.borrow_mut().clear());
 
-        // Add SAPI5 voices
+        // Add SAPI5 voices, grouped by real language - real gap closed
+        // here, user-reported (same request as the Kokoro `English`
+        // branch): SAPI5 previously listed every installed voice flat
+        // under one root, mixing dozens of "Microsoft X Online (Natural)"
+        // neural voices across every language/accent Windows offers with
+        // no way to narrow down to just one - unlike Kokoro's tree, this
+        // grouping isn't a correctness fix (any SAPI5 voice genuinely
+        // works regardless of language, since SAPI5 voices each carry
+        // their own real phonemizer, unlike Kokoro's shared English-only
+        // one), just the same real usability improvement extended to the
+        // other engine so both trees share one consistent shape. Grouped
+        // via `sapi5_language_group`'s real `LCIDToLocaleName`/
+        // `GetLocaleInfoEx` resolution of each voice's registry
+        // `Language` attribute - not a hand-maintained table, which could
+        // never keep up with however many locales these cloud neural
+        // voices actually span.
         if let Ok(voices) = crate::sapi5::list_voices() {
-            // Add engine root node
             let mut engine_name = framework::to_wide("SAPI5");
             let mut item = TVINSERTSTRUCTW::default();
             item.hParent = HTREEITEM(0);
@@ -496,17 +538,33 @@ fn populate_voices(hwnd: HWND) {
             item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
             let eng_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&item as *const _ as isize))).0;
 
+            let mut by_language: std::collections::BTreeMap<String, Vec<&crate::sapi5::VoiceInfo>> = std::collections::BTreeMap::new();
             for voice in voices.iter() {
-                let index = VOICE_IDS.with(|c| c.borrow().len());
-                let mut name_w = framework::to_wide(&voice.name);
-                let mut voice_item = TVINSERTSTRUCTW::default();
-                voice_item.hParent = HTREEITEM(eng_handle as isize);
-                voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
-                voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
-                voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
-                let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
-                VOICE_IDS.with(|c| c.borrow_mut().push(("sapi5".to_string(), voice.id.clone())));
-                ALL_VOICES.with(|c| c.borrow_mut().push((voice.name.clone(), voice.id.clone())));
+                by_language.entry(sapi5_language_group(&voice.language)).or_default().push(voice);
+            }
+
+            for (language, mut lang_voices) in by_language {
+                lang_voices.sort_by(|a, b| a.name.cmp(&b.name));
+                let mut lang_name = framework::to_wide(&language);
+                let mut lang_item = TVINSERTSTRUCTW::default();
+                lang_item.hParent = HTREEITEM(eng_handle as isize);
+                lang_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                lang_item.Anonymous.item.pszText = windows::core::PWSTR(lang_name.as_mut_ptr());
+                lang_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(-1);
+                let lang_handle = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&lang_item as *const _ as isize))).0;
+
+                for voice in lang_voices {
+                    let index = VOICE_IDS.with(|c| c.borrow().len());
+                    let mut name_w = framework::to_wide(&voice.name);
+                    let mut voice_item = TVINSERTSTRUCTW::default();
+                    voice_item.hParent = HTREEITEM(lang_handle as isize);
+                    voice_item.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+                    voice_item.Anonymous.item.pszText = windows::core::PWSTR(name_w.as_mut_ptr());
+                    voice_item.Anonymous.item.lParam = windows::Win32::Foundation::LPARAM(index as isize);
+                    let _ = SendMessageW(tree, TVM_INSERTITEMW, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(&voice_item as *const _ as isize)));
+                    VOICE_IDS.with(|c| c.borrow_mut().push(("sapi5".to_string(), voice.id.clone())));
+                    ALL_VOICES.with(|c| c.borrow_mut().push((voice.name.clone(), voice.id.clone())));
+                }
             }
         }
 

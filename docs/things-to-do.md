@@ -5590,3 +5590,39 @@ dog." (`"ðə kwˈɪk bɹˈWn fˈɑks ʤˈʌmps ˈOvəɹ ðə lˈAzi dˈɔɡ."`)
 real seconds of 24kHz audio, saved to a real WAV file and sent to the
 user directly for their own listening confirmation rather than just
 asserted from the code.
+
+## Round 15 - SAPI5 also grouped by language, matching Kokoro's new branch (2026-08-23)
+
+User request, immediately following Round 14's Kokoro `English` branch:
+"We also need to insert the language branch for sapi as well." SAPI5's
+own list was still one long flat list under a single `SAPI5` root -
+dozens of "Microsoft X Online (Natural)" cloud neural voices across
+every language/accent Windows offers, with no way to narrow down. Unlike
+Kokoro's grouping, this one isn't a correctness fix (every SAPI5 voice
+carries its own real phonemizer and genuinely works regardless of
+language) - it's the same real usability improvement extended to the
+other engine so both trees share one consistent shape.
+
+New `sapi5_language_group(language: &str) -> String` resolves a voice's
+registry `Language` attribute (one or more semicolon-separated hex
+LCIDs - a multilingual voice like "AndrewMultilingual" lists several;
+only the first/primary one is used for grouping) to a real language name
+via the actual `LCIDToLocaleName`/`GetLocaleInfoEx` Win32 APIs - not a
+hand-maintained lookup table, which could never keep up with however
+many locales these cloud voices actually span. `populate_voices`
+restructured to `SAPI5 -> <Language> -> <voice>`, grouped into a
+`BTreeMap` (real alphabetical language ordering) with voices sorted by
+name within each group. `select_voice_in_tree`'s depth-first walk
+(already rewritten for Kokoro's own nesting in Round 14) needed no
+further changes - it already handles arbitrary depth.
+
+`cargo build`/`cargo test --workspace` clean throughout (157 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green). Live-verified against the real compiled binary via `PrintWindow`
+screenshots: confirmed real, correctly-resolved language names sorted
+alphabetically (Afrikaans, Albanian, Amharic, Arabic, Azerbaijani
+(Latin), Bangla, Bengali, Bosnian (Latin), Bulgarian, Burmese, Catalan,
+Chinese (Simplified), Chinese (Traditional), Croatian, Czech, Danish,
+Dutch, English, ...) rather than "Other" fallback text, and counted 60
+distinct language branches under this machine's real installed SAPI5
+voice set via a safe `TVM_GETNEXTITEM` tree walk.
