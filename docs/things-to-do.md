@@ -5779,3 +5779,65 @@ clean opens of the exact reported file post-fix (all alive, all reaching
 the correct window title), compared to 1-in-4 crashing pre-fix against
 the same file and the same automation sequence - a real before/after
 comparison, not just "no crash observed once."
+
+## Round 18 - The freeze itself is real and still unfixed; a pump-based attempt made crashes MORE frequent (2026-08-23)
+
+User re-tested Round 17's crash fix against the same file: the crash is
+gone, but "it still freezes for a few seconds. NVDA does not respond."
+Confirmed live and precisely this time: a real concurrent UI Automation
+query (a background PowerShell job calling `AutomationElement.
+FromHandle(...).Current.Name` in a poll loop against the real main
+window, the same class of cross-thread call NVDA itself makes) blocked
+for **4.17 real seconds** during the load - a genuine, measured freeze,
+not just a hunch. `SendMessageTimeout`'s own `SMTO_ABORTIFHUNG` (used in
+Round 17's verification) turned out to be the wrong tool for measuring
+this: Windows only flags a window as "hung" via that mechanism after
+~5 seconds of unresponsiveness, so it silently missed the shorter,
+still-very-real freeze this round caught with a real UIA call instead.
+
+**Attempted fix, tried and reverted after live measurement showed it was
+a real regression**: added a periodic `PeekMessageW(..., PM_NOREMOVE)`
+call inside `load_pages`'/`load_page`'s bulk-edit loops, on the theory
+that `PM_NOREMOVE` (which never dequeues or dispatches anything itself)
+would let Windows service NVDA's pending cross-thread SENT-message
+queries without any reentrancy risk into the in-progress load. That
+theory was WRONG, confirmed by live testing, not just reasoned through
+after the fact: `PM_NOREMOVE` only affects the normal POSTED-message
+queue - Windows still delivers any PENDING SENT message (exactly the
+mechanism a UIA client's cross-thread query uses) to this thread's
+window procedures REENTRANTLY the instant ANY message-pump API is
+called, `PM_NOREMOVE` or not. With the pump in place, opening the exact
+same repro file crashed on 4 of 5 consecutive attempts - up from 0 of 5
+without it (Round 17's own clean stress test) and 1 of 4 before Round
+17's `EM_SETUNDOLIMIT` fix. A crash-dump analysis of one such failure
+(same `cdb.exe !analyze -v` technique as Round 17) showed the reentrant
+call landing back inside `msftedit!CTxtRange::SetText`/`ReplaceRange` -
+something serviced during the reentrant pump ended up touching the SAME
+RichEdit control this loop was still mid-edit on. Reverted in full
+(the pump function and both call sites), then re-verified the revert
+alone restores the clean state: 6 of 6 consecutive opens, no crashes.
+
+**Real, honest status**: the crash is fixed and holds (Round 17's
+`EM_SETUNDOLIMIT` fix, unchanged by this round). The multi-second freeze
+itself - confirmed real and measured, not assumed - remains genuinely
+unfixed. The core constraint making this hard: `load_pages`'s loop must
+run on the UI thread (RichEdit's TOM COM objects are apartment-bound to
+the thread that created them, not movable to a background thread - the
+same constraint noted throughout this session's other speech/UI work),
+and the one standard technique for keeping a long UI-thread operation
+from looking hung (periodic message-pumping) is exactly what this round
+showed makes msftedit.dll crash MORE, not less, for this specific
+control and workload. A real fix would need either: genuine chunked
+loading with a return-to-idle between chunks (not just a pump call
+mid-loop - a materially bigger restructuring of `load_pages`, since the
+whole point would be to let the UI thread's OWN idle/message loop drive
+the next chunk rather than staying inside one Rust call the whole time)
+or a different mitigation entirely (e.g., a lightweight interim UIA
+"busy" announcement before the load starts, so NVDA's user at least
+hears something rather than silence, even if the underlying block
+isn't eliminated) - neither attempted here; flagged as real, open work
+rather than claimed fixed.
+
+`cargo build`/`cargo test --workspace` clean throughout (157 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green) both for the attempted pump fix and for the revert.

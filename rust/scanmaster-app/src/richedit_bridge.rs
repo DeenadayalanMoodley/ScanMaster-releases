@@ -1578,6 +1578,33 @@ impl RichEditBridge {
     }
 
     /// Loads multiple pages into the editor.
+    ///
+    /// Real regression tried and reverted here: a periodic
+    /// `PeekMessageW(..., PM_NOREMOVE)` pump was added to this loop to
+    /// stop NVDA (and other UIA-based screen readers) from appearing
+    /// frozen for the whole duration of a large load - the theory being
+    /// that `PM_NOREMOVE` never dequeues or dispatches anything itself,
+    /// so it should have been reentrancy-safe. Live-verified that theory
+    /// was WRONG: `PM_NOREMOVE` only skips messages sitting in the
+    /// regular POSTED-message queue - Windows still delivers any PENDING
+    /// SENT message (which is exactly the mechanism a UIA client's cross-
+    /// thread query uses) to this thread's window procedures REENTRANTLY
+    /// the moment ANY message-pump API is called, `PM_NOREMOVE` or not.
+    /// With that pump in place, opening the same real repro file crashed
+    /// on 4 of 5 consecutive attempts (up from 0 of 5 without it, and 1
+    /// of 4 before the separate `EM_SETUNDOLIMIT` fix above) - a real,
+    /// live-measured regression, not a theoretical risk. A crash-dump
+    /// analysis of one such failure showed the reentrant call landing
+    /// back inside `msftedit!CTxtRange::SetText`/`ReplaceRange` - i.e.
+    /// something serviced during the reentrant pump ended up touching
+    /// the SAME RichEdit control this loop was still mid-edit on.
+    /// Reverted; the freeze itself (confirmed via a real concurrent UI-
+    /// Automation query during a load: one query blocked for over 4
+    /// real seconds) remains a known, currently-unfixed limitation - see
+    /// `docs/things-to-do.md`'s own write-up for what a real fix would
+    /// need (RichEdit's TOM COM objects are apartment-bound to this
+    /// thread, so genuinely moving this loop off the UI thread isn't a
+    /// simple change).
     pub fn load_pages(&self, pages: &[Page], _image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
         let saved_mask = self.begin_bulk_load();
 
