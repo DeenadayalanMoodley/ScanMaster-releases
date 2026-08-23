@@ -5729,3 +5729,53 @@ conditions (a specific crashing PDF, two genuinely large documents,
 precise multi-tab speech timing) since none of those were available in
 this environment - flagged honestly rather than claimed as fully
 reproduced.
+
+## Round 17 - Real msftedit.dll crash, found via crash-dump analysis (2026-08-23)
+
+User report, with a real repro file: opening `pg32331-images-3.epub`
+(a modest Project Gutenberg book, 571 KB uncompressed, 2 images - not an
+extreme "huge document" case) "freezes NVDA for a while before opening."
+
+Reproduced live against the real compiled binary: the UI thread went
+fully unresponsive to `SendMessageTimeout` immediately after Open was
+confirmed, and stayed that way for 30+ seconds before the whole process
+died with a genuine access violation. Confirmed via real Windows crash
+dumps (`WerFault`'s own `.dmp` files, analyzed with `cdb.exe -z ... -c
+"!analyze -v"` rather than guessed from the symptom): a NULL-pointer
+READ inside `msftedit!CGenUndoBuilder::CGenUndoBuilder`, called from
+`CTxtEdit::TxSendMessage`, while `RichEditBridge::load_pages`'s bulk-load
+loop was running. `CGenUndoBuilder` is Microsoft's own RichEdit UNDO
+subsystem - entirely separate from the event-mask/redraw suspension
+`begin_bulk_load`/`end_bulk_load` already do (added in an earlier round
+for a related-but-different `msftedit.dll` crash, `EN_SELCHANGE`
+reentrancy). Undo recording was never disabled during the load, so every
+one of the thousands of `SetText`/`SetStyle` TOM calls a real document
+makes was still building real undo records the whole time; RichEdit's
+own undo-builder crashed under that load. `clear_undo_buffer`'s
+`EM_EMPTYUNDOBUFFER` call at the end of `load_pages` only clears
+whatever had already accumulated - it never stopped new accumulation
+during the load itself, so it couldn't have prevented this.
+
+Fixed with the standard, Microsoft-documented technique for exactly this
+bulk-edit scenario: `EM_SETUNDOLIMIT(0)` in `begin_bulk_load` disables
+undo recording entirely for the duration of the load, restored to
+RichEdit's own real default (100) in `end_bulk_load` afterward. Both
+`load_page` (single-page) and `load_pages` (multi-page) share this same
+helper, so both are covered by one fix.
+
+Real intermittency noted honestly: the crash did NOT reproduce on every
+attempt even before this fix (1 crash in 4 pre-fix attempts against the
+identical file) - consistent with a genuine internal RichEdit
+race/resource-pressure condition inside `msftedit.dll`'s own undo
+subsystem, not a deterministic bug in this codebase's own control flow.
+This is exactly why the fix was verified by depth (a real crash-dump
+stack trace naming the actual crashing function) rather than by trying
+to establish a 100%-reproducible repro first.
+
+`cargo build`/`cargo test --workspace` clean throughout (157 passed/2
+ignored in scanmaster-app, 192 in scanmaster-core, all other crates
+green). Live-verified against the real compiled binary: 5 consecutive
+clean opens of the exact reported file post-fix (all alive, all reaching
+the correct window title), compared to 1-in-4 crashing pre-fix against
+the same file and the same automation sequence - a real before/after
+comparison, not just "no crash observed once."

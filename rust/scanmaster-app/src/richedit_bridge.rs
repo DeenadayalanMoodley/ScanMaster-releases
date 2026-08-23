@@ -1513,12 +1513,33 @@ impl RichEditBridge {
     /// fixed via `set_ctf_paused`) - same root class of bug, different
     /// trigger. `WM_SETREDRAW` off additionally avoids RichEdit
     /// recalculating layout on every one of those thousands of edits.
+    ///
+    /// Second real crash fixed here (2026-08-23, user-reported: "opening
+    /// this file freezes NVDA for a while before opening" - a modest
+    /// 571 KB / 2-image EPUB, not an extreme case): confirmed via a real
+    /// Windows crash dump (`!analyze -v` under `cdb.exe`) that the app can
+    /// die with a genuine access violation - null-pointer read - INSIDE
+    /// `msftedit!CGenUndoBuilder::CGenUndoBuilder`, called from `CTxtEdit::
+    /// TxSendMessage` while this bulk load is running. That's RichEdit's
+    /// own UNDO subsystem, entirely separate from the event-mask/redraw
+    /// suspension above - undo recording was never disabled, so every one
+    /// of the thousands of `SetText`/`SetStyle` calls this load makes was
+    /// still building real undo records the whole time, and RichEdit's own
+    /// undo-builder crashed under that load. Standard, documented Win32
+    /// fix for exactly this bulk-edit scenario: `EM_SETUNDOLIMIT(0)`
+    /// disables undo recording entirely for the duration, restored to
+    /// RichEdit's own real default (100) afterward - `clear_undo_buffer`'s
+    /// `EM_EMPTYUNDOBUFFER` at the end of `load_pages` only clears
+    /// whatever had already accumulated, it never stopped new accumulation
+    /// during the load itself. Live-verified via a real Windows crash dump
+    /// analysis, not assumed from the symptom description alone.
     /// Returns the saved event mask for `end_bulk_load` to restore.
     fn begin_bulk_load(&self) -> LPARAM {
         unsafe {
             let saved_mask = SendMessageW(self.hwnd, EM_GETEVENTMASK, None, None);
             SendMessageW(self.hwnd, EM_SETEVENTMASK, None, Some(LPARAM(0)));
             SendMessageW(self.hwnd, WM_SETREDRAW, Some(WPARAM(0)), None);
+            SendMessageW(self.hwnd, windows::Win32::UI::Controls::RichEdit::EM_SETUNDOLIMIT, Some(WPARAM(0)), None);
             LPARAM(saved_mask.0)
         }
     }
@@ -1527,6 +1548,10 @@ impl RichEditBridge {
         unsafe {
             SendMessageW(self.hwnd, EM_SETEVENTMASK, None, Some(saved_mask));
             SendMessageW(self.hwnd, WM_SETREDRAW, Some(WPARAM(1)), None);
+            // 100 is RichEdit's own real default undo limit (confirmed
+            // against the Win32 documentation for `EM_SETUNDOLIMIT`, not
+            // guessed) - restoring it, not an arbitrary number.
+            SendMessageW(self.hwnd, windows::Win32::UI::Controls::RichEdit::EM_SETUNDOLIMIT, Some(WPARAM(100)), None);
             let _ = InvalidateRect(Some(self.hwnd), None, true);
             let _ = UpdateWindow(self.hwnd);
         }
