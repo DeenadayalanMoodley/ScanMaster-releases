@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-app"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-core"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "fancy-regex",
  "lopdf 0.42.0",
@@ -3215,14 +3215,14 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-launcher"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "scanmaster-updatehelper"
-version = "1.0.0-beta.9"
+version = "1.0.0-beta.10"
 dependencies = [
  "scanmaster-core",
  "serde_json",

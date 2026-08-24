@@ -6004,11 +6004,27 @@ fn do_batch_audio(hwnd: HWND) {
 /// HTTP call), but now only posts its result back to the UI thread, which
 /// opens the real `dialogs::update` dialog (or a simple message box for
 /// the up-to-date/failed cases, which don't need more than that).
+/// Real bug fixed here (found while diagnosing why "Check for Updates"
+/// could never find any Rust beta): both call sites of this hardcoded
+/// the "current version" to a placeholder `0.0.1.0` that was never
+/// wired up to the real build - meaning the comparison against
+/// whatever GitHub returned was never actually comparing against the
+/// version that's really running. Parses the crate's own real
+/// `CARGO_PKG_VERSION` (kept in lockstep with `rust/Cargo.toml`'s
+/// `workspace.package.version` via `version.workspace = true`) through
+/// the same `SimpleVersion::parse` the release-tag side uses, so a
+/// build's own version and its own release tag are always compared on
+/// equal footing.
+fn current_app_version() -> update_checker::SimpleVersion {
+    update_checker::SimpleVersion::parse(env!("CARGO_PKG_VERSION"))
+        .unwrap_or(update_checker::SimpleVersion { major: 0, minor: 0, build: 0, revision: 0 })
+}
+
 fn do_check_updates(hwnd: HWND) {
-    let current = update_checker::SimpleVersion { major: 0, minor: 0, build: 1, revision: 0 };
+    let current = current_app_version();
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
-        let result = update_checker::check_result(&current, "ScanMaster-Rust/0.0.1");
+        let result = update_checker::check_result(&current, concat!("ScanMaster-Rust/", env!("CARGO_PKG_VERSION")));
         *PENDING_UPDATE_CHECK.lock().unwrap() = Some(result);
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -7704,7 +7720,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_UPDATE_CHECK_DONE => {
                 if let Some(result) = PENDING_UPDATE_CHECK.lock().unwrap().take() {
-                    let current = update_checker::SimpleVersion { major: 0, minor: 0, build: 1, revision: 0 };
+                    let current = current_app_version();
                     match result.info {
                         Some(info) => {
                             dialogs::update::show_update_dialog(hwnd, &current, info);

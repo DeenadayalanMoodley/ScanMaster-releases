@@ -32,14 +32,34 @@ impl SimpleVersion {
     /// `Normalize` (padding a parsed `Version` to 4 non-negative
     /// components so `2.15.10` compares equal to `2.15.10.0` instead of
     /// less-than - the real bug the C# comment documents fixing).
+    ///
+    /// Real bug fixed here (found while diagnosing why the update
+    /// checker could never find any Rust beta at all): this project's
+    /// own release tags are `"1.0.0-beta.10"`, which this function
+    /// rejected outright - `"0-beta".parse::<i64>()` on the third dotted
+    /// segment fails, so `parse` returned `None` for every single beta
+    /// tag ever published, regardless of the repo or prerelease-flag
+    /// issues. A `-beta.N`/`-rc.N`/etc. suffix, if present, is stripped
+    /// and its trailing number becomes the 4th (revision) component -
+    /// the exact same `beta.N -> x.y.z.N` mapping `build-release-rust.
+    /// ps1`'s own `ISCC /DMyAppVersionInfo=` argument already uses for
+    /// the installer's real Win32 file version, so `1.0.0-beta.10` here
+    /// and the installer's on-disk file version both say `1.0.0.10`.
     pub fn parse(s: &str) -> Option<Self> {
-        let parts: Vec<&str> = s.split('.').collect();
+        let (base, suffix_revision) = match s.split_once('-') {
+            Some((base, suffix)) => (base, suffix.rsplit('.').next()?.parse::<i64>().ok()),
+            None => (s, None),
+        };
+        let parts: Vec<&str> = base.split('.').collect();
         if parts.is_empty() || parts.len() > 4 {
             return None;
         }
         let mut nums = [0i64; 4];
         for (i, p) in parts.iter().enumerate() {
             nums[i] = p.parse().ok()?;
+        }
+        if let Some(rev) = suffix_revision {
+            nums[3] = rev;
         }
         Some(Self { major: nums[0], minor: nums[1], build: nums[2], revision: nums[3] })
     }
@@ -200,6 +220,21 @@ mod tests {
         let a = SimpleVersion::parse("2.15.10").unwrap();
         let b = SimpleVersion::parse("2.15.10.0").unwrap();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn simple_version_parses_this_projects_own_beta_tag_format() {
+        // Real bug fixed here: this used to return None for every single
+        // beta tag this project has ever published (v1.0.0-beta.1
+        // through at least v1.0.0-beta.10), since "0-beta" (the third
+        // dotted segment of "1.0.0-beta.10") doesn't parse as a plain
+        // integer.
+        let v = SimpleVersion::parse("1.0.0-beta.10").unwrap();
+        assert_eq!(v, SimpleVersion { major: 1, minor: 0, build: 0, revision: 10 });
+        // A later beta must compare strictly greater, or the update
+        // checker would never offer beta.10 as an update over beta.9.
+        let earlier = SimpleVersion::parse("1.0.0-beta.9").unwrap();
+        assert!(v > earlier);
     }
 
     #[test]
