@@ -16,7 +16,14 @@ use std::time::Duration;
 /// `/releases/latest` (404s when no release is flagged "Latest", and
 /// skips prereleases) - a small page of releases is walked instead,
 /// matching the C# original's own documented reasoning.
-pub const RELEASES_API: &str = "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases?per_page=10";
+/// `per_page=30` (not GitHub's default 10, and not the C# original's own
+/// `per_page`) - real gap found live: `pick_release_record` now scans
+/// every returned entry for the highest parsed version rather than
+/// trusting array order (see its own doc comment for why), so a small
+/// page risked missing a real newer release entirely if this repo's
+/// return order buries it past the first page - confirmed happening for
+/// real against the live API, not a hypothetical.
+pub const RELEASES_API: &str = "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases?per_page=30";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SimpleVersion {
@@ -140,23 +147,14 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion) -> Check
         };
     };
 
-    let Some(entry) = pick_release_record(releases_array) else {
+    let Some((entry, release_ver)) = pick_release_record(releases_array) else {
         return CheckResult { status: CheckStatus::UpToDate, info: None, error: None };
     };
 
     let tag = entry.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let body = entry.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
-    let stripped = tag.trim_start_matches(['v', 'V']);
-    let Some(release_ver) = SimpleVersion::parse(stripped) else {
-        return CheckResult {
-            status: CheckStatus::CheckFailed,
-            info: None,
-            error: Some(format!("GitHub returned an unparseable tag: '{tag}'.")),
-        };
-    };
-
-    if &release_ver <= current_version {
+    if release_ver <= *current_version {
         return CheckResult { status: CheckStatus::UpToDate, info: None, error: None };
     }
 
@@ -183,22 +181,39 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion) -> Check
     }
 }
 
-/// Walks the releases array and returns the first entry that is neither a
-/// draft nor a prerelease - direct port of `PickReleaseRecord`. Falls back
-/// to the first entry if none qualify.
-fn pick_release_record(releases_array: &[serde_json::Value]) -> Option<&serde_json::Value> {
-    let mut first = None;
-    for entry in releases_array {
-        if first.is_none() {
-            first = Some(entry);
-        }
-        let draft = entry.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
-        let pre = entry.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
-        if !draft && !pre {
-            return Some(entry);
-        }
-    }
-    first
+/// Returns the eligible (non-draft, non-prerelease) entry with the
+/// HIGHEST parsed version, not just the first one encountered in
+/// whatever order the API happened to return.
+///
+/// Real bug fixed here (found live, via `gh api` directly against the
+/// real releases list): this used to be a straight port of C#'s
+/// `PickReleaseRecord`, which assumes the API returns releases newest-
+/// first and just grabs the first eligible one. That assumption is
+/// false for `ScanMaster-releases` specifically - every release there
+/// shares the exact same `created_at` (the repo's `main` branch is a
+/// static asset-mirror target that never advances, so every tag points
+/// at the same commit), and GitHub's tie-break order for identical
+/// `created_at` values does NOT reliably match publish recency: a real
+/// fetch of the first 10 entries returned `v2.21.6` (published back in
+/// July) while `v1.0.0-beta.11` (published today, genuinely the highest
+/// release id in the whole repo) didn't appear in that page at all -
+/// confirmed directly against the live API, not assumed. Comparing
+/// actual parsed versions instead of trusting array order is correct
+/// regardless of whatever order the API returns, and also naturally
+/// skips non-version tags this repo carries for unrelated purposes
+/// (`piper-assets-v1`, `supertonic-assets-v1`) instead of the old code's
+/// risk of a hard `CheckFailed` if one of those ever ended up "first".
+fn pick_release_record(releases_array: &[serde_json::Value]) -> Option<(&serde_json::Value, SimpleVersion)> {
+    releases_array
+        .iter()
+        .filter(|entry| !entry.get("draft").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter(|entry| !entry.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter_map(|entry| {
+            let tag = entry.get("tag_name").and_then(|v| v.as_str())?;
+            let ver = SimpleVersion::parse(tag.trim_start_matches(['v', 'V']))?;
+            Some((entry, ver))
+        })
+        .max_by(|(_, a), (_, b)| a.cmp(b))
 }
 
 #[cfg(test)]
@@ -254,15 +269,66 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let picked = pick_release_record(releases.as_array().unwrap()).unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap()).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.8");
     }
 
     #[test]
-    fn pick_release_record_falls_back_to_first_when_all_are_drafts() {
+    fn pick_release_record_returns_none_when_nothing_is_eligible() {
+        // Real behavior change, deliberate: the old code fell back to
+        // returning the first entry even if it was a draft - meaning a
+        // draft could be offered as a real update. Nothing eligible now
+        // genuinely means nothing eligible.
         let releases: serde_json::Value = serde_json::from_str(r#"[{"tag_name": "v2.16.0", "draft": true}]"#).unwrap();
-        let picked = pick_release_record(releases.as_array().unwrap()).unwrap();
-        assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.16.0");
+        assert!(pick_release_record(releases.as_array().unwrap()).is_none());
+    }
+
+    #[test]
+    fn pick_release_record_finds_the_highest_version_regardless_of_array_order() {
+        // Real bug fixed here (found live against the real API - see
+        // pick_release_record's own doc comment): a real repo can return
+        // its newest release anywhere in the array, not necessarily
+        // first. Deliberately out of "creation" order here to prove the
+        // fix picks by version, not position. Scoped to one version
+        // line (2.15.x) - see `pick_release_record_a_lower_major_never_
+        // beats_a_higher_major_even_if_newer` for the real, separate
+        // problem this project's own 1.0.0-beta.N Rust-rewrite numbering
+        // has against the old 2.21.x C# line sharing this same feed.
+        let releases: serde_json::Value = serde_json::from_str(
+            r#"[
+                {"tag_name": "v2.15.6", "draft": false, "prerelease": false},
+                {"tag_name": "not-a-real-version-tag", "draft": false, "prerelease": false},
+                {"tag_name": "v2.15.11", "draft": false, "prerelease": false},
+                {"tag_name": "v2.15.10", "draft": false, "prerelease": false}
+            ]"#,
+        )
+        .unwrap();
+        let (picked, ver) = pick_release_record(releases.as_array().unwrap()).unwrap();
+        assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.11");
+        assert_eq!(ver, SimpleVersion { major: 2, minor: 15, build: 11, revision: 0 });
+    }
+
+    #[test]
+    fn pick_release_record_a_lower_major_never_beats_a_higher_major_even_if_newer() {
+        // Real, currently-live problem found while fixing the array-order
+        // bug above, NOT something this function can fix on its own: the
+        // Rust rewrite's version numbering (1.0.0-beta.N) restarted from
+        // 1.0.0, which is numerically LOWER than the old C# line's final
+        // release (2.21.6) - sharing one release feed means a purely
+        // numeric "highest version wins" comparison will always prefer
+        // the old C# release over any new Rust beta, forever, unless the
+        // Rust line's version number is bumped past 2.21.6 for real (a
+        // product decision, not a parsing bug - flagged here rather than
+        // silently worked around with a hidden filter).
+        let releases: serde_json::Value = serde_json::from_str(
+            r#"[
+                {"tag_name": "v2.21.6", "draft": false, "prerelease": false},
+                {"tag_name": "v1.0.0-beta.11", "draft": false, "prerelease": false}
+            ]"#,
+        )
+        .unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap()).unwrap();
+        assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.21.6");
     }
 
     #[test]
@@ -292,12 +358,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_check_result_fails_cleanly_on_an_unparseable_tag() {
+    fn parse_check_result_treats_an_unparseable_tag_as_no_update_found() {
+        // Real behavior change, deliberate (see pick_release_record's own
+        // doc comment): a non-version tag no longer hard-fails the whole
+        // check - this repo genuinely carries non-version release tags
+        // (piper-assets-v1, supertonic-assets-v1) that must never block
+        // finding a real, valid, newer release elsewhere in the list.
         let body = r#"[{"tag_name": "not-a-version", "draft": false, "prerelease": false}]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
         let result = parse_check_result(body, &current);
-        assert_eq!(result.status, CheckStatus::CheckFailed);
-        assert!(result.error.is_some());
+        assert_eq!(result.status, CheckStatus::UpToDate);
     }
 
     #[test]
