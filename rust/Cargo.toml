@@ -7,7 +7,15 @@ members = [
     "scanmaster-updatehelper",
 ]
 
+# Jumped from 1.0.0-beta.11 to 2.22.0-beta.1 here: the Rust rewrite's own
+# 1.0.0-beta.N numbering was numerically lower than the old C# app's
+# final release (2.21.6), and both share one GitHub release feed
+# (ScanMaster-releases) - the update checker's "highest version wins"
+# comparison could never have offered a Rust beta as an update over the
+# old C# release. Continuing the C# line's own numbering (rather than
+# giving the update checker special-case logic to treat the two as
+# separate tracks) keeps exactly one, always-correct comparison.
 [workspace.package]
-version = "1.0.0-beta.11"
+version = "2.22.0-beta.1"
 edition = "2021"
 rust-version = "1.75"
