@@ -145,10 +145,26 @@ thread_local! {
 /// Open the Spell Check dialog, creating it if this is the first
 /// show. Called from `main.rs` when the user invokes
 /// `Tools > Spelling…` (F7) or clicks the menu item.
+///
+/// Real bug fixed here (user-reported: "the spellchecker does not work.
+/// Activating it seems to do nothing"): `initialise_session` (which
+/// resets scan state to the top of the document and runs the first
+/// `find_next()` - the whole reason the dialog does anything at all) used
+/// to run only inside `ensure_dialog`'s ONE-TIME window-creation branch.
+/// The very first Spelling check in a session worked fine; every
+/// subsequent one just re-`ShowWindow`d the same cached dialog with
+/// whatever stale state (or a "Spelling check complete" screen) was left
+/// over from the last session, never re-scanning - indistinguishable
+/// from "does nothing" to a user re-opening it. C#'s own dialog doesn't
+/// have this problem because it constructs a brand new
+/// `SpellCheckDialog` (and calls `FindNext()` in its constructor) every
+/// time Spelling is invoked; re-running `initialise_session` on every
+/// show is the direct equivalent for this port's cached-window design.
 pub(crate) fn show_spell_check_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
 
     let hwnd = ensure_dialog();
+    initialise_session(hwnd);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
@@ -214,9 +230,11 @@ fn ensure_dialog() -> HWND {
         };
         create_spell_check_controls(hwnd, instance);
 
-        // First-show initialisation: populate the language combo,
-        // reset state, kick off the first scan.
-        initialise_session(hwnd);
+        // Real session initialisation (language combo, scan state,
+        // first find_next()) now runs on every `show_spell_check_dialog`
+        // call, not just here on first creation - see that function's
+        // own doc comment for the bug this fixes. Nothing to do here
+        // beyond building the controls.
 
         *cell.borrow_mut() = Some(hwnd);
         hwnd
