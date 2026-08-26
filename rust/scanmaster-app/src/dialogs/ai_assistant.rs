@@ -65,7 +65,20 @@ pub(crate) fn show_ai_assistant_dialog(hwnd_owner: HWND) {
     // setting.
     update_provider_info(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
-    framework::focus_first_control(hwnd);
+    // Real gap closed here (user-reported: "it should be the prompt
+    // field first" - matching C#'s own explicit `PromptBox.Focus()` on
+    // load, `AiAssistantDialog.xaml.cs`): `focus_first_control` would
+    // land on whichever control happens to be first in Z/tab order (the
+    // Summarise quick-action button), not the prompt box specifically.
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(prompt) = GetDlgItem(Some(hwnd), AI_ID_PROMPT_BOX) {
+            let _ = SetFocus(Some(prompt));
+        } else {
+            framework::focus_first_control(hwnd);
+        }
+    }
 }
 
 pub(crate) fn route_ai_assistant_is_dialog_message(msg: &MSG) -> bool {
@@ -128,18 +141,43 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     framework::control(hwnd, instance, &button_class, "Fix &Grammar", framework::PUSHBUTTON_STYLE, 270, 34, 90, 22, AI_ID_FIX_GRAMMAR_BTN);
     framework::control(hwnd, instance, &button_class, "&Expand", framework::PUSHBUTTON_STYLE, 366, 34, 70, 22, AI_ID_EXPAND_BTN);
 
-    // Prompt
-    framework::control(hwnd, instance, &static_class, "&Prompt (Ctrl+Enter to send):", 0, 12, 62, 200, 18, 0);
+    // Prompt - real gap closed here (user-reported: "when you tab to the
+    // prompt field, the tab key is trapped and you cannot get out that
+    // editbox. Also, the taborder is wrong... Follow the C# AI assistant
+    // dialog"). Two real, separate bugs:
+    //
+    // 1. Tab-trap: a multiline EDIT control's default WM_GETDLGCODE
+    //    answer includes DLGC_WANTTAB (it wants literal Tab characters
+    //    for indenting), so IsDialogMessageW never got a chance to move
+    //    focus off it - Tab just typed a tab character into the prompt,
+    //    forever. `framework::control`'s own doc comment already
+    //    documents this exact mechanism and already fixes it for
+    //    read-only multiline boxes automatically, but deliberately
+    //    leaves EDITABLE ones alone since text entry may legitimately
+    //    want Tab - not true for THIS box specifically: C#'s own
+    //    `PromptBox` sets `AcceptsTab="False"` explicitly
+    //    (`AiAssistantDialog.xaml`), so this Rust port needs the same
+    //    per-control override, not the general default.
+    // 2. Tab order: C#'s XAML declares Send/Clear (inside the same
+    //    DockPanel as the Prompt label) BEFORE the PromptBox itself, so
+    //    Win32's Z-order-follows-creation-order tab sequence needs Send/
+    //    Clear created before the prompt box too, matching exactly -
+    //    this used to create the prompt box first.
+    framework::control(hwnd, instance, &static_class, "&Prompt (Ctrl+Enter to send):", 0, 12, 66, 220, 18, 0);
+    // Same row as the label, right-aligned to the prompt box's own right
+    // edge (12 + 516 = 528) - Clear then Send, matching the C# DockPanel's
+    // visual result (both docked right, Send added second so it lands
+    // rightmost).
+    framework::control(hwnd, instance, &button_class, "Cl&ear", framework::PUSHBUTTON_STYLE, 378, 62, 70, 22, AI_ID_CLEAR_BTN);
+    framework::control(hwnd, instance, &button_class, "&Send", framework::PUSHBUTTON_STYLE, 458, 62, 70, 22, AI_ID_SEND_BTN);
     // Real bug found via a live screenshot of the Help dialog (same
     // underlying cause here): `EDIT_STYLE` carries ES_AUTOHSCROLL, which
     // suppresses a multiline box's automatic word-wrap - `MULTILINE_STYLE`
     // is built without it so long lines actually wrap.
-    framework::control(hwnd, instance, &edit_class, "",
+    let prompt_box = framework::control(hwnd, instance, &edit_class, "",
         framework::MULTILINE_STYLE,
-        12, 82, 516, 100, AI_ID_PROMPT_BOX);
-
-    framework::control(hwnd, instance, &button_class, "&Send", framework::PUSHBUTTON_STYLE, 12, 190, 80, 24, AI_ID_SEND_BTN);
-    framework::control(hwnd, instance, &button_class, "&Clear", framework::PUSHBUTTON_STYLE, 100, 190, 80, 24, AI_ID_CLEAR_BTN);
+        12, 90, 516, 100, AI_ID_PROMPT_BOX);
+    framework::disable_tab_capture(prompt_box);
 
     // Response
     framework::control(hwnd, instance, &static_class, "Response:", 0, 12, 224, 60, 18, 0);

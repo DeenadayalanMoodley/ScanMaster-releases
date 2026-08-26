@@ -259,11 +259,18 @@ std::thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Subclasses a read-only multiline `EDIT` control so its `WM_GETDLGCODE`
-/// answer no longer includes `DLGC_WANTTAB` — see the call site in
-/// [`control`] for why this is needed. Every other message passes through
-/// to the real edit control unchanged via `CallWindowProcW`.
-fn disable_tab_capture(hwnd: HWND) {
+/// Subclasses a multiline `EDIT` control so its `WM_GETDLGCODE` answer no
+/// longer includes `DLGC_WANTTAB` — see the call site in [`control`]
+/// (applied automatically there for every read-only multiline box) for
+/// why this is needed. Also `pub(crate)` so an individual dialog can
+/// apply it to a specific EDITABLE multiline box that, unlike the
+/// general default, genuinely should let Tab move focus out instead of
+/// inserting a tab character - e.g. `ai_assistant.rs`'s Prompt box,
+/// matching the C# original's explicit `AcceptsTab="False"` on that one
+/// control (`AiAssistantDialog.xaml`'s `PromptBox`). Every other message
+/// passes through to the real edit control unchanged via
+/// `CallWindowProcW`.
+pub(crate) fn disable_tab_capture(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{GWLP_WNDPROC, SetWindowLongPtrW};
     unsafe {
         let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, tab_capture_subclass_proc as *const () as usize as isize);
