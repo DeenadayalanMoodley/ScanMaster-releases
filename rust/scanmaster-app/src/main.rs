@@ -7477,6 +7477,51 @@ unsafe fn install_richedit_uia_subclass(richedit_hwnd: HWND) {
 }
 
 extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Real bug fixed here (user-reported: "Tab is supposed to insert a tab
+    // stop, currently it does nothing"): the main message pump calls
+    // `IsDialogMessageW(hwnd, ...)` with `hwnd` being the frame window (see
+    // that call site's own doc comment), and `IsDialogMessageW` decides
+    // whether to treat Tab as dialog-navigation by sending WM_GETDLGCODE to
+    // whichever control currently has focus - RICHEDIT50W's own default
+    // answer doesn't include DLGC_WANTTAB, so every Tab/Shift+Tab keystroke
+    // was being swallowed by `IsDialogMessageW` before it ever reached this
+    // WndProc (confirmed live: focus stayed in the editor and no navigation
+    // happened either - `IsDialogMessageW` found no other tab-stop control
+    // to move to and simply consumed the key doing nothing). Answering
+    // DLGC_WANTTAB here - the same override this app's dialog `EDIT` boxes
+    // already use in `framework::disable_tab_capture` for the opposite
+    // reason - makes `IsDialogMessageW` forward Tab/Shift+Tab through
+    // normally, where the WM_KEYDOWN case below (a direct port of C#'s
+    // `MainWindow_PreviewKeyDown` Tab handling) does the actual insert/
+    // outdent.
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETDLGCODE {
+        const DLGC_WANTTAB: isize = 0x0002;
+        let base = forward_to_original_richedit_wndproc(hwnd, msg, wparam, lparam);
+        return LRESULT(base.0 | DLGC_WANTTAB);
+    }
+    // Tab: insert a literal tab character. Shift+Tab: Word-style outdent -
+    // only when the caret is collapsed and immediately preceded by a real
+    // tab character; a real selection or no preceding tab is a no-op, not a
+    // guess at some other outdent behavior. Direct port of C#'s
+    // `MainWindow_PreviewKeyDown` (`MainWindow.xaml.cs`), which inserts/
+    // removes via the native editor and marks the event Handled so WPF's
+    // own Tab-navigation never sees it - swallowing the key here (returning
+    // without forwarding) is the same suppression for this port.
+    if msg == WM_KEYDOWN && wparam.0 as u16 == windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB.0 {
+        if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned()) {
+            let shift_held =
+                unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) } < 0;
+            if shift_held {
+                let (start, end) = bridge.get_selection();
+                if start == end && start > 0 && bridge.get_text_range(start - 1, start) == "\t" {
+                    bridge.replace_range(start - 1, start, "");
+                }
+            } else {
+                bridge.insert_text_at_caret("\t");
+            }
+        }
+        return LRESULT(0);
+    }
     if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT {
         // Multi-tab Stage 4: resolve THIS message's own hwnd to ITS OWN
         // bridge via `RICHEDIT_BY_HWND`, not the active-tab-only `RICHEDIT`
