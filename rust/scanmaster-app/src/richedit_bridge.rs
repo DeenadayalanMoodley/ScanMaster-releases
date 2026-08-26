@@ -1186,13 +1186,42 @@ impl RichEditBridge {
     /// Inserts an image at the caret position. Uses the clipboard-paste
     /// technique (KB Q220844): put the bitmap on the clipboard, then
     /// WM_PASTE - RichEdit wraps it into an embedded static-picture object.
+    /// Returns the number of characters inserted at the caret (1 for a real
+    /// embedded picture, or the placeholder text's length on any fallback
+    /// path) so bulk-loading callers that track absolute positions
+    /// themselves (`emit_block_at`) don't have to re-derive it.
+    ///
+    /// Real bug found and fixed here (root cause of a document-loading bug:
+    /// a freshly loaded document's image landed in the RichEdit control at
+    /// the right spot - confirmed live via `get_document_length_for_uia`
+    /// growing by exactly 1 right after `WM_PASTE` - but the OLD code below
+    /// recorded the WRONG `char_index` for it in `inserted_images`, off by
+    /// one from where the character actually is): this used to read
+    /// `get_selection()` AFTER `WM_PASTE` and assume the caret had advanced
+    /// past the newly-embedded character (`start - 1`), the same assumption
+    /// already documented and fixed for plain-text `SetText` insertion
+    /// elsewhere in this file. Live diagnostic logging proved that
+    /// assumption doesn't hold for this OLE-paste path when the control
+    /// isn't the one the user is actively typing into (e.g. a background
+    /// bulk-load flow lands right at this line's WM_PASTE, and the TOM
+    /// selection it returns immediately afterward is 1 short of the real
+    /// insertion point). Fixed by capturing the caret position BEFORE the
+    /// paste instead - a paste always lands at (replaces) the pre-paste
+    /// caret/selection, so that position is trustworthy regardless of
+    /// whether anything after the paste updates it correctly. This also
+    /// means `get_image_at`/the UIA provider's `GetChildren` (which locate
+    /// an image by scanning for its `EMBEDDED_OBJECT_CHAR` and matching
+    /// `char_index`) can actually find images that went through this bulk-
+    /// load path, not just ones inserted interactively while focused.
     pub fn insert_image_at_caret(
         &self,
         image_bytes: &[u8],
         alt_text: Option<&str>,
         width: Option<i32>,
         height: Option<i32>,
-    ) {
+    ) -> i32 {
+        let (caret_before, _) = self.get_selection();
+
         // Load the image bytes into a HBITMAP.
         let hbitmap = match create_bitmap_from_bytes(image_bytes, width, height) {
             Some(hb) => hb,
@@ -1203,14 +1232,14 @@ impl RichEditBridge {
                     None => "[Image]".to_string(),
                 };
                 self.insert_text_at_caret(&placeholder);
-                return;
+                return placeholder.encode_utf16().count() as i32;
             }
         };
 
         // Save and restore the clipboard.
         let saved_clip = unsafe { OleGetClipboard().ok() };
 
-        unsafe {
+        let inserted_len = unsafe {
             // Open clipboard (retry up to 5 times with backoff).
             let mut opened = false;
             for attempt in 0..5 {
@@ -1221,7 +1250,7 @@ impl RichEditBridge {
                 std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
             }
 
-            if opened {
+            let inserted_len = if opened {
                 let _ = EmptyClipboard();
                 let _ = SetClipboardData(2, Some(windows::Win32::Foundation::HANDLE(hbitmap as *mut _))); // CF_BITMAP = 2
                 let _ = CloseClipboard();
@@ -1229,14 +1258,15 @@ impl RichEditBridge {
                 // Paste into RichEdit.
                 SendMessageW(self.hwnd, WM_PASTE, None, None);
 
-                // Track the inserted image.
-                let (start, _) = self.get_selection();
-                let char_index = start - 1; // The U+FFFC is just before the caret.
+                // Track the inserted image, keyed by its real position - see
+                // this function's own doc comment for why `caret_before`
+                // (not a post-paste selection read) is the trustworthy value.
                 self.inserted_images.borrow_mut().push(InsertedImage {
-                    char_index,
+                    char_index: caret_before,
                     alt_text: alt_text.map(|s| s.to_string()),
                     bytes: image_bytes.to_vec(),
                 });
+                1
             } else {
                 // Fallback: text placeholder.
                 let placeholder = match alt_text {
@@ -1244,7 +1274,8 @@ impl RichEditBridge {
                     None => "[Image]".to_string(),
                 };
                 self.insert_text_at_caret(&placeholder);
-            }
+                placeholder.encode_utf16().count() as i32
+            };
 
             // Restore the clipboard.
             if let Some(saved) = saved_clip {
@@ -1256,9 +1287,11 @@ impl RichEditBridge {
             // If it failed, delete it.
             // (We can't easily check, so we leave it - the clipboard or
             // the RichEdit OLE object now owns it.)
-        }
+            inserted_len
+        };
 
         self.dirty.store(true, Ordering::Relaxed);
+        inserted_len
     }
 
     /// Gets the image at the caret position (if any).
@@ -1606,7 +1639,7 @@ impl RichEditBridge {
 
     /// Loads a single page's blocks into the editor.
     /// Clears existing content first, then emits all blocks.
-    pub fn load_page(&self, page: &Page, _image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
+    pub fn load_page(&self, page: &Page, image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
         let saved_mask = self.begin_bulk_load();
 
         // Clear existing content first (matching C# `textDoc.Range(0, int.MaxValue).Text = ""`)
@@ -1616,7 +1649,7 @@ impl RichEditBridge {
         let mut para_start = 0;
 
         for block in &page.blocks {
-            para_start = self.emit_block_at(block, para_start);
+            para_start = self.emit_block_at(block, para_start, image_data);
         }
 
         self.clear_undo_buffer();
@@ -1652,7 +1685,7 @@ impl RichEditBridge {
     /// need (RichEdit's TOM COM objects are apartment-bound to this
     /// thread, so genuinely moving this loop off the UI thread isn't a
     /// simple change).
-    pub fn load_pages(&self, pages: &[Page], _image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
+    pub fn load_pages(&self, pages: &[Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) {
         let saved_mask = self.begin_bulk_load();
 
         // Clear existing content first
@@ -1661,7 +1694,7 @@ impl RichEditBridge {
         let mut para_start = 0;
         for (page_idx, page) in pages.iter().enumerate() {
             for block in &page.blocks {
-                para_start = self.emit_block_at(block, para_start);
+                para_start = self.emit_block_at(block, para_start, image_data);
             }
             // Insert page break between pages (except after the last page)
             if page_idx < pages.len() - 1 {
@@ -1689,10 +1722,51 @@ impl RichEditBridge {
 
     /// Emits a single block at the given character position.
     /// Returns the position after the emitted content.
-    fn emit_block_at(&self, block: &Block, mut para_start: i32) -> i32 {
+    ///
+    /// Real bug found and fixed here (user-reported: opening a document with
+    /// inline images left NVDA reporting nothing for them - root-caused to
+    /// there genuinely being no image there to report, not a screen-reader
+    /// gap): this function had no `BlockType::Image` case at all. An image
+    /// block carries its content in `image_path`/`image_alt`, not `runs`, so
+    /// every image block fell straight into the `runs.is_empty()` early
+    /// return below and was silently dropped - no picture, no placeholder,
+    /// not even a blank paragraph. `load_page`/`load_pages` were already
+    /// being handed the document's real `image_data` map (a prior fix made
+    /// sure of that - see the call site's own history) but never passed it
+    /// into this function, so it had no way to reach the actual bytes even
+    /// if it had wanted to. Fixed by threading `image_data` through and
+    /// inserting the real image the same way `Insert > Image`/Scan/Camera
+    /// Capture already do (`insert_image_at_caret`, which also registers it
+    /// in `inserted_images` - the same tracking `get_image_at` and the UIA
+    /// provider's `GetChildren` need to expose it to a screen reader), with
+    /// the caret first moved to this block's own position since bulk loading
+    /// isn't otherwise caret-driven. A missing/orphaned `image_path` (data
+    /// that failed to round-trip some other way) falls back to a text
+    /// placeholder rather than silently vanishing, matching
+    /// `insert_image_at_caret`'s own fallback for undecodable bytes.
+    fn emit_block_at(&self, block: &Block, mut para_start: i32, image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) -> i32 {
         // Handle page breaks - they don't consume characters
         if block.block_kind == BlockType::Break {
             return self.insert_page_break_at_pos(para_start);
+        }
+
+        if block.block_kind == BlockType::Image {
+            self.select(para_start, para_start);
+            let bytes = block.image_path.as_deref().and_then(|p| image_data.and_then(|m| m.get(p)));
+            let inserted_len = match bytes {
+                Some(bytes) => self.insert_image_at_caret(bytes, block.image_alt.as_deref(), block.image_width, block.image_height),
+                None => {
+                    let placeholder = match block.image_alt.as_deref() {
+                        Some(alt) => format!("[Image: {alt}]"),
+                        None => "[Image]".to_string(),
+                    };
+                    self.insert_text_at_caret(&placeholder);
+                    placeholder.encode_utf16().count() as i32
+                }
+            };
+            para_start += inserted_len;
+            self.replace_range(para_start, para_start, "\r");
+            return para_start + 1;
         }
 
         // For simple block types, build text and formatting in batch

@@ -481,7 +481,57 @@ impl ITextRangeProvider_Impl for ScanMasterTextRangeProvider_Impl {
     fn AddToSelection(&self) -> windows::core::Result<()> { Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_NOTIMPL)) }
     fn RemoveFromSelection(&self) -> windows::core::Result<()> { Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_NOTIMPL)) }
     fn ScrollIntoView(&self, _align_to_top: BOOL) -> windows::core::Result<()> { Ok(()) }
-    fn GetChildren(&self) -> windows::core::Result<*mut windows::Win32::System::Com::SAFEARRAY> { Ok(std::ptr::null_mut()) }
+    // Real bug fixed here - see `ScanMasterImageElementProvider`'s own doc
+    // comment for the full story. Whatever sub-range NVDA queries this on
+    // (a single `EMBEDDED_OBJECT_CHAR`, or a whole line/paragraph/document
+    // range that happens to contain one) is scanned uniformly for that
+    // marker character rather than assuming a particular unit size, since
+    // nothing in this range provider controls what unit NVDA picks.
+    fn GetChildren(&self) -> windows::core::Result<*mut windows::Win32::System::Com::SAFEARRAY> {
+        let start = self.start.get();
+        let end = self.end.get();
+        if end <= start {
+            return Ok(std::ptr::null_mut());
+        }
+        let text = self.bridge.get_text_range(start, end);
+        let mut providers: Vec<IRawElementProviderSimple> = Vec::new();
+        for (i, ch) in text.chars().enumerate() {
+            if ch != crate::richedit_bridge::EMBEDDED_OBJECT_CHAR {
+                continue;
+            }
+            let position = start + i as i32;
+            if let Some(img) = self.bridge.get_image_at(position) {
+                let provider: IRawElementProviderSimple =
+                    ScanMasterImageElementProvider::new(self.bridge.clone(), position, img.alt_text.unwrap_or_default()).into();
+                providers.push(provider);
+            }
+        }
+        if providers.is_empty() {
+            return Ok(std::ptr::null_mut());
+        }
+        unsafe { make_element_safearray(&providers) }
+    }
+}
+
+/// Builds a real UIA-shaped `SAFEARRAY` of `VT_UNKNOWN` elements holding
+/// `IRawElementProviderSimple`s - the documented return shape for
+/// `ITextRangeProvider::GetChildren`. Same ownership contract as
+/// `make_range_safearray` above (`SafeArrayPutElement` AddRefs its own copy).
+unsafe fn make_element_safearray(elements: &[IRawElementProviderSimple]) -> windows::core::Result<*mut windows::Win32::System::Com::SAFEARRAY> {
+    use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+    use windows::Win32::System::Variant::VT_UNKNOWN;
+    unsafe {
+        let arr = SafeArrayCreateVector(VT_UNKNOWN, 0, elements.len() as u32);
+        if arr.is_null() {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
+        }
+        for (i, element) in elements.iter().enumerate() {
+            let unk: windows::core::IUnknown = element.clone().into();
+            let raw = windows::core::Interface::as_raw(&unk);
+            SafeArrayPutElement(arr, &(i as i32), raw as *const _)?;
+        }
+        Ok(arr)
+    }
 }
 
 /// Reads `(start, end)` off an arbitrary `ITextRangeProvider` by cloning it
@@ -579,7 +629,29 @@ impl IRawElementProviderFragment_Impl for ScanMasterParagraphElementProvider_Imp
     fn SetFocus(&self) -> windows::core::Result<()> { Ok(()) }
 }
 
-// ─── Image Element Provider (skeleton) ──
+// ─── Image Element Provider ──
+//
+// Real bug fixed here (user-reported: "NVDA does not report graphic" for a
+// document with inline images): this element existed and was fully able to
+// answer `GetPropertyValue`, but nothing ever constructed or returned one -
+// `ScanMasterTextRangeProvider::GetChildren` (the UIA-documented way a text
+// client discovers the embedded-object element for a U+FFFC character in a
+// range's text - see the real NVDA source-code reference at the top of this
+// file) always answered with an empty array, so an image was genuinely
+// present in the document (the OLE static-picture object at that
+// `EMBEDDED_OBJECT_CHAR` position, tracked in `RichEditBridge::inserted_images`
+// and reachable via `get_image_at`) but no screen reader could ever be
+// handed an accessible object for it. Wired up below.
+//
+// Also fixed while wiring this up (confirmed against this crate's own real
+// constant values, not guessed): `GetPropertyValue` answered `30025` with
+// `50018` intending to report `UIA_ControlTypePropertyId` = Image, but
+// `UIA_ControlTypePropertyId` is actually `30003`, and `50018` is
+// `UIA_TabControlTypeId`, not `UIA_ImageControlTypeId` (`50006`). Since this
+// element (unlike the root/paragraph providers) has no `HostRawElementProvider`
+// to fall back to, the real `30003` query was landing on the `_ => VARIANT::default()`
+// case and reporting no control type at all - which, even with `GetChildren`
+// wired up, would have kept NVDA from ever calling this a "graphic".
 
 #[windows::core::implement(IRawElementProviderSimple, IRawElementProviderFragment)]
 pub struct ScanMasterImageElementProvider {
@@ -595,7 +667,7 @@ impl IRawElementProviderSimple_Impl for ScanMasterImageElementProvider_Impl {
     }
     fn GetPropertyValue(&self, property_id: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
         match property_id.0 {
-            30025 => Ok(VARIANT::from(50018i32)),
+            30003 /* UIA_ControlTypePropertyId */ => Ok(VARIANT::from(50006i32 /* UIA_ImageControlTypeId */)),
             30012 => Ok(VARIANT::from(-1i32)),
             30013 => Ok(VARIANT::from(-1i32)),
             30005 => Ok(VARIANT::from(self.alt_text.as_str())),
