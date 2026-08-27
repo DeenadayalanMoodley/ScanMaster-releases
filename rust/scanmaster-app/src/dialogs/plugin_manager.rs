@@ -25,6 +25,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::framework;
 
+/// Real bug fixed here (user-reported: Supertonic/Kokoro/Piper installed
+/// fine via Plugin Manager but never showed up in Speech Settings, in
+/// portable mode): every `app_base` in this file used to be
+/// `current_exe().parent()` directly - the RUNNING EXE's own directory,
+/// which for this app is always `<install root>\app\` (both portable and
+/// installed layouts put `ScanMaster.exe` under `app\`, per
+/// `build-release-rust.ps1`/`ScanMaster.iss`). `addon_catalog`'s
+/// `root_dir`s are `"speech/piper"` etc., so addons installed against that
+/// base landed at `<install root>\app\speech\piper\...` - one directory
+/// level too deep. `speech_manager.rs`'s own engine/voice detection (the
+/// code Speech Settings actually asks) looks under
+/// `AppPaths::home_directory.join("speech")`, i.e. `<install root>\speech\...`
+/// - `home_directory` being the install root itself (one level ABOVE the
+/// exe's own directory - see `app_paths::find_home`), not the exe's parent.
+/// The two never agreed, so an addon could install "successfully" and
+/// still be invisible to Speech Settings. Fixed by resolving through the
+/// same `AppPaths` (and hence the same `home_directory`) every other
+/// module already uses, falling back to `current_exe().parent()` only if
+/// `AppPaths::resolve()` itself fails (matching the previous behavior's
+/// own fallback for that rare case).
+fn addon_app_base() -> std::path::PathBuf {
+    crate::app_paths_for_dialogs()
+        .map(|p| p.home_directory)
+        .unwrap_or_else(|_| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+        })
+}
+
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterPluginManagerDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Plugin Manager";
 pub(crate) const PM_ID_ADDON_LIST: i32 = 4101;
@@ -232,11 +263,8 @@ fn populate_addons(hwnd: HWND) {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_RESETCONTENT, LB_ADDSTRING};
         if let Ok(list) = GetDlgItem(Some(hwnd), PM_ID_ADDON_LIST) {
             let _ = SendMessageW(list, LB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            let app_base = addon_app_base();
             for addon in &catalog {
-                let app_base = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
                 let status = crate::addon_manager::get_status(&app_base, addon);
                 let status_str = match status {
                     scanmaster_core::addon_models::AddonStatus::Installed => " [Installed]",
@@ -273,10 +301,7 @@ fn do_install(hwnd: HWND) {
     let catalog = scanmaster_core::addon_catalog::all();
     let Some(addon) = catalog.get(sel as usize).cloned() else { return };
 
-    let app_base = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let app_base = addon_app_base();
     let user_agent = "ScanMaster-Rust";
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -343,10 +368,7 @@ fn do_remove(hwnd: HWND) {
     let catalog = scanmaster_core::addon_catalog::all();
     let Some(addon) = catalog.get(sel as usize) else { return };
 
-    let app_base = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let app_base = addon_app_base();
     let result = crate::addon_manager::remove(&app_base, addon);
     match result {
         Ok(()) => {
