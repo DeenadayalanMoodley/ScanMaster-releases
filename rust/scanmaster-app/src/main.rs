@@ -3768,7 +3768,17 @@ fn save_document_to(path: std::path::PathBuf) {
     // metadata source.
     let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
     let format = file_format_for(&path);
-    let (mut doc, _image_data) = bridge.extract_pages();
+    let (mut doc, image_data) = bridge.extract_pages();
+    // Real bug fixed here: every inline image in the document was silently
+    // dropped on save - `extract_pages` already correctly builds a real
+    // `image_data` map (see that function's own doc comment for the
+    // matching load-side fix this completes), but this call site, like
+    // every other one in this file, discarded it as `_image_data` rather
+    // than merging it onto `doc` before encoding. `Document::image_data`
+    // is exactly the field every format encoder (`smdx`/`docx`/`epub`/`pdf`)
+    // already reads images from - it just needed to actually be populated
+    // here.
+    doc.image_data = image_data;
     // Real bug fixed here: `metadata_source` was computed (its own doc
     // comment already says it exists specifically to supply "page
     // layout/styles/notes" that `bridge.extract_pages()`'s linear-text
@@ -5414,7 +5424,8 @@ fn do_split_convert(hwnd: HWND) {
         let _ = show_message_box(hwnd, "No document is open.", "Split and Convert");
         return;
     };
-    let (doc, _images) = bridge.extract_pages();
+    let (mut doc, image_data) = bridge.extract_pages();
+    doc.image_data = image_data;
     if doc.pages.iter().all(|p| p.blocks.is_empty()) {
         let _ = show_message_box(hwnd, "Document is empty; nothing to split.", "Split and Convert");
         return;

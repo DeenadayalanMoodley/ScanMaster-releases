@@ -2021,40 +2021,81 @@ impl RichEditBridge {
     /// cursor shared across every page in the document, advanced once per
     /// `\r`-delimited paragraph - including empty ones, so it stays
     /// aligned with TOM's own paragraph count even across blank lines.
+    ///
+    /// Real bug found and fixed here (the save-side counterpart of the
+    /// load-side image bug already fixed in `emit_block_at` - see that
+    /// function's own doc comment): a paragraph containing an embedded
+    /// object (U+FFFC) used to be re-emitted as a plain `BlockType::Paragraph`
+    /// with the U+FFFC character(s) simply stripped out - the image itself
+    /// (already correctly tracked in `inserted_images`, bytes and alt text
+    /// included) was silently discarded on every `File > Save`/export, even
+    /// one this same session's `emit_block_at` fix had just correctly
+    /// loaded. Fixed by locating each embedded character's real document
+    /// position (`style_ranges[*para_index]`'s own start, the same
+    /// TOM-absolute value `get_paragraph_style_ranges` already computes for
+    /// this exact paragraph - not re-derived some other way), looking it up
+    /// via `get_image_at`, and emitting a real `BlockType::Image` block with
+    /// its bytes added to `image_data` under a generated `images/…` key
+    /// (the same relative-path convention `smdx::write_smdx`/`read_smdx`
+    /// and every importer in `scanmaster-core` already use) - splitting
+    /// surrounding text into separate paragraph blocks before/after it
+    /// rather than assuming a paragraph is purely text or purely one image.
     fn text_to_page(
         &self,
         text: &str,
         style_ranges: &[(i32, i32, String)],
         para_index: &mut usize,
-        _image_data: &mut std::collections::HashMap<String, Vec<u8>>,
+        image_data: &mut std::collections::HashMap<String, Vec<u8>>,
     ) -> Page {
         let mut blocks = Vec::new();
         for para_text in text.split('\r') {
             if para_text.is_empty() {
                 continue;
             }
-            let heading_level = style_ranges
+            let (para_start, _para_end, style_name) = style_ranges
                 .get(*para_index)
-                .map(|(_, _, style_name)| heading_level_for_style_name(style_name))
-                .unwrap_or(0);
+                .cloned()
+                .unwrap_or((0, 0, String::new()));
+            let heading_level = heading_level_for_style_name(&style_name);
             *para_index += 1;
 
             // Check for embedded objects (U+FFFC).
             if para_text.contains(EMBEDDED_OBJECT_CHAR) {
-                // For now, treat as a paragraph with the text around the
-                // embedded object. Full image extraction would scan the
-                // U+FFFC positions and match against inserted_images.
-                let clean_text: String = para_text
-                    .replace(EMBEDDED_OBJECT_CHAR, "")
-                    .trim()
-                    .to_string();
-                if !clean_text.is_empty() {
+                let mut run_text = String::new();
+                let mut utf16_offset: i32 = 0;
+                for ch in para_text.chars() {
+                    if ch == EMBEDDED_OBJECT_CHAR {
+                        let trimmed = run_text.trim();
+                        if !trimmed.is_empty() {
+                            blocks.push(Block {
+                                block_kind: BlockType::Paragraph,
+                                runs: vec![Run { text: trimmed.to_string(), ..Default::default() }],
+                                ..Default::default()
+                            });
+                        }
+                        run_text.clear();
+
+                        if let Some(img) = self.get_image_at(para_start + utf16_offset) {
+                            let ext = if scanmaster_core::ai::sniff_image_mime(&img.bytes) == "image/jpeg" { "jpg" } else { "png" };
+                            let key = format!("images/image{}.{ext}", image_data.len() + 1);
+                            image_data.insert(key.clone(), img.bytes);
+                            blocks.push(Block {
+                                block_kind: BlockType::Image,
+                                image_path: Some(key),
+                                image_alt: img.alt_text,
+                                ..Default::default()
+                            });
+                        }
+                    } else {
+                        run_text.push(ch);
+                    }
+                    utf16_offset += ch.len_utf16() as i32;
+                }
+                let trimmed = run_text.trim();
+                if !trimmed.is_empty() {
                     blocks.push(Block {
                         block_kind: BlockType::Paragraph,
-                        runs: vec![Run {
-                            text: clean_text,
-                            ..Default::default()
-                        }],
+                        runs: vec![Run { text: trimmed.to_string(), ..Default::default() }],
                         ..Default::default()
                     });
                 }
