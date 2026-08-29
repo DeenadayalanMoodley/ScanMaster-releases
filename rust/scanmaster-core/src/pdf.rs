@@ -196,24 +196,14 @@ pub fn check_text_pages(bytes: &[u8]) -> (usize, usize) {
 /// ASCII control characters (confirmed via direct extraction of the
 /// user's own file: 457 of them, mostly U+0001/U+0002 - almost certainly
 /// mis-mapped ligatures from a broken `ToUnicode` CMap, a common defect
-/// in older/converted PDFs) that this importer previously passed straight
-/// through, unsanitized, into `Block`/`Run` text. That text ultimately
-/// reaches `RichEditBridge::load_pages`, which hands it to the native
-/// `msftedit.dll` control via `ITextRange::SetText` - live-reproduced,
-/// repeatedly, a genuine `msftedit.dll` access violation (0xC0000005)
-/// that doesn't necessarily crash on the SAME call that inserts the bad
-/// character, but later, on whatever operation next forces RichEdit to
-/// lay out or re-measure that line (arrow-key caret movement, a UIA text
-/// query, a focus change) - matching the user's own report of a working
-/// import followed by a delayed crash on the next interaction. Stripping
-/// these before they ever reach a `Block` is a real, if lossy, fix: an
-/// occasional dropped character from an already-broken ligature mapping
-/// is far preferable to crashing the whole app. `\n`/`\r` never appear
-/// here (already split out by `.lines()` in the caller) and `\t` is left
-/// alone as a real, RichEdit-safe character.
-fn strip_control_chars(text: &str) -> String {
-    text.chars().filter(|&c| c == '\t' || !c.is_control()).collect()
-}
+/// in older/converted PDFs). Originally fixed here with a PDF-specific
+/// copy of this filter; since generalized and moved to
+/// `crate::dom::strip_control_chars` once the identical crash reproduced
+/// with a real CHM import too (`RichEditBridge::emit_block_at` now
+/// applies it to every importer's output at the one choke point they all
+/// share, not just this one) - kept as a thin re-export here so this
+/// module's own call site below doesn't need to change.
+use crate::dom::strip_control_chars;
 
 fn make_paragraph(text: &str) -> Block {
     Block {

@@ -36,6 +36,30 @@ pub mod ns {
     pub const SSML: &str = "http://www.w3.org/2001/10/synthesis";
 }
 
+/// Real, shared defensive fix (user-reported: "our document problem is
+/// wide spread" - first found and fixed for PDF text extraction
+/// specifically, in `scanmaster_core::pdf`, then confirmed to reproduce
+/// identically with a real CHM import via `scanmaster_core::html::
+/// import_html`): raw ASCII/C1 control characters from third-party parser
+/// output (a broken PDF `ToUnicode` CMap, malformed HTML entities, or any
+/// other importer's own quirks) can crash the native `msftedit.dll`
+/// RichEdit control - not necessarily on insert, but on whatever
+/// operation later forces it to lay out that line (arrow-key caret
+/// movement, a UIA text query, a focus change). Rather than patching
+/// every individual importer (PDF, HTML, CHM, EPUB, DOCX, Markdown, plain
+/// text, RTF, ODT - an easy list to add to and just as easy to miss one
+/// of), this is called from `RichEditBridge::emit_block_at` - the single
+/// choke point ALL of them funnel through on the way into the live
+/// document - so no current or future importer needs to remember to call
+/// it. `\t` is kept (a real, RichEdit-safe character); `\n`/`\r` never
+/// reach this function in practice (importers already split on those to
+/// produce separate blocks), but are filtered too since `is_control()`
+/// already covers them and a stray one embedded mid-run should not slip
+/// through.
+pub fn strip_control_chars(text: &str) -> String {
+    text.chars().filter(|&c| c == '\t' || !c.is_control()).collect()
+}
+
 // ---------------------------------------------------------------------------
 // Run - inline text span with character formatting + optional SSML annotation
 // ---------------------------------------------------------------------------
@@ -478,5 +502,25 @@ impl Document {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_control_chars_drops_control_characters_but_keeps_tabs_and_real_text() {
+        // Real regression test for the shared fix (user-reported: "our
+        // document problem is wide spread" - live-reproduced with both a
+        // real PDF and a real CHM import crashing the native RichEdit
+        // control on raw control characters from third-party parser
+        // output). Every importer funnels through `RichEditBridge::
+        // emit_block_at`, which calls this function - a single fix here
+        // protects all of them, not just whichever importer was fixed
+        // most recently.
+        assert_eq!(strip_control_chars("off\u{0001}ce\tsupplies\u{007f}!"), "offce\tsupplies!");
+        assert_eq!(strip_control_chars("plain text"), "plain text");
+        assert_eq!(strip_control_chars(""), "");
     }
 }

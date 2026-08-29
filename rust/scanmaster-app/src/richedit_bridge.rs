@@ -1807,13 +1807,29 @@ impl RichEditBridge {
         let mut full_text = String::new();
         let mut run_positions: Vec<(usize, usize, &Run)> = Vec::new(); // (start, end, run) in UTF-16 code units
         let mut utf16_len: usize = 0;
+        // Real bug fixed here (user-reported: "our document problem is
+        // wide spread" - live-reproduced with both a real PDF and a real
+        // CHM import): every importer funnels its text through this one
+        // function on the way into the live document, so sanitizing HERE
+        // (via `scanmaster_core::dom::strip_control_chars` - see its own
+        // doc comment for the real msftedit.dll crash this guards
+        // against) protects all of them at once, not just whichever
+        // importer was fixed most recently. Sanitized BEFORE measuring
+        // `utf16_len`/`run_positions`, not after - those positions drive
+        // every subsequent formatting/paragraph-style call for this run,
+        // so they must be computed against the text that's actually
+        // inserted, not the original.
         for run in runs {
             if run.text.is_empty() {
                 continue;
             }
+            let sanitized = scanmaster_core::dom::strip_control_chars(&run.text);
+            if sanitized.is_empty() {
+                continue;
+            }
             let start = utf16_len;
-            full_text.push_str(&run.text);
-            utf16_len += run.text.encode_utf16().count();
+            full_text.push_str(&sanitized);
+            utf16_len += sanitized.encode_utf16().count();
             let end = utf16_len;
             run_positions.push((start, end, run));
         }
