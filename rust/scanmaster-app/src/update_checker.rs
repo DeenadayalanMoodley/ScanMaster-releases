@@ -106,7 +106,7 @@ pub struct CheckResult {
 /// separation of concerns already established for other engines this
 /// session - the pure "ask GitHub what's out there" step is what's ported
 /// here).
-pub fn check_result(current_version: &SimpleVersion, user_agent: &str) -> CheckResult {
+pub fn check_result(current_version: &SimpleVersion, user_agent: &str, allow_prerelease: bool) -> CheckResult {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
 
     let response = agent
@@ -125,10 +125,10 @@ pub fn check_result(current_version: &SimpleVersion, user_agent: &str) -> CheckR
         return CheckResult { status: CheckStatus::CheckFailed, info: None, error: Some(e.to_string()) };
     }
 
-    parse_check_result(&body, current_version)
+    parse_check_result(&body, current_version, allow_prerelease)
 }
 
-fn parse_check_result(json_body: &str, current_version: &SimpleVersion) -> CheckResult {
+fn parse_check_result(json_body: &str, current_version: &SimpleVersion, allow_prerelease: bool) -> CheckResult {
     let releases: serde_json::Value = match serde_json::from_str(json_body) {
         Ok(v) => v,
         Err(e) => {
@@ -147,7 +147,7 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion) -> Check
         };
     };
 
-    let Some((entry, release_ver)) = pick_release_record(releases_array) else {
+    let Some((entry, release_ver)) = pick_release_record(releases_array, allow_prerelease) else {
         return CheckResult { status: CheckStatus::UpToDate, info: None, error: None };
     };
 
@@ -181,9 +181,25 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion) -> Check
     }
 }
 
-/// Returns the eligible (non-draft, non-prerelease) entry with the
-/// HIGHEST parsed version, not just the first one encountered in
-/// whatever order the API happened to return.
+/// Returns the eligible (non-draft, and non-prerelease unless
+/// `allow_prerelease`) entry with the HIGHEST parsed version, not just
+/// the first one encountered in whatever order the API happened to
+/// return.
+///
+/// Real bug fixed here (user-reported: "I just checked for updates with
+/// beta 3 and it says I am on the latest version" - immediately after
+/// beta.4 was published): every release this project has ever published
+/// under the Rust rewrite is flagged `prerelease: true` on GitHub (they
+/// are all betas, by definition), so the old unconditional
+/// `!prerelease` filter below discarded every single one of them,
+/// unconditionally - the update checker could never have found ANY
+/// update, for ANY user, ever, until this project ships an actual
+/// non-prerelease version. `allow_prerelease` is threaded in from
+/// `check_result`'s caller, which passes `true` exactly when the
+/// running binary's own version string is itself a prerelease (contains
+/// a `-` suffix) - so a beta build gets offered newer betas, while a
+/// hypothetical future stable build is never pushed onto an
+/// experimental prerelease automatically.
 ///
 /// Real bug fixed here (found live, via `gh api` directly against the
 /// real releases list): this used to be a straight port of C#'s
@@ -203,11 +219,11 @@ fn parse_check_result(json_body: &str, current_version: &SimpleVersion) -> Check
 /// skips non-version tags this repo carries for unrelated purposes
 /// (`piper-assets-v1`, `supertonic-assets-v1`) instead of the old code's
 /// risk of a hard `CheckFailed` if one of those ever ended up "first".
-fn pick_release_record(releases_array: &[serde_json::Value]) -> Option<(&serde_json::Value, SimpleVersion)> {
+fn pick_release_record(releases_array: &[serde_json::Value], allow_prerelease: bool) -> Option<(&serde_json::Value, SimpleVersion)> {
     releases_array
         .iter()
         .filter(|entry| !entry.get("draft").and_then(|v| v.as_bool()).unwrap_or(false))
-        .filter(|entry| !entry.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter(|entry| allow_prerelease || !entry.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false))
         .filter_map(|entry| {
             let tag = entry.get("tag_name").and_then(|v| v.as_str())?;
             let ver = SimpleVersion::parse(tag.trim_start_matches(['v', 'V']))?;
@@ -269,8 +285,30 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, _) = pick_release_record(releases.as_array().unwrap()).unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.8");
+    }
+
+    #[test]
+    fn pick_release_record_with_allow_prerelease_considers_prereleases_too() {
+        // Real bug fixed here (user-reported, immediately after
+        // publishing v2.22.0-beta.4: "I just checked for updates with
+        // beta 3 and it says I am on the latest version") - every real
+        // release this project publishes is a GitHub prerelease, so
+        // without `allow_prerelease` the checker could never offer ANY
+        // of them, ever.
+        let releases: serde_json::Value = serde_json::from_str(
+            r#"[
+                {"tag_name": "v2.22.0-beta.3", "draft": false, "prerelease": true},
+                {"tag_name": "v2.22.0-beta.4", "draft": false, "prerelease": true}
+            ]"#,
+        )
+        .unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap(), true).unwrap();
+        assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.22.0-beta.4");
+        // Without the flag, both are still correctly excluded - a stable
+        // build must never be silently offered an experimental beta.
+        assert!(pick_release_record(releases.as_array().unwrap(), false).is_none());
     }
 
     #[test]
@@ -280,7 +318,7 @@ mod tests {
         // draft could be offered as a real update. Nothing eligible now
         // genuinely means nothing eligible.
         let releases: serde_json::Value = serde_json::from_str(r#"[{"tag_name": "v2.16.0", "draft": true}]"#).unwrap();
-        assert!(pick_release_record(releases.as_array().unwrap()).is_none());
+        assert!(pick_release_record(releases.as_array().unwrap(), false).is_none());
     }
 
     #[test]
@@ -303,7 +341,7 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, ver) = pick_release_record(releases.as_array().unwrap()).unwrap();
+        let (picked, ver) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.15.11");
         assert_eq!(ver, SimpleVersion { major: 2, minor: 15, build: 11, revision: 0 });
     }
@@ -327,7 +365,7 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let (picked, _) = pick_release_record(releases.as_array().unwrap()).unwrap();
+        let (picked, _) = pick_release_record(releases.as_array().unwrap(), false).unwrap();
         assert_eq!(picked.get("tag_name").unwrap().as_str().unwrap(), "v2.21.6");
     }
 
@@ -335,7 +373,7 @@ mod tests {
     fn parse_check_result_reports_up_to_date_when_current() {
         let body = r#"[{"tag_name": "v1.0.0", "draft": false, "prerelease": false, "body": "notes"}]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
-        let result = parse_check_result(body, &current);
+        let result = parse_check_result(body, &current, false);
         assert_eq!(result.status, CheckStatus::UpToDate);
     }
 
@@ -349,7 +387,7 @@ mod tests {
             ]
         }]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
-        let result = parse_check_result(body, &current);
+        let result = parse_check_result(body, &current, false);
         assert_eq!(result.status, CheckStatus::UpdateAvailable);
         let info = result.info.unwrap();
         assert_eq!(info.tag_name, "v2.0.0");
@@ -366,13 +404,13 @@ mod tests {
         // finding a real, valid, newer release elsewhere in the list.
         let body = r#"[{"tag_name": "not-a-version", "draft": false, "prerelease": false}]"#;
         let current = SimpleVersion::parse("1.0.0").unwrap();
-        let result = parse_check_result(body, &current);
+        let result = parse_check_result(body, &current, false);
         assert_eq!(result.status, CheckStatus::UpToDate);
     }
 
     #[test]
     fn parse_check_result_fails_cleanly_on_non_array_json() {
-        let result = parse_check_result(r#"{"message": "rate limited"}"#, &SimpleVersion::parse("1.0.0").unwrap());
+        let result = parse_check_result(r#"{"message": "rate limited"}"#, &SimpleVersion::parse("1.0.0").unwrap(), false);
         assert_eq!(result.status, CheckStatus::CheckFailed);
     }
 }

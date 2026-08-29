@@ -5902,9 +5902,20 @@ fn current_app_version() -> update_checker::SimpleVersion {
 
 fn do_check_updates(hwnd: HWND) {
     let current = current_app_version();
+    // Real bug fixed here (user-reported: "I just checked for updates
+    // with beta 3 and it says I am on the latest version" - right after
+    // beta.4 was published): every release this project ships is a
+    // GitHub prerelease (they're all betas), so without this,
+    // `pick_release_record`'s `!prerelease` filter discarded every
+    // single one, forever. Passing `true` exactly when the running
+    // build's own version is itself a prerelease (has a `-` suffix)
+    // means a beta build gets offered newer betas, while a hypothetical
+    // future stable build is never silently pushed onto an experimental
+    // prerelease.
+    let allow_prerelease = env!("CARGO_PKG_VERSION").contains('-');
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
-        let result = update_checker::check_result(&current, concat!("ScanMaster-Rust/", env!("CARGO_PKG_VERSION")));
+        let result = update_checker::check_result(&current, concat!("ScanMaster-Rust/", env!("CARGO_PKG_VERSION")), allow_prerelease);
         *PENDING_UPDATE_CHECK.lock().unwrap() = Some(result);
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
