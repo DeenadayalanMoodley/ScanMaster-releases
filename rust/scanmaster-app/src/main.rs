@@ -7947,6 +7947,22 @@ fn main() -> windows::core::Result<()> {
         reflow_layout(hwnd);
 
         let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+        // Real bug fixed here (user-reported: on a fresh launch, NVDA
+        // never announces anything - not even a blank document's own
+        // style - and arrow keys are silent, until the user switches to
+        // another window and back): `scanmaster-launcher` starts this
+        // process as its own child via a plain process spawn, which
+        // grants it no standing foreground-activation right - `ShowWindow`
+        // makes the window visible, but Windows can still refuse to treat
+        // it as truly foreground, so no real focus-changed accessibility
+        // event is ever raised for the editor `bridge.focus()` sets focus
+        // to a few lines later in `run_app`. The launcher now calls
+        // `AllowSetForegroundWindow` on this process right after spawning
+        // it (see that fix's own comment) specifically so this call can
+        // succeed. A real user-initiated Alt+Tab away and back always
+        // works regardless of this lock, which is exactly why that
+        // "fixed" it for the user - not a fluke, the actual mechanism.
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
 
         hwnd
     };

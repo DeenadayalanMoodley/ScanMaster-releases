@@ -55,6 +55,30 @@ fn main() -> ExitCode {
 
 fn run_app(app_exe: &Path, working_dir: &Path, args: &[String]) -> Result<i32, String> {
     let mut child = Command::new(app_exe).args(args).current_dir(working_dir).spawn().map_err(|e| e.to_string())?;
+    // Real bug fixed here (user-reported: on a fresh launch, NVDA never
+    // announces anything - not even a blank document's style - and arrow
+    // keys are silent, until the user switches to another window and
+    // back, at which point it starts working normally): this two-hop
+    // launch (shell starts THIS launcher, which spawns app\ScanMaster.exe
+    // as its own child) is exactly the case where Windows' foreground-
+    // activation lock bites - only the process that currently owns
+    // foreground standing (or one it explicitly grants rights to) can
+    // make a NEWLY created window truly active, as opposed to merely
+    // `ShowWindow`n. A plain `Command::spawn()` grants the child no such
+    // right, so the child's own `SetForegroundWindow` call on its main
+    // window (added alongside this fix) can silently fail - the window
+    // is visible but Windows never treats it as truly foreground, so no
+    // real focus-changed accessibility event is ever raised for it. Real
+    // user-initiated switches (Alt+Tab away and back) always succeed
+    // regardless of this lock, which is exactly why that "fixed" it for
+    // the user - it's not a fluke, it's the actual mechanism.
+    // `AllowSetForegroundWindow` grants the child process itself the
+    // right to call `SetForegroundWindow` successfully once it creates
+    // its window - the standard, documented way for a launcher to hand
+    // off activation to the real process it just started.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+    }
     let status = child.wait().map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
 }
