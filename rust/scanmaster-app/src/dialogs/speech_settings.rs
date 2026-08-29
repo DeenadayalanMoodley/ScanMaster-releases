@@ -61,6 +61,12 @@ pub(crate) const SS_ID_PROFILE_SAVE_BTN: i32 = 4217;
 pub(crate) const SS_ID_PROFILE_DELETE_BTN: i32 = 4218;
 pub(crate) const SS_ID_PROFILE_NEW_BTN: i32 = 4231;
 pub(crate) const SS_ID_PROFILE_RENAME_BTN: i32 = 4232;
+/// Real gap closed here (user-reported: "add the effects to the speech
+/// settings dialog... ensure that the creation of effect profiles is
+/// fully wired up") - opens `dialogs::voice_effects` seeded with the
+/// current profile's `VoiceEffectSettings`; the result is held in
+/// `CURRENT_PROFILE_EFFECTS` until Save/Rename actually persists it.
+pub(crate) const SS_ID_PROFILE_EFFECTS_BTN: i32 = 4237;
 
 // Document Elements tab - real port of the C# dialog's per-style speech
 // overrides (see `things-to-do.md`'s Round 7 entry for why this was
@@ -82,6 +88,11 @@ pub(crate) const SS_ID_ELEM_DELETE_BTN: i32 = 4230;
 /// genuinely new, C# has no equivalent field at all.
 pub(crate) const SS_ID_ELEM_PAUSE_BEFORE: i32 = 4233;
 pub(crate) const SS_ID_ELEM_PAUSE_AFTER: i32 = 4234;
+/// Same "Voice Effects…" editor as `SS_ID_PROFILE_EFFECTS_BTN`, seeded
+/// from and saved into the selected element style's own effects instead
+/// of the whole profile's - held in `CURRENT_ELEM_EFFECTS` until Save
+/// Element Style persists it.
+pub(crate) const SS_ID_ELEM_EFFECTS_BTN: i32 = 4238;
 
 const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
 
@@ -140,6 +151,14 @@ thread_local! {
     /// in sync without querying SAPI5 twice - populated by
     /// `populate_voices`.
     static ALL_VOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The profile-level effects chain currently loaded into the dialog -
+    /// round-tripped to/from `SpeechProfile::effects_json` via
+    /// `VoiceEffectSettings::to_json`/`from_json`. Edited only through the
+    /// "Voice Effects…" sub-dialog, not directly.
+    static CURRENT_PROFILE_EFFECTS: std::cell::RefCell<scanmaster_core::audio_effects::VoiceEffectSettings> = std::cell::RefCell::new(Default::default());
+    /// Same idea as `CURRENT_PROFILE_EFFECTS`, for the currently selected
+    /// Document Elements row (`ElementSpeechStyle::effects_json`).
+    static CURRENT_ELEM_EFFECTS: std::cell::RefCell<scanmaster_core::audio_effects::VoiceEffectSettings> = std::cell::RefCell::new(Default::default());
 }
 
 pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
@@ -414,6 +433,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     elem_group.push(framework::control(hwnd, instance, &button_class, "Sa&ve Element Style", framework::PUSHBUTTON_STYLE, 24, 396, 140, 24, SS_ID_ELEM_SAVE_BTN));
     elem_group.push(framework::control(hwnd, instance, &button_class, "&Reset to Default", framework::PUSHBUTTON_STYLE, 172, 396, 130, 24, SS_ID_ELEM_RESET_BTN));
     elem_group.push(framework::control(hwnd, instance, &button_class, "Delete St&yle", framework::PUSHBUTTON_STYLE, 310, 396, 110, 24, SS_ID_ELEM_DELETE_BTN));
+    elem_group.push(framework::control(hwnd, instance, &button_class, "Element &Effects…", framework::PUSHBUTTON_STYLE, 430, 396, 130, 24, SS_ID_ELEM_EFFECTS_BTN));
 
     VOICE_GROUP.with(|c| *c.borrow_mut() = voice_group);
     PRON_GROUP.with(|c| *c.borrow_mut() = pron_group);
@@ -448,6 +468,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     framework::control(hwnd, instance, &button_class, "&Rename Profile", framework::PUSHBUTTON_STYLE, 124, 494, 130, 24, SS_ID_PROFILE_RENAME_BTN);
     framework::control(hwnd, instance, &button_class, "&Save Profile", framework::PUSHBUTTON_STYLE, 258, 494, 108, 24, SS_ID_PROFILE_SAVE_BTN);
     framework::control(hwnd, instance, &button_class, "&Delete Profile", framework::PUSHBUTTON_STYLE, 370, 494, 120, 24, SS_ID_PROFILE_DELETE_BTN);
+    framework::control(hwnd, instance, &button_class, "Voice &Effects…", framework::PUSHBUTTON_STYLE, 500, 494, 120, 24, SS_ID_PROFILE_EFFECTS_BTN);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 530, 100, 24, SS_ID_OK_BTN);
@@ -1021,6 +1042,7 @@ fn reset_elem_controls(hwnd: HWND) {
     slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, 0, SS_ID_ELEM_PITCH_LABEL);
     set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, "0");
     set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, "0");
+    CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = Default::default());
 }
 
 fn load_elem_controls_for(hwnd: HWND, element: &str) {
@@ -1037,6 +1059,7 @@ fn load_elem_controls_for(hwnd: HWND, element: &str) {
             slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, s.pitch, SS_ID_ELEM_PITCH_LABEL);
             set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, &s.pause_before_ms.to_string());
             set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, &s.pause_after_ms.to_string());
+            CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = scanmaster_core::audio_effects::VoiceEffectSettings::from_json(s.effects_json.as_deref()));
         }
         _ => reset_elem_controls(hwnd),
     }
@@ -1063,7 +1086,8 @@ fn do_elem_save(hwnd: HWND) {
     let pitch = slider_get(hwnd, SS_ID_ELEM_PITCH_SLIDER);
     let pause_before = get_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE).trim().parse::<i32>().unwrap_or(0).max(0);
     let pause_after = get_text(hwnd, SS_ID_ELEM_PAUSE_AFTER).trim().parse::<i32>().unwrap_or(0).max(0);
-    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, None, pause_before, pause_after) {
+    let effects_json = CURRENT_ELEM_EFFECTS.with(|c| c.borrow().to_json());
+    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, effects_json.as_deref(), pause_before, pause_after) {
         message_box_ok(hwnd, &e, "Save Element Style");
         return;
     }
@@ -1117,6 +1141,7 @@ fn load_profiles(hwnd: HWND) {
 /// matching `ApplyProfile`'s own "not just persisted for later" behavior.
 fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     CURRENT_PROFILE_ID.with(|c| c.set(Some(p.id)));
+    CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = scanmaster_core::audio_effects::VoiceEffectSettings::from_json(p.effects_json.as_deref()));
     slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
     if !p.voice.is_empty() {
@@ -1229,8 +1254,30 @@ fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
 /// selection, rate 0, volume 100, no Document Elements) and clears
 /// `CURRENT_PROFILE_ID`, so typing a name and clicking Save Profile
 /// creates a real fresh profile, not an unlabeled copy.
+/// Opens the Voice Effects editor seeded with `CURRENT_PROFILE_EFFECTS`;
+/// on OK, the edited settings replace it (not yet persisted - Save/Rename
+/// Profile is what actually writes `effects_json`).
+fn do_edit_profile_effects(hwnd: HWND) {
+    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let current = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
+    if let Some(edited) = super::voice_effects::show_voice_effects_dialog(owner, &current) {
+        CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = edited);
+    }
+}
+
+/// Same as `do_edit_profile_effects`, for the currently selected Document
+/// Elements row.
+fn do_edit_elem_effects(hwnd: HWND) {
+    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let current = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
+    if let Some(edited) = super::voice_effects::show_voice_effects_dialog(owner, &current) {
+        CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = edited);
+    }
+}
+
 fn do_new_profile(hwnd: HWND) {
     CURRENT_PROFILE_ID.with(|c| c.set(None));
+    CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = Default::default());
     set_control_text(hwnd, SS_ID_PROFILE_NAME_BOX, "");
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
@@ -1295,7 +1342,7 @@ fn save_current_profile(hwnd: HWND) {
         is_active: true,
         output_device_id: None,
         pan: 0.0,
-        effects_json: None,
+        effects_json: CURRENT_PROFILE_EFFECTS.with(|c| c.borrow().to_json()),
     };
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     if let Err(e) = db.upsert_speech_profile(&profile) {
@@ -1339,7 +1386,7 @@ fn persist_active_profile_from_ui(hwnd: HWND) {
         is_active: true,
         output_device_id: None,
         pan: 0.0,
-        effects_json: None,
+        effects_json: CURRENT_PROFILE_EFFECTS.with(|c| c.borrow().to_json()),
     };
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     let _ = db.upsert_speech_profile(&updated);
@@ -1472,6 +1519,8 @@ unsafe extern "system" fn speech_wndproc(
                 SS_ID_PROFILE_RENAME_BTN => do_rename_profile(hwnd),
                 SS_ID_PROFILE_SAVE_BTN => save_current_profile(hwnd),
                 SS_ID_PROFILE_DELETE_BTN => do_delete_profile(hwnd),
+                SS_ID_PROFILE_EFFECTS_BTN => do_edit_profile_effects(hwnd),
+                SS_ID_ELEM_EFFECTS_BTN => do_edit_elem_effects(hwnd),
                 SS_ID_ELEM_COMBO if code == 1 => {
                     if let Some(elem) = selected_elem_name(hwnd) { load_elem_controls_for(hwnd, &elem); }
                 }

@@ -65,6 +65,11 @@ pub(crate) struct AudioRenderSettings {
     pub bitrate: String,
     pub priority: AudioExportPriority,
     pub use_per_style: bool,
+    /// The speech profile driving effects and (with `use_per_style`)
+    /// per-element voice/rate overrides - `None` for "(Custom)", meaning
+    /// neither applies. See `AudioExportChoice::profile_id`'s own doc
+    /// comment.
+    pub profile_id: Option<i64>,
 }
 
 impl From<&crate::dialogs::audio_export::AudioExportChoice> for AudioRenderSettings {
@@ -81,6 +86,7 @@ impl From<&crate::dialogs::audio_export::AudioExportChoice> for AudioRenderSetti
             bitrate: c.bitrate.clone(),
             priority: c.priority,
             use_per_style: c.use_per_style,
+            profile_id: c.profile_id,
         }
     }
 }
@@ -141,10 +147,22 @@ struct RenderContext {
     /// memory on a modest machine, matching C#'s own documented reasoning
     /// for the identical restriction in `AudioExporter`.
     neural: Mutex<Option<crate::speech_manager::LoadedNeural>>,
-    /// Active speech profile id, if per-style resolution is enabled and a
-    /// profile actually exists - resolved once up front rather than per
-    /// block/chapter.
+    /// The selected speech profile's id, if any (`AudioRenderSettings::profile_id`) -
+    /// drives both `profile_effects` below (any engine) and, gated
+    /// further by `use_style_override`, per-element voice/rate overrides.
     profile_id: Option<i64>,
+    /// Whether per-element voice/rate/pause overrides should be resolved
+    /// per block - real per-style voice switching only ever existed for
+    /// SAPI5 (matching the live-reading path's own limitation), and now
+    /// additionally requires a real profile to be selected (the
+    /// "(Custom)" choice has no profile to resolve elements against).
+    use_style_override: bool,
+    /// The selected profile's own `effects_json`, resolved once up front -
+    /// applied to every block that has no more specific per-element
+    /// override (see `effects_for_block`). Unlike voice/rate overrides,
+    /// effects are pure post-synthesis DSP and apply for ANY engine, not
+    /// just SAPI5.
+    profile_effects: scanmaster_core::audio_effects::VoiceEffectSettings,
 }
 
 impl RenderContext {
@@ -152,14 +170,36 @@ impl RenderContext {
         let home_dir = crate::app_paths_for_dialogs()
             .map(|p| p.home_directory.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let profile_id = if settings.engine == "sapi5" && settings.use_per_style {
+        let profile = settings.profile_id.and_then(|id| {
             crate::preferences_db_for_dialogs()
-                .and_then(|db| db.get_active_speech_profile().ok().flatten())
-                .map(|p| p.id)
-        } else {
-            None
-        };
-        Self { settings, home_dir, neural: Mutex::new(None), profile_id }
+                .and_then(|db| db.get_speech_profiles().ok())
+                .and_then(|profiles| profiles.into_iter().find(|p| p.id == id))
+        });
+        let profile_effects = profile
+            .as_ref()
+            .map(|p| scanmaster_core::audio_effects::VoiceEffectSettings::from_json(p.effects_json.as_deref()))
+            .unwrap_or_default();
+        let use_style_override = settings.engine == "sapi5" && settings.use_per_style && settings.profile_id.is_some();
+        let profile_id = settings.profile_id;
+        Self { settings, home_dir, neural: Mutex::new(None), profile_id, use_style_override, profile_effects }
+    }
+
+    /// Resolves the effects chain a block should render through: the
+    /// block's own element style's effects if it has any configured,
+    /// otherwise the whole profile's effects, otherwise none (no profile
+    /// selected). Looked up regardless of `use_style_override` - unlike
+    /// voice/rate overrides, effects aren't SAPI5-specific.
+    fn effects_for_block(&self, block: &Block, db: Option<&crate::preferences_db::PreferencesDb>) -> scanmaster_core::audio_effects::VoiceEffectSettings {
+        let Some(profile_id) = self.profile_id else { return Default::default() };
+        if let Some(db) = db {
+            if let Ok(Some(style)) = db.get_element_speech_style(profile_id, &block.style) {
+                let e = scanmaster_core::audio_effects::VoiceEffectSettings::from_json(style.effects_json.as_deref());
+                if !e.is_no_op() {
+                    return e;
+                }
+            }
+        }
+        self.profile_effects
     }
 
     /// Renders one segment of text to PCM samples using this context's
@@ -214,20 +254,27 @@ impl RenderContext {
             let mut rate_override = None;
             let mut pause_before = 0i32;
             let mut pause_after = 0i32;
-            if let (Some(profile_id), Some(db)) = (self.profile_id, db.as_ref()) {
-                if let Some((v, r, before, after)) = resolve_block_style(block, profile_id, db) {
-                    voice_override = v;
-                    rate_override = r;
-                    pause_before = before;
-                    pause_after = after;
+            if self.use_style_override {
+                if let (Some(profile_id), Some(db)) = (self.profile_id, db.as_ref()) {
+                    if let Some((v, r, before, after)) = resolve_block_style(block, profile_id, db) {
+                        voice_override = v;
+                        rate_override = r;
+                        pause_before = before;
+                        pause_after = after;
+                    }
                 }
             }
 
             if pause_before > 0 {
                 samples.extend(silence(sample_rate, pause_before as f64 / 1000.0));
             }
-            let (pcm, sr) = self.render_text(text, voice_override.as_deref(), rate_override)?;
+            let (mut pcm, sr) = self.render_text(text, voice_override.as_deref(), rate_override)?;
             sample_rate = sr;
+            let effects = self.effects_for_block(block, db.as_deref());
+            if !effects.is_no_op() {
+                let mut chain = scanmaster_core::audio_effects::build_chain(sr, 1, &effects);
+                scanmaster_core::audio_effects::apply_chain(&mut chain, &mut pcm, 1);
+            }
             samples.extend_from_slice(&pcm);
             got_any = true;
             if pause_after > 0 {

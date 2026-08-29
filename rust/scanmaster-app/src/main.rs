@@ -4977,13 +4977,9 @@ fn do_save_as_audio(hwnd: HWND) {
 /// `SetBaseStream`, and set that as the voice's output. This mirrors what
 /// SAPI hosts (e.g. WordPad-adjacent tooling) actually do to capture
 /// synthesized audio to memory instead of the default audio device.
-fn synthesize_sapi5_to_wav(text: &str, rate: i32, volume: i32) -> Result<Vec<u8>, String> {
-    synthesize_sapi5_to_wav_with_voice(text, rate, volume, None)
-}
-
-/// Same as `synthesize_sapi5_to_wav`, plus an optional voice-by-id
-/// selection - real gap closed here (user-reported: audio export had no
-/// voice picker at all): selects the voice on the raw `ISpVoice` via
+/// Synthesizes with an optional voice-by-id selection - real gap closed
+/// here (user-reported: audio export had no voice picker at all): selects
+/// the voice on the raw `ISpVoice` via
 /// `sapi5::set_voice_by_id_raw` (the same token-enumeration technique
 /// `Sapi5Voice::set_voice_by_id` uses) before speaking, since this
 /// function constructs its own bare `ISpVoice` for `SetOutput`/

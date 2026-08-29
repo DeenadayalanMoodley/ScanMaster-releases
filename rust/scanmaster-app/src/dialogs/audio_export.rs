@@ -62,6 +62,13 @@ pub(crate) const AE_ID_VOLUME_BOX: i32 = 6408;
 pub(crate) const AE_ID_BITRATE_COMBO: i32 = 6409;
 pub(crate) const AE_ID_PRIORITY_COMBO: i32 = 6410;
 pub(crate) const AE_ID_PER_STYLE_CHECK: i32 = 6411;
+/// Real gap closed here (user-reported: "ensure we can select the speech
+/// profile in the save as audio and batch convert to audio dialogs") -
+/// picking a named profile prefills Engine/Voice/Rate/Volume from it and
+/// makes the profile's own `effects_json` (and, for SAPI5, its per-element
+/// styles) apply during rendering; "(Custom)" (index 0) means none of
+/// that - just the manually chosen controls below, no effects.
+pub(crate) const AE_ID_PROFILE_COMBO: i32 = 6412;
 pub(crate) const AE_ID_OK_BTN: i32 = 1;
 pub(crate) const AE_ID_CLOSE_BTN: i32 = 2;
 
@@ -100,6 +107,11 @@ thread_local! {
     /// re-deriving the list.
     static CURRENT_VOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     static CURRENT_ENGINES: std::cell::RefCell<Vec<(&'static str, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Speech profiles currently listed in `AE_ID_PROFILE_COMBO`, index
+    /// `i` in the combo corresponding to `CURRENT_PROFILES[i]` (index 0
+    /// in the combo is always the synthetic "(Custom)" entry, with no
+    /// counterpart here).
+    static CURRENT_PROFILES: std::cell::RefCell<Vec<crate::preferences_db::SpeechProfile>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Result of the dialog, read by the caller after `show_audio_export_dialog`
@@ -116,6 +128,10 @@ pub(crate) struct AudioExportChoice {
     pub bitrate: String,
     pub priority: AudioExportPriority,
     pub use_per_style: bool,
+    /// `Some(id)` when a real named profile was selected (drives both
+    /// profile-level effects and, together with `use_per_style`,
+    /// per-element voice/rate overrides); `None` for "(Custom)".
+    pub profile_id: Option<i64>,
 }
 
 thread_local! {
@@ -211,38 +227,41 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */
         | windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL.0;
 
-    framework::control(hwnd, instance, &static_class, "&Format:", 0, 12, 12, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 10, 260, 200, AE_ID_FORMAT_COMBO);
+    framework::control(hwnd, instance, &static_class, "Speech &Profile:", 0, 12, 12, 120, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 10, 260, 200, AE_ID_PROFILE_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Split:", 0, 12, 44, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 42, 260, 200, AE_ID_SPLIT_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Format:", 0, 12, 44, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 42, 260, 200, AE_ID_FORMAT_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Heading level (for split by heading):", 0, 12, 76, 260, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE, 280, 74, 60, 22, AE_ID_HEADING_LEVEL_BOX);
+    framework::control(hwnd, instance, &static_class, "&Split:", 0, 12, 76, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 74, 260, 200, AE_ID_SPLIT_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Pages per file (for split by page count):", 0, 12, 104, 260, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "20", framework::EDIT_STYLE, 280, 102, 60, 22, AE_ID_PAGES_PER_FILE_BOX);
+    framework::control(hwnd, instance, &static_class, "&Heading level (for split by heading):", 0, 12, 108, 260, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE, 280, 106, 60, 22, AE_ID_HEADING_LEVEL_BOX);
 
-    framework::control(hwnd, instance, &static_class, "&Engine:", 0, 12, 138, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 136, 260, 200, AE_ID_ENGINE_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Pages per file (for split by page count):", 0, 12, 136, 260, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "20", framework::EDIT_STYLE, 280, 134, 60, 22, AE_ID_PAGES_PER_FILE_BOX);
 
-    framework::control(hwnd, instance, &static_class, "&Voice:", 0, 12, 170, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 168, 260, 300, AE_ID_VOICE_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Engine:", 0, 12, 170, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 168, 260, 200, AE_ID_ENGINE_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Rate (-10..10):", 0, 12, 202, 120, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 140, 200, 60, 22, AE_ID_RATE_BOX);
-    framework::control(hwnd, instance, &static_class, "V&olume (0..100):", 0, 220, 202, 100, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, 340, 200, 60, 22, AE_ID_VOLUME_BOX);
+    framework::control(hwnd, instance, &static_class, "&Voice:", 0, 12, 202, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 200, 260, 300, AE_ID_VOICE_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Bitrate (lossy formats):", 0, 12, 234, 150, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 200, 232, 100, 200, AE_ID_BITRATE_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Rate (-10..10):", 0, 12, 234, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 140, 232, 60, 22, AE_ID_RATE_BOX);
+    framework::control(hwnd, instance, &static_class, "V&olume (0..100):", 0, 220, 234, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, 340, 232, 60, 22, AE_ID_VOLUME_BOX);
 
-    framework::control(hwnd, instance, &static_class, "&Priority:", 0, 12, 266, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 264, 260, 200, AE_ID_PRIORITY_COMBO);
+    framework::control(hwnd, instance, &static_class, "&Bitrate (lossy formats):", 0, 12, 266, 150, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 200, 264, 100, 200, AE_ID_BITRATE_COMBO);
+
+    framework::control(hwnd, instance, &static_class, "&Priority:", 0, 12, 298, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 296, 260, 200, AE_ID_PRIORITY_COMBO);
 
     framework::control(hwnd, instance, &button_class, "Use per-st&yle speech profile (SAPI5 only)",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* BS_AUTOCHECKBOX */,
-        12, 298, 380, 22, AE_ID_PER_STYLE_CHECK);
+        12, 330, 380, 22, AE_ID_PER_STYLE_CHECK);
 
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 212, 400, 85, 26, AE_ID_OK_BTN);
     framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 304, 400, 85, 26, AE_ID_CLOSE_BTN);
@@ -312,6 +331,62 @@ fn populate_combos(hwnd: HWND) {
     set_text(hwnd, AE_ID_VOLUME_BOX, &crate::speech_manager::SPEECH_VOLUME.with(|c| c.get()).to_string());
 
     populate_voice_combo(hwnd, &current_engine);
+    populate_profile_combo(hwnd);
+    update_enablement(hwnd);
+}
+
+/// Populates the Speech Profile combo with "(Custom)" plus every saved
+/// `SpeechProfile`, defaulting to whichever one is currently active (so
+/// the dialog's out-of-the-box defaults match what "Custom" would have
+/// produced anyway - not a behavior change for anyone who never touches
+/// this new control).
+fn populate_profile_combo(hwnd: HWND) {
+    let profiles = crate::preferences_db_for_dialogs().and_then(|db| db.get_speech_profiles().ok()).unwrap_or_default();
+    let active_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_active_speech_profile().ok().flatten()).map(|p| p.id);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_SETCURSEL, CB_RESETCONTENT};
+        use windows::Win32::Foundation::{WPARAM, LPARAM};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), AE_ID_PROFILE_COMBO) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            let custom = framework::to_wide("(Custom)");
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(custom.as_ptr() as isize)));
+            for p in &profiles {
+                let wide = framework::to_wide(&p.name);
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            let sel = active_id.and_then(|id| profiles.iter().position(|p| p.id == id)).map(|i| i + 1).unwrap_or(0);
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(sel)), Some(LPARAM(0)));
+        }
+    }
+    CURRENT_PROFILES.with(|c| *c.borrow_mut() = profiles);
+}
+
+/// Prefills Engine/Voice/Rate/Volume from the selected profile - real gap
+/// closed here (user-reported: "ensure we can select the speech profile
+/// in the save as audio and batch convert to audio dialogs"). Selecting
+/// "(Custom)" (index 0) leaves the controls exactly as they were; the
+/// controls stay editable afterward either way, so picking a profile is a
+/// convenient starting point, not a lock.
+fn do_profile_selection_changed(hwnd: HWND) {
+    let idx = get_combo_sel(hwnd, AE_ID_PROFILE_COMBO);
+    if idx > 0 {
+        let profile = CURRENT_PROFILES.with(|c| c.borrow().get((idx - 1) as usize).cloned());
+        if let Some(p) = profile {
+            let engines = CURRENT_ENGINES.with(|c| c.borrow().clone());
+            if let Some(engine_idx) = engines.iter().position(|(id, _)| *id == p.engine) {
+                set_combo_sel(hwnd, AE_ID_ENGINE_COMBO, engine_idx as i32);
+            }
+            populate_voice_combo(hwnd, &p.engine);
+            if !p.voice.is_empty() {
+                let voices = CURRENT_VOICES.with(|c| c.borrow().clone());
+                if let Some(voice_idx) = voices.iter().position(|(_, id)| *id == p.voice) {
+                    set_combo_sel(hwnd, AE_ID_VOICE_COMBO, voice_idx as i32);
+                }
+            }
+            set_text(hwnd, AE_ID_RATE_BOX, &p.rate.to_string());
+            set_text(hwnd, AE_ID_VOLUME_BOX, &p.volume.to_string());
+        }
+    }
     update_enablement(hwnd);
 }
 
@@ -355,8 +430,9 @@ fn update_enablement(hwnd: HWND) {
 
     let engine_idx = get_combo_sel(hwnd, AE_ID_ENGINE_COMBO);
     let is_sapi5 = CURRENT_ENGINES.with(|c| c.borrow().get(engine_idx.max(0) as usize).map(|(id, _)| *id == "sapi5").unwrap_or(true));
-    set_enabled(hwnd, AE_ID_PER_STYLE_CHECK, is_sapi5);
-    if !is_sapi5 {
+    let has_profile = get_combo_sel(hwnd, AE_ID_PROFILE_COMBO) > 0;
+    set_enabled(hwnd, AE_ID_PER_STYLE_CHECK, is_sapi5 && has_profile);
+    if !is_sapi5 || !has_profile {
         set_checked(hwnd, AE_ID_PER_STYLE_CHECK, false);
     }
 }
@@ -380,10 +456,16 @@ fn do_ok(hwnd: HWND) {
     let priority_idx = get_combo_sel(hwnd, AE_ID_PRIORITY_COMBO);
     let priority = PRIORITIES.get(priority_idx.max(0) as usize).map(|p| p.0).unwrap_or(AudioExportPriority::Normal);
     let use_per_style = is_checked(hwnd, AE_ID_PER_STYLE_CHECK);
+    let profile_idx = get_combo_sel(hwnd, AE_ID_PROFILE_COMBO);
+    let profile_id = if profile_idx > 0 {
+        CURRENT_PROFILES.with(|c| c.borrow().get((profile_idx - 1) as usize).map(|p| p.id))
+    } else {
+        None
+    };
 
     RESULT.with(|c| *c.borrow_mut() = Some(AudioExportChoice {
         format, split_mode, heading_level, pages_per_file,
-        engine, voice_id, rate, volume, bitrate, priority, use_per_style,
+        engine, voice_id, rate, volume, bitrate, priority, use_per_style, profile_id,
     }));
     DONE.with(|c| c.set(true));
 }
@@ -410,6 +492,7 @@ unsafe extern "system" fn wndproc(
                     update_enablement(hwnd);
                 }
                 AE_ID_FORMAT_COMBO | AE_ID_SPLIT_COMBO if code == CBN_SELCHANGE => update_enablement(hwnd),
+                AE_ID_PROFILE_COMBO if code == CBN_SELCHANGE => do_profile_selection_changed(hwnd),
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)
@@ -426,6 +509,15 @@ fn get_combo_sel(hwnd: HWND, id: i32) -> i32 {
         }
     }
     -1
+}
+
+fn set_combo_sel(hwnd: HWND, id: i32, index: i32) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_SETCURSEL};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), id) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(windows::Win32::Foundation::WPARAM(index.max(0) as usize)), Some(windows::Win32::Foundation::LPARAM(0)));
+        }
+    }
 }
 
 fn get_text(hwnd: HWND, id: i32) -> String {

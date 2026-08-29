@@ -65,5 +65,6 @@ pub mod table;
 pub mod tabs;
 pub mod thesaurus;
 pub mod update;
+pub mod voice_effects;
 pub mod word_count;
 pub mod zip_picker;

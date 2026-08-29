@@ -18,9 +18,11 @@
 
 use std::f32::consts::PI;
 
+use serde::{Deserialize, Serialize};
+
 // ── Parameter records (mirrors VoiceEffects.cs's per-effect records) ───────
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ReverbParams {
     pub mix: f32,
     pub room_size: f32,
@@ -31,7 +33,7 @@ impl Default for ReverbParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EchoParams {
     pub delay_ms: f32,
     pub feedback: f32,
@@ -43,7 +45,7 @@ impl Default for EchoParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CompressionParams {
     pub threshold_db: f32,
     pub ratio: f32,
@@ -54,7 +56,7 @@ impl Default for CompressionParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ChorusParams {
     pub mix: f32,
     pub depth_ms: f32,
@@ -67,7 +69,7 @@ impl Default for ChorusParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DistortionParams {
     pub gain_db: f32,
     pub edge: f32,
@@ -78,7 +80,7 @@ impl Default for DistortionParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FlangerParams {
     pub mix: f32,
     pub depth_ms: f32,
@@ -91,7 +93,7 @@ impl Default for FlangerParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GargleParams {
     pub rate_hz: f32,
     pub square_wave: bool,
@@ -103,14 +105,14 @@ impl Default for GargleParams {
 }
 
 /// 3-band EQ: low-shelf / peaking-mid / high-shelf, each independently gained.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct EqualizerParams {
     pub bass_db: f32,
     pub mid_db: f32,
     pub treble_db: f32,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct VoiceEffectSettings {
     pub reverb: Option<ReverbParams>,
     pub echo: Option<EchoParams>,
@@ -132,6 +134,21 @@ impl VoiceEffectSettings {
             && self.flanger.is_none()
             && self.gargle.is_none()
             && self.equalizer.is_none()
+    }
+
+    /// Serializes to the same JSON string shape stored in
+    /// `speech_profiles.effects`/`element_speech_styles.effects` - `None`
+    /// when every effect is off, so a no-op selection persists as a plain
+    /// SQL `NULL` rather than an empty-but-present JSON blob.
+    pub fn to_json(&self) -> Option<String> {
+        if self.is_no_op() { None } else { serde_json::to_string(self).ok() }
+    }
+
+    /// Inverse of `to_json` - a missing or unparseable value falls back to
+    /// "no effects" rather than erroring, since a corrupt/stale
+    /// `effects_json` column should never block synthesis.
+    pub fn from_json(json: Option<&str>) -> Self {
+        json.and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default()
     }
 }
 
