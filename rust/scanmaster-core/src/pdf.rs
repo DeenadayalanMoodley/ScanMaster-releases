@@ -161,12 +161,36 @@ pub fn check_text_pages(bytes: &[u8]) -> (usize, usize) {
     (total, text_pages)
 }
 
+/// Real bug fixed here (user-reported, live-reproduced with a real
+/// 2013-era converted ebook PDF): `pdf_extract`'s output can contain raw
+/// ASCII control characters (confirmed via direct extraction of the
+/// user's own file: 457 of them, mostly U+0001/U+0002 - almost certainly
+/// mis-mapped ligatures from a broken `ToUnicode` CMap, a common defect
+/// in older/converted PDFs) that this importer previously passed straight
+/// through, unsanitized, into `Block`/`Run` text. That text ultimately
+/// reaches `RichEditBridge::load_pages`, which hands it to the native
+/// `msftedit.dll` control via `ITextRange::SetText` - live-reproduced,
+/// repeatedly, a genuine `msftedit.dll` access violation (0xC0000005)
+/// that doesn't necessarily crash on the SAME call that inserts the bad
+/// character, but later, on whatever operation next forces RichEdit to
+/// lay out or re-measure that line (arrow-key caret movement, a UIA text
+/// query, a focus change) - matching the user's own report of a working
+/// import followed by a delayed crash on the next interaction. Stripping
+/// these before they ever reach a `Block` is a real, if lossy, fix: an
+/// occasional dropped character from an already-broken ligature mapping
+/// is far preferable to crashing the whole app. `\n`/`\r` never appear
+/// here (already split out by `.lines()` in the caller) and `\t` is left
+/// alone as a real, RichEdit-safe character.
+fn strip_control_chars(text: &str) -> String {
+    text.chars().filter(|&c| c == '\t' || !c.is_control()).collect()
+}
+
 fn make_paragraph(text: &str) -> Block {
     Block {
         block_kind: BlockType::Paragraph,
         style: "Normal".to_string(),
         runs: vec![Run {
-            text: text.to_string(),
+            text: strip_control_chars(text),
             ..Default::default()
         }],
         ..Default::default()
@@ -530,6 +554,25 @@ mod tests {
         assert!(all_text.contains("Chapter One"), "got: {all_text:?}");
         assert!(all_text.contains("Some body text"), "got: {all_text:?}");
         assert!(all_text.contains("Second page text"), "got: {all_text:?}");
+    }
+
+    #[test]
+    fn make_paragraph_strips_control_characters_but_keeps_tabs_and_real_text() {
+        // Real bug fixed here, live-reproduced with a real 2013-era
+        // converted ebook PDF: `pdf_extract` can emit raw control
+        // characters (confirmed: 457 of them in the user's own file,
+        // mostly U+0001/U+0002 from a broken ToUnicode CMap) that used
+        // to reach `RichEditBridge::load_pages` unsanitized and crash
+        // the native `msftedit.dll` control - not necessarily on the
+        // insert itself, but on a later caret-move/layout pass over that
+        // line.
+        // Stripping removes the control character itself - it does not
+        // (and cannot) recover whatever real glyph a broken ToUnicode
+        // mapping meant to produce; an occasionally-missing letter from
+        // an already-broken ligature is the accepted, documented
+        // trade-off for not crashing.
+        let block = make_paragraph("off\u{0001}ce\tsupplies\u{007f}!");
+        assert_eq!(block.runs[0].text, "offce\tsupplies!");
     }
 
     #[test]
