@@ -53,15 +53,49 @@ async fn open_pdf(bytes: &[u8]) -> Result<PdfDocument, String> {
         .map_err(|e| format!("cannot open PDF: {}", e.message()))
 }
 
+/// Caps rendered page pixel dimensions so a malformed/adversarial PDF (an
+/// oversized `/MediaBox` combined with the Import dialog's 600 DPI option)
+/// can't drive an unbounded native allocation - real bug fixed alongside
+/// the OCR-mode crash above: `render_page` previously computed destination
+/// width/height straight from the PDF's reported page size with no upper
+/// bound, then allocated a buffer sized from whatever the native renderer
+/// reported. `MAX_RENDER_DIMENSION_PX` alone would still allow a
+/// pathological very-wide-and-very-tall page, so `MAX_RENDER_TOTAL_PIXELS`
+/// also bounds the actual allocation size. Chosen generously above any
+/// legitimate document this app scans/imports (A3 at 600 DPI is roughly
+/// 7016x9924, ~70 megapixels) while still rejecting multi-hundred-
+/// megapixel abuse cases.
+const MAX_RENDER_DIMENSION_PX: u32 = 12_000;
+const MAX_RENDER_TOTAL_PIXELS: u64 = 100_000_000;
+
+fn clamp_render_dimensions(w: u32, h: u32) -> (u32, u32) {
+    let w = w.min(MAX_RENDER_DIMENSION_PX).max(1);
+    let h = h.min(MAX_RENDER_DIMENSION_PX).max(1);
+    if (w as u64) * (h as u64) <= MAX_RENDER_TOTAL_PIXELS {
+        return (w, h);
+    }
+    let scale = (MAX_RENDER_TOTAL_PIXELS as f64 / (w as u64 * h as u64) as f64).sqrt();
+    (((w as f64 * scale) as u32).max(1), ((h as f64 * scale) as u32).max(1))
+}
+
 async fn render_page(pdf_doc: &PdfDocument, index: u32, dpi: u32) -> Result<Vec<u8>, String> {
     let wrap = |e: windows::core::Error| e.message();
     let scale = dpi as f64 / 72.0;
 
     let page = pdf_doc.GetPage(index).map_err(wrap)?;
     let size = page.Size().map_err(wrap)?;
+    let raw_w = ((size.Width as f64 * scale).max(1.0)) as u32;
+    let raw_h = ((size.Height as f64 * scale).max(1.0)) as u32;
+    let (dst_w, dst_h) = clamp_render_dimensions(raw_w, raw_h);
+    if dst_w != raw_w || dst_h != raw_h {
+        scanmaster_core::logging::log_warn(
+            "PdfRender",
+            &format!("page {}: requested render size {raw_w}x{raw_h} exceeds the safe maximum, clamped to {dst_w}x{dst_h}", index + 1),
+        );
+    }
     let opts = PdfPageRenderOptions::new().map_err(wrap)?;
-    opts.SetDestinationWidth(((size.Width as f64 * scale).max(1.0)) as u32).map_err(wrap)?;
-    opts.SetDestinationHeight(((size.Height as f64 * scale).max(1.0)) as u32).map_err(wrap)?;
+    opts.SetDestinationWidth(dst_w).map_err(wrap)?;
+    opts.SetDestinationHeight(dst_h).map_err(wrap)?;
     opts.SetBitmapEncoderId(BitmapEncoder::PngEncoderId().map_err(wrap)?).map_err(wrap)?;
 
     let mem = InMemoryRandomAccessStream::new().map_err(wrap)?;
@@ -188,6 +222,22 @@ async fn render_and_ocr(
 
 /// Blocking wrapper around `render_and_ocr`, for the PDF Import dialog's
 /// background `std::thread`.
+///
+/// Real bug fixed here (user-reported: OCR-mode PDF import crashes the
+/// app): this used to call `rt.block_on(render_and_ocr(...))` directly,
+/// with no COM apartment initialized on this thread at all - despite
+/// `render_and_ocr` making `Windows.Data.Pdf` WinRT calls (and, for the
+/// Windows OCR engine, `Windows.Media.Ocr` calls via
+/// `ocr_windows::recognize`). A dead sibling function's doc comment above
+/// incorrectly claimed the "throwaway single-threaded Tokio runtime
+/// pattern" already satisfied this requirement - it doesn't; a Tokio
+/// runtime has nothing to do with COM apartment state. This is the exact
+/// bug class already root-caused and fixed for speech-reading threads
+/// (`speech_manager.rs`'s `speak_with_tracking`, which calls
+/// `CoInitializeEx`/`CoUninitialize` as its first/last statements) - never
+/// applied here. Also adds `catch_unwind` around the whole render/OCR
+/// pipeline, since neither this function nor anything it calls had any
+/// panic protection at all, unlike the text-extraction import path.
 pub fn render_and_ocr_blocking(
     bytes: &[u8],
     dpi: u32,
@@ -196,10 +246,22 @@ pub fn render_and_ocr_blocking(
     on_progress: impl FnMut(u32, u32),
     cancel: &AtomicBool,
 ) -> Result<PdfOcrOutcome, String> {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
-        .map_err(|e| format!("failed to start PDF-render runtime: {e}"))?;
-    rt.block_on(render_and_ocr(bytes, dpi, engine, lang, on_progress, cancel))
+        .map_err(|e| format!("failed to start PDF-render runtime: {e}"));
+    let result = match rt {
+        Ok(rt) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rt.block_on(render_and_ocr(bytes, dpi, engine, lang, on_progress, cancel))
+        })),
+        Err(e) => Ok(Err(e)),
+    };
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
+    result.unwrap_or_else(|_| Err(
+        "PDF rendering/OCR crashed (the PDF's page content or the OCR engine could not process this page safely) - try a different DPI or a different import method.".to_string()
+    ))
 }
 
 #[cfg(test)]

@@ -173,10 +173,23 @@ fn make_paragraph(text: &str) -> Block {
     }
 }
 
+/// `lopdf::Document::load_mem` shares the same real panic history as
+/// `pdf_extract` on malformed xref tables (out-of-bounds slice indexing /
+/// integer underflow) - wrapped the same way as
+/// `extract_text_from_mem_by_pages_catching_panics` above, for the same
+/// reason: this runs on the OCR-import background thread too, and an
+/// unguarded panic here would silently kill that thread with the progress
+/// dialog left stuck.
+fn load_mem_catching_panics(bytes: &[u8]) -> Option<lopdf::Document> {
+    std::panic::catch_unwind(|| lopdf::Document::load_mem(bytes))
+        .ok()
+        .and_then(|r| r.ok())
+}
+
 fn read_metadata(bytes: &[u8], fallback_title: &str) -> (String, String) {
-    let doc = match lopdf::Document::load_mem(bytes) {
-        Ok(d) => d,
-        Err(_) => return (fallback_title.to_string(), String::new()),
+    let doc = match load_mem_catching_panics(bytes) {
+        Some(d) => d,
+        None => return (fallback_title.to_string(), String::new()),
     };
 
     let info = doc
@@ -559,6 +572,36 @@ mod tests {
     #[test]
     fn check_text_pages_on_garbage_bytes_is_zero_not_a_panic() {
         assert_eq!(check_text_pages(b"not a pdf"), (0, 0));
+    }
+
+    #[test]
+    fn read_metadata_on_truncated_and_corrupted_pdfs_never_panics() {
+        // Real regression guard for the bug this session fixed: a real,
+        // well-formed PDF's bytes truncated or corrupted at various offsets
+        // (simulating a malformed real-world file) used to be able to make
+        // `lopdf::Document::load_mem` panic instead of returning `Err` -
+        // `read_metadata` had no `catch_unwind` at all. If that guard were
+        // ever removed, this test would fail with a real panic (aborting
+        // the test), not a clean assertion failure - that's the point.
+        let bytes = export_pdf(&sample_doc()).expect("export should succeed");
+        for cut in [bytes.len() / 4, bytes.len() / 2, bytes.len() - bytes.len() / 10, bytes.len() - 5] {
+            let truncated = &bytes[..cut];
+            // The only real assertion here is "doesn't panic" - whether it
+            // falls back to the supplied title or manages a partial real
+            // read is not what this test is guarding.
+            let _ = read_metadata(truncated, "fallback");
+        }
+        // Flip bytes throughout the xref/trailer region (the back half of a
+        // real PDF, where lopdf's own xref-table parsing lives) - garbage
+        // there is exactly the "malformed xref table" shape that caused the
+        // original crash.
+        let mut corrupted = bytes.clone();
+        let start = corrupted.len() / 2;
+        for (i, b) in corrupted[start..].iter_mut().enumerate() {
+            if i % 3 == 0 { *b ^= 0xFF; }
+        }
+        let _ = read_metadata(&corrupted, "fallback"); // must not panic
+        let _ = import_pdf(&corrupted, "fallback"); // must not panic end-to-end either
     }
 
     #[test]
