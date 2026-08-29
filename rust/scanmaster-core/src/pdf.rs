@@ -85,6 +85,47 @@ fn extract_text_from_mem_by_pages_catching_panics(bytes: &[u8]) -> Result<Vec<St
         .map_err(|e| format!("failed to extract PDF text: {e}"))
 }
 
+/// Real extraction-only entry point exposed for callers that need each
+/// page's raw text individually rather than a fully-built `Document` -
+/// specifically the PDF Import dialog's "Auto" mode, which needs to know
+/// PER PAGE whether it has a real text layer so it can send only the
+/// genuinely scanned pages through OCR instead of the whole document
+/// (see `page_has_text`). A thin `pub` wrapper around the same
+/// panic-guarded extractor `import_pdf`/`check_text_pages` already use,
+/// so every caller shares one parsing path.
+pub fn extract_pages_text(bytes: &[u8]) -> Result<Vec<String>, String> {
+    extract_text_from_mem_by_pages_catching_panics(bytes)
+}
+
+/// Real, shared "does this page have a genuine text layer" threshold -
+/// factored out of `check_text_pages` so the PDF Import dialog's mixed
+/// Auto pipeline (real gap closed here, user-reported: "if it is auto,
+/// and we have a mix of text pages and scanned pages, only the scanned
+/// pages should run through recognition" - previously Auto collapsed the
+/// WHOLE document to either pure text extraction or full-document OCR,
+/// running unnecessary recognition on every already-has-text page)
+/// classifies pages with the exact same rule the "Found N pages: X text,
+/// Y scanned" info line already uses, rather than inventing a second,
+/// possibly-inconsistent threshold. >=20 non-whitespace characters,
+/// matching the C# original's own `ScannedPdfImporter.CheckText`.
+pub fn page_has_text(text: &str) -> bool {
+    text.chars().filter(|c| !c.is_whitespace()).count() >= 20
+}
+
+/// Real, shared "one Block per non-blank line" conversion - factored out
+/// of `import_pdf` so the PDF Import dialog's mixed Auto pipeline can
+/// build blocks for a text-layer page using the exact same (control-
+/// character-stripped - see `strip_control_chars`'s own doc comment for
+/// the real crash this guards against) logic `import_pdf` itself uses,
+/// rather than a second, possibly-unguarded copy.
+pub fn page_text_to_blocks(text: &str) -> Vec<Block> {
+    let mut blocks: Vec<Block> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(make_paragraph).collect();
+    if blocks.is_empty() {
+        blocks.push(make_paragraph(""));
+    }
+    blocks
+}
+
 pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String> {
     let pages_text = extract_text_from_mem_by_pages_catching_panics(bytes)?;
 
@@ -95,12 +136,7 @@ pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String
         .into_iter()
         .enumerate()
         .map(|(i, text)| {
-            let mut blocks: Vec<Block> = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(make_paragraph)
-                .collect();
+            let mut blocks = page_text_to_blocks(&text);
 
             if i + 1 < total {
                 blocks.push(Block {
@@ -108,9 +144,6 @@ pub fn import_pdf(bytes: &[u8], fallback_title: &str) -> Result<Document, String
                     break_type: "page".to_string(),
                     ..Default::default()
                 });
-            }
-            if blocks.is_empty() {
-                blocks.push(make_paragraph(""));
             }
 
             DomPage {
@@ -154,10 +187,7 @@ pub fn check_text_pages(bytes: &[u8]) -> (usize, usize) {
         return (0, 0);
     };
     let total = pages_text.len();
-    let text_pages = pages_text
-        .iter()
-        .filter(|t| t.chars().filter(|c| !c.is_whitespace()).count() >= 20)
-        .count();
+    let text_pages = pages_text.iter().filter(|t| page_has_text(t)).count();
     (total, text_pages)
 }
 

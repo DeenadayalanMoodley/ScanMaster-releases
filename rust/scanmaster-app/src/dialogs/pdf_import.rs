@@ -268,11 +268,12 @@ fn populate_info(hwnd: HWND, path: &std::path::Path) {
 /// Real per-engine language list, replacing what used to be the same
 /// hardcoded 10-code list regardless of which OCR method was selected -
 /// see `language_packs::installed_codes_for_engine`'s own doc comment for
-/// the full bug this fixes. `Auto` shows Windows OCR's list since
-/// `resolve_auto` only ever resolves to `Text` or `Windows`, never
-/// Tesseract/Paddle; `Text` (no OCR at all) keeps the same list rather than
-/// going empty, since the combo stays visible and the user may switch
-/// methods again without reopening the dialog.
+/// the full bug this fixes. `Auto` shows Windows OCR's list since it only
+/// ever runs Windows OCR for whichever pages need OCR at all (see
+/// `AutoResolution`), never Tesseract/Paddle; `Text` (no OCR at all)
+/// keeps the same list rather than going empty, since the combo stays
+/// visible and the user may switch methods again without reopening the
+/// dialog.
 fn method_engine_label(method: Method) -> &'static str {
     match method {
         Method::Tesseract => "Tesseract",
@@ -281,15 +282,27 @@ fn method_engine_label(method: Method) -> &'static str {
     }
 }
 
+/// Real gap closed here (found while comparing against
+/// `PdfImportDialog.xaml.cs`'s own `PopulateLangs`): the C# original
+/// searches the populated list for an English entry
+/// (en/eng/en-US/en-GB) and only falls back to index 0 if none is found;
+/// this port always selected index 0 outright, which only happens to
+/// pick English when the underlying language-pack list happens to be
+/// sorted that way.
 fn repopulate_lang_combo(hwnd: HWND, method: Method) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_SETCURSEL};
         let Ok(combo) = GetDlgItem(Some(hwnd), PDF_ID_LANG_COMBO) else { return };
         let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-        for (code, display) in crate::language_packs::installed_codes_for_engine(method_engine_label(method)) {
-            add_combo_item(combo, &crate::language_packs::combo_label(&code, &display));
+        let codes = crate::language_packs::installed_codes_for_engine(method_engine_label(method));
+        for (code, display) in &codes {
+            add_combo_item(combo, &crate::language_packs::combo_label(code, display));
         }
-        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+        let en_idx = codes
+            .iter()
+            .position(|(code, _)| matches!(code.to_ascii_lowercase().as_str(), "en" | "eng" | "en-us" | "en-gb"))
+            .unwrap_or(0);
+        let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(en_idx)), Some(LPARAM(0)));
     }
 }
 
@@ -394,8 +407,72 @@ fn do_import(hwnd: HWND) {
             return;
         }
     };
-    let effective_method = resolve_auto(method, &bytes);
     let owner_hwnd_raw = OWNER_HWND.with(|c| c.borrow().map(|h| h.0 as usize)).unwrap_or(0);
+
+    // Real gap closed here (user-reported: "if it is auto, and we have a
+    // mix of text pages and scanned pages, only the scanned pages should
+    // run through recognition"): Auto now classifies EVERY page
+    // individually via `scanmaster_core::pdf::page_has_text` instead of
+    // collapsing the whole document to one method - a real mix used to
+    // fall back to running OCR "recognition" on every page, including
+    // ones that already had perfectly good extractable text (confirmed
+    // live: a real 387-page book with only 1 scanned page took ~3
+    // minutes of unnecessary OCR). An all-text or all-scanned document
+    // still takes the existing, simpler single-method paths below -
+    // nothing to mix, no reason to pay the extra per-page bookkeeping.
+    let auto_pages_text = (method == Method::Auto).then(|| scanmaster_core::pdf::extract_pages_text(&bytes).ok()).flatten();
+    let auto_resolution = auto_pages_text.as_ref().map(|pages_text| classify_for_auto(pages_text));
+
+    if matches!(auto_resolution, Some(AutoResolution::Mixed)) {
+        let pages_text = auto_pages_text.unwrap();
+        let total = match crate::pdf_render::page_count_blocking(&bytes) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                        Some(hwnd),
+                        PCWSTR(framework::to_wide(&format!("Could not open the PDF: {e}")).as_ptr()),
+                        PCWSTR(framework::to_wide("Import PDF").as_ptr()),
+                        windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                    )
+                };
+                return;
+            }
+        };
+        framework::hide_dialog(hwnd);
+        let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
+        let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, "Processing page", total);
+        let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        // Auto's OCR fallback is always Windows OCR, matching the
+        // existing all-scanned default (`AutoResolution::AllScanned`
+        // below resolves to `Method::Windows` too) - Tesseract/PaddleOCR
+        // remain explicit user choices, never something Auto picks for you.
+        let engine = crate::pdf_render::OcrEngineChoice::Windows;
+        std::thread::spawn(move || {
+            let progress_cb = |current: u32, total: u32| super::pdf_progress::report_progress(progress_hwnd_raw, current, total);
+            match crate::pdf_render::render_and_ocr_mixed_blocking(&bytes, dpi, engine, &lang, &pages_text, progress_cb, &cancel_flag) {
+                Ok(outcome) if outcome.cancelled => {
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Cancelled);
+                }
+                Ok(outcome) => {
+                    let doc = build_document_from_mixed_pages(outcome.pages, &fallback_title, &ai_opts, &lang);
+                    crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
+                }
+                Err(e) => {
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Failed(e));
+                }
+            }
+        });
+        return;
+    }
+
+    let effective_method = match auto_resolution {
+        Some(AutoResolution::AllText) => Method::Text,
+        Some(AutoResolution::AllScanned) => Method::Windows,
+        Some(AutoResolution::Mixed) => unreachable!("handled above, returned already"),
+        None => method,
+    };
 
     if effective_method == Method::Text {
         // Real bug fixed here (user-reported: "there is no progress bar
@@ -480,23 +557,32 @@ fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
         Method::Windows => crate::pdf_render::OcrEngineChoice::Windows,
         Method::Tesseract => crate::pdf_render::OcrEngineChoice::Tesseract,
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
-        Method::Auto | Method::Text => unreachable!("to_engine_choice only called after resolve_auto"),
+        Method::Auto | Method::Text => unreachable!("to_engine_choice only called after Auto resolution"),
     }
 }
 
-/// Real, deliberate simplification vs C#'s `DetectMethod` (which sums real
-/// extracted character count against a threshold of 50): "every page
-/// already has real text" -> use the text path; otherwise treat the whole
-/// document as needing OCR, defaulting to Windows OCR - matches this
-/// dialog's own smart-default logic in `populate_info` rather than
-/// introducing a second, slightly different heuristic.
-fn resolve_auto(method: Method, bytes: &[u8]) -> Method {
-    match method {
-        Method::Auto => {
-            let (total, text_pages) = scanmaster_core::pdf::check_text_pages(bytes);
-            if total > 0 && text_pages == total { Method::Text } else { Method::Windows }
-        }
-        other => other,
+/// What Auto resolves to once every page has been individually classified
+/// via `scanmaster_core::pdf::page_has_text` - see `do_import`'s own
+/// "mix of text pages and scanned pages" doc comment for the real bug
+/// this replaces (Auto used to collapse straight to `Method::Text` or
+/// `Method::Windows` for the WHOLE document, running unnecessary OCR on
+/// every already-has-text page whenever even one page in the document
+/// was scanned).
+enum AutoResolution {
+    AllText,
+    AllScanned,
+    Mixed,
+}
+
+fn classify_for_auto(pages_text: &[String]) -> AutoResolution {
+    let total = pages_text.len();
+    let text_pages = pages_text.iter().filter(|t| scanmaster_core::pdf::page_has_text(t)).count();
+    if total == 0 || text_pages == 0 {
+        AutoResolution::AllScanned
+    } else if text_pages == total {
+        AutoResolution::AllText
+    } else {
+        AutoResolution::Mixed
     }
 }
 
@@ -549,6 +635,72 @@ fn build_document_from_ocr_pages(pages: Vec<(Vec<u8>, String)>, fallback_title: 
             blocks,
             ..Default::default()
         });
+    }
+    if out_pages.is_empty() {
+        out_pages.push(scanmaster_core::dom::Page { number: 1, blocks: text_to_blocks(""), ..Default::default() });
+    }
+    let mut doc = scanmaster_core::Document {
+        metadata: scanmaster_core::dom::DocumentMetadata { title: fallback_title.to_string(), ..Default::default() },
+        pages: out_pages,
+        ..Default::default()
+    };
+    doc.image_data = image_data;
+    doc
+}
+
+/// Same idea as `build_document_from_ocr_pages`, for
+/// `render_and_ocr_mixed_blocking`'s output: a page with `None` already
+/// had a real text layer (no image, no OCR ever ran, so no AI
+/// proofreading either - matches this module's own doc comment scoping
+/// proofreading to genuinely OCR'd pages) and goes straight through
+/// `scanmaster_core::pdf::page_text_to_blocks` (the same control-
+/// character-stripped conversion `import_pdf` itself uses); `Some(png)`
+/// is a genuinely scanned page and takes the identical render+OCR+
+/// proofread+image path `build_document_from_ocr_pages` already does.
+fn build_document_from_mixed_pages(
+    pages: Vec<(Option<Vec<u8>>, String)>,
+    fallback_title: &str,
+    ai: &PdfAiOptions,
+    lang: &str,
+) -> scanmaster_core::Document {
+    let db = crate::preferences_db_for_dialogs();
+    let opt = crate::ocr_proofreader::ProofreadOptions {
+        fix_errors: ai.fix_errors,
+        preserve_layout: ai.preserve_layout,
+        describe_images: ai.describe_images,
+        language: lang,
+    };
+
+    let mut out_pages = Vec::with_capacity(pages.len());
+    let mut image_data = std::collections::HashMap::new();
+    for (i, (png, text)) in pages.into_iter().enumerate() {
+        match png {
+            None => {
+                out_pages.push(scanmaster_core::dom::Page {
+                    number: (i + 1) as i32,
+                    blocks: scanmaster_core::pdf::page_text_to_blocks(&text),
+                    ..Default::default()
+                });
+            }
+            Some(png) => {
+                let image_key = format!("images/page_{:04}.png", i + 1);
+                let (blocks, image_alt) = if let Some(db) = &db {
+                    let result = crate::ocr_proofreader::proofread_page(db, &text, &png, &opt);
+                    let blocks = result.structured_blocks.unwrap_or_else(|| text_to_blocks(&result.text));
+                    (blocks, result.image_alt)
+                } else {
+                    (text_to_blocks(&text), None)
+                };
+                image_data.insert(image_key.clone(), png);
+                out_pages.push(scanmaster_core::dom::Page {
+                    number: (i + 1) as i32,
+                    image_path: Some(image_key),
+                    image_alt,
+                    blocks,
+                    ..Default::default()
+                });
+            }
+        }
     }
     if out_pages.is_empty() {
         out_pages.push(scanmaster_core::dom::Page { number: 1, blocks: text_to_blocks(""), ..Default::default() });
@@ -695,6 +847,56 @@ mod tests {
         let blocks = text_to_blocks("");
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].runs[0].text.is_empty());
+    }
+
+    /// Real regression test for the bug this session fixed: Auto used to
+    /// collapse a document with even one scanned page mixed among many
+    /// real text pages into full-document OCR. `classify_for_auto` is the
+    /// per-page classifier that replaced that all-or-nothing collapse.
+    #[test]
+    fn classify_for_auto_detects_all_text_all_scanned_and_a_real_mix() {
+        let long_text = "This is a real paragraph with plenty of extractable text content.".to_string();
+        let short_or_empty = String::new();
+
+        assert!(matches!(
+            classify_for_auto(&[long_text.clone(), long_text.clone()]),
+            AutoResolution::AllText
+        ));
+        assert!(matches!(
+            classify_for_auto(&[short_or_empty.clone(), short_or_empty.clone()]),
+            AutoResolution::AllScanned
+        ));
+        assert!(matches!(
+            classify_for_auto(&[long_text, short_or_empty]),
+            AutoResolution::Mixed
+        ));
+        // No pages extracted at all (extraction failed/empty PDF) - treat
+        // as scanned rather than dividing by zero or panicking.
+        assert!(matches!(classify_for_auto(&[]), AutoResolution::AllScanned));
+    }
+
+    /// Real regression test: a mixed-pipeline text-layer page (`None`
+    /// image) must produce real blocks straight from its own extracted
+    /// text with no image and no proofreading call, while a genuinely
+    /// scanned page (`Some(png)`) keeps the existing image+OCR-result
+    /// shape - proving `build_document_from_mixed_pages` actually wires
+    /// the two cases to the right output, not just that it compiles.
+    #[test]
+    fn build_document_from_mixed_pages_keeps_text_pages_image_free_and_scanned_pages_imaged() {
+        let ai = PdfAiOptions { fix_errors: false, preserve_layout: false, describe_images: false };
+        let pages = vec![
+            (None, "Real extracted text for page one.".to_string()),
+            (Some(vec![0x89, b'P', b'N', b'G']), "OCR text for page two.".to_string()),
+        ];
+        let doc = build_document_from_mixed_pages(pages, "fallback", &ai, "en");
+
+        assert_eq!(doc.pages.len(), 2);
+        assert!(doc.pages[0].image_path.is_none(), "a text-layer page must not get a synthetic image");
+        let page1_text: String = doc.pages[0].blocks.iter().flat_map(|b| b.runs.iter()).map(|r| r.text.as_str()).collect();
+        assert!(page1_text.contains("Real extracted text"), "got: {page1_text:?}");
+
+        assert!(doc.pages[1].image_path.is_some(), "a genuinely scanned page must keep its rendered image");
+        assert_eq!(doc.image_data.len(), 1, "only the scanned page's image should be stored");
     }
 
     /// The actual end-to-end fix for the reported bug, exercised for real:

@@ -264,6 +264,101 @@ pub fn render_and_ocr_blocking(
     ))
 }
 
+/// Result of `render_and_ocr_mixed_blocking`: one entry per page, `None`
+/// image for a page that already had a real text layer (no render/OCR
+/// needed at all - just its extracted text), `Some(png)` for a page that
+/// was genuinely rendered and OCR'd.
+pub struct MixedPdfOutcome {
+    pub pages: Vec<(Option<Vec<u8>>, String)>,
+    pub cancelled: bool,
+}
+
+/// Real gap closed here (user-reported: "if it is auto, and we have a mix
+/// of text pages and scanned pages, only the scanned pages should run
+/// through recognition"): `render_and_ocr` above renders and OCRs EVERY
+/// page unconditionally, which is what the PDF Import dialog's "Auto"
+/// mode used to fall back to for any document with even a single scanned
+/// page mixed in among hundreds of real text pages - confirmed live: a
+/// real 387-page book (386 text, 1 scanned) took ~3 minutes running
+/// Windows OCR "recognition" on every single page, when only the one
+/// scanned page needed it. `text_pages` is each page's own already-
+/// extracted text (from `scanmaster_core::pdf::extract_pages_text`,
+/// itself real `pdf_extract` output, not a placeholder) - a page whose
+/// entry passes `scanmaster_core::pdf::page_has_text` is skipped
+/// entirely here (no render, no OCR, `None` image), keeping the
+/// `Windows.Data.Pdf` render pass reserved for genuinely scanned pages
+/// only. `text_pages` shorter than the PDF's real page count (extraction
+/// partially failing) degrades safely - `.get()` returns `None`, treated
+/// as "no text layer", so that page falls through to render+OCR rather
+/// than silently losing content.
+async fn render_and_ocr_mixed(
+    bytes: &[u8],
+    dpi: u32,
+    engine: OcrEngineChoice,
+    lang: &str,
+    text_pages: &[String],
+    mut on_progress: impl FnMut(u32, u32),
+    cancel: &AtomicBool,
+) -> Result<MixedPdfOutcome, String> {
+    let pdf_doc = open_pdf(bytes).await?;
+    let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
+
+    let mut pages = Vec::with_capacity(page_count as usize);
+    for i in 0..page_count {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(MixedPdfOutcome { pages, cancelled: true });
+        }
+
+        let extracted = text_pages.get(i as usize).map(String::as_str).unwrap_or("");
+        if scanmaster_core::pdf::page_has_text(extracted) {
+            pages.push((None, extracted.to_string()));
+        } else {
+            let png = render_page(&pdf_doc, i, dpi).await?;
+            let text = match engine {
+                OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
+                OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
+                OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
+            }
+            .unwrap_or_default();
+            pages.push((Some(png), text));
+        }
+        on_progress(i + 1, page_count);
+    }
+
+    Ok(MixedPdfOutcome { pages, cancelled: false })
+}
+
+/// Blocking wrapper around `render_and_ocr_mixed` - same COM-init/
+/// catch_unwind treatment as `render_and_ocr_blocking`, for the same
+/// reasons (WinRT calls need an initialized apartment; a third-party OCR
+/// engine or the renderer itself could panic on a hostile page).
+pub fn render_and_ocr_mixed_blocking(
+    bytes: &[u8],
+    dpi: u32,
+    engine: OcrEngineChoice,
+    lang: &str,
+    text_pages: &[String],
+    on_progress: impl FnMut(u32, u32),
+    cancel: &AtomicBool,
+) -> Result<MixedPdfOutcome, String> {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("failed to start PDF-render runtime: {e}"));
+    let result = match rt {
+        Ok(rt) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rt.block_on(render_and_ocr_mixed(bytes, dpi, engine, lang, text_pages, on_progress, cancel))
+        })),
+        Err(e) => Ok(Err(e)),
+    };
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
+    result.unwrap_or_else(|_| Err(
+        "PDF rendering/OCR crashed (the PDF's page content or the OCR engine could not process this page safely) - try a different DPI or a different import method.".to_string()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
