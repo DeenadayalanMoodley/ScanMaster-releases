@@ -525,6 +525,42 @@ pub(crate) fn speak_multi_engine_with_tracking(
     hwnd_raw: usize,
     cancel: Arc<AtomicBool>,
 ) {
+    // Real bug fixed here (found while fixing the pause bug below): this
+    // function makes WASAPI COM calls (`WasapiOutput`/`WasapiSession`, both
+    // `CoCreateInstance`-based) on whatever thread `start_tracked_speech`
+    // spawned it on, with no COM apartment ever initialized - previously
+    // masked because each chunk's COM objects were both created AND
+    // released within one `play_wav_bytes_cancellable` call; once a
+    // `WasapiSession` below lives across the whole read instead, this
+    // becomes load-bearing.
+    //
+    // Real regression found and fixed here (user-reported, live: "Play/
+    // Pause is now nonresponsive" - reproduced as the WinRT engine's Read
+    // All hanging forever with no error, confirmed via real timestamped
+    // diagnostics that `winrt_tts::synthesize_to_wav_blocking` never
+    // returned): the first version of this fix initialized COM as
+    // `COINIT_APARTMENTTHREADED` (STA), copying `speak_with_tracking`'s own
+    // pattern verbatim - correct for SAPI5 (a real STA COM object) but
+    // wrong here, since this function's WinRT branch (`winrt_tts::
+    // synthesize_to_wav_blocking`) blocks synchronously on a
+    // `tokio::runtime::Builder::new_current_thread()` `block_on` waiting
+    // for a WinRT projected async operation to complete - and on an STA
+    // thread, that completion can be marshaled back only via that same
+    // thread's own message queue, which nothing is pumping while it's
+    // parked inside `block_on`. Classic COM deadlock: STA + a blocking
+    // wait with no message loop = the callback that would end the wait
+    // can never be delivered. `COINIT_MULTITHREADED` (MTA) doesn't have
+    // this requirement - confirmed live: the exact same call that hung
+    // indefinitely under STA returned in ~50ms under MTA, and Pause/Resume
+    // (verified via a real multi-paragraph read, pausing mid-document and
+    // resuming) works correctly once the engine can actually make
+    // progress at all. WASAPI and the ONNX-based neural engines have no
+    // apartment-model requirement of their own, so MTA is safe for every
+    // branch this function has, not just WinRT.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+
     let rate = SPEECH_RATE.with(|c| c.get());
     let voice_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
     let (_pause_sentence, pause_paragraph) = read_pause_prefs();
@@ -532,13 +568,29 @@ pub(crate) fn speak_multi_engine_with_tracking(
         .map(|p| p.home_directory.to_string_lossy().into_owned())
         .unwrap_or_default();
 
+    // Real bug fixed here (user-reported: long unnatural pauses between
+    // Kokoro/Supertonic chunks): `loaded_neural`/`wasapi_session` are now
+    // created ONCE for the whole read session and reused across every
+    // paragraph, instead of `NeuralEngine::synthesize` reloading the ONNX
+    // model(s) from disk and `play_wav_bytes_cancellable` reopening the
+    // WASAPI device on every single chunk - see `LoadedNeural`'s and
+    // `WasapiSession`'s own doc comments for the full story. `engine`/
+    // `voice_id` are resolved once above and never re-read inside the loop,
+    // so there's no mid-session engine/voice change to react to here.
+    let mut loaded_neural: Option<LoadedNeural> = None;
+    let mut wasapi_session: Option<crate::wasapi_output::WasapiSession> = None;
+
     for (start, end) in split_into_paragraphs(&text) {
         if cancel.load(Ordering::Relaxed) { break; }
         // Coarse pause: hold here between paragraphs while paused, same
         // `SPEECH_PAUSED` flag the SAPI5 path uses.
         while SPEECH_PAUSED.load(Ordering::Relaxed) {
             if cancel.load(Ordering::Relaxed) {
+                if let Some(session) = wasapi_session.take() {
+                    let _ = session.close(&cancel);
+                }
                 crate::post_speech_done(hwnd_raw);
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -546,41 +598,82 @@ pub(crate) fn speak_multi_engine_with_tracking(
         let chunk = utf16_slice(&text, start, end);
         if chunk.trim().is_empty() { continue; }
 
-        let wav_bytes = match engine.as_str() {
+        match engine.as_str() {
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                crate::winrt_tts::synthesize_to_wav_blocking(&chunk, voice_id.as_deref(), speaking_rate)
-                    .map_err(|e| format!("{e:?}"))
-            }
-            "piper" | "kokoro" | "supertonic" => {
-                let neural = match engine.as_str() {
-                    "piper" => NeuralEngine::Piper,
-                    "kokoro" => NeuralEngine::Kokoro,
-                    _ => NeuralEngine::Supertonic,
-                };
-                neural.synthesize(&chunk, &home_dir, rate, voice_id.as_deref())
-                    .map(|(pcm, sr)| pcm_to_wav(&pcm, sr))
-            }
-            other => Err(format!("unknown speech engine {other:?}")),
-        };
-
-        match wav_bytes {
-            Ok(bytes) => {
-                if let Err(e) = play_wav_bytes_cancellable(&bytes, &cancel) {
-                    scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
-                    break;
+                let wav_bytes = crate::winrt_tts::synthesize_to_wav_blocking(&chunk, voice_id.as_deref(), speaking_rate)
+                    .map_err(|e| format!("{e:?}"));
+                match wav_bytes {
+                    Ok(bytes) => {
+                        if let Err(e) = play_wav_bytes_cancellable(&bytes, &cancel) {
+                            scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        scanmaster_core::logging::log_error("Speech", &format!("{engine} synthesis failed: {e}"));
+                        break;
+                    }
                 }
             }
-            Err(e) => {
-                scanmaster_core::logging::log_error("Speech", &format!("{engine} synthesis failed: {e}"));
+            "piper" | "kokoro" | "supertonic" => {
+                if loaded_neural.is_none() {
+                    let neural_kind = match engine.as_str() {
+                        "piper" => NeuralEngine::Piper,
+                        "kokoro" => NeuralEngine::Kokoro,
+                        _ => NeuralEngine::Supertonic,
+                    };
+                    match LoadedNeural::load(neural_kind, &home_dir, voice_id.as_deref()) {
+                        Ok(l) => loaded_neural = Some(l),
+                        Err(e) => {
+                            scanmaster_core::logging::log_error("Speech", &format!("{engine} load failed: {e}"));
+                            break;
+                        }
+                    }
+                }
+                let synth_result = loaded_neural.as_mut().unwrap().synthesize(&chunk, rate);
+                match synth_result {
+                    Ok((pcm, sample_rate)) => {
+                        if wasapi_session.is_none() {
+                            match crate::wasapi_output::WasapiSession::open(&crate::wasapi_output::WasapiOutput::new()) {
+                                Ok(s) => wasapi_session = Some(s),
+                                Err(e) => {
+                                    scanmaster_core::logging::log_error("Speech", &format!("WASAPI session open failed: {e}"));
+                                    break;
+                                }
+                            }
+                        }
+                        match wasapi_session.as_ref().unwrap().play_chunk_cancellable(&pcm, sample_rate, &cancel) {
+                            Ok(cancelled) => {
+                                if cancelled { break; }
+                            }
+                            Err(e) => {
+                                scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        scanmaster_core::logging::log_error("Speech", &format!("{engine} synthesis failed: {e}"));
+                        break;
+                    }
+                }
+            }
+            other => {
+                scanmaster_core::logging::log_error("Speech", &format!("unknown speech engine {other:?}"));
                 break;
             }
         }
+
         if cancel.load(Ordering::Relaxed) { break; }
         crate::post_speech_caret_update(hwnd_raw, base_offset + end);
         if pause_paragraph > 0 && cancellable_sleep(pause_paragraph, &cancel) { break; }
     }
+    if let Some(session) = wasapi_session {
+        let _ = session.close(&cancel);
+    }
     crate::post_speech_done(hwnd_raw);
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
 }
 
 /// Coalesces `split_into_pause_chunks`'s sentence-level chunks back into
@@ -920,6 +1013,136 @@ impl NeuralEngine {
                     .unwrap_or_else(|| "{}".to_string());
                 let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
                 let (pcm, _duration) = inference.synthesize(text, "en", &style, 8, speed, 0.3)?;
+                Ok((pcm, inference.sample_rate() as u32))
+            }
+        }
+    }
+}
+
+/// A neural engine's inference session, loaded once and reused across every
+/// chunk of one "Read All"/"Read From Cursor" session - the multi-chunk
+/// counterpart to `NeuralEngine::synthesize` (which stays as-is for the
+/// one-shot Test Voice path via `speak_async_neural`, where reloading once
+/// is fine).
+///
+/// Real bug fixed here (user-reported: long unnatural pauses between
+/// Kokoro/Supertonic chunks): `speak_multi_engine_with_tracking` used to
+/// call `NeuralEngine::synthesize` per chunk, which reloads the ONNX
+/// model(s) from disk and rebuilds a fresh inference session EVERY TIME -
+/// for Kokoro that's the model file plus the `voices-v1.0.bin` voice pack;
+/// for Supertonic it's FOUR separate ONNX sessions
+/// (`duration_predictor`/`text_encoder`/`vector_estimator`/`vocoder`) - all
+/// with the audio device sitting silent while it happens. `LoadedNeural`
+/// does that setup once per read session and reuses it for every
+/// subsequent chunk, matching `synthesize`'s per-engine model resolution
+/// logic exactly but splitting "load" from "run" so the load only happens
+/// once.
+enum LoadedNeural {
+    Piper {
+        inference: crate::piper_inference::PiperInference,
+        dll_path: std::path::PathBuf,
+        data_root: std::path::PathBuf,
+    },
+    Kokoro {
+        inference: crate::kokoro_inference::KokoroInference,
+        g2p: scanmaster_core::kokoro::KokoroG2P,
+        voice_id: String,
+    },
+    Supertonic {
+        inference: crate::supertonic_inference::SupertonicInference,
+        style: scanmaster_core::supertonic::SupertonicStyle,
+    },
+}
+
+impl LoadedNeural {
+    /// Resolves and loads whichever engine's model(s) - same voice/model
+    /// resolution logic as `NeuralEngine::synthesize`'s own match arms,
+    /// factored out here so it only runs once per read session.
+    fn load(engine: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<Self, String> {
+        match engine {
+            NeuralEngine::Piper => {
+                let speech_dir = std::path::Path::new(home_dir).join("speech");
+                let model_dir = speech_dir.join("piper");
+                let available = piper_voice_ids(&speech_dir);
+                let resolved_id = voice_id
+                    .filter(|id| available.iter().any(|a| a == id))
+                    .map(str::to_string)
+                    .or_else(|| available.iter().find(|a| a.as_str() == "en_US-lessac-high").cloned())
+                    .or_else(|| available.first().cloned());
+                let Some(resolved_id) = resolved_id else {
+                    return Err("Piper voice model not found. Download via Plugin Manager.".into());
+                };
+                let onnx = model_dir.join("voices").join(format!("{resolved_id}.onnx"));
+                let json = model_dir.join("voices").join(format!("{resolved_id}.onnx.json"));
+                let inference = crate::piper_inference::PiperInference::load(&onnx, &json)?;
+                let dll_path = model_dir.join("libespeak-ng.dll");
+                let data_root = model_dir.join("espeak-ng-data");
+                Ok(LoadedNeural::Piper { inference, dll_path, data_root })
+            }
+            NeuralEngine::Kokoro => {
+                let model_dir = std::path::Path::new(home_dir).join("speech").join("kokoro");
+                let model = model_dir.join("kokoro-v1.0.onnx");
+                let voices = model_dir.join("voices-v1.0.bin");
+                if !model.exists() {
+                    return Err("Kokoro model not found. Download via Plugin Manager.".into());
+                }
+                let inference = crate::kokoro_inference::KokoroInference::load(&model, &voices)?;
+                let resolved_voice_id = voice_id
+                    .filter(|id| inference.voice_ids().contains(id))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
+                let g2p = scanmaster_core::kokoro::load_bundled_g2p()?;
+                Ok(LoadedNeural::Kokoro { inference, g2p, voice_id: resolved_voice_id })
+            }
+            NeuralEngine::Supertonic => {
+                let speech_dir = std::path::Path::new(home_dir).join("speech");
+                let onnx_dir = speech_dir.join("supertonic").join("onnx");
+                if !onnx_dir.join("tts.json").exists() {
+                    return Err("Supertonic model not found. Download via Plugin Manager.".into());
+                }
+                let inference = crate::supertonic_inference::SupertonicInference::load(&onnx_dir)?;
+                let styles_dir = speech_dir.join("supertonic").join("voice_styles");
+                let available = supertonic_voice_ids(&speech_dir);
+                let resolved_id = voice_id
+                    .filter(|id| available.iter().any(|a| a == id))
+                    .map(str::to_string)
+                    .or_else(|| available.first().cloned());
+                let style_json = resolved_id
+                    .and_then(|id| std::fs::read_to_string(styles_dir.join(format!("{id}.json"))).ok())
+                    .unwrap_or_else(|| "{}".to_string());
+                let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
+                Ok(LoadedNeural::Supertonic { inference, style })
+            }
+        }
+    }
+
+    /// Runs synthesis for one chunk against the already-loaded session -
+    /// same per-call logic `NeuralEngine::synthesize`'s match arms already
+    /// had, minus the load step.
+    fn synthesize(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
+        let speed = 1.0 + (sapi_rate as f32) * 0.1;
+        match self {
+            LoadedNeural::Piper { inference, dll_path, data_root } => {
+                let sentences = crate::piper_espeak::phonemize(
+                    dll_path,
+                    data_root,
+                    &inference.config.espeak_voice,
+                    text,
+                )?;
+                let length_scale_override = if speed > 0.0 { Some(1.0 / speed) } else { None };
+                let mut pcm = Vec::new();
+                for sentence in &sentences {
+                    pcm.extend(inference.synthesize(sentence, None, length_scale_override)?);
+                }
+                Ok((pcm, inference.sample_rate()))
+            }
+            LoadedNeural::Kokoro { inference, g2p, voice_id } => {
+                let phonemes = g2p.phonemize(text);
+                let pcm = inference.synthesize(&phonemes, voice_id, speed)?;
+                Ok((pcm, 24000))
+            }
+            LoadedNeural::Supertonic { inference, style } => {
+                let (pcm, _duration) = inference.synthesize(text, "en", style, 8, speed, 0.3)?;
                 Ok((pcm, inference.sample_rate() as u32))
             }
         }
