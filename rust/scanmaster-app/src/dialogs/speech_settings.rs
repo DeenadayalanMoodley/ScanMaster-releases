@@ -152,12 +152,12 @@ thread_local! {
     /// `populate_voices`.
     static ALL_VOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The profile-level effects chain currently loaded into the dialog -
-    /// round-tripped to/from `SpeechProfile::effects_json` via
+    /// round-tripped to/from `SpeechProfile::effects` via
     /// `VoiceEffectSettings::to_json`/`from_json`. Edited only through the
     /// "Voice Effects…" sub-dialog, not directly.
     static CURRENT_PROFILE_EFFECTS: std::cell::RefCell<scanmaster_core::audio_effects::VoiceEffectSettings> = std::cell::RefCell::new(Default::default());
     /// Same idea as `CURRENT_PROFILE_EFFECTS`, for the currently selected
-    /// Document Elements row (`ElementSpeechStyle::effects_json`).
+    /// Document Elements row (`ElementSpeechStyle::effects`).
     static CURRENT_ELEM_EFFECTS: std::cell::RefCell<scanmaster_core::audio_effects::VoiceEffectSettings> = std::cell::RefCell::new(Default::default());
 }
 
@@ -1059,7 +1059,7 @@ fn load_elem_controls_for(hwnd: HWND, element: &str) {
             slider_set(hwnd, SS_ID_ELEM_PITCH_SLIDER, s.pitch, SS_ID_ELEM_PITCH_LABEL);
             set_control_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE, &s.pause_before_ms.to_string());
             set_control_text(hwnd, SS_ID_ELEM_PAUSE_AFTER, &s.pause_after_ms.to_string());
-            CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = scanmaster_core::audio_effects::VoiceEffectSettings::from_json(s.effects_json.as_deref()));
+            CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = s.effects);
         }
         _ => reset_elem_controls(hwnd),
     }
@@ -1086,8 +1086,8 @@ fn do_elem_save(hwnd: HWND) {
     let pitch = slider_get(hwnd, SS_ID_ELEM_PITCH_SLIDER);
     let pause_before = get_text(hwnd, SS_ID_ELEM_PAUSE_BEFORE).trim().parse::<i32>().unwrap_or(0).max(0);
     let pause_after = get_text(hwnd, SS_ID_ELEM_PAUSE_AFTER).trim().parse::<i32>().unwrap_or(0).max(0);
-    let effects_json = CURRENT_ELEM_EFFECTS.with(|c| c.borrow().to_json());
-    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, effects_json.as_deref(), pause_before, pause_after) {
+    let effects = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
+    if let Err(e) = db.upsert_element_speech_style(profile_id, &element, &voice_id, rate, volume, pitch, 0.0, &effects, pause_before, pause_after) {
         message_box_ok(hwnd, &e, "Save Element Style");
         return;
     }
@@ -1141,7 +1141,7 @@ fn load_profiles(hwnd: HWND) {
 /// matching `ApplyProfile`'s own "not just persisted for later" behavior.
 fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     CURRENT_PROFILE_ID.with(|c| c.set(Some(p.id)));
-    CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = scanmaster_core::audio_effects::VoiceEffectSettings::from_json(p.effects_json.as_deref()));
+    CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = p.effects);
     slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
     if !p.voice.is_empty() {
@@ -1256,7 +1256,7 @@ fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
 /// creates a real fresh profile, not an unlabeled copy.
 /// Opens the Voice Effects editor seeded with `CURRENT_PROFILE_EFFECTS`;
 /// on OK, the edited settings replace it (not yet persisted - Save/Rename
-/// Profile is what actually writes `effects_json`).
+/// Profile is what actually persists it).
 fn do_edit_profile_effects(hwnd: HWND) {
     let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
     let current = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
@@ -1342,7 +1342,7 @@ fn save_current_profile(hwnd: HWND) {
         is_active: true,
         output_device_id: None,
         pan: 0.0,
-        effects_json: CURRENT_PROFILE_EFFECTS.with(|c| c.borrow().to_json()),
+        effects: CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow()),
     };
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     if let Err(e) = db.upsert_speech_profile(&profile) {
@@ -1386,7 +1386,7 @@ fn persist_active_profile_from_ui(hwnd: HWND) {
         is_active: true,
         output_device_id: None,
         pan: 0.0,
-        effects_json: CURRENT_PROFILE_EFFECTS.with(|c| c.borrow().to_json()),
+        effects: CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow()),
     };
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     let _ = db.upsert_speech_profile(&updated);

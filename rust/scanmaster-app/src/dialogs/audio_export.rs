@@ -65,7 +65,7 @@ pub(crate) const AE_ID_PER_STYLE_CHECK: i32 = 6411;
 /// Real gap closed here (user-reported: "ensure we can select the speech
 /// profile in the save as audio and batch convert to audio dialogs") -
 /// picking a named profile prefills Engine/Voice/Rate/Volume from it and
-/// makes the profile's own `effects_json` (and, for SAPI5, its per-element
+/// makes the profile's own effects (and, for SAPI5, its per-element
 /// styles) apply during rendering; "(Custom)" (index 0) means none of
 /// that - just the manually chosen controls below, no effects.
 pub(crate) const AE_ID_PROFILE_COMBO: i32 = 6412;

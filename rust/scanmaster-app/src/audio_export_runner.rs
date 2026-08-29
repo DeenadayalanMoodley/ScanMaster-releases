@@ -157,7 +157,7 @@ struct RenderContext {
     /// additionally requires a real profile to be selected (the
     /// "(Custom)" choice has no profile to resolve elements against).
     use_style_override: bool,
-    /// The selected profile's own `effects_json`, resolved once up front -
+    /// The selected profile's own effects, resolved once up front -
     /// applied to every block that has no more specific per-element
     /// override (see `effects_for_block`). Unlike voice/rate overrides,
     /// effects are pure post-synthesis DSP and apply for ANY engine, not
@@ -175,10 +175,7 @@ impl RenderContext {
                 .and_then(|db| db.get_speech_profiles().ok())
                 .and_then(|profiles| profiles.into_iter().find(|p| p.id == id))
         });
-        let profile_effects = profile
-            .as_ref()
-            .map(|p| scanmaster_core::audio_effects::VoiceEffectSettings::from_json(p.effects_json.as_deref()))
-            .unwrap_or_default();
+        let profile_effects = profile.as_ref().map(|p| p.effects).unwrap_or_default();
         let use_style_override = settings.engine == "sapi5" && settings.use_per_style && settings.profile_id.is_some();
         let profile_id = settings.profile_id;
         Self { settings, home_dir, neural: Mutex::new(None), profile_id, use_style_override, profile_effects }
@@ -193,9 +190,8 @@ impl RenderContext {
         let Some(profile_id) = self.profile_id else { return Default::default() };
         if let Some(db) = db {
             if let Ok(Some(style)) = db.get_element_speech_style(profile_id, &block.style) {
-                let e = scanmaster_core::audio_effects::VoiceEffectSettings::from_json(style.effects_json.as_deref());
-                if !e.is_no_op() {
-                    return e;
+                if !style.effects.is_no_op() {
+                    return style.effects;
                 }
             }
         }

@@ -112,7 +112,7 @@ pub struct EqualizerParams {
     pub treble_db: f32,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct VoiceEffectSettings {
     pub reverb: Option<ReverbParams>,
     pub echo: Option<EchoParams>,

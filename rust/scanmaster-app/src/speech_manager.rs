@@ -1899,11 +1899,11 @@ mod styled_blocks_tests {
         let db = PreferencesDb::open_in_memory().unwrap();
         let profile = crate::preferences_db::SpeechProfile {
             id: 0, name: "Test".to_string(), engine: "sapi5".to_string(), voice: "default-voice-id".to_string(),
-            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects_json: None,
+            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects: Default::default(),
         };
         db.upsert_speech_profile(&profile).unwrap();
         let profile_id = db.get_active_speech_profile().unwrap().unwrap().id;
-        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 5, 100, 0, 0.0, None, 0, 0).unwrap();
+        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 5, 100, 0, 0.0, &Default::default(), 0, 0).unwrap();
 
         let ranges = bridge.get_paragraph_style_ranges();
         let heading_range = ranges.iter().find(|(_, _, style)| style == "Heading 1").expect("heading paragraph must exist");
@@ -1936,11 +1936,11 @@ mod styled_blocks_tests {
         let db = PreferencesDb::open_in_memory().unwrap();
         let profile = crate::preferences_db::SpeechProfile {
             id: 0, name: "Test".to_string(), engine: "sapi5".to_string(), voice: String::new(),
-            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects_json: None,
+            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects: Default::default(),
         };
         db.upsert_speech_profile(&profile).unwrap();
         let profile_id = db.get_active_speech_profile().unwrap().unwrap().id;
-        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 3, 100, 0, 0.0, None, 0, 0).unwrap();
+        db.upsert_element_speech_style(profile_id, "Heading 1", "heading-voice-id", 3, 100, 0, 0.0, &Default::default(), 0, 0).unwrap();
 
         // start_from = exactly where the heading paragraph itself ends
         // (real value read from the bridge, not assumed) - the heading is

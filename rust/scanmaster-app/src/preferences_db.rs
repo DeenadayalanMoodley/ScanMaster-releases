@@ -16,12 +16,102 @@
 #![allow(dead_code)]
 
 use rusqlite::{params, Connection, OptionalExtension};
+use scanmaster_core::audio_effects::{
+    ChorusParams, CompressionParams, DistortionParams, EchoParams, EqualizerParams, FlangerParams,
+    GargleParams, ReverbParams, VoiceEffectSettings,
+};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 
 const ENCRYPTED_PREFIX: &str = "enc:v1:";
 const SETTINGS_ENTROPY: &[u8] = b"ScanMaster.PreferencesDb.Settings.v1";
+
+/// The 22 real typed columns `speech_profiles`/`element_speech_styles`
+/// carry for `VoiceEffectSettings` - real gap closed here (user-reported:
+/// "should we not have a table for each effect... why are we using a
+/// json file to store the effects"): a NULL value in a given effect's
+/// first-listed column means that effect is off; a non-NULL value means
+/// it's on (other columns for that effect fall back to that effect's own
+/// `Default` if somehow NULL while the first isn't, which normal writes
+/// through `write_effects_columns` never produce). Order here MUST match
+/// `effects_from_row`'s `base + N` offsets and every SELECT that reads
+/// these columns.
+const EFFECT_COLUMNS: [(&str, &str); 22] = [
+    ("reverb_mix", "REAL"), ("reverb_room_size", "REAL"),
+    ("echo_delay_ms", "REAL"), ("echo_feedback", "REAL"), ("echo_mix", "REAL"),
+    ("compression_threshold_db", "REAL"), ("compression_ratio", "REAL"),
+    ("chorus_mix", "REAL"), ("chorus_depth_ms", "REAL"), ("chorus_rate_hz", "REAL"), ("chorus_feedback", "REAL"),
+    ("distortion_gain_db", "REAL"), ("distortion_edge", "REAL"),
+    ("flanger_mix", "REAL"), ("flanger_depth_ms", "REAL"), ("flanger_rate_hz", "REAL"), ("flanger_feedback", "REAL"),
+    ("gargle_rate_hz", "REAL"), ("gargle_square_wave", "INTEGER"),
+    ("eq_bass_db", "REAL"), ("eq_mid_db", "REAL"), ("eq_treble_db", "REAL"),
+];
+
+/// Reconstructs a `VoiceEffectSettings` from 22 sequential columns of a
+/// query result, starting at `base` - the reader half of
+/// `PreferencesDb::write_effects_columns`.
+fn effects_from_row(row: &rusqlite::Row, base: usize) -> rusqlite::Result<VoiceEffectSettings> {
+    let reverb_mix: Option<f64> = row.get(base)?;
+    let reverb_room: Option<f64> = row.get(base + 1)?;
+    let echo_delay: Option<f64> = row.get(base + 2)?;
+    let echo_feedback: Option<f64> = row.get(base + 3)?;
+    let echo_mix: Option<f64> = row.get(base + 4)?;
+    let comp_threshold: Option<f64> = row.get(base + 5)?;
+    let comp_ratio: Option<f64> = row.get(base + 6)?;
+    let chorus_mix: Option<f64> = row.get(base + 7)?;
+    let chorus_depth: Option<f64> = row.get(base + 8)?;
+    let chorus_rate: Option<f64> = row.get(base + 9)?;
+    let chorus_feedback: Option<f64> = row.get(base + 10)?;
+    let dist_gain: Option<f64> = row.get(base + 11)?;
+    let dist_edge: Option<f64> = row.get(base + 12)?;
+    let flanger_mix: Option<f64> = row.get(base + 13)?;
+    let flanger_depth: Option<f64> = row.get(base + 14)?;
+    let flanger_rate: Option<f64> = row.get(base + 15)?;
+    let flanger_feedback: Option<f64> = row.get(base + 16)?;
+    let gargle_rate: Option<f64> = row.get(base + 17)?;
+    let gargle_square: Option<f64> = row.get(base + 18)?;
+    let eq_bass: Option<f64> = row.get(base + 19)?;
+    let eq_mid: Option<f64> = row.get(base + 20)?;
+    let eq_treble: Option<f64> = row.get(base + 21)?;
+
+    Ok(VoiceEffectSettings {
+        reverb: reverb_mix.map(|mix| ReverbParams { mix: mix as f32, room_size: reverb_room.unwrap_or(0.5) as f32 }),
+        echo: echo_delay.map(|delay_ms| EchoParams {
+            delay_ms: delay_ms as f32,
+            feedback: echo_feedback.unwrap_or(0.35) as f32,
+            mix: echo_mix.unwrap_or(0.3) as f32,
+        }),
+        compression: comp_threshold.map(|threshold_db| CompressionParams { threshold_db: threshold_db as f32, ratio: comp_ratio.unwrap_or(3.0) as f32 }),
+        chorus: chorus_mix.map(|mix| ChorusParams {
+            mix: mix as f32,
+            depth_ms: chorus_depth.unwrap_or(4.0) as f32,
+            rate_hz: chorus_rate.unwrap_or(1.0) as f32,
+            feedback: chorus_feedback.unwrap_or(0.15) as f32,
+        }),
+        distortion: dist_gain.map(|gain_db| DistortionParams { gain_db: gain_db as f32, edge: dist_edge.unwrap_or(30.0) as f32 }),
+        flanger: flanger_mix.map(|mix| FlangerParams {
+            mix: mix as f32,
+            depth_ms: flanger_depth.unwrap_or(2.5) as f32,
+            rate_hz: flanger_rate.unwrap_or(0.3) as f32,
+            feedback: flanger_feedback.unwrap_or(0.4) as f32,
+        }),
+        gargle: gargle_rate.map(|rate_hz| GargleParams { rate_hz: rate_hz as f32, square_wave: gargle_square.unwrap_or(1.0) != 0.0 }),
+        equalizer: eq_bass.map(|bass_db| EqualizerParams { bass_db: bass_db as f32, mid_db: eq_mid.unwrap_or(0.0) as f32, treble_db: eq_treble.unwrap_or(0.0) as f32 }),
+    })
+}
+
+/// A named, reusable preset for one effect type - one row per preset,
+/// with real typed columns for that effect's own params (see
+/// `PreferencesDb::get_reverb_presets` and its 7 siblings). Generic over
+/// the effect's own params struct so all 8 CRUD blocks share one result
+/// shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedPreset<T> {
+    pub id: i64,
+    pub name: String,
+    pub params: T,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyboardProfile {
@@ -40,7 +130,7 @@ pub struct SpeechProfile {
     pub is_active: bool,
     pub output_device_id: Option<String>,
     pub pan: f32,
-    pub effects_json: Option<String>,
+    pub effects: VoiceEffectSettings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,7 +143,7 @@ pub struct ElementSpeechStyle {
     pub volume: i32,
     pub pitch: i32,
     pub pan: f32,
-    pub effects_json: Option<String>,
+    pub effects: VoiceEffectSettings,
     pub pause_before_ms: i32,
     pub pause_after_ms: i32,
 }
@@ -180,6 +270,60 @@ impl PreferencesDb {
                 params_json  TEXT NOT NULL,
                 UNIQUE(effect_type, name)
             );
+            CREATE TABLE IF NOT EXISTS reverb_presets (
+                id        INTEGER PRIMARY KEY,
+                name      TEXT NOT NULL UNIQUE,
+                mix       REAL NOT NULL,
+                room_size REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS echo_presets (
+                id        INTEGER PRIMARY KEY,
+                name      TEXT NOT NULL UNIQUE,
+                delay_ms  REAL NOT NULL,
+                feedback  REAL NOT NULL,
+                mix       REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS compression_presets (
+                id            INTEGER PRIMARY KEY,
+                name          TEXT NOT NULL UNIQUE,
+                threshold_db  REAL NOT NULL,
+                ratio         REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS chorus_presets (
+                id        INTEGER PRIMARY KEY,
+                name      TEXT NOT NULL UNIQUE,
+                mix       REAL NOT NULL,
+                depth_ms  REAL NOT NULL,
+                rate_hz   REAL NOT NULL,
+                feedback  REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS distortion_presets (
+                id        INTEGER PRIMARY KEY,
+                name      TEXT NOT NULL UNIQUE,
+                gain_db   REAL NOT NULL,
+                edge      REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS flanger_presets (
+                id        INTEGER PRIMARY KEY,
+                name      TEXT NOT NULL UNIQUE,
+                mix       REAL NOT NULL,
+                depth_ms  REAL NOT NULL,
+                rate_hz   REAL NOT NULL,
+                feedback  REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS gargle_presets (
+                id           INTEGER PRIMARY KEY,
+                name         TEXT NOT NULL UNIQUE,
+                rate_hz      REAL NOT NULL,
+                square_wave  INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS equalizer_presets (
+                id         INTEGER PRIMARY KEY,
+                name       TEXT NOT NULL UNIQUE,
+                bass_db    REAL NOT NULL,
+                mid_db     REAL NOT NULL,
+                treble_db  REAL NOT NULL
+            );
         "#,
             )
             .map_err(|e| format!("failed to init schema: {e}"))?;
@@ -189,9 +333,22 @@ impl PreferencesDb {
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN is_active INTEGER DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN output_device_id TEXT DEFAULT NULL", []);
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN pan REAL DEFAULT 0", []);
+        // `effects` (a JSON blob) is superseded by the 22 real typed
+        // columns below - real gap closed here (user-reported: "should we
+        // not have a table for each effect... why are we using a json
+        // file to store the effects"). The column itself is kept (never
+        // dropped, matching this file's own additive-migration
+        // convention) purely as a one-time migration source for any row
+        // saved by the previous, JSON-only version of this feature - see
+        // `migrate_legacy_effects_column`.
         let _ = self.conn.execute("ALTER TABLE speech_profiles ADD COLUMN effects TEXT DEFAULT NULL", []);
         let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN pan REAL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN effects TEXT DEFAULT NULL", []);
+        for table in ["speech_profiles", "element_speech_styles"] {
+            for (col, sql_type) in EFFECT_COLUMNS {
+                let _ = self.conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {sql_type} DEFAULT NULL"), []);
+            }
+        }
         // Real gap closed here (user-reported: "in the speech elements
         // panel, we need to have a pause before and a pause after each
         // element") - genuinely new, not a C# parity port: C#'s own
@@ -199,7 +356,74 @@ impl PreferencesDb {
         let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN pause_before_ms INTEGER DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE element_speech_styles ADD COLUMN pause_after_ms INTEGER DEFAULT 0", []);
 
+        self.migrate_legacy_effects_column("speech_profiles")?;
+        self.migrate_legacy_effects_column("element_speech_styles")?;
+
         self.seed_built_in_effect_presets()?;
+        self.seed_built_in_typed_effect_presets()?;
+        Ok(())
+    }
+
+    /// One-time migration: copies any pre-existing `effects` JSON blob
+    /// (written by the version of this feature that stored effects as a
+    /// single JSON column) into the 22 real typed columns added above,
+    /// then clears the old column so this never re-runs for that row -
+    /// without that clear, a later edit made through the new column-based
+    /// path would be silently overwritten back to the stale JSON snapshot
+    /// on the next app start.
+    fn migrate_legacy_effects_column(&self, table: &str) -> Result<(), String> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT id, effects FROM {table} WHERE effects IS NOT NULL"))
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(stmt);
+        for (id, json) in rows {
+            let effects = VoiceEffectSettings::from_json(Some(&json));
+            self.write_effects_columns(table, id, &effects)?;
+            self.conn.execute(&format!("UPDATE {table} SET effects = NULL WHERE id = ?1"), params![id]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Writes the 22 typed effect columns for one existing row by id -
+    /// used only by `migrate_legacy_effects_column` (the normal
+    /// create/update paths go through `upsert_speech_profile`/
+    /// `upsert_element_speech_style`, which set these columns as part of
+    /// their own single INSERT ... ON CONFLICT).
+    fn write_effects_columns(&self, table: &str, id: i64, e: &VoiceEffectSettings) -> Result<(), String> {
+        let sql = format!(
+            "UPDATE {table} SET \
+                reverb_mix=?1, reverb_room_size=?2, \
+                echo_delay_ms=?3, echo_feedback=?4, echo_mix=?5, \
+                compression_threshold_db=?6, compression_ratio=?7, \
+                chorus_mix=?8, chorus_depth_ms=?9, chorus_rate_hz=?10, chorus_feedback=?11, \
+                distortion_gain_db=?12, distortion_edge=?13, \
+                flanger_mix=?14, flanger_depth_ms=?15, flanger_rate_hz=?16, flanger_feedback=?17, \
+                gargle_rate_hz=?18, gargle_square_wave=?19, \
+                eq_bass_db=?20, eq_mid_db=?21, eq_treble_db=?22 \
+             WHERE id = ?23"
+        );
+        self.conn
+            .execute(
+                &sql,
+                params![
+                    e.reverb.map(|x| x.mix as f64), e.reverb.map(|x| x.room_size as f64),
+                    e.echo.map(|x| x.delay_ms as f64), e.echo.map(|x| x.feedback as f64), e.echo.map(|x| x.mix as f64),
+                    e.compression.map(|x| x.threshold_db as f64), e.compression.map(|x| x.ratio as f64),
+                    e.chorus.map(|x| x.mix as f64), e.chorus.map(|x| x.depth_ms as f64), e.chorus.map(|x| x.rate_hz as f64), e.chorus.map(|x| x.feedback as f64),
+                    e.distortion.map(|x| x.gain_db as f64), e.distortion.map(|x| x.edge as f64),
+                    e.flanger.map(|x| x.mix as f64), e.flanger.map(|x| x.depth_ms as f64), e.flanger.map(|x| x.rate_hz as f64), e.flanger.map(|x| x.feedback as f64),
+                    e.gargle.map(|x| x.rate_hz as f64), e.gargle.map(|x| if x.square_wave { 1.0 } else { 0.0 }),
+                    e.equalizer.map(|x| x.bass_db as f64), e.equalizer.map(|x| x.mid_db as f64), e.equalizer.map(|x| x.treble_db as f64),
+                    id,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -376,7 +600,13 @@ impl PreferencesDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, name, engine, voice, rate, volume, is_active, output_device_id, pan, effects \
+                "SELECT id, name, engine, voice, rate, volume, is_active, output_device_id, pan, \
+                 reverb_mix, reverb_room_size, echo_delay_ms, echo_feedback, echo_mix, \
+                 compression_threshold_db, compression_ratio, \
+                 chorus_mix, chorus_depth_ms, chorus_rate_hz, chorus_feedback, \
+                 distortion_gain_db, distortion_edge, \
+                 flanger_mix, flanger_depth_ms, flanger_rate_hz, flanger_feedback, \
+                 gargle_rate_hz, gargle_square_wave, eq_bass_db, eq_mid_db, eq_treble_db \
                  FROM speech_profiles ORDER BY name",
             )
             .map_err(|e| e.to_string())?;
@@ -392,7 +622,7 @@ impl PreferencesDb {
                     is_active: r.get::<_, Option<i32>>(6)?.unwrap_or(0) == 1,
                     output_device_id: r.get(7)?,
                     pan: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0) as f32,
-                    effects_json: r.get(9)?,
+                    effects: effects_from_row(r, 9)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -408,24 +638,39 @@ impl PreferencesDb {
         if p.is_active {
             self.conn.execute("UPDATE speech_profiles SET is_active = 0", []).map_err(|e| e.to_string())?;
         }
+        let e = &p.effects;
         self.conn
             .execute(
-                "INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, output_device_id, pan, effects) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                "INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, output_device_id, pan, \
+                     reverb_mix, reverb_room_size, echo_delay_ms, echo_feedback, echo_mix, \
+                     compression_threshold_db, compression_ratio, \
+                     chorus_mix, chorus_depth_ms, chorus_rate_hz, chorus_feedback, \
+                     distortion_gain_db, distortion_edge, \
+                     flanger_mix, flanger_depth_ms, flanger_rate_hz, flanger_feedback, \
+                     gargle_rate_hz, gargle_square_wave, eq_bass_db, eq_mid_db, eq_treble_db) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30) \
                  ON CONFLICT(name) DO UPDATE SET \
                      engine=excluded.engine, voice=excluded.voice, \
                      rate=excluded.rate, volume=excluded.volume, is_active=excluded.is_active, \
-                     output_device_id=excluded.output_device_id, pan=excluded.pan, effects=excluded.effects",
+                     output_device_id=excluded.output_device_id, pan=excluded.pan, \
+                     reverb_mix=excluded.reverb_mix, reverb_room_size=excluded.reverb_room_size, \
+                     echo_delay_ms=excluded.echo_delay_ms, echo_feedback=excluded.echo_feedback, echo_mix=excluded.echo_mix, \
+                     compression_threshold_db=excluded.compression_threshold_db, compression_ratio=excluded.compression_ratio, \
+                     chorus_mix=excluded.chorus_mix, chorus_depth_ms=excluded.chorus_depth_ms, chorus_rate_hz=excluded.chorus_rate_hz, chorus_feedback=excluded.chorus_feedback, \
+                     distortion_gain_db=excluded.distortion_gain_db, distortion_edge=excluded.distortion_edge, \
+                     flanger_mix=excluded.flanger_mix, flanger_depth_ms=excluded.flanger_depth_ms, flanger_rate_hz=excluded.flanger_rate_hz, flanger_feedback=excluded.flanger_feedback, \
+                     gargle_rate_hz=excluded.gargle_rate_hz, gargle_square_wave=excluded.gargle_square_wave, \
+                     eq_bass_db=excluded.eq_bass_db, eq_mid_db=excluded.eq_mid_db, eq_treble_db=excluded.eq_treble_db",
                 params![
-                    p.name,
-                    p.engine,
-                    p.voice,
-                    p.rate,
-                    p.volume,
-                    p.is_active as i32,
-                    p.output_device_id,
-                    p.pan as f64,
-                    p.effects_json
+                    p.name, p.engine, p.voice, p.rate, p.volume, p.is_active as i32, p.output_device_id, p.pan as f64,
+                    e.reverb.map(|x| x.mix as f64), e.reverb.map(|x| x.room_size as f64),
+                    e.echo.map(|x| x.delay_ms as f64), e.echo.map(|x| x.feedback as f64), e.echo.map(|x| x.mix as f64),
+                    e.compression.map(|x| x.threshold_db as f64), e.compression.map(|x| x.ratio as f64),
+                    e.chorus.map(|x| x.mix as f64), e.chorus.map(|x| x.depth_ms as f64), e.chorus.map(|x| x.rate_hz as f64), e.chorus.map(|x| x.feedback as f64),
+                    e.distortion.map(|x| x.gain_db as f64), e.distortion.map(|x| x.edge as f64),
+                    e.flanger.map(|x| x.mix as f64), e.flanger.map(|x| x.depth_ms as f64), e.flanger.map(|x| x.rate_hz as f64), e.flanger.map(|x| x.feedback as f64),
+                    e.gargle.map(|x| x.rate_hz as f64), e.gargle.map(|x| if x.square_wave { 1.0 } else { 0.0 }),
+                    e.equalizer.map(|x| x.bass_db as f64), e.equalizer.map(|x| x.mid_db as f64), e.equalizer.map(|x| x.treble_db as f64),
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -470,7 +715,14 @@ impl PreferencesDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, element, voice_id, rate, volume, pitch, pan, effects, pause_before_ms, pause_after_ms \
+                "SELECT id, element, voice_id, rate, volume, pitch, pan, \
+                 reverb_mix, reverb_room_size, echo_delay_ms, echo_feedback, echo_mix, \
+                 compression_threshold_db, compression_ratio, \
+                 chorus_mix, chorus_depth_ms, chorus_rate_hz, chorus_feedback, \
+                 distortion_gain_db, distortion_edge, \
+                 flanger_mix, flanger_depth_ms, flanger_rate_hz, flanger_feedback, \
+                 gargle_rate_hz, gargle_square_wave, eq_bass_db, eq_mid_db, eq_treble_db, \
+                 pause_before_ms, pause_after_ms \
                  FROM element_speech_styles WHERE profile_id = ?1 ORDER BY element",
             )
             .map_err(|e| e.to_string())?;
@@ -485,9 +737,9 @@ impl PreferencesDb {
                     volume: r.get::<_, Option<i32>>(4)?.unwrap_or(100),
                     pitch: r.get::<_, Option<i32>>(5)?.unwrap_or(0),
                     pan: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0) as f32,
-                    effects_json: r.get(7)?,
-                    pause_before_ms: r.get::<_, Option<i32>>(8)?.unwrap_or(0),
-                    pause_after_ms: r.get::<_, Option<i32>>(9)?.unwrap_or(0),
+                    effects: effects_from_row(r, 7)?,
+                    pause_before_ms: r.get::<_, Option<i32>>(29)?.unwrap_or(0),
+                    pause_after_ms: r.get::<_, Option<i32>>(30)?.unwrap_or(0),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -497,7 +749,14 @@ impl PreferencesDb {
     pub fn get_element_speech_style(&self, profile_id: i64, element: &str) -> Result<Option<ElementSpeechStyle>, String> {
         self.conn
             .query_row(
-                "SELECT id, voice_id, rate, volume, pitch, pan, effects, pause_before_ms, pause_after_ms \
+                "SELECT id, voice_id, rate, volume, pitch, pan, \
+                 reverb_mix, reverb_room_size, echo_delay_ms, echo_feedback, echo_mix, \
+                 compression_threshold_db, compression_ratio, \
+                 chorus_mix, chorus_depth_ms, chorus_rate_hz, chorus_feedback, \
+                 distortion_gain_db, distortion_edge, \
+                 flanger_mix, flanger_depth_ms, flanger_rate_hz, flanger_feedback, \
+                 gargle_rate_hz, gargle_square_wave, eq_bass_db, eq_mid_db, eq_treble_db, \
+                 pause_before_ms, pause_after_ms \
                  FROM element_speech_styles WHERE profile_id = ?1 AND element = ?2",
                 params![profile_id, element],
                 |r| {
@@ -510,9 +769,9 @@ impl PreferencesDb {
                         volume: r.get::<_, Option<i32>>(3)?.unwrap_or(100),
                         pitch: r.get::<_, Option<i32>>(4)?.unwrap_or(0),
                         pan: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0) as f32,
-                        effects_json: r.get(6)?,
-                        pause_before_ms: r.get::<_, Option<i32>>(7)?.unwrap_or(0),
-                        pause_after_ms: r.get::<_, Option<i32>>(8)?.unwrap_or(0),
+                        effects: effects_from_row(r, 6)?,
+                        pause_before_ms: r.get::<_, Option<i32>>(28)?.unwrap_or(0),
+                        pause_after_ms: r.get::<_, Option<i32>>(29)?.unwrap_or(0),
                     })
                 },
             )
@@ -530,20 +789,46 @@ impl PreferencesDb {
         volume: i32,
         pitch: i32,
         pan: f32,
-        effects_json: Option<&str>,
+        effects: &VoiceEffectSettings,
         pause_before_ms: i32,
         pause_after_ms: i32,
     ) -> Result<(), String> {
+        let e = effects;
         self.conn
             .execute(
-                "INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan, effects, pause_before_ms, pause_after_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                "INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan, \
+                     reverb_mix, reverb_room_size, echo_delay_ms, echo_feedback, echo_mix, \
+                     compression_threshold_db, compression_ratio, \
+                     chorus_mix, chorus_depth_ms, chorus_rate_hz, chorus_feedback, \
+                     distortion_gain_db, distortion_edge, \
+                     flanger_mix, flanger_depth_ms, flanger_rate_hz, flanger_feedback, \
+                     gargle_rate_hz, gargle_square_wave, eq_bass_db, eq_mid_db, eq_treble_db, \
+                     pause_before_ms, pause_after_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31) \
                  ON CONFLICT(profile_id, element) DO UPDATE SET \
                      voice_id=excluded.voice_id, rate=excluded.rate, \
-                     volume=excluded.volume, pitch=excluded.pitch, \
-                     pan=excluded.pan, effects=excluded.effects, \
+                     volume=excluded.volume, pitch=excluded.pitch, pan=excluded.pan, \
+                     reverb_mix=excluded.reverb_mix, reverb_room_size=excluded.reverb_room_size, \
+                     echo_delay_ms=excluded.echo_delay_ms, echo_feedback=excluded.echo_feedback, echo_mix=excluded.echo_mix, \
+                     compression_threshold_db=excluded.compression_threshold_db, compression_ratio=excluded.compression_ratio, \
+                     chorus_mix=excluded.chorus_mix, chorus_depth_ms=excluded.chorus_depth_ms, chorus_rate_hz=excluded.chorus_rate_hz, chorus_feedback=excluded.chorus_feedback, \
+                     distortion_gain_db=excluded.distortion_gain_db, distortion_edge=excluded.distortion_edge, \
+                     flanger_mix=excluded.flanger_mix, flanger_depth_ms=excluded.flanger_depth_ms, flanger_rate_hz=excluded.flanger_rate_hz, flanger_feedback=excluded.flanger_feedback, \
+                     gargle_rate_hz=excluded.gargle_rate_hz, gargle_square_wave=excluded.gargle_square_wave, \
+                     eq_bass_db=excluded.eq_bass_db, eq_mid_db=excluded.eq_mid_db, eq_treble_db=excluded.eq_treble_db, \
                      pause_before_ms=excluded.pause_before_ms, pause_after_ms=excluded.pause_after_ms",
-                params![profile_id, element, voice_id, rate, volume, pitch, pan as f64, effects_json, pause_before_ms, pause_after_ms],
+                params![
+                    profile_id, element, voice_id, rate, volume, pitch, pan as f64,
+                    e.reverb.map(|x| x.mix as f64), e.reverb.map(|x| x.room_size as f64),
+                    e.echo.map(|x| x.delay_ms as f64), e.echo.map(|x| x.feedback as f64), e.echo.map(|x| x.mix as f64),
+                    e.compression.map(|x| x.threshold_db as f64), e.compression.map(|x| x.ratio as f64),
+                    e.chorus.map(|x| x.mix as f64), e.chorus.map(|x| x.depth_ms as f64), e.chorus.map(|x| x.rate_hz as f64), e.chorus.map(|x| x.feedback as f64),
+                    e.distortion.map(|x| x.gain_db as f64), e.distortion.map(|x| x.edge as f64),
+                    e.flanger.map(|x| x.mix as f64), e.flanger.map(|x| x.depth_ms as f64), e.flanger.map(|x| x.rate_hz as f64), e.flanger.map(|x| x.feedback as f64),
+                    e.gargle.map(|x| x.rate_hz as f64), e.gargle.map(|x| if x.square_wave { 1.0 } else { 0.0 }),
+                    e.equalizer.map(|x| x.bass_db as f64), e.equalizer.map(|x| x.mid_db as f64), e.equalizer.map(|x| x.treble_db as f64),
+                    pause_before_ms, pause_after_ms,
+                ],
             )
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -734,6 +1019,277 @@ impl PreferencesDb {
                 ("Warm", r#"{"BassDb":3,"MidDb":0,"TrebleDb":-3}"#),
             ],
         )?;
+        Ok(())
+    }
+
+    // ── Typed effect presets (one real table per effect type) ─────────
+    // Real gap closed here (user-reported: "should we not have a table
+    // for each effect... each row will be a preset" - a follow-up on the
+    // effects_json/DB-storage question above): supersedes the generic
+    // `effect_presets`/`EffectPreset` pair above for any NEW preset
+    // work. That old pair is kept as-is, unused, for backward
+    // compatibility with an older binary that might still read it -
+    // never dropped, matching this file's own additive-only convention.
+
+    pub fn get_reverb_presets(&self) -> Result<Vec<NamedPreset<ReverbParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, mix, room_size FROM reverb_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok(NamedPreset { id: r.get(0)?, name: r.get(1)?, params: ReverbParams { mix: r.get::<_, f64>(2)? as f32, room_size: r.get::<_, f64>(3)? as f32 } }))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_reverb_preset(&self, name: &str, p: &ReverbParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO reverb_presets (name, mix, room_size) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(name) DO UPDATE SET mix=excluded.mix, room_size=excluded.room_size",
+                params![name, p.mix as f64, p.room_size as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_reverb_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM reverb_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_echo_presets(&self) -> Result<Vec<NamedPreset<EchoParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, delay_ms, feedback, mix FROM echo_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(NamedPreset { id: r.get(0)?, name: r.get(1)?, params: EchoParams { delay_ms: r.get::<_, f64>(2)? as f32, feedback: r.get::<_, f64>(3)? as f32, mix: r.get::<_, f64>(4)? as f32 } })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_echo_preset(&self, name: &str, p: &EchoParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO echo_presets (name, delay_ms, feedback, mix) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(name) DO UPDATE SET delay_ms=excluded.delay_ms, feedback=excluded.feedback, mix=excluded.mix",
+                params![name, p.delay_ms as f64, p.feedback as f64, p.mix as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_echo_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM echo_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_compression_presets(&self) -> Result<Vec<NamedPreset<CompressionParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, threshold_db, ratio FROM compression_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok(NamedPreset { id: r.get(0)?, name: r.get(1)?, params: CompressionParams { threshold_db: r.get::<_, f64>(2)? as f32, ratio: r.get::<_, f64>(3)? as f32 } }))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_compression_preset(&self, name: &str, p: &CompressionParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO compression_presets (name, threshold_db, ratio) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(name) DO UPDATE SET threshold_db=excluded.threshold_db, ratio=excluded.ratio",
+                params![name, p.threshold_db as f64, p.ratio as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_compression_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM compression_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_chorus_presets(&self) -> Result<Vec<NamedPreset<ChorusParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, mix, depth_ms, rate_hz, feedback FROM chorus_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(NamedPreset {
+                    id: r.get(0)?, name: r.get(1)?,
+                    params: ChorusParams { mix: r.get::<_, f64>(2)? as f32, depth_ms: r.get::<_, f64>(3)? as f32, rate_hz: r.get::<_, f64>(4)? as f32, feedback: r.get::<_, f64>(5)? as f32 },
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_chorus_preset(&self, name: &str, p: &ChorusParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO chorus_presets (name, mix, depth_ms, rate_hz, feedback) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(name) DO UPDATE SET mix=excluded.mix, depth_ms=excluded.depth_ms, rate_hz=excluded.rate_hz, feedback=excluded.feedback",
+                params![name, p.mix as f64, p.depth_ms as f64, p.rate_hz as f64, p.feedback as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_chorus_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM chorus_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_distortion_presets(&self) -> Result<Vec<NamedPreset<DistortionParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, gain_db, edge FROM distortion_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok(NamedPreset { id: r.get(0)?, name: r.get(1)?, params: DistortionParams { gain_db: r.get::<_, f64>(2)? as f32, edge: r.get::<_, f64>(3)? as f32 } }))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_distortion_preset(&self, name: &str, p: &DistortionParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO distortion_presets (name, gain_db, edge) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(name) DO UPDATE SET gain_db=excluded.gain_db, edge=excluded.edge",
+                params![name, p.gain_db as f64, p.edge as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_distortion_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM distortion_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_flanger_presets(&self) -> Result<Vec<NamedPreset<FlangerParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, mix, depth_ms, rate_hz, feedback FROM flanger_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(NamedPreset {
+                    id: r.get(0)?, name: r.get(1)?,
+                    params: FlangerParams { mix: r.get::<_, f64>(2)? as f32, depth_ms: r.get::<_, f64>(3)? as f32, rate_hz: r.get::<_, f64>(4)? as f32, feedback: r.get::<_, f64>(5)? as f32 },
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_flanger_preset(&self, name: &str, p: &FlangerParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO flanger_presets (name, mix, depth_ms, rate_hz, feedback) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(name) DO UPDATE SET mix=excluded.mix, depth_ms=excluded.depth_ms, rate_hz=excluded.rate_hz, feedback=excluded.feedback",
+                params![name, p.mix as f64, p.depth_ms as f64, p.rate_hz as f64, p.feedback as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_flanger_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM flanger_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_gargle_presets(&self) -> Result<Vec<NamedPreset<GargleParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, rate_hz, square_wave FROM gargle_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok(NamedPreset { id: r.get(0)?, name: r.get(1)?, params: GargleParams { rate_hz: r.get::<_, f64>(2)? as f32, square_wave: r.get::<_, i64>(3)? != 0 } }))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_gargle_preset(&self, name: &str, p: &GargleParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO gargle_presets (name, rate_hz, square_wave) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(name) DO UPDATE SET rate_hz=excluded.rate_hz, square_wave=excluded.square_wave",
+                params![name, p.rate_hz as f64, p.square_wave as i32],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_gargle_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM gargle_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_equalizer_presets(&self) -> Result<Vec<NamedPreset<EqualizerParams>>, String> {
+        let mut stmt = self.conn.prepare("SELECT id, name, bass_db, mid_db, treble_db FROM equalizer_presets ORDER BY name").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(NamedPreset { id: r.get(0)?, name: r.get(1)?, params: EqualizerParams { bass_db: r.get::<_, f64>(2)? as f32, mid_db: r.get::<_, f64>(3)? as f32, treble_db: r.get::<_, f64>(4)? as f32 } })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_equalizer_preset(&self, name: &str, p: &EqualizerParams) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO equalizer_presets (name, bass_db, mid_db, treble_db) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(name) DO UPDATE SET bass_db=excluded.bass_db, mid_db=excluded.mid_db, treble_db=excluded.treble_db",
+                params![name, p.bass_db as f64, p.mid_db as f64, p.treble_db as f64],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_equalizer_preset(&self, name: &str) -> Result<(), String> {
+        self.conn.execute("DELETE FROM equalizer_presets WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Seeds the same starter presets `seed_built_in_effect_presets`
+    /// seeds into the legacy generic table, but into the new typed
+    /// tables - same values, same names, real typed columns instead of a
+    /// JSON blob. Each table is seeded independently (guarded by its own
+    /// `COUNT(*) == 0` check) so deleting every preset of one effect type
+    /// doesn't cause it to be silently reseeded on the next app start,
+    /// matching the legacy seeder's own per-effect-type guard.
+    fn seed_built_in_typed_effect_presets(&self) -> Result<(), String> {
+        let is_empty = |table: &str| -> Result<bool, String> {
+            let count: i64 = self.conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            Ok(count == 0)
+        };
+
+        if is_empty("reverb_presets")? {
+            self.upsert_reverb_preset("Small Room", &ReverbParams { mix: 0.22, room_size: 0.30 })?;
+            self.upsert_reverb_preset("Large Room", &ReverbParams { mix: 0.32, room_size: 0.55 })?;
+            self.upsert_reverb_preset("Hall", &ReverbParams { mix: 0.42, room_size: 0.72 })?;
+            self.upsert_reverb_preset("Church", &ReverbParams { mix: 0.55, room_size: 0.85 })?;
+            self.upsert_reverb_preset("Stadium", &ReverbParams { mix: 0.65, room_size: 0.97 })?;
+        }
+        if is_empty("echo_presets")? {
+            self.upsert_echo_preset("Slapback", &EchoParams { delay_ms: 90.0, feedback: 0.15, mix: 0.30 })?;
+            self.upsert_echo_preset("Medium Delay", &EchoParams { delay_ms: 300.0, feedback: 0.35, mix: 0.35 })?;
+            self.upsert_echo_preset("Long Delay", &EchoParams { delay_ms: 600.0, feedback: 0.45, mix: 0.40 })?;
+        }
+        if is_empty("compression_presets")? {
+            self.upsert_compression_preset("Gentle", &CompressionParams { threshold_db: -12.0, ratio: 2.0 })?;
+            self.upsert_compression_preset("Broadcast", &CompressionParams { threshold_db: -20.0, ratio: 4.0 })?;
+            self.upsert_compression_preset("Heavy", &CompressionParams { threshold_db: -30.0, ratio: 8.0 })?;
+        }
+        if is_empty("chorus_presets")? {
+            self.upsert_chorus_preset("Subtle", &ChorusParams { mix: 0.20, depth_ms: 3.0, rate_hz: 0.8, feedback: 0.10 })?;
+            self.upsert_chorus_preset("Lush", &ChorusParams { mix: 0.50, depth_ms: 6.0, rate_hz: 1.5, feedback: 0.25 })?;
+        }
+        if is_empty("distortion_presets")? {
+            self.upsert_distortion_preset("Warm Drive", &DistortionParams { gain_db: 6.0, edge: 30.0 })?;
+            self.upsert_distortion_preset("Heavy Fuzz", &DistortionParams { gain_db: 18.0, edge: 80.0 })?;
+        }
+        if is_empty("flanger_presets")? {
+            self.upsert_flanger_preset("Subtle Sweep", &FlangerParams { mix: 0.30, depth_ms: 2.0, rate_hz: 0.30, feedback: 0.20 })?;
+            self.upsert_flanger_preset("Jet Plane", &FlangerParams { mix: 0.60, depth_ms: 5.0, rate_hz: 0.15, feedback: 0.70 })?;
+        }
+        if is_empty("gargle_presets")? {
+            self.upsert_gargle_preset("Robot", &GargleParams { rate_hz: 20.0, square_wave: true })?;
+            self.upsert_gargle_preset("Underwater", &GargleParams { rate_hz: 5.0, square_wave: false })?;
+        }
+        if is_empty("equalizer_presets")? {
+            self.upsert_equalizer_preset("Flat", &EqualizerParams { bass_db: 0.0, mid_db: 0.0, treble_db: 0.0 })?;
+            self.upsert_equalizer_preset("Bass Boost", &EqualizerParams { bass_db: 8.0, mid_db: 0.0, treble_db: 0.0 })?;
+            self.upsert_equalizer_preset("Treble Boost", &EqualizerParams { bass_db: 0.0, mid_db: 0.0, treble_db: 8.0 })?;
+            self.upsert_equalizer_preset("Telephone", &EqualizerParams { bass_db: -12.0, mid_db: 6.0, treble_db: -12.0 })?;
+            self.upsert_equalizer_preset("Warm", &EqualizerParams { bass_db: 3.0, mid_db: 0.0, treble_db: -3.0 })?;
+        }
         Ok(())
     }
 
@@ -1053,7 +1609,7 @@ mod tests {
             is_active: true,
             output_device_id: None,
             pan: 0.0,
-            effects_json: None,
+            effects: Default::default(),
         };
         let p2 = SpeechProfile { name: "B".to_string(), is_active: true, ..p1.clone() };
         db.upsert_speech_profile(&p1).unwrap();
@@ -1070,14 +1626,14 @@ mod tests {
         let db = PreferencesDb::open_in_memory().unwrap();
         let p1 = SpeechProfile {
             id: 0, name: "A".to_string(), engine: "sapi5".to_string(), voice: "Zira".to_string(),
-            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects_json: None,
+            rate: 0, volume: 100, is_active: true, output_device_id: None, pan: 0.0, effects: Default::default(),
         };
         let p2 = SpeechProfile { name: "B".to_string(), is_active: false, ..p1.clone() };
         db.upsert_speech_profile(&p1).unwrap();
         db.upsert_speech_profile(&p2).unwrap();
         let a_id = db.get_speech_profiles().unwrap().into_iter().find(|p| p.name == "A").unwrap().id;
 
-        db.upsert_element_speech_style(a_id, "Heading 1", "Zira", 3, 100, 0, 0.0, None, 0, 0).unwrap();
+        db.upsert_element_speech_style(a_id, "Heading 1", "Zira", 3, 100, 0, 0.0, &Default::default(), 0, 0).unwrap();
 
         db.rename_speech_profile(a_id, "Renamed A").unwrap();
         let profiles = db.get_speech_profiles().unwrap();
@@ -1093,11 +1649,15 @@ mod tests {
     #[test]
     fn element_speech_style_upsert_and_delete() {
         let db = PreferencesDb::open_in_memory().unwrap();
-        db.upsert_element_speech_style(1, "Heading1", "Zira", 2, 90, -1, 0.3, Some(r#"{"a":1}"#), 200, 300).unwrap();
+        let effects = VoiceEffectSettings { reverb: Some(ReverbParams { mix: 0.4, room_size: 0.6 }), ..Default::default() };
+        db.upsert_element_speech_style(1, "Heading1", "Zira", 2, 90, -1, 0.3, &effects, 200, 300).unwrap();
         let style = db.get_element_speech_style(1, "Heading1").unwrap().unwrap();
         assert_eq!(style.voice_id, "Zira");
         assert_eq!(style.rate, 2);
         assert!((style.pan - 0.3).abs() < 1e-6);
+        assert_eq!(style.effects, effects, "real typed effect columns must round-trip, not just the plain fields");
+        assert_eq!(style.pause_before_ms, 200);
+        assert_eq!(style.pause_after_ms, 300);
         db.delete_element_speech_style(1, "Heading1").unwrap();
         assert!(db.get_element_speech_style(1, "Heading1").unwrap().is_none());
     }
@@ -1113,6 +1673,67 @@ mod tests {
         assert_eq!(db.get_effect_presets("Reverb").unwrap().len(), 6);
         db.delete_effect_preset("Reverb", "My Custom").unwrap();
         assert_eq!(db.get_effect_presets("Reverb").unwrap().len(), 5);
+    }
+
+    #[test]
+    fn typed_effect_presets_are_seeded_with_real_columns_and_editable() {
+        let db = PreferencesDb::open_in_memory().unwrap();
+        let reverb = db.get_reverb_presets().unwrap();
+        assert_eq!(reverb.len(), 5);
+        let church = reverb.iter().find(|p| p.name == "Church").expect("Church preset must be seeded");
+        assert!((church.params.mix - 0.55).abs() < 1e-6);
+        assert!((church.params.room_size - 0.85).abs() < 1e-6);
+
+        db.upsert_reverb_preset("My Custom", &ReverbParams { mix: 0.9, room_size: 0.9 }).unwrap();
+        assert_eq!(db.get_reverb_presets().unwrap().len(), 6);
+        db.delete_reverb_preset("My Custom").unwrap();
+        assert_eq!(db.get_reverb_presets().unwrap().len(), 5);
+
+        // Spot-check the other 7 tables seeded too, without re-asserting
+        // every field - `effect_presets_are_seeded_on_first_open_and_editable`
+        // above already covers the full CRUD cycle for one table; this
+        // just confirms all 8 typed tables actually got their starter
+        // rows, not just Reverb.
+        assert_eq!(db.get_echo_presets().unwrap().len(), 3);
+        assert_eq!(db.get_compression_presets().unwrap().len(), 3);
+        assert_eq!(db.get_chorus_presets().unwrap().len(), 2);
+        assert_eq!(db.get_distortion_presets().unwrap().len(), 2);
+        assert_eq!(db.get_flanger_presets().unwrap().len(), 2);
+        assert_eq!(db.get_gargle_presets().unwrap().len(), 2);
+        assert_eq!(db.get_equalizer_presets().unwrap().len(), 5);
+    }
+
+    /// Simulates a DB written by the previous, JSON-only version of this
+    /// feature (a raw `effects` column value, new typed columns still
+    /// NULL) and confirms `migrate_legacy_effects_column` - run
+    /// automatically by `init_schema` on open - carries it forward into
+    /// the real typed columns exactly once, real gap-fix regression test
+    /// for the "should we not have a table for each effect" schema
+    /// change (protects real user data like a profile saved by the
+    /// previous version, not just fresh ones).
+    #[test]
+    fn legacy_json_effects_column_migrates_to_typed_columns_exactly_once() {
+        let db = PreferencesDb::open_in_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, effects) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params!["Legacy", "sapi5", "Zira", 0, 100, 1, r#"{"reverb":null,"echo":{"delay_ms":250.0,"feedback":0.35,"mix":0.3},"compression":null,"chorus":null,"distortion":null,"flanger":null,"gargle":null,"equalizer":null}"#],
+            )
+            .unwrap();
+
+        // Re-running the migration (as a fresh `open` on the same file
+        // would) must be a no-op now that the old column has been
+        // cleared - not re-derive-and-overwrite, which would silently
+        // discard any edit made through the new column-based path since.
+        db.migrate_legacy_effects_column("speech_profiles").unwrap();
+        let profile = db.get_speech_profiles().unwrap().into_iter().find(|p| p.name == "Legacy").unwrap();
+        assert_eq!(profile.effects.echo, Some(EchoParams { delay_ms: 250.0, feedback: 0.35, mix: 0.3 }), "legacy JSON echo settings must survive the migration");
+        assert!(profile.effects.reverb.is_none());
+
+        db.upsert_speech_profile(&SpeechProfile { effects: VoiceEffectSettings::default(), ..profile.clone() }).unwrap();
+        db.migrate_legacy_effects_column("speech_profiles").unwrap();
+        let after = db.get_speech_profiles().unwrap().into_iter().find(|p| p.name == "Legacy").unwrap();
+        assert!(after.effects.is_no_op(), "a real edit through the new columns must not be stomped by a stale re-migration of the (now-cleared) legacy JSON");
     }
 
     #[test]
