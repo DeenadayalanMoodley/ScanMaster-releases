@@ -1,23 +1,21 @@
-//! Batch Audio dialog — mirrors `ScanMaster.App/Dialogs/BatchAudioDialog.xaml.cs`:
-//! pick several documents, an output folder, and render each one to audio
-//! with the same engine/pipeline `main.rs`'s single-document "Save as Audio"
-//! already uses (`crate::import_document_from_path` + SAPI5/WinRT synthesis
-//! + optional ffmpeg MP3 encode).
-//!
-//! Scope note vs. C#: the C# dialog has a full options panel (engine, voice,
-//! rate, split-by-heading/page-count, priority tuning) driven by
-//! `AudioExportSupport`/`AudioExporter`, none of which exist in this Rust
-//! port yet - the Rust "Save as Audio" pipeline itself is single-file,
-//! whole-document-as-one-WAV only, with no split modes. This dialog matches
-//! THAT pipeline's real capabilities (loop the same single-document renderer
-//! over N files), not the fuller C# one - building split-mode support here
-//! first would be scope creep past what single-document export can do today.
-//! Also dropped: C#'s "Add Folder" (recursive directory scan) button - only
-//! "Add Files…" (multi-select) is implemented; adding a folder scan is a
-//! small, contained follow-up if wanted, not attempted here.
+//! Batch Audio dialog — mirrors `ScanMaster.App/Dialogs/BatchAudioDialog.xaml.cs`.
+//! Real rewrite (user-reported gap: "batch convert audio is not fully
+//! implemented, does not follow the pattern of the C# application"):
+//! previously this flattened each document to one giant string via
+//! `scanmaster_core::text::export_text` and made a single hardcoded-MP3
+//! SAPI5/WinRT call per file, ignoring engine/voice/rate/split-mode choice
+//! entirely and pulling engine/rate/volume from whatever the global prefs
+//! happened to be. It now shows the same options dialog "Save as Audio"
+//! uses ONCE before the batch starts (mirroring C#'s own pattern of
+//! applying one `AudioOptionsPanel` choice to every queued file) and
+//! renders each file through the shared `audio_export_runner` pipeline -
+//! same chapter planning, same parallel/per-style/metadata handling, same
+//! bounded-memory output.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -31,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::framework;
+use crate::audio_export_runner::{self, AudioOutputTarget, AudioRenderSettings};
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterBatchAudioDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Batch Convert to Audio";
@@ -43,24 +42,31 @@ pub(crate) const BA_ID_OUTPUT_BOX: i32 = 5905;
 pub(crate) const BA_ID_BROWSE_BTN: i32 = 5906;
 pub(crate) const BA_ID_STATUS: i32 = 5907;
 pub(crate) const BA_ID_CONVERT_BTN: i32 = 5908;
+pub(crate) const BA_ID_ADD_FOLDER_BTN: i32 = 5909;
 pub(crate) const BA_ID_CLOSE_BTN: i32 = 2;
+
+/// Same 12 document extensions `show_multi_file_dialog`'s filter already
+/// lists - reused by the recursive "Add Folder" scan so both entry points
+/// accept the identical set of importable formats.
+const SUPPORTED_EXTENSIONS: &[&str] = &[
+    "smdx", "docx", "epub", "pdf", "html", "htm", "txt", "rtf", "md", "odt", "doc", "chm",
+];
 
 thread_local! {
     static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static FILES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CANCEL_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static STATUS_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Custom message posted by the background conversion thread once it's
-/// done, so `on_conversion_done` (re-enabling Convert, clearing RUNNING)
-/// runs on the UI thread rather than racing with it. Same
-/// PostMessageW-plus-real-window-message pattern `main.rs` uses for its own
-/// cross-thread completions (`WM_APP_INSERT_TEXT`/`WM_APP_MESSAGE_BOX`), but
-/// self-contained here since this dialog is the only thing that needs it -
-/// no shared state through main.rs required, unlike the actual message-box
-/// text/title which does need `crate::post_message_box`'s shared plumbing.
+/// Custom messages posted by the background conversion thread so all UI
+/// updates (status text, re-enabling Convert) run on the UI thread rather
+/// than racing with it - same pattern `main.rs` uses for its own
+/// cross-thread completions.
 const BA_WM_CONVERSION_DONE: u32 = 0x8010;
+const BA_WM_STATUS_UPDATE: u32 = 0x8012;
 
 pub(crate) fn show_batch_audio_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
@@ -121,19 +127,15 @@ fn create_ba_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     let listbox_class = framework::to_wide("LISTBOX");
 
     framework::control(hwnd, instance, &static_class, "&Books to convert:", 0, 12, 10, 200, 18, 0);
-    // Real bug: `0x0100` was labeled LBS_MULTIPLESEL, but real
-    // LBS_MULTIPLESEL is 0x0008 (0x0100 is LBS_NOINTEGRALHEIGHT) - this
-    // file list was silently single-select-only despite the multi-select
-    // intent. The bare `0x0080` (same recurring mislabel found elsewhere
-    // this session) is fixed to the real LBS_NOTIFY value.
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0008 /* LBS_MULTIPLESEL */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 30, 530, 220, BA_ID_FILE_LIST);
 
     framework::control(hwnd, instance, &button_class, "&Add Files…", framework::PUSHBUTTON_STYLE, 12, 258, 100, 24, BA_ID_ADD_FILES_BTN);
-    framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 120, 258, 90, 24, BA_ID_REMOVE_BTN);
-    framework::control(hwnd, instance, &button_class, "Remove &All", framework::PUSHBUTTON_STYLE, 218, 258, 90, 24, BA_ID_REMOVE_ALL_BTN);
+    framework::control(hwnd, instance, &button_class, "Add &Folder…", framework::PUSHBUTTON_STYLE, 118, 258, 100, 24, BA_ID_ADD_FOLDER_BTN);
+    framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 224, 258, 90, 24, BA_ID_REMOVE_BTN);
+    framework::control(hwnd, instance, &button_class, "Remove &All", framework::PUSHBUTTON_STYLE, 320, 258, 90, 24, BA_ID_REMOVE_ALL_BTN);
 
     framework::control(hwnd, instance, &static_class, "&Output folder:", 0, 12, 296, 100, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 12, 316, 440, 22, BA_ID_OUTPUT_BOX);
@@ -141,7 +143,7 @@ fn create_ba_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 
     framework::control(hwnd, instance, &static_class, "", 0, 12, 350, 530, 36, BA_ID_STATUS);
 
-    framework::control(hwnd, instance, &button_class, "&Convert", framework::PUSHBUTTON_STYLE, 342, 400, 90, 26, BA_ID_CONVERT_BTN);
+    framework::control(hwnd, instance, &button_class, "&Convert…", framework::PUSHBUTTON_STYLE, 342, 400, 90, 26, BA_ID_CONVERT_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 442, 400, 100, 26, BA_ID_CLOSE_BTN);
 }
 
@@ -152,23 +154,34 @@ unsafe extern "system" fn ba_wndproc(
 ) -> LRESULT {
     match msg {
         WM_CLOSE => {
-            if !RUNNING.with(|c| c.get()) {
+            if RUNNING.with(|c| c.get()) {
+                request_cancel();
+            } else {
                 framework::hide_dialog(hwnd);
             }
             LRESULT(0)
         }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 && !RUNNING.with(|c| c.get()) => {
-            framework::hide_dialog(hwnd); LRESULT(0)
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => {
+            if RUNNING.with(|c| c.get()) { request_cancel(); } else { framework::hide_dialog(hwnd); }
+            LRESULT(0)
         }
         BA_WM_CONVERSION_DONE => {
             on_conversion_done(hwnd);
             LRESULT(0)
         }
+        BA_WM_STATUS_UPDATE => {
+            let text = STATUS_TEXT.with(|c| c.borrow().clone());
+            set_text(hwnd, BA_ID_STATUS, &text);
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                BA_ID_CLOSE_BTN if !RUNNING.with(|c| c.get()) => framework::hide_dialog(hwnd),
+                BA_ID_CLOSE_BTN => {
+                    if RUNNING.with(|c| c.get()) { request_cancel(); } else { framework::hide_dialog(hwnd); }
+                }
                 BA_ID_ADD_FILES_BTN => do_add_files(hwnd),
+                BA_ID_ADD_FOLDER_BTN => do_add_folder(hwnd),
                 BA_ID_REMOVE_BTN => do_remove_selected(hwnd),
                 BA_ID_REMOVE_ALL_BTN => do_remove_all(hwnd),
                 BA_ID_BROWSE_BTN => do_browse_output(hwnd),
@@ -181,8 +194,47 @@ unsafe extern "system" fn ba_wndproc(
     }
 }
 
+fn request_cancel() {
+    CANCEL_FLAG.with(|c| {
+        if let Some(flag) = c.borrow().as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
 fn do_add_files(hwnd: HWND) {
     let paths = show_multi_file_dialog(hwnd);
+    add_files(hwnd, paths);
+}
+
+/// Recursive folder scan for the 12 supported document extensions - real
+/// gap closed here (C# has "Add Folder…", the old Rust dialog only had
+/// "Add Files…"). Symlinks aren't followed (`fs::read_dir` doesn't follow
+/// them for the entries it yields as directories vs files on Windows
+/// junctions/reparse points in the common case), matching a conservative,
+/// non-looping scan.
+fn do_add_folder(hwnd: HWND) {
+    let Some(dir) = show_folder_dialog(hwnd, "Add a folder of books") else { return };
+    let mut found = Vec::new();
+    scan_folder_recursive(&dir, &mut found);
+    add_files(hwnd, found);
+}
+
+fn scan_folder_recursive(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_folder_recursive(&path, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if SUPPORTED_EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(ext)) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn add_files(hwnd: HWND, paths: Vec<PathBuf>) {
     let mut added = 0;
     FILES.with(|cell| {
         let mut files = cell.borrow_mut();
@@ -223,13 +275,16 @@ fn do_browse_output(hwnd: HWND) {
     }
 }
 
-/// Convert every queued file, one at a time, on a background thread -
-/// reuses `crate::import_document_from_path` (the same format-dispatch
-/// `do_file_open` uses) and the same SAPI5/WinRT + optional-ffmpeg pipeline
-/// `crate::do_save_as_audio` uses for a single document, just looped. Real
-/// per-file failures are collected and reported in one summary at the end
-/// (mirrors C#'s `failures` list in `BatchAudioDialog.Convert_Click`)
-/// instead of aborting the whole batch on the first bad file.
+/// Convert every queued file, one at a time, on a background thread.
+/// Shows the same "Save as Audio" options dialog ONCE up front (engine,
+/// voice, rate, volume, bitrate, split mode, priority, per-style) and
+/// applies that one choice to every file via the shared
+/// `audio_export_runner::render_document_to_audio`, exactly mirroring C#'s
+/// own "one `AudioOptionsPanel` choice applied to the whole batch" pattern
+/// - real gap closed vs. the old per-file hardcoded-engine/rate/MP3-only
+/// version. Real per-file failures are collected and reported in one
+/// summary at the end, real cancellation is checked between (and, via
+/// `render_document_to_audio`'s own `on_progress`, within) files.
 fn do_convert(hwnd: HWND) {
     if RUNNING.with(|c| c.get()) { return; }
     let files = FILES.with(|c| c.borrow().clone());
@@ -256,69 +311,70 @@ fn do_convert(hwnd: HWND) {
         return;
     }
 
+    let Some(choice) = super::audio_export::show_audio_export_dialog(hwnd) else {
+        return;
+    };
+    let settings = AudioRenderSettings::from(&choice);
+    let separate_files = matches!(
+        choice.split_mode,
+        scanmaster_core::audio_export::AudioSplitMode::SeparateFilesByHeading
+            | scanmaster_core::audio_export::AudioSplitMode::SeparateFilesByPageCount
+    );
+    let ext = choice.format.extension().to_string();
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    CANCEL_FLAG.with(|c| *c.borrow_mut() = Some(cancel_flag.clone()));
+
     RUNNING.with(|c| c.set(true));
     set_enabled(hwnd, BA_ID_CONVERT_BTN, false);
     set_text(hwnd, BA_ID_STATUS, &format!("Converting 0/{}…", files.len()));
 
-    let engine = crate::preferences_db_for_dialogs()
-        .and_then(|db| db.get_setting("prefs.speech_engine"))
-        .unwrap_or_else(|| "sapi5".to_string());
-    let rate = crate::speech_manager::SPEECH_RATE.with(|c| c.get());
-    let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
     let hwnd_raw = hwnd.0 as usize;
+    let total_files = files.len();
 
     std::thread::spawn(move || {
         let mut ok_count = 0usize;
         let mut failures: Vec<String> = Vec::new();
 
-        for file in files.iter() {
+        for (i, file) in files.iter().enumerate() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                failures.push("cancelled by user".to_string());
+                break;
+            }
             let base_name = file.file_stem().and_then(|s| s.to_str()).unwrap_or("book").to_string();
+            post_status(hwnd_raw, &format!("Converting {base_name} ({}/{total_files})…", i + 1));
 
             let doc = match crate::import_document_from_path(file) {
                 Ok(doc) => doc,
-                Err(e) => {
-                    failures.push(format!("{base_name}: {e}"));
-                    continue;
-                }
+                Err(e) => { failures.push(format!("{base_name}: {e}")); continue; }
             };
-            let text = scanmaster_core::text::export_text(&doc);
-            if text.trim().is_empty() {
+            let has_content = doc.pages.iter().flat_map(|p| &p.blocks)
+                .any(|b| !scanmaster_core::audio_export::block_text(b).trim().is_empty());
+            if !has_content {
                 failures.push(format!("{base_name}: document is empty"));
                 continue;
             }
 
-            let wav_bytes = match engine.to_lowercase().as_str() {
-                "winrt" if crate::winrt_tts::is_available() => {
-                    let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                    crate::winrt_tts::synthesize_to_wav_blocking(&text, None, speaking_rate)
-                        .or_else(|_| crate::synthesize_sapi5_to_wav(&text, rate, volume))
-                }
-                _ => crate::synthesize_sapi5_to_wav(&text, rate, volume),
-            };
-            let wav_bytes = match wav_bytes {
-                Ok(w) => w,
-                Err(e) => {
-                    failures.push(format!("{base_name}: {e}"));
-                    continue;
-                }
+            let output = if separate_files {
+                let dir = out_dir.join(sanitize_book_folder_name(&base_name));
+                AudioOutputTarget::Folder(dir)
+            } else {
+                AudioOutputTarget::SingleFile(out_dir.join(format!("{base_name}.{}", ext.trim_start_matches('.'))))
             };
 
-            let wav_path = out_dir.join(format!("{base_name}.wav"));
-            if let Err(e) = std::fs::write(&wav_path, &wav_bytes) {
-                failures.push(format!("{base_name}: failed to write {}: {e}", wav_path.display()));
-                continue;
+            let hwnd_raw2 = hwnd_raw;
+            let file_label = base_name.clone();
+            let on_progress = move |done: u32, chapter_total: u32| {
+                post_status(hwnd_raw2, &format!(
+                    "Converting {file_label} ({}/{total_files}) — chapter {done}/{chapter_total}…", i + 1
+                ));
+            };
+            let result = audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress);
+            match result {
+                Ok(()) => ok_count += 1,
+                Err(e) if e == "cancelled" => { failures.push(format!("{base_name}: cancelled")); break; }
+                Err(e) => failures.push(format!("{base_name}: {e}")),
             }
-
-            let ffmpeg = crate::ffmpeg::find_ffmpeg();
-            if crate::ffmpeg::is_ffmpeg_available(&ffmpeg) {
-                let mp3_path = wav_path.with_extension("mp3");
-                let opts = crate::ffmpeg::EncodeOptions::default();
-                if crate::ffmpeg::encode(&ffmpeg, &wav_path, &mp3_path, scanmaster_core::audio_export::AudioFormat::Mp3, "128k", &opts).is_ok() {
-                    let _ = std::fs::remove_file(&wav_path);
-                }
-            }
-
-            ok_count += 1;
         }
 
         let summary = if failures.is_empty() {
@@ -332,6 +388,20 @@ fn do_convert(hwnd: HWND) {
             let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), BA_WM_CONVERSION_DONE, WPARAM(0), LPARAM(0));
         }
     });
+}
+
+/// Posts a status-text update to the dialog's UI thread - the background
+/// conversion thread never touches the HWND's text directly.
+fn post_status(hwnd_raw: usize, text: &str) {
+    STATUS_TEXT.with(|c| *c.borrow_mut() = text.to_string());
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), BA_WM_STATUS_UPDATE, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn sanitize_book_folder_name(name: &str) -> String {
+    audio_export_runner::sanitize_for_filename(name)
 }
 
 fn refresh_list(hwnd: HWND) {
@@ -364,10 +434,11 @@ fn get_selected_indices(hwnd: HWND) -> Vec<i32> {
     }
 }
 
-/// Called back on the UI thread (via `crate::post_batch_audio_done`) once
-/// the background conversion loop finishes, to re-enable the Convert button.
+/// Called back on the UI thread once the background conversion loop
+/// finishes, to re-enable the Convert button and clear the cancel flag.
 fn on_conversion_done(hwnd: HWND) {
     RUNNING.with(|c| c.set(false));
+    CANCEL_FLAG.with(|c| *c.borrow_mut() = None);
     set_enabled(hwnd, BA_ID_CONVERT_BTN, true);
     set_text(hwnd, BA_ID_STATUS, "Done. See the summary dialog for results.");
 }
@@ -404,10 +475,7 @@ fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
 
 /// Multi-select "Add books" file picker. Correctly parses
 /// `OFN_ALLOWMULTISELECT`'s null-separated buffer (directory, then one or
-/// more filenames, double-null terminated) - `do_batch_convert`'s own copy
-/// of this dialog in `main.rs` doesn't parse it at all, just shows the raw
-/// buffer in a message box, which is a separate, already-tracked gap in
-/// that other feature, not fixed here.
+/// more filenames, double-null terminated).
 fn show_multi_file_dialog(hwnd: HWND) -> Vec<PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 32768];

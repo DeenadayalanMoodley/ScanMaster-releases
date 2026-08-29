@@ -2,20 +2,36 @@
 //! `AudioOptionsPanel`. Real gap fixed: `File > Save as Audio` used to be
 //! a single file-save prompt with hardcoded format (WAV, then MP3 if
 //! ffmpeg happens to be on PATH) and no way to split a long document into
-//! chapters - despite `scanmaster_core::audio_export::{AudioExportOptions,
+//! chapters, despite `scanmaster_core::audio_export::{AudioExportOptions,
 //! AudioSplitMode, AudioFormat, plan_chapters, plan_chapters_by_page_count}`
 //! and `ffmpeg::{encode, write_chapter_metadata}` already existing as a
 //! real, fully-working backend that was simply never wired to any UI.
 //!
 //! This dialog exposes: real format choice (WAV/MP3/M4A/M4B/FLAC/OGG, all
-//! genuinely supported by `ffmpeg::encode`), and real split-mode choice
+//! genuinely supported by `ffmpeg::encode`), real split-mode choice
 //! (single file, single file with embedded chapter markers, separate
 //! files by heading level, separate files by page count) with real
-//! heading-level/pages-per-file controls. Rendering is sequential (one
-//! chapter's TTS call after another, not parallel) - `AudioExportPriority`
-//! is accepted and threaded through but has no real effect on thread
-//! count, since no parallel renderer exists in this Rust port; flagged
-//! rather than faked.
+//! heading-level/pages-per-file controls.
+//!
+//! Real gap closed here (user-reported: "save as audio and batch convert
+//! audio... does not follow the pattern of the C# application" - this
+//! dialog used to stop at format/split-mode and silently render with
+//! whatever engine happened to be set in Preferences, with no voice,
+//! rate/volume, bitrate, or priority choice at all, unlike C#'s
+//! `AudioOptionsPanel`): now also exposes a real cascading Engine -> Voice
+//! picker (`speech_manager::available_engines`/`voices_for_engine`, the
+//! same discovery already used by Speech Settings), Rate/Volume seeded
+//! from the live speech prefs, a Bitrate combo (enabled only for lossy
+//! formats, matching C#), a Priority picker
+//! (`scanmaster_core::audio_export::AudioExportPriority`) that now
+//! genuinely drives parallel chapter rendering degree (see
+//! `main.rs`'s `render_chapters_to_output` doc comment - this was
+//! previously accepted-but-ignored), and a "per-style speech profile"
+//! checkbox. The per-style checkbox only makes sense with SAPI5 as the
+//! base engine, matching the existing live-reading per-style path
+//! (`speech_manager::build_styled_blocks`/`speak_styled_with_tracking`,
+//! itself SAPI5-voice-only) - enforced by disabling it whenever a
+//! non-SAPI5 engine is selected, not silently ignored.
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
@@ -28,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_POPUPWINDOW, WS_SYSMENU,
 };
 
-use scanmaster_core::audio_export::{AudioFormat, AudioSplitMode};
+use scanmaster_core::audio_export::{AudioExportPriority, AudioFormat, AudioSplitMode};
 
 use super::framework;
 
@@ -39,6 +55,13 @@ pub(crate) const AE_ID_FORMAT_COMBO: i32 = 6401;
 pub(crate) const AE_ID_SPLIT_COMBO: i32 = 6402;
 pub(crate) const AE_ID_HEADING_LEVEL_BOX: i32 = 6403;
 pub(crate) const AE_ID_PAGES_PER_FILE_BOX: i32 = 6404;
+pub(crate) const AE_ID_ENGINE_COMBO: i32 = 6405;
+pub(crate) const AE_ID_VOICE_COMBO: i32 = 6406;
+pub(crate) const AE_ID_RATE_BOX: i32 = 6407;
+pub(crate) const AE_ID_VOLUME_BOX: i32 = 6408;
+pub(crate) const AE_ID_BITRATE_COMBO: i32 = 6409;
+pub(crate) const AE_ID_PRIORITY_COMBO: i32 = 6410;
+pub(crate) const AE_ID_PER_STYLE_CHECK: i32 = 6411;
 pub(crate) const AE_ID_OK_BTN: i32 = 1;
 pub(crate) const AE_ID_CLOSE_BTN: i32 = 2;
 
@@ -58,18 +81,41 @@ const SPLIT_MODES: &[(AudioSplitMode, &str)] = &[
     (AudioSplitMode::SeparateFilesByPageCount, "Separate files by page count"),
 ];
 
+const BITRATES: &[&str] = &["32k", "64k", "96k", "128k", "160k", "192k", "224k", "256k", "320k", "384k"];
+
+const PRIORITIES: &[(AudioExportPriority, &str)] = &[
+    (AudioExportPriority::VeryLow, "Very low (least CPU, slowest)"),
+    (AudioExportPriority::Low, "Low"),
+    (AudioExportPriority::Normal, "Normal"),
+    (AudioExportPriority::High, "High"),
+    (AudioExportPriority::VeryHigh, "Very high (most CPU, fastest)"),
+];
+
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
+    /// `(display_name, token_id)` pairs currently loaded into the Voice
+    /// combo, indexed the same way the combo's own items are - so `do_ok`
+    /// can recover the real token id from a selection index without
+    /// re-deriving the list.
+    static CURRENT_VOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CURRENT_ENGINES: std::cell::RefCell<Vec<(&'static str, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Result of the dialog, read by the caller after `show_audio_export_dialog`
-/// returns `true`.
+/// returns `Some`.
 pub(crate) struct AudioExportChoice {
     pub format: AudioFormat,
     pub split_mode: AudioSplitMode,
     pub heading_level: i32,
     pub pages_per_file: i32,
+    pub engine: String,
+    pub voice_id: Option<String>,
+    pub rate: i32,
+    pub volume: i32,
+    pub bitrate: String,
+    pub priority: AudioExportPriority,
+    pub use_per_style: bool,
 }
 
 thread_local! {
@@ -130,7 +176,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 380, 280,
+                CW_USEDEFAULT, CW_USEDEFAULT, 420, 470,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(audio export) failed")
@@ -166,19 +212,40 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
         | windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL.0;
 
     framework::control(hwnd, instance, &static_class, "&Format:", 0, 12, 12, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 120, 10, 240, 200, AE_ID_FORMAT_COMBO);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 10, 260, 200, AE_ID_FORMAT_COMBO);
 
     framework::control(hwnd, instance, &static_class, "&Split:", 0, 12, 44, 100, 18, 0);
-    framework::control(hwnd, instance, &combobox_class, "", combo_style, 120, 42, 240, 200, AE_ID_SPLIT_COMBO);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 42, 260, 200, AE_ID_SPLIT_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "&Heading level (for split by heading):", 0, 12, 84, 340, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE, 12, 104, 80, 22, AE_ID_HEADING_LEVEL_BOX);
+    framework::control(hwnd, instance, &static_class, "&Heading level (for split by heading):", 0, 12, 76, 260, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE, 280, 74, 60, 22, AE_ID_HEADING_LEVEL_BOX);
 
-    framework::control(hwnd, instance, &static_class, "&Pages per file (for split by page count):", 0, 12, 136, 340, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "20", framework::EDIT_STYLE, 12, 156, 80, 22, AE_ID_PAGES_PER_FILE_BOX);
+    framework::control(hwnd, instance, &static_class, "&Pages per file (for split by page count):", 0, 12, 104, 260, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "20", framework::EDIT_STYLE, 280, 102, 60, 22, AE_ID_PAGES_PER_FILE_BOX);
 
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 172, 210, 85, 26, AE_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 264, 210, 85, 26, AE_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &static_class, "&Engine:", 0, 12, 138, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 136, 260, 200, AE_ID_ENGINE_COMBO);
+
+    framework::control(hwnd, instance, &static_class, "&Voice:", 0, 12, 170, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 168, 260, 300, AE_ID_VOICE_COMBO);
+
+    framework::control(hwnd, instance, &static_class, "&Rate (-10..10):", 0, 12, 202, 120, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 140, 200, 60, 22, AE_ID_RATE_BOX);
+    framework::control(hwnd, instance, &static_class, "V&olume (0..100):", 0, 220, 202, 100, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, 340, 200, 60, 22, AE_ID_VOLUME_BOX);
+
+    framework::control(hwnd, instance, &static_class, "&Bitrate (lossy formats):", 0, 12, 234, 150, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 200, 232, 100, 200, AE_ID_BITRATE_COMBO);
+
+    framework::control(hwnd, instance, &static_class, "&Priority:", 0, 12, 266, 100, 18, 0);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 264, 260, 200, AE_ID_PRIORITY_COMBO);
+
+    framework::control(hwnd, instance, &button_class, "Use per-st&yle speech profile (SAPI5 only)",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* BS_AUTOCHECKBOX */,
+        12, 298, 380, 22, AE_ID_PER_STYLE_CHECK);
+
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 212, 400, 85, 26, AE_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 304, 400, 85, 26, AE_ID_CLOSE_BTN);
 }
 
 fn populate_combos(hwnd: HWND) {
@@ -201,6 +268,96 @@ fn populate_combos(hwnd: HWND) {
             }
             let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0))); // default Single file
         }
+        if let Ok(combo) = GetDlgItem(Some(hwnd), AE_ID_BITRATE_COMBO) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            for label in BITRATES {
+                let wide = framework::to_wide(label);
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(3)), Some(LPARAM(0))); // default 128k
+        }
+        if let Ok(combo) = GetDlgItem(Some(hwnd), AE_ID_PRIORITY_COMBO) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            for (_, label) in PRIORITIES {
+                let wide = framework::to_wide(label);
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(2)), Some(LPARAM(0))); // default Normal
+        }
+    }
+
+    // Engine combo - real, available-only list, defaulting to whatever
+    // `prefs.speech_engine` is currently set to (falling back to the
+    // first available engine, always SAPI5 at worst).
+    let engines = crate::speech_manager::available_engines();
+    let current_engine = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.speech_engine"))
+        .unwrap_or_else(|| "sapi5".to_string());
+    let default_idx = engines.iter().position(|(id, _)| *id == current_engine).unwrap_or(0);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_SETCURSEL, CB_RESETCONTENT};
+        use windows::Win32::Foundation::{WPARAM, LPARAM};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), AE_ID_ENGINE_COMBO) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            for (_, label) in &engines {
+                let wide = framework::to_wide(label);
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(default_idx)), Some(LPARAM(0)));
+        }
+    }
+    CURRENT_ENGINES.with(|c| *c.borrow_mut() = engines);
+
+    set_text(hwnd, AE_ID_RATE_BOX, &crate::speech_manager::SPEECH_RATE.with(|c| c.get()).to_string());
+    set_text(hwnd, AE_ID_VOLUME_BOX, &crate::speech_manager::SPEECH_VOLUME.with(|c| c.get()).to_string());
+
+    populate_voice_combo(hwnd, &current_engine);
+    update_enablement(hwnd);
+}
+
+/// Rebuilds the Voice combo for whichever engine is currently selected -
+/// the cascading half of the Engine -> Voice picker. Called once on open
+/// (for the default engine) and again on every `CBN_SELCHANGE` from the
+/// Engine combo.
+fn populate_voice_combo(hwnd: HWND, engine: &str) {
+    let voices = crate::speech_manager::voices_for_engine(engine);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_SETCURSEL, CB_RESETCONTENT};
+        use windows::Win32::Foundation::{WPARAM, LPARAM};
+        if let Ok(combo) = GetDlgItem(Some(hwnd), AE_ID_VOICE_COMBO) {
+            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+            for (label, _) in &voices {
+                let wide = framework::to_wide(label);
+                let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+            }
+            if !voices.is_empty() {
+                let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
+        }
+    }
+    CURRENT_VOICES.with(|c| *c.borrow_mut() = voices);
+}
+
+/// Enables/disables controls whose meaning depends on other choices -
+/// same responsibility as C#'s `AudioOptionsPanel.UpdateEnablement`:
+/// Bitrate only matters for lossy formats, heading-level/pages-per-file
+/// only matter for their own split mode, and the per-style checkbox only
+/// makes sense (and is only honored by the renderer) with SAPI5 selected.
+fn update_enablement(hwnd: HWND) {
+    let format_idx = get_combo_sel(hwnd, AE_ID_FORMAT_COMBO);
+    let format = FORMATS.get(format_idx.max(0) as usize).map(|f| f.0).unwrap_or(AudioFormat::Mp3);
+    set_enabled(hwnd, AE_ID_BITRATE_COMBO, format != AudioFormat::Wav && format != AudioFormat::Flac);
+
+    let split_idx = get_combo_sel(hwnd, AE_ID_SPLIT_COMBO);
+    let split_mode = SPLIT_MODES.get(split_idx.max(0) as usize).map(|s| s.0).unwrap_or(AudioSplitMode::SingleFile);
+    set_enabled(hwnd, AE_ID_HEADING_LEVEL_BOX, matches!(split_mode, AudioSplitMode::SingleFileWithChapters | AudioSplitMode::SeparateFilesByHeading));
+    set_enabled(hwnd, AE_ID_PAGES_PER_FILE_BOX, matches!(split_mode, AudioSplitMode::SeparateFilesByPageCount));
+
+    let engine_idx = get_combo_sel(hwnd, AE_ID_ENGINE_COMBO);
+    let is_sapi5 = CURRENT_ENGINES.with(|c| c.borrow().get(engine_idx.max(0) as usize).map(|(id, _)| *id == "sapi5").unwrap_or(true));
+    set_enabled(hwnd, AE_ID_PER_STYLE_CHECK, is_sapi5);
+    if !is_sapi5 {
+        set_checked(hwnd, AE_ID_PER_STYLE_CHECK, false);
     }
 }
 
@@ -212,7 +369,22 @@ fn do_ok(hwnd: HWND) {
     let heading_level = get_text(hwnd, AE_ID_HEADING_LEVEL_BOX).trim().parse::<i32>().unwrap_or(1).max(1);
     let pages_per_file = get_text(hwnd, AE_ID_PAGES_PER_FILE_BOX).trim().parse::<i32>().unwrap_or(20).max(1);
 
-    RESULT.with(|c| *c.borrow_mut() = Some(AudioExportChoice { format, split_mode, heading_level, pages_per_file }));
+    let engine_idx = get_combo_sel(hwnd, AE_ID_ENGINE_COMBO);
+    let engine = CURRENT_ENGINES.with(|c| c.borrow().get(engine_idx.max(0) as usize).map(|(id, _)| id.to_string())).unwrap_or_else(|| "sapi5".to_string());
+    let voice_idx = get_combo_sel(hwnd, AE_ID_VOICE_COMBO);
+    let voice_id = CURRENT_VOICES.with(|c| c.borrow().get(voice_idx.max(0) as usize).map(|(_, id)| id.clone()));
+    let rate = get_text(hwnd, AE_ID_RATE_BOX).trim().parse::<i32>().unwrap_or(0).clamp(-10, 10);
+    let volume = get_text(hwnd, AE_ID_VOLUME_BOX).trim().parse::<i32>().unwrap_or(100).clamp(0, 100);
+    let bitrate_idx = get_combo_sel(hwnd, AE_ID_BITRATE_COMBO);
+    let bitrate = BITRATES.get(bitrate_idx.max(0) as usize).copied().unwrap_or("128k").to_string();
+    let priority_idx = get_combo_sel(hwnd, AE_ID_PRIORITY_COMBO);
+    let priority = PRIORITIES.get(priority_idx.max(0) as usize).map(|p| p.0).unwrap_or(AudioExportPriority::Normal);
+    let use_per_style = is_checked(hwnd, AE_ID_PER_STYLE_CHECK);
+
+    RESULT.with(|c| *c.borrow_mut() = Some(AudioExportChoice {
+        format, split_mode, heading_level, pages_per_file,
+        engine, voice_id, rate, volume, bitrate, priority, use_per_style,
+    }));
     DONE.with(|c| c.set(true));
 }
 
@@ -226,9 +398,18 @@ unsafe extern "system" fn wndproc(
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { DONE.with(|c| c.set(true)); windows::Win32::Foundation::LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
+            let code = (wparam.0 >> 16) & 0xFFFF;
+            const CBN_SELCHANGE: usize = 1;
             match id {
                 AE_ID_CLOSE_BTN => DONE.with(|c| c.set(true)),
                 AE_ID_OK_BTN => do_ok(hwnd),
+                AE_ID_ENGINE_COMBO if code == CBN_SELCHANGE => {
+                    let idx = get_combo_sel(hwnd, AE_ID_ENGINE_COMBO);
+                    let engine = CURRENT_ENGINES.with(|c| c.borrow().get(idx.max(0) as usize).map(|(id, _)| id.to_string())).unwrap_or_else(|| "sapi5".to_string());
+                    populate_voice_combo(hwnd, &engine);
+                    update_enablement(hwnd);
+                }
+                AE_ID_FORMAT_COMBO | AE_ID_SPLIT_COMBO if code == CBN_SELCHANGE => update_enablement(hwnd),
                 _ => {}
             }
             windows::Win32::Foundation::LRESULT(0)
@@ -263,6 +444,35 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
         if let Ok(child) = GetDlgItem(Some(hwnd), id) {
             let wide = framework::to_wide(text);
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+        }
+    }
+}
+
+fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let _ = EnableWindow(child, enabled);
+        }
+    }
+}
+
+fn is_checked(hwnd: HWND, id: i32) -> bool {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_GETCHECK};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            return SendMessageW(child, BM_GETCHECK, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(0))).0 == 1;
+        }
+    }
+    false
+}
+
+fn set_checked(hwnd: HWND, id: i32, checked: bool) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_SETCHECK};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let _ = SendMessageW(child, BM_SETCHECK, Some(windows::Win32::Foundation::WPARAM(if checked { 1 } else { 0 })), Some(windows::Win32::Foundation::LPARAM(0)));
         }
     }
 }

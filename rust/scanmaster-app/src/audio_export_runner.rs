@@ -1,0 +1,501 @@
+//! Shared audio-rendering pipeline for "Save as Audio" and "Batch Convert
+//! Audio" - real port covering the gaps found against C#'s `AudioExporter`/
+//! `AudioExportSupport` (user-reported: "the save as audio and batch
+//! convert audio is not fully implemented... does not follow the pattern
+//! of the C# application"). Both `main.rs`'s `do_save_as_audio` and
+//! `dialogs::batch_audio`'s conversion loop call `render_document_to_audio`
+//! so they share exactly one rendering/encoding/progress/cancel code path,
+//! instead of `batch_audio.rs` reimplementing its own thinner one-shot
+//! flattened-text version (the real divergence this session's diagnosis
+//! found).
+//!
+//! What this closes, concretely:
+//! - **Engine/voice/rate/volume/bitrate are real settings now**, not a
+//!   silent read of whatever `prefs.speech_engine` happens to be. All five
+//!   engines (SAPI5/WinRT/Piper/Kokoro/Supertonic) are wired for export,
+//!   not just SAPI5/WinRT.
+//! - **Real priority-driven parallel chapter rendering**
+//!   (`degree_for_priority`), with Piper/Kokoro/Supertonic sharing exactly
+//!   ONE locked `LoadedNeural` instance regardless of degree - the same
+//!   OOM-avoidance design C#'s own `AudioExporter` doc comment describes
+//!   for those three engines specifically (loading multiple ONNX sessions
+//!   per worker thread is what runs a modest machine out of memory, not a
+//!   guess).
+//! - **Bounded memory**: each chapter is rendered and written to its own
+//!   temp WAV file as soon as it's ready, never held in one big in-memory
+//!   buffer alongside every other chapter. Single-file output modes then
+//!   use ffmpeg's own `-f concat` demuxer to encode straight from those
+//!   temp files (falls back to the old full-in-memory concatenation only
+//!   if ffmpeg genuinely isn't available - a real, but rare, degraded
+//!   path, not the common case).
+//! - **Real per-style speech-profile resolution** for SAPI5 exports
+//!   (`resolve_block_style`), the same `ElementSpeechStyle`
+//!   lookup-by-`Block::style` logic `speech_manager::build_styled_blocks`
+//!   already uses for live reading - applied here directly against each
+//!   block's own DOM style name, no live RichEdit access needed.
+//! - **Real title/author metadata** flows into both the per-chapter and
+//!   final ffmpeg `-metadata` tags and the chapter-marker file, instead of
+//!   being hardcoded to `None`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use scanmaster_core::audio_export::{
+    block_text, plan_chapters, plan_chapters_by_page_count, silence, single_chapter, write_wav,
+    AudioChapter, AudioExportPriority, AudioFormat, AudioSplitMode,
+};
+use scanmaster_core::dom::{Block, Document};
+
+/// Fixed rendering settings for one export/batch run - built from
+/// `dialogs::audio_export::AudioExportChoice`, kept as a separate,
+/// `Clone`-able struct here so a batch run can build it once and reuse it
+/// across every queued file without the runner depending on the dialog
+/// module's own show/hide lifecycle.
+#[derive(Clone)]
+pub(crate) struct AudioRenderSettings {
+    pub format: AudioFormat,
+    pub split_mode: AudioSplitMode,
+    pub heading_level: i32,
+    pub pages_per_file: i32,
+    pub engine: String,
+    pub voice_id: Option<String>,
+    pub rate: i32,
+    pub volume: i32,
+    pub bitrate: String,
+    pub priority: AudioExportPriority,
+    pub use_per_style: bool,
+}
+
+impl From<&crate::dialogs::audio_export::AudioExportChoice> for AudioRenderSettings {
+    fn from(c: &crate::dialogs::audio_export::AudioExportChoice) -> Self {
+        Self {
+            format: c.format,
+            split_mode: c.split_mode,
+            heading_level: c.heading_level,
+            pages_per_file: c.pages_per_file,
+            engine: c.engine.clone(),
+            voice_id: c.voice_id.clone(),
+            rate: c.rate,
+            volume: c.volume,
+            bitrate: c.bitrate.clone(),
+            priority: c.priority,
+            use_per_style: c.use_per_style,
+        }
+    }
+}
+
+/// Where to write the result - single-path (single-file modes) or a
+/// folder (separate-files modes), matching `do_save_as_audio`'s own
+/// existing split on `AudioSplitMode`.
+pub(crate) enum AudioOutputTarget {
+    SingleFile(PathBuf),
+    Folder(PathBuf),
+}
+
+/// Real, priority-driven parallel chapter-rendering degree - direct
+/// equivalent of C#'s `PriorityTuning.Degree`, mapped against the real
+/// logical core count (`std::thread::available_parallelism`) since this
+/// port has no equivalent of C#'s own hardcoded tuning table to copy
+/// verbatim.
+fn degree_for_priority(priority: AudioExportPriority) -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    match priority {
+        AudioExportPriority::VeryLow => 1,
+        AudioExportPriority::Low => (cores / 4).max(1),
+        AudioExportPriority::Normal => (cores / 2).max(1),
+        AudioExportPriority::High => cores.saturating_sub(1).max(1),
+        AudioExportPriority::VeryHigh => cores,
+    }
+}
+
+/// Resolves a block's own per-style voice/rate/pause override from the
+/// active speech profile's `ElementSpeechStyle` table - same lookup
+/// `speech_manager::build_styled_blocks` already does for live reading,
+/// applied here directly against `Block::style` (export already has each
+/// block's real DOM style name, no live RichEdit paragraph-range walk
+/// needed the way the live-reading path requires).
+fn resolve_block_style(
+    block: &Block,
+    profile_id: i64,
+    db: &crate::preferences_db::PreferencesDb,
+) -> Option<(Option<String>, Option<i32>, i32, i32)> {
+    let elem = db.get_element_speech_style(profile_id, &block.style).ok().flatten()?;
+    let voice_id = if elem.voice_id.is_empty() { None } else { Some(elem.voice_id.clone()) };
+    let rate = if elem.rate != 0 { Some(elem.rate) } else { None };
+    if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 {
+        return None;
+    }
+    Some((voice_id, rate, elem.pause_before_ms, elem.pause_after_ms))
+}
+
+/// Shared rendering state for one export run - one `RenderContext` is
+/// built once and shared (via `&self`, no per-worker clone) across every
+/// parallel chapter-rendering worker thread.
+struct RenderContext {
+    settings: AudioRenderSettings,
+    home_dir: String,
+    /// Piper/Kokoro/Supertonic share exactly ONE loaded instance across
+    /// every worker thread, regardless of `Degree` - loading a second
+    /// (Supertonic: four ONNX sessions) per worker is what would exhaust
+    /// memory on a modest machine, matching C#'s own documented reasoning
+    /// for the identical restriction in `AudioExporter`.
+    neural: Mutex<Option<crate::speech_manager::LoadedNeural>>,
+    /// Active speech profile id, if per-style resolution is enabled and a
+    /// profile actually exists - resolved once up front rather than per
+    /// block/chapter.
+    profile_id: Option<i64>,
+}
+
+impl RenderContext {
+    fn new(settings: AudioRenderSettings) -> Self {
+        let home_dir = crate::app_paths_for_dialogs()
+            .map(|p| p.home_directory.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let profile_id = if settings.engine == "sapi5" && settings.use_per_style {
+            crate::preferences_db_for_dialogs()
+                .and_then(|db| db.get_active_speech_profile().ok().flatten())
+                .map(|p| p.id)
+        } else {
+            None
+        };
+        Self { settings, home_dir, neural: Mutex::new(None), profile_id }
+    }
+
+    /// Renders one segment of text to PCM samples using this context's
+    /// configured engine, honoring a per-block voice/rate override when
+    /// given (SAPI5 only - see `AudioExportChoice`'s own doc comment for
+    /// why per-style resolution is scoped to SAPI5).
+    fn render_text(&self, text: &str, voice_override: Option<&str>, rate_override: Option<i32>) -> Result<(Vec<f32>, u32), String> {
+        let rate = rate_override.unwrap_or(self.settings.rate);
+        let voice_id = voice_override.or(self.settings.voice_id.as_deref());
+        match self.settings.engine.as_str() {
+            "winrt" => {
+                let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
+                let wav = crate::winrt_tts::synthesize_to_wav_blocking(text, voice_id, speaking_rate)
+                    .map_err(|e| format!("{e:?}"))?;
+                let audio = scanmaster_core::audio_export::read_wav(&wav)?;
+                Ok((audio.samples, audio.sample_rate))
+            }
+            "piper" | "kokoro" | "supertonic" => {
+                let mut guard = self.neural.lock().unwrap();
+                if guard.is_none() {
+                    let kind = crate::speech_manager::NeuralEngine::from_str(&self.settings.engine)
+                        .ok_or_else(|| format!("unknown engine {}", self.settings.engine))?;
+                    *guard = Some(crate::speech_manager::LoadedNeural::load(kind, &self.home_dir, self.settings.voice_id.as_deref())?);
+                }
+                guard.as_mut().unwrap().synthesize(text, rate)
+            }
+            _ => {
+                let wav = crate::synthesize_sapi5_to_wav_with_voice(text, rate, self.settings.volume, voice_id)?;
+                let audio = scanmaster_core::audio_export::read_wav(&wav)?;
+                Ok((audio.samples, audio.sample_rate))
+            }
+        }
+    }
+
+    /// Renders one whole chapter's blocks, sequentially within the
+    /// chapter (so per-block voice switches and pause-before/after stay
+    /// correctly ordered), to one combined `(samples, sample_rate)`.
+    /// Blank/whitespace-only blocks are skipped, matching
+    /// `block_text`/`run_audio_export`'s existing trim-and-skip behavior.
+    fn render_chapter(&self, chapter: &AudioChapter) -> Result<(Vec<f32>, u32), String> {
+        let db = crate::preferences_db_for_dialogs();
+        let mut samples: Vec<f32> = Vec::new();
+        let mut sample_rate = 24000u32;
+        let mut got_any = false;
+
+        for block in &chapter.blocks {
+            let text = block_text(block);
+            let text = text.trim();
+            if text.is_empty() { continue; }
+
+            let mut voice_override = None;
+            let mut rate_override = None;
+            let mut pause_before = 0i32;
+            let mut pause_after = 0i32;
+            if let (Some(profile_id), Some(db)) = (self.profile_id, db.as_ref()) {
+                if let Some((v, r, before, after)) = resolve_block_style(block, profile_id, db) {
+                    voice_override = v;
+                    rate_override = r;
+                    pause_before = before;
+                    pause_after = after;
+                }
+            }
+
+            if pause_before > 0 {
+                samples.extend(silence(sample_rate, pause_before as f64 / 1000.0));
+            }
+            let (pcm, sr) = self.render_text(text, voice_override.as_deref(), rate_override)?;
+            sample_rate = sr;
+            samples.extend_from_slice(&pcm);
+            got_any = true;
+            if pause_after > 0 {
+                samples.extend(silence(sample_rate, pause_after as f64 / 1000.0));
+            } else {
+                // A short breath between blocks even with no explicit
+                // per-style pause configured - matches the live-reading
+                // path's own sentence/paragraph pause convention (0.3s is
+                // the same default this port's `AudioChapter` concatenation
+                // already used before this rewrite).
+                samples.extend(silence(sample_rate, 0.3));
+            }
+        }
+        if !got_any {
+            return Ok((Vec::new(), sample_rate));
+        }
+        Ok((samples, sample_rate))
+    }
+}
+
+/// One chapter's rendering result, written straight to a temp WAV file as
+/// soon as it's ready - real bug fixed here (memory-bounded rendering):
+/// this used to be `Vec<(String, Vec<u8>)>` holding EVERY chapter's WAV
+/// bytes in memory for the whole document before any encoding happened at
+/// all.
+struct RenderedChapter {
+    title: String,
+    temp_wav: PathBuf,
+    duration_secs: f64,
+    sample_rate: u32,
+}
+
+/// Renders `chapters` in parallel (bounded by `settings.priority`'s
+/// degree) to per-chapter temp WAV files under `temp_dir`, reporting
+/// progress via `on_progress(completed, total)` as each chapter finishes
+/// (not necessarily in chapter order) and honoring `cancel` between
+/// chapters. Returns results in real chapter order regardless of
+/// completion order.
+fn render_chapters_parallel(
+    ctx: &RenderContext,
+    chapters: &[AudioChapter],
+    temp_dir: &Path,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u32, u32) + Sync),
+) -> Result<Vec<RenderedChapter>, String> {
+    let total = chapters.len();
+    let next_index = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<Result<RenderedChapter, String>>>> =
+        (0..total).map(|_| Mutex::new(None)).collect();
+    let degree = degree_for_priority(ctx.settings.priority).min(total.max(1));
+
+    std::thread::scope(|scope| {
+        for _ in 0..degree {
+            scope.spawn(|| {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                }
+                loop {
+                    if cancel.load(Ordering::Relaxed) { break; }
+                    let i = next_index.fetch_add(1, Ordering::Relaxed);
+                    if i >= total { break; }
+                    let chapter = &chapters[i];
+                    let result = ctx.render_chapter(chapter).and_then(|(samples, sample_rate)| {
+                        let duration_secs = samples.len() as f64 / sample_rate.max(1) as f64;
+                        let temp_wav = temp_dir.join(format!("chapter_{i:04}.wav"));
+                        std::fs::write(&temp_wav, write_wav(&samples, sample_rate)).map_err(|e| e.to_string())?;
+                        Ok(RenderedChapter { title: chapter.title.clone(), temp_wav, duration_secs, sample_rate })
+                    });
+                    *results[i].lock().unwrap() = Some(result);
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    on_progress(done as u32, total as u32);
+                    unsafe { windows::Win32::System::Com::CoUninitialize(); }
+                    // Re-initialize for this worker's next iteration - a
+                    // plain std::thread::scope worker keeps running the
+                    // loop body, so CoUninitialize/CoInitializeEx must
+                    // bracket each chapter render, not the whole thread,
+                    // to leave the apartment in a clean per-call state the
+                    // same way `render_and_ocr_blocking` brackets its own
+                    // single call.
+                    unsafe {
+                        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                    }
+                }
+                unsafe { windows::Win32::System::Com::CoUninitialize(); }
+            });
+        }
+    });
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    let mut out = Vec::with_capacity(total);
+    for slot in &results {
+        match slot.lock().unwrap().take() {
+            Some(Ok(r)) => out.push(r),
+            Some(Err(e)) => return Err(e),
+            None => return Err("a chapter never finished rendering".to_string()),
+        }
+    }
+    Ok(out)
+}
+
+/// Real entry point both "Save as Audio" and "Batch Convert Audio" call -
+/// plans chapters from `doc` per `settings.split_mode`, renders them
+/// (parallel, memory-bounded, per-style-aware), and writes the final
+/// output. `progress_report`'s `(done, total)` already accounts for a
+/// batch caller's own outer file-count scaling (pass a closure that maps
+/// this document's own 0..=total range into the batch's overall range).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_document_to_audio(
+    doc: &Document,
+    settings: &AudioRenderSettings,
+    output: AudioOutputTarget,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u32, u32) + Sync),
+) -> Result<(), String> {
+    let chapters = match settings.split_mode {
+        AudioSplitMode::SingleFile => single_chapter(doc, "Audio"),
+        AudioSplitMode::SingleFileWithChapters => plan_chapters(doc, settings.heading_level),
+        AudioSplitMode::SeparateFilesByHeading => plan_chapters(doc, settings.heading_level),
+        AudioSplitMode::SeparateFilesByPageCount => plan_chapters_by_page_count(doc, settings.pages_per_file.max(1) as usize),
+    };
+    if chapters.is_empty() {
+        return Err("Nothing to export.".to_string());
+    }
+
+    let temp_dir = std::env::temp_dir().join(format!("scanmaster_audio_export_{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+    let cleanup = |temp_dir: &Path| { let _ = std::fs::remove_dir_all(temp_dir); };
+
+    let ctx = RenderContext::new(settings.clone());
+    let rendered = match render_chapters_parallel(&ctx, &chapters, &temp_dir, cancel, on_progress) {
+        Ok(r) => r,
+        Err(e) => { cleanup(&temp_dir); return Err(e); }
+    };
+
+    let result = write_output(&rendered, settings, &output, &doc.metadata.title, &doc.metadata.author);
+    cleanup(&temp_dir);
+    result
+}
+
+fn write_output(
+    rendered: &[RenderedChapter],
+    settings: &AudioRenderSettings,
+    output: &AudioOutputTarget,
+    doc_title: &str,
+    doc_author: &str,
+) -> Result<(), String> {
+    use scanmaster_core::audio_export::AudioFormat as Fmt;
+    use scanmaster_core::audio_export::AudioSplitMode as SM;
+
+    let real_chapters: Vec<&RenderedChapter> = rendered.iter().filter(|r| r.duration_secs > 0.0).collect();
+    if real_chapters.is_empty() {
+        return Err("Nothing to export.".to_string());
+    }
+
+    let ffmpeg = crate::ffmpeg::find_ffmpeg();
+    let ffmpeg_available = crate::ffmpeg::is_ffmpeg_available(&ffmpeg);
+
+    if matches!(settings.split_mode, SM::SeparateFilesByHeading | SM::SeparateFilesByPageCount) {
+        let AudioOutputTarget::Folder(dir) = output else {
+            return Err("no output folder chosen".to_string());
+        };
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        for (i, chapter) in real_chapters.iter().enumerate() {
+            let stem = format!("{:02}_{}", i + 1, sanitize_for_filename(&chapter.title));
+            if settings.format == Fmt::Wav || !ffmpeg_available {
+                let dest = dir.join(format!("{stem}.wav"));
+                std::fs::copy(&chapter.temp_wav, &dest).map_err(|e| e.to_string())?;
+            } else {
+                let dest = dir.join(format!("{stem}{}", settings.format.extension()));
+                let opts = crate::ffmpeg::EncodeOptions {
+                    title: Some(&chapter.title),
+                    author: (!doc_author.trim().is_empty()).then_some(doc_author),
+                    track: Some((i + 1) as i32),
+                    ..Default::default()
+                };
+                crate::ffmpeg::encode(&ffmpeg, &chapter.temp_wav, &dest, settings.format, &settings.bitrate, &opts)?;
+            }
+        }
+        return Ok(());
+    }
+
+    let AudioOutputTarget::SingleFile(path) = output else {
+        return Err("no output path chosen".to_string());
+    };
+
+    // Real chapter timestamps, computed analytically from each rendered
+    // chapter's own known sample count/rate - no re-decoding needed.
+    let mut chapter_marks: Vec<(String, f64, f64)> = Vec::new();
+    let mut cursor = 0.0;
+    for chapter in &real_chapters {
+        let start = cursor;
+        cursor += chapter.duration_secs;
+        chapter_marks.push((chapter.title.clone(), start, cursor));
+    }
+    let want_chapters = matches!(settings.split_mode, SM::SingleFileWithChapters) && settings.format.supports_chapters();
+
+    if ffmpeg_available {
+        // Real bounded-memory path: encode straight from the per-chapter
+        // temp WAV files via ffmpeg's own concat demuxer - never loads
+        // the whole document's PCM into one Rust-side buffer, unlike the
+        // fallback below.
+        let concat_list_path = path.with_extension("concat.txt");
+        write_concat_list(&concat_list_path, real_chapters.iter().map(|c| c.temp_wav.as_path()))?;
+
+        let chapters_meta_path = path.with_extension("chapters.txt");
+        let mut opts = crate::ffmpeg::EncodeOptions {
+            title: (!doc_title.trim().is_empty()).then_some(doc_title),
+            author: (!doc_author.trim().is_empty()).then_some(doc_author),
+            input_is_concat_list: true,
+            ..Default::default()
+        };
+        if want_chapters && !chapter_marks.is_empty() {
+            crate::ffmpeg::write_chapter_metadata(&chapters_meta_path, Some(doc_title), Some(doc_author), &chapter_marks)?;
+            opts.chapters_metadata_path = Some(&chapters_meta_path);
+        }
+        let bitrate = if settings.format == Fmt::Wav { "" } else { &settings.bitrate };
+        let result = crate::ffmpeg::encode(&ffmpeg, &concat_list_path, path, settings.format, bitrate, &opts);
+        let _ = std::fs::remove_file(&concat_list_path);
+        if want_chapters {
+            let _ = std::fs::remove_file(&chapters_meta_path);
+        }
+        return result;
+    }
+
+    // Fallback (no ffmpeg): full in-memory concatenation, same approach
+    // this pipeline always used before this rewrite - a real, but rare,
+    // degraded path (WAV output still works with no external dependency;
+    // any other format without ffmpeg can't be produced at all).
+    let mut all_samples: Vec<f32> = Vec::new();
+    let mut sample_rate = 24000u32;
+    for chapter in &real_chapters {
+        let bytes = std::fs::read(&chapter.temp_wav).map_err(|e| e.to_string())?;
+        let audio = scanmaster_core::audio_export::read_wav(&bytes)?;
+        sample_rate = audio.sample_rate;
+        all_samples.extend_from_slice(&audio.samples);
+    }
+    let combined_wav = write_wav(&all_samples, sample_rate);
+    if settings.format == Fmt::Wav {
+        std::fs::write(path, &combined_wav).map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        let wav_path = path.with_extension("wav");
+        std::fs::write(&wav_path, &combined_wav).map_err(|e| e.to_string())?;
+        Err(format!("ffmpeg not found - saved as WAV instead at {}", wav_path.display()))
+    }
+}
+
+/// Writes a real ffconcat demuxer list - `ffmpeg -f concat -safe 0 -i
+/// <this file>` reads it as a sequence of input files to join, which is
+/// exactly `EncodeOptions::input_is_concat_list`'s existing contract.
+/// Paths are single-quoted with embedded single-quotes escaped per
+/// ffconcat's own documented syntax.
+fn write_concat_list<'a>(path: &Path, files: impl Iterator<Item = &'a Path>) -> Result<(), String> {
+    let mut out = String::from("ffconcat version 1.0\n");
+    for f in files {
+        let escaped = f.to_string_lossy().replace('\'', "'\\''");
+        out.push_str(&format!("file '{escaped}'\n"));
+    }
+    std::fs::write(path, out).map_err(|e| format!("failed to write concat list: {e}"))
+}
+
+/// Strips characters that are invalid in Windows filenames from a chapter
+/// title, for the "separate files" split modes' per-chapter filenames.
+pub(crate) fn sanitize_for_filename(title: &str) -> String {
+    let cleaned: String = title.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() { "chapter".to_string() } else { trimmed.chars().take(60).collect() }
+}

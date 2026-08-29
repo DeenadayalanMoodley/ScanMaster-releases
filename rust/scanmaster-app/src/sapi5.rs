@@ -87,6 +87,34 @@ pub fn list_voices() -> Result<Vec<VoiceInfo>> {
     }
 }
 
+/// Selects a voice by SAPI token ID on an arbitrary raw `ISpVoice` - the
+/// same token-lookup-by-enumeration technique `Sapi5Voice::set_voice_by_id`
+/// uses, factored out so callers that construct their own bare `ISpVoice`
+/// directly (audio export's own stream-capture synthesis, which needs
+/// `SetOutput`/`SetBaseStream` access `Sapi5Voice` doesn't expose) can
+/// select a voice too, without duplicating this enumeration loop.
+///
+/// # Safety
+/// `voice` must be a live `ISpVoice` on a thread with COM initialized.
+pub unsafe fn set_voice_by_id_raw(voice: &ISpVoice, token_id: &str) -> Result<()> {
+    unsafe {
+        let cat: windows::Win32::Media::Speech::ISpObjectTokenCategory =
+            CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL)?;
+        cat.SetId(SPCAT_VOICES, false)?;
+        let enum_tok = cat.EnumTokens(None, None)?;
+        let mut count = 0u32;
+        enum_tok.GetCount(&mut count)?;
+        for i in 0..count {
+            let tok = enum_tok.Item(i)?;
+            let id = tok.GetId()?.to_string().unwrap_or_default();
+            if id == token_id {
+                return voice.SetVoice(&tok);
+            }
+        }
+    }
+    Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))
+}
+
 /// Thin wrapper around a real `ISpVoice` instance - direct equivalent of
 /// the C# `Sapi5Engine`'s underlying `SpeechSynthesizer`/`SpVoice` COM
 /// object. Word/sentence-position tracking is done via polling
@@ -123,22 +151,7 @@ impl Sapi5Voice {
     /// same way `list_voices()` already does it: walk the real
     /// `SPCAT_VOICES` category enumeration and match on `GetId()`.
     pub fn set_voice_by_id(&self, token_id: &str) -> Result<()> {
-        unsafe {
-            let cat: windows::Win32::Media::Speech::ISpObjectTokenCategory =
-                CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL)?;
-            cat.SetId(SPCAT_VOICES, false)?;
-            let enum_tok = cat.EnumTokens(None, None)?;
-            let mut count = 0u32;
-            enum_tok.GetCount(&mut count)?;
-            for i in 0..count {
-                let tok = enum_tok.Item(i)?;
-                let id = tok.GetId()?.to_string().unwrap_or_default();
-                if id == token_id {
-                    return self.voice.SetVoice(&tok);
-                }
-            }
-        }
-        Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))
+        unsafe { set_voice_by_id_raw(&self.voice, token_id) }
     }
 
     /// SAPI rate scale: -10 (slowest) .. +10 (fastest), 0 = normal - same

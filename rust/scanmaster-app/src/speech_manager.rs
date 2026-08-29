@@ -107,7 +107,7 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
 /// clamped to non-negative - shared by `speak_with_tracking` and
 /// `speak_styled_with_tracking` so both read the exact same settings the
 /// exact same way.
-fn read_pause_prefs() -> (i32, i32) {
+pub(crate) fn read_pause_prefs() -> (i32, i32) {
     crate::preferences_db_for_dialogs()
         .map(|db| (
             db.get_setting_int("prefs.speech_pause_sentence", 0).max(0),
@@ -889,10 +889,25 @@ fn voice_ids_in_dir(dir: &std::path::Path, extension: &str) -> Vec<String> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum NeuralEngine {
+pub(crate) enum NeuralEngine {
     Piper,
     Kokoro,
     Supertonic,
+}
+
+impl NeuralEngine {
+    /// Maps `prefs.speech_engine`-style engine name strings to the enum -
+    /// shared by the audio-export renderer (`main.rs`) so it doesn't need
+    /// to duplicate the `"piper" => ... "kokoro" => ...` match already
+    /// written in a couple of places in this file.
+    pub(crate) fn from_str(engine: &str) -> Option<Self> {
+        match engine {
+            "piper" => Some(NeuralEngine::Piper),
+            "kokoro" => Some(NeuralEngine::Kokoro),
+            "supertonic" => Some(NeuralEngine::Supertonic),
+            _ => None,
+        }
+    }
 }
 
 impl NeuralEngine {
@@ -1037,7 +1052,7 @@ impl NeuralEngine {
 /// subsequent chunk, matching `synthesize`'s per-engine model resolution
 /// logic exactly but splitting "load" from "run" so the load only happens
 /// once.
-enum LoadedNeural {
+pub(crate) enum LoadedNeural {
     Piper {
         inference: crate::piper_inference::PiperInference,
         dll_path: std::path::PathBuf,
@@ -1058,7 +1073,7 @@ impl LoadedNeural {
     /// Resolves and loads whichever engine's model(s) - same voice/model
     /// resolution logic as `NeuralEngine::synthesize`'s own match arms,
     /// factored out here so it only runs once per read session.
-    fn load(engine: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<Self, String> {
+    pub(crate) fn load(engine: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<Self, String> {
         match engine {
             NeuralEngine::Piper => {
                 let speech_dir = std::path::Path::new(home_dir).join("speech");
@@ -1119,7 +1134,7 @@ impl LoadedNeural {
     /// Runs synthesis for one chunk against the already-loaded session -
     /// same per-call logic `NeuralEngine::synthesize`'s match arms already
     /// had, minus the load step.
-    fn synthesize(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
+    pub(crate) fn synthesize(&mut self, text: &str, sapi_rate: i32) -> Result<(Vec<f32>, u32), String> {
         let speed = 1.0 + (sapi_rate as f32) * 0.1;
         match self {
             LoadedNeural::Piper { inference, dll_path, data_root } => {
@@ -1672,6 +1687,67 @@ pub(crate) fn all_voices_flat() -> Vec<(String, String)> {
     }
 
     out
+}
+
+/// Real gap closed here (user-reported: "Save as Audio"/"Batch Convert
+/// Audio" don't follow the C# pattern - no engine/voice picker at all,
+/// audio export just used whichever engine happened to be set in
+/// Preferences for live reading): lists `(display_name, token_id)` pairs
+/// for ONE specific engine, matching `AudioOptionsPanel`'s cascading
+/// Engine -> Voice combo behavior - `all_voices_flat` above mixes every
+/// engine into one list for Preferences' single voice combo, which isn't
+/// what a per-engine cascading picker needs.
+pub(crate) fn voices_for_engine(engine: &str) -> Vec<(String, String)> {
+    match engine {
+        "sapi5" => crate::sapi5::list_voices()
+            .map(|voices| voices.into_iter().map(|v| (v.name, v.id)).collect())
+            .unwrap_or_default(),
+        "winrt" => {
+            if !crate::winrt_tts::is_available() {
+                return Vec::new();
+            }
+            crate::winrt_tts::list_voices()
+                .map(|voices| voices.into_iter().map(|v| (v.name.clone(), v.name)).collect())
+                .unwrap_or_default()
+        }
+        "piper" | "kokoro" | "supertonic" => {
+            let Ok(app_paths) = crate::app_paths_for_dialogs() else { return Vec::new() };
+            let speech_dir = app_paths.home_directory.join("speech");
+            match engine {
+                "piper" => piper_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect(),
+                "supertonic" => supertonic_voice_ids(&speech_dir).into_iter().map(|id| (id.clone(), id)).collect(),
+                _ => {
+                    let model = speech_dir.join("kokoro").join("kokoro-v1.0.onnx");
+                    let voices = speech_dir.join("kokoro").join("voices-v1.0.bin");
+                    if !model.exists() { return Vec::new(); }
+                    let Ok(pack) = scanmaster_core::kokoro::KokoroVoicePack::load(&voices) else { return Vec::new() };
+                    let mut ids: Vec<&str> = pack.voice_ids().into_iter()
+                        .filter(|id| matches!(&id[..id.len().min(2)], "af" | "am" | "bf" | "bm"))
+                        .collect();
+                    ids.sort_unstable();
+                    ids.into_iter().map(|id| (id.to_string(), id.to_string())).collect()
+                }
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The engines a picker should offer, in a fixed, stable order - real
+/// engines only (never an unavailable/not-downloaded one), matching
+/// `engine_is_ready`'s own "is this genuinely usable right now" check.
+/// SAPI5 is always offered (it's the OS-builtin fallback with no
+/// availability check of its own, same convention `start_tracked_speech`
+/// already uses).
+pub(crate) fn available_engines() -> Vec<(&'static str, &'static str)> {
+    let all = [
+        ("sapi5", "SAPI5"),
+        ("winrt", "Windows (WinRT)"),
+        ("piper", "Piper"),
+        ("kokoro", "Kokoro"),
+        ("supertonic", "Supertonic"),
+    ];
+    all.into_iter().filter(|(id, _)| *id == "sapi5" || engine_is_ready(id)).collect()
 }
 
 #[cfg(test)]
