@@ -213,3 +213,136 @@ impl WasapiOutput {
         }
     }
 }
+
+/// A single, session-scoped WASAPI stream, opened once and fed multiple
+/// chunks' worth of PCM without a per-chunk CoCreateInstance/Activate/
+/// Initialize/Start round-trip.
+///
+/// Real bug fixed here (user-reported: long unnatural pauses between
+/// Kokoro/Supertonic chunks when reading a document): every chunk played
+/// via `WasapiOutput::play_blocking_cancellable` paid the FULL
+/// `CoCreateInstance -> GetDefaultAudioEndpoint -> Activate -> GetMixFormat
+/// -> Initialize -> Start -> ... -> Stop` cost - a real, measurable fixed
+/// tax (WASAPI shared-mode `Initialize` is commonly tens of ms) on top of
+/// each chunk's own ONNX inference time, with the device silent the whole
+/// time. This type does that setup exactly ONCE per read session instead
+/// of once per chunk. Not `Send`/`Sync` (holds real COM interface
+/// pointers, per `windows-rs`'s `define_interface!` giving interfaces no
+/// blanket `Send` impl) - must be created, used, and dropped on one
+/// dedicated thread for its entire lifetime, the same constraint already
+/// documented elsewhere in this codebase for `Sapi5Voice`'s own COM STA
+/// object.
+pub struct WasapiSession {
+    client: IAudioClient,
+    render: IAudioRenderClient,
+    buffer_frames: u32,
+    device_channels: usize,
+    device_rate: u32,
+    pan: f32,
+    volume: f32,
+    effects: Option<VoiceEffectSettings>,
+}
+
+impl WasapiSession {
+    /// Opens the stream once, copying `output`'s device/pan/volume/effects
+    /// configuration - the same `resolve_device`/`Activate`/`GetMixFormat`/
+    /// `Initialize`/`Start` sequence `play_blocking_cancellable` already
+    /// does, just performed once instead of per chunk.
+    pub fn open(output: &WasapiOutput) -> WinResult<Self> {
+        unsafe {
+            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = output.resolve_device(&enumerator)?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+
+            let mix_ptr = client.GetMixFormat()?;
+            let device_channels = std::ptr::addr_of!((*mix_ptr).nChannels).read_unaligned() as usize;
+            let device_rate = std::ptr::addr_of!((*mix_ptr).nSamplesPerSec).read_unaligned();
+
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, mix_ptr, None)?;
+            let buffer_frames = client.GetBufferSize()?;
+            let render: IAudioRenderClient = client.GetService()?;
+            client.Start()?;
+
+            Ok(Self {
+                client,
+                render,
+                buffer_frames,
+                device_channels,
+                device_rate,
+                pan: output.pan,
+                volume: output.volume,
+                effects: output.effects.clone(),
+            })
+        }
+    }
+
+    /// Feeds one chunk's PCM into the already-open stream via the same
+    /// effects/pan/volume/resample/adapt-channels pipeline
+    /// `play_blocking_cancellable` uses (steps 1-4, unchanged) - but only
+    /// the fill loop, no `Initialize`/`Start` and no drain-to-silence wait
+    /// before returning, so the next chunk's samples can be queued
+    /// immediately behind this chunk's tail once available. Returns
+    /// `Ok(true)` if cancelled mid-chunk.
+    pub fn play_chunk_cancellable(
+        &self,
+        samples: &[f32],
+        input_sample_rate: u32,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> WinResult<bool> {
+        unsafe {
+            let mut mono = samples.to_vec();
+            if let Some(effects) = &self.effects {
+                let mut chain = build_chain(input_sample_rate, 1, effects);
+                apply_chain(&mut chain, &mut mono, 1);
+            }
+            let (panned, panned_channels) =
+                if self.pan != 0.0 { (pan_mono_to_stereo(&mono, self.pan), 2usize) } else { (mono, 1usize) };
+            let mut with_volume = panned;
+            apply_volume(&mut with_volume, self.volume);
+            let resampled = resample(&with_volume, panned_channels, input_sample_rate, self.device_rate);
+            let device_ready = adapt_channels(&resampled, panned_channels, self.device_channels);
+
+            let total_frames = device_ready.len() / self.device_channels.max(1);
+            let mut written_frames = 0usize;
+            while written_frames < total_frames {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(true);
+                }
+                let padding = self.client.GetCurrentPadding()?;
+                let available = self.buffer_frames.saturating_sub(padding) as usize;
+                let to_write = available.min(total_frames - written_frames);
+                if to_write == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                let ptr = self.render.GetBuffer(to_write as u32)?;
+                let dst = std::slice::from_raw_parts_mut(ptr as *mut f32, to_write * self.device_channels);
+                let src_start = written_frames * self.device_channels;
+                dst.copy_from_slice(&device_ready[src_start..src_start + to_write * self.device_channels]);
+                self.render.ReleaseBuffer(to_write as u32, 0)?;
+                written_frames += to_write;
+            }
+            Ok(false)
+        }
+    }
+
+    /// Called once when the read session ends (Stop, or end of document):
+    /// drains remaining buffered audio to real silence (the old per-chunk
+    /// drain loop, now done once) then stops the stream.
+    pub fn close(self, cancel: &std::sync::atomic::AtomicBool) -> WinResult<()> {
+        unsafe {
+            loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let padding = self.client.GetCurrentPadding()?;
+                if padding == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            self.client.Stop()?;
+            Ok(())
+        }
+    }
+}
