@@ -370,6 +370,64 @@ def _ensure_server_started(desktop):
     t.start()
 
 
+def _insert_image_at_cursor(context, doc, image_bytes: bytes) -> None:
+    """Inserts real scanned image bytes into `doc` as an inline graphic
+    at the current cursor position - real UNO's own documented mechanism
+    (`GraphicProvider.queryGraphic` from a real file URL, since it has
+    no in-memory-bytes loading entry point; a `TextGraphicObject`
+    anchored `AS_CHARACTER` so it behaves like normal inline content, not
+    a floating frame). The format (BMP for WIA/TWAIN, typically JPEG for
+    eSCL) doesn't need to be known here - LibreOffice's own graphic
+    filters detect it from the bytes."""
+    import os
+    import tempfile
+
+    fd, temp_path = tempfile.mkstemp(suffix=".img")
+    os.close(fd)
+    try:
+        with open(temp_path, "wb") as f:
+            f.write(image_bytes)
+
+        graphic_provider = context.ServiceManager.createInstanceWithContext(
+            "com.sun.star.graphic.GraphicProvider", context
+        )
+        url_prop = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
+        url_prop.Name = "URL"
+        url_prop.Value = uno.systemPathToFileUrl(temp_path)
+        graphic = graphic_provider.queryGraphic((url_prop,))
+
+        graphic_object = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        graphic_object.Graphic = graphic
+        graphic_object.AnchorType = uno.Enum("com.sun.star.text.TextContentAnchorType", "AS_CHARACTER")
+
+        view_cursor = doc.getCurrentController().getViewCursor()
+        doc.getText().insertTextContent(view_cursor, graphic_object, False)
+    finally:
+        os.remove(temp_path)
+
+
+def _insert_text_lines_into_new_document(desktop, title: str, lines) -> None:
+    """Real, simple diagnostic-output mechanism: writes plain-text lines
+    into a NEW Writer document - reuses the same real, already-proven
+    text-insertion calls `_load_document` uses, rather than a UNO message
+    box (an untested API surface for this codebase - not worth the risk
+    for a diagnostic feature that a document is a perfectly real,
+    NVDA-readable way to present anyway)."""
+    global _active_document
+    new_doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    _active_document = new_doc
+    text = new_doc.getText()
+    cursor = text.createTextCursor()
+    new_doc.DocumentProperties.Title = title
+
+    for i, line in enumerate(lines):
+        if i > 0:
+            text.insertControlCharacter(cursor, uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK"), False)
+        text.insertString(cursor, line, False)
+
+    new_doc.getCurrentController().getViewCursor().gotoStart(False)
+
+
 # Real Speech-menu Read-All state, module-level since `ScanMasterBridge`
 # is instantiated fresh per dispatch by the framework (no guarantee the
 # same instance handles both the "Read All" and "Stop Reading" clicks) -
@@ -397,6 +455,10 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             self._read_all()
         elif args == "stop_reading":
             _read_stop_event.set()
+        elif args == "scan_document":
+            self._scan_document()
+        elif args == "scanner_diagnostics":
+            self._scanner_diagnostics()
 
     def _show_test_dialog(self):
         dialog_provider = self.context.ServiceManager.createInstanceWithContext(
@@ -441,6 +503,68 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             read_aloud.read_all(bridge, voice, should_stop=_read_stop_event.is_set)
         except Exception as e:  # noqa: BLE001 - a Read-All failure must never crash the extension's own thread
             print(f"[scanmaster] Read All failed: {type(e).__name__}: {e}")
+        finally:
+            pythoncom.CoUninitialize()
+
+    def _scan_document(self):
+        threading.Thread(target=self._scan_document_worker, name="scanmaster-scan", daemon=True).start()
+
+    def _scan_document_worker(self):
+        # Same real requirement as `_read_all_worker`: scan_wia.py imports
+        # win32com.client at module level, so pywin32 must be reachable
+        # before importing anything under scanmaster_app that touches it.
+        _ensure_pywin32_importable()
+        import pythoncom
+
+        from scanmaster_app import scanner
+
+        # Real, live-discovered bug this fixes: an earlier version of
+        # this method ran `scanner.scan_first_available()` inside a
+        # `ThreadPoolExecutor` worker thread (added as a watchdog against
+        # a suspected slow network call) - but that pooled thread never
+        # got its OWN `CoInitialize()` call, so `scan_wia.get_devices()`'s
+        # `win32com.client.Dispatch()` calls inside it hung/misbehaved
+        # instead of cleanly raising, which is what actually produced a
+        # 10+ minute apparent hang, not the network call the watchdog was
+        # built to guard against. Running everything on THIS thread
+        # (already `CoInitialize`d below) avoids the extra, uninitialized
+        # thread entirely.
+        pythoncom.CoInitialize()
+        try:
+            image_bytes = scanner.scan_first_available()
+            doc = _find_writer_text_document(self.desktop)
+            if doc is None:
+                doc = self.desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+                global _active_document
+                _active_document = doc
+            _insert_image_at_cursor(self.context, doc, image_bytes)
+        except scanner.NoScannerFoundError as e:
+            print(f"[scanmaster] Scan Document: {e}", flush=True)
+        except Exception as e:  # noqa: BLE001 - a scan failure must never crash the extension's own thread
+            print(f"[scanmaster] Scan Document failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            pythoncom.CoUninitialize()
+
+    def _scanner_diagnostics(self):
+        threading.Thread(target=self._scanner_diagnostics_worker, name="scanmaster-scan-diagnostics", daemon=True).start()
+
+    def _scanner_diagnostics_worker(self):
+        _ensure_pywin32_importable()
+        import pythoncom
+
+        from scanmaster_app import scanner
+
+        pythoncom.CoInitialize()
+        try:
+            sources = scanner.discover_all_sources()
+            lines = [f"Scanner Diagnostics - {len(sources)} source(s) found:"]
+            if not sources:
+                lines.append("(none - checked WIA, eSCL, and TWAIN)")
+            for s in sources:
+                lines.append(f"{s.protocol.upper()}: {s.name} ({s.source_id})")
+            _insert_text_lines_into_new_document(self.desktop, "Scanner Diagnostics", lines)
+        except Exception as e:  # noqa: BLE001
+            print(f"[scanmaster] Scanner Diagnostics failed: {type(e).__name__}: {e}")
         finally:
             pythoncom.CoUninitialize()
 
