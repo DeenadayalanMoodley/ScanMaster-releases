@@ -21,6 +21,7 @@ from pathlib import Path
 
 from scanmaster_app.lo_bridge import LibreOfficeBridge
 from scanmaster_app.pdf_ocr import import_pdf_auto
+from scanmaster_core.epub import read_epub
 from scanmaster_core.serde import to_camel_dict
 
 
@@ -94,8 +95,13 @@ def open_document(bridge: LibreOfficeBridge, path: Path, home: Path, lang: str =
         document = import_pdf_auto(data, path.stem, home, lang=lang)
         bridge.load_document(to_camel_dict(document))
         return
-    if fmt in (FileFormat.EPUB, FileFormat.CHM):
-        raise NotImplementedError(f"{fmt.value} import is Phase 6 - not yet ported")
+    if fmt == FileFormat.EPUB:
+        data = path.read_bytes()
+        document = read_epub(data, path.stem)
+        bridge.load_document(to_camel_dict(document))
+        return
+    if fmt == FileFormat.CHM:
+        raise NotImplementedError("CHM import is Phase 6 - not yet ported")
     if fmt == FileFormat.MARKDOWN:
         raise NotImplementedError("Markdown import is not yet ported")
     if fmt == FileFormat.SMDX:

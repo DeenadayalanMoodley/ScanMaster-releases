@@ -54,7 +54,6 @@ def test_open_document_routes_writer_native_formats_straight_to_the_bridge(filen
 @pytest.mark.parametrize(
     "filename,expected_message_fragment",
     [
-        ("book.epub", "Phase 6"),
         ("book.chm", "Phase 6"),
         ("book.md", "Markdown"),
         ("book.smdx", "smdx"),
@@ -66,6 +65,49 @@ def test_open_document_raises_not_implemented_for_formats_scanmaster_still_owns(
     with pytest.raises(NotImplementedError, match=expected_message_fragment):
         open_document(bridge, Path(filename), home=Path("unused"))
     assert bridge.opened == [], "must not fall through to bridge.open_file for unimplemented formats"
+
+
+def test_open_document_routes_epub_through_import_and_load_document(tmp_path):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "content.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Routing Test Book</dc:title></metadata>"
+            '<manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>',
+        )
+        zf.writestr(
+            "c1.xhtml",
+            "<html><body><p>Real EPUB content for routing test</p></body></html>",
+        )
+    epub_path = tmp_path / "book.epub"
+    epub_path.write_bytes(buf.getvalue())
+
+    bridge = _FakeBridge()
+    open_document(bridge, epub_path, home=Path("unused"))
+
+    assert bridge.opened == [], "EPUB must go through load_document, not open_file"
+    assert len(bridge.loaded_documents) == 1
+    all_text = " ".join(
+        r["text"]
+        for p in bridge.loaded_documents[0]["pages"]
+        for b in p["blocks"]
+        for r in b["runs"]
+    )
+    assert "Real EPUB content for routing test" in all_text
 
 
 def test_open_document_routes_pdf_through_import_and_load_document(tmp_path):
