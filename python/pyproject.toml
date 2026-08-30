@@ -3,6 +3,12 @@ name = "scanmaster"
 version = "0.0.1"
 description = "ScanMaster - Python rewrite using LibreOffice Writer as the document editing surface"
 requires-python = ">=3.11"
+dependencies = [
+    "pywin32",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
 
 [tool.pytest.ini_options]
-testpaths = ["scanmaster_core/tests"]
+testpaths = ["scanmaster_core/tests", "scanmaster_app/tests"]
