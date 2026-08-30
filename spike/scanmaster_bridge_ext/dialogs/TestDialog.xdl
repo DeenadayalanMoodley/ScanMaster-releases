@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="TestDialog" dlg:left="100" dlg:top="50" dlg:width="200" dlg:height="70" dlg:closeable="true" dlg:moveable="true" dlg:title="ScanMaster Test Dialog">
+  <dlg:bulletinboard>
+    <dlg:text dlg:id="Label1" dlg:tab-index="0" dlg:left="10" dlg:top="8" dlg:width="180" dlg:height="10" dlg:value="Test input:"/>
+    <dlg:textfield dlg:id="TextField1" dlg:tab-index="1" dlg:left="10" dlg:top="20" dlg:width="180" dlg:height="14"/>
+    <dlg:button dlg:id="OKButton" dlg:tab-index="2" dlg:left="115" dlg:top="45" dlg:width="75" dlg:height="16" dlg:value="OK" dlg:button-type="ok"/>
+  </dlg:bulletinboard>
+</dlg:window>
