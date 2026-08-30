@@ -9,6 +9,7 @@ dependencies = [
     "kokoro-onnx",
     "sounddevice",
     "piper-tts",
+    "supertonic",
 ]
 
 [project.optional-dependencies]
