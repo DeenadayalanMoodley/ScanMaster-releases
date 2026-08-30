@@ -65,13 +65,13 @@ def page_text_to_blocks(text: str) -> List[Block]:
     the Rust/C# original: coarser than true paragraph-gap detection (each
     line becomes its own paragraph), a real, deliberate simplification
     documented in the Rust port, not a hidden gap."""
-    blocks = [_make_paragraph(line.strip()) for line in text.splitlines() if line.strip()]
+    blocks = [make_paragraph(line.strip()) for line in text.splitlines() if line.strip()]
     if not blocks:
-        blocks = [_make_paragraph("")]
+        blocks = [make_paragraph("")]
     return blocks
 
 
-def _make_paragraph(text: str) -> Block:
+def make_paragraph(text: str) -> Block:
     return Block(
         block_kind=BlockType.PARAGRAPH,
         style="Normal",
@@ -93,7 +93,7 @@ def check_text_pages(data: bytes) -> Tuple[int, int]:
     return (total, text_pages)
 
 
-def _read_metadata(data: bytes, fallback_title: str) -> Tuple[str, str]:
+def read_metadata(data: bytes, fallback_title: str) -> Tuple[str, str]:
     try:
         with pymupdf.open(stream=data, filetype="pdf") as doc:
             meta = doc.metadata or {}
@@ -107,7 +107,7 @@ def _read_metadata(data: bytes, fallback_title: str) -> Tuple[str, str]:
 
 def import_pdf(data: bytes, fallback_title: str) -> Document:
     pages_text = extract_pages_text(data)
-    title, author = _read_metadata(data, fallback_title)
+    title, author = read_metadata(data, fallback_title)
 
     total = len(pages_text)
     pages: List[Page] = []
@@ -118,6 +118,6 @@ def import_pdf(data: bytes, fallback_title: str) -> Document:
         pages.append(Page(number=i + 1, blocks=blocks))
 
     if not pages:
-        pages.append(Page(number=1, blocks=[_make_paragraph("")]))
+        pages.append(Page(number=1, blocks=[make_paragraph("")]))
 
     return Document(metadata=DocumentMetadata(title=title, author=author), pages=pages)

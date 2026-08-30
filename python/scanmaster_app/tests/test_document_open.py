@@ -47,7 +47,7 @@ class _FakeBridge:
 def test_open_document_routes_writer_native_formats_straight_to_the_bridge(filename):
     bridge = _FakeBridge()
     path = Path(filename)
-    open_document(bridge, path)
+    open_document(bridge, path, home=Path("unused"))
     assert bridge.opened == [path]
 
 
@@ -64,7 +64,7 @@ def test_open_document_routes_writer_native_formats_straight_to_the_bridge(filen
 def test_open_document_raises_not_implemented_for_formats_scanmaster_still_owns(filename, expected_message_fragment):
     bridge = _FakeBridge()
     with pytest.raises(NotImplementedError, match=expected_message_fragment):
-        open_document(bridge, Path(filename))
+        open_document(bridge, Path(filename), home=Path("unused"))
     assert bridge.opened == [], "must not fall through to bridge.open_file for unimplemented formats"
 
 
@@ -72,13 +72,15 @@ def test_open_document_routes_pdf_through_import_and_load_document(tmp_path):
     import pymupdf
 
     pdf_doc = pymupdf.open()
+    # Real text layer, so import_pdf_auto's classification never reaches
+    # the OCR branch - home can be a dummy path for this test.
     pdf_doc.new_page().insert_text((72, 72), "Real PDF content for routing test", fontsize=12)
     pdf_path = tmp_path / "book.pdf"
     pdf_doc.save(pdf_path)
     pdf_doc.close()
 
     bridge = _FakeBridge()
-    open_document(bridge, pdf_path)
+    open_document(bridge, pdf_path, home=Path("unused"))
 
     assert bridge.opened == [], "PDF must go through load_document, not open_file"
     assert len(bridge.loaded_documents) == 1

@@ -20,7 +20,7 @@ from enum import Enum
 from pathlib import Path
 
 from scanmaster_app.lo_bridge import LibreOfficeBridge
-from scanmaster_core import pdf as pdf_import
+from scanmaster_app.pdf_ocr import import_pdf_auto
 from scanmaster_core.serde import to_camel_dict
 
 
@@ -72,11 +72,13 @@ def file_format_for(path: Path) -> FileFormat:
     }.get(ext, FileFormat.SMDX)
 
 
-def open_document(bridge: LibreOfficeBridge, path: Path) -> None:
+def open_document(bridge: LibreOfficeBridge, path: Path, home: Path, lang: str = "en") -> None:
     """Opens `path` the right way for its format - directly in Writer for
     formats it already handles natively, or via ScanMaster's own import
     pipeline for the formats it still owns (not all wired in yet - see
-    this module's own doc comment)."""
+    this module's own doc comment). `home`/`lang` are only used by the
+    PDF path (OCR needs to find the bundled tesseract binary and know
+    which language to recognize)."""
     fmt = file_format_for(path)
 
     if fmt in _WRITER_NATIVE_FORMATS:
@@ -84,14 +86,12 @@ def open_document(bridge: LibreOfficeBridge, path: Path) -> None:
         return
 
     if fmt == FileFormat.PDF:
-        # OCR for scanned/image-only pages is not yet wired in (a
-        # separate, later slice of Phase 4) - this path only handles
-        # born-digital (real text-layer) PDFs for now. A scanned PDF
-        # will come back with page_has_text()==False for every page and
-        # produce empty-paragraph pages, not an error - real, honest
-        # behavior for the current scope, not silently wrong output.
+        # Real per-page Auto mixed-mode classification (see
+        # `pdf_ocr.import_pdf_auto`'s own doc comment): only genuinely
+        # scanned/image-only pages get rendered and OCR'd - a page with a
+        # real text layer is extracted directly, no OCR cost at all.
         data = path.read_bytes()
-        document = pdf_import.import_pdf(data, path.stem)
+        document = import_pdf_auto(data, path.stem, home, lang=lang)
         bridge.load_document(to_camel_dict(document))
         return
     if fmt in (FileFormat.EPUB, FileFormat.CHM):
