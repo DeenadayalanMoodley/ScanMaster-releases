@@ -19,6 +19,7 @@ from __future__ import annotations
 from enum import Enum
 from pathlib import Path
 
+from scanmaster_app.chm import import_chm
 from scanmaster_app.lo_bridge import LibreOfficeBridge
 from scanmaster_app.pdf_ocr import import_pdf_auto
 from scanmaster_core.epub import read_epub
@@ -101,7 +102,9 @@ def open_document(bridge: LibreOfficeBridge, path: Path, home: Path, lang: str =
         bridge.load_document(to_camel_dict(document))
         return
     if fmt == FileFormat.CHM:
-        raise NotImplementedError("CHM import is Phase 6 - not yet ported")
+        document = import_chm(path, path.stem)
+        bridge.load_document(to_camel_dict(document))
+        return
     if fmt == FileFormat.MARKDOWN:
         raise NotImplementedError("Markdown import is not yet ported")
     if fmt == FileFormat.SMDX:

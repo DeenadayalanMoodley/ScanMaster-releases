@@ -54,7 +54,6 @@ def test_open_document_routes_writer_native_formats_straight_to_the_bridge(filen
 @pytest.mark.parametrize(
     "filename,expected_message_fragment",
     [
-        ("book.chm", "Phase 6"),
         ("book.md", "Markdown"),
         ("book.smdx", "smdx"),
         ("book.zip", "zip"),
@@ -108,6 +107,24 @@ def test_open_document_routes_epub_through_import_and_load_document(tmp_path):
         for r in b["runs"]
     )
     assert "Real EPUB content for routing test" in all_text
+
+
+def test_open_document_routes_chm_through_import_and_load_document():
+    from scanmaster_app.chm import HH_EXE_PATH
+
+    if not HH_EXE_PATH.is_file():
+        pytest.skip("hh.exe not available on this machine")
+
+    real_chm = Path(r"C:\Windows\Help\mui\0409\cliconf.chm")
+    if not real_chm.is_file():
+        pytest.skip("no real .chm fixture available on this machine")
+
+    bridge = _FakeBridge()
+    open_document(bridge, real_chm, home=Path("unused"))
+
+    assert bridge.opened == [], "CHM must go through load_document, not open_file"
+    assert len(bridge.loaded_documents) == 1
+    assert len(bridge.loaded_documents[0]["pages"]) > 0
 
 
 def test_open_document_routes_pdf_through_import_and_load_document(tmp_path):
