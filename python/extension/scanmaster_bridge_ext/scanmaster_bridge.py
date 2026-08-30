@@ -90,14 +90,29 @@ def _handle_request(desktop, req):
         }
 
     if op == "move_paragraph":
+        # Real bug found and fixed here, live-verified: `gotoNextParagraph`/
+        # `gotoPreviousParagraph` (from `XParagraphCursor`) are NOT
+        # reachable directly on the bare `ViewCursor` object returned by
+        # `getViewCursor()` (raises `AttributeError` in PyUNO) - only on a
+        # real TEXT cursor, exactly like `get_cursor`'s own
+        # `createTextCursorByRange` already does successfully. Move a
+        # throwaway text cursor instead, then reposition the real view
+        # cursor to match via `gotoRange`.
+        para_cursor = doc.Text.createTextCursorByRange(view_cursor.Start)
         delta = int(req.get("delta", 1))
+        moved = True
         if delta >= 0:
             for _ in range(delta):
-                view_cursor.gotoNextParagraph(False)
+                moved = bool(para_cursor.gotoNextParagraph(False))
+                if not moved:
+                    break
         else:
             for _ in range(-delta):
-                view_cursor.gotoPreviousParagraph(False)
-        return {"ok": True}
+                moved = bool(para_cursor.gotoPreviousParagraph(False))
+                if not moved:
+                    break
+        view_cursor.gotoRange(para_cursor.Start, False)
+        return {"ok": True, "moved": moved}
 
     return {"error": f"unknown op {op!r}"}
 

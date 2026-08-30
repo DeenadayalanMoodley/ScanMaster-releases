@@ -121,8 +121,11 @@ class LibreOfficeBridge:
     def get_cursor(self) -> Dict[str, Any]:
         return self.call("get_cursor")
 
-    def move_paragraph(self, delta: int) -> None:
-        self.call("move_paragraph", delta=delta)
+    def move_paragraph(self, delta: int) -> bool:
+        """Returns whether the cursor actually moved - `False` at the
+        last/first paragraph, the signal a Read-All loop needs to know
+        it has reached the end of the document."""
+        return bool(self.call("move_paragraph", delta=delta)["moved"])
 
     def open_file(self, path: Path) -> None:
         self.call("open_file", path=str(path))
