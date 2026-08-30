@@ -1574,6 +1574,32 @@ impl RichEditBridge {
         unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == self.hwnd }
     }
 
+    /// Real fix (2026-08-30, user-reported): NVDA stayed silent on arrow
+    /// keys after opening a document - even a blank one - until the user
+    /// switched to another app and back, at which point it started
+    /// working. Root cause, confirmed against a reference open-source app
+    /// (Paperback) hitting the identical symptom on the same RICHEDIT50W
+    /// control: Windows raises `EVENT_SYSTEM_FOREGROUND` for the top-level
+    /// window on reactivation, but does not raise a client-object focus
+    /// event for a child control that already held logical focus before
+    /// deactivation - and NVDA's reactivation-announcement path depends on
+    /// that per-control event, not just the window-level one. This is a
+    /// legacy MSAA WinEvent, a different mechanism from the UIA events
+    /// raised elsewhere in this file (`WM_APP_RAISE_UIA_EVENT` and
+    /// friends) for a different trigger (control-to-control focus change,
+    /// tab switching) - fire-and-forget, does not touch TOM/COM state, so
+    /// it's safe to call synchronously from `WM_ACTIVATE`.
+    pub fn notify_reactivation_focus(&self) {
+        unsafe {
+            windows::Win32::UI::Accessibility::NotifyWinEvent(
+                windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_FOCUS,
+                self.hwnd,
+                windows::Win32::UI::WindowsAndMessaging::OBJID_CLIENT.0,
+                windows::Win32::UI::WindowsAndMessaging::CHILDID_SELF as i32,
+            );
+        }
+    }
+
     // ─── DOM load/extract ───────────────────────────────────────────
 
     /// Suspends redraw and RichEdit's own change/selection notifications

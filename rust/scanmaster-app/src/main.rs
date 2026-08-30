@@ -7727,6 +7727,31 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 move_focus_into_webview();
                 LRESULT(0)
             }
+            // Real fix (2026-08-30, user-reported): NVDA stayed silent on
+            // arrow keys after opening a document - reproduced even on a
+            // blank document - until the user switched to another app and
+            // back. Confirmed against a reference open-source app
+            // (Paperback) hitting the identical symptom on the same
+            // RICHEDIT50W control: Windows doesn't raise a client-object
+            // focus WinEvent for a child that already held logical focus
+            // before the top-level window deactivated. See
+            // `RichEditBridge::notify_reactivation_focus`'s own doc
+            // comment. This is unrelated to the cold-launch
+            // `SetForegroundWindow`/`AllowSetForegroundWindow` fix
+            // elsewhere in this file (a different bug: the launcher's
+            // spawned child never had foreground-activation rights at
+            // all) - this fires on every later Alt-Tab-back reactivation
+            // of an already-foreground window.
+            windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE => {
+                let activated = (wparam.0 & 0xFFFF) as u32
+                    != windows::Win32::UI::WindowsAndMessaging::WA_INACTIVE;
+                if activated {
+                    if let Some(bridge) = active_bridge() {
+                        bridge.notify_reactivation_focus();
+                    }
+                }
+                LRESULT(0)
+            }
             // F6 pane cycling (forwarded from the accelerator or sent
             // directly when the RichEdit doesn't consume it).
             WM_KEYDOWN if wparam.0 == 0x75 => {
