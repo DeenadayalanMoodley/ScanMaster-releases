@@ -8,6 +8,7 @@ dependencies = [
     "pymupdf",
     "kokoro-onnx",
     "sounddevice",
+    "piper-tts",
 ]
 
 [project.optional-dependencies]

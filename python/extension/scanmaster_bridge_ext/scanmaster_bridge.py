@@ -39,18 +39,36 @@ BRIDGE_PORT = 8765
 
 _server_started = threading.Event()
 
+# Real, live-discovered fix: `desktop.CurrentComponent` does NOT update
+# synchronously right after `loadComponentFromURL` returns - a document
+# just opened/created by ScanMaster's own `open_file`/`load_document`
+# call is not reliably "current" the instant a following bridge call
+# (e.g. `get_cursor`) arrives, since nothing in this automation flow
+# necessarily gives the new frame real OS-level focus. Tracking the
+# document ScanMaster itself most recently opened/created sidesteps
+# ambient LibreOffice focus-tracking entirely for the case that actually
+# matters in practice.
+_active_document = None
+
 
 def _find_writer_text_document(desktop):
-    """Returns the currently-active Writer TextDocument component, or
-    None. Real, live-discovered bug this replaces: with more than one
-    Writer window open in the shared `soffice.exe` instance (routine in
-    real use - e.g. the user has another document open, or repeated
-    launches during testing forward to the same running instance),
-    picking "the first TextDocument found by enumeration" is not
-    deterministic and is not necessarily the document the user (or a
-    `load_document` call) is actually working in. `desktop.
-    CurrentComponent` tracks the last-active document within this office
-    instance and is the correct, deterministic choice."""
+    """Returns the Writer TextDocument ScanMaster should be operating on:
+    the one it most recently opened/created via `open_file`/
+    `load_document`, if it's still open; otherwise falls back to
+    `desktop.CurrentComponent` (a real, still-open document the user
+    switched to some other way), then to "first found by enumeration"
+    (last resort - not deterministic with multiple documents open, but
+    better than nothing)."""
+    global _active_document
+    if _active_document is not None:
+        try:
+            # Any UNO call on a closed/disposed document raises - that's
+            # the only reliable "is it still open" signal PyUNO gives us.
+            if _active_document.supportsService("com.sun.star.text.TextDocument"):
+                return _active_document
+        except Exception:  # noqa: BLE001 - the doc was closed/disposed; fall through
+            _active_document = None
+
     current = desktop.CurrentComponent
     if current is not None and current.supportsService("com.sun.star.text.TextDocument"):
         return current
@@ -76,9 +94,10 @@ def _handle_request(desktop, req):
         return {"ok": True, "pong": True}
 
     if op == "open_file":
+        global _active_document
         path = req["path"]
         url = uno.systemPathToFileUrl(path)
-        desktop.loadComponentFromURL(url, "_blank", 0, ())
+        _active_document = desktop.loadComponentFromURL(url, "_blank", 0, ())
         return {"ok": True}
 
     if op == "load_document":
@@ -166,7 +185,9 @@ def _load_document(desktop, document: dict) -> dict:
     incrementally as later phases need them, matching this project's own
     phased-porting discipline.
     """
+    global _active_document
     new_doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    _active_document = new_doc
     text = new_doc.getText()
     cursor = text.createTextCursor()
     view_cursor = new_doc.getCurrentController().getViewCursor()

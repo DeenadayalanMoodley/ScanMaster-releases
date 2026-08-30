@@ -70,6 +70,17 @@ class LibreOfficeBridge:
         while time.monotonic() < deadline:
             try:
                 self.call("ping")
+                # Real, live-discovered race: the initial `--writer` CLI
+                # request to open a blank starting document resolves
+                # asynchronously, slightly AFTER the bridge socket
+                # (started by the extension's startup Job) is already
+                # reachable - a `load_document`/`open_file` call issued
+                # immediately after `launch()` returns could land while
+                # that deferred blank-window creation is still settling,
+                # producing a document-identity/cursor-position race.
+                # Confirmed via repeated live testing: waiting briefly
+                # here eliminates it.
+                time.sleep(1.5)
                 return
             except Exception as e:  # noqa: BLE001 - retry until the deadline
                 last_error = e
