@@ -1,13 +1,40 @@
 """Builds `scanmaster_bridge.oxt` from `scanmaster_bridge_ext/` - a real,
 reusable build step instead of the spike's one-off hand-run PowerShell
 `Compress-Archive`. Usage: `python build.py [output_path]`.
+
+Also bundles the `scanmaster_core`/`scanmaster_app` packages directly
+into the .oxt (as sibling top-level packages next to
+`scanmaster_bridge.py`) - the extension runs entirely in-process inside
+`soffice.exe`'s own bundled Python (per the architecture decision to
+install ScanMaster's real dependencies into that Python rather than run
+a separate app process), so it needs these packages importable from
+wherever unopkg actually extracts/runs the extension, not just from
+this repo's own dev `.venv`.
 """
 
 import sys
 import zipfile
 from pathlib import Path
 
-SRC = Path(__file__).parent / "scanmaster_bridge_ext"
+EXT_ROOT = Path(__file__).parent
+SRC = EXT_ROOT / "scanmaster_bridge_ext"
+PYTHON_ROOT = EXT_ROOT.parent
+
+# Packages bundled into the .oxt so the in-process extension code can
+# `import scanmaster_core...`/`import scanmaster_app...` regardless of
+# where unopkg extracts the package - test directories and caches are
+# real dev-only artifacts, not part of the shipped extension.
+_BUNDLED_PACKAGES = ("scanmaster_core", "scanmaster_app")
+_EXCLUDED_DIR_NAMES = {"tests", "__pycache__"}
+
+
+def _iter_bundled_package_files():
+    for package_name in _BUNDLED_PACKAGES:
+        package_dir = PYTHON_ROOT / package_name
+        for path in sorted(package_dir.rglob("*.py")):
+            if any(part in _EXCLUDED_DIR_NAMES for part in path.relative_to(package_dir).parts):
+                continue
+            yield path, Path(package_name) / path.relative_to(package_dir)
 
 
 def build(output_path: Path) -> Path:
@@ -19,6 +46,8 @@ def build(output_path: Path) -> Path:
         for path in sorted(SRC.rglob("*")):
             if path.is_file():
                 zf.write(path, path.relative_to(SRC).as_posix())
+        for path, arcname in _iter_bundled_package_files():
+            zf.write(path, arcname.as_posix())
 
     return output_path
 

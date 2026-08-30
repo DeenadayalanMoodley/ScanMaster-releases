@@ -24,6 +24,38 @@
 					</node>
 				</node>
 			</node>
+			<node oor:name="org.scanmaster.bridge.speech.menubar" oor:op="replace">
+				<prop oor:name="Title" oor:type="xs:string">
+					<value xml:lang="en-US">Speech</value>
+				</prop>
+				<prop oor:name="Context" oor:type="xs:string">
+					<value>com.sun.star.text.TextDocument</value>
+				</prop>
+				<node oor:name="Submenu">
+					<node oor:name="M1" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Read All</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?read_all</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M2" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Stop Reading</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?stop_reading</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+				</node>
+			</node>
 		</node>
 	</node>
 </oor:component-data>

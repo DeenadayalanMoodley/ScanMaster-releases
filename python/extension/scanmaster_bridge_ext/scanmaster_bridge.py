@@ -27,6 +27,20 @@
 # thread (not LibreOffice's main/UI thread) works without issue - no
 # hang, no crash, across 1000+ calls, at sub-millisecond median latency.
 
+# Real architecture decision (see the branch's own history/plan): this
+# extension runs entirely in-process inside `soffice.exe`'s bundled
+# Python - ScanMaster's real dependencies (pywin32, pymupdf, onnxruntime,
+# etc.) are installed directly into THAT Python, not a separate app
+# process. Menus live in Writer itself (Addons.xcu), not in a separate
+# window. `scanmaster_core`/`scanmaster_app` are bundled into the .oxt
+# alongside this file (see build.py) - adding this file's own directory
+# to sys.path makes them importable regardless of where unopkg actually
+# extracts/runs the extension from.
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 import json
 import socket
 import threading
@@ -49,6 +63,41 @@ _server_started = threading.Event()
 # ambient LibreOffice focus-tracking entirely for the case that actually
 # matters in practice.
 _active_document = None
+
+
+def _ensure_pywin32_importable():
+    """Real, live-discovered requirement: pywin32 installs a `pywin32.pth`
+    file (`win32`, `win32\\lib`, `pythonwin` relative to site-packages)
+    that a NORMAL `python.exe` startup processes via the `site` module,
+    making `pythoncom`/`pywintypes` (whose real implementation lives in
+    `site-packages/win32/lib/pywintypes.py`, not at the top level)
+    importable. `soffice.exe`'s embedded pyuno interpreter does not run
+    that startup path - `import pythoncom` there fails with
+    `ModuleNotFoundError: No module named 'pywintypes'` even though the
+    exact same bundled `python.exe`, run as a normal process, imports it
+    fine.
+
+    Real, live-discovered correction, twice over: this can't be found via
+    `sys.prefix` (that's exactly what's broken in this embedded context -
+    the literal cause of the "Could not find platform independent
+    libraries <prefix>" message soffice itself prints on every launch
+    once this extension is installed), and NOT via `os.__file__` either -
+    `soffice.exe` bundles its OWN separate, minimal `program/Lib/os.py`
+    for pyuno's own use, distinct from the real, full Python distribution
+    at `program/python-core-<ver>/lib/` where pip installs packages -
+    `os.__file__` resolves to LibreOffice's own copy, not the real one.
+    The one thing confirmed reliable: the real `lib/site-packages`
+    (wherever pywin32 was actually pip-installed into) is already
+    present in `sys.path` by the time this runs - that's exactly how
+    `import pythoncom` gets as far as it does. Finding it there directly
+    sidesteps every one of these embedding-specific quirks."""
+    site_packages = next((p for p in sys.path if os.path.basename(p) == "site-packages"), None)
+    if site_packages is None:
+        return
+    for rel in ("win32", os.path.join("win32", "lib"), "pythonwin"):
+        candidate = os.path.join(site_packages, rel)
+        if os.path.isdir(candidate) and candidate not in sys.path:
+            sys.path.insert(0, candidate)
 
 
 def _find_writer_text_document(desktop):
@@ -81,6 +130,74 @@ def _find_writer_text_document(desktop):
     return None
 
 
+def _get_cursor(doc) -> dict:
+    """Real cursor/paragraph read, factored out so both the socket
+    handler (kept for external tooling/tests) and the in-process
+    `_InProcessBridge` used by the real Speech menu share one
+    implementation, not two copies that could silently drift apart."""
+    controller = doc.getCurrentController()
+    view_cursor = controller.getViewCursor()
+    para_text = view_cursor.getString()
+    para_cursor = doc.Text.createTextCursorByRange(view_cursor.Start)
+    para_cursor.gotoStartOfParagraph(False)
+    para_cursor.gotoEndOfParagraph(True)
+    return {
+        "selection_text": para_text,
+        "paragraph_text": para_cursor.getString(),
+        "para_style_name": para_cursor.ParaStyleName,
+    }
+
+
+def _move_paragraph(doc, delta: int) -> bool:
+    # Real bug found and fixed here, live-verified: `gotoNextParagraph`/
+    # `gotoPreviousParagraph` (from `XParagraphCursor`) are NOT reachable
+    # directly on the bare `ViewCursor` object returned by
+    # `getViewCursor()` (raises `AttributeError` in PyUNO) - only on a
+    # real TEXT cursor, exactly like `_get_cursor`'s own
+    # `createTextCursorByRange` already does successfully. Move a
+    # throwaway text cursor instead, then reposition the real view cursor
+    # to match via `gotoRange`.
+    controller = doc.getCurrentController()
+    view_cursor = controller.getViewCursor()
+    para_cursor = doc.Text.createTextCursorByRange(view_cursor.Start)
+    moved = True
+    if delta >= 0:
+        for _ in range(delta):
+            moved = bool(para_cursor.gotoNextParagraph(False))
+            if not moved:
+                break
+    else:
+        for _ in range(-delta):
+            moved = bool(para_cursor.gotoPreviousParagraph(False))
+            if not moved:
+                break
+    view_cursor.gotoRange(para_cursor.Start, False)
+    return moved
+
+
+class _InProcessBridge:
+    """Adapter satisfying the same `get_cursor()`/`move_paragraph(delta)`
+    shape `scanmaster_app.lo_bridge.LibreOfficeBridge` exposes to
+    `read_aloud.read_all`, but calling UNO directly in-process instead of
+    over a socket - there is no separate ScanMaster process to talk to
+    anymore, the Speech menu runs entirely inside `soffice.exe`."""
+
+    def __init__(self, desktop):
+        self._desktop = desktop
+
+    def get_cursor(self) -> dict:
+        doc = _find_writer_text_document(self._desktop)
+        if doc is None:
+            raise RuntimeError("no Writer document open")
+        return _get_cursor(doc)
+
+    def move_paragraph(self, delta: int) -> bool:
+        doc = _find_writer_text_document(self._desktop)
+        if doc is None:
+            raise RuntimeError("no Writer document open")
+        return _move_paragraph(doc, delta)
+
+
 def _handle_request(desktop, req):
     op = req.get("op")
 
@@ -107,43 +224,11 @@ def _handle_request(desktop, req):
     if doc is None:
         return {"error": "no Writer document open"}
 
-    controller = doc.getCurrentController()
-    view_cursor = controller.getViewCursor()
-
     if op == "get_cursor":
-        para_text = view_cursor.getString()
-        para_cursor = doc.Text.createTextCursorByRange(view_cursor.Start)
-        para_cursor.gotoStartOfParagraph(False)
-        para_cursor.gotoEndOfParagraph(True)
-        return {
-            "selection_text": para_text,
-            "paragraph_text": para_cursor.getString(),
-            "para_style_name": para_cursor.ParaStyleName,
-        }
+        return _get_cursor(doc)
 
     if op == "move_paragraph":
-        # Real bug found and fixed here, live-verified: `gotoNextParagraph`/
-        # `gotoPreviousParagraph` (from `XParagraphCursor`) are NOT
-        # reachable directly on the bare `ViewCursor` object returned by
-        # `getViewCursor()` (raises `AttributeError` in PyUNO) - only on a
-        # real TEXT cursor, exactly like `get_cursor`'s own
-        # `createTextCursorByRange` already does successfully. Move a
-        # throwaway text cursor instead, then reposition the real view
-        # cursor to match via `gotoRange`.
-        para_cursor = doc.Text.createTextCursorByRange(view_cursor.Start)
-        delta = int(req.get("delta", 1))
-        moved = True
-        if delta >= 0:
-            for _ in range(delta):
-                moved = bool(para_cursor.gotoNextParagraph(False))
-                if not moved:
-                    break
-        else:
-            for _ in range(-delta):
-                moved = bool(para_cursor.gotoPreviousParagraph(False))
-                if not moved:
-                    break
-        view_cursor.gotoRange(para_cursor.Start, False)
+        moved = _move_paragraph(doc, int(req.get("delta", 1)))
         return {"ok": True, "moved": moved}
 
     return {"error": f"unknown op {op!r}"}
@@ -285,11 +370,21 @@ def _ensure_server_started(desktop):
     t.start()
 
 
+# Real Speech-menu Read-All state, module-level since `ScanMasterBridge`
+# is instantiated fresh per dispatch by the framework (no guarantee the
+# same instance handles both the "Read All" and "Stop Reading" clicks) -
+# this needs to survive across separate menu-click dispatches within one
+# running soffice.exe, exactly like `_active_document`/`_server_started`
+# above already do for their own concerns.
+_read_thread = None
+_read_stop_event = threading.Event()
+
+
 class ScanMasterBridge(unohelper.Base, XJobExecutor):
-    """Registers the `service:org.scanmaster.bridge?test` command used by
-    the `Addons.xcu` "ScanMaster" menu entry - a live, NVDA-testable
-    diagnostic dialog, independent of the bridge socket server above
-    (which is already running by the time any menu click could happen)."""
+    """Registers the real `service:org.scanmaster.bridge?...` commands
+    used by Writer's own menus (`Addons.xcu`) - the diagnostic test
+    dialog kept from the original feasibility spike, and the real
+    Speech > Read All / Stop Reading commands."""
 
     def __init__(self, context):
         self.context = context
@@ -298,6 +393,10 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
     def trigger(self, args):
         if args == "test":
             self._show_test_dialog()
+        elif args == "read_all":
+            self._read_all()
+        elif args == "stop_reading":
+            _read_stop_event.set()
 
     def _show_test_dialog(self):
         dialog_provider = self.context.ServiceManager.createInstanceWithContext(
@@ -307,6 +406,43 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         dialog = dialog_provider.createDialog(dlg_url)
         dialog.execute()
         dialog.dispose()
+
+    def _read_all(self):
+        global _read_thread
+        if _read_thread is not None and _read_thread.is_alive():
+            return  # already reading
+
+        _read_stop_event.clear()
+        _read_thread = threading.Thread(target=self._read_all_worker, name="scanmaster-read-all", daemon=True)
+        _read_thread.start()
+
+    def _read_all_worker(self):
+        # Real, live-discovered requirement: `unopkg` itself imports this
+        # module at install/update time (see this module's own top-level
+        # doc comment) in a minimal, headless context where importing
+        # pywin32 (`sapi5`'s only real dependency) fails outright
+        # ("Could not find platform independent libraries <prefix>") -
+        # so these must be imported lazily, here, not at module level,
+        # exactly like `_ensure_server_started` already defers anything
+        # real-session-only away from import time.
+        _ensure_pywin32_importable()
+        import pythoncom
+
+        from scanmaster_app import read_aloud, sapi5
+
+        # A plain `threading.Thread` has no COM apartment of its own -
+        # creating the SAPI5 COM object here without an explicit
+        # CoInitialize first fails every time with "CoInitialize has not
+        # been called."
+        pythoncom.CoInitialize()
+        try:
+            bridge = _InProcessBridge(self.desktop)
+            voice = sapi5.Sapi5Voice()
+            read_aloud.read_all(bridge, voice, should_stop=_read_stop_event.is_set)
+        except Exception as e:  # noqa: BLE001 - a Read-All failure must never crash the extension's own thread
+            print(f"[scanmaster] Read All failed: {type(e).__name__}: {e}")
+        finally:
+            pythoncom.CoUninitialize()
 
 
 class ScanMasterBridgeStartupJob(unohelper.Base, XJob):
