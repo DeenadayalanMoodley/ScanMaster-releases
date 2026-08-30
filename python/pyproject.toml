@@ -12,6 +12,7 @@ dependencies = [
     "supertonic",
     "zeroconf",
     "psutil",
+    "wxPython",
 ]
 
 [project.optional-dependencies]

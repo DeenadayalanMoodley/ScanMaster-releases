@@ -69,6 +69,21 @@ def test_read_all_stops_at_the_end_of_the_document():
     assert bridge.move_paragraph(1) is False  # confirms we were really at the end
 
 
+def test_read_all_stops_when_should_stop_becomes_true_between_paragraphs():
+    bridge = _FakeBridge(["First.", "Second.", "Third."])
+    speaker = _FakeSpeaker()
+    # Stop after the first paragraph has been spoken - checked only
+    # BETWEEN paragraphs, so "First." must still be spoken in full.
+    stop_after = {"count": 1}
+
+    def should_stop():
+        return len(speaker.spoken) >= stop_after["count"]
+
+    count = read_all(bridge, speaker, should_stop=should_stop)
+    assert speaker.spoken == ["First."]
+    assert count == 1
+
+
 def test_read_all_stops_when_the_user_interrupts_mid_speech():
     bridge = _FakeBridge(["First.", "Second.", "Third.", "Fourth."])
     bridge.interrupt_after_speak_count = 2  # interrupt while speaking "Second."

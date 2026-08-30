@@ -9,7 +9,7 @@ natural fit, not a workaround.
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Callable, Optional, Protocol
 
 from scanmaster_app.lo_bridge import LibreOfficeBridge
 
@@ -22,7 +22,7 @@ class Speaker(Protocol):
     def speak_blocking(self, text: str) -> None: ...
 
 
-def read_all(bridge: LibreOfficeBridge, speaker: Speaker) -> int:
+def read_all(bridge: LibreOfficeBridge, speaker: Speaker, should_stop: Optional[Callable[[], bool]] = None) -> int:
     """Reads from the current cursor position to the end of the document,
     advancing one paragraph at a time. Returns the number of paragraphs
     actually spoken (empty paragraphs are skipped, matching how a real
@@ -41,8 +41,19 @@ def read_all(bridge: LibreOfficeBridge, speaker: Speaker) -> int:
     positive here (two adjacent identical-text paragraphs) just stops
     Read-All slightly early, a safe failure mode, not a dangerous one.
     """
+    should_stop = should_stop or (lambda: False)
     spoken = 0
     while True:
+        if should_stop():
+            # Checked BETWEEN paragraphs only, never mid-utterance: the
+            # speaker's underlying engine (e.g. a SAPI5 COM object) is
+            # typically created on this same worker thread and isn't
+            # safe to reach into from another thread to interrupt a
+            # blocking speak_blocking call already in progress - letting
+            # the current paragraph finish, then stopping, avoids that
+            # entirely rather than risking a cross-thread COM call.
+            break
+
         cursor = bridge.get_cursor()
         expected_text = cursor["paragraph_text"]
 
@@ -63,11 +74,11 @@ def read_all(bridge: LibreOfficeBridge, speaker: Speaker) -> int:
     return spoken
 
 
-def read_from_cursor(bridge: LibreOfficeBridge, speaker: Speaker) -> int:
+def read_from_cursor(bridge: LibreOfficeBridge, speaker: Speaker, should_stop: Optional[Callable[[], bool]] = None) -> int:
     """Same as `read_all` - reading always starts from wherever the
     cursor currently is, so this is the same operation under a name that
     matches the user-facing "Read from here" feature. Kept as a separate,
     named entry point rather than just documenting `read_all` twice,
     since a future phase may give them genuinely different behavior
     (e.g. `read_all` rewinding to the document start first)."""
-    return read_all(bridge, speaker)
+    return read_all(bridge, speaker, should_stop)
