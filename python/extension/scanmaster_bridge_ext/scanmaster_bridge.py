@@ -41,7 +41,20 @@ _server_started = threading.Event()
 
 
 def _find_writer_text_document(desktop):
-    """Returns the first open Writer TextDocument component, or None."""
+    """Returns the currently-active Writer TextDocument component, or
+    None. Real, live-discovered bug this replaces: with more than one
+    Writer window open in the shared `soffice.exe` instance (routine in
+    real use - e.g. the user has another document open, or repeated
+    launches during testing forward to the same running instance),
+    picking "the first TextDocument found by enumeration" is not
+    deterministic and is not necessarily the document the user (or a
+    `load_document` call) is actually working in. `desktop.
+    CurrentComponent` tracks the last-active document within this office
+    instance and is the correct, deterministic choice."""
+    current = desktop.CurrentComponent
+    if current is not None and current.supportsService("com.sun.star.text.TextDocument"):
+        return current
+
     components = desktop.Components.createEnumeration()
     while components.hasMoreElements():
         comp = components.nextElement()
@@ -156,6 +169,7 @@ def _load_document(desktop, document: dict) -> dict:
     new_doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
     text = new_doc.getText()
     cursor = text.createTextCursor()
+    view_cursor = new_doc.getCurrentController().getViewCursor()
 
     metadata = document.get("metadata") or {}
     if metadata.get("title"):
@@ -194,6 +208,13 @@ def _load_document(desktop, document: dict) -> dict:
                 cursor.ParaStyleName = _writer_style_name(block.get("style", "Normal"))
             except Exception:  # noqa: BLE001 - a style name Writer doesn't recognize must not abort the whole load
                 pass
+
+    # Real, live-discovered fix: the ViewCursor tracks the text cursor's
+    # own end-of-document position after all these insertions, NOT the
+    # document start - a fresh document handed off this way must start
+    # reading from paragraph one, not accidentally resume at the last
+    # paragraph.
+    view_cursor.gotoStart(False)
 
     return {"ok": True}
 

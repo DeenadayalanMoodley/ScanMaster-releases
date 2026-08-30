@@ -6,6 +6,8 @@ requires-python = ">=3.11"
 dependencies = [
     "pywin32",
     "pymupdf",
+    "kokoro-onnx",
+    "sounddevice",
 ]
 
 [project.optional-dependencies]
