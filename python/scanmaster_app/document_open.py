@@ -20,6 +20,8 @@ from enum import Enum
 from pathlib import Path
 
 from scanmaster_app.lo_bridge import LibreOfficeBridge
+from scanmaster_core import pdf as pdf_import
+from scanmaster_core.serde import to_camel_dict
 
 
 class FileFormat(Enum):
@@ -82,7 +84,16 @@ def open_document(bridge: LibreOfficeBridge, path: Path) -> None:
         return
 
     if fmt == FileFormat.PDF:
-        raise NotImplementedError("PDF import (with OCR) is Phase 4 - not yet ported")
+        # OCR for scanned/image-only pages is not yet wired in (a
+        # separate, later slice of Phase 4) - this path only handles
+        # born-digital (real text-layer) PDFs for now. A scanned PDF
+        # will come back with page_has_text()==False for every page and
+        # produce empty-paragraph pages, not an error - real, honest
+        # behavior for the current scope, not silently wrong output.
+        data = path.read_bytes()
+        document = pdf_import.import_pdf(data, path.stem)
+        bridge.load_document(to_camel_dict(document))
+        return
     if fmt in (FileFormat.EPUB, FileFormat.CHM):
         raise NotImplementedError(f"{fmt.value} import is Phase 6 - not yet ported")
     if fmt == FileFormat.MARKDOWN:

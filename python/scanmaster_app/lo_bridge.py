@@ -126,3 +126,16 @@ class LibreOfficeBridge:
 
     def open_file(self, path: Path) -> None:
         self.call("open_file", path=str(path))
+
+    def load_document(self, document_dict: Dict[str, Any], timeout: float = 120.0) -> None:
+        """Builds a new Writer document directly from a ScanMaster
+        `Document` (already converted via `scanmaster_core.serde.
+        to_camel_dict`) - the hand-off path for content ScanMaster's own
+        import pipeline (PDF/EPUB/CHM) produces. See the extension's own
+        `_load_document` doc comment for why this replaces an
+        intermediate-file round-trip. A much longer default timeout than
+        other calls: this is a real bulk operation (one UNO call per
+        paragraph for a whole document), not a single cheap cursor query -
+        live-verified a real multi-hundred-page book needs well over the
+        client's normal 5s default."""
+        self.call("load_document", timeout=timeout, document=document_dict)

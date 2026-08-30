@@ -31,9 +31,13 @@ def test_file_format_for_is_case_insensitive():
 class _FakeBridge:
     def __init__(self):
         self.opened = []
+        self.loaded_documents = []
 
     def open_file(self, path):
         self.opened.append(path)
+
+    def load_document(self, document_dict):
+        self.loaded_documents.append(document_dict)
 
 
 @pytest.mark.parametrize(
@@ -50,7 +54,6 @@ def test_open_document_routes_writer_native_formats_straight_to_the_bridge(filen
 @pytest.mark.parametrize(
     "filename,expected_message_fragment",
     [
-        ("book.pdf", "Phase 4"),
         ("book.epub", "Phase 6"),
         ("book.chm", "Phase 6"),
         ("book.md", "Markdown"),
@@ -63,3 +66,26 @@ def test_open_document_raises_not_implemented_for_formats_scanmaster_still_owns(
     with pytest.raises(NotImplementedError, match=expected_message_fragment):
         open_document(bridge, Path(filename))
     assert bridge.opened == [], "must not fall through to bridge.open_file for unimplemented formats"
+
+
+def test_open_document_routes_pdf_through_import_and_load_document(tmp_path):
+    import pymupdf
+
+    pdf_doc = pymupdf.open()
+    pdf_doc.new_page().insert_text((72, 72), "Real PDF content for routing test", fontsize=12)
+    pdf_path = tmp_path / "book.pdf"
+    pdf_doc.save(pdf_path)
+    pdf_doc.close()
+
+    bridge = _FakeBridge()
+    open_document(bridge, pdf_path)
+
+    assert bridge.opened == [], "PDF must go through load_document, not open_file"
+    assert len(bridge.loaded_documents) == 1
+    all_text = " ".join(
+        r["text"]
+        for p in bridge.loaded_documents[0]["pages"]
+        for b in p["blocks"]
+        for r in b["runs"]
+    )
+    assert "Real PDF content for routing test" in all_text

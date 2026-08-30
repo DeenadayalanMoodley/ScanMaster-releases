@@ -53,8 +53,23 @@ def _find_writer_text_document(desktop):
 def _handle_request(desktop, req):
     op = req.get("op")
 
+    # Real, necessary ordering fix: these three operations do NOT require
+    # a pre-existing Writer document (two of them CREATE one) - they must
+    # be dispatched before the "requires an existing doc" gate below, not
+    # after it (an earlier version of this function had `open_file` AFTER
+    # that gate, a latent bug masked in testing because a blank document
+    # already happened to be open every time it was exercised).
     if op == "ping":
         return {"ok": True, "pong": True}
+
+    if op == "open_file":
+        path = req["path"]
+        url = uno.systemPathToFileUrl(path)
+        desktop.loadComponentFromURL(url, "_blank", 0, ())
+        return {"ok": True}
+
+    if op == "load_document":
+        return _load_document(desktop, req["document"])
 
     doc = _find_writer_text_document(desktop)
     if doc is None:
@@ -84,13 +99,88 @@ def _handle_request(desktop, req):
                 view_cursor.gotoPreviousParagraph(False)
         return {"ok": True}
 
-    if op == "open_file":
-        path = req["path"]
-        url = uno.systemPathToFileUrl(path)
-        desktop.loadComponentFromURL(url, "_blank", 0, ())
-        return {"ok": True}
-
     return {"error": f"unknown op {op!r}"}
+
+
+# Maps ScanMaster's own style names (see python/scanmaster_core/
+# builtin_styles.py) to LibreOffice Writer's real, built-in English
+# paragraph style names - not identical naming, so a genuine mapping
+# table, not a passthrough.
+_STYLE_NAME_MAP = {
+    "normal": "Default Paragraph Style",
+    "heading 1": "Heading 1",
+    "heading 2": "Heading 2",
+    "heading 3": "Heading 3",
+    "heading 4": "Heading 4",
+    "heading 5": "Heading 5",
+    "heading 6": "Heading 6",
+    "quote": "Quotations",
+    "code": "Preformatted Text",
+}
+
+
+def _writer_style_name(scanmaster_style_name: str) -> str:
+    return _STYLE_NAME_MAP.get((scanmaster_style_name or "").lower(), "Default Paragraph Style")
+
+
+def _load_document(desktop, document: dict) -> dict:
+    """Builds a REAL new Writer document directly via UNO text-insertion
+    calls, from a ScanMaster `Document` (as produced by
+    `scanmaster_core.serde.to_camel_dict`) - the hand-off mechanism for
+    content ScanMaster's OWN import pipeline (PDF/EPUB/CHM) produces, in
+    place of round-tripping through an intermediate DOCX file: this
+    architecture already has direct, fast UNO access to Writer (proven in
+    the feasibility spike, sub-millisecond per call), so building the
+    document natively avoids porting an entire ~1100-line OOXML writer
+    for no real benefit. Deliberately scoped for now to plain
+    paragraph/heading text and page breaks - character-level run
+    formatting (bold/italic/etc.) and images are not yet wired in, added
+    incrementally as later phases need them, matching this project's own
+    phased-porting discipline.
+    """
+    new_doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
+    text = new_doc.getText()
+    cursor = text.createTextCursor()
+
+    metadata = document.get("metadata") or {}
+    if metadata.get("title"):
+        new_doc.DocumentProperties.Title = metadata["title"]
+    if metadata.get("author"):
+        new_doc.DocumentProperties.Author = metadata["author"]
+
+    pages = document.get("pages") or []
+    first_paragraph = True
+    for page in pages:
+        for block in page.get("blocks") or []:
+            block_kind = block.get("blockKind", "paragraph")
+
+            if block_kind == "break":
+                # A real page break, applied to the NEXT paragraph -
+                # matches how UNO expresses page breaks (a paragraph
+                # property, not an inserted character).
+                if not first_paragraph:
+                    text.insertControlCharacter(cursor, uno.getConstantByName(
+                        "com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK"
+                    ), False)
+                cursor.BreakType = uno.Enum("com.sun.star.style.BreakType", "PAGE_BEFORE")
+                first_paragraph = False
+                continue
+
+            if not first_paragraph:
+                text.insertControlCharacter(cursor, uno.getConstantByName(
+                    "com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK"
+                ), False)
+            first_paragraph = False
+
+            runs = block.get("runs") or []
+            block_text = "".join(r.get("text", "") for r in runs)
+            text.insertString(cursor, block_text, False)
+            try:
+                cursor.ParaStyleName = _writer_style_name(block.get("style", "Normal"))
+            except Exception:  # noqa: BLE001 - a style name Writer doesn't recognize must not abort the whole load
+                pass
+
+    return {"ok": True}
 
 
 def _run_server(desktop):

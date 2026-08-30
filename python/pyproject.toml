@@ -5,6 +5,7 @@ description = "ScanMaster - Python rewrite using LibreOffice Writer as the docum
 requires-python = ">=3.11"
 dependencies = [
     "pywin32",
+    "pymupdf",
 ]
 
 [project.optional-dependencies]
