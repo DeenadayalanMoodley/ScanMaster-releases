@@ -4,3 +4,8 @@ __pycache__/
 .pytest_cache/
 extension/scanmaster_bridge.oxt
 .~lock.*#
+/tools/
+/portable.marker
+/scan_master.db
+/scanmaster.log
+/cache/

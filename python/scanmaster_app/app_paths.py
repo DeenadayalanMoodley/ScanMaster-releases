@@ -30,8 +30,26 @@ class AppPaths:
     def resolve(cls) -> "AppPaths":
         """Resolves real paths from the actual running executable's
         location - direct port of the resolution order in the Rust/C#
-        original (home directory -> is_portable -> user data directory)."""
+        original (home directory -> is_portable -> user data directory).
+
+        A `SCANMASTER_HOME` environment variable, if set, overrides the
+        executable-based detection entirely and is used as the home
+        directory directly - the escape hatch this needs while running
+        from a raw dev venv (`python/.venv/Scripts/python.exe` sits TWO
+        directories below `python/`, one level deeper than the
+        single-directory-below-home shape `find_home` expects from a
+        real frozen build), and a legitimate one for any other case
+        where the caller already knows exactly where home is."""
+        import os
         import sys
+
+        override = os.environ.get("SCANMASTER_HOME")
+        if override:
+            home_directory = Path(override).resolve()
+            is_portable = pure.is_portable(home_directory)
+            local_app_data = _real_local_app_data_scanmaster_dir()
+            user_data_directory = pure.resolve_user_data(home_directory, is_portable, local_app_data)
+            return cls(home_directory=home_directory, is_portable=is_portable, user_data_directory=user_data_directory)
 
         app_base = Path(sys.executable).resolve().parent
         return cls.resolve_from(app_base)
