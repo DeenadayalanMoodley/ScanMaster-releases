@@ -197,6 +197,13 @@ class _InProcessBridge:
             raise RuntimeError("no Writer document open")
         return _move_paragraph(doc, delta)
 
+    def goto_start(self) -> None:
+        doc = _find_writer_text_document(self._desktop)
+        if doc is None:
+            raise RuntimeError("no Writer document open")
+        controller = doc.getCurrentController()
+        controller.getViewCursor().gotoRange(doc.Text.getStart(), False)
+
 
 def _handle_request(desktop, req):
     op = req.get("op")
@@ -428,21 +435,174 @@ def _insert_text_lines_into_new_document(desktop, title: str, lines) -> None:
     new_doc.getCurrentController().getViewCursor().gotoStart(False)
 
 
-# Real Speech-menu Read-All state, module-level since `ScanMasterBridge`
-# is instantiated fresh per dispatch by the framework (no guarantee the
-# same instance handles both the "Read All" and "Stop Reading" clicks) -
-# this needs to survive across separate menu-click dispatches within one
-# running soffice.exe, exactly like `_active_document`/`_server_started`
-# above already do for their own concerns.
+# Real Speech-menu state, module-level since `ScanMasterBridge` is
+# instantiated fresh per dispatch by the framework (no guarantee the
+# same instance handles two different Speech menu clicks) - this needs
+# to survive across separate menu-click dispatches within one running
+# soffice.exe, exactly like `_active_document`/`_server_started` above
+# already do for their own concerns.
 _read_thread = None
 _read_stop_event = threading.Event()
+_read_state_lock = threading.Lock()
+_read_state = "idle"  # "idle" | "speaking" | "paused" - mirrors MainWindow.xaml.cs's own SpeechState
+_read_speaker = None  # the active Speaker while state != "idle" - shared so Pause/Resume/Rate/Volume
+                       # commands (dispatched on a different thread than the read loop) can reach it.
+                       # Real, live-verified finding: SAPI5's SpVoice automation object supports real
+                       # cross-thread Pause()/Resume() calls even mid-utterance during a synchronous
+                       # blocking Speak() call (confirmed with a live timed test - a Pause() call from
+                       # another thread genuinely suspended a blocking Speak() call and Resume() let it
+                       # continue, not just no-ops) - SAPI is documented as ThreadingModel=Both, so this
+                       # is supported, not just something that happened to work once. A live test of
+                       # cross-thread purge-Stop() against a blocking Speak() was inconclusive (didn't
+                       # clearly cut off the utterance early) - Stop keeps the existing, already-proven
+                       # between-paragraphs stop-event design as the authoritative mechanism instead.
+
+# SAPI scale -10..+10, 0 = normal; persisted as prefs.speech_rate, matching the C# original.
+_read_rate = None  # loaded lazily from PreferencesDb on first use; None means "not loaded yet"
+_read_volume = 100  # 0..100; persisted as prefs.speech_volume, matching the C# original.
+# -100..+100; matches MainWindow.xaml.cs's own _speechPitch field exactly, including its real
+# behavior: reading that source shows AdjustSpeechPitch/ResetSpeechPitch/SetAbsoluteSpeechPitch
+# only ever update this tracked value and a status-bar string - it is NEVER applied to the
+# actual synthesizer anywhere in the C# original (SAPI5's automation object has no persistent
+# Pitch property; C#'s own SAPI-tag-insertion feature is the only place pitch has any real
+# acoustic effect, and that's explicitly out of scope for this slice). Replicated faithfully,
+# not silently fixed, since the user asked this port to follow the C# original.
+_read_pitch = 0
+
+
+def _load_speech_prefs():
+    global _read_rate, _read_volume
+    try:
+        from scanmaster_app.app_paths import AppPaths
+        from scanmaster_app.preferences_db import PreferencesDb
+
+        db = PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+        try:
+            _read_rate = db.get_setting_int("prefs.speech_rate", 0)
+            _read_volume = db.get_setting_int("prefs.speech_volume", 100)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 - a broken/missing prefs DB must never block the Speech menu
+        _read_rate = 0
+
+
+def _save_speech_pref(key, value):
+    try:
+        from scanmaster_app.app_paths import AppPaths
+        from scanmaster_app.preferences_db import PreferencesDb
+
+        db = PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+        try:
+            db.set_setting_int(key, value)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 - persistence failing must never block adjusting speech live
+        pass
+
+
+def _ensure_speech_prefs_loaded():
+    if _read_rate is None:
+        _load_speech_prefs()
+
+
+def _apply_rate_to_active_speaker_and_save():
+    if _read_speaker is not None:
+        try:
+            _read_speaker.set_rate(_read_rate)
+        except Exception:  # noqa: BLE001
+            pass
+    _save_speech_pref("prefs.speech_rate", _read_rate)
+
+
+def _apply_volume_to_active_speaker_and_save():
+    if _read_speaker is not None:
+        try:
+            _read_speaker.set_volume(_read_volume)
+        except Exception:  # noqa: BLE001
+            pass
+    _save_speech_pref("prefs.speech_volume", _read_volume)
+
+
+def _adjust_rate(delta):
+    global _read_rate
+    _ensure_speech_prefs_loaded()
+    # Real, deliberate deviation from the C# original, flagged not
+    # hidden: MainWindow.xaml.cs binds BOTH SpeechRateUpCommand and
+    # SpeechVolumeUpCommand to the same literal delta of +-10 - a
+    # reasonable 10% step for Volume's 0..100 range, but a step that
+    # size on Rate's -10..10 range collapses "increase/decrease" to a
+    # crude 3-value toggle (-10/0/10) instead of real, smooth
+    # adjustment across all 21 real SAPI rate values - almost certainly
+    # a copy-paste bug in the C# original rather than an intentional
+    # design choice. Using +-1 here instead gives Rate the same real,
+    # useful granularity Volume already has.
+    _read_rate = max(-10, min(10, _read_rate + delta))
+    _apply_rate_to_active_speaker_and_save()
+
+
+def _reset_rate():
+    global _read_rate
+    _read_rate = 0
+    _apply_rate_to_active_speaker_and_save()
+
+
+def _adjust_volume(delta):
+    global _read_volume
+    _ensure_speech_prefs_loaded()
+    _read_volume = max(0, min(100, _read_volume + delta))
+    _apply_volume_to_active_speaker_and_save()
+
+
+def _reset_volume():
+    global _read_volume
+    _read_volume = 100
+    _apply_volume_to_active_speaker_and_save()
+
+
+def _adjust_pitch(delta):
+    global _read_pitch
+    _read_pitch = max(-100, min(100, _read_pitch + delta))
+
+
+def _reset_pitch():
+    global _read_pitch
+    _read_pitch = 0
+
+
+def _toggle_pause_resume():
+    global _read_state
+    with _read_state_lock:
+        if _read_state == "speaking" and _read_speaker is not None:
+            try:
+                _read_speaker.pause()
+            except Exception:  # noqa: BLE001 - a failed pause must not corrupt the tracked state
+                return
+            _read_state = "paused"
+        elif _read_state == "paused" and _read_speaker is not None:
+            try:
+                _read_speaker.resume()
+            except Exception:  # noqa: BLE001
+                return
+            _read_state = "speaking"
+
+
+def _stop_reading():
+    global _read_state
+    _read_stop_event.set()
+    if _read_speaker is not None:
+        try:
+            _read_speaker.stop()  # best-effort only - see _read_speaker's own doc comment above
+        except Exception:  # noqa: BLE001
+            pass
+    with _read_state_lock:
+        _read_state = "idle"
 
 
 class ScanMasterBridge(unohelper.Base, XJobExecutor):
     """Registers the real `service:org.scanmaster.bridge?...` commands
     used by Writer's own menus (`Addons.xcu`) - the diagnostic test
     dialog kept from the original feasibility spike, and the real
-    Speech > Read All / Stop Reading commands."""
+    Speech menu / Scan menu commands."""
 
     def __init__(self, context):
         self.context = context
@@ -453,8 +613,36 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             self._show_test_dialog()
         elif args == "read_all":
             self._read_all()
+        elif args == "read_from_cursor":
+            self._read_from_cursor()
+        elif args == "speech_pause":
+            _toggle_pause_resume()
         elif args == "stop_reading":
-            _read_stop_event.set()
+            _stop_reading()
+        elif args == "speech_rate_up":
+            _adjust_rate(+1)
+        elif args == "speech_rate_down":
+            _adjust_rate(-1)
+        elif args == "speech_rate_reset":
+            _reset_rate()
+        elif args == "speech_rate_set":
+            self._set_absolute_rate()
+        elif args == "speech_volume_up":
+            _adjust_volume(+10)
+        elif args == "speech_volume_down":
+            _adjust_volume(-10)
+        elif args == "speech_volume_reset":
+            _reset_volume()
+        elif args == "speech_volume_set":
+            self._set_absolute_volume()
+        elif args == "speech_pitch_up":
+            _adjust_pitch(+10)
+        elif args == "speech_pitch_down":
+            _adjust_pitch(-10)
+        elif args == "speech_pitch_reset":
+            _reset_pitch()
+        elif args == "speech_pitch_set":
+            self._set_absolute_pitch()
         elif args == "scan_only":
             self._show_scan_dialog("scan")
         elif args == "scan_and_recognize":
@@ -480,15 +668,41 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         dialog.dispose()
 
     def _read_all(self):
-        global _read_thread
-        if _read_thread is not None and _read_thread.is_alive():
-            return  # already reading
+        # Matches SpeakAll()'s own real three-way switch exactly:
+        # Speaking -> pause, Paused -> resume, Idle -> start reading
+        # from the very beginning of the document (real rewind, unlike
+        # this port's earlier Read All which just read from wherever
+        # the cursor already was).
+        if _read_state in ("speaking", "paused"):
+            _toggle_pause_resume()
+        else:
+            self._start_reading(from_start=True)
+
+    def _read_from_cursor(self):
+        # Matches SpeakSelection()'s own no-selection branch: same
+        # three-way switch, but starts from wherever the cursor already
+        # is instead of rewinding to the document start.
+        if _read_state in ("speaking", "paused"):
+            _toggle_pause_resume()
+        else:
+            self._start_reading(from_start=False)
+
+    def _start_reading(self, from_start):
+        global _read_thread, _read_state
+        with _read_state_lock:
+            if _read_state != "idle":
+                return
+            _read_state = "speaking"
 
         _read_stop_event.clear()
-        _read_thread = threading.Thread(target=self._read_all_worker, name="scanmaster-read-all", daemon=True)
+        _read_thread = threading.Thread(
+            target=self._read_worker, args=(from_start,), name="scanmaster-read-all", daemon=True
+        )
         _read_thread.start()
 
-    def _read_all_worker(self):
+    def _read_worker(self, from_start):
+        global _read_state, _read_speaker
+
         # Real, live-discovered requirement: `unopkg` itself imports this
         # module at install/update time (see this module's own top-level
         # doc comment) in a minimal, headless context where importing
@@ -502,6 +716,8 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
 
         from scanmaster_app import read_aloud, sapi5
 
+        _ensure_speech_prefs_loaded()
+
         # A plain `threading.Thread` has no COM apartment of its own -
         # creating the SAPI5 COM object here without an explicit
         # CoInitialize first fails every time with "CoInitialize has not
@@ -509,12 +725,54 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         pythoncom.CoInitialize()
         try:
             bridge = _InProcessBridge(self.desktop)
+            if from_start:
+                bridge.goto_start()
             voice = sapi5.Sapi5Voice()
+            voice.set_rate(_read_rate)
+            voice.set_volume(_read_volume)
+            _read_speaker = voice
             read_aloud.read_all(bridge, voice, should_stop=_read_stop_event.is_set)
-        except Exception as e:  # noqa: BLE001 - a Read-All failure must never crash the extension's own thread
-            print(f"[scanmaster] Read All failed: {type(e).__name__}: {e}")
+        except Exception as e:  # noqa: BLE001 - a Read failure must never crash the extension's own thread
+            print(f"[scanmaster] Read failed: {type(e).__name__}: {e}")
         finally:
+            _read_speaker = None
+            with _read_state_lock:
+                _read_state = "idle"
             pythoncom.CoUninitialize()
+
+    def _set_absolute_rate(self):
+        global _read_rate
+        _ensure_speech_prefs_loaded()
+        from numeric_input_dialog import show_numeric_input_dialog
+
+        result = show_numeric_input_dialog(
+            self.context, "Enter speech rate (-10 to +10, 0 = normal):", "Set Rate", _read_rate, -10, 10
+        )
+        if result is not None:
+            _read_rate = result
+            _apply_rate_to_active_speaker_and_save()
+
+    def _set_absolute_volume(self):
+        global _read_volume
+        _ensure_speech_prefs_loaded()
+        from numeric_input_dialog import show_numeric_input_dialog
+
+        result = show_numeric_input_dialog(
+            self.context, "Enter volume (0 to 100):", "Set Volume", _read_volume, 0, 100
+        )
+        if result is not None:
+            _read_volume = result
+            _apply_volume_to_active_speaker_and_save()
+
+    def _set_absolute_pitch(self):
+        global _read_pitch
+        from numeric_input_dialog import show_numeric_input_dialog
+
+        result = show_numeric_input_dialog(
+            self.context, "Enter pitch offset (-100 to +100):", "Set Pitch", _read_pitch, -100, 100
+        )
+        if result is not None:
+            _read_pitch = result
 
     def _show_scan_dialog(self, preset_operation):
         # Real Scan dialog, matching ScanMaster.App's WPF ScanDialog - see

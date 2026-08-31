@@ -45,10 +45,164 @@
 					</node>
 					<node oor:name="M2" oor:op="replace">
 						<prop oor:name="Title">
-							<value xml:lang="en-US">Stop Reading</value>
+							<value xml:lang="en-US">Read from Cursor</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?read_from_cursor</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M3" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Pause / Resume</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_pause</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M4" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Stop</value>
 						</prop>
 						<prop oor:name="URL">
 							<value>service:org.scanmaster.bridge?stop_reading</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M5" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Increase Rate</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_rate_up</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M6" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Decrease Rate</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_rate_down</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M7" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Reset Rate</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_rate_reset</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M8" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Set Absolute Rate...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_rate_set</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M9" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Increase Volume</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_volume_up</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M10" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Decrease Volume</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_volume_down</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M11" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Reset Volume</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_volume_reset</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M12" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Set Absolute Volume...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_volume_set</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M13" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Increase Pitch</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_pitch_up</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M14" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Decrease Pitch</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_pitch_down</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M15" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Reset Pitch</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_pitch_reset</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M16" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Set Absolute Pitch...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_pitch_set</value>
 						</prop>
 						<prop oor:name="Target" oor:type="xs:string">
 							<value>_self</value>
