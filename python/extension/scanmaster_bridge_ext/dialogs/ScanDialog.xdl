@@ -3,6 +3,19 @@
 <dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="ScanDialog" dlg:left="100" dlg:top="50" dlg:width="330" dlg:height="330" dlg:closeable="true" dlg:moveable="true" dlg:title="Scan Document">
   <dlg:bulletinboard>
 
+    <!-- Real, live-discovered UNO bug this file works around: the
+         dialog MODEL flattens every control - including titledbox
+         children - into ONE shared tab-index namespace (confirmed via
+         Model.getElementNames() enumeration, not assumed). Each
+         titledbox's children CANNOT restart their own tab-index at 0;
+         every tab-index value below is globally unique across the
+         whole dialog, in the intended visual/logical order: Operation,
+         Scanner group, Resolution, Colour, Scan mode, Insert position,
+         OCR group, AI group, Destination, Background, preview pane,
+         then the button bar last - matching the C# original's real
+         field order (buttons visually last, not the XAML's own
+         declaration-order-first quirk). -->
+
     <dlg:text dlg:id="OperationLabel" dlg:tab-index="0" dlg:left="8" dlg:top="6" dlg:width="90" dlg:height="10" dlg:value="Operation:"/>
     <dlg:menulist dlg:id="OperationCombo" dlg:tab-index="1" dlg:left="100" dlg:top="4" dlg:width="140" dlg:height="14">
       <dlg:menupopup>
@@ -15,26 +28,26 @@
     <dlg:titledbox dlg:id="ScannerGroup" dlg:tab-index="2" dlg:left="6" dlg:top="22" dlg:width="234" dlg:height="72">
       <dlg:title dlg:value="Scanner"/>
       <dlg:bulletinboard>
-        <dlg:text dlg:id="DriverLabel" dlg:tab-index="0" dlg:left="6" dlg:top="10" dlg:width="80" dlg:height="10" dlg:value="Driver:"/>
-        <dlg:menulist dlg:id="DriverCombo" dlg:tab-index="1" dlg:left="6" dlg:top="20" dlg:width="220" dlg:height="14">
+        <dlg:text dlg:id="DriverLabel" dlg:tab-index="3" dlg:left="6" dlg:top="10" dlg:width="80" dlg:height="10" dlg:value="Driver:"/>
+        <dlg:menulist dlg:id="DriverCombo" dlg:tab-index="4" dlg:left="6" dlg:top="20" dlg:width="220" dlg:height="14">
           <dlg:menupopup>
             <dlg:menuitem dlg:value="WIA (recommended)"/>
             <dlg:menuitem dlg:value="eSCL (network scanners)"/>
             <dlg:menuitem dlg:value="TWAIN"/>
           </dlg:menupopup>
         </dlg:menulist>
-        <dlg:text dlg:id="DeviceLabel" dlg:tab-index="2" dlg:left="6" dlg:top="36" dlg:width="80" dlg:height="10" dlg:value="Device:"/>
-        <dlg:menulist dlg:id="DeviceCombo" dlg:tab-index="3" dlg:left="6" dlg:top="46" dlg:width="220" dlg:height="14"/>
-        <dlg:button dlg:id="RefreshBtn" dlg:tab-index="4" dlg:left="6" dlg:top="62" dlg:width="70" dlg:height="14" dlg:value="Refresh"/>
-        <dlg:button dlg:id="TestBtn" dlg:tab-index="5" dlg:left="80" dlg:top="62" dlg:width="100" dlg:height="14" dlg:value="Test Connection"/>
+        <dlg:text dlg:id="DeviceLabel" dlg:tab-index="5" dlg:left="6" dlg:top="36" dlg:width="80" dlg:height="10" dlg:value="Device:"/>
+        <dlg:menulist dlg:id="DeviceCombo" dlg:tab-index="6" dlg:left="6" dlg:top="46" dlg:width="220" dlg:height="14"/>
+        <dlg:button dlg:id="RefreshBtn" dlg:tab-index="7" dlg:left="6" dlg:top="62" dlg:width="70" dlg:height="14" dlg:value="Refresh"/>
+        <dlg:button dlg:id="TestBtn" dlg:tab-index="8" dlg:left="80" dlg:top="62" dlg:width="100" dlg:height="14" dlg:value="Test Connection"/>
       </dlg:bulletinboard>
     </dlg:titledbox>
 
-    <dlg:text dlg:id="ResolutionLabel" dlg:tab-index="3" dlg:left="8" dlg:top="98" dlg:width="90" dlg:height="10" dlg:value="Resolution:"/>
-    <dlg:menulist dlg:id="DpiCombo" dlg:tab-index="4" dlg:left="100" dlg:top="96" dlg:width="140" dlg:height="14"/>
+    <dlg:text dlg:id="ResolutionLabel" dlg:tab-index="9" dlg:left="8" dlg:top="98" dlg:width="90" dlg:height="10" dlg:value="Resolution:"/>
+    <dlg:menulist dlg:id="DpiCombo" dlg:tab-index="10" dlg:left="100" dlg:top="96" dlg:width="140" dlg:height="14"/>
 
-    <dlg:text dlg:id="ColourLabel" dlg:tab-index="5" dlg:left="8" dlg:top="116" dlg:width="90" dlg:height="10" dlg:value="Colour mode:"/>
-    <dlg:menulist dlg:id="ColourCombo" dlg:tab-index="6" dlg:left="100" dlg:top="114" dlg:width="140" dlg:height="14">
+    <dlg:text dlg:id="ColourLabel" dlg:tab-index="11" dlg:left="8" dlg:top="116" dlg:width="90" dlg:height="10" dlg:value="Colour mode:"/>
+    <dlg:menulist dlg:id="ColourCombo" dlg:tab-index="12" dlg:left="100" dlg:top="114" dlg:width="140" dlg:height="14">
       <dlg:menupopup>
         <dlg:menuitem dlg:value="Colour"/>
         <dlg:menuitem dlg:value="Grayscale"/>
@@ -42,8 +55,8 @@
       </dlg:menupopup>
     </dlg:menulist>
 
-    <dlg:text dlg:id="ScanModeLabel" dlg:tab-index="7" dlg:left="8" dlg:top="134" dlg:width="90" dlg:height="10" dlg:value="Scan mode:"/>
-    <dlg:menulist dlg:id="ScanModeCombo" dlg:tab-index="8" dlg:left="100" dlg:top="132" dlg:width="140" dlg:height="14">
+    <dlg:text dlg:id="ScanModeLabel" dlg:tab-index="13" dlg:left="8" dlg:top="134" dlg:width="90" dlg:height="10" dlg:value="Scan mode:"/>
+    <dlg:menulist dlg:id="ScanModeCombo" dlg:tab-index="14" dlg:left="100" dlg:top="132" dlg:width="140" dlg:height="14">
       <dlg:menupopup>
         <dlg:menuitem dlg:value="Single Page"/>
         <dlg:menuitem dlg:value="ADF Multi-Page"/>
@@ -51,11 +64,11 @@
         <dlg:menuitem dlg:value="Timed (countdown)"/>
       </dlg:menupopup>
     </dlg:menulist>
-    <dlg:text dlg:id="TimedLabel" dlg:tab-index="9" dlg:left="100" dlg:top="150" dlg:width="90" dlg:height="10" dlg:value="Countdown seconds:"/>
-    <dlg:numericfield dlg:id="TimedSeconds" dlg:tab-index="10" dlg:left="192" dlg:top="148" dlg:width="40" dlg:height="14" dlg:value="10" dlg:decimal-accuracy="0" dlg:value-min="1"/>
+    <dlg:text dlg:id="TimedLabel" dlg:tab-index="15" dlg:left="100" dlg:top="150" dlg:width="90" dlg:height="10" dlg:value="Countdown seconds:"/>
+    <dlg:numericfield dlg:id="TimedSeconds" dlg:tab-index="16" dlg:left="192" dlg:top="148" dlg:width="40" dlg:height="14" dlg:value="10" dlg:decimal-accuracy="0" dlg:value-min="1"/>
 
-    <dlg:text dlg:id="InsertLabel" dlg:tab-index="11" dlg:left="8" dlg:top="166" dlg:width="90" dlg:height="10" dlg:value="Insert position:"/>
-    <dlg:menulist dlg:id="InsertCombo" dlg:tab-index="12" dlg:left="100" dlg:top="164" dlg:width="140" dlg:height="14">
+    <dlg:text dlg:id="InsertLabel" dlg:tab-index="17" dlg:left="8" dlg:top="166" dlg:width="90" dlg:height="10" dlg:value="Insert position:"/>
+    <dlg:menulist dlg:id="InsertCombo" dlg:tab-index="18" dlg:left="100" dlg:top="164" dlg:width="140" dlg:height="14">
       <dlg:menupopup>
         <dlg:menuitem dlg:value="After current page"/>
         <dlg:menuitem dlg:value="Before current page"/>
@@ -64,11 +77,11 @@
       </dlg:menupopup>
     </dlg:menulist>
 
-    <dlg:titledbox dlg:id="OcrGroup" dlg:tab-index="13" dlg:left="6" dlg:top="182" dlg:width="234" dlg:height="60">
+    <dlg:titledbox dlg:id="OcrGroup" dlg:tab-index="19" dlg:left="6" dlg:top="182" dlg:width="234" dlg:height="60">
       <dlg:title dlg:value="OCR"/>
       <dlg:bulletinboard>
-        <dlg:text dlg:id="OcrEngineLabel" dlg:tab-index="0" dlg:left="6" dlg:top="10" dlg:width="80" dlg:height="10" dlg:value="Engine:"/>
-        <dlg:menulist dlg:id="OcrEngineCombo" dlg:tab-index="1" dlg:left="6" dlg:top="20" dlg:width="220" dlg:height="14">
+        <dlg:text dlg:id="OcrEngineLabel" dlg:tab-index="20" dlg:left="6" dlg:top="10" dlg:width="80" dlg:height="10" dlg:value="Engine:"/>
+        <dlg:menulist dlg:id="OcrEngineCombo" dlg:tab-index="21" dlg:left="6" dlg:top="20" dlg:width="220" dlg:height="14">
           <dlg:menupopup>
             <dlg:menuitem dlg:value="Windows OCR (built-in)"/>
             <dlg:menuitem dlg:value="Tesseract"/>
@@ -77,41 +90,41 @@
             <dlg:menuitem dlg:value="Mathpix (cloud) - not yet available"/>
           </dlg:menupopup>
         </dlg:menulist>
-        <dlg:text dlg:id="OcrLangLabel" dlg:tab-index="2" dlg:left="6" dlg:top="36" dlg:width="80" dlg:height="10" dlg:value="Language:"/>
-        <dlg:combobox dlg:id="OcrLangCombo" dlg:tab-index="3" dlg:left="6" dlg:top="46" dlg:width="100" dlg:height="14"/>
+        <dlg:text dlg:id="OcrLangLabel" dlg:tab-index="22" dlg:left="6" dlg:top="36" dlg:width="80" dlg:height="10" dlg:value="Language:"/>
+        <dlg:combobox dlg:id="OcrLangCombo" dlg:tab-index="23" dlg:left="6" dlg:top="46" dlg:width="100" dlg:height="14"/>
       </dlg:bulletinboard>
     </dlg:titledbox>
 
-    <dlg:titledbox dlg:id="AiGroup" dlg:tab-index="14" dlg:left="6" dlg:top="244" dlg:width="234" dlg:height="60">
+    <dlg:titledbox dlg:id="AiGroup" dlg:tab-index="24" dlg:left="6" dlg:top="244" dlg:width="234" dlg:height="60">
       <dlg:title dlg:value="AI assistance"/>
       <dlg:bulletinboard>
-        <dlg:checkbox dlg:id="AiProofreadCheck" dlg:tab-index="0" dlg:left="6" dlg:top="10" dlg:width="220" dlg:height="10" dlg:value="Proofread with AI"/>
-        <dlg:checkbox dlg:id="AiLayoutCheck" dlg:tab-index="1" dlg:left="6" dlg:top="22" dlg:width="220" dlg:height="10" dlg:value="Preserve exact layout"/>
-        <dlg:checkbox dlg:id="AiDescribeCheck" dlg:tab-index="2" dlg:left="6" dlg:top="34" dlg:width="220" dlg:height="10" dlg:value="Describe embedded images"/>
-        <dlg:text dlg:id="AiHint" dlg:tab-index="3" dlg:left="6" dlg:top="46" dlg:width="220" dlg:height="10" dlg:value="Not yet available in this build."/>
+        <dlg:checkbox dlg:id="AiProofreadCheck" dlg:tab-index="25" dlg:left="6" dlg:top="10" dlg:width="220" dlg:height="10" dlg:value="Proofread with AI"/>
+        <dlg:checkbox dlg:id="AiLayoutCheck" dlg:tab-index="26" dlg:left="6" dlg:top="22" dlg:width="220" dlg:height="10" dlg:value="Preserve exact layout"/>
+        <dlg:checkbox dlg:id="AiDescribeCheck" dlg:tab-index="27" dlg:left="6" dlg:top="34" dlg:width="220" dlg:height="10" dlg:value="Describe embedded images"/>
+        <dlg:text dlg:id="AiHint" dlg:tab-index="28" dlg:left="6" dlg:top="46" dlg:width="220" dlg:height="10" dlg:value="Not yet available in this build."/>
       </dlg:bulletinboard>
     </dlg:titledbox>
 
-    <dlg:text dlg:id="DestLabel" dlg:tab-index="15" dlg:left="8" dlg:top="308" dlg:width="90" dlg:height="10" dlg:value="Destination:"/>
-    <dlg:menulist dlg:id="DestCombo" dlg:tab-index="16" dlg:left="100" dlg:top="306" dlg:width="140" dlg:height="14">
+    <dlg:text dlg:id="DestLabel" dlg:tab-index="29" dlg:left="8" dlg:top="308" dlg:width="90" dlg:height="10" dlg:value="Destination:"/>
+    <dlg:menulist dlg:id="DestCombo" dlg:tab-index="30" dlg:left="100" dlg:top="306" dlg:width="140" dlg:height="14">
       <dlg:menupopup>
         <dlg:menuitem dlg:value="Current document"/>
         <dlg:menuitem dlg:value="New document"/>
       </dlg:menupopup>
     </dlg:menulist>
 
-    <dlg:checkbox dlg:id="BackgroundCheck" dlg:tab-index="17" dlg:left="8" dlg:top="324" dlg:width="220" dlg:height="10" dlg:value="Scan in background (non-blocking)"/>
+    <dlg:checkbox dlg:id="BackgroundCheck" dlg:tab-index="31" dlg:left="8" dlg:top="324" dlg:width="220" dlg:height="10" dlg:value="Scan in background (non-blocking)"/>
 
-    <dlg:img dlg:id="PreviewImage" dlg:tab-index="18" dlg:left="246" dlg:top="22" dlg:width="78" dlg:height="282" dlg:scale-image="true"/>
-    <dlg:text dlg:id="PageCountLabel" dlg:tab-index="19" dlg:left="246" dlg:top="306" dlg:width="78" dlg:height="10" dlg:value="" dlg:align="center"/>
+    <dlg:img dlg:id="PreviewImage" dlg:tab-index="32" dlg:left="246" dlg:top="22" dlg:width="78" dlg:height="282" dlg:scale-image="true"/>
+    <dlg:text dlg:id="PageCountLabel" dlg:tab-index="33" dlg:left="246" dlg:top="306" dlg:width="78" dlg:height="10" dlg:value="" dlg:align="center"/>
 
-    <dlg:progressmeter dlg:id="ProgressBar" dlg:tab-index="20" dlg:left="8" dlg:top="340" dlg:width="316" dlg:height="8"/>
-    <dlg:text dlg:id="StatusLabel" dlg:tab-index="21" dlg:left="8" dlg:top="350" dlg:width="316" dlg:height="20" dlg:value="Ready." dlg:multiline="true"/>
+    <dlg:progressmeter dlg:id="ProgressBar" dlg:tab-index="34" dlg:left="8" dlg:top="340" dlg:width="316" dlg:height="8"/>
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="35" dlg:left="8" dlg:top="350" dlg:width="316" dlg:height="20" dlg:value="Ready." dlg:multiline="true"/>
 
-    <dlg:button dlg:id="ScanBtn" dlg:tab-index="22" dlg:left="8" dlg:top="372" dlg:width="70" dlg:height="16" dlg:value="Scan" dlg:default="true"/>
-    <dlg:button dlg:id="ScanNextBtn" dlg:tab-index="23" dlg:left="82" dlg:top="372" dlg:width="100" dlg:height="16" dlg:value="Scan Next Page"/>
-    <dlg:button dlg:id="DoneBtn" dlg:tab-index="24" dlg:left="186" dlg:top="372" dlg:width="60" dlg:height="16" dlg:value="Done"/>
-    <dlg:button dlg:id="CancelBtn" dlg:tab-index="25" dlg:left="254" dlg:top="372" dlg:width="70" dlg:height="16" dlg:value="Cancel"/>
+    <dlg:button dlg:id="ScanBtn" dlg:tab-index="36" dlg:left="8" dlg:top="372" dlg:width="70" dlg:height="16" dlg:value="Scan" dlg:default="true"/>
+    <dlg:button dlg:id="ScanNextBtn" dlg:tab-index="37" dlg:left="82" dlg:top="372" dlg:width="100" dlg:height="16" dlg:value="Scan Next Page"/>
+    <dlg:button dlg:id="DoneBtn" dlg:tab-index="38" dlg:left="186" dlg:top="372" dlg:width="60" dlg:height="16" dlg:value="Done"/>
+    <dlg:button dlg:id="CancelBtn" dlg:tab-index="39" dlg:left="254" dlg:top="372" dlg:width="70" dlg:height="16" dlg:value="Cancel"/>
 
   </dlg:bulletinboard>
 </dlg:window>
