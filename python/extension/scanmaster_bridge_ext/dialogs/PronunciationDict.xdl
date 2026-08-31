@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="PronunciationDictDialog" dlg:left="100" dlg:top="50" dlg:width="280" dlg:height="230" dlg:closeable="true" dlg:moveable="true" dlg:title="Pronunciation Dictionary">
+  <dlg:bulletinboard>
+
+    <dlg:text dlg:id="ScopeLabel" dlg:tab-index="0" dlg:left="6" dlg:top="6" dlg:width="50" dlg:height="10" dlg:value="Scope:"/>
+    <dlg:menulist dlg:id="ScopeCombo" dlg:tab-index="1" dlg:left="58" dlg:top="4" dlg:width="216" dlg:height="14">
+      <dlg:menupopup>
+        <dlg:menuitem dlg:value="global"/>
+        <dlg:menuitem dlg:value="engine:SAPI5"/>
+        <dlg:menuitem dlg:value="language:en-US"/>
+        <dlg:menuitem dlg:value="language:en-GB"/>
+        <dlg:menuitem dlg:value="language:af-ZA"/>
+        <dlg:menuitem dlg:value="language:fr-FR"/>
+        <dlg:menuitem dlg:value="language:de-DE"/>
+      </dlg:menupopup>
+    </dlg:menulist>
+
+    <dlg:menulist dlg:id="EntryList" dlg:tab-index="2" dlg:left="6" dlg:top="22" dlg:width="268" dlg:height="130" dlg:linecount="9"/>
+
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="3" dlg:left="6" dlg:top="156" dlg:width="268" dlg:height="20" dlg:value="" dlg:multiline="true"/>
+
+    <dlg:button dlg:id="AddBtn" dlg:tab-index="4" dlg:left="6" dlg:top="180" dlg:width="70" dlg:height="16" dlg:value="Add..."/>
+    <dlg:button dlg:id="EditBtn" dlg:tab-index="5" dlg:left="80" dlg:top="180" dlg:width="70" dlg:height="16" dlg:value="Revise..."/>
+    <dlg:button dlg:id="DeleteBtn" dlg:tab-index="6" dlg:left="154" dlg:top="180" dlg:width="70" dlg:height="16" dlg:value="Delete"/>
+    <dlg:button dlg:id="CloseBtn" dlg:tab-index="7" dlg:left="204" dlg:top="204" dlg:width="70" dlg:height="16" dlg:value="Close" dlg:default="true"/>
+
+  </dlg:bulletinboard>
+</dlg:window>

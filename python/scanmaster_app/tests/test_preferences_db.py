@@ -1,6 +1,6 @@
 import pytest
 
-from scanmaster_app.preferences_db import PreferencesDb, SpeechProfile, _ENCRYPTED_PREFIX
+from scanmaster_app.preferences_db import PreferencesDb, PronunciationEntry, SpeechProfile, _ENCRYPTED_PREFIX
 
 
 def test_settings_round_trip_through_real_dpapi_encryption():
@@ -104,3 +104,40 @@ def test_speech_profile_output_device_and_pan_persist():
     saved = db.get_speech_profiles()[0]
     assert saved.output_device_id == "Speakers"
     assert saved.pan == 0.5
+
+
+def test_pronunciation_entries_round_trip():
+    db = PreferencesDb.open_in_memory()
+    assert db.get_pronunciation_entries("global") == []
+    db.upsert_pronunciation("global", "SQLite", "ES-Q-L-lite")
+    entries = db.get_pronunciation_entries("global")
+    assert len(entries) == 1
+    assert entries[0].word == "SQLite"
+    assert entries[0].phoneme == "ES-Q-L-lite"
+    assert entries[0].scope == "global"
+
+
+def test_pronunciation_entries_are_scoped_independently():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_pronunciation("global", "Word", "global-pron")
+    db.upsert_pronunciation("language:en-GB", "Word", "gb-pron")
+    assert db.get_pronunciation_entries("global")[0].phoneme == "global-pron"
+    assert db.get_pronunciation_entries("language:en-GB")[0].phoneme == "gb-pron"
+    assert db.get_pronunciation_entries("language:fr-FR") == []
+
+
+def test_upsert_pronunciation_by_scope_and_word_overwrites_not_duplicates():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_pronunciation("global", "Word", "first")
+    db.upsert_pronunciation("global", "Word", "second")
+    entries = db.get_pronunciation_entries("global")
+    assert len(entries) == 1
+    assert entries[0].phoneme == "second"
+
+
+def test_delete_pronunciation_removes_it():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_pronunciation("global", "Word", "pron")
+    entry_id = db.get_pronunciation_entries("global")[0].id
+    db.delete_pronunciation(entry_id)
+    assert db.get_pronunciation_entries("global") == []

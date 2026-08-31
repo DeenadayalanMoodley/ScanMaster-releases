@@ -123,6 +123,7 @@ class SpeechSettingsController:
         self._c("SaveProfileBtn").addActionListener(_ActionListener(self._on_save_profile_click))
         self._c("DeleteProfileBtn").addActionListener(_ActionListener(self._on_delete_profile_click))
         self._c("TestBtn").addActionListener(_ActionListener(self._on_test_click))
+        self._c("PronunciationBtn").addActionListener(_ActionListener(self._on_pronunciation_click))
         self._c("SaveBtn").addActionListener(_ActionListener(self._on_save_click))
         self._c("CancelBtn").addActionListener(_ActionListener(self._on_cancel_click))
 
@@ -291,7 +292,9 @@ class SpeechSettingsController:
             # Matches DeleteProfile_Click's own real protection exactly.
             self._set_status("The Default profile cannot be deleted.")
             return
-        if not self._confirm(f"Delete profile \"{p.name}\"?", "Delete Profile"):
+        from dialog_helpers import confirm
+
+        if not confirm(self.context, self.dialog, f"Delete profile \"{p.name}\"?", "Delete Profile"):
             return
         db = _open_prefs_db()
         try:
@@ -300,26 +303,6 @@ class SpeechSettingsController:
             db.close()
         self._refresh_profile_combo()
         self._set_status(f"Deleted profile '{p.name}'.")
-
-    def _confirm(self, message, title):
-        """Real native Yes/No confirmation, direct equivalent of
-        DeleteProfile_Click's own `MessageBox.Show(..., YesNo, Question)`
-        - live-verified via `com.sun.star.awt.Toolkit.createMessageBox`
-        against this dialog's own peer (confirmed real: a genuine native
-        message box is created and disposed cleanly). Previously skipped
-        as a flagged simplification since this codebase hadn't used
-        UNO's message-box API before; now proven, so real confirmation
-        replaces the earlier "delete immediately" behavior."""
-        from com.sun.star.awt.MessageBoxButtons import BUTTONS_YES_NO
-        from com.sun.star.awt.MessageBoxResults import YES
-        from com.sun.star.awt.MessageBoxType import QUERYBOX
-
-        toolkit = self.context.ServiceManager.createInstanceWithContext("com.sun.star.awt.Toolkit", self.context)
-        box = toolkit.createMessageBox(self.dialog.getPeer(), QUERYBOX, BUTTONS_YES_NO, title, message)
-        try:
-            return box.execute() == YES
-        finally:
-            box.dispose()
 
     def _sync_flat_prefs_from_profile(self, p):
         """Direct port of SyncLegacyPrefsToActiveProfile - mirrors a
@@ -442,6 +425,11 @@ class SpeechSettingsController:
 
     def _on_cancel_click(self):
         self.dialog.endExecute()
+
+    def _on_pronunciation_click(self):
+        import pronunciation_dialog
+
+        pronunciation_dialog.show_pronunciation_dict_dialog(self.context)
 
     def _set_status(self, text):
         self._c("StatusLabel").getModel().Label = text

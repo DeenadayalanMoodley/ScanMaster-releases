@@ -53,6 +53,20 @@ class SpeechProfile:
     effects_json: Optional[str] = None
 
 
+@dataclass
+class PronunciationEntry:
+    """Direct port of `PreferencesDb.cs`'s own `PronunciationEntry`
+    record. `scope` is a free-form string matching one of
+    SpeechSettingsDialog.xaml.cs's own real ScopeCombo values exactly
+    ("global", "engine:SAPI5", "language:en-US", etc.) - not an enum,
+    since the C# original itself never enforces one either."""
+
+    id: int
+    scope: str
+    word: str
+    phoneme: str
+
+
 class PreferencesDb:
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
@@ -89,6 +103,13 @@ class PreferencesDb:
                 output_device_id  TEXT,
                 pan               REAL,
                 effects           TEXT
+            );
+            CREATE TABLE IF NOT EXISTS pronunciation_dict (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope   TEXT NOT NULL,
+                word    TEXT NOT NULL,
+                replace TEXT,
+                UNIQUE(scope, word)
             );
             """
         )
@@ -201,6 +222,37 @@ class PreferencesDb:
 
     def delete_speech_profile(self, profile_id: int) -> None:
         self._conn.execute("DELETE FROM speech_profiles WHERE id = ?", (profile_id,))
+        self._conn.commit()
+
+    # ── Pronunciation dictionary ────────────────────────────────────
+    # Direct port of PreferencesDb.cs's own GetPronunciationEntries/
+    # UpsertPronunciation/DeletePronunciation. Real, honest finding from
+    # reading the C# speech engine pipeline directly (SpeechEngines.cs,
+    # ISpeechEngine.cs, and every concrete engine): these entries are
+    # NEVER actually applied anywhere during real synthesis - the whole
+    # feature is CRUD-only in the C# original itself, not something this
+    # port narrowed. Replicated faithfully, not silently "completed"
+    # with invented phoneme-injection this port's own reference never
+    # does either.
+
+    def get_pronunciation_entries(self, scope: str) -> List[PronunciationEntry]:
+        rows = self._conn.execute(
+            "SELECT id, word, replace FROM pronunciation_dict WHERE scope = ? ORDER BY word", (scope,)
+        ).fetchall()
+        return [PronunciationEntry(id=r[0], scope=scope, word=r[1], phoneme=r[2] or "") for r in rows]
+
+    def upsert_pronunciation(self, scope: str, word: str, phoneme: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO pronunciation_dict (scope, word, replace) VALUES (?, ?, ?)
+            ON CONFLICT(scope, word) DO UPDATE SET replace=excluded.replace
+            """,
+            (scope, word, phoneme),
+        )
+        self._conn.commit()
+
+    def delete_pronunciation(self, entry_id: int) -> None:
+        self._conn.execute("DELETE FROM pronunciation_dict WHERE id = ?", (entry_id,))
         self._conn.commit()
 
 
