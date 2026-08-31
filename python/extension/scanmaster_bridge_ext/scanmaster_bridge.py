@@ -458,8 +458,13 @@ _read_speaker = None  # the active Speaker while state != "idle" - shared so Pau
                        # between-paragraphs stop-event design as the authoritative mechanism instead.
 
 # SAPI scale -10..+10, 0 = normal; persisted as prefs.speech_rate, matching the C# original.
-_read_rate = None  # loaded lazily from PreferencesDb on first use; None means "not loaded yet"
+_read_rate = 0
 _read_volume = 100  # 0..100; persisted as prefs.speech_volume, matching the C# original.
+_read_voice_id = None  # real SAPI5 voice TOKEN ID (never a display name - see sapi5.py's own
+                        # doc comment for the real regression this guards against), persisted as
+                        # prefs.speech_voice_id; None means "use SAPI5's own current default voice".
+_speech_prefs_loaded = False  # separate from the values above since None is itself a real,
+                               # meaningful value for _read_voice_id ("no voice saved").
 # -100..+100; matches MainWindow.xaml.cs's own _speechPitch field exactly, including its real
 # behavior: reading that source shows AdjustSpeechPitch/ResetSpeechPitch/SetAbsoluteSpeechPitch
 # only ever update this tracked value and a status-bar string - it is NEVER applied to the
@@ -471,7 +476,7 @@ _read_pitch = 0
 
 
 def _load_speech_prefs():
-    global _read_rate, _read_volume
+    global _read_rate, _read_volume, _read_voice_id, _speech_prefs_loaded
     try:
         from scanmaster_app.app_paths import AppPaths
         from scanmaster_app.preferences_db import PreferencesDb
@@ -480,10 +485,14 @@ def _load_speech_prefs():
         try:
             _read_rate = db.get_setting_int("prefs.speech_rate", 0)
             _read_volume = db.get_setting_int("prefs.speech_volume", 100)
+            _read_voice_id = db.get_setting("prefs.speech_voice_id")
         finally:
             db.close()
     except Exception:  # noqa: BLE001 - a broken/missing prefs DB must never block the Speech menu
         _read_rate = 0
+        _read_volume = 100
+        _read_voice_id = None
+    _speech_prefs_loaded = True
 
 
 def _save_speech_pref(key, value):
@@ -493,7 +502,7 @@ def _save_speech_pref(key, value):
 
         db = PreferencesDb.open(AppPaths.resolve().preferences_db_path())
         try:
-            db.set_setting_int(key, value)
+            db.set_setting(key, str(value))
         finally:
             db.close()
     except Exception:  # noqa: BLE001 - persistence failing must never block adjusting speech live
@@ -501,7 +510,7 @@ def _save_speech_pref(key, value):
 
 
 def _ensure_speech_prefs_loaded():
-    if _read_rate is None:
+    if not _speech_prefs_loaded:
         _load_speech_prefs()
 
 
@@ -688,6 +697,8 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             _reset_pitch()
         elif args == "speech_pitch_set":
             self._set_absolute_pitch()
+        elif args == "speech_settings":
+            self._show_speech_settings_dialog()
         elif args == "scan_only":
             self._show_scan_dialog("scan")
         elif args == "scan_and_recognize":
@@ -773,6 +784,14 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             if from_start:
                 bridge.goto_start()
             voice = sapi5.Sapi5Voice()
+            if _read_voice_id:
+                try:
+                    voice.set_voice_by_id(_read_voice_id)
+                except ValueError:
+                    # The saved voice was uninstalled/removed since it was
+                    # picked in Speech Settings - fall back to SAPI5's own
+                    # current default rather than failing Read All outright.
+                    pass
             voice.set_rate(_read_rate)
             voice.set_volume(_read_volume)
             _read_speaker = voice
@@ -851,6 +870,12 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         import scan_settings_dialog
 
         scan_settings_dialog.show_scan_settings_dialog(self.context)
+
+    def _show_speech_settings_dialog(self):
+        _ensure_pywin32_importable()
+        import speech_settings_dialog
+
+        speech_settings_dialog.show_speech_settings_dialog(self.context)
 
     def _scanner_diagnostics(self):
         threading.Thread(target=self._scanner_diagnostics_worker, name="scanmaster-scan-diagnostics", daemon=True).start()

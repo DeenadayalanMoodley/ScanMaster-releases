@@ -208,6 +208,17 @@
 							<value>_self</value>
 						</prop>
 					</node>
+					<node oor:name="M17" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Speech Settings...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?speech_settings</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
 				</node>
 			</node>
 			<node oor:name="org.scanmaster.bridge.scan.menubar" oor:op="replace">

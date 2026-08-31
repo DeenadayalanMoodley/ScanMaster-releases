@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="SpeechSettingsDialog" dlg:left="100" dlg:top="50" dlg:width="280" dlg:height="230" dlg:closeable="true" dlg:moveable="true" dlg:title="Speech Settings">
+  <dlg:bulletinboard>
+
+    <dlg:text dlg:id="VoiceLabel" dlg:tab-index="0" dlg:left="6" dlg:top="6" dlg:width="100" dlg:height="10" dlg:value="Voice:"/>
+    <dlg:menulist dlg:id="VoiceList" dlg:tab-index="1" dlg:left="6" dlg:top="18" dlg:width="268" dlg:height="110" dlg:linecount="8"/>
+
+    <dlg:text dlg:id="RateLabel" dlg:tab-index="2" dlg:left="6" dlg:top="134" dlg:width="90" dlg:height="10" dlg:value="Rate (-10 to +10):"/>
+    <dlg:numericfield dlg:id="RateField" dlg:tab-index="3" dlg:left="100" dlg:top="132" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="-10" dlg:value-max="10"/>
+
+    <dlg:text dlg:id="VolumeLabel" dlg:tab-index="4" dlg:left="6" dlg:top="152" dlg:width="90" dlg:height="10" dlg:value="Volume (0 to 100):"/>
+    <dlg:numericfield dlg:id="VolumeField" dlg:tab-index="5" dlg:left="100" dlg:top="150" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="0" dlg:value-max="100"/>
+
+    <dlg:button dlg:id="TestBtn" dlg:tab-index="6" dlg:left="6" dlg:top="172" dlg:width="90" dlg:height="16" dlg:value="Test Voice"/>
+
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="7" dlg:left="6" dlg:top="192" dlg:width="268" dlg:height="10" dlg:value=""/>
+
+    <dlg:button dlg:id="SaveBtn" dlg:tab-index="8" dlg:left="122" dlg:top="204" dlg:width="70" dlg:height="16" dlg:value="Save" dlg:default="true"/>
+    <dlg:button dlg:id="CancelBtn" dlg:tab-index="9" dlg:left="198" dlg:top="204" dlg:width="76" dlg:height="16" dlg:value="Cancel"/>
+
+  </dlg:bulletinboard>
+</dlg:window>

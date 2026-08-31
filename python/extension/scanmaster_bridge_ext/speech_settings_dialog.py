@@ -1,0 +1,181 @@
+# Speech Settings dialog - real first slice of SpeechSettingsDialog.xaml/
+# .xaml.cs: voice selection, default Rate/Volume, and a Test Voice
+# button. Backed by PreferencesDb under the same prefs.speech_rate/
+# prefs.speech_volume keys the Speech menu's own Increase/Decrease/Reset
+# commands already use (scanmaster_bridge.py), plus a new
+# prefs.speech_voice_id key. scanmaster_bridge.py's own Read All/Read
+# from Cursor worker now applies the saved voice ID when starting a new
+# reading session, so this dialog is load-bearing, not inert.
+#
+# Honest, deliberate scope cut vs. the C# original, flagged not hidden:
+# the real dialog has 3 tabs (Voice/Pronunciation/Document Elements)
+# plus named-profile management, and most of what it configures has no
+# Python port anywhere in this codebase yet - audio output device
+# selection (AudioOutputManager.cs), 8 audio effects with presets
+# (VoiceEffects.cs/EffectPresetResolver.cs), chunk granularity, a
+# custom pronunciation dictionary, and per-paragraph-style voice
+# overrides (the Document Elements tab). This slice covers only Voice/
+# Rate/Volume/Test, per explicit user scoping.
+#
+# Also scoped to SAPI5 voices only, not the neural engines (Kokoro/
+# Piper/Supertonic) - a real, deliberate choice, not an oversight:
+# reading kokoro_tts.py/piper_tts.py/supertonic_tts.py directly shows
+# none of them expose pause()/resume()/set_rate()/set_volume() at all
+# (only speak_blocking()/stop()) - only Sapi5Voice has the full feature
+# set this dialog and the Speech menu's Rate/Volume/Pause/Resume
+# commands actually need. Selecting a neural engine as the active voice
+# is a separate, larger integration (graceful degradation of Pause/
+# Resume/Rate/Volume for engines that don't support them) left for a
+# follow-up rather than half-wired here.
+
+import threading
+
+import unohelper
+from com.sun.star.awt import XActionListener
+
+
+class _ActionListener(unohelper.Base, XActionListener):
+    def __init__(self, callback):
+        self._callback = callback
+
+    def actionPerformed(self, event):  # noqa: N802
+        self._callback()
+
+    def disposing(self, event):  # noqa: N802
+        pass
+
+
+def _open_prefs_db():
+    from scanmaster_app.app_paths import AppPaths
+    from scanmaster_app.preferences_db import PreferencesDb
+
+    return PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+
+
+class SpeechSettingsController:
+    def __init__(self, context):
+        self.context = context
+        self.dialog = None
+        self._voices = []  # List[sapi5.VoiceInfo] - matches VoiceList row order
+
+    def _c(self, name):
+        return self.dialog.getControl(name)
+
+    def show(self):
+        dialog_provider = self.context.ServiceManager.createInstanceWithContext(
+            "com.sun.star.awt.DialogProvider2", self.context
+        )
+        self.dialog = dialog_provider.createDialog(
+            "vnd.sun.star.extension://org.scanmaster.bridge/dialogs/SpeechSettings.xdl"
+        )
+        self._wire_events()
+        self._on_loaded()
+        self.dialog.execute()
+        self.dialog.dispose()
+
+    def _wire_events(self):
+        self._c("TestBtn").addActionListener(_ActionListener(self._on_test_click))
+        self._c("SaveBtn").addActionListener(_ActionListener(self._on_save_click))
+        self._c("CancelBtn").addActionListener(_ActionListener(self._on_cancel_click))
+
+    def _on_loaded(self):
+        from scanmaster_app import sapi5
+
+        self._voices = sapi5.list_voices()
+        self._c("VoiceList").getModel().StringItemList = tuple(f"{v.name} ({v.language})" for v in self._voices)
+
+        db = _open_prefs_db()
+        try:
+            saved_id = db.get_setting("prefs.speech_voice_id")
+            self._c("RateField").setValue(db.get_setting_int("prefs.speech_rate", 0))
+            self._c("VolumeField").setValue(db.get_setting_int("prefs.speech_volume", 100))
+        finally:
+            db.close()
+
+        if saved_id:
+            for i, v in enumerate(self._voices):
+                if v.id == saved_id:
+                    self._c("VoiceList").selectItemPos(i, True)
+                    break
+        elif self._voices:
+            self._c("VoiceList").selectItemPos(0, True)
+
+    def _selected_voice(self):
+        pos = self._c("VoiceList").getSelectedItemPos()
+        if 0 <= pos < len(self._voices):
+            return self._voices[pos]
+        return None
+
+    # ── Test Voice ───────────────────────────────────────────────────
+
+    def _on_test_click(self):
+        voice = self._selected_voice()
+        rate = int(self._c("RateField").getValue())
+        volume = int(self._c("VolumeField").getValue())
+        self._c("TestBtn").getModel().Enabled = False
+        self._set_status("Speaking test phrase...")
+        threading.Thread(
+            target=self._test_worker, args=(voice, rate, volume), name="scanmaster-speech-test", daemon=True
+        ).start()
+
+    def _test_worker(self, voice_info, rate, volume):
+        import scanmaster_bridge
+
+        scanmaster_bridge._ensure_pywin32_importable()
+        import pythoncom
+
+        from scanmaster_app import sapi5
+
+        pythoncom.CoInitialize()
+        try:
+            voice = sapi5.Sapi5Voice()
+            if voice_info is not None:
+                try:
+                    voice.set_voice_by_id(voice_info.id)
+                except ValueError:
+                    pass
+            voice.set_rate(rate)
+            voice.set_volume(volume)
+            voice.speak_blocking("This is a test of the selected voice, rate, and volume.")
+        except Exception as e:  # noqa: BLE001 - a failed test must never crash the dialog
+            self._set_status(f"Test failed: {e}")
+            return
+        finally:
+            pythoncom.CoUninitialize()
+        self._set_status("")
+        self._c("TestBtn").getModel().Enabled = True
+
+    # ── Save / Cancel ────────────────────────────────────────────────
+
+    def _on_save_click(self):
+        voice = self._selected_voice()
+        db = _open_prefs_db()
+        try:
+            if voice is not None:
+                db.set_setting("prefs.speech_voice_id", voice.id)
+            db.set_setting_int("prefs.speech_rate", int(self._c("RateField").getValue()))
+            db.set_setting_int("prefs.speech_volume", int(self._c("VolumeField").getValue()))
+        finally:
+            db.close()
+
+        # Real, load-bearing follow-through: the Speech menu's own
+        # Rate/Volume state (scanmaster_bridge.py's module-level
+        # _read_rate/_read_volume/_read_voice_id) must reflect what was
+        # just saved immediately, not only after this soffice.exe is
+        # restarted - force a reload the next time any Speech command
+        # reads it.
+        import scanmaster_bridge
+
+        scanmaster_bridge._speech_prefs_loaded = False
+
+        self.dialog.endExecute()
+
+    def _on_cancel_click(self):
+        self.dialog.endExecute()
+
+    def _set_status(self, text):
+        self._c("StatusLabel").getModel().Label = text
+
+
+def show_speech_settings_dialog(context):
+    SpeechSettingsController(context).show()
