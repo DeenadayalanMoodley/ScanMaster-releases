@@ -505,6 +505,49 @@ def _ensure_speech_prefs_loaded():
         _load_speech_prefs()
 
 
+def _announce_speech_setting(label, value):
+    # Real, live-discovered gap this fixes: SAPI only applies a changed
+    # Rate/Volume to the NEXT Speak() call, never to one already in
+    # progress (confirmed live with a timed test - changing Rate
+    # mid-utterance had no effect on the utterance already playing) -
+    # matching well-documented SAPI behavior, not a bug in this port.
+    # C#'s own MainWindow.xaml.cs gives feedback via a status-bar text
+    # update (UpdateSpeechStatus), which has no equivalent surface here
+    # (no ScanMaster window of its own - Writer has no status bar this
+    # extension owns). Adjusting Rate/Volume while idle previously gave
+    # NO feedback at all - looked broken even though the value was
+    # genuinely being saved and would apply next time reading starts.
+    # A short spoken confirmation, on a fresh voice at the JUST-CHANGED
+    # setting, is a real screen-reader-appropriate replacement for a
+    # visual status label - and doubles as a live demonstration of the
+    # new rate/volume, which a silent text label never could. Skipped
+    # entirely while actively reading (`_read_state != "idle"`) so it
+    # never talks over real document speech; the value still applies to
+    # the active speaker for the next paragraph via the caller's own
+    # `_apply_..._and_save` regardless.
+    if _read_state != "idle":
+        return
+
+    def worker():
+        _ensure_pywin32_importable()
+        import pythoncom
+
+        from scanmaster_app import sapi5
+
+        pythoncom.CoInitialize()
+        try:
+            voice = sapi5.Sapi5Voice()
+            voice.set_rate(_read_rate)
+            voice.set_volume(_read_volume)
+            voice.speak_blocking(f"{label} {value}")
+        except Exception:  # noqa: BLE001 - a failed confirmation must never be fatal
+            pass
+        finally:
+            pythoncom.CoUninitialize()
+
+    threading.Thread(target=worker, name="scanmaster-speech-announce", daemon=True).start()
+
+
 def _apply_rate_to_active_speaker_and_save():
     if _read_speaker is not None:
         try:
@@ -512,6 +555,7 @@ def _apply_rate_to_active_speaker_and_save():
         except Exception:  # noqa: BLE001
             pass
     _save_speech_pref("prefs.speech_rate", _read_rate)
+    _announce_speech_setting("Rate", _read_rate)
 
 
 def _apply_volume_to_active_speaker_and_save():
@@ -521,6 +565,7 @@ def _apply_volume_to_active_speaker_and_save():
         except Exception:  # noqa: BLE001
             pass
     _save_speech_pref("prefs.speech_volume", _read_volume)
+    _announce_speech_setting("Volume", _read_volume)
 
 
 def _adjust_rate(delta):
