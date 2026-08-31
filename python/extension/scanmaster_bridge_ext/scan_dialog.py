@@ -4,8 +4,8 @@
 # allows. See dialogs/ScanDialog.xdl for the control layout.
 #
 # Honest, flagged scope reductions vs. the C# original (not hidden):
-#  - OCR engines: only Tesseract is wired to a real backend in this
-#    Python port so far. Windows OCR/PaddleOCR/cloud engines (Mistral,
+#  - OCR engines: Windows OCR and Tesseract are both wired to real
+#    backends in this Python port. PaddleOCR/cloud engines (Mistral,
 #    Mathpix, Datalab, Doctly, Tensorlake) still appear in the dropdown
 #    for feature-set fidelity, each labelled "not yet available", and
 #    selecting one reports a clear error rather than pretending to work.
@@ -150,10 +150,9 @@ class ScanDialogController:
         _select_by_tag(self._c("ColourCombo"), COLOUR_TAGS, "grayscale")
         _select_by_tag(self._c("ScanModeCombo"), SCAN_MODE_TAGS, "single")
         _select_by_tag(self._c("InsertCombo"), INSERT_TAGS, "after")
-        # Deliberately deviates from the C# default ("windows"): Windows
-        # OCR has no Python port, so defaulting to it would silently
-        # fail on first use. Tesseract is the one real, working engine.
-        _select_by_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, "tesseract")
+        # Matches the C# original's own default now that Windows OCR is
+        # a real, working engine in this Python port too.
+        _select_by_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, "windows")
         _select_by_tag(self._c("DestCombo"), DEST_TAGS, "current")
         self._c("OcrLangCombo").setText("en")
         self._reset_dpi_combo()
@@ -555,19 +554,24 @@ class ScanDialogController:
         if not self._is_scan_and_ocr():
             return ""
 
-        engine = _selected_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, "tesseract")
-        if engine != "tesseract":
-            self._set_status(f"OCR engine '{engine}' is not yet available in this build - page scanned without recognition.")
-            return ""
+        engine = _selected_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, "windows")
+        language = self._c("OcrLangCombo").getText().strip() or "en"
 
         try:
-            from scanmaster_app import ocr_tesseract
-            from scanmaster_app.app_paths import AppPaths
+            if engine == "windows":
+                from scanmaster_app import ocr_windows
 
-            language = self._c("OcrLangCombo").getText().strip() or "en"
-            home = self._resolve_home()
-            result = ocr_tesseract.recognize(image_bytes, language, home)
-            return result.text
+                result = ocr_windows.recognize(image_bytes, language)
+                return result.text
+            if engine == "tesseract":
+                from scanmaster_app import ocr_tesseract
+
+                home = self._resolve_home()
+                result = ocr_tesseract.recognize(image_bytes, language, home)
+                return result.text
+
+            self._set_status(f"OCR engine '{engine}' is not yet available in this build - page scanned without recognition.")
+            return ""
         except Exception as e:  # noqa: BLE001 - OCR failure must not lose the scanned page
             self._set_status(f"OCR failed: {e}")
             return ""

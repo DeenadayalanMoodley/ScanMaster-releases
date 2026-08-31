@@ -70,7 +70,7 @@
         <dlg:text dlg:id="OcrEngineLabel" dlg:tab-index="0" dlg:left="6" dlg:top="10" dlg:width="80" dlg:height="10" dlg:value="Engine:"/>
         <dlg:menulist dlg:id="OcrEngineCombo" dlg:tab-index="1" dlg:left="6" dlg:top="20" dlg:width="220" dlg:height="14">
           <dlg:menupopup>
-            <dlg:menuitem dlg:value="Windows OCR (built-in) - not yet available"/>
+            <dlg:menuitem dlg:value="Windows OCR (built-in)"/>
             <dlg:menuitem dlg:value="Tesseract"/>
             <dlg:menuitem dlg:value="PaddleOCR - not yet available"/>
             <dlg:menuitem dlg:value="Mistral OCR (cloud) - not yet available"/>

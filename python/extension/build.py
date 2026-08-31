@@ -31,7 +31,11 @@ _EXCLUDED_DIR_NAMES = {"tests", "__pycache__"}
 def _iter_bundled_package_files():
     for package_name in _BUNDLED_PACKAGES:
         package_dir = PYTHON_ROOT / package_name
-        for path in sorted(package_dir.rglob("*.py")):
+        # `.ps1` too, not just `.py`: `ocr_windows.py` ships a real
+        # bundled PowerShell script (`ocr_windows.ps1`) alongside it -
+        # see its own doc comment for why Windows OCR is invoked that
+        # way instead of a plain Python WinRT binding.
+        for path in sorted(package_dir.rglob("*.py")) + sorted(package_dir.rglob("*.ps1")):
             if any(part in _EXCLUDED_DIR_NAMES for part in path.relative_to(package_dir).parts):
                 continue
             yield path, Path(package_name) / path.relative_to(package_dir)
