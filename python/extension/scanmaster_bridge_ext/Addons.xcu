@@ -66,10 +66,10 @@
 				<node oor:name="Submenu">
 					<node oor:name="M1" oor:op="replace">
 						<prop oor:name="Title">
-							<value xml:lang="en-US">Scan Only...</value>
+							<value xml:lang="en-US">Scan and Recognize...</value>
 						</prop>
 						<prop oor:name="URL">
-							<value>service:org.scanmaster.bridge?scan_only</value>
+							<value>service:org.scanmaster.bridge?scan_and_recognize</value>
 						</prop>
 						<prop oor:name="Target" oor:type="xs:string">
 							<value>_self</value>
@@ -77,10 +77,10 @@
 					</node>
 					<node oor:name="M2" oor:op="replace">
 						<prop oor:name="Title">
-							<value xml:lang="en-US">Scan and Recognize...</value>
+							<value xml:lang="en-US">Scan Only...</value>
 						</prop>
 						<prop oor:name="URL">
-							<value>service:org.scanmaster.bridge?scan_and_recognize</value>
+							<value>service:org.scanmaster.bridge?scan_only</value>
 						</prop>
 						<prop oor:name="Target" oor:type="xs:string">
 							<value>_self</value>
