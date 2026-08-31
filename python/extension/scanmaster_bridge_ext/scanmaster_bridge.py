@@ -455,8 +455,6 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             self._read_all()
         elif args == "stop_reading":
             _read_stop_event.set()
-        elif args == "scan_document":
-            self._show_scan_dialog("scan-ocr")
         elif args == "scan_only":
             self._show_scan_dialog("scan")
         elif args == "scan_and_recognize":
