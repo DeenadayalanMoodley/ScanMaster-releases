@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="DocumentElementsDialog" dlg:left="100" dlg:top="50" dlg:width="290" dlg:height="330" dlg:closeable="true" dlg:moveable="true" dlg:title="Document Elements">
+  <dlg:bulletinboard>
+
+    <dlg:text dlg:id="ElementLabel" dlg:tab-index="0" dlg:left="6" dlg:top="6" dlg:width="60" dlg:height="10" dlg:value="Element:"/>
+    <dlg:menulist dlg:id="ElementCombo" dlg:tab-index="1" dlg:left="70" dlg:top="4" dlg:width="214" dlg:height="14"/>
+
+    <dlg:text dlg:id="VoiceLabel" dlg:tab-index="2" dlg:left="6" dlg:top="24" dlg:width="60" dlg:height="10" dlg:value="Speaker:"/>
+    <dlg:menulist dlg:id="VoiceCombo" dlg:tab-index="3" dlg:left="70" dlg:top="22" dlg:width="214" dlg:height="14" dlg:linecount="8"/>
+
+    <dlg:text dlg:id="RateLabel" dlg:tab-index="4" dlg:left="6" dlg:top="42" dlg:width="90" dlg:height="10" dlg:value="Rate override:"/>
+    <dlg:numericfield dlg:id="RateField" dlg:tab-index="5" dlg:left="100" dlg:top="40" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="-10" dlg:value-max="10"/>
+
+    <dlg:text dlg:id="VolumeLabel" dlg:tab-index="6" dlg:left="6" dlg:top="60" dlg:width="90" dlg:height="10" dlg:value="Volume:"/>
+    <dlg:numericfield dlg:id="VolumeField" dlg:tab-index="7" dlg:left="100" dlg:top="58" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="0" dlg:value-max="100" dlg:value="100"/>
+
+    <dlg:text dlg:id="PitchLabel" dlg:tab-index="8" dlg:left="6" dlg:top="78" dlg:width="90" dlg:height="10" dlg:value="Pitch (st):"/>
+    <dlg:numericfield dlg:id="PitchField" dlg:tab-index="9" dlg:left="100" dlg:top="76" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="-10" dlg:value-max="10"/>
+
+    <dlg:text dlg:id="PanLabel" dlg:tab-index="10" dlg:left="6" dlg:top="96" dlg:width="90" dlg:height="10" dlg:value="Pan (0=left, 50=center, 100=right):"/>
+    <dlg:numericfield dlg:id="PanField" dlg:tab-index="11" dlg:left="6" dlg:top="108" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="0" dlg:value-max="100" dlg:value="50"/>
+
+    <dlg:button dlg:id="SaveStyleBtn" dlg:tab-index="12" dlg:left="6" dlg:top="128" dlg:width="90" dlg:height="16" dlg:value="Save Element Style"/>
+    <dlg:button dlg:id="ResetStyleBtn" dlg:tab-index="13" dlg:left="100" dlg:top="128" dlg:width="90" dlg:height="16" dlg:value="Reset to Default"/>
+    <dlg:button dlg:id="DeleteStyleBtn" dlg:tab-index="14" dlg:left="194" dlg:top="128" dlg:width="90" dlg:height="16" dlg:value="Delete Style"/>
+
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="15" dlg:left="6" dlg:top="150" dlg:width="278" dlg:height="20" dlg:value="" dlg:multiline="true"/>
+
+    <dlg:text dlg:id="ConfiguredLabel" dlg:tab-index="16" dlg:left="6" dlg:top="174" dlg:width="200" dlg:height="10" dlg:value="Configured elements:"/>
+    <dlg:menulist dlg:id="ElementList" dlg:tab-index="17" dlg:left="6" dlg:top="186" dlg:width="278" dlg:height="100" dlg:linecount="7"/>
+
+    <dlg:button dlg:id="CloseBtn" dlg:tab-index="18" dlg:left="214" dlg:top="298" dlg:width="70" dlg:height="16" dlg:value="Close" dlg:default="true"/>
+
+  </dlg:bulletinboard>
+</dlg:window>

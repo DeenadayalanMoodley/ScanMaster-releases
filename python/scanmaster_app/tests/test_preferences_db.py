@@ -1,6 +1,12 @@
 import pytest
 
-from scanmaster_app.preferences_db import PreferencesDb, PronunciationEntry, SpeechProfile, _ENCRYPTED_PREFIX
+from scanmaster_app.preferences_db import (
+    ElementSpeechStyle,
+    PreferencesDb,
+    PronunciationEntry,
+    SpeechProfile,
+    _ENCRYPTED_PREFIX,
+)
 
 
 def test_settings_round_trip_through_real_dpapi_encryption():
@@ -141,3 +147,64 @@ def test_delete_pronunciation_removes_it():
     entry_id = db.get_pronunciation_entries("global")[0].id
     db.delete_pronunciation(entry_id)
     assert db.get_pronunciation_entries("global") == []
+
+
+def _make_profile(db, name="Default"):
+    db.upsert_speech_profile(SpeechProfile(id=0, name=name, engine="sapi5", voice="", rate=0, volume=100, is_active=True))
+    return next(p.id for p in db.get_speech_profiles() if p.name == name)
+
+
+def test_element_speech_styles_round_trip():
+    db = PreferencesDb.open_in_memory()
+    profile_id = _make_profile(db)
+    assert db.get_element_speech_styles(profile_id) == []
+    assert db.get_element_speech_style(profile_id, "Heading 1") is None
+
+    db.upsert_element_speech_style(profile_id, "Heading 1", voice_id="tok1", rate=3, volume=90, pitch=10, pan=0.2)
+    styles = db.get_element_speech_styles(profile_id)
+    assert len(styles) == 1
+    assert styles[0].element == "Heading 1"
+    assert styles[0].voice_id == "tok1"
+    assert styles[0].rate == 3
+    assert styles[0].pitch == 10
+    assert styles[0].pan == 0.2
+
+    fetched = db.get_element_speech_style(profile_id, "Heading 1")
+    assert fetched.voice_id == "tok1"
+
+
+def test_upsert_element_speech_style_by_profile_and_element_overwrites():
+    db = PreferencesDb.open_in_memory()
+    profile_id = _make_profile(db)
+    db.upsert_element_speech_style(profile_id, "Standard", voice_id="a", rate=0, volume=100, pitch=0)
+    db.upsert_element_speech_style(profile_id, "Standard", voice_id="b", rate=5, volume=80, pitch=0)
+    styles = db.get_element_speech_styles(profile_id)
+    assert len(styles) == 1
+    assert styles[0].voice_id == "b"
+    assert styles[0].rate == 5
+
+
+def test_element_speech_styles_are_scoped_per_profile():
+    db = PreferencesDb.open_in_memory()
+    p1 = _make_profile(db, "One")
+    p2 = _make_profile(db, "Two")
+    db.upsert_element_speech_style(p1, "Heading 1", voice_id="a", rate=0, volume=100, pitch=0)
+    db.upsert_element_speech_style(p2, "Heading 1", voice_id="b", rate=0, volume=100, pitch=0)
+    assert db.get_element_speech_style(p1, "Heading 1").voice_id == "a"
+    assert db.get_element_speech_style(p2, "Heading 1").voice_id == "b"
+
+
+def test_delete_element_speech_style_removes_it():
+    db = PreferencesDb.open_in_memory()
+    profile_id = _make_profile(db)
+    db.upsert_element_speech_style(profile_id, "Caption", voice_id="a", rate=0, volume=100, pitch=0)
+    db.delete_element_speech_style(profile_id, "Caption")
+    assert db.get_element_speech_styles(profile_id) == []
+
+
+def test_deleting_a_speech_profile_cascades_to_its_element_styles():
+    db = PreferencesDb.open_in_memory()
+    profile_id = _make_profile(db)
+    db.upsert_element_speech_style(profile_id, "Heading 1", voice_id="a", rate=0, volume=100, pitch=0)
+    db.delete_speech_profile(profile_id)
+    assert db.get_element_speech_styles(profile_id) == []

@@ -38,13 +38,14 @@
     <dlg:text dlg:id="PanLabel" dlg:tab-index="15" dlg:left="6" dlg:top="242" dlg:width="90" dlg:height="10" dlg:value="Pan (0=left, 50=center, 100=right):"/>
     <dlg:numericfield dlg:id="PanField" dlg:tab-index="16" dlg:left="100" dlg:top="240" dlg:width="60" dlg:height="14" dlg:decimal-accuracy="0" dlg:value-min="0" dlg:value-max="100" dlg:value="50"/>
 
-    <dlg:button dlg:id="TestBtn" dlg:tab-index="17" dlg:left="6" dlg:top="260" dlg:width="90" dlg:height="16" dlg:value="Test Voice"/>
-    <dlg:button dlg:id="PronunciationBtn" dlg:tab-index="18" dlg:left="100" dlg:top="260" dlg:width="130" dlg:height="16" dlg:value="Pronunciation Dictionary..."/>
+    <dlg:button dlg:id="TestBtn" dlg:tab-index="17" dlg:left="6" dlg:top="260" dlg:width="70" dlg:height="16" dlg:value="Test Voice"/>
+    <dlg:button dlg:id="PronunciationBtn" dlg:tab-index="18" dlg:left="80" dlg:top="260" dlg:width="94" dlg:height="16" dlg:value="Pronunciation..."/>
+    <dlg:button dlg:id="ElementsBtn" dlg:tab-index="19" dlg:left="178" dlg:top="260" dlg:width="96" dlg:height="16" dlg:value="Document Elements..."/>
 
-    <dlg:text dlg:id="StatusLabel" dlg:tab-index="19" dlg:left="6" dlg:top="282" dlg:width="268" dlg:height="10" dlg:value=""/>
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="20" dlg:left="6" dlg:top="282" dlg:width="268" dlg:height="10" dlg:value=""/>
 
-    <dlg:button dlg:id="SaveBtn" dlg:tab-index="20" dlg:left="122" dlg:top="336" dlg:width="70" dlg:height="16" dlg:value="Save" dlg:default="true"/>
-    <dlg:button dlg:id="CancelBtn" dlg:tab-index="21" dlg:left="198" dlg:top="336" dlg:width="76" dlg:height="16" dlg:value="Cancel"/>
+    <dlg:button dlg:id="SaveBtn" dlg:tab-index="21" dlg:left="122" dlg:top="336" dlg:width="70" dlg:height="16" dlg:value="Save" dlg:default="true"/>
+    <dlg:button dlg:id="CancelBtn" dlg:tab-index="22" dlg:left="198" dlg:top="336" dlg:width="76" dlg:height="16" dlg:value="Cancel"/>
 
   </dlg:bulletinboard>
 </dlg:window>

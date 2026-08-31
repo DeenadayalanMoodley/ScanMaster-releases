@@ -67,6 +67,29 @@ class PronunciationEntry:
     phoneme: str
 
 
+@dataclass
+class ElementSpeechStyle:
+    """Direct port of `PreferencesDb.cs`'s own `ElementSpeechStyle`
+    record. `element` is a paragraph STYLE NAME - real, live-confirmed
+    finding: Writer's own real style names differ from the C# original's
+    RichEdit-based `ElementNames` fallback list in 3 of 12 cases
+    ("Standard" not "Normal", "Quotations" not "Quote", "Preformatted
+    Text" not "Code" - Heading 1-6/Header/Footer/Caption match exactly).
+    This port's own fallback list (see document_elements_dialog.py) uses
+    Writer's real names, a deliberate, correct adaptation for this
+    architecture's actual document model, not a scope reduction."""
+
+    id: int
+    profile_id: int
+    element: str
+    voice_id: str
+    rate: int
+    volume: int
+    pitch: int
+    pan: float = 0.0
+    effects_json: Optional[str] = None
+
+
 class PreferencesDb:
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
@@ -110,6 +133,18 @@ class PreferencesDb:
                 word    TEXT NOT NULL,
                 replace TEXT,
                 UNIQUE(scope, word)
+            );
+            CREATE TABLE IF NOT EXISTS element_speech_styles (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id  INTEGER NOT NULL,
+                element     TEXT NOT NULL,
+                voice_id    TEXT,
+                rate        INTEGER,
+                volume      INTEGER,
+                pitch       INTEGER,
+                pan         REAL,
+                effects     TEXT,
+                UNIQUE(profile_id, element)
             );
             """
         )
@@ -222,6 +257,87 @@ class PreferencesDb:
 
     def delete_speech_profile(self, profile_id: int) -> None:
         self._conn.execute("DELETE FROM speech_profiles WHERE id = ?", (profile_id,))
+        # Real cascade delete, matching PreferencesDb.cs's own DeleteSpeechProfile
+        # exactly - an orphaned element style pointing at a deleted profile_id
+        # would just be permanently invisible/unreachable dead data otherwise.
+        self._conn.execute("DELETE FROM element_speech_styles WHERE profile_id = ?", (profile_id,))
+        self._conn.commit()
+
+    # ── Element speech styles ────────────────────────────────────────
+    # Direct port of PreferencesDb.cs's own GetElementSpeechStyles/
+    # GetElementSpeechStyle/UpsertElementSpeechStyle/DeleteElementSpeechStyle.
+    # UNIQUE(profile_id, element) is the real upsert key, matching the C#
+    # original's own ON CONFLICT(profile_id, element) exactly.
+
+    def get_element_speech_styles(self, profile_id: int) -> List[ElementSpeechStyle]:
+        rows = self._conn.execute(
+            "SELECT id, element, voice_id, rate, volume, pitch, pan, effects "
+            "FROM element_speech_styles WHERE profile_id = ? ORDER BY element",
+            (profile_id,),
+        ).fetchall()
+        return [
+            ElementSpeechStyle(
+                id=r[0],
+                profile_id=profile_id,
+                element=r[1],
+                voice_id=r[2] or "",
+                rate=r[3] if r[3] is not None else 0,
+                volume=r[4] if r[4] is not None else 100,
+                pitch=r[5] if r[5] is not None else 0,
+                pan=r[6] if r[6] is not None else 0.0,
+                effects_json=r[7],
+            )
+            for r in rows
+        ]
+
+    def get_element_speech_style(self, profile_id: int, element: str) -> Optional[ElementSpeechStyle]:
+        row = self._conn.execute(
+            "SELECT id, voice_id, rate, volume, pitch, pan, effects "
+            "FROM element_speech_styles WHERE profile_id = ? AND element = ?",
+            (profile_id, element),
+        ).fetchone()
+        if row is None:
+            return None
+        return ElementSpeechStyle(
+            id=row[0],
+            profile_id=profile_id,
+            element=element,
+            voice_id=row[1] or "",
+            rate=row[2] if row[2] is not None else 0,
+            volume=row[3] if row[3] is not None else 100,
+            pitch=row[4] if row[4] is not None else 0,
+            pan=row[5] if row[5] is not None else 0.0,
+            effects_json=row[6],
+        )
+
+    def upsert_element_speech_style(
+        self,
+        profile_id: int,
+        element: str,
+        voice_id: str,
+        rate: int,
+        volume: int,
+        pitch: int,
+        pan: float = 0.0,
+        effects_json: Optional[str] = None,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO element_speech_styles (profile_id, element, voice_id, rate, volume, pitch, pan, effects)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, element) DO UPDATE SET
+                voice_id=excluded.voice_id, rate=excluded.rate,
+                volume=excluded.volume, pitch=excluded.pitch,
+                pan=excluded.pan, effects=excluded.effects
+            """,
+            (profile_id, element, voice_id, rate, volume, pitch, pan, effects_json),
+        )
+        self._conn.commit()
+
+    def delete_element_speech_style(self, profile_id: int, element: str) -> None:
+        self._conn.execute(
+            "DELETE FROM element_speech_styles WHERE profile_id = ? AND element = ?", (profile_id, element)
+        )
         self._conn.commit()
 
     # ── Pronunciation dictionary ────────────────────────────────────

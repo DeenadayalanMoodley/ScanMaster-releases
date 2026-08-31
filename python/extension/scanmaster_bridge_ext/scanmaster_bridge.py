@@ -518,6 +518,41 @@ def _ensure_speech_prefs_loaded():
         _load_speech_prefs()
 
 
+def _build_element_style_resolver():
+    """Real port of `BuildStyledBlocksNative`'s own per-paragraph-style
+    lookup: if the active speech profile has any real, saved element
+    styles, returns a resolver Read All can call with each paragraph's
+    style name. Pre-loads every style for the active profile ONCE here
+    (a plain dict lookup per paragraph, not a fresh PreferencesDb query
+    each time) rather than hitting sqlite on every single paragraph.
+    Returns None (Read All then behaves exactly as it always has) if
+    there's no active profile, or it has no element styles configured -
+    a fresh install/profile-less setup must never be affected by this."""
+    try:
+        from scanmaster_app.app_paths import AppPaths
+        from scanmaster_app.preferences_db import PreferencesDb
+        from scanmaster_app.read_aloud import StyleOverride
+
+        db = PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+        try:
+            active_profile = db.get_active_speech_profile()
+            if active_profile is None:
+                return None
+            styles = db.get_element_speech_styles(active_profile.id)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 - a broken/missing prefs DB must never block Read All
+        return None
+
+    if not styles:
+        return None
+
+    overrides = {
+        s.element: StyleOverride(voice_id=s.voice_id or None, rate=s.rate if s.rate != 0 else None) for s in styles
+    }
+    return overrides.get
+
+
 def _announce_speech_setting(label, value):
     # Real, live-discovered gap this fixes: SAPI only applies a changed
     # Rate/Volume to the NEXT Speak() call, never to one already in
@@ -801,7 +836,16 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             voice.set_volume(_read_volume)
             _read_speaker = voice
             granularity = granularity_from_int(_read_granularity)
-            read_aloud.read_all(bridge, voice, should_stop=_read_stop_event.is_set, granularity=granularity)
+            style_resolver = _build_element_style_resolver()
+            read_aloud.read_all(
+                bridge,
+                voice,
+                should_stop=_read_stop_event.is_set,
+                granularity=granularity,
+                style_resolver=style_resolver,
+                default_voice_id=_read_voice_id,
+                default_rate=_read_rate,
+            )
         except Exception as e:  # noqa: BLE001 - a Read failure must never crash the extension's own thread
             print(f"[scanmaster] Read failed: {type(e).__name__}: {e}")
         finally:

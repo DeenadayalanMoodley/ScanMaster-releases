@@ -40,14 +40,16 @@
 # Pause/Resume/interruption state machine is separate, deferred work.
 #
 # Honest, deliberate scope cut vs. the C# original, flagged not hidden:
-# the real dialog has 3 tabs (Voice/Pronunciation/Document Elements)
-# plus named-profile management, and most of what it configures has no
-# Python port anywhere in this codebase yet - 8 audio effects with
-# presets (VoiceEffects.cs/EffectPresetResolver.cs), a custom
-# pronunciation dictionary, and per-paragraph-style voice overrides (the
-# Document Elements tab). Being extended incrementally, tab by tab, per
-# explicit user direction ("keep adding until we have the entire C#
-# experience").
+# the real dialog has 3 tabs (Voice/Pronunciation/Document Elements) plus
+# named-profile management. Pronunciation Dictionary and Document
+# Elements are now both real, separate dialogs reachable via their own
+# buttons here (see pronunciation_dialog.py/document_elements_dialog.py -
+# classic UNO dialogs have no tab/page control at all, confirmed by
+# reading dialog.dtd directly, so each C# tab becomes its own dialog in
+# this port). What's still genuinely unported: 8 audio effects with
+# presets (VoiceEffects.cs/EffectPresetResolver.cs). Being extended
+# incrementally per explicit user direction ("keep adding until we have
+# the entire C# experience").
 #
 # Also scoped to SAPI5 voices only, not the neural engines (Kokoro/
 # Piper/Supertonic) - a real, deliberate choice, not an oversight:
@@ -124,6 +126,7 @@ class SpeechSettingsController:
         self._c("DeleteProfileBtn").addActionListener(_ActionListener(self._on_delete_profile_click))
         self._c("TestBtn").addActionListener(_ActionListener(self._on_test_click))
         self._c("PronunciationBtn").addActionListener(_ActionListener(self._on_pronunciation_click))
+        self._c("ElementsBtn").addActionListener(_ActionListener(self._on_elements_click))
         self._c("SaveBtn").addActionListener(_ActionListener(self._on_save_click))
         self._c("CancelBtn").addActionListener(_ActionListener(self._on_cancel_click))
 
@@ -430,6 +433,11 @@ class SpeechSettingsController:
         import pronunciation_dialog
 
         pronunciation_dialog.show_pronunciation_dict_dialog(self.context)
+
+    def _on_elements_click(self):
+        import document_elements_dialog
+
+        document_elements_dialog.show_document_elements_dialog(self.context)
 
     def _set_status(self, text):
         self._c("StatusLabel").getModel().Label = text

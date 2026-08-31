@@ -1,4 +1,4 @@
-from scanmaster_app.read_aloud import read_all
+from scanmaster_app.read_aloud import StyleOverride, read_all
 from scanmaster_app.speech_chunking import ChunkGranularity
 
 
@@ -7,15 +7,16 @@ class _FakeBridge:
     with a cursor index - fast, no real LibreOffice needed to test the
     read_all control-flow logic itself."""
 
-    def __init__(self, paragraphs):
+    def __init__(self, paragraphs, styles=None):
         self.paragraphs = paragraphs
+        self.styles = styles or [""] * len(paragraphs)
         self.index = 0
         # Set by the test to simulate a user moving the cursor mid-speech.
         self.interrupt_after_speak_count = None
         self._speak_count = 0
 
     def get_cursor(self):
-        return {"paragraph_text": self.paragraphs[self.index]}
+        return {"paragraph_text": self.paragraphs[self.index], "para_style_name": self.styles[self.index]}
 
     def move_paragraph(self, delta):
         new_index = self.index + delta
@@ -28,6 +29,8 @@ class _FakeBridge:
 class _FakeSpeaker:
     def __init__(self, bridge_to_interrupt=None):
         self.spoken = []
+        self.voice_calls = []
+        self.rate_calls = []
         self._bridge = bridge_to_interrupt
 
     def speak_blocking(self, text):
@@ -36,6 +39,12 @@ class _FakeSpeaker:
             # Simulate the user clicking elsewhere in Writer while this
             # paragraph was being "spoken".
             self._bridge.index = len(self._bridge.paragraphs) - 1
+
+    def set_voice_by_id(self, voice_id):
+        self.voice_calls.append(voice_id)
+
+    def set_rate(self, rate):
+        self.rate_calls.append(rate)
 
 
 def test_read_all_speaks_every_non_empty_paragraph_in_order():
@@ -122,3 +131,59 @@ def test_read_all_stops_mid_paragraph_at_word_granularity():
 
     read_all(bridge, speaker, should_stop=should_stop, granularity=ChunkGranularity.WORD)
     assert speaker.spoken == ["one", "two"]
+
+
+def test_read_all_applies_a_style_override_for_a_matching_paragraph():
+    bridge = _FakeBridge(
+        ["A heading.", "Normal body text."],
+        styles=["Heading 1", "Standard"],
+    )
+    speaker = _FakeSpeaker()
+
+    def style_resolver(style_name):
+        if style_name == "Heading 1":
+            return StyleOverride(voice_id="heading-voice", rate=5)
+        return None
+
+    read_all(bridge, speaker, style_resolver=style_resolver, default_voice_id="default-voice", default_rate=0)
+    # Heading paragraph uses the override; the Standard paragraph falls
+    # back to the caller's own known defaults, not silently keeping the
+    # heading's voice/rate.
+    assert speaker.voice_calls == ["heading-voice", "default-voice"]
+    assert speaker.rate_calls == [5, 0]
+
+
+def test_read_all_does_not_reapply_an_unchanged_style_override_per_paragraph():
+    bridge = _FakeBridge(
+        ["First heading para.", "Second heading para."],
+        styles=["Heading 1", "Heading 1"],
+    )
+    speaker = _FakeSpeaker()
+
+    def style_resolver(style_name):
+        return StyleOverride(voice_id="heading-voice", rate=5) if style_name == "Heading 1" else None
+
+    read_all(bridge, speaker, style_resolver=style_resolver, default_voice_id="default-voice", default_rate=0)
+    # Same override for both paragraphs - applied exactly once, not per paragraph.
+    assert speaker.voice_calls == ["heading-voice"]
+    assert speaker.rate_calls == [5]
+
+
+def test_read_all_style_override_rate_zero_means_no_override_matching_c_sharp_sentinel():
+    bridge = _FakeBridge(["Heading text."], styles=["Heading 1"])
+    speaker = _FakeSpeaker()
+
+    def style_resolver(style_name):
+        return StyleOverride(voice_id="heading-voice", rate=None)
+
+    read_all(bridge, speaker, style_resolver=style_resolver, default_voice_id="default-voice", default_rate=7)
+    assert speaker.voice_calls == ["heading-voice"]
+    assert speaker.rate_calls == [7]  # falls back to the default rate, not 0
+
+
+def test_read_all_without_a_style_resolver_never_touches_voice_or_rate():
+    bridge = _FakeBridge(["Some text."], styles=["Heading 1"])
+    speaker = _FakeSpeaker()
+    read_all(bridge, speaker, default_voice_id="default-voice", default_rate=0)
+    assert speaker.voice_calls == []
+    assert speaker.rate_calls == []

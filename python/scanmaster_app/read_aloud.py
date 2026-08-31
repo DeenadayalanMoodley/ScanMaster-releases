@@ -9,7 +9,7 @@ natural fit, not a workaround.
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Protocol
+from typing import Callable, NamedTuple, Optional, Protocol
 
 from scanmaster_app.lo_bridge import LibreOfficeBridge
 from scanmaster_app.speech_chunking import ChunkGranularity, split_into_chunks
@@ -23,11 +23,37 @@ class Speaker(Protocol):
     def speak_blocking(self, text: str) -> None: ...
 
 
+class StyleOverride(NamedTuple):
+    """A per-paragraph-style voice/rate override - real port of
+    `StyledTextBlock`'s own `VoiceOverride`/`SapiRate` fields (the only
+    two fields `MainWindow.xaml.cs`'s own `BuildStyledBlocksNative`
+    actually reads from an `ElementSpeechStyle` when building a block -
+    `Pitch` is tracked in the C# original's own DB schema and dialog but
+    never included in a `StyledTextBlock` either, confirmed by reading
+    that method directly - globally inert there too, not narrowed here.
+    `Pan`/effects overrides are also real in the C# original but need
+    the device-redirected audio pipeline (`sapi5_output.py`) Read All
+    doesn't use yet - same already-established, flagged scope boundary
+    as the plain Output Device/Pan settings, not a new one for this
+    slice.
+
+    `None` on either field means "use the paragraph's own default
+    voice/rate", matching `BuildStyledBlocksNative`'s own real sentinel
+    behavior exactly (`elemStyle.Rate != 0 ? elemStyle.Rate : null` -
+    0 means "no override", not "set the rate to 0")."""
+
+    voice_id: Optional[str]
+    rate: Optional[int]
+
+
 def read_all(
     bridge: LibreOfficeBridge,
     speaker: Speaker,
     should_stop: Optional[Callable[[], bool]] = None,
     granularity: ChunkGranularity = ChunkGranularity.SENTENCE,
+    style_resolver: Optional[Callable[[str], Optional[StyleOverride]]] = None,
+    default_voice_id: Optional[str] = None,
+    default_rate: Optional[int] = None,
 ) -> int:
     """Reads from the current cursor position to the end of the document,
     advancing one paragraph at a time. Returns the number of paragraphs
@@ -64,9 +90,27 @@ def read_all(
     engine, e.g. a SAPI5 COM object, is typically created on this same
     worker thread and isn't safe to reach into from another thread to
     interrupt a blocking speak_blocking call already in progress).
+
+    `style_resolver`, if given, is called with each paragraph's real
+    style name (`cursor["para_style_name"]`) and may return a
+    `StyleOverride` to speak that paragraph with a different voice/rate
+    - real port of `BuildStyledBlocksNative`'s own per-paragraph-style
+    lookup (`PreferencesDb.GetElementSpeechStyle`), adapted to this
+    port's own per-paragraph reading loop rather than C#'s whole-
+    document offset-block design. The override is only re-applied to
+    `speaker` (via `set_voice_by_id`/`set_rate`, guarded by `hasattr`
+    since not every engine supports them - matches this port's own
+    established SAPI5-only scope for Rate/Volume/Pause/Resume) when it
+    actually CHANGES between consecutive paragraphs, not on every
+    paragraph, to avoid redundant COM calls. `default_voice_id`/
+    `default_rate` are what a paragraph with no override (or no
+    `style_resolver` at all) should use - the caller's own already-known
+    defaults, not something this function tries to read back from
+    `speaker` itself (no such getter exists on the `Speaker` protocol).
     """
     should_stop = should_stop or (lambda: False)
     spoken = 0
+    applied_override: Optional[StyleOverride] = None
     while True:
         if should_stop():
             break
@@ -75,6 +119,11 @@ def read_all(
         expected_text = cursor["paragraph_text"]
 
         if expected_text.strip():
+            override = style_resolver(cursor.get("para_style_name", "")) if style_resolver else None
+            if override != applied_override:
+                _apply_style_override(speaker, override, default_voice_id, default_rate)
+                applied_override = override
+
             interrupted = False
             for chunk in split_into_chunks(expected_text, granularity):
                 if should_stop():
@@ -99,11 +148,34 @@ def read_all(
     return spoken
 
 
+def _apply_style_override(
+    speaker: Speaker,
+    override: Optional[StyleOverride],
+    default_voice_id: Optional[str],
+    default_rate: Optional[int],
+) -> None:
+    voice_id = (override.voice_id if override else None) or default_voice_id
+    rate = (override.rate if override and override.rate is not None else None)
+    if rate is None:
+        rate = default_rate
+
+    if voice_id and hasattr(speaker, "set_voice_by_id"):
+        try:
+            speaker.set_voice_by_id(voice_id)
+        except ValueError:
+            pass  # a stale/uninstalled voice must never break Read All
+    if rate is not None and hasattr(speaker, "set_rate"):
+        speaker.set_rate(rate)
+
+
 def read_from_cursor(
     bridge: LibreOfficeBridge,
     speaker: Speaker,
     should_stop: Optional[Callable[[], bool]] = None,
     granularity: ChunkGranularity = ChunkGranularity.SENTENCE,
+    style_resolver: Optional[Callable[[str], Optional[StyleOverride]]] = None,
+    default_voice_id: Optional[str] = None,
+    default_rate: Optional[int] = None,
 ) -> int:
     """Same as `read_all` - reading always starts from wherever the
     cursor currently is, so this is the same operation under a name that
@@ -111,4 +183,4 @@ def read_from_cursor(
     named entry point rather than just documenting `read_all` twice,
     since a future phase may give them genuinely different behavior
     (e.g. `read_all` rewinding to the document start first)."""
-    return read_all(bridge, speaker, should_stop, granularity)
+    return read_all(bridge, speaker, should_stop, granularity, style_resolver, default_voice_id, default_rate)
