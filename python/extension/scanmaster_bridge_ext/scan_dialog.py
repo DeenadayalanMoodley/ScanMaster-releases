@@ -122,6 +122,7 @@ class ScanDialogController:
         self._cancel_event = threading.Event()
         self._preferred_dpi = 300
         self._timer_cancel = threading.Event()
+        self._disposed = False
 
     # ── Control access ──────────────────────────────────────────────
 
@@ -140,6 +141,7 @@ class ScanDialogController:
         self._wire_events()
         self._on_loaded()
         self.dialog.execute()
+        self._disposed = True
         self.dialog.dispose()
 
     def _wire_events(self):
@@ -209,6 +211,8 @@ class ScanDialogController:
 
             driver_tag = _selected_tag(self._c("DriverCombo"), DRIVER_TAGS, "wia-default")
             self._devices = self._discover_for_driver(driver_tag)
+            if self._disposed:  # dialog closed while discovery (can take seconds) ran
+                return
 
             device_combo = self._c("DeviceCombo")
             device_combo.getModel().StringItemList = tuple(f"{d.name} ({d.protocol.upper()})" for d in self._devices)
@@ -287,6 +291,8 @@ class ScanDialogController:
         except Exception:  # noqa: BLE001 - honest fallback, matching the C# original's own try/catch
             dpis = list(_FALLBACK_DPIS)
 
+        if self._disposed:  # dialog closed while the (possibly network) capability query ran
+            return
         combo = self._c("DpiCombo")
         combo.getModel().StringItemList = tuple(f"{d} DPI" for d in dpis)
         closest_idx = min(range(len(dpis)), key=lambda i: abs(dpis[i] - self._preferred_dpi))
@@ -333,8 +339,9 @@ class ScanDialogController:
             self._set_status(f"FAILED: connection test failed: {e}")
         finally:
             self._show_progress(False)
-            self._c("TestBtn").getModel().Enabled = True
-            self._c("ScanBtn").getModel().Enabled = True
+            if not self._disposed:
+                self._c("TestBtn").getModel().Enabled = True
+                self._c("ScanBtn").getModel().Enabled = True
             pythoncom.CoUninitialize()
 
     # ── Scan button / state machine ───────────────────────────────────
@@ -393,9 +400,11 @@ class ScanDialogController:
         finally:
             if self._state == "scanning":
                 self._state = "idle"
-                self._set_scan_button_state(scanning=False)
+                if not self._disposed:
+                    self._set_scan_button_state(scanning=False)
                 self._show_progress(False)
-            self._c("TestBtn").getModel().Enabled = True
+            if not self._disposed:
+                self._c("TestBtn").getModel().Enabled = True
 
     def _scan_one_page(self, device):
         from scanmaster_app import scanner
@@ -404,6 +413,8 @@ class ScanDialogController:
         image_bytes = scanner.scan_page(device, options)
         ocr_text = self._maybe_ocr(image_bytes)
         self._pages.append((image_bytes, ocr_text))
+        if self._disposed:  # dialog closed while the scan/OCR ran
+            return
         self._show_preview(image_bytes)
         self._set_status(f"Done - {len(self._pages)} page(s) scanned.")
         self._c("PageCountLabel").getModel().Label = f"{len(self._pages)} page(s)"
@@ -432,10 +443,13 @@ class ScanDialogController:
             consecutive_failures = 0
             ocr_text = self._maybe_ocr(image_bytes)
             self._pages.append((image_bytes, ocr_text))
+            if self._disposed:  # dialog closed mid-batch
+                return
             self._show_preview(image_bytes)
             self._c("PageCountLabel").getModel().Label = f"{len(self._pages)} page(s)"
             self._set_status(f"ADF - {len(self._pages)} page(s) scanned...")
-        self._set_status(f"ADF complete - {len(self._pages)} page(s) scanned.")
+        if not self._disposed:
+            self._set_status(f"ADF complete - {len(self._pages)} page(s) scanned.")
 
     def _enter_paused_state(self):
         self._state = "paused"
@@ -470,8 +484,9 @@ class ScanDialogController:
         finally:
             self._state = "paused"
             self._show_progress(False)
-            self._c("ScanNextBtn").getModel().Enabled = True
-            self._c("DoneBtn").getModel().Enabled = True
+            if not self._disposed:
+                self._c("ScanNextBtn").getModel().Enabled = True
+                self._c("DoneBtn").getModel().Enabled = True
             pythoncom.CoUninitialize()
 
     def _start_timed_scan(self, device):
@@ -658,9 +673,21 @@ class ScanDialogController:
     # ── UI helpers ───────────────────────────────────────────────────
 
     def _set_status(self, text):
+        # Real, live-discovered race: a background worker (device
+        # refresh, scan, OCR...) can still be mid-flight when the user
+        # closes the dialog - `execute()` returns and `show()` disposes
+        # the dialog while the worker's next UI touch is still queued.
+        # Every worker reports progress through this and `_show_progress`
+        # before touching any other control, so guarding here is enough
+        # to make the whole dialog closing-safe without threading a
+        # disposed check through every individual worker.
+        if self._disposed:
+            return
         self._c("StatusLabel").getModel().Label = text
 
     def _show_progress(self, show):
+        if self._disposed:
+            return
         self._c("ProgressBar").setVisible(show)
 
     def _show_preview(self, image_bytes):
