@@ -13,6 +13,8 @@ dependencies = [
     "zeroconf",
     "psutil",
     "rapidocr",
+    "comtypes",
+    "numpy",
 ]
 
 [project.optional-dependencies]
