@@ -12,6 +12,7 @@ dependencies = [
     "supertonic",
     "zeroconf",
     "psutil",
+    "rapidocr",
 ]
 
 [project.optional-dependencies]

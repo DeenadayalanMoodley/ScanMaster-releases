@@ -4,11 +4,11 @@
 # allows. See dialogs/ScanDialog.xdl for the control layout.
 #
 # Honest, flagged scope reductions vs. the C# original (not hidden):
-#  - OCR engines: Windows OCR and Tesseract are both wired to real
-#    backends in this Python port. PaddleOCR/cloud engines (Mistral,
-#    Mathpix, Datalab, Doctly, Tensorlake) still appear in the dropdown
-#    for feature-set fidelity, each labelled "not yet available", and
-#    selecting one reports a clear error rather than pretending to work.
+#  - OCR engines: Windows OCR, Tesseract, and PaddleOCR are all wired to
+#    real backends in this Python port. Cloud engines (Mistral, Mathpix,
+#    Datalab, Doctly, Tensorlake) still appear in the dropdown for
+#    feature-set fidelity, labelled "not yet available", and selecting
+#    one reports a clear error rather than pretending to work.
 #  - AI assistance (proofread/layout/describe-images): the checkboxes
 #    are present (matching the C# layout) but inert - no AI provider
 #    integration exists anywhere in this Python port yet
@@ -46,6 +46,32 @@ OCR_ENGINE_TAGS = ["windows", "tesseract", "paddle", "mistral-ocr", "mathpix"]
 DEST_TAGS = ["current", "new"]
 
 _FALLBACK_DPIS = [75, 150, 200, 300, 600]
+
+# Maps common BCP-47 codes (what the OCR Language field otherwise
+# expects, for Windows OCR/Tesseract) to PaddleOCR's own real language
+# keys (see ocr_paddle.KNOWN_LANGUAGES) - a real, if partial,
+# convenience: typing PaddleOCR's own key directly (e.g. "arabic")
+# still works too, since anything not in this map is passed through
+# unchanged.
+_BCP47_TO_PADDLE_LANGUAGE = {
+    "ar": "arabic",
+    "ru": "eslav",
+    "uk": "eslav",
+    "be": "eslav",
+    "el": "greek",
+    "ko": "korean",
+    "hi": "devanagari",
+    "mr": "devanagari",
+    "ne": "devanagari",
+    "ta": "tamil",
+    "te": "telugu",
+    "th": "thai",
+    "fr": "latin",
+    "de": "latin",
+    "es": "latin",
+    "it": "latin",
+    "pt": "latin",
+}
 
 
 class _ActionListener(unohelper.Base, XActionListener):
@@ -568,6 +594,12 @@ class ScanDialogController:
 
                 home = self._resolve_home()
                 result = ocr_tesseract.recognize(image_bytes, language, home)
+                return result.text
+            if engine == "paddle":
+                from scanmaster_app import ocr_paddle
+
+                paddle_language = _BCP47_TO_PADDLE_LANGUAGE.get(language.lower(), language)
+                result = ocr_paddle.recognize(image_bytes, paddle_language)
                 return result.text
 
             self._set_status(f"OCR engine '{engine}' is not yet available in this build - page scanned without recognition.")

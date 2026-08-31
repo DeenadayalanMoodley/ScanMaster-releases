@@ -85,7 +85,7 @@
           <dlg:menupopup>
             <dlg:menuitem dlg:value="Windows OCR (built-in)"/>
             <dlg:menuitem dlg:value="Tesseract"/>
-            <dlg:menuitem dlg:value="PaddleOCR - not yet available"/>
+            <dlg:menuitem dlg:value="PaddleOCR"/>
             <dlg:menuitem dlg:value="Mistral OCR (cloud) - not yet available"/>
             <dlg:menuitem dlg:value="Mathpix (cloud) - not yet available"/>
           </dlg:menupopup>
