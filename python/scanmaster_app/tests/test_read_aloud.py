@@ -1,4 +1,5 @@
 from scanmaster_app.read_aloud import read_all
+from scanmaster_app.speech_chunking import ChunkGranularity
 
 
 class _FakeBridge:
@@ -93,3 +94,31 @@ def test_read_all_stops_when_the_user_interrupts_mid_speech():
     # "Second." itself, so it must stop there, never reaching "Third."/"Fourth.".
     assert speaker.spoken == ["First.", "Second."]
     assert count == 2
+
+
+def test_read_all_word_granularity_speaks_each_word_as_its_own_chunk():
+    bridge = _FakeBridge(["one two three"])
+    speaker = _FakeSpeaker()
+    read_all(bridge, speaker, granularity=ChunkGranularity.WORD)
+    assert speaker.spoken == ["one", "two", "three"]
+
+
+def test_read_all_default_granularity_is_sentence_one_chunk_per_simple_paragraph():
+    bridge = _FakeBridge(["A single simple sentence."])
+    speaker = _FakeSpeaker()
+    read_all(bridge, speaker)
+    assert speaker.spoken == ["A single simple sentence."]
+
+
+def test_read_all_stops_mid_paragraph_at_word_granularity():
+    bridge = _FakeBridge(["one two three four", "next paragraph"])
+    speaker = _FakeSpeaker()
+    # Stop after the 2nd word chunk is spoken - a real, finer-than-
+    # paragraph interruption only possible now that chunking is real.
+    stop_after = {"count": 2}
+
+    def should_stop():
+        return len(speaker.spoken) >= stop_after["count"]
+
+    read_all(bridge, speaker, should_stop=should_stop, granularity=ChunkGranularity.WORD)
+    assert speaker.spoken == ["one", "two"]

@@ -1,21 +1,23 @@
-# Speech Settings dialog - real first slice of SpeechSettingsDialog.xaml/
-# .xaml.cs: voice selection, default Rate/Volume, and a Test Voice
+# Speech Settings dialog - growing incrementally toward the full C#
+# SpeechSettingsDialog.xaml/.xaml.cs experience. Currently covers: voice
+# selection, default Rate/Volume, chunk granularity, and a Test Voice
 # button. Backed by PreferencesDb under the same prefs.speech_rate/
 # prefs.speech_volume keys the Speech menu's own Increase/Decrease/Reset
-# commands already use (scanmaster_bridge.py), plus a new
-# prefs.speech_voice_id key. scanmaster_bridge.py's own Read All/Read
-# from Cursor worker now applies the saved voice ID when starting a new
-# reading session, so this dialog is load-bearing, not inert.
+# commands already use (scanmaster_bridge.py), plus prefs.speech_voice_id
+# and prefs.speech_chunk_granularity. scanmaster_bridge.py's own Read
+# All/Read from Cursor worker applies the saved voice ID AND granularity
+# when starting a new reading session, so this dialog is load-bearing,
+# not inert.
 #
 # Honest, deliberate scope cut vs. the C# original, flagged not hidden:
 # the real dialog has 3 tabs (Voice/Pronunciation/Document Elements)
 # plus named-profile management, and most of what it configures has no
 # Python port anywhere in this codebase yet - audio output device
 # selection (AudioOutputManager.cs), 8 audio effects with presets
-# (VoiceEffects.cs/EffectPresetResolver.cs), chunk granularity, a
-# custom pronunciation dictionary, and per-paragraph-style voice
-# overrides (the Document Elements tab). This slice covers only Voice/
-# Rate/Volume/Test, per explicit user scoping.
+# (VoiceEffects.cs/EffectPresetResolver.cs), a custom pronunciation
+# dictionary, and per-paragraph-style voice overrides (the Document
+# Elements tab). Being extended incrementally, tab by tab, per explicit
+# user direction ("keep adding until we have the entire C# experience").
 #
 # Also scoped to SAPI5 voices only, not the neural engines (Kokoro/
 # Piper/Supertonic) - a real, deliberate choice, not an oversight:
@@ -89,6 +91,7 @@ class SpeechSettingsController:
             saved_id = db.get_setting("prefs.speech_voice_id")
             self._c("RateField").setValue(db.get_setting_int("prefs.speech_rate", 0))
             self._c("VolumeField").setValue(db.get_setting_int("prefs.speech_volume", 100))
+            saved_granularity = db.get_setting_int("prefs.speech_chunk_granularity", 4)
         finally:
             db.close()
 
@@ -99,6 +102,11 @@ class SpeechSettingsController:
                     break
         elif self._voices:
             self._c("VoiceList").selectItemPos(0, True)
+
+        # ChunkGranularityCombo rows are in the same order as
+        # ChunkGranularity's real int values (1=Character..7=Section) -
+        # row index 0 == value 1, so subtract 1.
+        self._c("ChunkGranularityCombo").selectItemPos(max(0, min(6, saved_granularity - 1)), True)
 
     def _selected_voice(self):
         pos = self._c("VoiceList").getSelectedItemPos()
@@ -155,6 +163,8 @@ class SpeechSettingsController:
                 db.set_setting("prefs.speech_voice_id", voice.id)
             db.set_setting_int("prefs.speech_rate", int(self._c("RateField").getValue()))
             db.set_setting_int("prefs.speech_volume", int(self._c("VolumeField").getValue()))
+            granularity_pos = self._c("ChunkGranularityCombo").getSelectedItemPos()
+            db.set_setting_int("prefs.speech_chunk_granularity", granularity_pos + 1)
         finally:
             db.close()
 

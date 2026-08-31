@@ -473,10 +473,12 @@ _speech_prefs_loaded = False  # separate from the values above since None is its
 # acoustic effect, and that's explicitly out of scope for this slice). Replicated faithfully,
 # not silently fixed, since the user asked this port to follow the C# original.
 _read_pitch = 0
+_read_granularity = 4  # ChunkGranularity.SENTENCE - persisted as prefs.speech_chunk_granularity,
+                        # same int encoding as ISpeechEngine.cs's own SpeechChunkGranularity enum.
 
 
 def _load_speech_prefs():
-    global _read_rate, _read_volume, _read_voice_id, _speech_prefs_loaded
+    global _read_rate, _read_volume, _read_voice_id, _read_granularity, _speech_prefs_loaded
     try:
         from scanmaster_app.app_paths import AppPaths
         from scanmaster_app.preferences_db import PreferencesDb
@@ -486,12 +488,14 @@ def _load_speech_prefs():
             _read_rate = db.get_setting_int("prefs.speech_rate", 0)
             _read_volume = db.get_setting_int("prefs.speech_volume", 100)
             _read_voice_id = db.get_setting("prefs.speech_voice_id")
+            _read_granularity = db.get_setting_int("prefs.speech_chunk_granularity", 4)
         finally:
             db.close()
     except Exception:  # noqa: BLE001 - a broken/missing prefs DB must never block the Speech menu
         _read_rate = 0
         _read_volume = 100
         _read_voice_id = None
+        _read_granularity = 4
     _speech_prefs_loaded = True
 
 
@@ -771,6 +775,7 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         import pythoncom
 
         from scanmaster_app import read_aloud, sapi5
+        from scanmaster_app.speech_chunking import granularity_from_int
 
         _ensure_speech_prefs_loaded()
 
@@ -795,7 +800,8 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             voice.set_rate(_read_rate)
             voice.set_volume(_read_volume)
             _read_speaker = voice
-            read_aloud.read_all(bridge, voice, should_stop=_read_stop_event.is_set)
+            granularity = granularity_from_int(_read_granularity)
+            read_aloud.read_all(bridge, voice, should_stop=_read_stop_event.is_set, granularity=granularity)
         except Exception as e:  # noqa: BLE001 - a Read failure must never crash the extension's own thread
             print(f"[scanmaster] Read failed: {type(e).__name__}: {e}")
         finally:
