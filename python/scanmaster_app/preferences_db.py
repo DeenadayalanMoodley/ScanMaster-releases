@@ -20,14 +20,37 @@ from __future__ import annotations
 
 import base64
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Union
+from typing import List, Optional, Union
 
 import win32crypt
 
 _ENCRYPTED_PREFIX = "enc:v1:"
 _SETTINGS_ENTROPY = b"ScanMaster.PreferencesDb.Settings.v1"
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
+
+
+@dataclass
+class SpeechProfile:
+    """Direct port of `PreferencesDb.cs`'s own `SpeechProfile` record -
+    same field set (minus `EffectsJson`, deferred until audio effects
+    have a real Python port to reference - `effects` stays a real
+    column in the table itself, just always None for now, so no schema
+    migration is needed once effects land). `id=0` means "not yet
+    saved" (matches the C# original's own `new SpeechProfile(0, ...)`
+    convention for a not-yet-persisted profile)."""
+
+    id: int
+    name: str
+    engine: str
+    voice: str
+    rate: int
+    volume: int
+    is_active: bool
+    output_device_id: Optional[str] = None
+    pan: float = 0.0
+    effects_json: Optional[str] = None
 
 
 class PreferencesDb:
@@ -54,6 +77,18 @@ class PreferencesDb:
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT
+            );
+            CREATE TABLE IF NOT EXISTS speech_profiles (
+                id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                name              TEXT UNIQUE NOT NULL,
+                engine            TEXT,
+                voice             TEXT,
+                rate              INTEGER,
+                volume            INTEGER,
+                is_active         INTEGER,
+                output_device_id  TEXT,
+                pan               REAL,
+                effects           TEXT
             );
             """
         )
@@ -100,6 +135,73 @@ class PreferencesDb:
 
     def close(self) -> None:
         self._conn.close()
+
+    # ── Speech profiles ─────────────────────────────────────────────
+    # Direct port of PreferencesDb.cs's own GetSpeechProfiles/
+    # GetActiveSpeechProfile/UpsertSpeechProfile/DeleteSpeechProfile -
+    # same table shape, same real behaviors: only one profile can be
+    # active at a time (UpsertSpeechProfile clears every other row's
+    # is_active flag first when saving an active one), and name is the
+    # real upsert key (ON CONFLICT(name) DO UPDATE), not id - matching
+    # SaveCurrentProfile's own real "same name overwrites" semantics.
+
+    def get_speech_profiles(self) -> List[SpeechProfile]:
+        rows = self._conn.execute(
+            "SELECT id, name, engine, voice, rate, volume, is_active, output_device_id, pan, effects "
+            "FROM speech_profiles ORDER BY name"
+        ).fetchall()
+        return [
+            SpeechProfile(
+                id=r[0],
+                name=r[1],
+                engine=r[2] or "",
+                voice=r[3] or "",
+                rate=r[4] if r[4] is not None else 0,
+                volume=r[5] if r[5] is not None else 100,
+                is_active=bool(r[6]),
+                output_device_id=r[7],
+                pan=r[8] if r[8] is not None else 0.0,
+                effects_json=r[9],
+            )
+            for r in rows
+        ]
+
+    def get_active_speech_profile(self) -> Optional[SpeechProfile]:
+        profiles = self.get_speech_profiles()
+        for p in profiles:
+            if p.is_active:
+                return p
+        return profiles[0] if profiles else None
+
+    def upsert_speech_profile(self, p: SpeechProfile) -> None:
+        if p.is_active:
+            self._conn.execute("UPDATE speech_profiles SET is_active = 0")
+        self._conn.execute(
+            """
+            INSERT INTO speech_profiles (name, engine, voice, rate, volume, is_active, output_device_id, pan, effects)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                engine=excluded.engine, voice=excluded.voice,
+                rate=excluded.rate, volume=excluded.volume, is_active=excluded.is_active,
+                output_device_id=excluded.output_device_id, pan=excluded.pan, effects=excluded.effects
+            """,
+            (
+                p.name,
+                p.engine,
+                p.voice,
+                p.rate,
+                p.volume,
+                1 if p.is_active else 0,
+                p.output_device_id,
+                p.pan,
+                p.effects_json,
+            ),
+        )
+        self._conn.commit()
+
+    def delete_speech_profile(self, profile_id: int) -> None:
+        self._conn.execute("DELETE FROM speech_profiles WHERE id = ?", (profile_id,))
+        self._conn.commit()
 
 
 def _encrypt(plaintext: str) -> str:

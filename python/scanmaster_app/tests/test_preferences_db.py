@@ -1,6 +1,6 @@
 import pytest
 
-from scanmaster_app.preferences_db import PreferencesDb, _ENCRYPTED_PREFIX
+from scanmaster_app.preferences_db import PreferencesDb, SpeechProfile, _ENCRYPTED_PREFIX
 
 
 def test_settings_round_trip_through_real_dpapi_encryption():
@@ -48,3 +48,59 @@ def test_close_releases_the_underlying_connection():
     db.close()
     with pytest.raises(Exception):  # noqa: BLE001 - sqlite3's own ProgrammingError on a closed connection
         db.get_setting("k")
+
+
+def test_speech_profiles_round_trip():
+    db = PreferencesDb.open_in_memory()
+    assert db.get_speech_profiles() == []
+    assert db.get_active_speech_profile() is None
+
+    db.upsert_speech_profile(
+        SpeechProfile(id=0, name="Default", engine="sapi5", voice="tok1", rate=2, volume=90, is_active=True)
+    )
+    profiles = db.get_speech_profiles()
+    assert len(profiles) == 1
+    assert profiles[0].name == "Default"
+    assert profiles[0].id != 0  # real autoincrement id assigned
+    assert db.get_active_speech_profile().name == "Default"
+
+
+def test_upsert_speech_profile_by_name_overwrites_not_duplicates():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_speech_profile(SpeechProfile(id=0, name="Work", engine="sapi5", voice="a", rate=0, volume=100, is_active=True))
+    db.upsert_speech_profile(SpeechProfile(id=0, name="Work", engine="sapi5", voice="b", rate=5, volume=80, is_active=True))
+    profiles = db.get_speech_profiles()
+    assert len(profiles) == 1
+    assert profiles[0].voice == "b"
+    assert profiles[0].rate == 5
+
+
+def test_only_one_speech_profile_can_be_active_at_a_time():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_speech_profile(SpeechProfile(id=0, name="A", engine="sapi5", voice="a", rate=0, volume=100, is_active=True))
+    db.upsert_speech_profile(SpeechProfile(id=0, name="B", engine="sapi5", voice="b", rate=0, volume=100, is_active=True))
+    profiles = {p.name: p for p in db.get_speech_profiles()}
+    assert profiles["A"].is_active is False
+    assert profiles["B"].is_active is True
+    assert db.get_active_speech_profile().name == "B"
+
+
+def test_delete_speech_profile_removes_it():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_speech_profile(SpeechProfile(id=0, name="Temp", engine="sapi5", voice="a", rate=0, volume=100, is_active=True))
+    profile_id = db.get_speech_profiles()[0].id
+    db.delete_speech_profile(profile_id)
+    assert db.get_speech_profiles() == []
+
+
+def test_speech_profile_output_device_and_pan_persist():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_speech_profile(
+        SpeechProfile(
+            id=0, name="Custom", engine="sapi5", voice="a", rate=0, volume=100, is_active=True,
+            output_device_id="Speakers", pan=0.5,
+        )
+    )
+    saved = db.get_speech_profiles()[0]
+    assert saved.output_device_id == "Speakers"
+    assert saved.pan == 0.5

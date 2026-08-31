@@ -1,20 +1,29 @@
 # Speech Settings dialog - growing incrementally toward the full C#
-# SpeechSettingsDialog.xaml/.xaml.cs experience. Currently covers: voice
-# selection, default Rate/Volume, chunk granularity, output device
-# selection, pan, and a Test Voice button. Backed by PreferencesDb under
-# the same prefs.speech_rate/prefs.speech_volume keys the Speech menu's
-# own Increase/Decrease/Reset commands already use (scanmaster_bridge.py),
-# plus prefs.speech_voice_id, prefs.speech_chunk_granularity,
-# prefs.speech_output_device (device NAME, not index - sounddevice
-# indices can shift across sessions/hardware changes, matching
-# AudioOutputManager's own "unplugged -> fall back to default" real
-# behavior when re-resolving by name at use time doesn't find a match),
-# and prefs.speech_pan (0..100 UI scale, 50=center, matching the C#
-# original's own PanSlider convention exactly - see
-# PanPercentToInternal in SpeechSettingsDialog.xaml.cs). scanmaster_bridge.py's
-# own Read All/Read from Cursor worker applies the saved voice ID AND
-# granularity when starting a new reading session, so this dialog is
-# load-bearing, not inert.
+# SpeechSettingsDialog.xaml/.xaml.cs experience. Currently covers: named
+# speech profiles, voice selection, default Rate/Volume, chunk
+# granularity, output device selection, pan, and a Test Voice button.
+#
+# Real profile architecture, direct port of PreferencesDb.cs's own
+# SpeechProfile table/CRUD (preferences_db.py's SpeechProfile/
+# get_speech_profiles/get_active_speech_profile/upsert_speech_profile/
+# delete_speech_profile) plus SpeechSettingsDialog.xaml.cs's own real UX:
+# profiles are the source of truth once any exist, but every save also
+# mirrors the active profile's fields into the SAME flat prefs.* keys
+# this dialog already used before profiles existed (prefs.speech_rate/
+# prefs.speech_volume/prefs.speech_voice_id/prefs.speech_output_device/
+# prefs.speech_pan) - exactly matching SyncLegacyPrefsToActiveProfile's
+# own real purpose in the C# original ("older code paths that still
+# read them stay aligned with the profile table"). This means
+# scanmaster_bridge.py's Read All/Read from Cursor worker needs NO
+# changes at all to become profile-aware - it already reads the
+# mirrored flat keys. A fresh install with zero saved profiles falls
+# back to whatever flat prefs.* already held (unchanged behavior from
+# before this slice) - matches the C# original's own real behavior:
+# no profile is auto-seeded, LoadProfiles() just finds nothing to apply.
+# chunk granularity is deliberately NOT part of a profile - reading
+# PreferencesDb.cs's own SpeechProfile record confirms it has no
+# granularity field at all in the C# original either, it's a single
+# flat setting outside the profile system.
 #
 # Real architecture note on output device/pan: SAPI5's own ISpVoice.Speak
 # has no device selection or panning at all (confirmed live and in
@@ -54,7 +63,7 @@
 import threading
 
 import unohelper
-from com.sun.star.awt import XActionListener
+from com.sun.star.awt import XActionListener, XItemListener
 
 
 class _ActionListener(unohelper.Base, XActionListener):
@@ -62,6 +71,17 @@ class _ActionListener(unohelper.Base, XActionListener):
         self._callback = callback
 
     def actionPerformed(self, event):  # noqa: N802
+        self._callback()
+
+    def disposing(self, event):  # noqa: N802
+        pass
+
+
+class _ItemListener(unohelper.Base, XItemListener):
+    def __init__(self, callback):
+        self._callback = callback
+
+    def itemStateChanged(self, event):  # noqa: N802
         self._callback()
 
     def disposing(self, event):  # noqa: N802
@@ -81,6 +101,7 @@ class SpeechSettingsController:
         self.dialog = None
         self._voices = []  # List[sapi5.VoiceInfo] - matches VoiceList row order
         self._devices = []  # List[sapi5_output.AudioDeviceInfo] - matches OutputDeviceCombo rows 1+
+        self._profiles = []  # List[SpeechProfile] - matches ProfileCombo row order
 
     def _c(self, name):
         return self.dialog.getControl(name)
@@ -98,6 +119,9 @@ class SpeechSettingsController:
         self.dialog.dispose()
 
     def _wire_events(self):
+        self._c("ProfileCombo").addItemListener(_ItemListener(self._on_profile_selection_changed))
+        self._c("SaveProfileBtn").addActionListener(_ActionListener(self._on_save_profile_click))
+        self._c("DeleteProfileBtn").addActionListener(_ActionListener(self._on_delete_profile_click))
         self._c("TestBtn").addActionListener(_ActionListener(self._on_test_click))
         self._c("SaveBtn").addActionListener(_ActionListener(self._on_save_click))
         self._c("CancelBtn").addActionListener(_ActionListener(self._on_cancel_click))
@@ -114,6 +138,9 @@ class SpeechSettingsController:
         self._c("OutputDeviceCombo").getModel().StringItemList = ("System Default",) + tuple(
             d.name for d in self._devices
         )
+
+        self._refresh_profile_combo()
+        active_profile = self._selected_profile()
 
         db = _open_prefs_db()
         try:
@@ -136,7 +163,8 @@ class SpeechSettingsController:
 
         # ChunkGranularityCombo rows are in the same order as
         # ChunkGranularity's real int values (1=Character..7=Section) -
-        # row index 0 == value 1, so subtract 1.
+        # row index 0 == value 1, so subtract 1. Not part of the profile
+        # system (see this module's own doc comment) - always flat prefs.
         self._c("ChunkGranularityCombo").selectItemPos(max(0, min(6, saved_granularity - 1)), True)
 
         device_pos = 0
@@ -146,6 +174,13 @@ class SpeechSettingsController:
                     device_pos = i + 1  # +1 for the "System Default" row
                     break
         self._c("OutputDeviceCombo").selectItemPos(device_pos, True)
+
+        # An active profile (if any exists) is the real source of truth
+        # for Voice/Rate/Volume/OutputDevice/Pan - overrides whatever the
+        # flat prefs.* loading above just set, matching LoadProfiles'
+        # own real "ApplyProfile(active)" call in the C# original.
+        if active_profile is not None:
+            self._apply_profile(active_profile)
 
     def _selected_voice(self):
         pos = self._c("VoiceList").getSelectedItemPos()
@@ -160,6 +195,129 @@ class SpeechSettingsController:
         if pos <= 0 or pos - 1 >= len(self._devices):
             return None
         return self._devices[pos - 1]
+
+    # ── Profile management ───────────────────────────────────────────
+    # Direct port of SpeechSettingsDialog.xaml.cs's own LoadProfiles/
+    # ApplyProfile/SaveCurrentProfile/DeleteProfile_Click.
+
+    def _refresh_profile_combo(self, select_id=None):
+        db = _open_prefs_db()
+        try:
+            self._profiles = db.get_speech_profiles()
+            active = db.get_active_speech_profile()
+        finally:
+            db.close()
+
+        self._c("ProfileCombo").getModel().StringItemList = tuple(p.name for p in self._profiles)
+
+        target_id = select_id if select_id is not None else (active.id if active is not None else None)
+        if target_id is not None:
+            for i, p in enumerate(self._profiles):
+                if p.id == target_id:
+                    self._c("ProfileCombo").selectItemPos(i, True)
+                    return
+        if self._profiles:
+            self._c("ProfileCombo").selectItemPos(0, True)
+
+    def _selected_profile(self):
+        pos = self._c("ProfileCombo").getSelectedItemPos()
+        if 0 <= pos < len(self._profiles):
+            return self._profiles[pos]
+        return None
+
+    def _apply_profile(self, p):
+        self._c("ProfileNameField").setText(p.name)
+        self._c("RateField").setValue(max(-10, min(10, p.rate)))
+        self._c("VolumeField").setValue(max(0, min(100, p.volume)))
+        if p.voice:
+            for i, v in enumerate(self._voices):
+                if v.id == p.voice:
+                    self._c("VoiceList").selectItemPos(i, True)
+                    break
+        device_pos = 0
+        if p.output_device_id:
+            for i, d in enumerate(self._devices):
+                if d.name == p.output_device_id:
+                    device_pos = i + 1
+                    break
+        self._c("OutputDeviceCombo").selectItemPos(device_pos, True)
+        # Inverse of PanPercentToInternal: percent = pan*50 + 50.
+        self._c("PanField").setValue(max(0, min(100, round(p.pan * 50 + 50))))
+
+    def _on_profile_selection_changed(self):
+        p = self._selected_profile()
+        if p is not None:
+            self._apply_profile(p)
+
+    def _on_save_profile_click(self):
+        from scanmaster_app.preferences_db import SpeechProfile
+
+        name = self._c("ProfileNameField").getText().strip()
+        if not name:
+            self._set_status("Enter a profile name.")
+            return
+
+        voice = self._selected_voice()
+        device = self._selected_device()
+        pan_percent = int(self._c("PanField").getValue())
+        profile = SpeechProfile(
+            id=0,
+            name=name,
+            engine="sapi5",
+            voice=voice.id if voice is not None else "",
+            rate=int(self._c("RateField").getValue()),
+            volume=int(self._c("VolumeField").getValue()),
+            is_active=True,
+            output_device_id=device.name if device is not None else None,
+            pan=(pan_percent - 50) / 50.0,
+        )
+
+        db = _open_prefs_db()
+        try:
+            db.upsert_speech_profile(profile)
+            saved = next((p for p in db.get_speech_profiles() if p.name == name), None)
+        finally:
+            db.close()
+
+        self._sync_flat_prefs_from_profile(profile)
+        self._refresh_profile_combo(select_id=saved.id if saved is not None else None)
+        self._set_status(f"Saved profile '{name}'.")
+
+    def _on_delete_profile_click(self):
+        p = self._selected_profile()
+        if p is None:
+            return
+        if p.name == "Default":
+            # Matches DeleteProfile_Click's own real protection exactly.
+            self._set_status("The Default profile cannot be deleted.")
+            return
+        db = _open_prefs_db()
+        try:
+            db.delete_speech_profile(p.id)
+        finally:
+            db.close()
+        self._refresh_profile_combo()
+        self._set_status(f"Deleted profile '{p.name}'.")
+
+    def _sync_flat_prefs_from_profile(self, p):
+        """Direct port of SyncLegacyPrefsToActiveProfile - mirrors a
+        saved profile's fields into the same flat prefs.* keys the
+        Speech menu's Rate/Volume/Voice commands already read, so they
+        stay aligned with the profile table without needing their own
+        profile-awareness."""
+        import scanmaster_bridge
+
+        db = _open_prefs_db()
+        try:
+            if p.voice:
+                db.set_setting("prefs.speech_voice_id", p.voice)
+            db.set_setting_int("prefs.speech_rate", p.rate)
+            db.set_setting_int("prefs.speech_volume", p.volume)
+            db.set_setting("prefs.speech_output_device", p.output_device_id or "")
+            db.set_setting_int("prefs.speech_pan", round(p.pan * 50 + 50))
+        finally:
+            db.close()
+        scanmaster_bridge._speech_prefs_loaded = False
 
     # ── Test Voice ───────────────────────────────────────────────────
 
@@ -221,6 +379,32 @@ class SpeechSettingsController:
             db.set_setting_int("prefs.speech_pan", int(self._c("PanField").getValue()))
         finally:
             db.close()
+
+        # Direct port of PersistActiveProfileFromUi: if a profile is
+        # currently selected (not just flat prefs), OK/Save also updates
+        # THAT profile's stored row with whatever the dialog's controls
+        # currently hold - matches Ok_Click's own real behavior exactly.
+        selected_profile = self._selected_profile()
+        if selected_profile is not None:
+            from scanmaster_app.preferences_db import SpeechProfile
+
+            pan_percent = int(self._c("PanField").getValue())
+            updated = SpeechProfile(
+                id=selected_profile.id,
+                name=selected_profile.name,
+                engine="sapi5",
+                voice=voice.id if voice is not None else "",
+                rate=int(self._c("RateField").getValue()),
+                volume=int(self._c("VolumeField").getValue()),
+                is_active=True,
+                output_device_id=device.name if device is not None else None,
+                pan=(pan_percent - 50) / 50.0,
+            )
+            db = _open_prefs_db()
+            try:
+                db.upsert_speech_profile(updated)
+            finally:
+                db.close()
 
         # Real, load-bearing follow-through: the Speech menu's own
         # Rate/Volume state (scanmaster_bridge.py's module-level
