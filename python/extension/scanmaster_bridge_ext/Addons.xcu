@@ -66,7 +66,7 @@
 				<node oor:name="Submenu">
 					<node oor:name="M1" oor:op="replace">
 						<prop oor:name="Title">
-							<value xml:lang="en-US">Scan Document</value>
+							<value xml:lang="en-US">Scan Document...</value>
 						</prop>
 						<prop oor:name="URL">
 							<value>service:org.scanmaster.bridge?scan_document</value>
@@ -76,6 +76,39 @@
 						</prop>
 					</node>
 					<node oor:name="M2" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Scan Only...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?scan_only</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M3" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Scan and Recognize...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?scan_and_recognize</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M4" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Recognize Pages...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?recognize_pages</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M5" oor:op="replace">
 						<prop oor:name="Title">
 							<value xml:lang="en-US">Scanner Diagnostics</value>
 						</prop>

@@ -44,8 +44,18 @@ def build(output_path: Path) -> Path:
 
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(SRC.rglob("*")):
-            if path.is_file():
-                zf.write(path, path.relative_to(SRC).as_posix())
+            if not path.is_file():
+                continue
+            # Real, live-discovered bug this guards against: a stray
+            # `__pycache__` directory (created simply by byte-compiling
+            # these .py files for a syntax check, or by unopkg's own
+            # prior install run) got swept into a real .oxt build by a
+            # naive `rglob("*")` and made the WHOLE package fail to
+            # install with a real, confusing UNO I/O error pointing at
+            # a `.pyc` file, not a Python error at all.
+            if any(part in _EXCLUDED_DIR_NAMES for part in path.relative_to(SRC).parts):
+                continue
+            zf.write(path, path.relative_to(SRC).as_posix())
         for path, arcname in _iter_bundled_package_files():
             zf.write(path, arcname.as_posix())
 

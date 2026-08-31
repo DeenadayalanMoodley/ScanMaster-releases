@@ -456,7 +456,13 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         elif args == "stop_reading":
             _read_stop_event.set()
         elif args == "scan_document":
-            self._scan_document()
+            self._show_scan_dialog("scan-ocr")
+        elif args == "scan_only":
+            self._show_scan_dialog("scan")
+        elif args == "scan_and_recognize":
+            self._show_scan_dialog("scan-ocr")
+        elif args == "recognize_pages":
+            self._show_scan_dialog("ocr")
         elif args == "scanner_diagnostics":
             self._scanner_diagnostics()
 
@@ -506,44 +512,21 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         finally:
             pythoncom.CoUninitialize()
 
-    def _scan_document(self):
-        threading.Thread(target=self._scan_document_worker, name="scanmaster-scan", daemon=True).start()
-
-    def _scan_document_worker(self):
-        # Same real requirement as `_read_all_worker`: scan_wia.py imports
-        # win32com.client at module level, so pywin32 must be reachable
-        # before importing anything under scanmaster_app that touches it.
+    def _show_scan_dialog(self, preset_operation):
+        # Real Scan dialog, matching ScanMaster.App's WPF ScanDialog - see
+        # scan_dialog.py's own top-level doc comment for exactly which
+        # parts are fully wired vs. honestly flagged as not-yet-available
+        # in this Python port. `dialog.execute()`-equivalent (this
+        # controller's own `show()`) runs modally on THIS thread (the
+        # same one Writer dispatches the menu click on), matching
+        # `_show_test_dialog`'s own pattern - the controller's real work
+        # (device enumeration, scanning, OCR) happens on background
+        # threads it spawns itself, updating the still-open dialog's
+        # controls directly.
         _ensure_pywin32_importable()
-        import pythoncom
+        import scan_dialog
 
-        from scanmaster_app import scanner
-
-        # Real, live-discovered bug this fixes: an earlier version of
-        # this method ran `scanner.scan_first_available()` inside a
-        # `ThreadPoolExecutor` worker thread (added as a watchdog against
-        # a suspected slow network call) - but that pooled thread never
-        # got its OWN `CoInitialize()` call, so `scan_wia.get_devices()`'s
-        # `win32com.client.Dispatch()` calls inside it hung/misbehaved
-        # instead of cleanly raising, which is what actually produced a
-        # 10+ minute apparent hang, not the network call the watchdog was
-        # built to guard against. Running everything on THIS thread
-        # (already `CoInitialize`d below) avoids the extra, uninitialized
-        # thread entirely.
-        pythoncom.CoInitialize()
-        try:
-            image_bytes = scanner.scan_first_available()
-            doc = _find_writer_text_document(self.desktop)
-            if doc is None:
-                doc = self.desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
-                global _active_document
-                _active_document = doc
-            _insert_image_at_cursor(self.context, doc, image_bytes)
-        except scanner.NoScannerFoundError as e:
-            print(f"[scanmaster] Scan Document: {e}", flush=True)
-        except Exception as e:  # noqa: BLE001 - a scan failure must never crash the extension's own thread
-            print(f"[scanmaster] Scan Document failed: {type(e).__name__}: {e}", flush=True)
-        finally:
-            pythoncom.CoUninitialize()
+        scan_dialog.show_scan_dialog(self.context, self.desktop, preset_operation)
 
     def _scanner_diagnostics(self):
         threading.Thread(target=self._scanner_diagnostics_worker, name="scanmaster-scan-diagnostics", daemon=True).start()
