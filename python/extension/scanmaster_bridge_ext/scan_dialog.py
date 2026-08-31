@@ -37,41 +37,16 @@ import uno
 import unohelper
 from com.sun.star.awt import XActionListener, XItemListener
 
+from scanmaster_app.ocr_dispatch import OCR_ENGINE_TAGS
+
 OPERATION_TAGS = ["scan", "scan-ocr", "ocr"]
 DRIVER_TAGS = ["wia-default", "escl", "twain"]
 COLOUR_TAGS = ["color", "grayscale", "bw"]
 SCAN_MODE_TAGS = ["single", "adf", "manual", "timed"]
 INSERT_TAGS = ["after", "before", "begin", "end"]
-OCR_ENGINE_TAGS = ["windows", "tesseract", "paddle", "mistral-ocr", "mathpix"]
 DEST_TAGS = ["current", "new"]
 
 _FALLBACK_DPIS = [75, 150, 200, 300, 600]
-
-# Maps common BCP-47 codes (what the OCR Language field otherwise
-# expects, for Windows OCR/Tesseract) to PaddleOCR's own real language
-# keys (see ocr_paddle.KNOWN_LANGUAGES) - a real, if partial,
-# convenience: typing PaddleOCR's own key directly (e.g. "arabic")
-# still works too, since anything not in this map is passed through
-# unchanged.
-_BCP47_TO_PADDLE_LANGUAGE = {
-    "ar": "arabic",
-    "ru": "eslav",
-    "uk": "eslav",
-    "be": "eslav",
-    "el": "greek",
-    "ko": "korean",
-    "hi": "devanagari",
-    "mr": "devanagari",
-    "ne": "devanagari",
-    "ta": "tamil",
-    "te": "telugu",
-    "th": "thai",
-    "fr": "latin",
-    "de": "latin",
-    "es": "latin",
-    "it": "latin",
-    "pt": "latin",
-}
 
 
 class _ActionListener(unohelper.Base, XActionListener):
@@ -173,19 +148,52 @@ class ScanDialogController:
         for name in self._INITIALLY_HIDDEN:
             self._c(name).setVisible(False)
 
+        # Operation is always the menu item the user actually chose
+        # (Scan Only/Scan and Recognize/Recognize Pages), never the saved
+        # default - matches the C# original's own MainWindow, where each
+        # menu item binds a distinct command rather than reading a saved
+        # "default operation" at all.
         _select_by_tag(self._c("OperationCombo"), OPERATION_TAGS, self.preset_operation)
-        _select_by_tag(self._c("DriverCombo"), DRIVER_TAGS, "wia-default")
-        _select_by_tag(self._c("ColourCombo"), COLOUR_TAGS, "grayscale")
-        _select_by_tag(self._c("ScanModeCombo"), SCAN_MODE_TAGS, "single")
-        _select_by_tag(self._c("InsertCombo"), INSERT_TAGS, "after")
-        # Matches the C# original's own default now that Windows OCR is
-        # a real, working engine in this Python port too.
-        _select_by_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, "windows")
-        _select_by_tag(self._c("DestCombo"), DEST_TAGS, "current")
-        self._c("OcrLangCombo").setText("en")
+        self._apply_saved_defaults()
         self._reset_dpi_combo()
         self._sync_operation_visibility()
         threading.Thread(target=self._refresh_devices_worker, name="scanmaster-scan-refresh", daemon=True).start()
+
+    def _apply_saved_defaults(self):
+        # Real, load-bearing use of Scan Settings' saved prefs.scan_*
+        # values - see scan_settings_dialog.py's own doc comment. Falls
+        # back to this dialog's own previous hardcoded defaults if no
+        # settings have been saved yet (fresh install / prefs DB
+        # unreadable for any reason) - a missing preferences DB must
+        # never block the dialog from opening.
+        try:
+            from scanmaster_app.app_paths import AppPaths
+            from scanmaster_app.preferences_db import PreferencesDb
+
+            db = PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+            try:
+                driver = db.get_setting("prefs.scan_driver") or "wia-default"
+                colour = db.get_setting("prefs.scan_color_mode") or "grayscale"
+                mode = db.get_setting("prefs.scan_mode") or "single"
+                insert = db.get_setting("prefs.scan_insert_pos") or "after"
+                dest = db.get_setting("prefs.scan_destination") or "current"
+                ocr_engine = db.get_setting("prefs.scan_ocr_engine") or "windows"
+                ocr_lang = db.get_setting("prefs.scan_ocr_lang") or "en"
+                self._preferred_dpi = db.get_setting_int("prefs.scan_dpi", self._preferred_dpi)
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001 - a broken/missing prefs DB must never block opening the dialog
+            driver, colour, mode, insert, dest, ocr_engine, ocr_lang = (
+                "wia-default", "grayscale", "single", "after", "current", "windows", "en",
+            )
+
+        _select_by_tag(self._c("DriverCombo"), DRIVER_TAGS, driver)
+        _select_by_tag(self._c("ColourCombo"), COLOUR_TAGS, colour)
+        _select_by_tag(self._c("ScanModeCombo"), SCAN_MODE_TAGS, mode)
+        _select_by_tag(self._c("InsertCombo"), INSERT_TAGS, insert)
+        _select_by_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, ocr_engine)
+        _select_by_tag(self._c("DestCombo"), DEST_TAGS, dest)
+        self._c("OcrLangCombo").setText(ocr_lang)
 
     # ── Device enumeration ──────────────────────────────────────────
 
@@ -278,7 +286,13 @@ class ScanDialogController:
 
         dpis = list(_FALLBACK_DPIS)
         try:
-            if device.protocol == scanner.ScannerProtocol.ESCL:
+            if device.protocol == scanner.ScannerProtocol.WIA:
+                from scanmaster_app import scan_wia
+
+                queried = scan_wia.get_supported_dpi(device.wia_prog_id, device.source_id)
+                if queried:
+                    dpis = queried
+            elif device.protocol == scanner.ScannerProtocol.ESCL:
                 caps = self._escl_capabilities(device)
                 if caps.resolutions:
                     dpis = caps.resolutions
@@ -595,28 +609,14 @@ class ScanDialogController:
         if not self._is_scan_and_ocr():
             return ""
 
+        from scanmaster_app import ocr_dispatch
+
         engine = _selected_tag(self._c("OcrEngineCombo"), OCR_ENGINE_TAGS, "windows")
         language = self._c("OcrLangCombo").getText().strip() or "en"
 
         try:
-            if engine == "windows":
-                from scanmaster_app import ocr_windows
-
-                result = ocr_windows.recognize(image_bytes, language)
-                return result.text
-            if engine == "tesseract":
-                from scanmaster_app import ocr_tesseract
-
-                home = self._resolve_home()
-                result = ocr_tesseract.recognize(image_bytes, language, home)
-                return result.text
-            if engine == "paddle":
-                from scanmaster_app import ocr_paddle
-
-                paddle_language = _BCP47_TO_PADDLE_LANGUAGE.get(language.lower(), language)
-                result = ocr_paddle.recognize(image_bytes, paddle_language)
-                return result.text
-
+            return ocr_dispatch.recognize(engine, image_bytes, language, self._resolve_home())
+        except ocr_dispatch.OcrEngineUnavailableError:
             self._set_status(f"OCR engine '{engine}' is not yet available in this build - page scanned without recognition.")
             return ""
         except Exception as e:  # noqa: BLE001 - OCR failure must not lose the scanned page

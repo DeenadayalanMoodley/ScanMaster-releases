@@ -98,6 +98,9 @@ class PreferencesDb:
     def set_setting_bool(self, key: str, value: bool) -> None:
         self.set_setting(key, "1" if value else "0")
 
+    def close(self) -> None:
+        self._conn.close()
+
 
 def _encrypt(plaintext: str) -> str:
     cipher = win32crypt.CryptProtectData(

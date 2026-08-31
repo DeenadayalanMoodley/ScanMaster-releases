@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="CameraCaptureDialog" dlg:left="100" dlg:top="50" dlg:width="280" dlg:height="260" dlg:closeable="true" dlg:moveable="true" dlg:title="Capture from Camera">
+  <dlg:bulletinboard>
+
+    <!-- Every tab-index below is globally unique across the whole
+         dialog (including titledbox children) - see ScanDialog.xdl's
+         own doc comment for the real UNO tab-index-namespace-flattening
+         bug this works around. -->
+
+    <dlg:text dlg:id="CameraLabel" dlg:tab-index="0" dlg:left="6" dlg:top="6" dlg:width="60" dlg:height="10" dlg:value="Camera:"/>
+    <dlg:menulist dlg:id="CameraCombo" dlg:tab-index="1" dlg:left="68" dlg:top="4" dlg:width="140" dlg:height="14"/>
+    <dlg:button dlg:id="RefreshBtn" dlg:tab-index="2" dlg:left="212" dlg:top="4" dlg:width="60" dlg:height="14" dlg:value="Refresh"/>
+
+    <dlg:img dlg:id="PreviewImage" dlg:tab-index="3" dlg:left="6" dlg:top="22" dlg:width="266" dlg:height="110" dlg:scale-image="true"/>
+
+    <dlg:titledbox dlg:id="OcrGroup" dlg:tab-index="4" dlg:left="6" dlg:top="136" dlg:width="266" dlg:height="52">
+      <dlg:title dlg:value="OCR"/>
+      <dlg:bulletinboard>
+        <dlg:checkbox dlg:id="OcrCheck" dlg:tab-index="5" dlg:left="6" dlg:top="10" dlg:width="250" dlg:height="10" dlg:value="OCR the captured image"/>
+        <dlg:text dlg:id="OcrEngineLabel" dlg:tab-index="6" dlg:left="6" dlg:top="24" dlg:width="60" dlg:height="10" dlg:value="Engine:"/>
+        <dlg:menulist dlg:id="OcrEngineCombo" dlg:tab-index="7" dlg:left="68" dlg:top="22" dlg:width="130" dlg:height="14">
+          <dlg:menupopup>
+            <dlg:menuitem dlg:value="Windows OCR (built-in)"/>
+            <dlg:menuitem dlg:value="Tesseract"/>
+            <dlg:menuitem dlg:value="PaddleOCR"/>
+            <dlg:menuitem dlg:value="Mistral OCR (cloud) - not yet available"/>
+            <dlg:menuitem dlg:value="Mathpix (cloud) - not yet available"/>
+          </dlg:menupopup>
+        </dlg:menulist>
+        <dlg:text dlg:id="OcrLangLabel" dlg:tab-index="8" dlg:left="6" dlg:top="40" dlg:width="60" dlg:height="10" dlg:value="Language:"/>
+        <dlg:combobox dlg:id="OcrLangCombo" dlg:tab-index="9" dlg:left="68" dlg:top="38" dlg:width="80" dlg:height="14"/>
+      </dlg:bulletinboard>
+    </dlg:titledbox>
+
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="10" dlg:left="6" dlg:top="192" dlg:width="266" dlg:height="26" dlg:value="Select a camera and click Capture." dlg:multiline="true"/>
+
+    <dlg:button dlg:id="CaptureBtn" dlg:tab-index="11" dlg:left="6" dlg:top="222" dlg:width="80" dlg:height="16" dlg:value="Capture" dlg:default="true"/>
+    <dlg:button dlg:id="InsertBtn" dlg:tab-index="12" dlg:left="90" dlg:top="222" dlg:width="80" dlg:height="16" dlg:value="Insert"/>
+    <dlg:button dlg:id="CancelBtn" dlg:tab-index="13" dlg:left="192" dlg:top="222" dlg:width="80" dlg:height="16" dlg:value="Cancel"/>
+
+  </dlg:bulletinboard>
+</dlg:window>

@@ -461,6 +461,12 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             self._show_scan_dialog("scan-ocr")
         elif args == "recognize_pages":
             self._show_scan_dialog("ocr")
+        elif args == "capture_camera":
+            self._show_camera_capture_dialog()
+        elif args == "manage_ocr_languages":
+            self._show_ocr_language_manager_dialog()
+        elif args == "scan_settings":
+            self._show_scan_settings_dialog()
         elif args == "scanner_diagnostics":
             self._scanner_diagnostics()
 
@@ -525,6 +531,23 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
         import scan_dialog
 
         scan_dialog.show_scan_dialog(self.context, self.desktop, preset_operation)
+
+    def _show_camera_capture_dialog(self):
+        _ensure_pywin32_importable()
+        import camera_capture_dialog
+
+        camera_capture_dialog.show_camera_capture_dialog(self.context, self.desktop)
+
+    def _show_ocr_language_manager_dialog(self):
+        import ocr_lang_dialog
+
+        ocr_lang_dialog.show_ocr_language_manager_dialog(self.context)
+
+    def _show_scan_settings_dialog(self):
+        _ensure_pywin32_importable()
+        import scan_settings_dialog
+
+        scan_settings_dialog.show_scan_settings_dialog(self.context)
 
     def _scanner_diagnostics(self):
         threading.Thread(target=self._scanner_diagnostics_worker, name="scanmaster-scan-diagnostics", daemon=True).start()

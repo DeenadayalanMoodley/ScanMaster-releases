@@ -108,6 +108,39 @@
 							<value>_self</value>
 						</prop>
 					</node>
+					<node oor:name="M5" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Capture from Camera...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?capture_camera</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M6" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Manage OCR Languages...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?manage_ocr_languages</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
+					<node oor:name="M7" oor:op="replace">
+						<prop oor:name="Title">
+							<value xml:lang="en-US">Scan Settings...</value>
+						</prop>
+						<prop oor:name="URL">
+							<value>service:org.scanmaster.bridge?scan_settings</value>
+						</prop>
+						<prop oor:name="Target" oor:type="xs:string">
+							<value>_self</value>
+						</prop>
+					</node>
 				</node>
 			</node>
 		</node>

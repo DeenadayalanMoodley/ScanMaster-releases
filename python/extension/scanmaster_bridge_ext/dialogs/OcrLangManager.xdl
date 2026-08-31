@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="OcrLangManagerDialog" dlg:left="100" dlg:top="50" dlg:width="260" dlg:height="200" dlg:closeable="true" dlg:moveable="true" dlg:title="Manage OCR Languages">
+  <dlg:bulletinboard>
+
+    <dlg:text dlg:id="TessdataLabel" dlg:tab-index="0" dlg:left="6" dlg:top="6" dlg:width="248" dlg:height="10" dlg:value="Tesseract language packs (.traineddata):"/>
+    <dlg:text dlg:id="TessdataPath" dlg:tab-index="1" dlg:left="6" dlg:top="18" dlg:width="248" dlg:height="10" dlg:value=""/>
+
+    <dlg:menulist dlg:id="LanguageList" dlg:tab-index="2" dlg:left="6" dlg:top="32" dlg:width="248" dlg:height="100" dlg:multiselection="false" dlg:linecount="8"/>
+
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="3" dlg:left="6" dlg:top="136" dlg:width="248" dlg:height="20" dlg:value="" dlg:multiline="true"/>
+
+    <dlg:button dlg:id="AddBtn" dlg:tab-index="4" dlg:left="6" dlg:top="160" dlg:width="70" dlg:height="16" dlg:value="Add..."/>
+    <dlg:button dlg:id="RemoveBtn" dlg:tab-index="5" dlg:left="80" dlg:top="160" dlg:width="70" dlg:height="16" dlg:value="Remove"/>
+    <dlg:button dlg:id="OpenFolderBtn" dlg:tab-index="6" dlg:left="154" dlg:top="160" dlg:width="100" dlg:height="16" dlg:value="Open Folder"/>
+    <dlg:button dlg:id="CloseBtn" dlg:tab-index="7" dlg:left="184" dlg:top="180" dlg:width="70" dlg:height="16" dlg:value="Close" dlg:default="true"/>
+
+  </dlg:bulletinboard>
+</dlg:window>

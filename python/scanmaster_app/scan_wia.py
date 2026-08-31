@@ -209,3 +209,70 @@ def test_connection(prog_id: str, device_id: str) -> Tuple[bool, str]:
         return True, "Connected successfully"
     except Exception as e:  # noqa: BLE001 - report every failure, never raise
         return False, f"Connection failed: {e}"
+
+
+# Standard DPI values offered regardless of device step size - filtered
+# against the real device min/max/step below. Direct port of
+# `Wia2Scanner.StandardDpiValues`.
+_STANDARD_DPI_VALUES = [75, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2400]
+
+_FALLBACK_DPI = [75, 150, 200, 300, 600]
+
+WIA_PROP_LIST = 2
+WIA_PROP_RANGE = 1
+
+
+def get_supported_dpi(prog_id: str, device_id: str) -> List[int]:
+    """Real WIA_IPS_XRES capability query - port of
+    `Wia2Scanner.QueryDpiValues`/`ReadDpiRange`. Falls back to
+    `_FALLBACK_DPI` (matching `Wia2Scanner.FallbackDpi` exactly) on any
+    COM error, missing property, or unrecognised SubType - the device
+    still scans at whatever DPI the caller picks even if this capability
+    query can't be answered, same as the C# original's own behavior."""
+    try:
+        root = _wia_connect(prog_id, device_id)
+        item = _find_scan_item(root)
+        if item is None:
+            return list(_FALLBACK_DPI)
+        return _read_dpi_range(item.Properties)
+    except Exception:  # noqa: BLE001 - honest fallback, matching the C# original's own try/catch
+        return list(_FALLBACK_DPI)
+
+
+def _read_dpi_range(props) -> List[int]:
+    try:
+        count = props.Count
+    except Exception:  # noqa: BLE001
+        return list(_FALLBACK_DPI)
+
+    for i in range(1, count + 1):
+        try:
+            prop = props.Item(i)
+            if int(prop.PropertyID) != _IPS_X_RES:
+                continue
+
+            sub_type = int(prop.SubType)
+
+            if sub_type == WIA_PROP_LIST:
+                values = sorted({int(v) for v in prop.SubTypeValues})
+                if values:
+                    return values
+
+            elif sub_type == WIA_PROP_RANGE:
+                dpi_min = int(prop.SubTypeMin)
+                dpi_max = int(prop.SubTypeMax)
+                step = max(1, int(prop.SubTypeStep))
+
+                values = [
+                    dpi for dpi in _STANDARD_DPI_VALUES
+                    if dpi_min <= dpi <= dpi_max and (step == 1 or (dpi - dpi_min) % step == 0)
+                ]
+                if not values or values[0] != dpi_min:
+                    values.insert(0, dpi_min)
+                if values[-1] != dpi_max:
+                    values.append(dpi_max)
+                return sorted(set(values))
+        except Exception:  # noqa: BLE001
+            continue
+
+    return list(_FALLBACK_DPI)

@@ -1,3 +1,5 @@
+import pytest
+
 from scanmaster_app.preferences_db import PreferencesDb, _ENCRYPTED_PREFIX
 
 
@@ -38,3 +40,11 @@ def test_open_creates_the_db_file_and_parent_directories(tmp_path):
     db.set_setting("k", "v")
     assert db_path.is_file()
     assert db.get_setting("k") == "v"
+
+
+def test_close_releases_the_underlying_connection():
+    db = PreferencesDb.open_in_memory()
+    db.set_setting("k", "v")
+    db.close()
+    with pytest.raises(Exception):  # noqa: BLE001 - sqlite3's own ProgrammingError on a closed connection
+        db.get_setting("k")
