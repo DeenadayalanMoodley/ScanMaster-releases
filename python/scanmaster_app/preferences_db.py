@@ -34,12 +34,12 @@ _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 @dataclass
 class SpeechProfile:
     """Direct port of `PreferencesDb.cs`'s own `SpeechProfile` record -
-    same field set (minus `EffectsJson`, deferred until audio effects
-    have a real Python port to reference - `effects` stays a real
-    column in the table itself, just always None for now, so no schema
-    migration is needed once effects land). `id=0` means "not yet
-    saved" (matches the C# original's own `new SpeechProfile(0, ...)`
-    convention for a not-yet-persisted profile)."""
+    same field set including `effects_json` (a serialized
+    `voice_effects.EffectSelection`, resolved against `effect_presets`
+    via `effect_presets.resolve` at apply time). `id=0` means
+    "not yet saved" (matches the C# original's own
+    `new SpeechProfile(0, ...)` convention for a not-yet-persisted
+    profile)."""
 
     id: int
     name: str
@@ -88,6 +88,21 @@ class ElementSpeechStyle:
     pitch: int
     pan: float = 0.0
     effects_json: Optional[str] = None
+
+
+@dataclass
+class EffectPreset:
+    """Direct port of `PreferencesDb.cs`'s own `EffectPreset` record - a
+    named, editable parameter bundle for one of the 8 `EffectType`
+    values (`effect_type` is the display name, e.g. "Reverb", matching
+    `EffectTypeNames.DisplayName` exactly, not the enum). `params_json`
+    is that effect's own params dataclass (see voice_effects.py)
+    serialized via `voice_effects.params_to_json`."""
+
+    id: int
+    effect_type: str
+    name: str
+    params_json: str
 
 
 class PreferencesDb:
@@ -146,9 +161,17 @@ class PreferencesDb:
                 effects     TEXT,
                 UNIQUE(profile_id, element)
             );
+            CREATE TABLE IF NOT EXISTS effect_presets (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                effect_type  TEXT NOT NULL,
+                name         TEXT NOT NULL,
+                params_json  TEXT NOT NULL,
+                UNIQUE(effect_type, name)
+            );
             """
         )
         self._conn.commit()
+        self._seed_built_in_effect_presets()
 
     # ── Settings ─────────────────────────────────────────────────────
 
@@ -339,6 +362,112 @@ class PreferencesDb:
             "DELETE FROM element_speech_styles WHERE profile_id = ? AND element = ?", (profile_id, element)
         )
         self._conn.commit()
+
+    # ── Effect presets ───────────────────────────────────────────────
+    # Direct port of PreferencesDb.cs's own GetEffectPresets/
+    # GetEffectPreset/UpsertEffectPreset/DeleteEffectPreset. Speech
+    # profiles/element styles reference these by name (see
+    # voice_effects.EffectSelection) - the actual numeric parameters
+    # always come from here, resolved fresh at apply time
+    # (effect_presets.resolve), so editing a preset updates every
+    # profile/style that references it immediately.
+
+    def get_effect_presets(self, effect_type: str) -> List[EffectPreset]:
+        rows = self._conn.execute(
+            "SELECT id, name, params_json FROM effect_presets WHERE effect_type = ? ORDER BY name",
+            (effect_type,),
+        ).fetchall()
+        return [EffectPreset(id=r[0], effect_type=effect_type, name=r[1], params_json=r[2]) for r in rows]
+
+    def get_effect_preset(self, effect_type: str, name: str) -> Optional[EffectPreset]:
+        row = self._conn.execute(
+            "SELECT id, params_json FROM effect_presets WHERE effect_type = ? AND name = ?",
+            (effect_type, name),
+        ).fetchone()
+        if row is None:
+            return None
+        return EffectPreset(id=row[0], effect_type=effect_type, name=name, params_json=row[1])
+
+    def upsert_effect_preset(self, effect_type: str, name: str, params_json: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO effect_presets (effect_type, name, params_json) VALUES (?, ?, ?)
+            ON CONFLICT(effect_type, name) DO UPDATE SET params_json=excluded.params_json
+            """,
+            (effect_type, name, params_json),
+        )
+        self._conn.commit()
+
+    def delete_effect_preset(self, effect_type: str, name: str) -> None:
+        self._conn.execute("DELETE FROM effect_presets WHERE effect_type = ? AND name = ?", (effect_type, name))
+        self._conn.commit()
+
+    def _seed_built_in_effect_presets(self) -> None:
+        """Seeds a starter set of named presets per effect type on first
+        run only (checked per effect type, so a user who deletes every
+        preset of one type doesn't get it silently re-seeded on next
+        launch, but a NEW effect type added later still gets its own
+        starter presets even on an existing install) - direct port of
+        PreferencesDb.cs's own SeedBuiltInEffectPresets, same preset
+        names/values."""
+
+        def seed(effect_type: str, *presets: tuple) -> None:
+            count = self._conn.execute(
+                "SELECT COUNT(*) FROM effect_presets WHERE effect_type = ?", (effect_type,)
+            ).fetchone()[0]
+            if count > 0:
+                return
+            for name, params_json in presets:
+                self.upsert_effect_preset(effect_type, name, params_json)
+
+        seed(
+            "Reverb",
+            ("Small Room", '{"Mix":0.22,"RoomSize":0.30}'),
+            ("Large Room", '{"Mix":0.32,"RoomSize":0.55}'),
+            ("Hall", '{"Mix":0.42,"RoomSize":0.72}'),
+            ("Church", '{"Mix":0.55,"RoomSize":0.85}'),
+            ("Stadium", '{"Mix":0.65,"RoomSize":0.97}'),
+        )
+        seed(
+            "Echo",
+            ("Slapback", '{"DelayMs":90,"Feedback":0.15,"Mix":0.30}'),
+            ("Medium Delay", '{"DelayMs":300,"Feedback":0.35,"Mix":0.35}'),
+            ("Long Delay", '{"DelayMs":600,"Feedback":0.45,"Mix":0.40}'),
+        )
+        seed(
+            "Compression",
+            ("Gentle", '{"ThresholdDb":-12,"Ratio":2}'),
+            ("Broadcast", '{"ThresholdDb":-20,"Ratio":4}'),
+            ("Heavy", '{"ThresholdDb":-30,"Ratio":8}'),
+        )
+        seed(
+            "Chorus",
+            ("Subtle", '{"Mix":0.20,"DepthMs":3,"RateHz":0.8,"Feedback":0.10}'),
+            ("Lush", '{"Mix":0.50,"DepthMs":6,"RateHz":1.5,"Feedback":0.25}'),
+        )
+        seed(
+            "Distortion",
+            ("Warm Drive", '{"GainDb":6,"Edge":30}'),
+            ("Heavy Fuzz", '{"GainDb":18,"Edge":80}'),
+        )
+        seed(
+            "Flanger",
+            ("Subtle Sweep", '{"Mix":0.30,"DepthMs":2,"RateHz":0.30,"Feedback":0.20}'),
+            ("Jet Plane", '{"Mix":0.60,"DepthMs":5,"RateHz":0.15,"Feedback":0.70}'),
+        )
+        seed(
+            "Gargle",
+            ("Robot", '{"RateHz":20,"SquareWave":true}'),
+            ("Underwater", '{"RateHz":5,"SquareWave":false}'),
+        )
+        seed(
+            "Equalizer",
+            ("Flat", '{"BassDb":0,"MidDb":0,"TrebleDb":0}'),
+            ("Bass Boost", '{"BassDb":8,"MidDb":0,"TrebleDb":0}'),
+            ("Treble Boost", '{"BassDb":0,"MidDb":0,"TrebleDb":8}'),
+            ("Telephone", '{"BassDb":-12,"MidDb":6,"TrebleDb":-12}'),
+            ("Warm", '{"BassDb":3,"MidDb":0,"TrebleDb":-3}'),
+        )
 
     # ── Pronunciation dictionary ────────────────────────────────────
     # Direct port of PreferencesDb.cs's own GetPronunciationEntries/

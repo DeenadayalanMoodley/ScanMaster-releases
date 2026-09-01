@@ -96,6 +96,15 @@ class DocumentElementsController:
         self._elements = []  # List[str] - real ElementCombo row order
         self._styles = []  # List[ElementSpeechStyle] - matches ElementList row order
         self._profile_id = None
+        # Real port of the C# original's own ElemReverbEnabledCheck/
+        # PresetCombo etc. rows - same shared VoiceEffects dialog as
+        # Speech Settings' own profile-level effects (see
+        # voice_effects_dialog.py's own doc comment), holding the
+        # currently-edited SELECTED ELEMENT's effects until Save Element
+        # Style persists it.
+        from scanmaster_app.voice_effects import EffectSelection
+
+        self._current_effects = EffectSelection.none()
 
     def _c(self, name):
         return self.dialog.getControl(name)
@@ -117,6 +126,7 @@ class DocumentElementsController:
         self._c("SaveStyleBtn").addActionListener(_ActionListener(self._on_save_style_click))
         self._c("ResetStyleBtn").addActionListener(_ActionListener(self._on_reset_style_click))
         self._c("DeleteStyleBtn").addActionListener(_ActionListener(self._on_delete_style_click))
+        self._c("EffectsBtn").addActionListener(_ActionListener(self._on_effects_click))
         self._c("CloseBtn").addActionListener(_ActionListener(self._on_close_click))
 
     def _on_loaded(self):
@@ -216,6 +226,10 @@ class DocumentElementsController:
             self._reset_controls()
             return
 
+        from scanmaster_app.voice_effects import EffectSelection
+
+        self._current_effects = EffectSelection.from_json(style.effects_json) or EffectSelection.none()
+
         voice_pos = 0
         if style.voice_id:
             for i, v in enumerate(self._voices):
@@ -229,11 +243,14 @@ class DocumentElementsController:
         self._c("PanField").setValue(max(0, min(100, round(style.pan * 50 + 50))))
 
     def _reset_controls(self):
+        from scanmaster_app.voice_effects import EffectSelection
+
         self._c("VoiceCombo").selectItemPos(0, True)
         self._c("RateField").setValue(0)
         self._c("VolumeField").setValue(100)
         self._c("PitchField").setValue(0)
         self._c("PanField").setValue(50)
+        self._current_effects = EffectSelection.none()
 
     # ── Save / Reset / Delete ────────────────────────────────────────
 
@@ -256,6 +273,7 @@ class DocumentElementsController:
                 volume=int(self._c("VolumeField").getValue()),
                 pitch=int(self._c("PitchField").getValue()),
                 pan=(pan_percent - 50) / 50.0,
+                effects_json=None if self._current_effects.is_no_op else self._current_effects.to_json(),
             )
         finally:
             db.close()
@@ -264,6 +282,18 @@ class DocumentElementsController:
 
     def _on_reset_style_click(self):
         self._reset_controls()
+
+    def _on_effects_click(self):
+        element = self._selected_element() or "this element"
+        import voice_effects_dialog
+
+        def _on_saved(selection):
+            self._current_effects = selection
+            self._set_status(f"Voice effects updated for '{element}' - Save Element Style to persist.")
+
+        voice_effects_dialog.show_voice_effects_dialog(
+            self.context, f"Voice Effects - {element}", self._current_effects, _on_saved
+        )
 
     def _on_delete_style_click(self):
         element = self._selected_element()

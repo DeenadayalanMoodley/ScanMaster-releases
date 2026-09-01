@@ -41,15 +41,18 @@
 #
 # Honest, deliberate scope cut vs. the C# original, flagged not hidden:
 # the real dialog has 3 tabs (Voice/Pronunciation/Document Elements) plus
-# named-profile management. Pronunciation Dictionary and Document
-# Elements are now both real, separate dialogs reachable via their own
-# buttons here (see pronunciation_dialog.py/document_elements_dialog.py -
-# classic UNO dialogs have no tab/page control at all, confirmed by
-# reading dialog.dtd directly, so each C# tab becomes its own dialog in
-# this port). What's still genuinely unported: 8 audio effects with
-# presets (VoiceEffects.cs/EffectPresetResolver.cs). Being extended
-# incrementally per explicit user direction ("keep adding until we have
-# the entire C# experience").
+# named-profile management. Pronunciation Dictionary, Document Elements,
+# and the 8 voice effects (VoiceEffects.cs/EffectPresetResolver.cs) are
+# now all real, separate dialogs reachable via their own buttons here
+# (see pronunciation_dialog.py/document_elements_dialog.py/
+# voice_effects_dialog.py - classic UNO dialogs have no tab/page control
+# at all, confirmed by reading dialog.dtd directly, so each C# tab
+# becomes its own dialog in this port). Real DSP algorithms live in
+# effects_chain.py, applied (like Output Device/Pan before them) only
+# through Test Voice's own redirected pipeline - Read All doesn't use it
+# yet, an already-flagged scope boundary, not new to effects. Every
+# C# tab is now ported; what remains is polish/parity gaps flagged in
+# each feature's own doc comment, not a whole unported area.
 #
 # Also scoped to SAPI5 voices only, not the neural engines (Kokoro/
 # Piper/Supertonic) - a real, deliberate choice, not an oversight:
@@ -104,6 +107,14 @@ class SpeechSettingsController:
         self._voices = []  # List[sapi5.VoiceInfo] - matches VoiceList row order
         self._devices = []  # List[sapi5_output.AudioDeviceInfo] - matches OutputDeviceCombo rows 1+
         self._profiles = []  # List[SpeechProfile] - matches ProfileCombo row order
+        # Real port of the C# original's own ReverbEnabledCheck/PresetCombo
+        # etc. rows - no room for 8 checkbox+combo rows in this dialog, so
+        # they live in a separate VoiceEffects dialog (voice_effects_dialog.py)
+        # instead, and the CURRENTLY-EDITED selection is held here exactly
+        # like every other "not yet saved" control value in this dialog.
+        from scanmaster_app.voice_effects import EffectSelection
+
+        self._effects = EffectSelection.none()
 
     def _c(self, name):
         return self.dialog.getControl(name)
@@ -127,6 +138,7 @@ class SpeechSettingsController:
         self._c("TestBtn").addActionListener(_ActionListener(self._on_test_click))
         self._c("PronunciationBtn").addActionListener(_ActionListener(self._on_pronunciation_click))
         self._c("ElementsBtn").addActionListener(_ActionListener(self._on_elements_click))
+        self._c("EffectsBtn").addActionListener(_ActionListener(self._on_effects_click))
         self._c("SaveBtn").addActionListener(_ActionListener(self._on_save_click))
         self._c("CancelBtn").addActionListener(_ActionListener(self._on_cancel_click))
 
@@ -247,6 +259,9 @@ class SpeechSettingsController:
         self._c("OutputDeviceCombo").selectItemPos(device_pos, True)
         # Inverse of PanPercentToInternal: percent = pan*50 + 50.
         self._c("PanField").setValue(max(0, min(100, round(p.pan * 50 + 50))))
+        from scanmaster_app.voice_effects import EffectSelection
+
+        self._effects = EffectSelection.from_json(p.effects_json) or EffectSelection.none()
 
     def _on_profile_selection_changed(self):
         p = self._selected_profile()
@@ -274,6 +289,7 @@ class SpeechSettingsController:
             is_active=True,
             output_device_id=device.name if device is not None else None,
             pan=(pan_percent - 50) / 50.0,
+            effects_json=None if self._effects.is_no_op else self._effects.to_json(),
         )
 
         db = _open_prefs_db()
@@ -339,28 +355,34 @@ class SpeechSettingsController:
         self._set_status("Speaking test phrase...")
         threading.Thread(
             target=self._test_worker,
-            args=(voice, rate, volume, device, pan_percent),
+            args=(voice, rate, volume, device, pan_percent, self._effects),
             name="scanmaster-speech-test",
             daemon=True,
         ).start()
 
-    def _test_worker(self, voice_info, rate, volume, device_info, pan_percent):
+    def _test_worker(self, voice_info, rate, volume, device_info, pan_percent, effects_selection):
         import scanmaster_bridge
 
         scanmaster_bridge._ensure_pywin32_importable()
         import pythoncom
 
-        from scanmaster_app import sapi5_output
+        from scanmaster_app import effect_presets, sapi5_output
 
         pythoncom.CoInitialize()
         try:
+            db = _open_prefs_db()
+            try:
+                effects = effect_presets.resolve(db, effects_selection)
+            finally:
+                db.close()
             sapi5_output.speak_to_device(
-                "This is a test of the selected voice, rate, volume, output device, and pan.",
+                "This is a test of the selected voice, rate, volume, output device, pan, and effects.",
                 voice_id=voice_info.id if voice_info is not None else None,
                 rate=rate,
                 volume=volume,
                 device=device_info.index if device_info is not None else None,
                 pan=(pan_percent - 50) / 50.0,  # matches PanPercentToInternal exactly
+                effects=effects,
             )
         except Exception as e:  # noqa: BLE001 - a failed test must never crash the dialog
             self._set_status(f"Test failed: {e}")
@@ -407,6 +429,7 @@ class SpeechSettingsController:
                 is_active=True,
                 output_device_id=device.name if device is not None else None,
                 pan=(pan_percent - 50) / 50.0,
+                effects_json=None if self._effects.is_no_op else self._effects.to_json(),
             )
             db = _open_prefs_db()
             try:
@@ -438,6 +461,15 @@ class SpeechSettingsController:
         import document_elements_dialog
 
         document_elements_dialog.show_document_elements_dialog(self.context)
+
+    def _on_effects_click(self):
+        import voice_effects_dialog
+
+        def _on_saved(selection):
+            self._effects = selection
+            self._set_status("Voice effects updated - Save to persist with the profile.")
+
+        voice_effects_dialog.show_voice_effects_dialog(self.context, "Voice Effects", self._effects, _on_saved)
 
     def _set_status(self, text):
         self._c("StatusLabel").getModel().Label = text

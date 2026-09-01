@@ -208,3 +208,67 @@ def test_deleting_a_speech_profile_cascades_to_its_element_styles():
     db.upsert_element_speech_style(profile_id, "Heading 1", voice_id="a", rate=0, volume=100, pitch=0)
     db.delete_speech_profile(profile_id)
     assert db.get_element_speech_styles(profile_id) == []
+
+
+def test_effect_presets_are_seeded_on_first_run():
+    db = PreferencesDb.open_in_memory()
+    reverb_presets = {p.name for p in db.get_effect_presets("Reverb")}
+    assert reverb_presets == {"Small Room", "Large Room", "Hall", "Church", "Stadium"}
+    eq_presets = {p.name for p in db.get_effect_presets("Equalizer")}
+    assert eq_presets == {"Flat", "Bass Boost", "Treble Boost", "Telephone", "Warm"}
+
+
+def test_effect_presets_round_trip_and_overwrite():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_effect_preset("Echo", "My Echo", '{"DelayMs":123,"Feedback":0.5,"Mix":0.5}')
+    preset = db.get_effect_preset("Echo", "My Echo")
+    assert preset.params_json == '{"DelayMs":123,"Feedback":0.5,"Mix":0.5}'
+
+    db.upsert_effect_preset("Echo", "My Echo", '{"DelayMs":999,"Feedback":0.1,"Mix":0.1}')
+    preset = db.get_effect_preset("Echo", "My Echo")
+    assert preset.params_json == '{"DelayMs":999,"Feedback":0.1,"Mix":0.1}'
+    assert len([p for p in db.get_effect_presets("Echo") if p.name == "My Echo"]) == 1
+
+
+def test_effect_presets_are_scoped_per_effect_type():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_effect_preset("Echo", "Custom", '{"DelayMs":1,"Feedback":0,"Mix":0}')
+    db.upsert_effect_preset("Chorus", "Custom", '{"Mix":1,"DepthMs":1,"RateHz":1,"Feedback":0}')
+    assert db.get_effect_preset("Echo", "Custom").params_json != db.get_effect_preset("Chorus", "Custom").params_json
+    assert db.get_effect_preset("Reverb", "Custom") is None
+
+
+def test_delete_effect_preset_removes_only_that_one():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_effect_preset("Echo", "Temp", '{"DelayMs":1,"Feedback":0,"Mix":0}')
+    db.delete_effect_preset("Echo", "Temp")
+    assert db.get_effect_preset("Echo", "Temp") is None
+    # Seeded built-ins for the same effect type must survive.
+    assert len(db.get_effect_presets("Echo")) == 3
+
+
+def test_seeding_is_idempotent_when_some_presets_of_a_type_already_exist():
+    db = PreferencesDb.open_in_memory()
+    db.delete_effect_preset("Gargle", "Robot")
+    db._seed_built_in_effect_presets()  # simulates a fresh PreferencesDb() over the same connection
+    # "Underwater" survived the delete, so count > 0 - the real C# original's
+    # own per-effect-type count check skips reseeding entirely here, so the
+    # deliberately-deleted "Robot" preset must NOT come back.
+    assert {p.name for p in db.get_effect_presets("Gargle")} == {"Underwater"}
+
+
+def test_deleting_every_preset_of_a_type_causes_reseeding_on_next_schema_init():
+    """Real, faithfully-ported quirk from PreferencesDb.cs's own
+    SeedBuiltInEffectPresets: its "seeded already?" check is just
+    `COUNT(*) > 0` per effect type, so a user who deletes EVERY preset of
+    one type (count back to 0) does get it reseeded on the next
+    PreferencesDb construction - despite that method's own doc comment
+    claiming otherwise. Documented here as the real, observed behavior
+    to port faithfully, not silently "fixed" into what the comment
+    describes."""
+    db = PreferencesDb.open_in_memory()
+    for p in db.get_effect_presets("Gargle"):
+        db.delete_effect_preset("Gargle", p.name)
+    assert db.get_effect_presets("Gargle") == []
+    db._seed_built_in_effect_presets()
+    assert {p.name for p in db.get_effect_presets("Gargle")} == {"Robot", "Underwater"}

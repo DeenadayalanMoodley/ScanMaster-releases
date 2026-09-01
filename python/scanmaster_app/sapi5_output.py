@@ -181,6 +181,7 @@ def speak_to_device(
     volume: int = 100,
     device: Optional[int] = None,
     pan: float = 0.0,
+    effects: "Optional[object]" = None,
 ) -> None:
     """Speaks `text` via SAPI5, capturing its real PCM output and
     playing it back through `device` (a `sounddevice` device index from
@@ -188,6 +189,13 @@ def speak_to_device(
     stereo panning applied (`pan`: -1.0 = full left .. 0.0 = center ..
     +1.0 = full right - matches `AudioOutputManager.SetPan`'s own real
     range). Blocks until playback finishes.
+
+    `effects` (a `voice_effects.VoiceEffectSettings`, resolved by the
+    caller via `effect_presets.resolve` since that needs a real
+    `PreferencesDb` this module has no reason to open itself) is applied
+    via `effects_chain.apply_effects_chain` BEFORE panning - matches
+    `AudioOutputManager`'s own real pipeline order (`EffectsChainBuilder.
+    Apply` runs on the mono source, panning is the final stage after).
 
     See this module's own top-level doc comment for the real, deliberate
     scope boundary: the whole utterance is synthesized and buffered
@@ -235,6 +243,13 @@ def speak_to_device(
         samples = samples.reshape(-1, channels)
     else:
         samples = samples.reshape(-1, 1)
+
+    if effects is not None and not effects.is_no_op and channels == 1:
+        from scanmaster_app.effects_chain import apply_effects_chain
+
+        mono_float = (samples[:, 0].astype(np.float32)) / 32768.0
+        processed = apply_effects_chain(mono_float, sample_rate, effects)
+        samples = np.clip(processed * 32768.0, -32768, 32767).astype(np.int16).reshape(-1, 1)
 
     if pan != 0.0 and channels == 1:
         samples = apply_pan_to_mono(samples[:, 0], pan)
