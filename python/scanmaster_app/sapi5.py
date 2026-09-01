@@ -126,6 +126,37 @@ class Sapi5Voice:
         `timeout_ms` elapses (0 = wait forever)."""
         self._voice.WaitUntilDone(timeout_ms)
 
+    def speak_interruptible(self, text: str, should_stop) -> bool:
+        """Speaks `text`, polling `should_stop` roughly every 50ms and
+        genuinely aborting mid-utterance the moment it becomes true -
+        returns `True` if the utterance finished naturally, `False` if
+        interrupted.
+
+        Real, deliberate fix for a real bug: `read_aloud.read_all`
+        previously used `speak_blocking` (a single synchronous `Speak`
+        call per chunk), so Stop Reading could only take effect BETWEEN
+        chunks - if a paragraph is one chunk (e.g. one sentence, the
+        default granularity), Stop couldn't interrupt it until the whole
+        paragraph finished. The deeper reason `_stop_reading`'s own
+        cross-thread `speaker.stop()` call didn't already cover this:
+        this `SpVoice` COM object is bound to the read-worker thread's
+        own STA apartment (`pythoncom.CoInitialize()` there, implicit
+        STA) - a `Speak()` call from a DIFFERENT thread either raises or
+        silently no-ops, and `_stop_reading` swallows that exception as
+        "best-effort", so it shipped invisibly. This method instead
+        speaks asynchronously and polls for the stop signal FROM THE
+        SAME THREAD that owns the COM apartment - always safe, and
+        genuinely interrupts within one polling interval instead of
+        waiting for chunk/paragraph boundaries."""
+        self._voice.Speak(text, _SVSF_ASYNC)
+        while True:
+            self._voice.WaitUntilDone(50)
+            if should_stop():
+                self.stop()
+                return False
+            if not self.get_status().is_speaking:
+                return True
+
     def stop(self) -> None:
         """Stops current/queued speech immediately. SAPI has no dedicated
         "stop" method; the documented technique is an empty `Speak` call

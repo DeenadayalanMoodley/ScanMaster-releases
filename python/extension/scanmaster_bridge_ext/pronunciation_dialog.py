@@ -11,12 +11,16 @@
 #
 # Honest, real finding from reading the C# speech engine pipeline
 # directly (SpeechEngines.cs, ISpeechEngine.cs, every concrete engine):
-# pronunciation entries are NEVER actually applied anywhere during real
-# synthesis in the C# original itself - this whole feature is CRUD-only
-# there, not a Python-side narrowing. Replicated faithfully: entries can
-# be added/revised/deleted and persist for real, but do not change how
-# text is actually spoken, exactly matching the C# original's own real
-# (if incomplete) behavior.
+# pronunciation entries were NEVER actually applied anywhere during real
+# synthesis in the C# original itself - CRUD-only there. Per explicit
+# user request, this port now goes further: Add/Revise open a real
+# PronunciationEntry.xdl form (pronunciation_entry_dialog.py) with a
+# real Word field AND a real Replacement field (not one shared prompt),
+# plus Whole Word/Regular Expression/Begin/Middle/End-of-word match
+# options - and the replacement genuinely IS what reaches the
+# synthesizer now, via scanmaster_app/pronunciation.py + Read All's own
+# text_transform hook (see scanmaster_bridge.py's own
+# _build_pronunciation_transform).
 
 import unohelper
 from com.sun.star.awt import XActionListener, XItemListener
@@ -49,6 +53,24 @@ def _open_prefs_db():
     from scanmaster_app.preferences_db import PreferencesDb
 
     return PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+
+
+def _match_flags_summary(entry):
+    """Short bracketed suffix for EntryList rows, e.g. " [whole word]" -
+    real, at-a-glance visibility into HOW an entry matches, since the
+    list itself has no room for 5 separate columns."""
+    flags = []
+    if entry.is_regex:
+        flags.append("regex")
+    if entry.whole_word:
+        flags.append("whole word")
+    if entry.match_begin:
+        flags.append("begin")
+    if entry.match_middle:
+        flags.append("middle")
+    if entry.match_end:
+        flags.append("end")
+    return f" [{', '.join(flags)}]" if flags else ""
 
 
 class PronunciationDictController:
@@ -96,7 +118,7 @@ class PronunciationDictController:
         finally:
             db.close()
         self._c("EntryList").getModel().StringItemList = tuple(
-            f"{e.word} — {e.phoneme}" for e in self._entries
+            f"{e.word} → {e.replacement}{_match_flags_summary(e)}" for e in self._entries
         )
         self._on_selection_changed()
 
@@ -114,42 +136,45 @@ class PronunciationDictController:
     # ── Add / Edit / Delete ──────────────────────────────────────────
 
     def _on_add_click(self):
-        from dialog_helpers import prompt_text
+        import pronunciation_entry_dialog
 
-        word = prompt_text(self.context, "Word:", "Add Pronunciation")
-        if not word or not word.strip():
+        result = pronunciation_entry_dialog.show_pronunciation_entry_dialog(self.context, "Add Pronunciation")
+        if result is None:
             return
-        phoneme = prompt_text(self.context, f"IPA phoneme for \"{word}\":", "Add Pronunciation")
-        if not phoneme or not phoneme.strip():
-            return
+        word, replacement, whole_word, is_regex, match_begin, match_middle, match_end = result
 
         db = _open_prefs_db()
         try:
-            db.upsert_pronunciation(self._current_scope(), word.strip(), phoneme.strip())
+            db.upsert_pronunciation(
+                self._current_scope(), word, replacement, whole_word, is_regex, match_begin, match_middle, match_end
+            )
         finally:
             db.close()
         self._refresh_entries()
-        self._set_status(f"Added pronunciation for '{word.strip()}'.")
+        self._set_status(f"Added pronunciation for '{word}'.")
 
     def _on_edit_click(self):
         entry = self._selected_entry()
         if entry is None:
             return
-        from dialog_helpers import prompt_text
+        import pronunciation_entry_dialog
 
-        new_phoneme = prompt_text(
-            self.context, f"IPA phoneme for \"{entry.word}\":", "Edit Pronunciation", entry.phoneme
+        result = pronunciation_entry_dialog.show_pronunciation_entry_dialog(
+            self.context, "Revise Pronunciation", initial=entry, lock_word=True
         )
-        if not new_phoneme or not new_phoneme.strip() or new_phoneme == entry.phoneme:
+        if result is None:
             return
+        word, replacement, whole_word, is_regex, match_begin, match_middle, match_end = result
 
         db = _open_prefs_db()
         try:
-            db.upsert_pronunciation(self._current_scope(), entry.word, new_phoneme.strip())
+            db.upsert_pronunciation(
+                self._current_scope(), word, replacement, whole_word, is_regex, match_begin, match_middle, match_end
+            )
         finally:
             db.close()
         self._refresh_entries()
-        self._set_status(f"Updated pronunciation for '{entry.word}'.")
+        self._set_status(f"Updated pronunciation for '{word}'.")
 
     def _on_delete_click(self):
         entry = self._selected_entry()

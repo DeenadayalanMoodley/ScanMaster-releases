@@ -55,16 +55,29 @@ class SpeechProfile:
 
 @dataclass
 class PronunciationEntry:
-    """Direct port of `PreferencesDb.cs`'s own `PronunciationEntry`
-    record. `scope` is a free-form string matching one of
-    SpeechSettingsDialog.xaml.cs's own real ScopeCombo values exactly
-    ("global", "engine:SAPI5", "language:en-US", etc.) - not an enum,
-    since the C# original itself never enforces one either."""
+    """Started as a direct port of `PreferencesDb.cs`'s own
+    `PronunciationEntry` record, then extended past the C# original per
+    explicit user request: the C# original itself never applies these
+    entries to real speech anywhere (CRUD-only there); this port's own
+    `pronunciation.py` genuinely substitutes `word` with `replacement`
+    before text reaches the synthesizer, and `whole_word`/`is_regex`/
+    `match_begin`/`match_middle`/`match_end` control exactly where/how
+    `word` must match (see `pronunciation.build_pattern`'s own doc
+    comment for the precise regex semantics of each flag combination).
+    `scope` is a free-form string matching one of SpeechSettingsDialog.
+    xaml.cs's own real ScopeCombo values exactly ("global",
+    "engine:SAPI5", "language:en-US", etc.) - not an enum, since the C#
+    original itself never enforces one either."""
 
     id: int
     scope: str
     word: str
-    phoneme: str
+    replacement: str
+    whole_word: bool = False
+    is_regex: bool = False
+    match_begin: bool = False
+    match_middle: bool = False
+    match_end: bool = False
 
 
 @dataclass
@@ -147,6 +160,11 @@ class PreferencesDb:
                 scope   TEXT NOT NULL,
                 word    TEXT NOT NULL,
                 replace TEXT,
+                whole_word   INTEGER DEFAULT 0,
+                is_regex     INTEGER DEFAULT 0,
+                match_begin  INTEGER DEFAULT 0,
+                match_middle INTEGER DEFAULT 0,
+                match_end    INTEGER DEFAULT 0,
                 UNIQUE(scope, word)
             );
             CREATE TABLE IF NOT EXISTS element_speech_styles (
@@ -170,6 +188,18 @@ class PreferencesDb:
             );
             """
         )
+        self._conn.commit()
+        # Idempotent migration for an existing pronunciation_dict table
+        # created before whole_word/is_regex/match_begin/match_middle/
+        # match_end existed - CREATE TABLE IF NOT EXISTS above only
+        # covers a brand-new DB. Matches PreferencesDb.cs's own real
+        # TryExecute ALTER COLUMN idiom (sqlite3 errors on a column that
+        # already exists, safely ignored).
+        for column in ("whole_word", "is_regex", "match_begin", "match_middle", "match_end"):
+            try:
+                self._conn.execute(f"ALTER TABLE pronunciation_dict ADD COLUMN {column} INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
         self._conn.commit()
         self._seed_built_in_effect_presets()
 
@@ -470,29 +500,64 @@ class PreferencesDb:
         )
 
     # ── Pronunciation dictionary ────────────────────────────────────
-    # Direct port of PreferencesDb.cs's own GetPronunciationEntries/
-    # UpsertPronunciation/DeletePronunciation. Real, honest finding from
-    # reading the C# speech engine pipeline directly (SpeechEngines.cs,
-    # ISpeechEngine.cs, and every concrete engine): these entries are
-    # NEVER actually applied anywhere during real synthesis - the whole
-    # feature is CRUD-only in the C# original itself, not something this
-    # port narrowed. Replicated faithfully, not silently "completed"
-    # with invented phoneme-injection this port's own reference never
-    # does either.
+    # Started as a direct port of PreferencesDb.cs's own
+    # GetPronunciationEntries/UpsertPronunciation/DeletePronunciation.
+    # Real, honest finding from reading the C# speech engine pipeline
+    # directly (SpeechEngines.cs, ISpeechEngine.cs, every concrete
+    # engine): entries were NEVER actually applied anywhere during real
+    # synthesis in the C# original - CRUD-only there. Per explicit user
+    # request, this port now goes further: word/whole-word/regex/match-
+    # position fields (see PronunciationEntry's own doc comment) and
+    # pronunciation.py's real text substitution, genuinely wired into
+    # Read All/Read from Cursor - see scanmaster_bridge.py's
+    # _build_pronunciation_transform.
 
     def get_pronunciation_entries(self, scope: str) -> List[PronunciationEntry]:
         rows = self._conn.execute(
-            "SELECT id, word, replace FROM pronunciation_dict WHERE scope = ? ORDER BY word", (scope,)
+            "SELECT id, word, replace, whole_word, is_regex, match_begin, match_middle, match_end "
+            "FROM pronunciation_dict WHERE scope = ? ORDER BY word",
+            (scope,),
         ).fetchall()
-        return [PronunciationEntry(id=r[0], scope=scope, word=r[1], phoneme=r[2] or "") for r in rows]
+        return [
+            PronunciationEntry(
+                id=r[0],
+                scope=scope,
+                word=r[1],
+                replacement=r[2] or "",
+                whole_word=bool(r[3]),
+                is_regex=bool(r[4]),
+                match_begin=bool(r[5]),
+                match_middle=bool(r[6]),
+                match_end=bool(r[7]),
+            )
+            for r in rows
+        ]
 
-    def upsert_pronunciation(self, scope: str, word: str, phoneme: str) -> None:
+    def upsert_pronunciation(
+        self,
+        scope: str,
+        word: str,
+        replacement: str,
+        whole_word: bool = False,
+        is_regex: bool = False,
+        match_begin: bool = False,
+        match_middle: bool = False,
+        match_end: bool = False,
+    ) -> None:
         self._conn.execute(
             """
-            INSERT INTO pronunciation_dict (scope, word, replace) VALUES (?, ?, ?)
-            ON CONFLICT(scope, word) DO UPDATE SET replace=excluded.replace
+            INSERT INTO pronunciation_dict
+                (scope, word, replace, whole_word, is_regex, match_begin, match_middle, match_end)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scope, word) DO UPDATE SET
+                replace=excluded.replace, whole_word=excluded.whole_word, is_regex=excluded.is_regex,
+                match_begin=excluded.match_begin, match_middle=excluded.match_middle, match_end=excluded.match_end
             """,
-            (scope, word, phoneme),
+            (
+                scope, word, replacement,
+                1 if whole_word else 0, 1 if is_regex else 0,
+                1 if match_begin else 0, 1 if match_middle else 0, 1 if match_end else 0,
+            ),
         )
         self._conn.commit()
 

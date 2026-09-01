@@ -54,6 +54,7 @@ def read_all(
     style_resolver: Optional[Callable[[str], Optional[StyleOverride]]] = None,
     default_voice_id: Optional[str] = None,
     default_rate: Optional[int] = None,
+    text_transform: Optional[Callable[[str], str]] = None,
 ) -> int:
     """Reads from the current cursor position to the end of the document,
     advancing one paragraph at a time. Returns the number of paragraphs
@@ -86,10 +87,18 @@ def read_all(
     Read-All slightly early, a safe failure mode, not a dangerous one.
     should_stop is also checked BETWEEN chunks within one paragraph, not
     just between paragraphs, for real, more responsive stopping at finer
-    granularities - but never mid-utterance (the speaker's underlying
-    engine, e.g. a SAPI5 COM object, is typically created on this same
-    worker thread and isn't safe to reach into from another thread to
-    interrupt a blocking speak_blocking call already in progress).
+    granularities. Where a speaker exposes `speak_interruptible` (SAPI5's
+    own async+poll path, see `Sapi5Voice.speak_interruptible`'s own doc
+    comment), stopping is genuinely real MID-utterance too, not just
+    between chunks - fixes a real reported bug where Stop Reading had to
+    wait out an entire chunk (e.g. a whole single-sentence paragraph)
+    before taking effect, since a plain blocking `Speak()` call can't be
+    safely interrupted from a different thread/COM apartment than the
+    one that issued it. Speakers without that hook (the neural engines)
+    fall back to `speak_blocking` - their own `stop()` is already safe
+    to call cross-thread (a thread-safe `sounddevice.stop()`), so
+    `_stop_reading`'s existing best-effort cross-thread call already
+    covers them.
 
     `style_resolver`, if given, is called with each paragraph's real
     style name (`cursor["para_style_name"]`) and may return a
@@ -107,6 +116,16 @@ def read_all(
     `style_resolver` at all) should use - the caller's own already-known
     defaults, not something this function tries to read back from
     `speaker` itself (no such getter exists on the `Speaker` protocol).
+
+    `text_transform`, if given, is applied to each paragraph's text
+    BEFORE it's split into chunks and spoken - the real Pronunciation
+    Dictionary substitution hook (`pronunciation.apply_pronunciation`,
+    built via `scanmaster_bridge._build_pronunciation_transform`): the
+    REPLACEMENT text is what actually reaches the synthesizer, not the
+    original word/phrase. Deliberately applied only to what gets spoken,
+    never to `expected_text` itself - the interruption check below still
+    compares the real, untransformed document text, so a pronunciation
+    substitution can never be mistaken for the user moving the cursor.
     """
     should_stop = should_stop or (lambda: False)
     spoken = 0
@@ -124,12 +143,26 @@ def read_all(
                 _apply_style_override(speaker, override, default_voice_id, default_rate)
                 applied_override = override
 
+            spoken_text = text_transform(expected_text) if text_transform else expected_text
+
             interrupted = False
-            for chunk in split_into_chunks(expected_text, granularity):
+            speak_interruptible = getattr(speaker, "speak_interruptible", None)
+            for chunk in split_into_chunks(spoken_text, granularity):
                 if should_stop():
                     interrupted = True
                     break
-                speaker.speak_blocking(chunk)
+                if speak_interruptible is not None:
+                    # Real, finer-than-chunk interruption where the
+                    # speaker supports it (SAPI5's own async+poll path -
+                    # see Sapi5Voice.speak_interruptible's own doc
+                    # comment) - Stop Reading no longer has to wait out
+                    # an entire chunk (e.g. a whole single-sentence
+                    # paragraph) before taking effect.
+                    if not speak_interruptible(chunk, should_stop):
+                        interrupted = True
+                        break
+                else:
+                    speaker.speak_blocking(chunk)
             spoken += 1
 
             if interrupted:
@@ -176,6 +209,7 @@ def read_from_cursor(
     style_resolver: Optional[Callable[[str], Optional[StyleOverride]]] = None,
     default_voice_id: Optional[str] = None,
     default_rate: Optional[int] = None,
+    text_transform: Optional[Callable[[str], str]] = None,
 ) -> int:
     """Same as `read_all` - reading always starts from wherever the
     cursor currently is, so this is the same operation under a name that
@@ -183,4 +217,6 @@ def read_from_cursor(
     named entry point rather than just documenting `read_all` twice,
     since a future phase may give them genuinely different behavior
     (e.g. `read_all` rewinding to the document start first)."""
-    return read_all(bridge, speaker, should_stop, granularity, style_resolver, default_voice_id, default_rate)
+    return read_all(
+        bridge, speaker, should_stop, granularity, style_resolver, default_voice_id, default_rate, text_transform
+    )

@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from scanmaster_app.preferences_db import (
@@ -115,20 +117,26 @@ def test_speech_profile_output_device_and_pan_persist():
 def test_pronunciation_entries_round_trip():
     db = PreferencesDb.open_in_memory()
     assert db.get_pronunciation_entries("global") == []
-    db.upsert_pronunciation("global", "SQLite", "ES-Q-L-lite")
+    db.upsert_pronunciation("global", "SQLite", "ess cue lite")
     entries = db.get_pronunciation_entries("global")
     assert len(entries) == 1
     assert entries[0].word == "SQLite"
-    assert entries[0].phoneme == "ES-Q-L-lite"
+    assert entries[0].replacement == "ess cue lite"
     assert entries[0].scope == "global"
+    # Real default: every match-type flag starts False.
+    assert entries[0].whole_word is False
+    assert entries[0].is_regex is False
+    assert entries[0].match_begin is False
+    assert entries[0].match_middle is False
+    assert entries[0].match_end is False
 
 
 def test_pronunciation_entries_are_scoped_independently():
     db = PreferencesDb.open_in_memory()
     db.upsert_pronunciation("global", "Word", "global-pron")
     db.upsert_pronunciation("language:en-GB", "Word", "gb-pron")
-    assert db.get_pronunciation_entries("global")[0].phoneme == "global-pron"
-    assert db.get_pronunciation_entries("language:en-GB")[0].phoneme == "gb-pron"
+    assert db.get_pronunciation_entries("global")[0].replacement == "global-pron"
+    assert db.get_pronunciation_entries("language:en-GB")[0].replacement == "gb-pron"
     assert db.get_pronunciation_entries("language:fr-FR") == []
 
 
@@ -138,7 +146,30 @@ def test_upsert_pronunciation_by_scope_and_word_overwrites_not_duplicates():
     db.upsert_pronunciation("global", "Word", "second")
     entries = db.get_pronunciation_entries("global")
     assert len(entries) == 1
-    assert entries[0].phoneme == "second"
+    assert entries[0].replacement == "second"
+
+
+def test_upsert_pronunciation_persists_match_type_flags():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_pronunciation(
+        "global", "re", "reading", whole_word=True, is_regex=False, match_begin=True, match_middle=False, match_end=False
+    )
+    entry = db.get_pronunciation_entries("global")[0]
+    assert entry.whole_word is True
+    assert entry.match_begin is True
+    assert entry.match_middle is False
+    assert entry.match_end is False
+    assert entry.is_regex is False
+
+
+def test_upsert_pronunciation_overwrite_replaces_match_type_flags_too():
+    db = PreferencesDb.open_in_memory()
+    db.upsert_pronunciation("global", "Word", "first", whole_word=True)
+    db.upsert_pronunciation("global", "Word", "second", whole_word=False, is_regex=True)
+    entry = db.get_pronunciation_entries("global")[0]
+    assert entry.replacement == "second"
+    assert entry.whole_word is False
+    assert entry.is_regex is True
 
 
 def test_delete_pronunciation_removes_it():
@@ -147,6 +178,32 @@ def test_delete_pronunciation_removes_it():
     entry_id = db.get_pronunciation_entries("global")[0].id
     db.delete_pronunciation(entry_id)
     assert db.get_pronunciation_entries("global") == []
+
+
+def test_pronunciation_dict_migration_adds_match_type_columns_to_an_existing_table():
+    """Real regression guard for the idempotent ALTER TABLE migration:
+    an existing pronunciation_dict table (pre-dating whole_word/is_regex/
+    match_begin/match_middle/match_end) must gain the new columns
+    without losing existing rows or raising, and a second schema init
+    over the same connection must not error either (duplicate-column
+    errors are the whole point of the try/except there)."""
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE pronunciation_dict (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, "
+        "word TEXT NOT NULL, replace TEXT, UNIQUE(scope, word))"
+    )
+    conn.execute("INSERT INTO pronunciation_dict (scope, word, replace) VALUES ('global', 'Old', 'entry')")
+    conn.commit()
+
+    db = PreferencesDb(conn)  # runs _init_schema, including the migration, over the pre-existing table
+    entries = db.get_pronunciation_entries("global")
+    assert len(entries) == 1
+    assert entries[0].word == "Old"
+    assert entries[0].replacement == "entry"
+    assert entries[0].whole_word is False  # migrated column defaults to 0/False
+
+    db2 = PreferencesDb(conn)  # a second init over the SAME connection must not raise
+    assert db2.get_pronunciation_entries("global")[0].word == "Old"
 
 
 def _make_profile(db, name="Default"):

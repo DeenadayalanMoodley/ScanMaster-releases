@@ -553,6 +553,35 @@ def _build_element_style_resolver():
     return overrides.get
 
 
+def _build_pronunciation_transform(engine, language):
+    """Real Pronunciation Dictionary substitution hook - genuinely new
+    functionality, not a port (see preferences_db.py's own doc comment:
+    the C# original never applies these entries to real speech at all).
+    Pre-loads every applicable entry (global + engine:<engine> +
+    language:<language>, see pronunciation.collect_applicable_entries's
+    own doc comment for the real scope-resolution order) ONCE here, not
+    a fresh PreferencesDb query per paragraph. Returns None (Read All
+    behaves exactly as it always has) if there are no applicable entries
+    at all - a fresh install/empty dictionary must never be affected."""
+    try:
+        from scanmaster_app.app_paths import AppPaths
+        from scanmaster_app.preferences_db import PreferencesDb
+        from scanmaster_app.pronunciation import apply_pronunciation, collect_applicable_entries
+
+        db = PreferencesDb.open(AppPaths.resolve().preferences_db_path())
+        try:
+            entries = collect_applicable_entries(db.get_pronunciation_entries, engine, language)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 - a broken/missing prefs DB must never block Read All
+        return None
+
+    if not entries:
+        return None
+
+    return lambda text: apply_pronunciation(text, entries)
+
+
 def _announce_speech_setting(label, value):
     # Real, live-discovered gap this fixes: SAPI only applies a changed
     # Rate/Volume to the NEXT Speak() call, never to one already in
@@ -824,9 +853,13 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             if from_start:
                 bridge.goto_start()
             voice = sapi5.Sapi5Voice()
+            active_language = ""
             if _read_voice_id:
                 try:
                     voice.set_voice_by_id(_read_voice_id)
+                    active_language = next(
+                        (v.language for v in sapi5.list_voices() if v.id == _read_voice_id), ""
+                    )
                 except ValueError:
                     # The saved voice was uninstalled/removed since it was
                     # picked in Speech Settings - fall back to SAPI5's own
@@ -837,6 +870,7 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
             _read_speaker = voice
             granularity = granularity_from_int(_read_granularity)
             style_resolver = _build_element_style_resolver()
+            text_transform = _build_pronunciation_transform("SAPI5", active_language)
             read_aloud.read_all(
                 bridge,
                 voice,
@@ -845,6 +879,7 @@ class ScanMasterBridge(unohelper.Base, XJobExecutor):
                 style_resolver=style_resolver,
                 default_voice_id=_read_voice_id,
                 default_rate=_read_rate,
+                text_transform=text_transform,
             )
         except Exception as e:  # noqa: BLE001 - a Read failure must never crash the extension's own thread
             print(f"[scanmaster] Read failed: {type(e).__name__}: {e}")

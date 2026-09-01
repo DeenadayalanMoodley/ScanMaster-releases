@@ -47,6 +47,34 @@ class _FakeSpeaker:
         self.rate_calls.append(rate)
 
 
+class _FakeInterruptibleSpeaker:
+    """A speaker with the real async+poll interruption hook - simulates
+    stop becoming true PARTWAY THROUGH one "chunk" (something
+    `speak_blocking` alone could never do, since it's a single opaque
+    call): `should_stop` is checked `stop_after_n_calls` times before
+    reporting interrupted, mirroring `Sapi5Voice.speak_interruptible`'s
+    own real polling loop shape."""
+
+    def __init__(self, stop_after_n_polls=None):
+        self.spoken = []
+        self.interruptible_calls = []
+        self.stop_calls = 0
+        self._stop_after_n_polls = stop_after_n_polls
+        self._polls = 0
+
+    def speak_blocking(self, text):  # pragma: no cover - must never be used when speak_interruptible exists
+        raise AssertionError("speak_blocking should not be called when speak_interruptible is available")
+
+    def speak_interruptible(self, text, should_stop):
+        self.interruptible_calls.append(text)
+        self._polls += 1
+        if self._stop_after_n_polls is not None and self._polls >= self._stop_after_n_polls:
+            self.stop_calls += 1
+            return False
+        self.spoken.append(text)
+        return True
+
+
 def test_read_all_speaks_every_non_empty_paragraph_in_order():
     bridge = _FakeBridge(["First.", "Second.", "Third."])
     speaker = _FakeSpeaker()
@@ -187,3 +215,53 @@ def test_read_all_without_a_style_resolver_never_touches_voice_or_rate():
     read_all(bridge, speaker, default_voice_id="default-voice", default_rate=0)
     assert speaker.voice_calls == []
     assert speaker.rate_calls == []
+
+
+def test_read_all_uses_speak_interruptible_instead_of_speak_blocking_when_available():
+    bridge = _FakeBridge(["First.", "Second."])
+    speaker = _FakeInterruptibleSpeaker()
+    read_all(bridge, speaker)
+    assert speaker.interruptible_calls == ["First.", "Second."]
+    assert speaker.spoken == ["First.", "Second."]
+
+
+def test_read_all_speaks_the_text_transform_output_not_the_original_text():
+    bridge = _FakeBridge(["I love SQLite databases."])
+    speaker = _FakeSpeaker()
+    read_all(bridge, speaker, text_transform=lambda t: t.replace("SQLite", "ess cue lite"))
+    assert speaker.spoken == ["I love ess cue lite databases."]
+
+
+def test_read_all_without_a_text_transform_speaks_the_original_text_unchanged():
+    bridge = _FakeBridge(["I love SQLite databases."])
+    speaker = _FakeSpeaker()
+    read_all(bridge, speaker)
+    assert speaker.spoken == ["I love SQLite databases."]
+
+
+def test_read_all_interruption_detection_compares_the_real_untransformed_document_text():
+    """The pronunciation substitution must never be mistaken for the
+    user moving the cursor - the before/after comparison that detects a
+    real interruption has to use the actual document text, not whatever
+    text_transform produced for speaking."""
+    bridge = _FakeBridge(["SQLite is great.", "Second paragraph."])
+    speaker = _FakeSpeaker()
+    count = read_all(bridge, speaker, text_transform=lambda t: t.replace("SQLite", "ess cue lite"))
+    assert speaker.spoken == ["ess cue lite is great.", "Second paragraph."]
+    assert count == 2
+
+
+def test_read_all_stops_mid_chunk_when_speak_interruptible_reports_interrupted():
+    """The real bug this fixes: a single-chunk paragraph (one sentence,
+    the default granularity) previously could not be interrupted until
+    speak_blocking's one opaque call returned - Stop Reading had to wait
+    out the WHOLE paragraph. speak_interruptible can now report
+    "interrupted" from partway through a single chunk, and read_all must
+    stop immediately, never speaking the next paragraph."""
+    bridge = _FakeBridge(["First paragraph.", "Second paragraph."])
+    speaker = _FakeInterruptibleSpeaker(stop_after_n_polls=1)
+    count = read_all(bridge, speaker)
+    assert speaker.stop_calls == 1
+    assert speaker.spoken == []  # interrupted before the first chunk was reported as spoken
+    assert count == 1  # the paragraph is still counted as "attempted", matching the pre-existing count semantics
+    assert speaker.interruptible_calls == ["First paragraph."]  # never reached the second paragraph

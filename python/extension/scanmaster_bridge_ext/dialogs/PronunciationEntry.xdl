@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dlg:window PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "dialog.dtd">
+<dlg:window xmlns:dlg="http://openoffice.org/2000/dialog" dlg:id="PronunciationEntryDialog" dlg:left="100" dlg:top="50" dlg:width="260" dlg:height="216" dlg:closeable="true" dlg:moveable="true" dlg:title="Pronunciation Entry">
+  <dlg:bulletinboard>
+
+    <dlg:text dlg:id="WordLabel" dlg:tab-index="0" dlg:left="6" dlg:top="6" dlg:width="90" dlg:height="10" dlg:value="Word or phrase:"/>
+    <dlg:textfield dlg:id="WordField" dlg:tab-index="1" dlg:left="6" dlg:top="18" dlg:width="248" dlg:height="14"/>
+
+    <dlg:text dlg:id="ReplacementLabel" dlg:tab-index="2" dlg:left="6" dlg:top="36" dlg:width="180" dlg:height="10" dlg:value="Replacement (sent to the synthesizer):"/>
+    <dlg:textfield dlg:id="ReplacementField" dlg:tab-index="3" dlg:left="6" dlg:top="48" dlg:width="248" dlg:height="14"/>
+
+    <dlg:checkbox dlg:id="WholeWordCheck" dlg:tab-index="4" dlg:left="6" dlg:top="68" dlg:width="120" dlg:height="14" dlg:label="Whole word"/>
+    <dlg:checkbox dlg:id="RegexCheck" dlg:tab-index="5" dlg:left="130" dlg:top="68" dlg:width="124" dlg:height="14" dlg:label="Regular expression"/>
+
+    <dlg:text dlg:id="PositionLabel" dlg:tab-index="6" dlg:left="6" dlg:top="88" dlg:width="200" dlg:height="10" dlg:value="Match position:"/>
+    <dlg:checkbox dlg:id="BeginCheck" dlg:tab-index="7" dlg:left="6" dlg:top="100" dlg:width="80" dlg:height="14" dlg:label="Beginning of word"/>
+    <dlg:checkbox dlg:id="MiddleCheck" dlg:tab-index="8" dlg:left="88" dlg:top="100" dlg:width="80" dlg:height="14" dlg:label="Middle of word"/>
+    <dlg:checkbox dlg:id="EndCheck" dlg:tab-index="9" dlg:left="170" dlg:top="100" dlg:width="80" dlg:height="14" dlg:label="End of word"/>
+
+    <dlg:text dlg:id="StatusLabel" dlg:tab-index="10" dlg:left="6" dlg:top="120" dlg:width="248" dlg:height="30" dlg:value="" dlg:multiline="true"/>
+
+    <dlg:button dlg:id="OKButton" dlg:tab-index="11" dlg:left="98" dlg:top="186" dlg:width="70" dlg:height="16" dlg:value="OK" dlg:default="true"/>
+    <dlg:button dlg:id="CancelButton" dlg:tab-index="12" dlg:left="174" dlg:top="186" dlg:width="80" dlg:height="16" dlg:value="Cancel"/>
+
+  </dlg:bulletinboard>
+</dlg:window>
