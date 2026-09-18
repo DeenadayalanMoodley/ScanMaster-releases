@@ -6693,19 +6693,22 @@ fn toggle_case(s: String) -> String {
 /// placeholder: reads the real selection, transforms it in Rust, writes it
 /// back to the exact same range.
 fn apply_case_transform(label: &'static str, transform: fn(String) -> String) {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] Format > Change Case > {label} ignored - RichEdit bridge not ready yet");
         return;
     };
-    let (start, end) = bridge.get_selection();
-    if start == end {
+    let backend = RichEditAdapter(bridge);
+    let sel = backend.selection();
+    if sel.start == sel.end {
         println!("[scanmaster-app] Format > Change Case > {label}: no selection, nothing to transform");
         return;
     }
-    let text = bridge.get_text_range(start, end);
+    let range = SelectionRange { start: sel.start, end: sel.end };
+    let text = backend.text_range(range);
     let transformed = transform(text);
-    bridge.replace_range(start, end, &transformed);
+    backend.replace_range(range, &transformed);
     println!("[scanmaster-app] Format > Change Case > {label} -> {} char(s) transformed", transformed.chars().count());
 }
 

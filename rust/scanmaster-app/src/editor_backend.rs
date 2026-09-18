@@ -54,6 +54,7 @@ pub trait EditorBackend {
     fn selection(&self) -> SelectionRange;
     fn set_selection(&self, range: SelectionRange);
     fn document_length(&self) -> i32;
+    fn text_range(&self, range: SelectionRange) -> String;
     fn insert_at_caret(&self, text: &str);
     fn replace_range(&self, range: SelectionRange, text: &str);
 
@@ -116,6 +117,9 @@ impl EditorBackend for QtEditor {
         self.inner.set_selection(range.start, range.end);
     }
     fn document_length(&self) -> i32 { self.inner.document_length() }
+    fn text_range(&self, range: SelectionRange) -> String {
+        self.inner.text_range(range.start, range.end)
+    }
     fn insert_at_caret(&self, text: &str) { self.inner.insert_at_caret(text); }
     fn replace_range(&self, range: SelectionRange, text: &str) {
         self.inner.replace_range(range.start, range.end, text);
@@ -165,6 +169,9 @@ pub mod richedit_adapter {
         }
         fn set_selection(&self, range: SelectionRange) { self.0.select(range.start, range.end); }
         fn document_length(&self) -> i32 { self.0.get_document_length() }
+        fn text_range(&self, range: SelectionRange) -> String {
+            self.0.get_text_range(range.start, range.end)
+        }
         fn insert_at_caret(&self, text: &str) { self.0.insert_text_at_caret(text); }
         fn replace_range(&self, range: SelectionRange, text: &str) {
             self.0.replace_range(range.start, range.end, text);

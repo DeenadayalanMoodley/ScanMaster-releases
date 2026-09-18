@@ -252,6 +252,28 @@ int SmqhEditor::documentLength() const
     return qMax(0, m_edit->document()->characterCount() - 1);
 }
 
+int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) const
+{
+    if (!m_edit || !m_edit->document()) return 0;
+    const int len = documentLength();
+    start = qBound(0, start, len);
+    end   = qBound(start, end, len);
+    QTextCursor c(m_edit->document());
+    c.setPosition(start);
+    c.setPosition(end, QTextCursor::KeepAnchor);
+    const QString s = c.selectedText();
+    // QTextCursor::selectedText uses U+2029 paragraph separator; UIA
+    // callers expect newline-separated text.
+    QString normalised = s;
+    normalised.replace(QChar(0x2029), QChar('\n'));
+    const int needed = normalised.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    normalised.toWCharArray(buffer);
+    buffer[to_copy] = L'\0';
+    return to_copy;
+}
+
 void SmqhEditor::insertAtCaret(const wchar_t* text)
 {
     if (!m_edit) return;

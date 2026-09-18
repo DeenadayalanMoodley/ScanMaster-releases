@@ -71,6 +71,14 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
     return SMQH_OK;
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_text_range(
+    smqh_editor_t* editor, int32_t start, int32_t end,
+    wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getTextRange(start, end, buffer, capacity);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_selection(
     smqh_editor_t* editor, int32_t* out_start, int32_t* out_end)
 {

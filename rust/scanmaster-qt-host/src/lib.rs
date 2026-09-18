@@ -68,6 +68,7 @@ type FnInstallUiaFilter = unsafe extern "system" fn(
     *mut SmqhEditor, Option<UiaFilterCallback>, *mut c_void,
 ) -> c_int;
 
+type FnGetTextRange = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, *mut u16, i32) -> i32;
 type FnGetSel = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32) -> c_int;
 type FnSetSel = unsafe extern "system" fn(*mut SmqhEditor, i32, i32) -> c_int;
 type FnDocLen = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
@@ -93,6 +94,7 @@ struct RawFns {
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
     install_uia_filter: FnInstallUiaFilter,
+    get_text_range: FnGetTextRange,
     get_sel: FnGetSel,
     set_sel: FnSetSel,
     doc_len: FnDocLen,
@@ -171,6 +173,7 @@ impl QtHost {
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
         let install_uia_filter = sym!(FnInstallUiaFilter, "smqh_editor_install_uia_filter");
+        let get_text_range = sym!(FnGetTextRange, "smqh_editor_get_text_range");
         let get_sel = sym!(FnGetSel, "smqh_editor_get_selection");
         let set_sel = sym!(FnSetSel, "smqh_editor_set_selection");
         let doc_len = sym!(FnDocLen, "smqh_editor_document_length");
@@ -201,6 +204,7 @@ impl QtHost {
                 set_geom,
                 set_cb,
                 install_uia_filter,
+                get_text_range,
                 get_sel, set_sel, doc_len,
                 insert_caret, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
@@ -319,6 +323,17 @@ impl Editor {
             0 => Ok(()),
             other => Err(QtHostError::StatusError(other)),
         }
+    }
+
+    /// Read a substring of the document by character offsets.
+    pub fn text_range(&self, start: i32, end: i32) -> String {
+        let needed = unsafe { (self.host.fns.get_text_range)(self.raw, start, end, std::ptr::null_mut(), 0) };
+        if needed <= 0 { return String::new(); }
+        let cap = (needed + 1) as usize;
+        let mut buf: Vec<u16> = vec![0; cap];
+        let n = unsafe { (self.host.fns.get_text_range)(self.raw, start, end, buf.as_mut_ptr(), cap as i32) };
+        let n = n.max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
     }
 
     /// Current selection as `(start, end)` character offsets.

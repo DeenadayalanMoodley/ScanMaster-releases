@@ -102,6 +102,13 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
     smqh_editor_t* editor, const wchar_t* html);
 
+// Read a plain-text range [start, end). Same size-query pattern as
+// smqh_editor_get_plain_text: pass NULL buffer to get required
+// UTF-16 length (excluding NUL).
+SMQH_API int32_t SMQH_CALL smqh_editor_get_text_range(
+    smqh_editor_t* editor, int32_t start, int32_t end,
+    wchar_t* buffer, int32_t capacity);
+
 // Selection - character offsets into the document's plain-text view.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_selection(
     smqh_editor_t* editor, int32_t* out_start, int32_t* out_end);
