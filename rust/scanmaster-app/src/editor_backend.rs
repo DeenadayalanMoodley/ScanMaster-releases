@@ -16,6 +16,52 @@
 
 use std::ffi::c_void;
 
+// ---------- backend selection (Phase F) --------------------------------
+// Which editor backend the app should run against. Chosen at startup
+// via `active_backend_kind()` below. Today only `RichEdit` is actually
+// wired into the top-level tab/editor factory - `Qt` is documented
+// and buildable behind `--features qt-editor` but selecting it via
+// SCANMASTER_EDITOR=qt currently just logs a note; the top-level tab
+// factory still constructs a RichEditBridge either way. The wiring
+// change lands in a follow-up commit once tab storage learns to
+// hold `Arc<dyn EditorBackend>` instead of `Arc<RichEditBridge>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendKind {
+    RichEdit,
+    Qt,
+}
+
+/// Reads the `SCANMASTER_EDITOR` env var once and caches the result.
+/// Values: "richedit" (default), "qt". Unknown or empty falls back to
+/// RichEdit with a stderr note. This is process-lifetime because
+/// swapping the editor mid-run would strand every open document.
+pub fn active_backend_kind() -> BackendKind {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<BackendKind> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        match std::env::var("SCANMASTER_EDITOR").ok().as_deref() {
+            Some("qt") | Some("Qt") | Some("QT") => {
+                #[cfg(feature = "qt-editor")]
+                { BackendKind::Qt }
+                #[cfg(not(feature = "qt-editor"))]
+                {
+                    eprintln!(
+                        "[scanmaster-app] SCANMASTER_EDITOR=qt requested but binary built without --features qt-editor; falling back to RichEdit"
+                    );
+                    BackendKind::RichEdit
+                }
+            }
+            Some("richedit") | Some("RichEdit") | None | Some("") => BackendKind::RichEdit,
+            Some(other) => {
+                eprintln!(
+                    "[scanmaster-app] SCANMASTER_EDITOR={other:?} not recognised (expected \"qt\" or \"richedit\"); falling back to RichEdit"
+                );
+                BackendKind::RichEdit
+            }
+        }
+    })
+}
+
 /// A minimal cross-backend selection state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionRange {

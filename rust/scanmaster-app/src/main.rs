@@ -2309,6 +2309,16 @@ fn run_app(
     MAIN_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd));
     load_recent_files(hwnd);
 
+    // Log the Phase F backend selection - the choice itself doesn't
+    // actually alter what happens below yet (see BackendKind's doc
+    // comment for the wiring status), but reading it here at startup
+    // pins the process-lifetime OnceLock and makes the env-var
+    // configuration visible in logs.
+    println!(
+        "[scanmaster-app] editor backend: {:?}",
+        editor_backend::active_backend_kind()
+    );
+
     // Create the RICHEDIT50W child window and TOM bridge.
     let bridge = unsafe { richedit_bridge::RichEditBridge::create(hwnd) }?;
     let bridge = Arc::new(bridge);
