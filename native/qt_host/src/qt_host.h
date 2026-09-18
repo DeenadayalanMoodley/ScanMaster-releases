@@ -47,6 +47,7 @@ public:
     bool isDirty() const;
     void markDirty();
     void markClean();
+    void setListType(int list_type);
     void setLeftIndentTwips(int twips);
     void setSpaceBeforeTwips(int twips);
     void setSpaceAfterTwips(int twips);

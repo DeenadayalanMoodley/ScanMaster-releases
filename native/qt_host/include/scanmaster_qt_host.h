@@ -136,6 +136,11 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// List type for the current paragraph.
+// 0=none, 1=bullet, 2=numbered (decimal), 3=lowercase-letter,
+// 4=uppercase-letter. Any other value is treated as 0.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_list_type(smqh_editor_t* editor, int32_t list_type);
+
 // Paragraph indent / spacing. Values are in twips (1/1440 inch),
 // matching the units the RichEdit dialog collects from the user.
 // The shim converts to Qt's pixel-based QTextBlockFormat margins

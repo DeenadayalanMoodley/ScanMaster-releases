@@ -164,27 +164,30 @@ fn apply_list(hwnd: HWND) {
     // at all, and no way to tell a bullet list from a numbered one once
     // applied. `RichEditBridge::set_selection_list_type` now applies a
     // genuine `ITextPara::SetListType` call - real, not a style-name hack.
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let backend = RichEditAdapter(bridge.clone());
     if is_checked_id(hwnd, BN_ID_NONE) {
-        bridge.set_selection_list_type(None);
+        backend.set_list_type(0);
     } else if is_checked_id(hwnd, BN_ID_BULLET) {
         // Real, genuine TOM limitation (not a Rust-side gap): `ITextPara`
         // has one `tomListBullet` value, not a per-glyph choice - so the
         // Disc/Circle/Square radio group can't change which character
         // RichEdit draws. Applied uniformly regardless of that selection,
         // flagged here rather than silently ignored.
-        bridge.set_selection_list_type(Some(crate::richedit_bridge::TOM_LIST_BULLET));
+        backend.set_list_type(1);
     } else if is_checked_id(hwnd, BN_ID_ORDERED) {
         // Number STYLE, unlike bullet style, genuinely IS distinguishable
-        // via TOM - tomListNumberAsArabic/LCLetter/UCLetter are real,
-        // different `ListType` values.
+        // via QTextList (ListDecimal / ListLowerAlpha / ListUpperAlpha)
+        // and via TOM's tomListNumberAsArabic/LCLetter/UCLetter. The
+        // trait's list_type enum encodes them as 2/3/4.
         let list_type = if is_checked_id(hwnd, BN_ID_UC_LETTER) {
-            crate::richedit_bridge::TOM_LIST_NUMBER_AS_UC_LETTER
+            4
         } else if is_checked_id(hwnd, BN_ID_LC_LETTER) {
-            crate::richedit_bridge::TOM_LIST_NUMBER_AS_LC_LETTER
+            3
         } else {
-            crate::richedit_bridge::TOM_LIST_NUMBER
+            2
         };
-        bridge.set_selection_list_type(Some(list_type));
+        backend.set_list_type(list_type);
     }
 }
 

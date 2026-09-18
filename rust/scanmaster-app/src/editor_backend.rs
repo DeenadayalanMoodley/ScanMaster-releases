@@ -107,6 +107,11 @@ pub trait EditorBackend {
     fn is_read_only(&self) -> bool;
     fn selected_text(&self) -> String;
 
+    // ---- list type ----
+    // 0 = none (remove), 1 = bullet, 2 = numbered, 3 = lower-letter,
+    // 4 = upper-letter. Any other value is treated as 0.
+    fn set_list_type(&self, list_type: i32);
+
     // ---- paragraph indent + spacing (twips) ----
     fn set_left_indent_twips(&self, twips: i32);
     fn set_space_before_twips(&self, twips: i32);
@@ -212,6 +217,7 @@ impl EditorBackend for QtEditor {
     fn set_read_only(&self, on: bool) { self.inner.set_read_only(on); }
     fn is_read_only(&self) -> bool    { self.inner.is_read_only() }
     fn selected_text(&self) -> String { self.inner.selected_text() }
+    fn set_list_type(&self, list_type: i32)      { self.inner.set_list_type(list_type); }
     fn set_left_indent_twips(&self, twips: i32)  { self.inner.set_left_indent_twips(twips); }
     fn set_space_before_twips(&self, twips: i32) { self.inner.set_space_before_twips(twips); }
     fn set_space_after_twips(&self, twips: i32)  { self.inner.set_space_after_twips(twips); }
@@ -324,6 +330,21 @@ pub mod richedit_adapter {
             false
         }
         fn selected_text(&self) -> String { self.0.get_selected_text() }
+        fn set_list_type(&self, list_type: i32) {
+            use crate::richedit_bridge::{
+                TOM_LIST_NONE, TOM_LIST_BULLET, TOM_LIST_NUMBER,
+                TOM_LIST_NUMBER_AS_LC_LETTER, TOM_LIST_NUMBER_AS_UC_LETTER,
+            };
+            let tom = match list_type {
+                1 => Some(TOM_LIST_BULLET),
+                2 => Some(TOM_LIST_NUMBER),
+                3 => Some(TOM_LIST_NUMBER_AS_LC_LETTER),
+                4 => Some(TOM_LIST_NUMBER_AS_UC_LETTER),
+                0 => None,
+                _ => Some(TOM_LIST_NONE),
+            };
+            self.0.set_selection_list_type(tom);
+        }
         fn set_left_indent_twips(&self, twips: i32)  { self.0.set_selection_left_indent(twips); }
         fn set_space_before_twips(&self, twips: i32) { self.0.set_selection_space_before(twips); }
         fn set_space_after_twips(&self, twips: i32)  { self.0.set_selection_space_after(twips); }

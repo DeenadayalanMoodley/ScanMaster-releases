@@ -11,6 +11,8 @@
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextList>
+#include <QTextListFormat>
 #include <QVector>
 #include <QWidget>
 #include <QWindow>
@@ -545,6 +547,33 @@ void SmqhEditor::focus()
     }
 #endif
     m_edit->setFocus(Qt::OtherFocusReason);
+}
+
+void SmqhEditor::setListType(int list_type)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    // 0 = detach from any current list. Qt has no direct "remove
+    // from list" API on QTextList; do it via a fresh block format.
+    if (list_type <= 0) {
+        QTextBlockFormat bf = c.blockFormat();
+        bf.setObjectIndex(-1);
+        c.setBlockFormat(bf);
+        return;
+    }
+    QTextListFormat lf;
+    switch (list_type) {
+    case 1: lf.setStyle(QTextListFormat::ListDisc);       break;
+    case 2: lf.setStyle(QTextListFormat::ListDecimal);    break;
+    case 3: lf.setStyle(QTextListFormat::ListLowerAlpha); break;
+    case 4: lf.setStyle(QTextListFormat::ListUpperAlpha); break;
+    default:
+        QTextBlockFormat bf = c.blockFormat();
+        bf.setObjectIndex(-1);
+        c.setBlockFormat(bf);
+        return;
+    }
+    c.createList(lf);
 }
 
 // 96 DPI: 1 twip == 1/1440 inch, 1 pixel == 1/96 inch, so
