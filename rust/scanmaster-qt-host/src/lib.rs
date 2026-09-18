@@ -128,6 +128,7 @@ struct RawFns {
     set_hl: FnSetI32,
     get_fg: FnGetI32,
     get_hl: FnGetI32,
+    focus: FnVoidOp,
     undo: FnVoidOp,
     redo: FnVoidOp,
     cut: FnVoidOp,
@@ -229,6 +230,7 @@ impl QtHost {
         let set_hl = sym!(FnSetI32, "smqh_editor_set_highlight_color");
         let get_fg = sym!(FnGetI32, "smqh_editor_get_foreground_color");
         let get_hl = sym!(FnGetI32, "smqh_editor_get_highlight_color");
+        let focus = sym!(FnVoidOp, "smqh_editor_focus");
         let undo = sym!(FnVoidOp, "smqh_editor_undo");
         let redo = sym!(FnVoidOp, "smqh_editor_redo");
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
@@ -266,6 +268,7 @@ impl QtHost {
                 set_font_family, set_font_size, get_font_family, get_font_size,
                 set_alignment, get_alignment,
                 set_fg, set_hl, get_fg, get_hl,
+                focus,
                 undo, redo, cut, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
@@ -443,6 +446,9 @@ impl Editor {
         let tri = |v: i32| match v { 0 => Some(false), 1 => Some(true), _ => None };
         (tri(b), tri(i), tri(u))
     }
+
+    /// Move focus into the widget.
+    pub fn focus(&self) { unsafe { (self.host.fns.focus)(self.raw); } }
 
     pub fn undo(&self)       { unsafe { (self.host.fns.undo)(self.raw); } }
     pub fn redo(&self)       { unsafe { (self.host.fns.redo)(self.raw); } }

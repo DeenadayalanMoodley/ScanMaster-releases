@@ -5784,8 +5784,7 @@ fn do_bookmark_next() {
         .min_by_key(|(_, offset)| *offset);
     if let Some((name, offset)) = next {
         backend.set_selection(SelectionRange { start: *offset, end: *offset });
-        // focus() has no EditorBackend equivalent yet - stays on bridge.
-        bridge.focus();
+        backend.focus();
         println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
     }
 }

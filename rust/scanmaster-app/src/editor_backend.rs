@@ -94,6 +94,9 @@ pub trait EditorBackend {
     // ---- paragraph-level structure ----
     fn set_heading_level(&self, level: i32);
 
+    // ---- focus ----
+    fn focus(&self);
+
     // ---- clipboard + undo/redo ----
     fn undo(&self);
     fn redo(&self);
@@ -187,6 +190,7 @@ impl EditorBackend for QtEditor {
     fn highlight_color(&self) -> Option<i32> { self.inner.highlight_color() }
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 
+    fn focus(&self) { self.inner.focus(); }
     fn undo(&self) { self.inner.undo(); }
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
@@ -286,6 +290,7 @@ pub mod richedit_adapter {
         fn highlight_color(&self) -> Option<i32> { None }
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
 
+        fn focus(&self) { self.0.focus(); }
         fn undo(&self) { self.0.undo(); }
         fn redo(&self) { self.0.redo(); }
         fn cut(&self) { self.0.cut(); }

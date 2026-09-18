@@ -133,6 +133,9 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
     smqh_editor_t* editor, int32_t level);
 
+// Move focus into the widget (Windows-level SetFocus onto its HWND).
+SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
+
 // Clipboard + undo/redo. Each is a no-op when the editor cannot
 // perform it (e.g. undo on an empty history).
 SMQH_API void SMQH_CALL smqh_editor_undo(smqh_editor_t* editor);

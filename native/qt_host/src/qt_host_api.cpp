@@ -145,6 +145,7 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor
     SMQH_API void SMQH_CALL name(smqh_editor_t* editor) {                                  \
         if (editor) reinterpret_cast<SmqhEditor*>(editor)->method();                       \
     }
+SMQH_VOID_FORWARD(smqh_editor_focus, focus)
 SMQH_VOID_FORWARD(smqh_editor_undo, undo)
 SMQH_VOID_FORWARD(smqh_editor_redo, redo)
 SMQH_VOID_FORWARD(smqh_editor_cut, cut)

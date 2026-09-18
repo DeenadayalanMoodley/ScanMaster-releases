@@ -535,6 +535,18 @@ void SmqhEditor::getBiluFormatting(int* bold, int* italic, int* underline) const
     if (underline) *underline = u;
 }
 
+void SmqhEditor::focus()
+{
+    if (!m_edit) return;
+#ifdef _WIN32
+    if (m_qwindow) {
+        HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
+        if (h) SetFocus(h);
+    }
+#endif
+    m_edit->setFocus(Qt::OtherFocusReason);
+}
+
 void SmqhEditor::undo()       { if (m_edit) m_edit->undo(); }
 void SmqhEditor::redo()       { if (m_edit) m_edit->redo(); }
 void SmqhEditor::cut()        { if (m_edit) m_edit->cut(); }

@@ -43,6 +43,7 @@ public:
     int  getForegroundColor() const;
     int  getHighlightColor() const;
     void setHeadingLevel(int level);
+    void focus();
     void undo();
     void redo();
     void cut();
