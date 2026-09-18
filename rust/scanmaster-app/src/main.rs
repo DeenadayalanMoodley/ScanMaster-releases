@@ -5761,8 +5761,9 @@ fn do_insert_toc(hwnd: HWND) {
 // `with_active_tab`/`with_active_tab_mut`.
 
 fn do_bookmark_insert(hwnd: HWND) {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (caret, _) = bridge.get_selection();
+    let caret = RichEditAdapter(bridge).selection().start;
     let name = show_input_dialog(hwnd, "Enter bookmark name:", "Insert Bookmark", "");
     if let Some(name) = name {
         if !name.trim().is_empty() {
@@ -5773,29 +5774,33 @@ fn do_bookmark_insert(hwnd: HWND) {
 }
 
 fn do_bookmark_next() {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (caret, _) = bridge.get_selection();
+    let backend = RichEditAdapter(bridge.clone());
+    let caret = backend.selection().start;
     let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
-    // Find the next bookmark after the caret
     let next = bookmarks.iter()
         .filter(|(_, offset)| *offset > caret)
         .min_by_key(|(_, offset)| *offset);
     if let Some((name, offset)) = next {
-        bridge.select(*offset, *offset);
+        backend.set_selection(SelectionRange { start: *offset, end: *offset });
+        // focus() has no EditorBackend equivalent yet - stays on bridge.
         bridge.focus();
         println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
     }
 }
 
 fn do_bookmark_prev() {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (caret, _) = bridge.get_selection();
+    let backend = RichEditAdapter(bridge.clone());
+    let caret = backend.selection().start;
     let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
     let prev = bookmarks.iter()
         .filter(|(_, offset)| *offset < caret)
         .max_by_key(|(_, offset)| *offset);
     if let Some((name, offset)) = prev {
-        bridge.select(*offset, *offset);
+        backend.set_selection(SelectionRange { start: *offset, end: *offset });
         bridge.focus();
         println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
     }
