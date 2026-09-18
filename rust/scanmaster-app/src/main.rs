@@ -5718,14 +5718,21 @@ fn text_lines_to_blocks(text: &str) -> Vec<scanmaster_core::Block> {
 
 /// Insert a table of contents based on heading structure.
 fn do_insert_toc(hwnd: HWND) {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
+    // get_paragraph_style_ranges is RichEdit-TOM-specific and has no
+    // EditorBackend equivalent yet - it needs a "walk block styles"
+    // trait method that both backends can implement. Kept on the
+    // bridge for now.
     let ranges = bridge.get_paragraph_style_ranges();
+    let backend = RichEditAdapter(bridge);
 
     let mut toc_entries: Vec<(i32, String)> = Vec::new();
     for (start, end, style) in &ranges {
         if let Some(level_str) = style.strip_prefix("Heading ") {
             if let Ok(level) = level_str.parse::<i32>() {
-                let text = bridge.get_text_range(*start, *end).trim().to_string();
+                let text = backend.text_range(SelectionRange { start: *start, end: *end })
+                    .trim().to_string();
                 if !text.is_empty() {
                     toc_entries.push((level, text));
                 }
@@ -5738,7 +5745,6 @@ fn do_insert_toc(hwnd: HWND) {
         return;
     }
 
-    // Build the TOC text
     let mut toc_text = String::from("Table of Contents\r\n\r\n");
     for (level, text) in &toc_entries {
         let indent = "  ".repeat((level - 1).max(0) as usize);
@@ -5746,8 +5752,7 @@ fn do_insert_toc(hwnd: HWND) {
     }
     toc_text.push_str("\r\n");
 
-    // Insert at the caret
-    bridge.insert_text_at_caret(&toc_text);
+    backend.insert_at_caret(&toc_text);
     let _ = show_message_box(hwnd, &format!("Inserted TOC with {} entries.", toc_entries.len()), "Table of Contents");
 }
 
@@ -6935,13 +6940,15 @@ fn handle_outline_notify(lparam: LPARAM) {
     let nmtv = unsafe { &*(lparam.0 as *const NMTREEVIEWW) };
     let offset = nmtv.itemNew.lParam.0 as i32;
 
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] View > Navigation selection ignored - RichEdit bridge not ready yet");
         return;
     };
-    bridge.select(offset, offset);
-    bridge.focus();
+    let backend = RichEditAdapter(bridge);
+    backend.set_selection(SelectionRange { start: offset, end: offset });
+    backend.focus();
     println!("[scanmaster-app] View > Navigation > jump to offset {offset}");
 }
 
@@ -7725,7 +7732,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_APP_SPEECH_CARET => {
                 if let Some(pos) = PENDING_SPEECH_CARET.lock().unwrap().take() {
                     if let Some(bridge) = richedit_bridge_clone() {
-                        bridge.select(pos, pos);
+                        use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+                        RichEditAdapter(bridge).set_selection(SelectionRange { start: pos, end: pos });
                     }
                 }
                 LRESULT(0)
