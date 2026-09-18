@@ -53,6 +53,18 @@ public:
     int  insertImageAtCaret(const uint8_t* bytes, int byte_count,
                             const wchar_t* alt_text_utf16,
                             int width, int height);
+    // Read the image fragment at `position`. Two-pass: pass null
+    // buffers to size, pass allocated buffers to fill. Returns 1 if
+    // an image was found (and out params are populated), 0 if not.
+    // out_bytes_needed / out_alt_wchars_needed are always written.
+    int  getImageAt(int position,
+                    uint8_t* out_bytes, int bytes_capacity,
+                    int* out_bytes_needed,
+                    wchar_t* out_alt_utf16, int alt_capacity,
+                    int* out_alt_wchars_needed) const;
+    // Set alt text on the image fragment at `position`. Returns 1
+    // if an image was found and updated, 0 otherwise.
+    int  setImageAltTextAt(int position, const wchar_t* alt_utf16);
 
     // Fills range arrays and a concatenated names buffer; returns
     // range count or negative value if buffer too small (see header).

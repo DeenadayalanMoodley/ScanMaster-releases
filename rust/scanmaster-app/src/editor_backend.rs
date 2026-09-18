@@ -327,18 +327,14 @@ impl EditorBackend for QtEditor {
                              width: Option<i32>, height: Option<i32>) {
         self.inner.insert_image_at_caret(bytes, alt_text, width, height);
     }
-    fn image_at(&self, _position: i32) -> Option<ImageAt> {
-        // Phase E: needs the shim to walk QTextDocument for the fragment
-        // at `position`, check `QTextImageFormat`, read the resource
-        // bytes back from the smqh://image/{id} URL, and expose
-        // ImageAltText. Not implemented yet; describe_image /
-        // uia_provider still take the RichEdit code path in default
-        // builds.
-        None
+    fn image_at(&self, position: i32) -> Option<ImageAt> {
+        self.inner.image_at(position).map(|(bytes, alt)| ImageAt {
+            alt_text: alt,
+            bytes,
+        })
     }
-    fn set_image_alt_text_at(&self, _position: i32, _alt_text: &str) -> bool {
-        // See image_at() - same shim work required.
-        false
+    fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
+        self.inner.set_image_alt_text_at(position, alt_text)
     }
     fn set_paragraph_style_name(&self, name: &str) { self.inner.set_paragraph_style_name(name); }
     fn set_list_type(&self, list_type: i32)      { self.inner.set_list_type(list_type); }

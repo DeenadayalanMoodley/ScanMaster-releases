@@ -211,6 +211,33 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
     return SMQH_OK;
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_image_at(
+    smqh_editor_t* editor, int32_t position,
+    uint8_t* out_bytes, int32_t bytes_capacity, int32_t* out_bytes_needed,
+    wchar_t* out_alt_utf16, int32_t alt_capacity, int32_t* out_alt_wchars_needed)
+{
+    if (!editor) {
+        if (out_bytes_needed) *out_bytes_needed = 0;
+        if (out_alt_wchars_needed) *out_alt_wchars_needed = 0;
+        return 0;
+    }
+    int bytes_needed = 0, alt_needed = 0;
+    const int rc = reinterpret_cast<SmqhEditor*>(editor)->getImageAt(
+        position,
+        out_bytes, bytes_capacity, &bytes_needed,
+        out_alt_utf16, alt_capacity, &alt_needed);
+    if (out_bytes_needed) *out_bytes_needed = bytes_needed;
+    if (out_alt_wchars_needed) *out_alt_wchars_needed = alt_needed;
+    return rc;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_set_image_alt_text_at(
+    smqh_editor_t* editor, int32_t position, const wchar_t* alt_utf16)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->setImageAltTextAt(position, alt_utf16);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_paragraph_style_name(
     smqh_editor_t* editor, const wchar_t* name)
 {

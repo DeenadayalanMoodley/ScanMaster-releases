@@ -165,6 +165,21 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
     const wchar_t* alt_text_utf16,
     int32_t width, int32_t height);
 
+// Look up the image at a character position. Two-pass: pass NULL for
+// `out_bytes`/`out_alt_utf16` to size (out_*_needed populated), then
+// call again with allocated buffers to fill. Returns 1 if an image
+// was found at `position` and 0 otherwise; on 0 both size out-params
+// are set to 0.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_image_at(
+    smqh_editor_t* editor, int32_t position,
+    uint8_t* out_bytes, int32_t bytes_capacity, int32_t* out_bytes_needed,
+    wchar_t* out_alt_utf16, int32_t alt_capacity, int32_t* out_alt_wchars_needed);
+
+// Set (or clear, if `alt_utf16` is NULL) the alt text on the image
+// fragment at `position`. Returns 1 on hit, 0 if no image is there.
+SMQH_API int32_t SMQH_CALL smqh_editor_set_image_alt_text_at(
+    smqh_editor_t* editor, int32_t position, const wchar_t* alt_utf16);
+
 // Enumerate every paragraph's style. Fills `out_starts`/`out_ends`
 // with character offsets, and `out_names_utf16` with concatenated
 // null-terminated UTF-16 style names (one per range). Returns the

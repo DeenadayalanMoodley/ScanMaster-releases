@@ -640,6 +640,106 @@ int SmqhEditor::insertImageAtCaret(const uint8_t* bytes, int byte_count,
     return id;
 }
 
+// Find the image fragment at `position`, if any. Returns the
+// fragment's QTextImageFormat via *out_fmt on hit and true; false
+// otherwise. Also fills *out_bytes with the resource blob at that
+// image's URL. This is the shared body behind both getImageAt and
+// setImageAltTextAt so they walk the tree exactly the same way.
+static bool findImageFragmentAt(QTextDocument* doc, int position,
+                                QTextImageFormat* out_fmt,
+                                QByteArray* out_bytes,
+                                QTextCursor* out_cursor)
+{
+    if (!doc) return false;
+    QTextBlock block = doc->findBlock(position);
+    if (!block.isValid()) return false;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment frag = it.fragment();
+        if (!frag.isValid()) continue;
+        const int start = frag.position();
+        const int end = start + frag.length();
+        if (position < start || position >= end) continue;
+        const QTextCharFormat cf = frag.charFormat();
+        if (!cf.isImageFormat()) continue;
+        const QTextImageFormat imf = cf.toImageFormat();
+        if (out_fmt) *out_fmt = imf;
+        if (out_bytes) {
+            const QUrl url(imf.name());
+            QVariant v = doc->resource(QTextDocument::ImageResource, url);
+            if (v.canConvert<QImage>()) {
+                // Re-serialise the image to PNG - Qt keeps the
+                // resource as a decoded QImage, and callers of
+                // getImageAt/OCR/AI need the original bytes back.
+                // PNG is lossless so no fidelity is lost.
+                QImage img = v.value<QImage>();
+                QBuffer buf(out_bytes);
+                buf.open(QIODevice::WriteOnly);
+                img.save(&buf, "PNG");
+            } else if (v.canConvert<QByteArray>()) {
+                *out_bytes = v.toByteArray();
+            }
+        }
+        if (out_cursor) {
+            QTextCursor c(doc);
+            c.setPosition(start);
+            c.setPosition(end, QTextCursor::KeepAnchor);
+            *out_cursor = c;
+        }
+        return true;
+    }
+    return false;
+}
+
+int SmqhEditor::getImageAt(int position,
+                           uint8_t* out_bytes, int bytes_capacity,
+                           int* out_bytes_needed,
+                           wchar_t* out_alt_utf16, int alt_capacity,
+                           int* out_alt_wchars_needed) const
+{
+    if (out_bytes_needed) *out_bytes_needed = 0;
+    if (out_alt_wchars_needed) *out_alt_wchars_needed = 0;
+    if (!m_edit || !m_edit->document()) return 0;
+    QTextImageFormat fmt;
+    QByteArray bytes;
+    if (!findImageFragmentAt(m_edit->document(), position, &fmt, &bytes, nullptr)) {
+        return 0;
+    }
+    if (out_bytes_needed) *out_bytes_needed = bytes.size();
+    if (out_bytes && bytes_capacity > 0) {
+        const int to_copy = qMin(bytes_capacity, bytes.size());
+        memcpy(out_bytes, bytes.constData(), to_copy);
+    }
+    const QString alt = fmt.property(QTextFormat::ImageAltText).toString();
+    if (out_alt_wchars_needed) *out_alt_wchars_needed = alt.size();
+    if (out_alt_utf16 && alt_capacity > 0) {
+        const int to_copy = qMin(alt_capacity - 1, alt.size());
+        alt.toWCharArray(out_alt_utf16);
+        out_alt_utf16[to_copy] = L'\0';
+    }
+    return 1;
+}
+
+int SmqhEditor::setImageAltTextAt(int position, const wchar_t* alt_utf16)
+{
+    if (!m_edit || !m_edit->document()) return 0;
+    QTextImageFormat fmt;
+    QTextCursor cursor;
+    if (!findImageFragmentAt(m_edit->document(), position, &fmt, nullptr, &cursor)) {
+        return 0;
+    }
+    if (alt_utf16) {
+        fmt.setProperty(QTextFormat::ImageAltText,
+                        QString::fromWCharArray(alt_utf16));
+    } else {
+        fmt.clearProperty(QTextFormat::ImageAltText);
+    }
+    // mergeCharFormat is a no-op on image fragments (Qt keeps them
+    // opaque); setCharFormat with the merged format works.
+    QTextCharFormat cf = fmt;
+    cursor.setCharFormat(cf);
+    return 1;
+}
+
 int SmqhEditor::getParagraphStyleRanges(int* out_starts, int* out_ends, int capacity,
                                         wchar_t* out_names_utf16, int names_capacity,
                                         int* out_names_bytes_needed) const

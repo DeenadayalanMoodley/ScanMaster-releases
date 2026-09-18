@@ -345,6 +345,58 @@ fn main() -> ExitCode {
         editor.set_zoom_percent(100);
         pump(&host, 1);
 
+        // --- image round-trip ---
+        editor.set_plain_text("before after").ok();
+        pump(&host, 1);
+        editor.set_selection(6, 6);
+        // 1x1 24bpp red BMP - handled natively by QImage, no CRC to
+        // trip on and no dev-dep on a PNG encoder.
+        let bmp: &[u8] = &[
+            0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x36, 0x00, 0x00, 0x00, 0x28, 0x00,
+            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x01, 0x00, 0x18, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xFF, 0x00,
+        ];
+        editor.insert_image_at_caret(bmp, Some("test alt"), None, None);
+        pump(&host, 2);
+        // The image was inserted at position 6.
+        let found = editor.image_at(6);
+        report.check("image_at finds inserted image",
+            found.is_some(),
+            || "no image at position 6".into());
+        if let Some((bytes, alt)) = &found {
+            // Shim re-serialises as PNG - just verify the signature.
+            let is_png = bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n";
+            report.check("image_at returns non-empty bytes (PNG-serialised)",
+                is_png,
+                || format!("got {} bytes, first 8: {:02X?}", bytes.len(), &bytes[..bytes.len().min(8)]));
+            report.check("image_at reads alt text",
+                alt.as_deref() == Some("test alt"),
+                || format!("got {alt:?}"));
+        }
+        // image_at at a non-image position returns None.
+        report.check("image_at on plain text returns None",
+            editor.image_at(0).is_none(),
+            || "unexpected image at position 0".into());
+        // Update alt text and read back.
+        let updated = editor.set_image_alt_text_at(6, "new alt");
+        pump(&host, 1);
+        report.check("set_image_alt_text_at hits the image",
+            updated,
+            || "set returned false".into());
+        if let Some((_, alt)) = editor.image_at(6) {
+            report.check("set_image_alt_text_at updates alt",
+                alt.as_deref() == Some("new alt"),
+                || format!("got {alt:?}"));
+        }
+        report.check("set_image_alt_text_at on plain text returns false",
+            !editor.set_image_alt_text_at(0, "x"),
+            || "unexpectedly succeeded on plain text".into());
+
         // --- whole-document sweep ---
         editor.set_plain_text("theme test").ok();
         pump(&host, 1);

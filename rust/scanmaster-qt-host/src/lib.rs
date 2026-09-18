@@ -85,6 +85,12 @@ type FnGetF64       = unsafe extern "system" fn(*mut SmqhEditor) -> f64;
 type FnSetI32       = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnGetI32       = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 type FnInsertImage  = unsafe extern "system" fn(*mut SmqhEditor, *const u8, i32, *const u16, i32, i32) -> c_int;
+type FnGetImageAt = unsafe extern "system" fn(
+    *mut SmqhEditor, i32,
+    *mut u8, i32, *mut i32,       // bytes, cap, needed
+    *mut u16, i32, *mut i32,      // alt, cap, needed
+) -> i32;
+type FnSetImageAlt = unsafe extern "system" fn(*mut SmqhEditor, i32, *const u16) -> i32;
 type FnGetParaRanges = unsafe extern "system" fn(
     *mut SmqhEditor,
     *mut i32, *mut i32, i32,      // starts, ends, capacity
@@ -143,6 +149,8 @@ struct RawFns {
     set_zoom_percent: FnHeadingLevel,
     set_background_color: FnHeadingLevel,
     insert_image_at_caret: FnInsertImage,
+    get_image_at: FnGetImageAt,
+    set_image_alt_text_at: FnSetImageAlt,
     get_paragraph_style_ranges: FnGetParaRanges,
     set_paragraph_style_name: FnSetStr,
     set_list_type: FnHeadingLevel,
@@ -263,6 +271,8 @@ impl QtHost {
         let set_zoom_percent = sym!(FnHeadingLevel, "smqh_editor_set_zoom_percent");
         let set_background_color = sym!(FnHeadingLevel, "smqh_editor_set_background_color");
         let insert_image_at_caret = sym!(FnInsertImage, "smqh_editor_insert_image_at_caret");
+        let get_image_at = sym!(FnGetImageAt, "smqh_editor_get_image_at");
+        let set_image_alt_text_at = sym!(FnSetImageAlt, "smqh_editor_set_image_alt_text_at");
         let get_paragraph_style_ranges = sym!(FnGetParaRanges, "smqh_editor_get_paragraph_style_ranges");
         let set_paragraph_style_name = sym!(FnSetStr, "smqh_editor_set_paragraph_style_name");
         let set_list_type   = sym!(FnHeadingLevel, "smqh_editor_set_list_type");
@@ -314,6 +324,7 @@ impl QtHost {
                 set_whole_doc_font_and_color,
                 set_zoom_percent, set_background_color,
                 insert_image_at_caret,
+                get_image_at, set_image_alt_text_at,
                 get_paragraph_style_ranges,
                 set_paragraph_style_name,
                 set_list_type,
@@ -564,6 +575,55 @@ impl Editor {
                 height.unwrap_or(0),
             );
         }
+    }
+
+    /// Look up the image fragment at a character position. Returns
+    /// (bytes, alt_text) or None if there is no image there. Uses the
+    /// same two-pass sizing pattern as `paragraph_style_ranges`.
+    pub fn image_at(&self, position: i32) -> Option<(Vec<u8>, Option<String>)> {
+        let mut bytes_needed: i32 = 0;
+        let mut alt_needed: i32 = 0;
+        let hit = unsafe {
+            (self.host.fns.get_image_at)(
+                self.raw, position,
+                std::ptr::null_mut(), 0, &mut bytes_needed,
+                std::ptr::null_mut(), 0, &mut alt_needed,
+            )
+        };
+        if hit == 0 {
+            return None;
+        }
+        let mut bytes: Vec<u8> = vec![0u8; bytes_needed.max(0) as usize];
+        // +1 for the terminator we ask the shim to write.
+        let mut alt_buf: Vec<u16> = vec![0u16; (alt_needed.max(0) + 1) as usize];
+        let mut _b2 = 0i32;
+        let mut _a2 = 0i32;
+        unsafe {
+            (self.host.fns.get_image_at)(
+                self.raw, position,
+                bytes.as_mut_ptr(), bytes.len() as i32, &mut _b2,
+                alt_buf.as_mut_ptr(), alt_buf.len() as i32, &mut _a2,
+            );
+        }
+        // Strip the trailing NUL from the alt buffer before decoding.
+        let alt_len = alt_buf.iter().position(|&c| c == 0).unwrap_or(alt_buf.len());
+        let alt = if alt_len == 0 {
+            None
+        } else {
+            Some(String::from_utf16_lossy(&alt_buf[..alt_len]))
+        };
+        Some((bytes, alt))
+    }
+
+    /// Set alt text on the image at `position`. Pass an empty string
+    /// to clear the alt. Returns true if an image was found and updated.
+    pub fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
+        let mut u: Vec<u16> = alt_text.encode_utf16().collect();
+        u.push(0);
+        let rc = unsafe {
+            (self.host.fns.set_image_alt_text_at)(self.raw, position, u.as_ptr())
+        };
+        rc != 0
     }
 
     /// Walk every paragraph in the document. Returns
