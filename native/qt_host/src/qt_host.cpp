@@ -547,6 +547,27 @@ void SmqhEditor::focus()
     m_edit->setFocus(Qt::OtherFocusReason);
 }
 
+void SmqhEditor::setReadOnly(bool on)
+{
+    if (m_edit) m_edit->setReadOnly(on);
+}
+bool SmqhEditor::isReadOnly() const
+{
+    return m_edit ? m_edit->isReadOnly() : false;
+}
+int SmqhEditor::getSelectedText(wchar_t* buffer, int capacity) const
+{
+    if (!m_edit) return 0;
+    QString s = m_edit->textCursor().selectedText();
+    s.replace(QChar(0x2029), QChar('\n'));
+    const int needed = s.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    s.toWCharArray(buffer);
+    buffer[to_copy] = L'\0';
+    return to_copy;
+}
+
 bool SmqhEditor::isDirty() const
 {
     if (!m_edit || !m_edit->document()) return false;

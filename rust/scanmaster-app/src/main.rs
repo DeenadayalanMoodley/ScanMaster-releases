@@ -3969,7 +3969,7 @@ fn get_clipboard_text(hwnd: HWND) -> Option<String> {
 /// the clipboard write happens before the delete so a failed clipboard write
 /// doesn't silently lose the user's selection.
 fn do_cut(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
-    let text = bridge.get_selected_text();
+    let text = { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).selected_text() };
     if text.is_empty() {
         println!("[scanmaster-app] Edit > Cut: nothing selected");
         return;
@@ -3986,7 +3986,7 @@ fn do_cut(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
 }
 
 fn do_copy(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
-    let text = bridge.get_selected_text();
+    let text = { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).selected_text() };
     if text.is_empty() {
         println!("[scanmaster-app] Edit > Copy: nothing selected");
         return;
@@ -6310,7 +6310,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             let now_on = !BROWSE_MODE.with(std::cell::Cell::get);
             BROWSE_MODE.with(|c| c.set(now_on));
             if let Some(bridge) = active_bridge() {
-                bridge.set_read_only(now_on);
+                { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_read_only(now_on); }
                 let text = if now_on {
                     "Browse mode on — H heading, T table, L list, Q quote, \
                      G image, 1-6 heading level. Shift+letter reverses. \
@@ -6809,7 +6809,7 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: &Arc<richedit_bridge::RichEditB
     let saved_browse_mode = db.get_setting_bool("prefs.browse_mode", false);
     if saved_browse_mode {
         BROWSE_MODE.with(|c| c.set(true));
-        bridge.set_read_only(true);
+        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_read_only(true); }
         if let Some(view_menu) = VIEW_MENU.with(|c| *c.borrow()) {
             use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED};
             unsafe { let _ = CheckMenuItem(view_menu, ID_VIEW_BROWSE_MODE as u32, (MF_BYCOMMAND | MF_CHECKED).0); }

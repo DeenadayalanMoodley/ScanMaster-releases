@@ -156,6 +156,24 @@ SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_read_only(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setReadOnly(on != 0);
+    return SMQH_OK;
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_is_read_only(smqh_editor_t* editor)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->isReadOnly() ? 1 : 0;
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_get_selected_text(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getSelectedText(buffer, capacity);
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_is_dirty(smqh_editor_t* editor)
 {
     if (!editor) return 0;

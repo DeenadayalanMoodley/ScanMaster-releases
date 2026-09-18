@@ -136,6 +136,14 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Read-only mode.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_read_only(smqh_editor_t* editor, int32_t on);
+SMQH_API int32_t SMQH_CALL smqh_editor_is_read_only(smqh_editor_t* editor);
+
+// Selected text as UTF-16. Same size-query pattern as get_plain_text.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_selected_text(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+
 // Document-modified flag (Qt's QTextDocument::isModified/setModified).
 SMQH_API int32_t SMQH_CALL smqh_editor_is_dirty(smqh_editor_t* editor);
 SMQH_API void SMQH_CALL smqh_editor_mark_dirty(smqh_editor_t* editor);

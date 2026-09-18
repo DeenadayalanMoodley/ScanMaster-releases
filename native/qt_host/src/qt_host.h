@@ -47,6 +47,9 @@ public:
     bool isDirty() const;
     void markDirty();
     void markClean();
+    void setReadOnly(bool on);
+    bool isReadOnly() const;
+    int  getSelectedText(wchar_t* buffer, int capacity) const;
     void undo();
     void redo();
     void cut();

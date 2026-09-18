@@ -102,6 +102,11 @@ pub trait EditorBackend {
     fn mark_dirty(&self);
     fn mark_clean(&self);
 
+    // ---- read-only + selected text ----
+    fn set_read_only(&self, on: bool);
+    fn is_read_only(&self) -> bool;
+    fn selected_text(&self) -> String;
+
     // ---- clipboard + undo/redo ----
     fn undo(&self);
     fn redo(&self);
@@ -199,6 +204,9 @@ impl EditorBackend for QtEditor {
     fn is_dirty(&self) -> bool { self.inner.is_dirty() }
     fn mark_dirty(&self)       { self.inner.mark_dirty(); }
     fn mark_clean(&self)       { self.inner.mark_clean(); }
+    fn set_read_only(&self, on: bool) { self.inner.set_read_only(on); }
+    fn is_read_only(&self) -> bool    { self.inner.is_read_only() }
+    fn selected_text(&self) -> String { self.inner.selected_text() }
     fn undo(&self) { self.inner.undo(); }
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
@@ -302,6 +310,12 @@ pub mod richedit_adapter {
         fn is_dirty(&self) -> bool { self.0.is_dirty() }
         fn mark_dirty(&self)       { self.0.mark_dirty(); }
         fn mark_clean(&self)       { self.0.clear_dirty(); }
+        fn set_read_only(&self, on: bool) { self.0.set_read_only(on); }
+        fn is_read_only(&self) -> bool {
+            // RichEditBridge doesn't expose is_read_only; safe default.
+            false
+        }
+        fn selected_text(&self) -> String { self.0.get_selected_text() }
         fn undo(&self) { self.0.undo(); }
         fn redo(&self) { self.0.redo(); }
         fn cut(&self) { self.0.cut(); }
