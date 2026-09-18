@@ -3978,8 +3978,10 @@ fn do_cut(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
         println!("[scanmaster-app] Edit > Cut: failed to write clipboard: {e:?}");
         return;
     }
-    let (start, end) = bridge.get_selection();
-    bridge.replace_range(start, end, "");
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+    let backend = RichEditAdapter(bridge.clone());
+    let sel = backend.selection();
+    backend.replace_range(SelectionRange { start: sel.start, end: sel.end }, "");
     println!("[scanmaster-app] Edit > Cut -> {} char(s) cut", text.chars().count());
 }
 
@@ -4004,7 +4006,8 @@ fn do_copy(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
 fn do_paste(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
     match get_clipboard_text(hwnd) {
         Some(text) if !text.is_empty() => {
-            bridge.insert_text_at_caret(&text);
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            RichEditAdapter(bridge.clone()).insert_at_caret(&text);
             println!("[scanmaster-app] Edit > Paste -> {} char(s) pasted", text.chars().count());
         }
         _ => println!("[scanmaster-app] Edit > Paste: clipboard has no text"),
@@ -4120,7 +4123,10 @@ fn do_insert_datetime() {
         return;
     };
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    bridge.insert_text_at_caret(&now);
+    {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        RichEditAdapter(bridge.clone()).insert_at_caret(&now);
+    }
     println!("[scanmaster-app] Insert > Date and Time -> {now}");
 }
 
@@ -5620,7 +5626,10 @@ fn do_insert_object(hwnd: HWND) {
                 }
             } else {
                 match std::fs::read_to_string(&path) {
-                    Ok(text) => bridge.insert_text_at_caret(&text),
+                    Ok(text) => {
+                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                        RichEditAdapter(bridge.clone()).insert_at_caret(&text);
+                    }
                     Err(e) => { let _ = show_message_box(hwnd, &format!("Cannot read file: {e}"), "Insert Object"); }
                 }
             }
