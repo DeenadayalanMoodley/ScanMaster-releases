@@ -4704,23 +4704,24 @@ fn update_window_title() {
 /// Insert SAPI SSML tags around the current selection (or at the caret
 /// if no selection). Direct port of the C# SAPI tag insertion.
 fn insert_sapi_tag(open_tag: &str, close_tag: &str) {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (start, end) = bridge.get_selection();
-    if start == end {
-        // No selection — insert tags at caret
-        bridge.insert_text_at_caret(open_tag);
+    let backend = RichEditAdapter(bridge);
+    let sel = backend.selection();
+    if sel.start == sel.end {
+        // No selection - insert tags at caret, leave caret between them.
+        backend.insert_at_caret(open_tag);
         if !close_tag.is_empty() {
-            // Move caret after the open tag, insert close tag
-            let new_pos = start + open_tag.chars().count() as i32;
-            bridge.insert_text_at_caret(close_tag);
-            // Place caret between the tags
-            bridge.select(new_pos, new_pos);
+            let new_pos = sel.start + open_tag.chars().count() as i32;
+            backend.insert_at_caret(close_tag);
+            backend.set_selection(SelectionRange { start: new_pos, end: new_pos });
         }
     } else {
-        // Selection — wrap it with tags
-        let selected = bridge.get_text_range(start, end);
+        // Selection - wrap it with tags in a single replace.
+        let range = SelectionRange { start: sel.start, end: sel.end };
+        let selected = backend.text_range(range);
         let replacement = format!("{open_tag}{selected}{close_tag}");
-        bridge.replace_range(start, end, &replacement);
+        backend.replace_range(range, &replacement);
     }
 }
 
