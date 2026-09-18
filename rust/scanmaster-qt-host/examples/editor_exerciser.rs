@@ -397,6 +397,52 @@ fn main() -> ExitCode {
             !editor.set_image_alt_text_at(0, "x"),
             || "unexpectedly succeeded on plain text".into());
 
+        // --- clipboard: copy/cut/paste round-trip ---
+        editor.set_plain_text("clipboard sample").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 9);
+        editor.copy();
+        pump(&host, 1);
+        editor.set_selection(16, 16);
+        editor.insert_at_caret(" ");
+        editor.paste();
+        pump(&host, 2);
+        let after_paste = editor.plain_text();
+        report.check("copy + paste appends the copied text",
+            after_paste.contains("clipboard sample clipboard"),
+            || format!("got {after_paste:?}"));
+
+        editor.set_plain_text("cut me here").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 3);
+        editor.cut();
+        pump(&host, 2);
+        let after_cut = editor.plain_text();
+        report.check("cut removes the selected range",
+            after_cut == " me here",
+            || format!("got {after_cut:?}"));
+
+        // --- can_redo after undo ---
+        editor.set_plain_text("").ok();
+        pump(&host, 1);
+        editor.insert_at_caret("hello");
+        pump(&host, 1);
+        editor.undo();
+        pump(&host, 1);
+        report.check("can_redo true after undo",
+            editor.can_redo(),
+            || "false".into());
+
+        // --- out-of-range selection is clamped, not crashing ---
+        editor.set_plain_text("short").ok();
+        pump(&host, 1);
+        editor.set_selection(-100, 9999);
+        pump(&host, 1);
+        let (s, e) = editor.selection();
+        report.check("out-of-range selection clamped to document",
+            s >= 0 && e <= editor.document_length() && s <= e,
+            || format!("got ({s},{e}) vs len {}", editor.document_length()));
+
         // --- page-break character in plain text ---
         // This is the substrate the EditorBackend trait defaults
         // `page_boundary_offsets` and `insert_page_break_at_caret`
