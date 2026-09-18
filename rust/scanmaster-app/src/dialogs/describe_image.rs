@@ -38,8 +38,10 @@ pub(crate) fn show_describe_image_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     // Check if there's an image at the caret
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let (start, _end) = bridge.get_selection();
-        if bridge.get_image_at(start).is_none() {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        let editor = RichEditAdapter(bridge);
+        let sel = editor.selection();
+        if editor.image_at(sel.start).is_none() {
             set_status(hwnd, "No image found at the caret. Place the cursor on an image first.");
         } else {
             set_status(hwnd, "Image found. Click Describe to generate alt text.");
@@ -146,9 +148,10 @@ fn do_describe(hwnd: HWND) {
         set_status(hwnd, "Editor not ready.");
         return;
     };
-    let (start, _end) = bridge.get_selection();
-    let image = bridge.get_image_at(start);
-    let Some(image) = image else {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let editor = RichEditAdapter(bridge);
+    let sel = editor.selection();
+    let Some(image) = editor.image_at(sel.start) else {
         set_status(hwnd, "No image at the caret.");
         return;
     };
@@ -229,12 +232,16 @@ fn do_describe(hwnd: HWND) {
 
 fn do_apply(hwnd: HWND) {
     let Some(bridge) = crate::richedit_bridge_clone() else { return; };
-    let (start, _end) = bridge.get_selection();
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let editor = RichEditAdapter(bridge);
+    let sel = editor.selection();
     let alt_text = get_text(hwnd, DI_ID_RESULT_BOX);
     if alt_text.is_empty() { return; }
-    // Set the alt text on the image at the caret
-    bridge.set_image_alt_text_at(start, &alt_text);
-    set_status(hwnd, "Alt text applied.");
+    if editor.set_image_alt_text_at(sel.start, &alt_text) {
+        set_status(hwnd, "Alt text applied.");
+    } else {
+        set_status(hwnd, "No image at the caret.");
+    }
 }
 
 fn set_status(hwnd: HWND, text: &str) {

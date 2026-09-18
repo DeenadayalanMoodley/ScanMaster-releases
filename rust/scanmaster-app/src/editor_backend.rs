@@ -33,6 +33,15 @@ pub struct BiluFormatting {
     pub underline: Option<bool>,
 }
 
+/// An embedded image discovered at a caret position. `bytes` is the
+/// raw image file content (PNG/JPEG/etc.) suitable for feeding to a
+/// vision model or writing to disk.
+#[derive(Debug, Clone)]
+pub struct ImageAt {
+    pub alt_text: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 /// Companion tri-state view for the other three per-selection char
 /// attributes callers usually flip together.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -130,6 +139,12 @@ pub trait EditorBackend {
     // height uses the natural dimensions.
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>);
+    // Look up the image at a character position. Returns None if the
+    // position is not on an embedded image.
+    fn image_at(&self, position: i32) -> Option<ImageAt>;
+    // Set the alt text on the image at `position` (no-op if there is
+    // no image there). Returns true if an image was found and updated.
+    fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
 
     // ---- paragraph named style (empty string = clear) ----
     fn set_paragraph_style_name(&self, name: &str);
@@ -257,6 +272,19 @@ impl EditorBackend for QtEditor {
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>) {
         self.inner.insert_image_at_caret(bytes, alt_text, width, height);
+    }
+    fn image_at(&self, _position: i32) -> Option<ImageAt> {
+        // Phase E: needs the shim to walk QTextDocument for the fragment
+        // at `position`, check `QTextImageFormat`, read the resource
+        // bytes back from the smqh://image/{id} URL, and expose
+        // ImageAltText. Not implemented yet; describe_image /
+        // uia_provider still take the RichEdit code path in default
+        // builds.
+        None
+    }
+    fn set_image_alt_text_at(&self, _position: i32, _alt_text: &str) -> bool {
+        // See image_at() - same shim work required.
+        false
     }
     fn set_paragraph_style_name(&self, name: &str) { self.inner.set_paragraph_style_name(name); }
     fn set_list_type(&self, list_type: i32)      { self.inner.set_list_type(list_type); }
@@ -395,6 +423,26 @@ pub mod richedit_adapter {
         fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                                  width: Option<i32>, height: Option<i32>) {
             self.0.insert_image_at_caret(bytes, alt_text, width, height);
+        }
+        fn image_at(&self, position: i32) -> Option<super::ImageAt> {
+            self.0.get_image_at(position).map(|img| super::ImageAt {
+                alt_text: img.alt_text,
+                bytes: img.bytes,
+            })
+        }
+        fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
+            // The bridge's set_image_alt_text_at takes an insertion
+            // index, not a character position - callers historically
+            // passed position and got wrong-image writes on lucky
+            // coincidence only. Route through get_image_at first so we
+            // find the right entry by position, then use the returned
+            // index for the write.
+            if let Some(img) = self.0.get_image_at(position) {
+                self.0.set_image_alt_text_at(img.index, alt_text);
+                true
+            } else {
+                false
+            }
         }
         fn set_paragraph_style_name(&self, name: &str) {
             self.0.set_selection_paragraph_style_name(name);
