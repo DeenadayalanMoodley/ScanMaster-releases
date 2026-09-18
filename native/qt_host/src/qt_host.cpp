@@ -2,6 +2,8 @@
 
 #include <QAbstractNativeEventFilter>
 #include <QApplication>
+#include <QBrush>
+#include <QColor>
 #include <QCoreApplication>
 #include <QString>
 #include <QTextBlock>
@@ -356,6 +358,47 @@ double SmqhEditor::getFontSize() const
     const QTextCharFormat f = m_edit->currentCharFormat();
     const double p = f.fontPointSize();
     return p > 0.0 ? p : f.font().pointSizeF();
+}
+
+static inline int rgbToInt(const QColor& c) {
+    return ((c.red() & 0xFF) << 16) | ((c.green() & 0xFF) << 8) | (c.blue() & 0xFF);
+}
+static inline QColor intToRgb(int v) {
+    return QColor((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+}
+
+void SmqhEditor::setForegroundColor(int rgb)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setForeground(QBrush(intToRgb(rgb)));
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setHighlightColor(int rgb_or_minus_one)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    if (rgb_or_minus_one < 0) {
+        fmt.setBackground(QBrush(Qt::transparent));
+    } else {
+        fmt.setBackground(QBrush(intToRgb(rgb_or_minus_one)));
+    }
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+int SmqhEditor::getForegroundColor() const
+{
+    if (!m_edit) return 0;
+    return rgbToInt(m_edit->currentCharFormat().foreground().color());
+}
+
+int SmqhEditor::getHighlightColor() const
+{
+    if (!m_edit) return -1;
+    const QBrush bg = m_edit->currentCharFormat().background();
+    if (bg.style() == Qt::NoBrush || bg.color().alpha() == 0) return -1;
+    return rgbToInt(bg.color());
 }
 
 void SmqhEditor::setAlignment(const wchar_t* alignment)

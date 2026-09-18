@@ -162,6 +162,16 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_font_family(
     smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
 SMQH_API double  SMQH_CALL smqh_editor_get_font_size(smqh_editor_t* editor);
 
+// Per-selection colors. `argb` is 0x00RRGGBB (alpha ignored) for
+// set. Passing -1 to set_highlight_color clears the highlight.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_foreground_color(
+    smqh_editor_t* editor, int32_t argb);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_highlight_color(
+    smqh_editor_t* editor, int32_t argb_or_minus_one);
+// Returns 0x00RRGGBB. If highlight is transparent, returns -1.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_foreground_color(smqh_editor_t* editor);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_highlight_color(smqh_editor_t* editor);
+
 // Paragraph alignment. `alignment` is one of "left", "right",
 // "center", "justify". Anything else is treated as "left".
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_alignment(

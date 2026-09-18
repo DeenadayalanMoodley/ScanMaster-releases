@@ -225,6 +225,25 @@ fn main() -> ExitCode {
         editor.set_alignment("left");
         pump(&host, 1);
 
+        // --- color ---
+        editor.set_plain_text("colored text").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 7);
+        editor.set_foreground_color(0xFF0000);
+        editor.set_highlight_color(Some(0x00FF00));
+        pump(&host, 1);
+        editor.set_selection(1, 1);
+        let fg = editor.foreground_color();
+        report.check("foreground color RGB roundtrip", fg == 0xFF0000,
+            || format!("expected 0xFF0000, got 0x{fg:06X}"));
+        let hl = editor.highlight_color();
+        report.check("highlight color RGB roundtrip", hl == Some(0x00FF00),
+            || format!("expected Some(0x00FF00), got {hl:?}"));
+        editor.set_highlight_color(None);
+        pump(&host, 1);
+        report.check("highlight cleared", editor.highlight_color().is_none(),
+            || format!("still {:?}", editor.highlight_color()));
+
         // --- heading ---
         editor.set_plain_text("heading line").ok();
         pump(&host, 1);

@@ -38,6 +38,10 @@ public:
     double getFontSize() const;
     void setAlignment(const wchar_t* alignment);
     int  getAlignment(wchar_t* buffer, int capacity) const;
+    void setForegroundColor(int rgb);
+    void setHighlightColor(int rgb_or_minus_one);
+    int  getForegroundColor() const;
+    int  getHighlightColor() const;
     void setHeadingLevel(int level);
     void undo();
     void redo();

@@ -82,6 +82,8 @@ type FnSetStr       = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> 
 type FnGetStr       = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
 type FnSetF64       = unsafe extern "system" fn(*mut SmqhEditor, f64) -> c_int;
 type FnGetF64       = unsafe extern "system" fn(*mut SmqhEditor) -> f64;
+type FnSetI32       = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
+type FnGetI32       = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 type FnVoidOp       = unsafe extern "system" fn(*mut SmqhEditor);
 type FnBoolQuery    = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 
@@ -122,6 +124,10 @@ struct RawFns {
     get_font_size: FnGetF64,
     set_alignment: FnSetStr,
     get_alignment: FnGetStr,
+    set_fg: FnSetI32,
+    set_hl: FnSetI32,
+    get_fg: FnGetI32,
+    get_hl: FnGetI32,
     undo: FnVoidOp,
     redo: FnVoidOp,
     cut: FnVoidOp,
@@ -219,6 +225,10 @@ impl QtHost {
         let get_font_size = sym!(FnGetF64, "smqh_editor_get_font_size");
         let set_alignment = sym!(FnSetStr, "smqh_editor_set_alignment");
         let get_alignment = sym!(FnGetStr, "smqh_editor_get_alignment");
+        let set_fg = sym!(FnSetI32, "smqh_editor_set_foreground_color");
+        let set_hl = sym!(FnSetI32, "smqh_editor_set_highlight_color");
+        let get_fg = sym!(FnGetI32, "smqh_editor_get_foreground_color");
+        let get_hl = sym!(FnGetI32, "smqh_editor_get_highlight_color");
         let undo = sym!(FnVoidOp, "smqh_editor_undo");
         let redo = sym!(FnVoidOp, "smqh_editor_redo");
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
@@ -255,6 +265,7 @@ impl QtHost {
                 set_super, set_sub, set_strike, get_ss_strike,
                 set_font_family, set_font_size, get_font_family, get_font_size,
                 set_alignment, get_alignment,
+                set_fg, set_hl, get_fg, get_hl,
                 undo, redo, cut, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
@@ -477,6 +488,18 @@ impl Editor {
         let mut buf: Vec<u16> = vec![0; cap];
         let n = unsafe { (self.host.fns.get_alignment)(self.raw, buf.as_mut_ptr(), cap as i32) };
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// Foreground color as 0x00RRGGBB.
+    pub fn set_foreground_color(&self, rgb: i32) { unsafe { (self.host.fns.set_fg)(self.raw, rgb); } }
+    /// Highlight color as 0x00RRGGBB, or `None` to clear.
+    pub fn set_highlight_color(&self, rgb: Option<i32>) {
+        unsafe { (self.host.fns.set_hl)(self.raw, rgb.unwrap_or(-1)); }
+    }
+    pub fn foreground_color(&self) -> i32 { unsafe { (self.host.fns.get_fg)(self.raw) } }
+    pub fn highlight_color(&self) -> Option<i32> {
+        let v = unsafe { (self.host.fns.get_hl)(self.raw) };
+        if v < 0 { None } else { Some(v) }
     }
 
     /// (super, sub, strike) tri-state view of the selection.

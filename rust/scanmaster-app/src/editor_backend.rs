@@ -85,6 +85,12 @@ pub trait EditorBackend {
     fn set_alignment(&self, alignment: &str);
     fn alignment(&self) -> String;
 
+    // ---- color (0x00RRGGBB) ----
+    fn set_foreground_color(&self, rgb: i32);
+    fn set_highlight_color(&self, rgb: Option<i32>);
+    fn foreground_color(&self) -> i32;
+    fn highlight_color(&self) -> Option<i32>;
+
     // ---- paragraph-level structure ----
     fn set_heading_level(&self, level: i32);
 
@@ -175,6 +181,10 @@ impl EditorBackend for QtEditor {
     fn font_size(&self) -> f64              { self.inner.font_size() }
     fn set_alignment(&self, alignment: &str) { self.inner.set_alignment(alignment); }
     fn alignment(&self) -> String           { self.inner.alignment() }
+    fn set_foreground_color(&self, rgb: i32) { self.inner.set_foreground_color(rgb); }
+    fn set_highlight_color(&self, rgb: Option<i32>) { self.inner.set_highlight_color(rgb); }
+    fn foreground_color(&self) -> i32       { self.inner.foreground_color() }
+    fn highlight_color(&self) -> Option<i32> { self.inner.highlight_color() }
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 
     fn undo(&self) { self.inner.undo(); }
@@ -265,6 +275,15 @@ pub mod richedit_adapter {
         fn alignment(&self) -> String {
             self.0.get_selection_formatting().alignment.unwrap_or_else(|| "left".to_string())
         }
+        fn set_foreground_color(&self, rgb: i32) { self.0.set_selection_foreground_color(rgb); }
+        fn set_highlight_color(&self, rgb: Option<i32>) { self.0.set_selection_highlight_color(rgb); }
+        fn foreground_color(&self) -> i32 {
+            // RichEditBridge doesn't expose a getter; return 0
+            // (black) as the safe default. Callers that need it
+            // can widen the bridge API later.
+            0
+        }
+        fn highlight_color(&self) -> Option<i32> { None }
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
 
         fn undo(&self) { self.0.undo(); }

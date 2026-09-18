@@ -197,6 +197,29 @@ SMQH_API double SMQH_CALL smqh_editor_get_font_size(smqh_editor_t* editor)
     return reinterpret_cast<SmqhEditor*>(editor)->getFontSize();
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_foreground_color(smqh_editor_t* editor, int32_t argb)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setForegroundColor(argb);
+    return SMQH_OK;
+}
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_highlight_color(smqh_editor_t* editor, int32_t argb_or_minus_one)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setHighlightColor(argb_or_minus_one);
+    return SMQH_OK;
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_get_foreground_color(smqh_editor_t* editor)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getForegroundColor();
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_get_highlight_color(smqh_editor_t* editor)
+{
+    if (!editor) return -1;
+    return reinterpret_cast<SmqhEditor*>(editor)->getHighlightColor();
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_alignment(
     smqh_editor_t* editor, const wchar_t* alignment)
 {
