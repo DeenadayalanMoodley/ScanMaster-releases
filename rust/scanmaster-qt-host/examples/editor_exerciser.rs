@@ -285,6 +285,88 @@ fn main() -> ExitCode {
         report.check("select_all covers entire document", s == 0 && e == editor.document_length(),
             || format!("({s},{e}) vs len {}", editor.document_length()));
 
+        // --- read_only round-trip ---
+        editor.set_read_only(true);
+        pump(&host, 1);
+        report.check("is_read_only true after set_read_only(true)",
+            editor.is_read_only(),
+            || "false".into());
+        editor.set_read_only(false);
+        pump(&host, 1);
+        report.check("is_read_only false after set_read_only(false)",
+            !editor.is_read_only(),
+            || "true".into());
+
+        // --- selected_text ---
+        editor.set_plain_text("greetings friend").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 9);
+        let sel_text = editor.selected_text();
+        report.check("selected_text returns the selected slice",
+            sel_text == "greetings",
+            || format!("got {sel_text:?}"));
+
+        // --- set_paragraph_style_name surfaces via paragraph_style_ranges ---
+        editor.set_plain_text("styled line").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 0);
+        editor.set_paragraph_style_name("Caption");
+        pump(&host, 2);
+        let ranges = editor.paragraph_style_ranges();
+        let first_style = ranges.first().map(|(_, _, s)| s.as_str());
+        report.check("named style round-trips through paragraph_style_ranges",
+            first_style == Some("Caption"),
+            || format!("expected \"Caption\", got {first_style:?}"));
+
+        // --- set_list_type / indent / spacing / zoom / background do
+        //     not crash. No getters, so this is just a smoke test that
+        //     the FFI wiring is intact.
+        editor.set_plain_text("list item").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 0);
+        editor.set_list_type(1); // bullet
+        pump(&host, 1);
+        editor.set_list_type(0); // none
+        pump(&host, 1);
+        editor.set_left_indent_twips(720);
+        editor.set_space_before_twips(120);
+        editor.set_space_after_twips(120);
+        editor.set_zoom_percent(150);
+        editor.set_background_color(Some(0xFFFFE0));
+        editor.set_background_color(None);
+        pump(&host, 1);
+        report.check("list/indent/spacing/zoom/background smoke",
+            editor.plain_text() == "list item",
+            || format!("text corrupted: {:?}", editor.plain_text()));
+        // Reset zoom - the shim's set_zoom_percent uses Qt's
+        // zoomIn/zoomOut which mutate the widget's default font size;
+        // subsequent tests that read font_size would otherwise see the
+        // zoom delta applied on top.
+        editor.set_zoom_percent(100);
+        pump(&host, 1);
+
+        // --- whole-document sweep ---
+        editor.set_plain_text("theme test").ok();
+        pump(&host, 1);
+        editor.set_whole_document_font_and_color("Verdana", Some(16.0), Some(0x000080));
+        pump(&host, 1);
+        // Read from a real selection - `currentCharFormat` at caret 0
+        // reflects the widget/block default, not the char format at
+        // position 0, so we need a non-empty selection over styled text
+        // to read back what the sweep wrote.
+        editor.set_selection(1, 2);
+        let (fam, sz) = (editor.font_family(), editor.font_size());
+        report.check("whole-document sweep sets font family",
+            fam == "Verdana",
+            || format!("got {fam:?}"));
+        report.check("whole-document sweep sets font size",
+            (sz - 16.0).abs() < 0.01,
+            || format!("got {sz}"));
+        let fg = editor.foreground_color();
+        report.check("whole-document sweep sets foreground color",
+            fg == 0x000080,
+            || format!("expected 0x000080, got 0x{fg:06X}"));
+
         // --- cleanup ---
         STATE.with(|st| { *st.borrow_mut() = None; });
         drop(editor);
