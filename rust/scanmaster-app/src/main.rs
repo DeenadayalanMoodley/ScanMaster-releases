@@ -4690,7 +4690,7 @@ fn update_status_bar() {
     refresh_page_image_panel();
     refresh_formatting_toolbar();
     let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
-    let page_part = richedit_bridge_clone().map(|b| page_manager::page_status_string(&b));
+    let page_part = richedit_bridge_clone().map(|b| page_manager::page_status_string(&RichEditAdapter(b.clone())));
     let speech_part = speech_manager::speech_status_string();
     let text = match page_part {
         Some(page) => format!("{page}   {speech_part}"),
@@ -5697,7 +5697,7 @@ fn do_insert_object(hwnd: HWND) {
 /// `CurrentPageIndex` (both are "which page is the caret in right now").
 fn do_insert_header_footer(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let page_index = page_manager::current_page_index(&bridge) as usize;
+    let page_index = page_manager::current_page_index(&RichEditAdapter(bridge.clone())) as usize;
 
     let mut doc = with_active_tab(|t| t.document.clone()).flatten()
         .unwrap_or_else(|| RichEditAdapter(bridge.clone()).extract_document().0);
@@ -6236,38 +6236,38 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
 
         // Page navigation — direct port of C# GoToPage/NextPage/PrevPage/etc.
-        ID_PAGES_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::Next); } }
-        ID_PAGES_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::Prev); } }
-        ID_PAGES_FIRST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::First); } }
-        ID_PAGES_LAST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&b, page_manager::PageDirection::Last); } }
+        ID_PAGES_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::Next); } }
+        ID_PAGES_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::Prev); } }
+        ID_PAGES_FIRST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::First); } }
+        ID_PAGES_LAST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::Last); } }
 
         // Heading navigation — direct port of C# NavigateByHeadingLevel
-        ID_PAGES_HEADING1_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 1, true); } }
-        ID_PAGES_HEADING2_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 2, true); } }
-        ID_PAGES_HEADING3_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 3, true); } }
-        ID_PAGES_HEADING4_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 4, true); } }
-        ID_PAGES_HEADING5_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 5, true); } }
-        ID_PAGES_HEADING6_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 6, true); } }
-        ID_PAGES_HEADING1_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 1, false); } }
-        ID_PAGES_HEADING2_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 2, false); } }
-        ID_PAGES_HEADING3_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 3, false); } }
-        ID_PAGES_HEADING4_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 4, false); } }
-        ID_PAGES_HEADING5_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 5, false); } }
-        ID_PAGES_HEADING6_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&b, 6, false); } }
+        ID_PAGES_HEADING1_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 1, true); } }
+        ID_PAGES_HEADING2_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 2, true); } }
+        ID_PAGES_HEADING3_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 3, true); } }
+        ID_PAGES_HEADING4_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 4, true); } }
+        ID_PAGES_HEADING5_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 5, true); } }
+        ID_PAGES_HEADING6_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 6, true); } }
+        ID_PAGES_HEADING1_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 1, false); } }
+        ID_PAGES_HEADING2_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 2, false); } }
+        ID_PAGES_HEADING3_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 3, false); } }
+        ID_PAGES_HEADING4_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 4, false); } }
+        ID_PAGES_HEADING5_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 5, false); } }
+        ID_PAGES_HEADING6_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 6, false); } }
 
         // Page management — direct port of C# PageInsertAfter/PageDelete/etc.
         ID_PAGES_SET_MARKER => {
             if let Some(b) = richedit_bridge_clone() {
-                let marker = page_manager::set_page_marker(&b);
+                let marker = page_manager::set_page_marker(&RichEditAdapter(b.clone()));
                 with_active_tab_mut(|t| t.page_marker = marker);
             }
         }
-        ID_PAGES_INSERT_AFTER => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_after(&b); } }
-        ID_PAGES_INSERT_BEFORE => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_before(&b); } }
-        ID_PAGES_COPY => { if let Some(b) = richedit_bridge_clone() { page_manager::copy_page(&b); } }
-        ID_PAGES_DELETE => { if let Some(b) = richedit_bridge_clone() { page_manager::delete_page(&b); } }
-        ID_PAGES_MOVE_UP => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&b, true); } }
-        ID_PAGES_MOVE_DOWN => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&b, false); } }
+        ID_PAGES_INSERT_AFTER => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_after(&RichEditAdapter(b.clone())); } }
+        ID_PAGES_INSERT_BEFORE => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_before(&RichEditAdapter(b.clone())); } }
+        ID_PAGES_COPY => { if let Some(b) = richedit_bridge_clone() { page_manager::copy_page(&RichEditAdapter(b.clone())); } }
+        ID_PAGES_DELETE => { if let Some(b) = richedit_bridge_clone() { page_manager::delete_page(&RichEditAdapter(b.clone())); } }
+        ID_PAGES_MOVE_UP => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&RichEditAdapter(b.clone()), true); } }
+        ID_PAGES_MOVE_DOWN => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&RichEditAdapter(b.clone()), false); } }
         ID_PAGES_REORDER => {
             dialogs::page_reorder::show_page_reorder_dialog(hwnd);
         }
@@ -6275,39 +6275,39 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // Go to Page — uses the input dialog
         ID_EDIT_GOTO_PAGE => {
             if let Some(b) = richedit_bridge_clone() {
-                let count = page_manager::page_count(&b);
-                let cur = page_manager::current_page_index(&b);
+                let count = page_manager::page_count(&RichEditAdapter(b.clone()));
+                let cur = page_manager::current_page_index(&RichEditAdapter(b.clone()));
                 let val = show_input_dialog(hwnd, &format!("Enter page number (1-{count}):"), "Go to Page",
                     &(cur + 1).to_string());
                 if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
-                    page_manager::go_to_page(&b, v - 1);
+                    page_manager::go_to_page(&RichEditAdapter(b.clone()), v - 1);
                 }
             }
         }
 
         // Select page commands
-        ID_EDIT_SELECT_CURRENT_PAGE => { if let Some(b) = richedit_bridge_clone() { page_manager::select_current_page(&b); } }
-        ID_EDIT_SELECT_PREV_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&b); page_manager::select_page(&b, cur - 1); } }
-        ID_EDIT_SELECT_NEXT_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&b); page_manager::select_page(&b, cur + 1); } }
+        ID_EDIT_SELECT_CURRENT_PAGE => { if let Some(b) = richedit_bridge_clone() { page_manager::select_current_page(&RichEditAdapter(b.clone())); } }
+        ID_EDIT_SELECT_PREV_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&RichEditAdapter(b.clone())); page_manager::select_page(&RichEditAdapter(b.clone()), cur - 1); } }
+        ID_EDIT_SELECT_NEXT_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&RichEditAdapter(b.clone())); page_manager::select_page(&RichEditAdapter(b.clone()), cur + 1); } }
         ID_EDIT_SELECT_PAGE_RANGE => {
             if let Some(b) = richedit_bridge_clone() {
-                let count = page_manager::page_count(&b);
+                let count = page_manager::page_count(&RichEditAdapter(b.clone()));
                 if let Some(first_text) = show_input_dialog(hwnd, &format!("First page (1-{count}):"), "Select Page Range", "1") {
                     if let Ok(first) = first_text.trim().parse::<i32>() {
                         if let Some(last_text) = show_input_dialog(hwnd, &format!("Last page (1-{count}):"), "Select Page Range", &count.to_string()) {
                             if let Ok(last) = last_text.trim().parse::<i32>() {
-                                page_manager::select_page_range(&b, first, last);
+                                page_manager::select_page_range(&RichEditAdapter(b.clone()), first, last);
                             }
                         }
                     }
                 }
             }
         }
-        ID_EDIT_SELECT_ALL_PAGES => { if let Some(b) = richedit_bridge_clone() { page_manager::select_all_pages(&b); } }
+        ID_EDIT_SELECT_ALL_PAGES => { if let Some(b) = richedit_bridge_clone() { page_manager::select_all_pages(&RichEditAdapter(b.clone())); } }
         ID_EDIT_SELECT_MARKED => {
             if let Some(b) = richedit_bridge_clone() {
                 let marker = with_active_tab(|t| t.page_marker).unwrap_or(0);
-                page_manager::select_marked(&b, marker);
+                page_manager::select_marked(&RichEditAdapter(b.clone()), marker);
             }
         }
 
@@ -7154,7 +7154,7 @@ fn refresh_page_image_panel() {
     }
     let image_bytes = (|| {
         let bridge = richedit_bridge_clone()?;
-        let page_index = page_manager::current_page_index(&bridge) as usize;
+        let page_index = page_manager::current_page_index(&RichEditAdapter(bridge.clone())) as usize;
         let doc = with_active_tab(|t| t.document.clone()).flatten()?;
         let page = doc.pages.get(page_index)?;
         let path = page.image_path.as_ref()?;
@@ -7206,7 +7206,7 @@ fn refresh_page_image_panel() {
 pub(crate) fn attach_scanned_page_image(image_bytes: &[u8]) {
     if image_bytes.is_empty() { return; }
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let page_index = page_manager::current_page_index(&bridge) as usize;
+    let page_index = page_manager::current_page_index(&RichEditAdapter(bridge.clone())) as usize;
 
     let mut doc = with_active_tab(|t| t.document.clone()).flatten()
         .unwrap_or_else(|| RichEditAdapter(bridge.clone()).extract_document().0);
@@ -7584,7 +7584,7 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
             // navigation included, rather than plumbing a separate return
             // value through 3 different navigation functions with different
             // shapes).
-            let target: Option<(String, Box<dyn FnOnce(&Arc<richedit_bridge::RichEditBridge>)>)> =
+            let target: Option<(String, Box<dyn FnOnce(&dyn crate::editor_backend::EditorBackend)>)> =
                 match wparam.0 as u16 {
                     0x48 /* H */ => Some(("heading".to_string(), Box::new(move |b| page_manager::navigate_by_any_heading(b, forward)))),
                     0x54 /* T */ => Some(("table".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Table, forward); }))),
@@ -7599,11 +7599,12 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
                 };
             if let Some((label, action)) = target {
                 if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned()) {
+                    let editor = RichEditAdapter(bridge.clone());
                     let before = bridge.get_selection();
-                    action(&bridge);
+                    action(&editor);
                     let moved = bridge.get_selection() != before;
                     let text = if moved {
-                        let page = page_manager::current_page_index(&bridge);
+                        let page = page_manager::current_page_index(&RichEditAdapter(bridge.clone()));
                         format!("{}{} on page {}", label[..1].to_uppercase(), &label[1..], page + 1)
                     } else if forward {
                         format!("No more {label} after this point.")

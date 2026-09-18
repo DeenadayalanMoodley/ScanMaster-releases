@@ -67,7 +67,7 @@ fn page_label(bridge: &std::sync::Arc<crate::richedit_bridge::RichEditBridge>, o
 
 pub(crate) fn show_page_reorder_dialog(hwnd_owner: HWND) {
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    let count = crate::page_manager::page_count(&bridge).max(1) as usize;
+    let count = crate::page_manager::page_count(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge.clone())).max(1) as usize;
     let offsets = bridge.get_page_boundary_offsets();
 
     let labels: Vec<String> = (0..count).map(|i| page_label(&bridge, &offsets, i)).collect();
@@ -211,7 +211,7 @@ fn apply_order() {
         let Some(current_pos) = current.iter().position(|&x| x == desired_original) else { continue };
         if current_pos != target_index {
             println!("[scanmaster-app] Pages > Reorder Pages: reorder_page({}, {})", current_pos + 1, target_index + 1);
-            crate::page_manager::reorder_page(&bridge, current_pos as i32 + 1, target_index as i32 + 1);
+            crate::page_manager::reorder_page(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge.clone()), current_pos as i32 + 1, target_index as i32 + 1);
             let val = current.remove(current_pos);
             current.insert(target_index, val);
         }

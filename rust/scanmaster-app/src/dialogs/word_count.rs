@@ -47,7 +47,7 @@ pub(crate) fn show_word_count_dialog(hwnd_owner: HWND) {
         // had a real `page_count` (based on tracked page-break offsets)
         // since long before this dialog was written - it just was never
         // called from here.
-        let pages = crate::page_manager::page_count(&bridge).max(1) as usize;
+        let pages = crate::page_manager::page_count(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge.clone())).max(1) as usize;
         set_counts(hwnd, pages, words, chars_no_spaces, chars_with_spaces, paragraphs);
     }
     unsafe {
