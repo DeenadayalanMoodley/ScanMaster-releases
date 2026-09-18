@@ -257,6 +257,43 @@ pub trait EditorBackend {
     fn set_space_before_twips(&self, twips: i32);
     fn set_space_after_twips(&self, twips: i32);
 
+    // ---- page structure ----
+    // These are default implementations built from primitives above,
+    // matching the RichEdit-continuous-editor model where pages are
+    // delimited by form-feed (U+000C) characters embedded in the plain
+    // text. Any backend that answers plain_text and insert_at_caret
+    // correctly gets both for free.
+
+    /// Insert a page break (form-feed) at the caret.
+    fn insert_page_break_at_caret(&self) {
+        self.insert_at_caret("\u{000C}");
+    }
+
+    /// Return the character offsets of every page boundary in the
+    /// document, including 0 at the start and the document length at
+    /// the end. Guaranteed non-empty and monotonically non-decreasing.
+    /// Result has `pages + 1` entries.
+    fn page_boundary_offsets(&self) -> Vec<i32> {
+        let len = self.document_length();
+        let text = self.text_range(SelectionRange { start: 0, end: len });
+        let mut offsets = vec![0i32];
+        // Iterate by UTF-16 code units so offsets stay consistent with
+        // the rest of the trait's char-offset contract (RichEdit and
+        // Qt both use UTF-16 positions).
+        let mut utf16_pos: i32 = 0;
+        for ch in text.chars() {
+            if ch == '\u{000C}' {
+                // The offset AFTER the page-break marks the start of
+                // the next page; matches RichEditBridge::get_page_
+                // boundary_offsets exactly.
+                offsets.push(utf16_pos + 1);
+            }
+            utf16_pos += ch.len_utf16() as i32;
+        }
+        offsets.push(len);
+        offsets
+    }
+
     // ---- composed inserts ----
     // These are default implementations built from primitives above,
     // so both backends inherit them without needing per-backend code.
