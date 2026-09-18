@@ -134,6 +134,19 @@ pub trait EditorBackend {
     // ---- document walkers ----
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)>;
 
+    // Full DOM export: walks the editor's document and produces a
+    // scanmaster_core `Document` plus a keyed image blob map suitable
+    // for save/export/audio/TOC etc. The 11 call sites currently on
+    // `bridge.extract_pages` are the last big-ticket Phase E migration
+    // target - Qt-side implementation still owed (empty document
+    // stub for now behind the qt-editor feature).
+    fn extract_document(
+        &self,
+    ) -> (
+        scanmaster_core::Document,
+        std::collections::HashMap<String, Vec<u8>>,
+    );
+
     // ---- images ----
     // Bytes are raw image file content (PNG/JPEG/etc.). None width/
     // height uses the natural dimensions.
@@ -296,6 +309,20 @@ impl EditorBackend for QtEditor {
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
         self.inner.paragraph_style_ranges()
     }
+    fn extract_document(
+        &self,
+    ) -> (
+        scanmaster_core::Document,
+        std::collections::HashMap<String, Vec<u8>>,
+    ) {
+        // Phase E TODO: walk QTextDocument blocks, split on page-break
+        // markers, emit BlockType::Heading / BlockType::Paragraph /
+        // BlockType::Image with bytes read back from the
+        // smqh://image/{id} resource store. Until that lands, returning
+        // an empty document is the safest fallback - matches "empty
+        // editor" semantics rather than corrupt data.
+        (scanmaster_core::Document::default(), std::collections::HashMap::new())
+    }
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>) {
         self.inner.insert_image_at_caret(bytes, alt_text, width, height);
@@ -446,6 +473,14 @@ pub mod richedit_adapter {
         }
         fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
             self.0.get_paragraph_style_ranges()
+        }
+        fn extract_document(
+            &self,
+        ) -> (
+            scanmaster_core::Document,
+            std::collections::HashMap<String, Vec<u8>>,
+        ) {
+            self.0.extract_pages()
         }
         fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                                  width: Option<i32>, height: Option<i32>) {
