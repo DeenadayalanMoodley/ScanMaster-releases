@@ -107,6 +107,9 @@ pub trait EditorBackend {
     fn is_read_only(&self) -> bool;
     fn selected_text(&self) -> String;
 
+    // ---- paragraph named style (empty string = clear) ----
+    fn set_paragraph_style_name(&self, name: &str);
+
     // ---- list type ----
     // 0 = none (remove), 1 = bullet, 2 = numbered, 3 = lower-letter,
     // 4 = upper-letter. Any other value is treated as 0.
@@ -217,6 +220,7 @@ impl EditorBackend for QtEditor {
     fn set_read_only(&self, on: bool) { self.inner.set_read_only(on); }
     fn is_read_only(&self) -> bool    { self.inner.is_read_only() }
     fn selected_text(&self) -> String { self.inner.selected_text() }
+    fn set_paragraph_style_name(&self, name: &str) { self.inner.set_paragraph_style_name(name); }
     fn set_list_type(&self, list_type: i32)      { self.inner.set_list_type(list_type); }
     fn set_left_indent_twips(&self, twips: i32)  { self.inner.set_left_indent_twips(twips); }
     fn set_space_before_twips(&self, twips: i32) { self.inner.set_space_before_twips(twips); }
@@ -330,6 +334,9 @@ pub mod richedit_adapter {
             false
         }
         fn selected_text(&self) -> String { self.0.get_selected_text() }
+        fn set_paragraph_style_name(&self, name: &str) {
+            self.0.set_selection_paragraph_style_name(name);
+        }
         fn set_list_type(&self, list_type: i32) {
             use crate::richedit_bridge::{
                 TOM_LIST_NONE, TOM_LIST_BULLET, TOM_LIST_NUMBER,

@@ -156,6 +156,14 @@ SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_paragraph_style_name(
+    smqh_editor_t* editor, const wchar_t* name)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setParagraphStyleName(name);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_list_type(smqh_editor_t* editor, int32_t list_type)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;

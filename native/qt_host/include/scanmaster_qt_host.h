@@ -136,6 +136,14 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Set the current block's named-style property. The Qt shim stores
+// this as a QTextFormat::UserProperty on the QTextBlockFormat, and
+// our patched qwindows.dll reads it back through
+// UIA_StyleNameAttributeId so NVDA+F announces the name. Pass an
+// empty string to clear the style.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_paragraph_style_name(
+    smqh_editor_t* editor, const wchar_t* name);
+
 // List type for the current paragraph.
 // 0=none, 1=bullet, 2=numbered (decimal), 3=lowercase-letter,
 // 4=uppercase-letter. Any other value is treated as 0.

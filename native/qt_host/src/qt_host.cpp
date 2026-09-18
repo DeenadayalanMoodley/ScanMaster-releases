@@ -549,6 +549,20 @@ void SmqhEditor::focus()
     m_edit->setFocus(Qt::OtherFocusReason);
 }
 
+void SmqhEditor::setParagraphStyleName(const wchar_t* name)
+{
+    if (!m_edit) return;
+    const QString n = QString::fromWCharArray(name ? name : L"");
+    QTextCursor c = m_edit->textCursor();
+    QTextBlockFormat bf = c.blockFormat();
+    if (n.isEmpty()) {
+        bf.clearProperty(QTextFormat::UserProperty);
+    } else {
+        bf.setProperty(QTextFormat::UserProperty, n);
+    }
+    c.setBlockFormat(bf);
+}
+
 void SmqhEditor::setListType(int list_type)
 {
     if (!m_edit) return;

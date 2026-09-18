@@ -7340,9 +7340,9 @@ fn handle_styles_pane_notify(lparam: LPARAM) {
         }
         // Named-style (non-heading) path stays on the bridge until
         // EditorBackend grows set_paragraph_style_name.
-        bridge.set_selection_paragraph_style_name(&name);
+        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_paragraph_style_name(&name); }
     } else {
-        bridge.set_selection_paragraph_style_name(&name);
+        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_paragraph_style_name(&name); }
     }
     println!("[scanmaster-app] {label} applied");
 }
