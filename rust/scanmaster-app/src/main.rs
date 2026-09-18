@@ -1103,7 +1103,7 @@ fn refresh_outline(bridge: Arc<richedit_bridge::RichEditBridge>) {
         RichEditAdapter(bridge.clone()).paragraph_style_ranges()
     };
 
-    let (doc, _image_data) = bridge.extract_pages();
+    let (doc, _image_data) = RichEditAdapter(bridge.clone()).extract_document();
     let blocks: Vec<&scanmaster_core::Block> = doc.pages.iter().flat_map(|p| p.blocks.iter()).collect();
 
     unsafe {
@@ -3781,7 +3781,7 @@ fn save_document_to(path: std::path::PathBuf) {
     // metadata source.
     let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
     let format = file_format_for(&path);
-    let (mut doc, image_data) = bridge.extract_pages();
+    let (mut doc, image_data) = RichEditAdapter(bridge.clone()).extract_document();
     // Real bug fixed here: every inline image in the document was silently
     // dropped on save - `extract_pages` already correctly builds a real
     // `image_data` map (see that function's own doc comment for the
@@ -4947,7 +4947,7 @@ unsafe extern "system" fn input_dialog_wndproc(
 /// for the real, flagged gap: no parallel rendering exists in this port).
 fn do_save_as_audio(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (doc, _images) = bridge.extract_pages();
+    let (doc, _images) = RichEditAdapter(bridge.clone()).extract_document();
     let has_content = doc.pages.iter().flat_map(|p| &p.blocks).any(|b| !scanmaster_core::audio_export::block_text(b).trim().is_empty());
     if !has_content {
         let _ = show_message_box(hwnd, "Document is empty. Nothing to export.", "Save as Audio");
@@ -5328,7 +5328,7 @@ fn do_split_convert(hwnd: HWND) {
         let _ = show_message_box(hwnd, "No document is open.", "Split and Convert");
         return;
     };
-    let (mut doc, image_data) = bridge.extract_pages();
+    let (mut doc, image_data) = RichEditAdapter(bridge.clone()).extract_document();
     doc.image_data = image_data;
     if doc.pages.iter().all(|p| p.blocks.is_empty()) {
         let _ = show_message_box(hwnd, "Document is empty; nothing to split.", "Split and Convert");
@@ -5700,7 +5700,7 @@ fn do_insert_header_footer(hwnd: HWND) {
     let page_index = page_manager::current_page_index(&bridge) as usize;
 
     let mut doc = with_active_tab(|t| t.document.clone()).flatten()
-        .unwrap_or_else(|| bridge.extract_pages().0);
+        .unwrap_or_else(|| RichEditAdapter(bridge.clone()).extract_document().0);
     if page_index >= doc.pages.len() {
         let _ = show_message_box(hwnd, "No current page to edit a header/footer for.", "Header and Footer");
         return;
@@ -7209,9 +7209,9 @@ pub(crate) fn attach_scanned_page_image(image_bytes: &[u8]) {
     let page_index = page_manager::current_page_index(&bridge) as usize;
 
     let mut doc = with_active_tab(|t| t.document.clone()).flatten()
-        .unwrap_or_else(|| bridge.extract_pages().0);
+        .unwrap_or_else(|| RichEditAdapter(bridge.clone()).extract_document().0);
     if page_index >= doc.pages.len() {
-        doc = bridge.extract_pages().0;
+        doc = RichEditAdapter(bridge.clone()).extract_document().0;
     }
     if page_index >= doc.pages.len() { return; }
 
