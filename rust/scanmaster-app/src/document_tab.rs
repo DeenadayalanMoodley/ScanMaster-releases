@@ -96,4 +96,14 @@ impl DocumentTab {
             comments: Vec::new(),
         }
     }
+
+    /// Return an owned trait-object wrapper over this tab's editor.
+    /// Callers use this whenever they'd otherwise write
+    /// `RichEditAdapter(tab.bridge.clone())` to reach a trait method -
+    /// centralising the wrapper here means the eventual Phase F tab
+    /// storage change (Arc<dyn EditorBackend> or an EditorHandle enum)
+    /// only touches this one function.
+    pub(crate) fn editor(&self) -> crate::editor_backend::richedit_adapter::RichEditAdapter {
+        crate::editor_backend::richedit_adapter::RichEditAdapter(self.bridge.clone())
+    }
 }

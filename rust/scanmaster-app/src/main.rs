@@ -4733,7 +4733,7 @@ fn update_window_title() {
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     let title = with_active_tab(|t| {
         use crate::editor_backend::EditorBackend;
-        let dirty = RichEditAdapter(t.bridge.clone()).is_dirty();
+        let dirty = t.editor().is_dirty();
         if dirty { format!("*{} — ScanMaster", t.tab_label) } else { format!("{} — ScanMaster", t.tab_label) }
     })
     .unwrap_or_else(|| "ScanMaster".to_string());
