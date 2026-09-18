@@ -4115,7 +4115,8 @@ fn do_insert_table(hwnd: HWND) {
         println!("[scanmaster-app] Insert > Table ignored - RichEdit bridge not ready yet");
         return;
     };
-    bridge.insert_table_at_caret(rows, cols, None);
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    RichEditAdapter(bridge).insert_table_at_caret(rows, cols, None);
     println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
 }
 
@@ -6395,7 +6396,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_INSERT_ENDNOTE => {
             // Insert endnote reference — same pattern as footnote
             if let Some(bridge) = richedit_bridge_clone() {
-                bridge.insert_note_ref_at_caret("en1", "1");
+                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                RichEditAdapter(bridge).insert_note_ref_at_caret("en1", "1");
             }
         }
         ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),
@@ -6475,7 +6477,10 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_INSERT_IMAGE => do_insert_image(hwnd),
         ID_INSERT_TABLE => do_insert_table(hwnd),
         ID_INSERT_FOOTNOTE => {
-            bridge_call!("Insert > Footnote", |b: Arc<richedit_bridge::RichEditBridge>| b.insert_note_ref_at_caret("fn1", "1"));
+            bridge_call!("Insert > Footnote", |b: Arc<richedit_bridge::RichEditBridge>| {
+                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                RichEditAdapter(b).insert_note_ref_at_caret("fn1", "1");
+            });
         }
         ID_INSERT_DATETIME => do_insert_datetime(),
 

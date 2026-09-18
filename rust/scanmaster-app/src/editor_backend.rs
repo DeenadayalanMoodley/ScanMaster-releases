@@ -159,6 +159,33 @@ pub trait EditorBackend {
     fn set_space_before_twips(&self, twips: i32);
     fn set_space_after_twips(&self, twips: i32);
 
+    // ---- composed inserts ----
+    // These are default implementations built from primitives above,
+    // so both backends inherit them without needing per-backend code.
+
+    /// Insert a footnote/endnote reference marker at the caret:
+    /// writes `display_number` as superscript and leaves the caret
+    /// after it. `note_id` is currently unused but kept in the signature
+    /// so future backends can wire a proper note-anchor when they gain
+    /// one (RichEdit's existing implementation ignores it too).
+    fn insert_note_ref_at_caret(&self, _note_id: &str, display_number: &str) {
+        let start = self.selection().start;
+        self.insert_at_caret(display_number);
+        let end = start + display_number.len() as i32;
+        self.set_selection(SelectionRange { start, end });
+        self.set_superscript(true);
+        self.set_selection(SelectionRange { start: end, end });
+    }
+
+    /// Insert a table placeholder at the caret. This is a text-only
+    /// placeholder until a real table primitive lands; matches the
+    /// current RichEdit behavior. `cell_text`, if provided, is ignored
+    /// by the placeholder path.
+    fn insert_table_at_caret(&self, rows: i32, cols: i32, _cell_text: Option<&[Vec<String>]>) {
+        let placeholder = format!("[Table: {rows} rows x {cols} cols]");
+        self.insert_at_caret(&placeholder);
+    }
+
     // ---- clipboard + undo/redo ----
     fn undo(&self);
     fn redo(&self);
