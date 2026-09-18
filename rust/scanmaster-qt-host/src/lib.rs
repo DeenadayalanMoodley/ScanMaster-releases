@@ -132,6 +132,9 @@ struct RawFns {
     is_dirty: FnBoolQuery,
     mark_dirty: FnVoidOp,
     mark_clean: FnVoidOp,
+    set_left_indent: FnHeadingLevel,
+    set_space_before: FnHeadingLevel,
+    set_space_after: FnHeadingLevel,
     set_read_only: FnBoolFmt,
     is_read_only: FnBoolQuery,
     get_selected_text: FnGetPlain,
@@ -240,6 +243,9 @@ impl QtHost {
         let is_dirty = sym!(FnBoolQuery, "smqh_editor_is_dirty");
         let mark_dirty = sym!(FnVoidOp, "smqh_editor_mark_dirty");
         let mark_clean = sym!(FnVoidOp, "smqh_editor_mark_clean");
+        let set_left_indent  = sym!(FnHeadingLevel, "smqh_editor_set_left_indent_twips");
+        let set_space_before = sym!(FnHeadingLevel, "smqh_editor_set_space_before_twips");
+        let set_space_after  = sym!(FnHeadingLevel, "smqh_editor_set_space_after_twips");
         let set_read_only = sym!(FnBoolFmt, "smqh_editor_set_read_only");
         let is_read_only = sym!(FnBoolQuery, "smqh_editor_is_read_only");
         let get_selected_text = sym!(FnGetPlain, "smqh_editor_get_selected_text");
@@ -282,6 +288,7 @@ impl QtHost {
                 set_fg, set_hl, get_fg, get_hl,
                 focus,
                 is_dirty, mark_dirty, mark_clean,
+                set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
                 undo, redo, cut, copy, paste, select_all,
                 can_undo, can_redo,
@@ -467,6 +474,10 @@ impl Editor {
     pub fn is_dirty(&self) -> bool { unsafe { (self.host.fns.is_dirty)(self.raw) != 0 } }
     pub fn mark_dirty(&self)       { unsafe { (self.host.fns.mark_dirty)(self.raw); } }
     pub fn mark_clean(&self)       { unsafe { (self.host.fns.mark_clean)(self.raw); } }
+
+    pub fn set_left_indent_twips(&self, twips: i32)  { unsafe { (self.host.fns.set_left_indent)(self.raw, twips); } }
+    pub fn set_space_before_twips(&self, twips: i32) { unsafe { (self.host.fns.set_space_before)(self.raw, twips); } }
+    pub fn set_space_after_twips(&self, twips: i32)  { unsafe { (self.host.fns.set_space_after)(self.raw, twips); } }
 
     pub fn set_read_only(&self, on: bool) { unsafe { (self.host.fns.set_read_only)(self.raw, on as i32); } }
     pub fn is_read_only(&self) -> bool   { unsafe { (self.host.fns.is_read_only)(self.raw) != 0 } }

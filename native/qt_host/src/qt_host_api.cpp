@@ -156,6 +156,25 @@ SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_left_indent_twips(smqh_editor_t* editor, int32_t twips)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setLeftIndentTwips(twips);
+    return SMQH_OK;
+}
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_space_before_twips(smqh_editor_t* editor, int32_t twips)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setSpaceBeforeTwips(twips);
+    return SMQH_OK;
+}
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_space_after_twips(smqh_editor_t* editor, int32_t twips)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setSpaceAfterTwips(twips);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_read_only(smqh_editor_t* editor, int32_t on)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;

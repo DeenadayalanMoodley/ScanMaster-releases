@@ -547,6 +547,35 @@ void SmqhEditor::focus()
     m_edit->setFocus(Qt::OtherFocusReason);
 }
 
+// 96 DPI: 1 twip == 1/1440 inch, 1 pixel == 1/96 inch, so
+// pixels = twips * 96 / 1440 = twips / 15.
+static inline qreal twipsToPixels(int twips) { return qreal(twips) / qreal(15); }
+
+void SmqhEditor::setLeftIndentTwips(int twips)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    QTextBlockFormat bf = c.blockFormat();
+    bf.setLeftMargin(twipsToPixels(twips));
+    c.setBlockFormat(bf);
+}
+void SmqhEditor::setSpaceBeforeTwips(int twips)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    QTextBlockFormat bf = c.blockFormat();
+    bf.setTopMargin(twipsToPixels(twips));
+    c.setBlockFormat(bf);
+}
+void SmqhEditor::setSpaceAfterTwips(int twips)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    QTextBlockFormat bf = c.blockFormat();
+    bf.setBottomMargin(twipsToPixels(twips));
+    c.setBlockFormat(bf);
+}
+
 void SmqhEditor::setReadOnly(bool on)
 {
     if (m_edit) m_edit->setReadOnly(on);

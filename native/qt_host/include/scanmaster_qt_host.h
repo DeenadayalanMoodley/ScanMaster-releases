@@ -136,6 +136,14 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Paragraph indent / spacing. Values are in twips (1/1440 inch),
+// matching the units the RichEdit dialog collects from the user.
+// The shim converts to Qt's pixel-based QTextBlockFormat margins
+// internally at 96 DPI (twips / 15 == pixels).
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_left_indent_twips(smqh_editor_t* editor, int32_t twips);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_space_before_twips(smqh_editor_t* editor, int32_t twips);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_space_after_twips(smqh_editor_t* editor, int32_t twips);
+
 // Read-only mode.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_read_only(smqh_editor_t* editor, int32_t on);
 SMQH_API int32_t SMQH_CALL smqh_editor_is_read_only(smqh_editor_t* editor);

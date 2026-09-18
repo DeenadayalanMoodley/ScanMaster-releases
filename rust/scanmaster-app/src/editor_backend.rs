@@ -107,6 +107,11 @@ pub trait EditorBackend {
     fn is_read_only(&self) -> bool;
     fn selected_text(&self) -> String;
 
+    // ---- paragraph indent + spacing (twips) ----
+    fn set_left_indent_twips(&self, twips: i32);
+    fn set_space_before_twips(&self, twips: i32);
+    fn set_space_after_twips(&self, twips: i32);
+
     // ---- clipboard + undo/redo ----
     fn undo(&self);
     fn redo(&self);
@@ -207,6 +212,9 @@ impl EditorBackend for QtEditor {
     fn set_read_only(&self, on: bool) { self.inner.set_read_only(on); }
     fn is_read_only(&self) -> bool    { self.inner.is_read_only() }
     fn selected_text(&self) -> String { self.inner.selected_text() }
+    fn set_left_indent_twips(&self, twips: i32)  { self.inner.set_left_indent_twips(twips); }
+    fn set_space_before_twips(&self, twips: i32) { self.inner.set_space_before_twips(twips); }
+    fn set_space_after_twips(&self, twips: i32)  { self.inner.set_space_after_twips(twips); }
     fn undo(&self) { self.inner.undo(); }
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
@@ -316,6 +324,9 @@ pub mod richedit_adapter {
             false
         }
         fn selected_text(&self) -> String { self.0.get_selected_text() }
+        fn set_left_indent_twips(&self, twips: i32)  { self.0.set_selection_left_indent(twips); }
+        fn set_space_before_twips(&self, twips: i32) { self.0.set_selection_space_before(twips); }
+        fn set_space_after_twips(&self, twips: i32)  { self.0.set_selection_space_after(twips); }
         fn undo(&self) { self.0.undo(); }
         fn redo(&self) { self.0.redo(); }
         fn cut(&self) { self.0.cut(); }

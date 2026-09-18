@@ -156,17 +156,13 @@ fn apply_paragraph() {
     let backend = RichEditAdapter(bridge.clone());
     backend.set_alignment(alignment);
 
-    // Left indent / space-before / space-after are RichEdit-TOM-specific
-    // twip units; keep them on the bridge until EditorBackend gets
-    // indent/spacing methods (also needs QTextBlockFormat mapping on
-    // the Qt side).
     let left = parse_int(PARA_ID_LEFT);
     let _right = parse_int(PARA_ID_RIGHT);
     let before = parse_int(PARA_ID_BEFORE);
     let after = parse_int(PARA_ID_AFTER);
-    if left != 0 { bridge.set_selection_left_indent(left); }
-    if before != 0 { bridge.set_selection_space_before(before); }
-    if after != 0 { bridge.set_selection_space_after(after); }
+    if left != 0 { backend.set_left_indent_twips(left); }
+    if before != 0 { backend.set_space_before_twips(before); }
+    if after != 0 { backend.set_space_after_twips(after); }
 }
 
 fn get_dlg_item(id: i32) -> HWND {

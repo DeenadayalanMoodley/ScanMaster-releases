@@ -47,6 +47,9 @@ public:
     bool isDirty() const;
     void markDirty();
     void markClean();
+    void setLeftIndentTwips(int twips);
+    void setSpaceBeforeTwips(int twips);
+    void setSpaceAfterTwips(int twips);
     void setReadOnly(bool on);
     bool isReadOnly() const;
     int  getSelectedText(wchar_t* buffer, int capacity) const;
