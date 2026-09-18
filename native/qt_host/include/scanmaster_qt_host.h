@@ -102,6 +102,30 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
     smqh_editor_t* editor, const wchar_t* html);
 
+// Selection - character offsets into the document's plain-text view.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_selection(
+    smqh_editor_t* editor, int32_t* out_start, int32_t* out_end);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_selection(
+    smqh_editor_t* editor, int32_t start, int32_t end);
+SMQH_API int32_t       SMQH_CALL smqh_editor_document_length(smqh_editor_t* editor);
+
+// Editing - inserts at the current cursor, replaces the given range,
+// deletes the selection. Text is UTF-16.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_at_caret(
+    smqh_editor_t* editor, const wchar_t* text);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_replace_range(
+    smqh_editor_t* editor, int32_t start, int32_t end, const wchar_t* text);
+
+// Per-selection character formatting.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_bold(smqh_editor_t* editor, int32_t on);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_italic(smqh_editor_t* editor, int32_t on);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor, int32_t on);
+
+// Set the current block's heading level. `level` is 1-6, or 0 to
+// clear (regular paragraph).
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
+    smqh_editor_t* editor, int32_t level);
+
 // Destroy the editor and release its HWND.
 SMQH_API void SMQH_CALL smqh_editor_destroy(smqh_editor_t* editor);
 

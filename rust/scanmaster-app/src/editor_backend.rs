@@ -40,24 +40,22 @@ pub trait EditorBackend {
     /// Move/resize the widget within its parent HWND.
     fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32);
 
-    // ---- selection & editing ---------------------------------------
-    // Not implemented on the Qt path yet - real work happens when the
-    // first call site is migrated. Keeps the trait small until then.
-    //
-    // fn selection(&self) -> SelectionRange;
-    // fn set_selection(&self, range: SelectionRange);
-    // fn insert_at_caret(&self, text: &str);
-    // fn replace_range(&self, range: SelectionRange, text: &str);
-    //
-    // ---- formatting (per-selection) --------------------------------
-    // fn set_bold(&self, on: bool);
-    // fn set_italic(&self, on: bool);
-    // fn set_underline(&self, on: bool);
-    // fn set_heading_level(&self, level: i32);
-    // fn set_paragraph_style_name(&self, name: &str);
-    //
-    // etc. See RichEditBridge for the full menu; add per-caller as
-    // sites are migrated.
+    // ---- selection & editing ----
+    fn selection(&self) -> SelectionRange;
+    fn set_selection(&self, range: SelectionRange);
+    fn document_length(&self) -> i32;
+    fn insert_at_caret(&self, text: &str);
+    fn replace_range(&self, range: SelectionRange, text: &str);
+
+    // ---- per-selection character formatting ----
+    fn set_bold(&self, on: bool);
+    fn set_italic(&self, on: bool);
+    fn set_underline(&self, on: bool);
+
+    // ---- paragraph-level structure ----
+    fn set_heading_level(&self, level: i32);
+    // fn set_paragraph_style_name(&self, name: &str);   // future
+    // etc. - grow the trait per real call site.
 }
 
 /// Qt6-backed editor implementation. Wraps `scanmaster_qt_host::Editor`.
@@ -98,6 +96,23 @@ impl EditorBackend for QtEditor {
     fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) {
         let _ = self.inner.set_geometry(x, y, w, h);
     }
+
+    fn selection(&self) -> SelectionRange {
+        let (start, end) = self.inner.selection();
+        SelectionRange { start, end }
+    }
+    fn set_selection(&self, range: SelectionRange) {
+        self.inner.set_selection(range.start, range.end);
+    }
+    fn document_length(&self) -> i32 { self.inner.document_length() }
+    fn insert_at_caret(&self, text: &str) { self.inner.insert_at_caret(text); }
+    fn replace_range(&self, range: SelectionRange, text: &str) {
+        self.inner.replace_range(range.start, range.end, text);
+    }
+    fn set_bold(&self, on: bool)      { self.inner.set_bold(on); }
+    fn set_italic(&self, on: bool)    { self.inner.set_italic(on); }
+    fn set_underline(&self, on: bool) { self.inner.set_underline(on); }
+    fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 }
 
 // -------- RichEdit adapter ----------------------------------------
@@ -105,7 +120,7 @@ impl EditorBackend for QtEditor {
 // Kept in a submodule to avoid pulling RichEdit's ~3.2K-line module
 // into every downstream that only uses the trait.
 pub mod richedit_adapter {
-    use super::EditorBackend;
+    use super::{EditorBackend, SelectionRange};
     use crate::richedit_bridge::RichEditBridge;
     use std::ffi::c_void;
     use std::sync::Arc;
@@ -113,14 +128,9 @@ pub mod richedit_adapter {
     pub struct RichEditAdapter(pub Arc<RichEditBridge>);
 
     impl EditorBackend for RichEditAdapter {
-        fn hwnd(&self) -> *mut c_void {
-            self.0.hwnd().0 as *mut c_void
-        }
+        fn hwnd(&self) -> *mut c_void { self.0.hwnd().0 as *mut c_void }
 
         fn set_plain_text(&self, text: &str) {
-            // RichEdit takes text via replace_range against the whole
-            // document; keep this a thin call and add richer variants
-            // only when a caller needs them.
             let len = self.0.get_document_length();
             self.0.replace_range(0, len, text);
         }
@@ -131,9 +141,22 @@ pub mod richedit_adapter {
         }
 
         fn set_geometry(&self, _x: i32, _y: i32, _w: i32, _h: i32) {
-            // RichEdit geometry today is driven by the parent host's
-            // layout code via SetWindowPos; not funneled through the
-            // bridge. Left as a no-op until a caller needs it.
+            // RichEdit geometry is driven by the parent host today.
         }
+
+        fn selection(&self) -> SelectionRange {
+            let (start, end) = self.0.get_selection();
+            SelectionRange { start, end }
+        }
+        fn set_selection(&self, range: SelectionRange) { self.0.select(range.start, range.end); }
+        fn document_length(&self) -> i32 { self.0.get_document_length() }
+        fn insert_at_caret(&self, text: &str) { self.0.insert_text_at_caret(text); }
+        fn replace_range(&self, range: SelectionRange, text: &str) {
+            self.0.replace_range(range.start, range.end, text);
+        }
+        fn set_bold(&self, on: bool)      { self.0.set_selection_bold(on); }
+        fn set_italic(&self, on: bool)    { self.0.set_selection_italic(on); }
+        fn set_underline(&self, on: bool) { self.0.set_selection_underline(on); }
+        fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
     }
 }

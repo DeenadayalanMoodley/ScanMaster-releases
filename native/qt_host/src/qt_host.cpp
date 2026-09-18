@@ -4,6 +4,11 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QString>
+#include <QTextBlock>
+#include <QTextBlockFormat>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QVector>
 #include <QWidget>
 #include <QWindow>
@@ -214,6 +219,108 @@ void SmqhEditor::insertHtml(const wchar_t* html)
 {
     if (!m_edit) return;
     m_edit->setHtml(QString::fromWCharArray(html ? html : L""));
+}
+
+void SmqhEditor::getSelection(int* start, int* end) const
+{
+    if (start) *start = 0;
+    if (end)   *end   = 0;
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    if (start) *start = c.selectionStart();
+    if (end)   *end   = c.selectionEnd();
+}
+
+void SmqhEditor::setSelection(int start, int end)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    const int len = m_edit->document() ? m_edit->document()->characterCount() : 0;
+    start = qBound(0, start, qMax(0, len - 1));
+    end   = qBound(start, end, qMax(0, len - 1));
+    c.setPosition(start);
+    c.setPosition(end, QTextCursor::KeepAnchor);
+    m_edit->setTextCursor(c);
+}
+
+int SmqhEditor::documentLength() const
+{
+    if (!m_edit || !m_edit->document()) return 0;
+    // characterCount() reports "text length + 1" for the trailing
+    // paragraph separator; expose the pure character count so
+    // callers get a number consistent with plain_text().length().
+    return qMax(0, m_edit->document()->characterCount() - 1);
+}
+
+void SmqhEditor::insertAtCaret(const wchar_t* text)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    c.insertText(QString::fromWCharArray(text ? text : L""));
+    m_edit->setTextCursor(c);
+}
+
+void SmqhEditor::replaceRange(int start, int end, const wchar_t* text)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    const int len = documentLength();
+    start = qBound(0, start, len);
+    end   = qBound(start, end, len);
+    c.setPosition(start);
+    c.setPosition(end, QTextCursor::KeepAnchor);
+    c.insertText(QString::fromWCharArray(text ? text : L""));
+    m_edit->setTextCursor(c);
+}
+
+void SmqhEditor::setBold(bool on)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setFontWeight(on ? QFont::Bold : QFont::Normal);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setItalic(bool on)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setFontItalic(on);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setUnderline(bool on)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setFontUnderline(on);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setHeadingLevel(int level)
+{
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    QTextBlockFormat bf = c.blockFormat();
+    bf.setHeadingLevel(qBound(0, level, 6));
+    c.setBlockFormat(bf);
+    // Match Word-style visual: bump font size / weight to match the
+    // heading. Kept minimal here; ScanMaster's own style engine will
+    // own the real look-and-feel.
+    QTextCharFormat cf;
+    if (level >= 1 && level <= 6) {
+        static const int sizes[] = { 24, 18, 14, 12, 10, 9 };
+        cf.setFontWeight(QFont::Bold);
+        cf.setFontPointSize(sizes[level - 1]);
+    } else {
+        cf.setFontWeight(QFont::Normal);
+        cf.setFontPointSize(9);
+    }
+    // Apply char format to the whole paragraph.
+    QTextCursor block = c;
+    block.movePosition(QTextCursor::StartOfBlock);
+    block.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    block.mergeCharFormat(cf);
 }
 
 int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const

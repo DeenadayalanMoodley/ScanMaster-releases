@@ -18,6 +18,17 @@ public:
     void setPlainText(const wchar_t* text);
     void insertHtml(const wchar_t* html);
     int getPlainText(wchar_t* buffer, int capacity) const;
+
+    void getSelection(int* start, int* end) const;
+    void setSelection(int start, int end);
+    int documentLength() const;
+    void insertAtCaret(const wchar_t* text);
+    void replaceRange(int start, int end, const wchar_t* text);
+
+    void setBold(bool on);
+    void setItalic(bool on);
+    void setUnderline(bool on);
+    void setHeadingLevel(int level);
     void setGeometry(int x, int y, int w, int h);
     void setEventCallback(smqh_event_cb_t cb, void* user_data);
     void installUiaFilter(smqh_wm_getobject_cb_t cb, void* user_data);

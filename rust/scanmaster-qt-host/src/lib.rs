@@ -67,6 +67,15 @@ pub type UiaFilterCallback = extern "system" fn(
 type FnInstallUiaFilter = unsafe extern "system" fn(
     *mut SmqhEditor, Option<UiaFilterCallback>, *mut c_void,
 ) -> c_int;
+
+type FnGetSel = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32) -> c_int;
+type FnSetSel = unsafe extern "system" fn(*mut SmqhEditor, i32, i32) -> c_int;
+type FnDocLen = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
+type FnInsertCaret  = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
+type FnReplaceRange = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, *const u16) -> c_int;
+type FnBoolFmt      = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
+type FnHeadingLevel = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
+
 type FnDestroy = unsafe extern "system" fn(*mut SmqhEditor);
 
 struct RawFns {
@@ -83,6 +92,15 @@ struct RawFns {
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
     install_uia_filter: FnInstallUiaFilter,
+    get_sel: FnGetSel,
+    set_sel: FnSetSel,
+    doc_len: FnDocLen,
+    insert_caret: FnInsertCaret,
+    replace_range: FnReplaceRange,
+    set_bold: FnBoolFmt,
+    set_italic: FnBoolFmt,
+    set_underline: FnBoolFmt,
+    set_heading: FnHeadingLevel,
     destroy: FnDestroy,
 }
 
@@ -151,6 +169,15 @@ impl QtHost {
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
         let install_uia_filter = sym!(FnInstallUiaFilter, "smqh_editor_install_uia_filter");
+        let get_sel = sym!(FnGetSel, "smqh_editor_get_selection");
+        let set_sel = sym!(FnSetSel, "smqh_editor_set_selection");
+        let doc_len = sym!(FnDocLen, "smqh_editor_document_length");
+        let insert_caret = sym!(FnInsertCaret, "smqh_editor_insert_at_caret");
+        let replace_range = sym!(FnReplaceRange, "smqh_editor_replace_range");
+        let set_bold = sym!(FnBoolFmt, "smqh_editor_set_bold");
+        let set_italic = sym!(FnBoolFmt, "smqh_editor_set_italic");
+        let set_underline = sym!(FnBoolFmt, "smqh_editor_set_underline");
+        let set_heading = sym!(FnHeadingLevel, "smqh_editor_set_heading_level");
         let destroy = sym!(FnDestroy, "smqh_editor_destroy");
 
         let rc = unsafe { init() };
@@ -171,6 +198,9 @@ impl QtHost {
                 set_geom,
                 set_cb,
                 install_uia_filter,
+                get_sel, set_sel, doc_len,
+                insert_caret, replace_range,
+                set_bold, set_italic, set_underline, set_heading,
                 destroy,
             }),
         })
@@ -285,6 +315,45 @@ impl Editor {
             0 => Ok(()),
             other => Err(QtHostError::StatusError(other)),
         }
+    }
+
+    /// Current selection as `(start, end)` character offsets.
+    pub fn selection(&self) -> (i32, i32) {
+        let mut s = 0i32;
+        let mut e = 0i32;
+        unsafe { (self.host.fns.get_sel)(self.raw, &mut s, &mut e); }
+        (s, e)
+    }
+
+    pub fn set_selection(&self, start: i32, end: i32) {
+        unsafe { (self.host.fns.set_sel)(self.raw, start, end); }
+    }
+
+    pub fn document_length(&self) -> i32 {
+        unsafe { (self.host.fns.doc_len)(self.raw) }
+    }
+
+    pub fn insert_at_caret(&self, text: &str) {
+        let mut u: Vec<u16> = text.encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.insert_caret)(self.raw, u.as_ptr()); }
+    }
+
+    pub fn replace_range(&self, start: i32, end: i32, text: &str) {
+        let mut u: Vec<u16> = text.encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.replace_range)(self.raw, start, end, u.as_ptr()); }
+    }
+
+    pub fn set_bold(&self, on: bool)      { unsafe { (self.host.fns.set_bold)(self.raw, on as i32); } }
+    pub fn set_italic(&self, on: bool)    { unsafe { (self.host.fns.set_italic)(self.raw, on as i32); } }
+    pub fn set_underline(&self, on: bool) { unsafe { (self.host.fns.set_underline)(self.raw, on as i32); } }
+
+    /// Set the current paragraph's heading level (1..=6, or 0 to
+    /// clear). Also applies a matching bold/size character format
+    /// so NVDA-visible attributes agree with the announced style.
+    pub fn set_heading_level(&self, level: i32) {
+        unsafe { (self.host.fns.set_heading)(self.raw, level); }
     }
 
     /// Install a WM_GETOBJECT filter that runs inside Qt's native

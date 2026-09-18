@@ -71,6 +71,76 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_selection(
+    smqh_editor_t* editor, int32_t* out_start, int32_t* out_end)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    int s = 0, e = 0;
+    reinterpret_cast<SmqhEditor*>(editor)->getSelection(&s, &e);
+    if (out_start) *out_start = s;
+    if (out_end)   *out_end   = e;
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_selection(
+    smqh_editor_t* editor, int32_t start, int32_t end)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setSelection(start, end);
+    return SMQH_OK;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_document_length(smqh_editor_t* editor)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->documentLength();
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_at_caret(
+    smqh_editor_t* editor, const wchar_t* text)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->insertAtCaret(text);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_replace_range(
+    smqh_editor_t* editor, int32_t start, int32_t end, const wchar_t* text)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->replaceRange(start, end, text);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_bold(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setBold(on != 0);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_italic(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setItalic(on != 0);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setUnderline(on != 0);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
+    smqh_editor_t* editor, int32_t level)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setHeadingLevel(level);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
     smqh_editor_t* editor, smqh_wm_getobject_cb_t cb, void* user_data)
 {
