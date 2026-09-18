@@ -136,16 +136,101 @@ pub trait EditorBackend {
 
     // Full DOM export: walks the editor's document and produces a
     // scanmaster_core `Document` plus a keyed image blob map suitable
-    // for save/export/audio/TOC etc. The 11 call sites currently on
-    // `bridge.extract_pages` are the last big-ticket Phase E migration
-    // target - Qt-side implementation still owed (empty document
-    // stub for now behind the qt-editor feature).
+    // for save/export/audio/TOC etc.
+    //
+    // The default implementation synthesises the export from trait
+    // primitives (paragraph_style_ranges + text_range + image_at) so
+    // any backend that answers those three correctly gets a working
+    // extract_document for free - the Qt backend is the intended
+    // consumer. RichEditBridge overrides this with its own TOM-native
+    // fast path via its adapter to preserve historic behaviour and
+    // performance on the RichEdit code path.
     fn extract_document(
         &self,
     ) -> (
         scanmaster_core::Document,
         std::collections::HashMap<String, Vec<u8>>,
-    );
+    ) {
+        use scanmaster_core::{Block, BlockType, Document, Page, Run};
+        const EMBEDDED_OBJECT: char = '\u{FFFC}';
+        const PAGE_BREAK: char = '\u{000C}';
+
+        let style_ranges = self.paragraph_style_ranges();
+        let mut pages: Vec<Page> = Vec::new();
+        let mut current_page: Vec<Block> = Vec::new();
+        let mut image_data: std::collections::HashMap<String, Vec<u8>> =
+            std::collections::HashMap::new();
+
+        let heading_level = |style_name: &str| -> i32 {
+            style_name.strip_prefix("Heading ")
+                .and_then(|n| n.parse::<i32>().ok())
+                .filter(|&n| (1..=9).contains(&n))
+                .unwrap_or(0)
+        };
+
+        for (para_start, para_end, style_name) in &style_ranges {
+            let raw = self.text_range(SelectionRange { start: *para_start, end: *para_end });
+            let text = raw.trim_end_matches(['\r', '\n']);
+
+            // Pure page-break paragraph -> flush the current page.
+            if text.chars().all(|c| c == PAGE_BREAK) && !text.is_empty() {
+                pages.push(Page { blocks: std::mem::take(&mut current_page), ..Default::default() });
+                continue;
+            }
+
+            let lvl = heading_level(style_name);
+            if text.contains(EMBEDDED_OBJECT) {
+                let mut accum = String::new();
+                let mut utf16_offset: i32 = 0;
+                for ch in text.chars() {
+                    if ch == EMBEDDED_OBJECT {
+                        let trimmed = accum.trim();
+                        if !trimmed.is_empty() {
+                            current_page.push(Block {
+                                block_kind: BlockType::Paragraph,
+                                runs: vec![Run { text: trimmed.to_string(), ..Default::default() }],
+                                ..Default::default()
+                            });
+                        }
+                        accum.clear();
+                        if let Some(img) = self.image_at(*para_start + utf16_offset) {
+                            let ext = if scanmaster_core::ai::sniff_image_mime(&img.bytes) == "image/jpeg" { "jpg" } else { "png" };
+                            let key = format!("images/image{}.{ext}", image_data.len() + 1);
+                            image_data.insert(key.clone(), img.bytes);
+                            current_page.push(Block {
+                                block_kind: BlockType::Image,
+                                image_path: Some(key),
+                                image_alt: img.alt_text,
+                                ..Default::default()
+                            });
+                        }
+                    } else {
+                        accum.push(ch);
+                    }
+                    utf16_offset += ch.len_utf16() as i32;
+                }
+                let trimmed = accum.trim();
+                if !trimmed.is_empty() {
+                    current_page.push(Block {
+                        block_kind: BlockType::Paragraph,
+                        runs: vec![Run { text: trimmed.to_string(), ..Default::default() }],
+                        ..Default::default()
+                    });
+                }
+            } else if !text.is_empty() {
+                let block_kind = if lvl > 0 { BlockType::Heading } else { BlockType::Paragraph };
+                current_page.push(Block {
+                    block_kind,
+                    level: lvl,
+                    runs: vec![Run { text: text.to_string(), ..Default::default() }],
+                    ..Default::default()
+                });
+            }
+        }
+        pages.push(Page { blocks: current_page, ..Default::default() });
+
+        (Document { pages, ..Default::default() }, image_data)
+    }
 
     // ---- images ----
     // Bytes are raw image file content (PNG/JPEG/etc.). None width/
@@ -309,20 +394,9 @@ impl EditorBackend for QtEditor {
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
         self.inner.paragraph_style_ranges()
     }
-    fn extract_document(
-        &self,
-    ) -> (
-        scanmaster_core::Document,
-        std::collections::HashMap<String, Vec<u8>>,
-    ) {
-        // Phase E TODO: walk QTextDocument blocks, split on page-break
-        // markers, emit BlockType::Heading / BlockType::Paragraph /
-        // BlockType::Image with bytes read back from the
-        // smqh://image/{id} resource store. Until that lands, returning
-        // an empty document is the safest fallback - matches "empty
-        // editor" semantics rather than corrupt data.
-        (scanmaster_core::Document::default(), std::collections::HashMap::new())
-    }
+    // extract_document uses the default trait impl (synthesis from
+    // paragraph_style_ranges + text_range + image_at, all of which
+    // are real on Qt).
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>) {
         self.inner.insert_image_at_caret(bytes, alt_text, width, height);
