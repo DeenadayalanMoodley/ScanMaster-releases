@@ -5829,9 +5829,16 @@ fn do_bookmark_manage(hwnd: HWND) {
 // architecture's single-continuous-RichEdit-stream editor).
 
 fn do_comment_insert(hwnd: HWND) {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (start, end) = bridge.get_selection();
-    let mut anchor_text = if start == end { String::new() } else { bridge.get_text_range(start, end).trim().to_string() };
+    let backend = RichEditAdapter(bridge);
+    let sel = backend.selection();
+    let (start, end) = (sel.start, sel.end);
+    let mut anchor_text = if start == end {
+        String::new()
+    } else {
+        backend.text_range(SelectionRange { start, end }).trim().to_string()
+    };
     if anchor_text.chars().count() > 100 {
         anchor_text = format!("{}...", anchor_text.chars().take(97).collect::<String>());
     }
@@ -5855,15 +5862,17 @@ fn do_comment_insert(hwnd: HWND) {
     // Highlight the commented selection, matching C#'s light-yellow
     // SetSelectionHighlightColor call on insert.
     if start != end {
-        bridge.set_selection_highlight_color(Some(0xFF_FF_E0));
+        backend.set_highlight_color(Some(0xFF_FF_E0));
     }
 
     let _ = show_message_box(hwnd, &format!("Comment added ({count} total)."), "Insert Comment");
 }
 
 fn do_comment_navigate(hwnd: HWND, forward: bool) {
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (caret, _) = bridge.get_selection();
+    let backend = RichEditAdapter(bridge);
+    let caret = backend.selection().start;
     let comments = with_active_tab(|t| t.comments.clone()).unwrap_or_default();
     let open: Vec<&document_tab::Comment> = comments.iter().filter(|c| !c.resolved).collect();
     if open.is_empty() {
@@ -5880,8 +5889,10 @@ fn do_comment_navigate(hwnd: HWND, forward: bool) {
     };
 
     if let Some(comment) = target {
-        bridge.select(comment.caret_offset, comment.caret_offset);
-        bridge.focus();
+        backend.set_selection(SelectionRange {
+            start: comment.caret_offset, end: comment.caret_offset,
+        });
+        backend.focus();
         println!("[scanmaster-app] Comment by {}: {}", comment.author, comment.text);
     }
 }
