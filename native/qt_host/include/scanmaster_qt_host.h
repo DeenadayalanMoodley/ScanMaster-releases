@@ -136,6 +136,11 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Document-modified flag (Qt's QTextDocument::isModified/setModified).
+SMQH_API int32_t SMQH_CALL smqh_editor_is_dirty(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_mark_dirty(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_mark_clean(smqh_editor_t* editor);
+
 // Clipboard + undo/redo. Each is a no-op when the editor cannot
 // perform it (e.g. undo on an empty history).
 SMQH_API void SMQH_CALL smqh_editor_undo(smqh_editor_t* editor);

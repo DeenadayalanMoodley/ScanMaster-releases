@@ -129,6 +129,9 @@ struct RawFns {
     get_fg: FnGetI32,
     get_hl: FnGetI32,
     focus: FnVoidOp,
+    is_dirty: FnBoolQuery,
+    mark_dirty: FnVoidOp,
+    mark_clean: FnVoidOp,
     undo: FnVoidOp,
     redo: FnVoidOp,
     cut: FnVoidOp,
@@ -231,6 +234,9 @@ impl QtHost {
         let get_fg = sym!(FnGetI32, "smqh_editor_get_foreground_color");
         let get_hl = sym!(FnGetI32, "smqh_editor_get_highlight_color");
         let focus = sym!(FnVoidOp, "smqh_editor_focus");
+        let is_dirty = sym!(FnBoolQuery, "smqh_editor_is_dirty");
+        let mark_dirty = sym!(FnVoidOp, "smqh_editor_mark_dirty");
+        let mark_clean = sym!(FnVoidOp, "smqh_editor_mark_clean");
         let undo = sym!(FnVoidOp, "smqh_editor_undo");
         let redo = sym!(FnVoidOp, "smqh_editor_redo");
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
@@ -269,6 +275,7 @@ impl QtHost {
                 set_alignment, get_alignment,
                 set_fg, set_hl, get_fg, get_hl,
                 focus,
+                is_dirty, mark_dirty, mark_clean,
                 undo, redo, cut, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
@@ -449,6 +456,10 @@ impl Editor {
 
     /// Move focus into the widget.
     pub fn focus(&self) { unsafe { (self.host.fns.focus)(self.raw); } }
+
+    pub fn is_dirty(&self) -> bool { unsafe { (self.host.fns.is_dirty)(self.raw) != 0 } }
+    pub fn mark_dirty(&self)       { unsafe { (self.host.fns.mark_dirty)(self.raw); } }
+    pub fn mark_clean(&self)       { unsafe { (self.host.fns.mark_clean)(self.raw); } }
 
     pub fn undo(&self)       { unsafe { (self.host.fns.undo)(self.raw); } }
     pub fn redo(&self)       { unsafe { (self.host.fns.redo)(self.raw); } }

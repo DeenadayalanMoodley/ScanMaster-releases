@@ -146,6 +146,8 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor
         if (editor) reinterpret_cast<SmqhEditor*>(editor)->method();                       \
     }
 SMQH_VOID_FORWARD(smqh_editor_focus, focus)
+SMQH_VOID_FORWARD(smqh_editor_mark_dirty, markDirty)
+SMQH_VOID_FORWARD(smqh_editor_mark_clean, markClean)
 SMQH_VOID_FORWARD(smqh_editor_undo, undo)
 SMQH_VOID_FORWARD(smqh_editor_redo, redo)
 SMQH_VOID_FORWARD(smqh_editor_cut, cut)
@@ -153,6 +155,12 @@ SMQH_VOID_FORWARD(smqh_editor_copy, copy)
 SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
+
+SMQH_API int32_t SMQH_CALL smqh_editor_is_dirty(smqh_editor_t* editor)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->isDirty() ? 1 : 0;
+}
 
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor)
 {

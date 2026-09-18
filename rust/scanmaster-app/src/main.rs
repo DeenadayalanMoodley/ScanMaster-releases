@@ -5601,7 +5601,7 @@ fn do_insert_equation(hwnd: HWND) {
     backend.set_selection(SelectionRange { start, end });
     backend.set_font_family("Cambria Math");
     backend.set_selection(SelectionRange { start: end, end });
-    bridge.mark_dirty();
+    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).mark_dirty(); }
 }
 
 fn do_insert_object(hwnd: HWND) {
@@ -5692,7 +5692,7 @@ fn do_insert_header_footer(hwnd: HWND) {
     doc.pages[page_index].header = text_lines_to_blocks(&new_header);
     doc.pages[page_index].footer = text_lines_to_blocks(&new_footer);
     with_active_tab_mut(|t| t.document = Some(doc));
-    bridge.mark_dirty();
+    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).mark_dirty(); }
     println!("[scanmaster-app] Insert > Header and Footer -> updated page {}", page_index + 1);
 }
 

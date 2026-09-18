@@ -547,6 +547,20 @@ void SmqhEditor::focus()
     m_edit->setFocus(Qt::OtherFocusReason);
 }
 
+bool SmqhEditor::isDirty() const
+{
+    if (!m_edit || !m_edit->document()) return false;
+    return m_edit->document()->isModified();
+}
+void SmqhEditor::markDirty()
+{
+    if (m_edit && m_edit->document()) m_edit->document()->setModified(true);
+}
+void SmqhEditor::markClean()
+{
+    if (m_edit && m_edit->document()) m_edit->document()->setModified(false);
+}
+
 void SmqhEditor::undo()       { if (m_edit) m_edit->undo(); }
 void SmqhEditor::redo()       { if (m_edit) m_edit->redo(); }
 void SmqhEditor::cut()        { if (m_edit) m_edit->cut(); }

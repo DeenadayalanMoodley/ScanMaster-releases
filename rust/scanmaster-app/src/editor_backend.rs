@@ -97,6 +97,11 @@ pub trait EditorBackend {
     // ---- focus ----
     fn focus(&self);
 
+    // ---- document-modified flag ----
+    fn is_dirty(&self) -> bool;
+    fn mark_dirty(&self);
+    fn mark_clean(&self);
+
     // ---- clipboard + undo/redo ----
     fn undo(&self);
     fn redo(&self);
@@ -191,6 +196,9 @@ impl EditorBackend for QtEditor {
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 
     fn focus(&self) { self.inner.focus(); }
+    fn is_dirty(&self) -> bool { self.inner.is_dirty() }
+    fn mark_dirty(&self)       { self.inner.mark_dirty(); }
+    fn mark_clean(&self)       { self.inner.mark_clean(); }
     fn undo(&self) { self.inner.undo(); }
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
@@ -291,6 +299,9 @@ pub mod richedit_adapter {
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
 
         fn focus(&self) { self.0.focus(); }
+        fn is_dirty(&self) -> bool { self.0.is_dirty() }
+        fn mark_dirty(&self)       { self.0.mark_dirty(); }
+        fn mark_clean(&self)       { self.0.clear_dirty(); }
         fn undo(&self) { self.0.undo(); }
         fn redo(&self) { self.0.redo(); }
         fn cut(&self) { self.0.cut(); }

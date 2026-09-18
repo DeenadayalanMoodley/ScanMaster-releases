@@ -44,6 +44,9 @@ public:
     int  getHighlightColor() const;
     void setHeadingLevel(int level);
     void focus();
+    bool isDirty() const;
+    void markDirty();
+    void markClean();
     void undo();
     void redo();
     void cut();
