@@ -1098,7 +1098,10 @@ fn refresh_outline(bridge: Arc<richedit_bridge::RichEditBridge>) {
         return;
     };
 
-    let ranges = bridge.get_paragraph_style_ranges();
+    let ranges = {
+        use crate::editor_backend::EditorBackend;
+        RichEditAdapter(bridge.clone()).paragraph_style_ranges()
+    };
 
     let (doc, _image_data) = bridge.extract_pages();
     let blocks: Vec<&scanmaster_core::Block> = doc.pages.iter().flat_map(|p| p.blocks.iter()).collect();
@@ -4148,7 +4151,8 @@ fn do_format_text_color(hwnd: HWND) {
     let Some(rgb) = show_color_dialog(hwnd) else { return };
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else { return };
-    bridge.set_selection_foreground_color(rgb);
+    use crate::editor_backend::EditorBackend;
+    RichEditAdapter(bridge).set_foreground_color(rgb);
     println!("[scanmaster-app] Format > Text Color -> 0x{rgb:06X}");
 }
 
@@ -4157,7 +4161,8 @@ fn do_format_highlight(hwnd: HWND) {
     let Some(rgb) = show_color_dialog(hwnd) else { return };
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else { return };
-    bridge.set_selection_highlight_color(Some(rgb));
+    use crate::editor_backend::EditorBackend;
+    RichEditAdapter(bridge).set_highlight_color(Some(rgb));
     println!("[scanmaster-app] Format > Highlight -> 0x{rgb:06X}");
 }
 
@@ -4717,7 +4722,8 @@ fn update_status_bar() {
 fn update_window_title() {
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     let title = with_active_tab(|t| {
-        let dirty = t.bridge.is_dirty();
+        use crate::editor_backend::EditorBackend;
+        let dirty = RichEditAdapter(t.bridge.clone()).is_dirty();
         if dirty { format!("*{} — ScanMaster", t.tab_label) } else { format!("{} — ScanMaster", t.tab_label) }
     })
     .unwrap_or_else(|| "ScanMaster".to_string());
@@ -5182,9 +5188,10 @@ fn show_message_box(hwnd: HWND, text: &str, title: &str) -> windows::core::Resul
 /// runs the configured OCR engine, and inserts the recognized text.
 fn do_ocr_only(hwnd: HWND) {
     let Some(bridge) = richedit_bridge_clone() else { return };
-    let (caret, _) = bridge.get_selection();
-    let image = bridge.get_image_at(caret);
-    let Some(image) = image else {
+    use crate::editor_backend::EditorBackend;
+    let editor = RichEditAdapter(bridge);
+    let caret = editor.selection().start;
+    let Some(image) = editor.image_at(caret) else {
         let _ = show_message_box(hwnd, "No image found at the caret. Place the cursor on an image first.", "OCR");
         return;
     };
