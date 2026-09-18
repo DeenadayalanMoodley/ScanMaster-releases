@@ -2314,10 +2314,17 @@ fn run_app(
     // comment for the wiring status), but reading it here at startup
     // pins the process-lifetime OnceLock and makes the env-var
     // configuration visible in logs.
-    println!(
-        "[scanmaster-app] editor backend: {:?}",
-        editor_backend::active_backend_kind()
-    );
+    let backend = editor_backend::active_backend_kind();
+    println!("[scanmaster-app] editor backend: {backend:?}");
+    if backend == editor_backend::BackendKind::Qt {
+        eprintln!(
+            "[scanmaster-app] WARNING: SCANMASTER_EDITOR=qt is honoured only by the \
+             EditorBackend trait; the tab factory below still constructs a RichEditBridge. \
+             The runtime editor will therefore be RichEdit until Phase F migrates tab \
+             storage. Trait-side coverage is available for testing via the exerciser \
+             (cargo run -p scanmaster-qt-host --example editor_exerciser)."
+        );
+    }
 
     // Create the RICHEDIT50W child window and TOM bridge.
     let bridge = unsafe { richedit_bridge::RichEditBridge::create(hwnd) }?;
