@@ -47,6 +47,9 @@ public:
     bool isDirty() const;
     void markDirty();
     void markClean();
+    int  insertImageAtCaret(const uint8_t* bytes, int byte_count,
+                            const wchar_t* alt_text_utf16,
+                            int width, int height);
     void setParagraphStyleName(const wchar_t* name);
     void setListType(int list_type);
     void setLeftIndentTwips(int twips);

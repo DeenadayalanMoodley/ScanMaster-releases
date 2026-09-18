@@ -212,7 +212,11 @@ fn do_insert(hwnd: HWND) {
         }
     }
 
-    bridge.insert_image_at_caret(&bytes, None, None, None);
+    {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        RichEditAdapter(bridge.clone())
+            .insert_image_at_caret(&bytes, None, None, None);
+    }
     if !ocr_text.is_empty() {
         bridge.insert_text_at_caret(&format!("\r\n{ocr_text}\r\n"));
     }

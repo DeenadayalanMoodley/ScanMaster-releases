@@ -156,6 +156,18 @@ SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
+    smqh_editor_t* editor,
+    const uint8_t* bytes, int32_t byte_count,
+    const wchar_t* alt_text_utf16,
+    int32_t width, int32_t height)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->insertImageAtCaret(
+        bytes, byte_count, alt_text_utf16, width, height);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_paragraph_style_name(
     smqh_editor_t* editor, const wchar_t* name)
 {

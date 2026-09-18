@@ -84,6 +84,7 @@ type FnSetF64       = unsafe extern "system" fn(*mut SmqhEditor, f64) -> c_int;
 type FnGetF64       = unsafe extern "system" fn(*mut SmqhEditor) -> f64;
 type FnSetI32       = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnGetI32       = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
+type FnInsertImage  = unsafe extern "system" fn(*mut SmqhEditor, *const u8, i32, *const u16, i32, i32) -> c_int;
 type FnVoidOp       = unsafe extern "system" fn(*mut SmqhEditor);
 type FnBoolQuery    = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 
@@ -132,6 +133,7 @@ struct RawFns {
     is_dirty: FnBoolQuery,
     mark_dirty: FnVoidOp,
     mark_clean: FnVoidOp,
+    insert_image_at_caret: FnInsertImage,
     set_paragraph_style_name: FnSetStr,
     set_list_type: FnHeadingLevel,
     set_left_indent: FnHeadingLevel,
@@ -245,6 +247,7 @@ impl QtHost {
         let is_dirty = sym!(FnBoolQuery, "smqh_editor_is_dirty");
         let mark_dirty = sym!(FnVoidOp, "smqh_editor_mark_dirty");
         let mark_clean = sym!(FnVoidOp, "smqh_editor_mark_clean");
+        let insert_image_at_caret = sym!(FnInsertImage, "smqh_editor_insert_image_at_caret");
         let set_paragraph_style_name = sym!(FnSetStr, "smqh_editor_set_paragraph_style_name");
         let set_list_type   = sym!(FnHeadingLevel, "smqh_editor_set_list_type");
         let set_left_indent  = sym!(FnHeadingLevel, "smqh_editor_set_left_indent_twips");
@@ -292,6 +295,7 @@ impl QtHost {
                 set_fg, set_hl, get_fg, get_hl,
                 focus,
                 is_dirty, mark_dirty, mark_clean,
+                insert_image_at_caret,
                 set_paragraph_style_name,
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
@@ -480,6 +484,36 @@ impl Editor {
     pub fn is_dirty(&self) -> bool { unsafe { (self.host.fns.is_dirty)(self.raw) != 0 } }
     pub fn mark_dirty(&self)       { unsafe { (self.host.fns.mark_dirty)(self.raw); } }
     pub fn mark_clean(&self)       { unsafe { (self.host.fns.mark_clean)(self.raw); } }
+
+    /// Insert an image at the current caret. `alt_text` is applied
+    /// via QTextFormat::ImageAltText so NVDA's image announcement
+    /// speaks it. `width`/`height` of `None` use the image's natural
+    /// dimensions. Silently no-ops if the bytes aren't a decodable
+    /// image format.
+    pub fn insert_image_at_caret(
+        &self,
+        bytes: &[u8],
+        alt_text: Option<&str>,
+        width: Option<i32>,
+        height: Option<i32>,
+    ) {
+        let alt_utf16: Option<Vec<u16>> = alt_text.map(|s| {
+            let mut u: Vec<u16> = s.encode_utf16().collect();
+            u.push(0);
+            u
+        });
+        let alt_ptr = alt_utf16.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
+        unsafe {
+            (self.host.fns.insert_image_at_caret)(
+                self.raw,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                alt_ptr,
+                width.unwrap_or(0),
+                height.unwrap_or(0),
+            );
+        }
+    }
 
     /// Named style ("Body Text", "Quote", etc.). Empty string clears.
     /// NVDA+F reads this back via UIA_StyleNameAttributeId.

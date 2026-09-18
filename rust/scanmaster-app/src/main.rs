@@ -4095,7 +4095,11 @@ fn do_insert_image(hwnd: HWND) {
         }
     };
     let alt_text = path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string());
-    bridge.insert_image_at_caret(&bytes, alt_text.as_deref(), None, None);
+    {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        RichEditAdapter(bridge.clone())
+            .insert_image_at_caret(&bytes, alt_text.as_deref(), None, None);
+    }
     println!("[scanmaster-app] Insert > Image -> {} bytes from {}", bytes.len(), path.display());
 }
 
@@ -5621,7 +5625,11 @@ fn do_insert_object(hwnd: HWND) {
             let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
             if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif") {
                 match std::fs::read(&path) {
-                    Ok(bytes) => { bridge.insert_image_at_caret(&bytes, None, None, None); }
+                    Ok(bytes) => {
+                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                        RichEditAdapter(bridge.clone())
+                            .insert_image_at_caret(&bytes, None, None, None);
+                    }
                     Err(e) => { let _ = show_message_box(hwnd, &format!("Cannot read image: {e}"), "Insert Object"); }
                 }
             } else {

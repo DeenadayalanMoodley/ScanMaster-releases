@@ -11,8 +11,15 @@
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QBuffer>
+#include <QByteArray>
+#include <QImage>
+#include <QImageReader>
+#include <QTextImageFormat>
 #include <QTextList>
 #include <QTextListFormat>
+#include <QUrl>
+#include <QVariant>
 #include <QVector>
 #include <QWidget>
 #include <QWindow>
@@ -547,6 +554,43 @@ void SmqhEditor::focus()
     }
 #endif
     m_edit->setFocus(Qt::OtherFocusReason);
+}
+
+int SmqhEditor::insertImageAtCaret(const uint8_t* bytes, int byte_count,
+                                   const wchar_t* alt_text_utf16,
+                                   int width, int height)
+{
+    if (!m_edit || !bytes || byte_count <= 0) return 0;
+    // Register the bytes as a document resource so QTextDocument's
+    // layout can rasterise the image. Use a monotonic counter as
+    // the resource name; hand the URL to QTextImageFormat.
+    static int s_next_id = 1;
+    const int id = s_next_id++;
+    QDataStream::ByteOrder previous = QDataStream::LittleEndian; (void)previous;
+    QByteArray blob(reinterpret_cast<const char*>(bytes), byte_count);
+    QImage img;
+    if (!img.loadFromData(blob)) {
+        // Unrecognised format - insertion would show nothing; bail.
+        return 0;
+    }
+    const QUrl url(QStringLiteral("smqh://image/%1").arg(id));
+    m_edit->document()->addResource(QTextDocument::ImageResource, url,
+                                    QVariant::fromValue(img));
+
+    QTextImageFormat fmt;
+    fmt.setName(url.toString());
+    if (width > 0)  fmt.setWidth(width);
+    if (height > 0) fmt.setHeight(height);
+    if (alt_text_utf16) {
+        const QString alt = QString::fromWCharArray(alt_text_utf16);
+        if (!alt.isEmpty()) {
+            fmt.setProperty(QTextFormat::ImageAltText, alt);
+        }
+    }
+    QTextCursor c = m_edit->textCursor();
+    c.insertImage(fmt);
+    m_edit->setTextCursor(c);
+    return id;
 }
 
 void SmqhEditor::setParagraphStyleName(const wchar_t* name)

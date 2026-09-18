@@ -136,6 +136,17 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Insert an image at the caret. `bytes` is the raw image file
+// content (PNG/JPEG/etc.). `alt_text_utf16` may be NULL. `width`
+// and `height` are display sizes in pixels; pass 0 for either to
+// let Qt use the image's natural dimension. Returns 0 on success,
+// SMQH_ERR_INVALID_ARG on bad args.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
+    smqh_editor_t* editor,
+    const uint8_t* bytes, int32_t byte_count,
+    const wchar_t* alt_text_utf16,
+    int32_t width, int32_t height);
+
 // Set the current block's named-style property. The Qt shim stores
 // this as a QTextFormat::UserProperty on the QTextBlockFormat, and
 // our patched qwindows.dll reads it back through

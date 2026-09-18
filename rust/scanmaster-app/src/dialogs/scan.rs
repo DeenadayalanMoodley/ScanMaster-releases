@@ -595,7 +595,11 @@ fn on_page_done(hwnd: HWND) {
                 bridge.insert_text_at_caret(&page.ocr_text);
             }
             if !page.image_bytes.is_empty() {
-                bridge.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
+                {
+                    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                    RichEditAdapter(bridge.clone())
+                        .insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
+                }
             }
         }
         // Real gap fixed: associates this page's own scanned image with

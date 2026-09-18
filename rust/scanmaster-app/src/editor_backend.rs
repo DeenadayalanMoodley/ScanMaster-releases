@@ -107,6 +107,12 @@ pub trait EditorBackend {
     fn is_read_only(&self) -> bool;
     fn selected_text(&self) -> String;
 
+    // ---- images ----
+    // Bytes are raw image file content (PNG/JPEG/etc.). None width/
+    // height uses the natural dimensions.
+    fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
+                             width: Option<i32>, height: Option<i32>);
+
     // ---- paragraph named style (empty string = clear) ----
     fn set_paragraph_style_name(&self, name: &str);
 
@@ -220,6 +226,10 @@ impl EditorBackend for QtEditor {
     fn set_read_only(&self, on: bool) { self.inner.set_read_only(on); }
     fn is_read_only(&self) -> bool    { self.inner.is_read_only() }
     fn selected_text(&self) -> String { self.inner.selected_text() }
+    fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
+                             width: Option<i32>, height: Option<i32>) {
+        self.inner.insert_image_at_caret(bytes, alt_text, width, height);
+    }
     fn set_paragraph_style_name(&self, name: &str) { self.inner.set_paragraph_style_name(name); }
     fn set_list_type(&self, list_type: i32)      { self.inner.set_list_type(list_type); }
     fn set_left_indent_twips(&self, twips: i32)  { self.inner.set_left_indent_twips(twips); }
@@ -334,6 +344,10 @@ pub mod richedit_adapter {
             false
         }
         fn selected_text(&self) -> String { self.0.get_selected_text() }
+        fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
+                                 width: Option<i32>, height: Option<i32>) {
+            self.0.insert_image_at_caret(bytes, alt_text, width, height);
+        }
         fn set_paragraph_style_name(&self, name: &str) {
             self.0.set_selection_paragraph_style_name(name);
         }
