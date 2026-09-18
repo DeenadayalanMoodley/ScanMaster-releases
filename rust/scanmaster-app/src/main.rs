@@ -7466,15 +7466,20 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
     // without forwarding) is the same suppression for this port.
     if msg == WM_KEYDOWN && wparam.0 as u16 == windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB.0 {
         if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned()) {
+            use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+            let backend = RichEditAdapter(bridge);
             let shift_held =
                 unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) } < 0;
             if shift_held {
-                let (start, end) = bridge.get_selection();
-                if start == end && start > 0 && bridge.get_text_range(start - 1, start) == "\t" {
-                    bridge.replace_range(start - 1, start, "");
+                let sel = backend.selection();
+                let (start, end) = (sel.start, sel.end);
+                if start == end && start > 0
+                    && backend.text_range(SelectionRange { start: start - 1, end: start }) == "\t"
+                {
+                    backend.replace_range(SelectionRange { start: start - 1, end: start }, "");
                 }
             } else {
-                bridge.insert_text_at_caret("\t");
+                backend.insert_at_caret("\t");
             }
         }
         return LRESULT(0);
@@ -7715,7 +7720,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // Insert text from a background thread (OCR result)
                 if let Some(text) = PENDING_INSERT_TEXT.lock().unwrap().take() {
                     if let Some(bridge) = richedit_bridge_clone() {
-                        bridge.insert_text_at_caret(&text);
+                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                        RichEditAdapter(bridge).insert_at_caret(&text);
                     }
                 }
                 LRESULT(0)
