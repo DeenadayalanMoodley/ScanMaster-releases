@@ -6713,10 +6713,11 @@ fn apply_case_transform(label: &'static str, transform: fn(String) -> String) {
 }
 
 fn set_heading_level(level: i32) {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let label = if level == 0 { "Format > Styles > Normal".to_string() } else { format!("Format > Styles > Heading {level}") };
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     if let Some(bridge) = bridge {
-        bridge.set_selection_heading_level(level);
+        RichEditAdapter(bridge).set_heading_level(level);
         println!("[scanmaster-app] {label} applied");
     } else {
         println!("[scanmaster-app] {label} ignored - RichEdit bridge not ready yet");
@@ -7284,19 +7285,23 @@ fn handle_styles_pane_notify(lparam: LPARAM) {
     let Some(style) = all_styles.get(index as usize) else { return };
     let name = style.name.clone();
 
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] View > Styles Pane > {name} ignored - RichEdit bridge not ready yet");
         return;
     };
+    let backend = RichEditAdapter(bridge.clone());
     let label = format!("View > Styles Pane > apply \"{name}\"");
     if name == "Normal" {
-        bridge.set_selection_heading_level(0);
+        backend.set_heading_level(0);
     } else if let Some(level_str) = name.strip_prefix("Heading ") {
         if let Ok(level) = level_str.trim().parse::<i32>() {
-            bridge.set_selection_heading_level(level);
+            backend.set_heading_level(level);
             return;
         }
+        // Named-style (non-heading) path stays on the bridge until
+        // EditorBackend grows set_paragraph_style_name.
         bridge.set_selection_paragraph_style_name(&name);
     } else {
         bridge.set_selection_paragraph_style_name(&name);
