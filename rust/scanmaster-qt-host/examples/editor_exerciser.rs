@@ -397,6 +397,27 @@ fn main() -> ExitCode {
             !editor.set_image_alt_text_at(0, "x"),
             || "unexpectedly succeeded on plain text".into());
 
+        // --- page-break character in plain text ---
+        // This is the substrate the EditorBackend trait defaults
+        // `page_boundary_offsets` and `insert_page_break_at_caret`
+        // rely on: form-feed (U+000C) written via insert_at_caret is
+        // preserved through plain_text and readable via text_range.
+        editor.set_plain_text("A").ok();
+        pump(&host, 1);
+        editor.set_selection(1, 1);
+        editor.insert_at_caret("\u{000C}");
+        pump(&host, 1);
+        editor.insert_at_caret("B");
+        pump(&host, 1);
+        let pt = editor.plain_text();
+        report.check("form-feed round-trips through plain_text",
+            pt.contains('\u{000C}'),
+            || format!("got {pt:?}"));
+        let ff_count = pt.chars().filter(|&c| c == '\u{000C}').count();
+        report.check("form-feed count is 1",
+            ff_count == 1,
+            || format!("got {ff_count}"));
+
         // --- whole-document sweep ---
         editor.set_plain_text("theme test").ok();
         pump(&host, 1);
