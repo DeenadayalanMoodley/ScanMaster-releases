@@ -1,0 +1,235 @@
+//! Programmatic exercise of the Qt-backed Editor API.
+//!
+//! Creates a real Qt window (Qt needs one, even to construct the
+//! QTextEdit), drives every Editor method through a scripted set of
+//! assertions, and prints a green/red summary. Run headlessly:
+//!
+//!     cargo run -p scanmaster-qt-host --example editor_exerciser
+//!
+//! Exits with code 0 on all-pass, 1 if any assertion fails.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::process::ExitCode;
+
+use scanmaster_qt_host::{Editor, QtHost};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+    PostQuitMessage, RegisterClassW, TranslateMessage, CW_USEDEFAULT, HCURSOR, HICON, MSG,
+    PM_REMOVE, WINDOW_EX_STYLE, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+};
+
+struct Report {
+    passed: usize,
+    failed: usize,
+}
+
+impl Report {
+    fn new() -> Self { Self { passed: 0, failed: 0 } }
+
+    fn check(&mut self, name: &str, ok: bool, detail: impl FnOnce() -> String) {
+        if ok {
+            self.passed += 1;
+            println!("  \x1b[32m[ok]\x1b[0m {name}");
+        } else {
+            self.failed += 1;
+            println!("  \x1b[31m[fail]\x1b[0m {name}: {}", detail());
+        }
+    }
+}
+
+fn pump(host: &QtHost, ticks: usize) {
+    unsafe {
+        let mut msg = MSG::default();
+        for _ in 0..ticks {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).into() {
+                if msg.message == WM_QUIT { break; }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            host.pump_events();
+        }
+    }
+}
+
+thread_local! {
+    static STATE: RefCell<Option<Editor>> = const { RefCell::new(None) };
+}
+
+fn main() -> ExitCode {
+    let host = match QtHost::load_default() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Failed to load shim: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    unsafe {
+        let hinstance = GetModuleHandleW(None).expect("hinstance");
+        let class = w!("SmqhExerciserHost");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class,
+            hCursor: HCURSOR::default(),
+            hIcon: HICON::default(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let host_hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0), class, w!("Qt Editor Exerciser"),
+            WS_OVERLAPPEDWINDOW,   // don't include WS_VISIBLE - headless
+            CW_USEDEFAULT, CW_USEDEFAULT, 800, 600,
+            None, None, Some(hinstance.into()), None,
+        ).expect("host window");
+
+        let editor = host.create_editor(host_hwnd.0 as *mut c_void, 0, 0, 800, 600)
+            .expect("create editor");
+        pump(&host, 5);
+
+        let mut report = Report::new();
+        println!("=== Qt editor exerciser ===");
+
+        // --- text roundtrip ---
+        editor.set_plain_text("hello world").ok();
+        pump(&host, 2);
+        let got = editor.plain_text();
+        report.check("plain_text roundtrip", got == "hello world",
+            || format!("expected \"hello world\", got {got:?}"));
+
+        // --- document length ---
+        let dlen = editor.document_length();
+        report.check("document_length", dlen == 11,
+            || format!("expected 11, got {dlen}"));
+
+        // --- selection ---
+        editor.set_selection(0, 5);
+        pump(&host, 1);
+        let (s, e) = editor.selection();
+        report.check("set_selection/selection roundtrip", s == 0 && e == 5,
+            || format!("expected (0,5), got ({s},{e})"));
+
+        // --- text_range ---
+        let range = editor.text_range(0, 5);
+        report.check("text_range(0,5)", range == "hello",
+            || format!("expected \"hello\", got {range:?}"));
+
+        // --- replace_range ---
+        editor.replace_range(6, 11, "there");
+        pump(&host, 1);
+        let after = editor.plain_text();
+        report.check("replace_range", after == "hello there",
+            || format!("expected \"hello there\", got {after:?}"));
+
+        // --- insert_at_caret ---
+        editor.set_selection(11, 11);
+        editor.insert_at_caret("!");
+        pump(&host, 1);
+        let bang = editor.plain_text();
+        report.check("insert_at_caret", bang == "hello there!",
+            || format!("expected \"hello there!\", got {bang:?}"));
+
+        // --- undo ---
+        // QTextDocument merges nearby edits into one undo step; we
+        // only care that undo takes us to SOME earlier state, not
+        // the specific label of that state.
+        report.check("can_undo before undo", editor.can_undo(), || "false".into());
+        let before_undo = editor.plain_text();
+        editor.undo();
+        pump(&host, 1);
+        let undone = editor.plain_text();
+        report.check("undo changes text",
+            undone != before_undo,
+            || format!("undo left text as {undone:?}"));
+
+        // --- redo ---
+        editor.redo();
+        pump(&host, 1);
+        report.check("redo restores post-undo text", editor.plain_text() == before_undo,
+            || format!("got {:?}", editor.plain_text()));
+
+        // --- bold ---
+        editor.set_selection(0, 5);
+        editor.set_bold(true);
+        pump(&host, 1);
+        let (b, _, _) = editor.bilu_formatting();
+        report.check("bilu after set_bold(true)", b == Some(true),
+            || format!("expected Some(true), got {b:?}"));
+
+        editor.set_bold(false);
+        pump(&host, 1);
+        let (b, _, _) = editor.bilu_formatting();
+        report.check("bilu after set_bold(false)", b == Some(false),
+            || format!("expected Some(false), got {b:?}"));
+
+        // --- italic/underline ---
+        editor.set_italic(true);
+        editor.set_underline(true);
+        pump(&host, 1);
+        let (_, i, u) = editor.bilu_formatting();
+        report.check("italic + underline both set", i == Some(true) && u == Some(true),
+            || format!("i={i:?} u={u:?}"));
+
+        // --- super/sub/strike ---
+        editor.set_superscript(true);
+        pump(&host, 1);
+        let (sup, _, _) = editor.super_sub_strike();
+        report.check("superscript on", sup == Some(true),
+            || format!("expected Some(true), got {sup:?}"));
+
+        editor.set_subscript(true);
+        pump(&host, 1);
+        let (_, sub, _) = editor.super_sub_strike();
+        report.check("subscript on (supersedes super)", sub == Some(true),
+            || format!("got {sub:?}"));
+
+        editor.set_strikethrough(true);
+        pump(&host, 1);
+        let (_, _, strike) = editor.super_sub_strike();
+        report.check("strikethrough on", strike == Some(true),
+            || format!("got {strike:?}"));
+
+        // --- heading ---
+        editor.set_plain_text("heading line").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 0);
+        editor.set_heading_level(2);
+        pump(&host, 2);
+        // Round-trip the text; heading level lives in the block
+        // format, not the plain text, so we can only confirm no
+        // regression here. NVDA-visible confirmation was via NVDA+F
+        // in spike_gate1's manual test.
+        report.check("set_heading_level did not corrupt text",
+            editor.plain_text() == "heading line",
+            || format!("got {:?}", editor.plain_text()));
+
+        // --- select_all + clipboard ---
+        editor.select_all();
+        pump(&host, 1);
+        let (s, e) = editor.selection();
+        report.check("select_all covers entire document", s == 0 && e == editor.document_length(),
+            || format!("({s},{e}) vs len {}", editor.document_length()));
+
+        // --- cleanup ---
+        STATE.with(|st| { *st.borrow_mut() = None; });
+        drop(editor);
+        let _ = DestroyWindow(host_hwnd);
+        PostQuitMessage(0);
+        pump(&host, 3);
+
+        println!();
+        println!("=== Results: {}/{} passed ===",
+            report.passed, report.passed + report.failed);
+
+        if report.failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, w, l)
+}
