@@ -1,0 +1,325 @@
+//! Rust bindings for the ScanMaster.Editor.QtHost C ABI.
+//!
+//! The shim is loaded at runtime via `libloading` so the workspace
+//! compiles even when the DLL isn't built yet (CI, cargo check on
+//! non-Windows dev boxes). Call [`QtHost::load`] once at process
+//! start; the returned handle owns the DLL.
+
+use std::ffi::c_void;
+use std::os::raw::{c_int, c_uint};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use libloading::{Library, Symbol};
+
+pub mod qt_uia;
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Status {
+    Ok = 0,
+    InvalidArg = 1,
+    NoQApp = 2,
+    Alloc = 3,
+    Internal = 4,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum EventKind {
+    TextChanged = 1,
+    SelectionChanged = 2,
+    FocusIn = 3,
+    FocusOut = 4,
+}
+
+/// Opaque handle from the C ABI - callers keep it as *mut.
+#[repr(C)]
+pub struct SmqhEditor {
+    _private: [u8; 0],
+}
+
+pub type EventCallback = extern "system" fn(*mut SmqhEditor, EventKind, *mut c_void);
+
+type FnInit = unsafe extern "system" fn() -> c_int;
+type FnPump = unsafe extern "system" fn();
+type FnCreate = unsafe extern "system" fn(*mut c_void, i32, i32, i32, i32) -> *mut SmqhEditor;
+type FnHwnd = unsafe extern "system" fn(*mut SmqhEditor) -> *mut c_void;
+type FnSetPlain = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
+type FnSetHtml  = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
+type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
+type FnSetGeom = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> c_int;
+type FnSetCb = unsafe extern "system" fn(*mut SmqhEditor, EventCallback, *mut c_void) -> c_int;
+
+/// Callback signature for `smqh_editor_install_uia_filter`.
+///
+/// * Return `1` to consume the message and put the LRESULT into
+///   `*out_lresult`.
+/// * Return `0` to let Qt handle the message normally.
+pub type UiaFilterCallback = extern "system" fn(
+    hwnd: *mut c_void,
+    wparam: usize,
+    lparam: isize,
+    out_lresult: *mut isize,
+    user: *mut c_void,
+) -> i32;
+
+type FnInstallUiaFilter = unsafe extern "system" fn(
+    *mut SmqhEditor, Option<UiaFilterCallback>, *mut c_void,
+) -> c_int;
+type FnDestroy = unsafe extern "system" fn(*mut SmqhEditor);
+
+struct RawFns {
+    _lib: Library,
+    // Kept in the struct so its symbol resolution is checked at load
+    // time, even though we only invoke it once inside load_from.
+    _init: FnInit,
+    pump: FnPump,
+    create: FnCreate,
+    hwnd: FnHwnd,
+    set_plain: FnSetPlain,
+    set_html: FnSetHtml,
+    get_plain: FnGetPlain,
+    set_geom: FnSetGeom,
+    set_cb: FnSetCb,
+    install_uia_filter: FnInstallUiaFilter,
+    destroy: FnDestroy,
+}
+
+/// A loaded copy of the shim. Cheap to clone (shared via Arc).
+#[derive(Clone)]
+pub struct QtHost {
+    fns: Arc<RawFns>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum QtHostError {
+    #[error("failed to load shim DLL from {path:?}: {source}")]
+    LoadFailed {
+        path: PathBuf,
+        #[source]
+        source: libloading::Error,
+    },
+    #[error("missing symbol {symbol:?}: {source}")]
+    MissingSymbol {
+        symbol: &'static str,
+        #[source]
+        source: libloading::Error,
+    },
+    #[error("smqh_init returned {0}")]
+    InitFailed(c_int),
+    #[error("smqh_editor_create returned null")]
+    EditorCreateFailed,
+    #[error("shim returned status {0}")]
+    StatusError(c_int),
+}
+
+// libloading::Error doesn't impl std::error::Error on stable
+// consistently; wire manually.
+// (Actually it does - std::error::Error is impl'd - so thiserror
+// derives above work fine.)
+
+impl QtHost {
+    /// Load the shim DLL from an explicit path.
+    pub fn load_from(dll_path: impl AsRef<Path>) -> Result<Self, QtHostError> {
+        let path = dll_path.as_ref().to_path_buf();
+        let lib = unsafe {
+            Library::new(&path).map_err(|source| QtHostError::LoadFailed {
+                path: path.clone(),
+                source,
+            })?
+        };
+
+        macro_rules! sym {
+            ($t:ty, $name:literal) => {{
+                let s: Symbol<$t> = unsafe { lib.get($name.as_bytes()) }
+                    .map_err(|source| QtHostError::MissingSymbol {
+                        symbol: $name,
+                        source,
+                    })?;
+                *s
+            }};
+        }
+
+        let init = sym!(FnInit, "smqh_init");
+        let pump = sym!(FnPump, "smqh_pump_events");
+        let create = sym!(FnCreate, "smqh_editor_create");
+        let hwnd = sym!(FnHwnd, "smqh_editor_hwnd");
+        let set_plain = sym!(FnSetPlain, "smqh_editor_set_plain_text");
+        let set_html = sym!(FnSetHtml, "smqh_editor_insert_html");
+        let get_plain = sym!(FnGetPlain, "smqh_editor_get_plain_text");
+        let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
+        let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
+        let install_uia_filter = sym!(FnInstallUiaFilter, "smqh_editor_install_uia_filter");
+        let destroy = sym!(FnDestroy, "smqh_editor_destroy");
+
+        let rc = unsafe { init() };
+        if rc != 0 {
+            return Err(QtHostError::InitFailed(rc));
+        }
+
+        Ok(QtHost {
+            fns: Arc::new(RawFns {
+                _lib: lib,
+                _init: init,
+                pump,
+                create,
+                hwnd,
+                set_plain,
+                set_html,
+                get_plain,
+                set_geom,
+                set_cb,
+                install_uia_filter,
+                destroy,
+            }),
+        })
+    }
+
+    /// Load from the default build output location baked in at compile
+    /// time (env `SMQH_DEFAULT_LIB_DIR` from build.rs).
+    pub fn load_default() -> Result<Self, QtHostError> {
+        let dir = env!("SMQH_DEFAULT_LIB_DIR");
+        let dll = Path::new(dir).join("ScanMaster.Editor.QtHost.dll");
+        Self::load_from(dll)
+    }
+
+    /// Non-blocking. Drives the Qt event queue - call from a WM_TIMER
+    /// or an idle hook on the UI thread.
+    pub fn pump_events(&self) {
+        unsafe { (self.fns.pump)() }
+    }
+
+    /// Create a new QTextEdit child of `parent_hwnd`.
+    ///
+    /// # Safety
+    /// `parent_hwnd` must be a valid HWND owned by the calling thread.
+    pub unsafe fn create_editor(
+        &self,
+        parent_hwnd: *mut c_void,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    ) -> Result<Editor, QtHostError> {
+        let raw = (self.fns.create)(parent_hwnd, x, y, w, h);
+        if raw.is_null() {
+            return Err(QtHostError::EditorCreateFailed);
+        }
+        Ok(Editor { raw, host: self.clone() })
+    }
+}
+
+/// Owned handle to a live QTextEdit. Drops the shim's underlying
+/// widget on Drop.
+pub struct Editor {
+    raw: *mut SmqhEditor,
+    host: QtHost,
+}
+
+impl Editor {
+    /// HWND of the QTextEdit widget - suitable for SetWindowSubclass /
+    /// WM_GETOBJECT interception (Week-1 spike gate 2).
+    pub fn hwnd(&self) -> *mut c_void {
+        unsafe { (self.host.fns.hwnd)(self.raw) }
+    }
+
+    pub fn set_plain_text(&self, text: &str) -> Result<(), QtHostError> {
+        let mut utf16: Vec<u16> = text.encode_utf16().collect();
+        utf16.push(0);
+        let rc = unsafe { (self.host.fns.set_plain)(self.raw, utf16.as_ptr()) };
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+
+    /// Seed the editor with rich HTML content (Qt parses subset).
+    /// Used by the spike to create real heading blocks so NVDA has
+    /// something to announce a heading level for.
+    pub fn set_html(&self, html: &str) -> Result<(), QtHostError> {
+        let mut utf16: Vec<u16> = html.encode_utf16().collect();
+        utf16.push(0);
+        let rc = unsafe { (self.host.fns.set_html)(self.raw, utf16.as_ptr()) };
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+
+    pub fn plain_text(&self) -> String {
+        let needed = unsafe { (self.host.fns.get_plain)(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let cap = (needed + 1) as usize;
+        let mut buf: Vec<u16> = vec![0; cap];
+        let written =
+            unsafe { (self.host.fns.get_plain)(self.raw, buf.as_mut_ptr(), cap as i32) };
+        let written = written.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written])
+    }
+
+    pub fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) -> Result<(), QtHostError> {
+        let rc = unsafe { (self.host.fns.set_geom)(self.raw, x, y, w, h) };
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+
+    /// Register a Qt-thread callback. Caller owns `user_data` and must
+    /// keep it alive for the editor's lifetime.
+    ///
+    /// # Safety
+    /// The callback runs on the Qt thread (usually the UI thread).
+    /// `user_data` must remain valid until the editor is dropped or
+    /// the callback is cleared.
+    pub unsafe fn set_event_callback(
+        &self,
+        cb: EventCallback,
+        user_data: *mut c_void,
+    ) -> Result<(), QtHostError> {
+        let rc = (self.host.fns.set_cb)(self.raw, cb, user_data);
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+
+    /// Install a WM_GETOBJECT filter that runs inside Qt's native
+    /// event dispatcher for THIS editor's HWNDs (widget + descendants).
+    /// The callback runs on the UI thread and can supply a UIA
+    /// provider LRESULT.
+    ///
+    /// # Safety
+    /// `user_data` must remain valid until the editor is dropped or
+    /// the filter is cleared with `None`.
+    pub unsafe fn install_uia_filter(
+        &self,
+        cb: Option<UiaFilterCallback>,
+        user_data: *mut c_void,
+    ) -> Result<(), QtHostError> {
+        let rc = (self.host.fns.install_uia_filter)(self.raw, cb, user_data);
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { (self.host.fns.destroy)(self.raw) };
+            self.raw = std::ptr::null_mut();
+        }
+    }
+}
+
+// SmqhEditor is opaque; the shim's own thread-affinity rules apply.
+// Marking !Send/!Sync (default for raw ptr) is correct.
+
+// silence unused warnings from generics we haven't wired yet
+#[allow(dead_code)]
+fn _touch_ints(_a: c_uint) {}

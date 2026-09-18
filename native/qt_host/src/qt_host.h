@@ -1,0 +1,56 @@
+#ifndef SMQH_QT_HOST_INTERNAL_H
+#define SMQH_QT_HOST_INTERNAL_H
+
+#include "scanmaster_qt_host.h"
+
+#include <QObject>
+#include <QPointer>
+#include <QTextEdit>
+#include <QWindow>
+
+class SmqhEditor : public QObject {
+    Q_OBJECT
+public:
+    SmqhEditor(void* parentHwnd, int x, int y, int w, int h);
+    ~SmqhEditor() override;
+
+    void* hwnd() const;
+    void setPlainText(const wchar_t* text);
+    void insertHtml(const wchar_t* html);
+    int getPlainText(wchar_t* buffer, int capacity) const;
+    void setGeometry(int x, int y, int w, int h);
+    void setEventCallback(smqh_event_cb_t cb, void* user_data);
+    void installUiaFilter(smqh_wm_getobject_cb_t cb, void* user_data);
+
+    // Match `hwnd` against the editor's outer HWND or any HWND owned
+    // by the widget/viewport - used by the native event filter to
+    // scope its WM_GETOBJECT intercept to just our widget's windows.
+    bool ownsHwnd(void* hwnd) const;
+
+    smqh_wm_getobject_cb_t uiaCallback() const { return m_uia_cb; }
+    void* uiaCallbackUser() const { return m_uia_cb_user; }
+
+    // Opaque handle passed back to the host through the C ABI.
+    smqh_editor_t* handle();
+
+private slots:
+    void onTextChanged();
+    void onSelectionChanged();
+
+private:
+    void emitEvent(smqh_event_kind_t kind);
+
+    QPointer<QTextEdit> m_edit;
+    QWindow* m_qwindow = nullptr;
+    smqh_event_cb_t m_cb = nullptr;
+    void* m_cb_user = nullptr;
+    smqh_wm_getobject_cb_t m_uia_cb = nullptr;
+    void* m_uia_cb_user = nullptr;
+};
+
+// Bridge between the opaque C handle and the C++ object.
+struct smqh_editor_ {
+    SmqhEditor* self;
+};
+
+#endif // SMQH_QT_HOST_INTERNAL_H

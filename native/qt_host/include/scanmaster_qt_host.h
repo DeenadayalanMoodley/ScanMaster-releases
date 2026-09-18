@@ -1,0 +1,112 @@
+// ScanMaster Qt6 editor host - stable C ABI.
+// Callable from Rust (windows-rs FFI) and C# (P/Invoke).
+#ifndef SCANMASTER_QT_HOST_H
+#define SCANMASTER_QT_HOST_H
+
+#include <stdint.h>
+
+#ifdef _WIN32
+#  ifdef SCANMASTER_QT_HOST_BUILDING_DLL
+#    define SMQH_API __declspec(dllexport)
+#  else
+#    define SMQH_API __declspec(dllimport)
+#  endif
+#  define SMQH_CALL __stdcall
+#else
+#  define SMQH_API
+#  define SMQH_CALL
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct smqh_editor_ smqh_editor_t;
+
+typedef enum {
+    SMQH_OK = 0,
+    SMQH_ERR_INVALID_ARG = 1,
+    SMQH_ERR_NO_QAPP = 2,
+    SMQH_ERR_ALLOC = 3,
+    SMQH_ERR_INTERNAL = 4,
+} smqh_status_t;
+
+typedef enum {
+    SMQH_EVT_TEXT_CHANGED = 1,
+    SMQH_EVT_SELECTION_CHANGED = 2,
+    SMQH_EVT_FOCUS_IN = 3,
+    SMQH_EVT_FOCUS_OUT = 4,
+} smqh_event_kind_t;
+
+// One-time bootstrap. Idempotent. Creates the QApplication on first
+// call using the current thread; subsequent calls no-op.
+SMQH_API smqh_status_t SMQH_CALL smqh_init(void);
+
+// Pump pending Qt events. Call from the host's WM_TIMER or idle hook,
+// or from a message-loop filter. Non-blocking.
+SMQH_API void          SMQH_CALL smqh_pump_events(void);
+
+// Create a QTextEdit as a child window of `parent_hwnd`.
+// Returns a handle; caller retains ownership until smqh_editor_destroy.
+SMQH_API smqh_editor_t* SMQH_CALL smqh_editor_create(
+    void* parent_hwnd, int32_t x, int32_t y, int32_t width, int32_t height);
+
+// Native HWND of the QTextEdit widget (for HwndHost / UIA subclassing).
+SMQH_API void* SMQH_CALL smqh_editor_hwnd(smqh_editor_t* editor);
+
+// Set / get plain text (spike-level; JSON DOM comes later).
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_plain_text(
+    smqh_editor_t* editor, const wchar_t* utf16_text);
+
+// Returns UTF-16 length written (excluding NUL). Pass NULL buffer to
+// query required size. `capacity` is buffer size in wchar_t.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_plain_text(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+
+// Move/resize the editor within its parent.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
+    smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height);
+
+// Register a callback for text/selection/focus changes. Callback runs
+// on the QApplication thread; marshal to your UI thread as needed.
+typedef void (SMQH_CALL *smqh_event_cb_t)(
+    smqh_editor_t* editor, smqh_event_kind_t kind, void* user_data);
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_event_callback(
+    smqh_editor_t* editor, smqh_event_cb_t cb, void* user_data);
+
+// Install a Qt-native-event filter that intercepts WM_GETOBJECT on
+// the editor's HWND (and every child Qt creates under it) and calls
+// back to the caller-provided function so it can supply an LRESULT.
+//
+// The callback runs on the Qt UI thread inside its event dispatcher,
+// which is the correct place to return a UIA provider without
+// fighting Qt for the wndproc. Passing NULL clears the filter.
+//
+// Callback contract:
+//   * `hwnd` is the window the WM_GETOBJECT was sent to (typically
+//     the QTextEdit HWND or its viewport child).
+//   * Return non-zero LRESULT to consume the message (Qt will not
+//     process it further) and put that value in *out_lresult.
+//   * Return zero to let Qt handle the message as usual.
+typedef int32_t (SMQH_CALL *smqh_wm_getobject_cb_t)(
+    void* hwnd, uintptr_t wparam, intptr_t lparam,
+    intptr_t* out_lresult, void* user_data);
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
+    smqh_editor_t* editor, smqh_wm_getobject_cb_t cb, void* user_data);
+
+// Insert an HTML fragment (as UTF-16) at the current cursor. Used
+// by the spike to seed heading/style content the range provider
+// can then answer NVDA queries against.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
+    smqh_editor_t* editor, const wchar_t* html);
+
+// Destroy the editor and release its HWND.
+SMQH_API void SMQH_CALL smqh_editor_destroy(smqh_editor_t* editor);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif // SCANMASTER_QT_HOST_H

@@ -1,0 +1,88 @@
+// Thin C ABI layer. Casts C handles to C++ SmqhEditor*, forwards calls.
+#include "qt_host.h"
+
+extern "C" {
+
+// Provided by qt_host.cpp.
+void smqh_internal_ensure_qapp();
+void smqh_internal_pump();
+
+SMQH_API smqh_status_t SMQH_CALL smqh_init(void)
+{
+    smqh_internal_ensure_qapp();
+    return SMQH_OK;
+}
+
+SMQH_API void SMQH_CALL smqh_pump_events(void)
+{
+    smqh_internal_pump();
+}
+
+SMQH_API smqh_editor_t* SMQH_CALL smqh_editor_create(
+    void* parent_hwnd, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+    if (width <= 0 || height <= 0) return nullptr;
+    auto* editor = new SmqhEditor(parent_hwnd, x, y, width, height);
+    return reinterpret_cast<smqh_editor_t*>(editor);
+}
+
+SMQH_API void* SMQH_CALL smqh_editor_hwnd(smqh_editor_t* editor)
+{
+    if (!editor) return nullptr;
+    return reinterpret_cast<SmqhEditor*>(editor)->hwnd();
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_plain_text(
+    smqh_editor_t* editor, const wchar_t* utf16_text)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setPlainText(utf16_text);
+    return SMQH_OK;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_plain_text(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getPlainText(buffer, capacity);
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
+    smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setGeometry(x, y, width, height);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_event_callback(
+    smqh_editor_t* editor, smqh_event_cb_t cb, void* user_data)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setEventCallback(cb, user_data);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
+    smqh_editor_t* editor, const wchar_t* html)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->insertHtml(html);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
+    smqh_editor_t* editor, smqh_wm_getobject_cb_t cb, void* user_data)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->installUiaFilter(cb, user_data);
+    return SMQH_OK;
+}
+
+SMQH_API void SMQH_CALL smqh_editor_destroy(smqh_editor_t* editor)
+{
+    if (!editor) return;
+    delete reinterpret_cast<SmqhEditor*>(editor);
+}
+
+} // extern "C"

@@ -28,6 +28,7 @@
 mod addon_manager;
 mod ai_providers;
 mod audio_export_runner;
+mod editor_backend;
 mod keybindings;
 mod ocr_proofreader;
 // `pub(crate)` so the `dialogs` module can resolve dictionary

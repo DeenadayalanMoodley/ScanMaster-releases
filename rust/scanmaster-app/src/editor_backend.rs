@@ -1,0 +1,139 @@
+//! Phase D scaffolding: trait boundary that lets callers work with an
+//! editor implementation without knowing whether it is backed by the
+//! native RichEdit control (`richedit_bridge::RichEditBridge`) or by
+//! the Qt6 shim (`scanmaster_qt_host::Editor` behind a patched
+//! `qwindows.dll`).
+//!
+//! The trait is deliberately a SUBSET of `RichEditBridge`'s ~60-method
+//! surface - the core operations every editor call site touches. The
+//! long tail of specialised RichEdit-TOM methods (table insertion,
+//! IME language codes, TOM-level list constants, etc.) stays on the
+//! concrete `RichEditBridge` for now and gets migrated per-call-site.
+//!
+//! No production code paths reach this yet; toggling the `qt-editor`
+//! Cargo feature is what would wire it up. The build is expected to
+//! stay identical without the feature.
+
+use std::ffi::c_void;
+
+/// A minimal cross-backend selection state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionRange {
+    pub start: i32,
+    pub end: i32,
+}
+
+/// The trait every editor backend implements. Additive - grow it
+/// as concrete migration passes need more methods, don't try to
+/// mirror the entire RichEdit surface up front.
+pub trait EditorBackend {
+    /// Native HWND of the editor's text-input widget. Used for
+    /// focus routing, WM_GETOBJECT interception, and geometry.
+    fn hwnd(&self) -> *mut c_void;
+
+    /// Set the editor's contents from plain text.
+    fn set_plain_text(&self, text: &str);
+
+    /// Read the editor's plain text.
+    fn plain_text(&self) -> String;
+
+    /// Move/resize the widget within its parent HWND.
+    fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32);
+
+    // ---- selection & editing ---------------------------------------
+    // Not implemented on the Qt path yet - real work happens when the
+    // first call site is migrated. Keeps the trait small until then.
+    //
+    // fn selection(&self) -> SelectionRange;
+    // fn set_selection(&self, range: SelectionRange);
+    // fn insert_at_caret(&self, text: &str);
+    // fn replace_range(&self, range: SelectionRange, text: &str);
+    //
+    // ---- formatting (per-selection) --------------------------------
+    // fn set_bold(&self, on: bool);
+    // fn set_italic(&self, on: bool);
+    // fn set_underline(&self, on: bool);
+    // fn set_heading_level(&self, level: i32);
+    // fn set_paragraph_style_name(&self, name: &str);
+    //
+    // etc. See RichEditBridge for the full menu; add per-caller as
+    // sites are migrated.
+}
+
+/// Qt6-backed editor implementation. Wraps `scanmaster_qt_host::Editor`.
+///
+/// Alive only when the `qt-editor` Cargo feature is enabled - the
+/// module itself compiles unconditionally so the trait is always
+/// available, but the concrete Qt binding drops out when the feature
+/// is off (RichEdit stays the only backend in that build).
+#[cfg(feature = "qt-editor")]
+pub struct QtEditor {
+    inner: scanmaster_qt_host::Editor,
+}
+
+#[cfg(feature = "qt-editor")]
+impl QtEditor {
+    pub fn new(inner: scanmaster_qt_host::Editor) -> Self {
+        Self { inner }
+    }
+    pub fn inner(&self) -> &scanmaster_qt_host::Editor { &self.inner }
+}
+
+#[cfg(feature = "qt-editor")]
+impl EditorBackend for QtEditor {
+    fn hwnd(&self) -> *mut c_void {
+        self.inner.hwnd()
+    }
+
+    fn set_plain_text(&self, text: &str) {
+        // RichEditBridge silently ignores COM failures too; keep the
+        // signature infallible for now.
+        let _ = self.inner.set_plain_text(text);
+    }
+
+    fn plain_text(&self) -> String {
+        self.inner.plain_text()
+    }
+
+    fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) {
+        let _ = self.inner.set_geometry(x, y, w, h);
+    }
+}
+
+// -------- RichEdit adapter ----------------------------------------
+// Wraps the existing bridge so the same trait can be used against it.
+// Kept in a submodule to avoid pulling RichEdit's ~3.2K-line module
+// into every downstream that only uses the trait.
+pub mod richedit_adapter {
+    use super::EditorBackend;
+    use crate::richedit_bridge::RichEditBridge;
+    use std::ffi::c_void;
+    use std::sync::Arc;
+
+    pub struct RichEditAdapter(pub Arc<RichEditBridge>);
+
+    impl EditorBackend for RichEditAdapter {
+        fn hwnd(&self) -> *mut c_void {
+            self.0.hwnd().0 as *mut c_void
+        }
+
+        fn set_plain_text(&self, text: &str) {
+            // RichEdit takes text via replace_range against the whole
+            // document; keep this a thin call and add richer variants
+            // only when a caller needs them.
+            let len = self.0.get_document_length();
+            self.0.replace_range(0, len, text);
+        }
+
+        fn plain_text(&self) -> String {
+            let len = self.0.get_document_length();
+            self.0.get_text_range(0, len)
+        }
+
+        fn set_geometry(&self, _x: i32, _y: i32, _w: i32, _h: i32) {
+            // RichEdit geometry today is driven by the parent host's
+            // layout code via SetWindowPos; not funneled through the
+            // bridge. Left as a no-op until a caller needs it.
+        }
+    }
+}

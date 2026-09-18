@@ -1,0 +1,7 @@
+# CMake build directories under the Qt shim / qwindows patch trees.
+build/
+
+# Local dev caches
+*.pdb
+*.ilk
+*.exp

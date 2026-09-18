@@ -4,6 +4,7 @@ members = [
     "scanmaster-app",
     "scanmaster-core",
     "scanmaster-launcher",
+    "scanmaster-qt-host",
     "scanmaster-updatehelper",
 ]
 

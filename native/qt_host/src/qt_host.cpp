@@ -1,0 +1,283 @@
+#include "qt_host.h"
+
+#include <QAbstractNativeEventFilter>
+#include <QApplication>
+#include <QCoreApplication>
+#include <QString>
+#include <QVector>
+#include <QWidget>
+#include <QWindow>
+
+#include <cstring>
+#include <mutex>
+
+#ifdef _WIN32
+#  include <windows.h>
+#endif
+
+namespace {
+
+std::once_flag g_qapp_flag;
+QApplication* g_qapp = nullptr;
+int g_qapp_argc = 0;
+char* g_qapp_argv_storage[1] = { const_cast<char*>("scanmaster") };
+
+// Every SmqhEditor that has installed a UIA filter registers itself
+// here so the single QAbstractNativeEventFilter can route
+// WM_GETOBJECT to the right callback based on the target HWND.
+QVector<SmqhEditor*>& uiaEditors()
+{
+    static QVector<SmqhEditor*> vec;
+    return vec;
+}
+
+class SmqhUiaEventFilter : public QAbstractNativeEventFilter {
+public:
+    bool nativeEventFilter(const QByteArray& eventType, void* message,
+                           qintptr* result) override
+    {
+#ifdef _WIN32
+        if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG") {
+            return false;
+        }
+        MSG* msg = static_cast<MSG*>(message);
+        if (!msg || msg->message != WM_GETOBJECT) return false;
+
+        // Log every WM_GETOBJECT so we can see whether NVDA even
+        // queries the widget and what OBJID it asks for.
+        char buf[160];
+        _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+            "[smqh_uia] WM_GETOBJECT hwnd=0x%p objid=%lld wparam=0x%llX\n",
+            (void*)msg->hwnd,
+            static_cast<long long>(static_cast<intptr_t>(msg->lParam)),
+            static_cast<unsigned long long>(static_cast<uintptr_t>(msg->wParam)));
+        OutputDebugStringA(buf);
+        fputs(buf, stderr);
+        fflush(stderr);
+
+        for (SmqhEditor* ed : uiaEditors()) {
+            if (!ed || !ed->uiaCallback()) continue;
+            bool owns = ed->ownsHwnd(msg->hwnd);
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                "[smqh_uia]   editor=%p owns=%d\n", (void*)ed, owns ? 1 : 0);
+            fputs(buf, stderr); fflush(stderr);
+            if (!owns) continue;
+            intptr_t lres = 0;
+            int consumed = ed->uiaCallback()(
+                reinterpret_cast<void*>(msg->hwnd),
+                static_cast<uintptr_t>(msg->wParam),
+                static_cast<intptr_t>(msg->lParam),
+                &lres,
+                ed->uiaCallbackUser());
+            _snprintf_s(buf, sizeof(buf), _TRUNCATE,
+                "[smqh_uia]   cb consumed=%d lres=%lld\n",
+                consumed, static_cast<long long>(lres));
+            fputs(buf, stderr); fflush(stderr);
+            if (consumed) {
+                if (result) *result = static_cast<qintptr>(lres);
+                return true;
+            }
+        }
+#else
+        (void)eventType; (void)message; (void)result;
+#endif
+        return false;
+    }
+};
+
+SmqhUiaEventFilter* g_uia_filter = nullptr;
+
+void ensureUiaFilterInstalled()
+{
+    if (!g_uia_filter) {
+        g_uia_filter = new SmqhUiaEventFilter();
+        if (auto* app = QCoreApplication::instance()) {
+            app->installNativeEventFilter(g_uia_filter);
+        }
+    }
+}
+
+void ensureQApplication()
+{
+    std::call_once(g_qapp_flag, []() {
+        if (!QCoreApplication::instance()) {
+            // A running QApplication is required before any QWidget.
+            // We intentionally do not call ->exec(); host pumps events
+            // via smqh_pump_events().
+            g_qapp_argc = 1;
+            g_qapp = new QApplication(g_qapp_argc, g_qapp_argv_storage);
+        }
+    });
+}
+
+} // namespace
+
+SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
+{
+    ensureQApplication();
+
+    m_edit = new QTextEdit();
+    m_edit->setAcceptRichText(true);
+    m_edit->setReadOnly(false);
+
+    // Force Qt to realise the widget's native HWND so we can reparent
+    // it. We use WS_CHILD-style SetParent (rather than
+    // QWindow::setParent(foreign)) because the foreign-parent path in
+    // Qt 6.11 makes the widget non-interactive when the host window is
+    // not itself a QWindow. SetParent + WS_CHILD keeps Qt's wndproc
+    // owning the child, which is what routes keyboard input.
+    m_edit->winId();
+    m_qwindow = m_edit->windowHandle();
+    if (m_qwindow && parentHwnd) {
+#ifdef _WIN32
+        HWND child = reinterpret_cast<HWND>(m_qwindow->winId());
+        HWND parent = reinterpret_cast<HWND>(parentHwnd);
+        LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
+        style &= ~(WS_POPUP | WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME
+                   | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU);
+        style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+        SetWindowLongPtrW(child, GWL_STYLE, style);
+        SetWindowLongPtrW(child, GWL_EXSTYLE,
+            GetWindowLongPtrW(child, GWL_EXSTYLE) & ~(WS_EX_APPWINDOW | WS_EX_TOOLWINDOW));
+        SetParent(child, parent);
+        SetWindowPos(child, nullptr, x, y, w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+#endif
+    }
+    m_edit->show();
+    m_edit->setFocus(Qt::OtherFocusReason);
+
+    QObject::connect(m_edit.data(), &QTextEdit::textChanged,
+                     this, &SmqhEditor::onTextChanged);
+    QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
+                     this, &SmqhEditor::onSelectionChanged);
+}
+
+SmqhEditor::~SmqhEditor()
+{
+    uiaEditors().removeAll(this);
+    if (m_edit) {
+        m_edit->deleteLater();
+    }
+}
+
+void SmqhEditor::installUiaFilter(smqh_wm_getobject_cb_t cb, void* user_data)
+{
+    m_uia_cb = cb;
+    m_uia_cb_user = user_data;
+    if (cb) {
+        ensureUiaFilterInstalled();
+        if (!uiaEditors().contains(this)) {
+            uiaEditors().append(this);
+        }
+    } else {
+        uiaEditors().removeAll(this);
+    }
+}
+
+bool SmqhEditor::ownsHwnd(void* hwnd) const
+{
+#ifdef _WIN32
+    if (!hwnd || !m_qwindow) return false;
+    HWND target = reinterpret_cast<HWND>(hwnd);
+    HWND ours = reinterpret_cast<HWND>(m_qwindow->winId());
+    if (target == ours) return true;
+    // WM_GETOBJECT may arrive on a child HWND (Qt's viewport) - walk
+    // up the parent chain and match against our widget's HWND.
+    HWND cur = target;
+    for (int i = 0; i < 8 && cur; ++i) {
+        HWND parent = GetAncestor(cur, GA_PARENT);
+        if (parent == ours) return true;
+        if (!parent || parent == cur) break;
+        cur = parent;
+    }
+    return false;
+#else
+    (void)hwnd;
+    return false;
+#endif
+}
+
+void* SmqhEditor::hwnd() const
+{
+    if (!m_qwindow) return nullptr;
+    return reinterpret_cast<void*>(m_qwindow->winId());
+}
+
+void SmqhEditor::setPlainText(const wchar_t* text)
+{
+    if (!m_edit) return;
+    m_edit->setPlainText(QString::fromWCharArray(text ? text : L""));
+}
+
+void SmqhEditor::insertHtml(const wchar_t* html)
+{
+    if (!m_edit) return;
+    m_edit->setHtml(QString::fromWCharArray(html ? html : L""));
+}
+
+int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const
+{
+    if (!m_edit) return 0;
+    const QString s = m_edit->toPlainText();
+    const int needed = s.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    s.toWCharArray(buffer);
+    buffer[to_copy] = L'\0';
+    return to_copy;
+}
+
+void SmqhEditor::setGeometry(int x, int y, int w, int h)
+{
+    if (!m_edit) return;
+#ifdef _WIN32
+    if (m_qwindow) {
+        HWND hwnd = reinterpret_cast<HWND>(m_qwindow->winId());
+        MoveWindow(hwnd, x, y, w, h, TRUE);
+    }
+#endif
+    m_edit->resize(w, h);
+}
+
+void SmqhEditor::setEventCallback(smqh_event_cb_t cb, void* user_data)
+{
+    m_cb = cb;
+    m_cb_user = user_data;
+}
+
+smqh_editor_t* SmqhEditor::handle()
+{
+    // We store the handle inline; the host frees it via smqh_editor_destroy.
+    // The struct's lifetime is tied to `this`.
+    static thread_local smqh_editor_t placeholder{};
+    (void)placeholder;
+    return reinterpret_cast<smqh_editor_t*>(this);
+}
+
+void SmqhEditor::onTextChanged()      { emitEvent(SMQH_EVT_TEXT_CHANGED); }
+void SmqhEditor::onSelectionChanged() { emitEvent(SMQH_EVT_SELECTION_CHANGED); }
+
+void SmqhEditor::emitEvent(smqh_event_kind_t kind)
+{
+    if (m_cb) {
+        m_cb(reinterpret_cast<smqh_editor_t*>(this), kind, m_cb_user);
+    }
+}
+
+// ---- QApplication accessor for the C ABI layer ----
+extern "C" {
+
+void smqh_internal_ensure_qapp()
+{
+    ensureQApplication();
+}
+
+void smqh_internal_pump()
+{
+    if (auto* app = QCoreApplication::instance()) {
+        app->processEvents(QEventLoop::AllEvents);
+    }
+}
+
+} // extern "C"
