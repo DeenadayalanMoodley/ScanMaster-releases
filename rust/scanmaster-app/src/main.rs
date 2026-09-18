@@ -593,7 +593,7 @@ pub(crate) fn active_bridge() -> Option<Arc<richedit_bridge::RichEditBridge>> {
     TABS.with(|tabs| {
         tabs.borrow()
             .get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
-            .map(|tab| tab.bridge.clone())
+            .and_then(|tab| tab.richedit_bridge().cloned())
     })
 }
 
@@ -647,7 +647,7 @@ fn with_active_tab_mut<R>(f: impl FnOnce(&mut document_tab::DocumentTab) -> R) -
 /// to save, or the user chose Yes/No), `false` if the caller should abort
 /// (Cancel, or Yes followed by a save that didn't actually complete).
 fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool {
-    let Some(bridge) = TABS.with(|cell| cell.borrow().get(tab_index).map(|t| t.bridge.clone())) else {
+    let Some(bridge) = TABS.with(|cell| cell.borrow().get(tab_index).and_then(|t| t.richedit_bridge().cloned())) else {
         return true;
     };
     if !RichEditAdapter(bridge.clone()).is_dirty() {
@@ -3276,7 +3276,7 @@ fn do_close_tab(hwnd: HWND) {
     // there would keep the bridge (and its RICHEDIT50W window) alive
     // forever, `RichEditBridge::drop`/`DestroyWindow` never actually
     // firing despite `TABS.remove` below.
-    let closing_hwnd = TABS.with(|cell| cell.borrow().get(index).map(|t| t.bridge.hwnd().0 as isize));
+    let closing_hwnd = TABS.with(|cell| cell.borrow().get(index).and_then(|t| t.richedit_bridge().map(|b| b.hwnd().0 as isize)));
     if let Some(closing_hwnd) = closing_hwnd {
         RICHEDIT_BY_HWND.with(|cell| { cell.borrow_mut().remove(&closing_hwnd); });
     }
@@ -3516,8 +3516,8 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
     let (old_bridge, new_bridge) = TABS.with(|cell| {
         let tabs = cell.borrow();
         (
-            tabs.get(old_index).map(|t| t.bridge.clone()),
-            tabs.get(new_index).map(|t| t.bridge.clone()),
+            tabs.get(old_index).and_then(|t| t.richedit_bridge().cloned()),
+            tabs.get(new_index).and_then(|t| t.richedit_bridge().cloned()),
         )
     });
     if old_index != new_index {

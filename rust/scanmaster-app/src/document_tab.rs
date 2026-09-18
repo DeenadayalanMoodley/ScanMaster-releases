@@ -13,6 +13,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::editor_backend::EditorHandle;
 use crate::richedit_bridge::RichEditBridge;
 
 /// A document annotation, anchored to a caret position - real Rust port of
@@ -43,11 +44,15 @@ pub(crate) struct Comment {
     pub(crate) resolved: bool,
 }
 
-#[allow(dead_code)] // fields other than `bridge`/`tab_label` are unused until Stage 5 migrates their call sites - see module doc comment
+#[allow(dead_code)] // fields other than `handle`/`tab_label` are unused until Stage 5 migrates their call sites - see module doc comment
 pub(crate) struct DocumentTab {
-    /// Owns this tab's live RICHEDIT50W control and TOM bridge - the one
-    /// thing every stage of the plan needs from day one.
-    pub(crate) bridge: Arc<RichEditBridge>,
+    /// Owns this tab's live editor - a RichEdit bridge today, a Qt
+    /// editor once Phase F flips the constructor. Reach into it via
+    /// `editor()` for trait methods (works for both variants) or via
+    /// `richedit_bridge()` for the raw Arc when a RichEdit-only path
+    /// genuinely needs it (subclass installation, HWND lookup, TSF
+    /// pause). See `EditorHandle`'s own doc comment.
+    pub(crate) handle: EditorHandle,
     /// Replaces the old single `CURRENT_DOCUMENT` slot once Stage 5 migrates
     /// its call sites. Unused (`None`) before then.
     pub(crate) document: Option<scanmaster_core::Document>,
@@ -82,10 +87,19 @@ pub(crate) struct DocumentTab {
 
 impl DocumentTab {
     /// Wrap an already-created bridge into a tab. Used both by Stage 1's
-    /// startup tab and Stage 2's `open_new_tab` helper.
+    /// startup tab and Stage 2's `open_new_tab` helper. Kept for
+    /// callers still built around the RichEdit Arc; internally builds
+    /// an EditorHandle::RichEdit for the new storage.
     pub(crate) fn new(bridge: Arc<RichEditBridge>, tab_label: String) -> Self {
+        Self::from_handle(EditorHandle::RichEdit(bridge), tab_label)
+    }
+
+    /// Same as `new` but starts from an already-built EditorHandle.
+    /// The Qt path (Phase F) constructs the handle via
+    /// `editor_backend::create_qt_editor` and calls this directly.
+    pub(crate) fn from_handle(handle: EditorHandle, tab_label: String) -> Self {
         Self {
-            bridge,
+            handle,
             document: None,
             file_path: None,
             bookmarks: Vec::new(),
@@ -97,13 +111,17 @@ impl DocumentTab {
         }
     }
 
-    /// Return an owned trait-object wrapper over this tab's editor.
-    /// Callers use this whenever they'd otherwise write
-    /// `RichEditAdapter(tab.bridge.clone())` to reach a trait method -
-    /// centralising the wrapper here means the eventual Phase F tab
-    /// storage change (Arc<dyn EditorBackend> or an EditorHandle enum)
-    /// only touches this one function.
-    pub(crate) fn editor(&self) -> crate::editor_backend::richedit_adapter::RichEditAdapter {
-        crate::editor_backend::richedit_adapter::RichEditAdapter(self.bridge.clone())
+    /// Return a trait-object view of this tab's editor. Works for
+    /// both variants; hand it straight to any `&dyn EditorBackend`
+    /// call site.
+    pub(crate) fn editor(&self) -> Box<dyn crate::editor_backend::EditorBackend + '_> {
+        self.handle.as_backend()
+    }
+
+    /// Return the raw RichEdit Arc if this tab holds a RichEdit
+    /// editor; None on Qt. RichEdit-only paths (subclass install,
+    /// RICHEDIT_BY_HWND wiring, `set_ctf_paused`) call this.
+    pub(crate) fn richedit_bridge(&self) -> Option<&Arc<RichEditBridge>> {
+        self.handle.as_richedit()
     }
 }

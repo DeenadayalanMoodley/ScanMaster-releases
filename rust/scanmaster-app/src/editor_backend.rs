@@ -31,6 +31,116 @@ pub enum BackendKind {
     Qt,
 }
 
+/// The concrete editor instance a `DocumentTab` owns. Variants are
+/// feature-gated so a default (RichEdit-only) build never pays for the
+/// Qt Arc type parameter.
+///
+/// Callers reach into it via two accessors:
+/// - `as_backend()` for anything the EditorBackend trait covers;
+///   works uniformly for both variants.
+/// - `as_richedit()` when a caller genuinely needs the raw
+///   `Arc<RichEditBridge>` (subclass installation, RICHEDIT_BY_HWND
+///   map, TSF pause during tab switch); returns None on Qt.
+pub enum EditorHandle {
+    RichEdit(std::sync::Arc<crate::richedit_bridge::RichEditBridge>),
+    #[cfg(feature = "qt-editor")]
+    Qt(std::sync::Arc<QtEditor>),
+}
+
+impl EditorHandle {
+    /// Return a trait-object view. The returned box is short-lived -
+    /// hand it straight to whatever wants `&dyn EditorBackend`.
+    pub fn as_backend(&self) -> Box<dyn EditorBackend + '_> {
+        match self {
+            EditorHandle::RichEdit(bridge) => Box::new(
+                richedit_adapter::RichEditAdapter(bridge.clone()),
+            ),
+            #[cfg(feature = "qt-editor")]
+            EditorHandle::Qt(editor) => Box::new(QtEditorRef(editor.clone())),
+        }
+    }
+
+    /// Return the raw RichEdit Arc if this handle IS RichEdit; None
+    /// on Qt. Used by RichEdit-specific escape hatches only.
+    pub fn as_richedit(&self) -> Option<&std::sync::Arc<crate::richedit_bridge::RichEditBridge>> {
+        match self {
+            EditorHandle::RichEdit(b) => Some(b),
+            #[cfg(feature = "qt-editor")]
+            EditorHandle::Qt(_) => None,
+        }
+    }
+}
+
+/// Trait forwarder for `Arc<QtEditor>` - lets `EditorHandle::Qt`
+/// return a Box<dyn EditorBackend> without an extra wrapper struct
+/// at every call site. Only compiled with the qt-editor feature.
+#[cfg(feature = "qt-editor")]
+pub struct QtEditorRef(pub std::sync::Arc<QtEditor>);
+
+#[cfg(feature = "qt-editor")]
+impl EditorBackend for QtEditorRef {
+    fn hwnd(&self) -> *mut c_void { self.0.hwnd() }
+    fn set_plain_text(&self, text: &str) { self.0.set_plain_text(text) }
+    fn plain_text(&self) -> String { self.0.plain_text() }
+    fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) { self.0.set_geometry(x, y, w, h) }
+    fn selection(&self) -> SelectionRange { self.0.selection() }
+    fn set_selection(&self, range: SelectionRange) { self.0.set_selection(range) }
+    fn document_length(&self) -> i32 { self.0.document_length() }
+    fn text_range(&self, range: SelectionRange) -> String { self.0.text_range(range) }
+    fn insert_at_caret(&self, text: &str) { self.0.insert_at_caret(text) }
+    fn replace_range(&self, range: SelectionRange, text: &str) { self.0.replace_range(range, text) }
+    fn set_bold(&self, on: bool) { self.0.set_bold(on) }
+    fn set_italic(&self, on: bool) { self.0.set_italic(on) }
+    fn set_underline(&self, on: bool) { self.0.set_underline(on) }
+    fn set_superscript(&self, on: bool) { self.0.set_superscript(on) }
+    fn set_subscript(&self, on: bool) { self.0.set_subscript(on) }
+    fn set_strikethrough(&self, on: bool) { self.0.set_strikethrough(on) }
+    fn bilu_formatting(&self) -> BiluFormatting { self.0.bilu_formatting() }
+    fn super_sub_strike(&self) -> SuperSubStrike { self.0.super_sub_strike() }
+    fn set_font_family(&self, family: &str) { self.0.set_font_family(family) }
+    fn set_font_size(&self, points: f64) { self.0.set_font_size(points) }
+    fn font_family(&self) -> String { self.0.font_family() }
+    fn font_size(&self) -> f64 { self.0.font_size() }
+    fn set_alignment(&self, alignment: &str) { self.0.set_alignment(alignment) }
+    fn alignment(&self) -> String { self.0.alignment() }
+    fn set_foreground_color(&self, rgb: i32) { self.0.set_foreground_color(rgb) }
+    fn set_highlight_color(&self, rgb: Option<i32>) { self.0.set_highlight_color(rgb) }
+    fn foreground_color(&self) -> i32 { self.0.foreground_color() }
+    fn highlight_color(&self) -> Option<i32> { self.0.highlight_color() }
+    fn set_heading_level(&self, level: i32) { self.0.set_heading_level(level) }
+    fn focus(&self) { self.0.focus() }
+    fn is_dirty(&self) -> bool { self.0.is_dirty() }
+    fn mark_dirty(&self) { self.0.mark_dirty() }
+    fn mark_clean(&self) { self.0.mark_clean() }
+    fn set_read_only(&self, on: bool) { self.0.set_read_only(on) }
+    fn is_read_only(&self) -> bool { self.0.is_read_only() }
+    fn selected_text(&self) -> String { self.0.selected_text() }
+    fn set_zoom_percent(&self, percent: i32) { self.0.set_zoom_percent(percent) }
+    fn set_background_color(&self, rgb: Option<i32>) { self.0.set_background_color(rgb) }
+    fn set_whole_document_font_and_color(&self, family: &str, points: Option<f64>, fore_rgb: Option<i32>) {
+        self.0.set_whole_document_font_and_color(family, points, fore_rgb)
+    }
+    fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.paragraph_style_ranges() }
+    fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>, width: Option<i32>, height: Option<i32>) {
+        self.0.insert_image_at_caret(bytes, alt_text, width, height)
+    }
+    fn image_at(&self, position: i32) -> Option<ImageAt> { self.0.image_at(position) }
+    fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
+    fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
+    fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
+    fn set_left_indent_twips(&self, twips: i32) { self.0.set_left_indent_twips(twips) }
+    fn set_space_before_twips(&self, twips: i32) { self.0.set_space_before_twips(twips) }
+    fn set_space_after_twips(&self, twips: i32) { self.0.set_space_after_twips(twips) }
+    fn undo(&self) { self.0.undo() }
+    fn redo(&self) { self.0.redo() }
+    fn cut(&self) { self.0.cut() }
+    fn copy(&self) { self.0.copy() }
+    fn paste(&self) { self.0.paste() }
+    fn select_all(&self) { self.0.select_all() }
+    fn can_undo(&self) -> bool { self.0.can_undo() }
+    fn can_redo(&self) -> bool { self.0.can_redo() }
+}
+
 /// Reads the `SCANMASTER_EDITOR` env var once and caches the result.
 /// Values: "richedit" (default), "qt". Unknown or empty falls back to
 /// RichEdit with a stderr note. This is process-lifetime because
