@@ -5614,20 +5614,24 @@ fn do_insert_object(hwnd: HWND) {
                 }
             }
         }
-        dialogs::insert_object::InsertObjectChoice::Special(tag) => match tag.as_str() {
-            "hr" => bridge.insert_text_at_caret(&format!("\r{}\r", "\u{2500}".repeat(40))),
-            // Matches the existing `do_insert_datetime`'s own real
-            // `chrono::Local::now()` formatting rather than duplicating a
-            // second date/time formatter.
-            "datetime" => bridge.insert_text_at_caret(&chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
-            "pagenum" => bridge.insert_text_at_caret("[Page #]"),
-            "filename" => {
-                let name = with_active_tab(|t| t.file_path.clone()).flatten()
-                    .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
-                    .unwrap_or_else(|| "(untitled)".to_string());
-                bridge.insert_text_at_caret(&name);
+        dialogs::insert_object::InsertObjectChoice::Special(tag) => {
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            let backend = RichEditAdapter(bridge.clone());
+            match tag.as_str() {
+                "hr" => backend.insert_at_caret(&format!("\r{}\r", "\u{2500}".repeat(40))),
+                // Matches the existing `do_insert_datetime`'s own real
+                // `chrono::Local::now()` formatting rather than duplicating a
+                // second date/time formatter.
+                "datetime" => backend.insert_at_caret(&chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
+                "pagenum" => backend.insert_at_caret("[Page #]"),
+                "filename" => {
+                    let name = with_active_tab(|t| t.file_path.clone()).flatten()
+                        .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
+                        .unwrap_or_else(|| "(untitled)".to_string());
+                    backend.insert_at_caret(&name);
+                }
+                _ => {}
             }
-            _ => {}
         },
     }
 }
