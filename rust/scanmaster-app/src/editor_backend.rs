@@ -399,6 +399,46 @@ impl QtEditor {
     pub fn inner(&self) -> &scanmaster_qt_host::Editor { &self.inner }
 }
 
+/// Process-wide QtHost handle - the shim DLL is loaded exactly once
+/// and shared across every QtEditor. Returns None when the shim can
+/// not be loaded (missing DLL, bad build); the tab factory falls back
+/// to RichEdit in that case rather than crash-early. Only compiled
+/// with the qt-editor feature.
+#[cfg(feature = "qt-editor")]
+pub fn qt_host() -> Option<&'static scanmaster_qt_host::QtHost> {
+    use std::sync::OnceLock;
+    static HOST: OnceLock<Option<scanmaster_qt_host::QtHost>> = OnceLock::new();
+    HOST.get_or_init(|| match scanmaster_qt_host::QtHost::load_default() {
+        Ok(h) => Some(h),
+        Err(e) => {
+            eprintln!("[scanmaster-app] qt_host: shim load failed ({e}); Qt backend disabled");
+            None
+        }
+    }).as_ref()
+}
+
+/// Create a Qt6-backed editor as a child of `parent_hwnd`. Mirrors
+/// `RichEditBridge::create` in shape and role. Returns None when the
+/// shim isn't loadable OR when the underlying `create_editor` call
+/// fails; the tab factory falls back to RichEdit in either case.
+///
+/// # Safety
+/// `parent_hwnd` must be a valid HWND owned by the calling thread.
+#[cfg(feature = "qt-editor")]
+pub unsafe fn create_qt_editor(
+    parent_hwnd: *mut c_void,
+    x: i32, y: i32, w: i32, h: i32,
+) -> Option<QtEditor> {
+    let host = qt_host()?;
+    match host.create_editor(parent_hwnd, x, y, w, h) {
+        Ok(inner) => Some(QtEditor::new(inner)),
+        Err(e) => {
+            eprintln!("[scanmaster-app] create_qt_editor: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(feature = "qt-editor")]
 impl EditorBackend for QtEditor {
     fn hwnd(&self) -> *mut c_void {
