@@ -297,6 +297,47 @@ void SmqhEditor::setUnderline(bool on)
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
+// Sample bold/italic/underline across the selection. Returns -1 for
+// any attribute whose value changes across the range (Qt has no
+// "tri-state" primitive; we walk char-by-char). A collapsed caret
+// reports the currentCharFormat directly.
+void SmqhEditor::getBiluFormatting(int* bold, int* italic, int* underline) const
+{
+    if (bold)      *bold      = -1;
+    if (italic)    *italic    = -1;
+    if (underline) *underline = -1;
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    if (!c.hasSelection()) {
+        const QTextCharFormat f = m_edit->currentCharFormat();
+        if (bold)      *bold      = (f.fontWeight() >= QFont::Bold) ? 1 : 0;
+        if (italic)    *italic    = f.fontItalic() ? 1 : 0;
+        if (underline) *underline = f.fontUnderline() ? 1 : 0;
+        return;
+    }
+    const int start = c.selectionStart();
+    const int end   = c.selectionEnd();
+    QTextCursor probe(m_edit->document());
+    probe.setPosition(start + 1);
+    int b = -1, i = -1, u = -1;
+    bool first = true;
+    for (int pos = start; pos < end; ++pos) {
+        probe.setPosition(pos + 1);
+        const QTextCharFormat f = probe.charFormat();
+        const int bb = (f.fontWeight() >= QFont::Bold) ? 1 : 0;
+        const int ii = f.fontItalic() ? 1 : 0;
+        const int uu = f.fontUnderline() ? 1 : 0;
+        if (first) { b = bb; i = ii; u = uu; first = false; continue; }
+        if (b != bb) b = -1;
+        if (i != ii) i = -1;
+        if (u != uu) u = -1;
+        if (b == -1 && i == -1 && u == -1) break;
+    }
+    if (bold)      *bold      = b;
+    if (italic)    *italic    = i;
+    if (underline) *underline = u;
+}
+
 void SmqhEditor::setHeadingLevel(int level)
 {
     if (!m_edit) return;

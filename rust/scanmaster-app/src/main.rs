@@ -6614,19 +6614,38 @@ enum FormatToggle {
 /// matching `EditingCommands.ToggleBold` etc. in the C# XAML - NOT just an
 /// always-`set_selection_bold(true)` call, which would only ever turn
 /// formatting on, never off.
+///
+/// Phase D migration: Bold/Italic/Underline now route through the
+/// `EditorBackend` trait so the same helper can drive either the
+/// RichEdit bridge or the future Qt6 backend. Superscript/Subscript
+/// stay on the RichEdit bridge until their EditorBackend equivalents
+/// land (Qt6 QTextCharFormat exposes them via VerticalAlignment).
 fn toggle_format(which: FormatToggle) {
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] Format toggle ignored - RichEdit bridge not ready yet");
         return;
     };
-    let fmt = bridge.get_selection_formatting();
     match which {
-        FormatToggle::Bold => bridge.set_selection_bold(!fmt.bold.unwrap_or(false)),
-        FormatToggle::Italic => bridge.set_selection_italic(!fmt.italic.unwrap_or(false)),
-        FormatToggle::Underline => bridge.set_selection_underline(!fmt.underline.unwrap_or(false)),
-        FormatToggle::Superscript => bridge.set_selection_superscript(!fmt.superscript.unwrap_or(false)),
-        FormatToggle::Subscript => bridge.set_selection_subscript(!fmt.subscript.unwrap_or(false)),
+        FormatToggle::Bold | FormatToggle::Italic | FormatToggle::Underline => {
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            let backend = RichEditAdapter(bridge.clone());
+            let f = backend.bilu_formatting();
+            match which {
+                FormatToggle::Bold => backend.set_bold(!f.bold.unwrap_or(false)),
+                FormatToggle::Italic => backend.set_italic(!f.italic.unwrap_or(false)),
+                FormatToggle::Underline => backend.set_underline(!f.underline.unwrap_or(false)),
+                _ => unreachable!(),
+            }
+        }
+        FormatToggle::Superscript => {
+            let fmt = bridge.get_selection_formatting();
+            bridge.set_selection_superscript(!fmt.superscript.unwrap_or(false));
+        }
+        FormatToggle::Subscript => {
+            let fmt = bridge.get_selection_formatting();
+            bridge.set_selection_subscript(!fmt.subscript.unwrap_or(false));
+        }
     }
     println!("[scanmaster-app] Format toggle applied");
 }

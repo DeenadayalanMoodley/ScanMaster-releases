@@ -141,6 +141,19 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_bilu_formatting(
+    smqh_editor_t* editor,
+    int32_t* out_bold, int32_t* out_italic, int32_t* out_underline)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    int b = -1, i = -1, u = -1;
+    reinterpret_cast<SmqhEditor*>(editor)->getBiluFormatting(&b, &i, &u);
+    if (out_bold)      *out_bold      = b;
+    if (out_italic)    *out_italic    = i;
+    if (out_underline) *out_underline = u;
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
     smqh_editor_t* editor, smqh_wm_getobject_cb_t cb, void* user_data)
 {

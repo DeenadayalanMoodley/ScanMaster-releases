@@ -23,6 +23,16 @@ pub struct SelectionRange {
     pub end: i32,
 }
 
+/// Tri-state Bold / Italic / Underline read back from the selection.
+/// `None` means the selection contains a mix of that attribute's
+/// values (matches RichEditBridge's `SelectionFormatting` semantics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BiluFormatting {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+}
+
 /// The trait every editor backend implements. Additive - grow it
 /// as concrete migration passes need more methods, don't try to
 /// mirror the entire RichEdit surface up front.
@@ -51,6 +61,7 @@ pub trait EditorBackend {
     fn set_bold(&self, on: bool);
     fn set_italic(&self, on: bool);
     fn set_underline(&self, on: bool);
+    fn bilu_formatting(&self) -> BiluFormatting;
 
     // ---- paragraph-level structure ----
     fn set_heading_level(&self, level: i32);
@@ -112,6 +123,10 @@ impl EditorBackend for QtEditor {
     fn set_bold(&self, on: bool)      { self.inner.set_bold(on); }
     fn set_italic(&self, on: bool)    { self.inner.set_italic(on); }
     fn set_underline(&self, on: bool) { self.inner.set_underline(on); }
+    fn bilu_formatting(&self) -> BiluFormatting {
+        let (b, i, u) = self.inner.bilu_formatting();
+        BiluFormatting { bold: b, italic: i, underline: u }
+    }
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 }
 
@@ -120,7 +135,7 @@ impl EditorBackend for QtEditor {
 // Kept in a submodule to avoid pulling RichEdit's ~3.2K-line module
 // into every downstream that only uses the trait.
 pub mod richedit_adapter {
-    use super::{EditorBackend, SelectionRange};
+    use super::{BiluFormatting, EditorBackend, SelectionRange};
     use crate::richedit_bridge::RichEditBridge;
     use std::ffi::c_void;
     use std::sync::Arc;
@@ -157,6 +172,14 @@ pub mod richedit_adapter {
         fn set_bold(&self, on: bool)      { self.0.set_selection_bold(on); }
         fn set_italic(&self, on: bool)    { self.0.set_selection_italic(on); }
         fn set_underline(&self, on: bool) { self.0.set_selection_underline(on); }
+        fn bilu_formatting(&self) -> BiluFormatting {
+            let f = self.0.get_selection_formatting();
+            BiluFormatting {
+                bold: f.bold,
+                italic: f.italic,
+                underline: f.underline,
+            }
+        }
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
     }
 }

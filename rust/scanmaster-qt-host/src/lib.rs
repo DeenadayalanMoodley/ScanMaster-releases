@@ -75,6 +75,7 @@ type FnInsertCaret  = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> 
 type FnReplaceRange = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, *const u16) -> c_int;
 type FnBoolFmt      = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnHeadingLevel = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
+type FnGetBilu      = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
 
 type FnDestroy = unsafe extern "system" fn(*mut SmqhEditor);
 
@@ -101,6 +102,7 @@ struct RawFns {
     set_italic: FnBoolFmt,
     set_underline: FnBoolFmt,
     set_heading: FnHeadingLevel,
+    get_bilu: FnGetBilu,
     destroy: FnDestroy,
 }
 
@@ -178,6 +180,7 @@ impl QtHost {
         let set_italic = sym!(FnBoolFmt, "smqh_editor_set_italic");
         let set_underline = sym!(FnBoolFmt, "smqh_editor_set_underline");
         let set_heading = sym!(FnHeadingLevel, "smqh_editor_set_heading_level");
+        let get_bilu = sym!(FnGetBilu, "smqh_editor_get_bilu_formatting");
         let destroy = sym!(FnDestroy, "smqh_editor_destroy");
 
         let rc = unsafe { init() };
@@ -201,6 +204,7 @@ impl QtHost {
                 get_sel, set_sel, doc_len,
                 insert_caret, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
+                get_bilu,
                 destroy,
             }),
         })
@@ -354,6 +358,16 @@ impl Editor {
     /// so NVDA-visible attributes agree with the announced style.
     pub fn set_heading_level(&self, level: i32) {
         unsafe { (self.host.fns.set_heading)(self.raw, level); }
+    }
+
+    /// Query the selection's bold/italic/underline state. Each field
+    /// is `Some(true|false)` or `None` when the selection mixes
+    /// values for that attribute.
+    pub fn bilu_formatting(&self) -> (Option<bool>, Option<bool>, Option<bool>) {
+        let (mut b, mut i, mut u) = (-1i32, -1i32, -1i32);
+        unsafe { (self.host.fns.get_bilu)(self.raw, &mut b, &mut i, &mut u); }
+        let tri = |v: i32| match v { 0 => Some(false), 1 => Some(true), _ => None };
+        (tri(b), tri(i), tri(u))
     }
 
     /// Install a WM_GETOBJECT filter that runs inside Qt's native
