@@ -5579,12 +5579,15 @@ fn do_insert_equation(hwnd: HWND) {
     let expr = expr.trim();
     if expr.is_empty() { return; }
 
-    let (start, _) = bridge.get_selection();
-    bridge.insert_text_at_caret(expr);
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+    let backend = RichEditAdapter(bridge.clone());
+    let sel = backend.selection();
+    let start = sel.start;
+    backend.insert_at_caret(expr);
     let end = start + expr.encode_utf16().count() as i32;
-    bridge.select(start, end);
-    bridge.set_selection_font_family("Cambria Math");
-    bridge.select(end, end);
+    backend.set_selection(SelectionRange { start, end });
+    backend.set_font_family("Cambria Math");
+    backend.set_selection(SelectionRange { start: end, end });
     bridge.mark_dirty();
 }
 

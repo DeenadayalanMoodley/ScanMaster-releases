@@ -147,14 +147,19 @@ unsafe extern "system" fn paragraph_wndproc(
 }
 
 fn apply_paragraph() {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    // Read alignment radio buttons
     let alignment = if framework::is_checked(get_dlg_item(PARA_ID_ALIGN_CENTER)) { "center" }
         else if framework::is_checked(get_dlg_item(PARA_ID_ALIGN_RIGHT)) { "right" }
         else if framework::is_checked(get_dlg_item(PARA_ID_ALIGN_JUSTIFY)) { "justify" }
         else { "left" };
-    bridge.set_selection_alignment(alignment);
+    let backend = RichEditAdapter(bridge.clone());
+    backend.set_alignment(alignment);
 
+    // Left indent / space-before / space-after are RichEdit-TOM-specific
+    // twip units; keep them on the bridge until EditorBackend gets
+    // indent/spacing methods (also needs QTextBlockFormat mapping on
+    // the Qt side).
     let left = parse_int(PARA_ID_LEFT);
     let _right = parse_int(PARA_ID_RIGHT);
     let before = parse_int(PARA_ID_BEFORE);

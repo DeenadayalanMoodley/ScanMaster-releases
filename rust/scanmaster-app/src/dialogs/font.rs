@@ -335,16 +335,18 @@ fn apply_font() {
             framework::is_checked(c.sub_check),
         )).unwrap_or_default()
     });
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let backend = RichEditAdapter(bridge);
     if !font_name.is_empty() {
-        bridge.set_selection_font_family(&font_name);
+        backend.set_font_family(&font_name);
     }
-    if let Ok(size) = size_text.parse::<f32>() {
-        bridge.set_selection_font_size(size);
+    if let Ok(size) = size_text.parse::<f64>() {
+        backend.set_font_size(size);
     }
-    bridge.set_selection_bold(bold);
-    bridge.set_selection_italic(italic);
-    bridge.set_selection_underline(underline);
-    bridge.set_selection_strikethrough(strike);
-    bridge.set_selection_superscript(super_);
-    bridge.set_selection_subscript(sub);
+    backend.set_bold(bold);
+    backend.set_italic(italic);
+    backend.set_underline(underline);
+    backend.set_strikethrough(strike);
+    backend.set_superscript(super_);
+    backend.set_subscript(sub);
 }
