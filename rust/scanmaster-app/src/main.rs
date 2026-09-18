@@ -88,6 +88,14 @@ mod winrt_tts;
 use std::cell::RefCell;
 use std::sync::Arc;
 
+// Phase D adapter surface. Local `use` statements inside individual
+// call sites can still shadow this if they want the trait imported
+// alongside; the top-level one just spares every migrated site from
+// re-importing the adapter itself.
+use crate::editor_backend::richedit_adapter::RichEditAdapter;
+#[allow(unused_imports)]
+use crate::editor_backend::EditorBackend;
+
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -642,7 +650,7 @@ fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool
     let Some(bridge) = TABS.with(|cell| cell.borrow().get(tab_index).map(|t| t.bridge.clone())) else {
         return true;
     };
-    if !bridge.is_dirty() {
+    if !RichEditAdapter(bridge.clone()).is_dirty() {
         return true;
     }
     switch_to_tab(hwnd, tab_index);
@@ -659,7 +667,7 @@ fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool
     match response {
         r if r == windows::Win32::UI::WindowsAndMessaging::IDYES => {
             do_file_save(hwnd);
-            !bridge.is_dirty()
+            !RichEditAdapter(bridge.clone()).is_dirty()
         }
         r if r == windows::Win32::UI::WindowsAndMessaging::IDNO => true,
         _ => false, // IDCANCEL, or the message box itself failed
@@ -2351,7 +2359,7 @@ fn run_app(
 
     reflow_layout(hwnd);
     // Focus the editor.
-    bridge.focus();
+    RichEditAdapter(bridge.clone()).focus();
 
     // Run the message pump. Unlike the WebView2 path, this is a simple
     // blocking GetMessageW loop - no tokio integration needed since the
@@ -3871,7 +3879,7 @@ fn save_document_to(path: std::path::PathBuf) {
             // anywhere, including here - meaning a successful save never
             // actually cleared the dirty flag, so the new unsaved-changes
             // prompt would incorrectly keep firing even right after saving.
-            bridge.clear_dirty();
+            RichEditAdapter(bridge.clone()).mark_clean();
             if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
                 add_recent_file(main_hwnd, &path);
             }
@@ -5543,7 +5551,7 @@ fn do_print(hwnd: HWND) {
         let _ = show_message_box(hwnd, "No document is open.", "Print");
         return;
     };
-    let doc_len = bridge.get_document_length();
+    let doc_len = RichEditAdapter(bridge.clone()).document_length();
     let title = with_active_tab(|t| t.file_path.clone())
         .flatten()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -5819,7 +5827,7 @@ fn do_bookmark_prev() {
         .max_by_key(|(_, offset)| *offset);
     if let Some((name, offset)) = prev {
         backend.set_selection(SelectionRange { start: *offset, end: *offset });
-        bridge.focus();
+        backend.focus();
         println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
     }
 }
@@ -7275,7 +7283,7 @@ fn focus_pane(pane: PaneKind) {
             move_focus_into_webview();
             let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
             if let Some(bridge) = bridge {
-                bridge.focus();
+                RichEditAdapter(bridge).focus();
             }
         }
         other => {
@@ -7423,7 +7431,7 @@ fn apply_accessibility_template(
 fn move_focus_into_webview() {
     RICHEDIT.with(|cell| {
         if let Some(bridge) = cell.borrow().as_ref() {
-            bridge.focus();
+            RichEditAdapter(bridge.clone()).focus();
         }
     });
 }
