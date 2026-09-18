@@ -181,6 +181,24 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_background_color(smqh_editor_t*
     return SMQH_OK;
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_paragraph_style_ranges(
+    smqh_editor_t* editor,
+    int32_t* out_starts, int32_t* out_ends, int32_t capacity,
+    wchar_t* out_names_utf16, int32_t names_utf16_capacity,
+    int32_t* out_names_bytes_needed)
+{
+    if (!editor) {
+        if (out_names_bytes_needed) *out_names_bytes_needed = 0;
+        return 0;
+    }
+    int names_needed = 0;
+    const int rc = reinterpret_cast<SmqhEditor*>(editor)->getParagraphStyleRanges(
+        out_starts, out_ends, capacity,
+        out_names_utf16, names_utf16_capacity, &names_needed);
+    if (out_names_bytes_needed) *out_names_bytes_needed = names_needed;
+    return rc;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
     smqh_editor_t* editor,
     const uint8_t* bytes, int32_t byte_count,

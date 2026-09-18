@@ -165,6 +165,23 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
     const wchar_t* alt_text_utf16,
     int32_t width, int32_t height);
 
+// Enumerate every paragraph's style. Fills `out_starts`/`out_ends`
+// with character offsets, and `out_names_utf16` with concatenated
+// null-terminated UTF-16 style names (one per range). Returns the
+// number of ranges written, or the required count if `capacity`
+// is too small (arrays untouched in that case).
+//
+// The `names_utf16_capacity` is the max wchar_t count including
+// terminators; the concatenated names use one NUL per name and one
+// trailing extra NUL. Pass capacity=0 to query required sizes:
+//   out_starts / out_ends must be `range_count` big;
+//   out_names_utf16 must hold `sum(name_len + 1) + 1` wchars.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_paragraph_style_ranges(
+    smqh_editor_t* editor,
+    int32_t* out_starts, int32_t* out_ends, int32_t capacity,
+    wchar_t* out_names_utf16, int32_t names_utf16_capacity,
+    int32_t* out_names_bytes_needed);
+
 // Set the current block's named-style property. The Qt shim stores
 // this as a QTextFormat::UserProperty on the QTextBlockFormat, and
 // our patched qwindows.dll reads it back through

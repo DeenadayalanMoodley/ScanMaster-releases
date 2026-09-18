@@ -122,6 +122,9 @@ pub trait EditorBackend {
         fore_rgb: Option<i32>,
     );
 
+    // ---- document walkers ----
+    fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)>;
+
     // ---- images ----
     // Bytes are raw image file content (PNG/JPEG/etc.). None width/
     // height uses the natural dimensions.
@@ -247,6 +250,9 @@ impl EditorBackend for QtEditor {
         &self, family: &str, points: Option<f64>, fore_rgb: Option<i32>,
     ) {
         self.inner.set_whole_document_font_and_color(family, points, fore_rgb);
+    }
+    fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
+        self.inner.paragraph_style_ranges()
     }
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>) {
@@ -382,6 +388,9 @@ pub mod richedit_adapter {
                 points.map(|p| p as f32),
                 fore_rgb,
             );
+        }
+        fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
+            self.0.get_paragraph_style_ranges()
         }
         fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                                  width: Option<i32>, height: Option<i32>) {

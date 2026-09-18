@@ -85,6 +85,12 @@ type FnGetF64       = unsafe extern "system" fn(*mut SmqhEditor) -> f64;
 type FnSetI32       = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnGetI32       = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 type FnInsertImage  = unsafe extern "system" fn(*mut SmqhEditor, *const u8, i32, *const u16, i32, i32) -> c_int;
+type FnGetParaRanges = unsafe extern "system" fn(
+    *mut SmqhEditor,
+    *mut i32, *mut i32, i32,      // starts, ends, capacity
+    *mut u16, i32,                // names_utf16, names_capacity
+    *mut i32,                     // out_names_bytes_needed
+) -> i32;
 type FnVoidOp       = unsafe extern "system" fn(*mut SmqhEditor);
 type FnBoolQuery    = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 
@@ -137,6 +143,7 @@ struct RawFns {
     set_zoom_percent: FnHeadingLevel,
     set_background_color: FnHeadingLevel,
     insert_image_at_caret: FnInsertImage,
+    get_paragraph_style_ranges: FnGetParaRanges,
     set_paragraph_style_name: FnSetStr,
     set_list_type: FnHeadingLevel,
     set_left_indent: FnHeadingLevel,
@@ -256,6 +263,7 @@ impl QtHost {
         let set_zoom_percent = sym!(FnHeadingLevel, "smqh_editor_set_zoom_percent");
         let set_background_color = sym!(FnHeadingLevel, "smqh_editor_set_background_color");
         let insert_image_at_caret = sym!(FnInsertImage, "smqh_editor_insert_image_at_caret");
+        let get_paragraph_style_ranges = sym!(FnGetParaRanges, "smqh_editor_get_paragraph_style_ranges");
         let set_paragraph_style_name = sym!(FnSetStr, "smqh_editor_set_paragraph_style_name");
         let set_list_type   = sym!(FnHeadingLevel, "smqh_editor_set_list_type");
         let set_left_indent  = sym!(FnHeadingLevel, "smqh_editor_set_left_indent_twips");
@@ -306,6 +314,7 @@ impl QtHost {
                 set_whole_doc_font_and_color,
                 set_zoom_percent, set_background_color,
                 insert_image_at_caret,
+                get_paragraph_style_ranges,
                 set_paragraph_style_name,
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
@@ -555,6 +564,47 @@ impl Editor {
                 height.unwrap_or(0),
             );
         }
+    }
+
+    /// Walk every paragraph in the document. Returns
+    /// `(start, end, style_name)` triples; style is "Heading N" for
+    /// heading blocks, the block's named style if one is set, or
+    /// "Normal" otherwise.
+    pub fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
+        // First: sizing query.
+        let mut names_needed = 0i32;
+        let count = unsafe {
+            (self.host.fns.get_paragraph_style_ranges)(
+                self.raw,
+                std::ptr::null_mut(), std::ptr::null_mut(), 0,
+                std::ptr::null_mut(), 0,
+                &mut names_needed,
+            )
+        };
+        if count <= 0 { return Vec::new(); }
+        let mut starts = vec![0i32; count as usize];
+        let mut ends   = vec![0i32; count as usize];
+        let names_cap = names_needed.max(1) as usize;
+        let mut names_buf: Vec<u16> = vec![0; names_cap];
+        let mut names_needed_2 = 0i32;
+        let written = unsafe {
+            (self.host.fns.get_paragraph_style_ranges)(
+                self.raw,
+                starts.as_mut_ptr(), ends.as_mut_ptr(), count,
+                names_buf.as_mut_ptr(), names_cap as i32,
+                &mut names_needed_2,
+            )
+        };
+        if written != count { return Vec::new(); }
+        let mut out = Vec::with_capacity(count as usize);
+        let mut off = 0usize;
+        for i in 0..count as usize {
+            let end_nul = names_buf[off..].iter().position(|&c| c == 0).unwrap_or(0);
+            let name = String::from_utf16_lossy(&names_buf[off..off + end_nul]);
+            out.push((starts[i], ends[i], name));
+            off += end_nul + 1;
+        }
+        out
     }
 
     /// Named style ("Body Text", "Quote", etc.). Empty string clears.

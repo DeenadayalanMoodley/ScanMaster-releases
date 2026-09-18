@@ -258,6 +258,26 @@ fn main() -> ExitCode {
             editor.plain_text() == "heading line",
             || format!("got {:?}", editor.plain_text()));
 
+        // --- paragraph_style_ranges walker ---
+        editor.set_html(
+            "<h1>H one</h1><h2>H two</h2><p>body</p>"
+        ).ok();
+        pump(&host, 2);
+        let ranges = editor.paragraph_style_ranges();
+        let styles: Vec<&str> = ranges.iter().map(|(_, _, s)| s.as_str()).collect();
+        report.check("paragraph_style_ranges finds 3 blocks",
+            ranges.len() == 3,
+            || format!("expected 3, got {}: {:?}", ranges.len(), ranges));
+        report.check("paragraph_style_ranges reports Heading 1 first",
+            styles.first() == Some(&"Heading 1"),
+            || format!("styles: {styles:?}"));
+        report.check("paragraph_style_ranges reports Heading 2 second",
+            styles.get(1) == Some(&"Heading 2"),
+            || format!("styles: {styles:?}"));
+        report.check("paragraph_style_ranges reports Normal for body",
+            styles.get(2) == Some(&"Normal"),
+            || format!("styles: {styles:?}"));
+
         // --- select_all + clipboard ---
         editor.select_all();
         pump(&host, 1);

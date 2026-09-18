@@ -5737,12 +5737,8 @@ fn text_lines_to_blocks(text: &str) -> Vec<scanmaster_core::Block> {
 fn do_insert_toc(hwnd: HWND) {
     use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
     let Some(bridge) = richedit_bridge_clone() else { return };
-    // get_paragraph_style_ranges is RichEdit-TOM-specific and has no
-    // EditorBackend equivalent yet - it needs a "walk block styles"
-    // trait method that both backends can implement. Kept on the
-    // bridge for now.
-    let ranges = bridge.get_paragraph_style_ranges();
     let backend = RichEditAdapter(bridge);
+    let ranges = backend.paragraph_style_ranges();
 
     let mut toc_entries: Vec<(i32, String)> = Vec::new();
     for (start, end, style) in &ranges {

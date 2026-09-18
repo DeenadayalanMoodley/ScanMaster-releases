@@ -53,6 +53,12 @@ public:
     int  insertImageAtCaret(const uint8_t* bytes, int byte_count,
                             const wchar_t* alt_text_utf16,
                             int width, int height);
+
+    // Fills range arrays and a concatenated names buffer; returns
+    // range count or negative value if buffer too small (see header).
+    int  getParagraphStyleRanges(int* out_starts, int* out_ends, int capacity,
+                                 wchar_t* out_names_utf16, int names_capacity,
+                                 int* out_names_bytes_needed) const;
     void setParagraphStyleName(const wchar_t* name);
     void setListType(int list_type);
     void setLeftIndentTwips(int twips);

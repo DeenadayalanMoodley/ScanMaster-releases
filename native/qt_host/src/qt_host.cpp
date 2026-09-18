@@ -640,6 +640,69 @@ int SmqhEditor::insertImageAtCaret(const uint8_t* bytes, int byte_count,
     return id;
 }
 
+int SmqhEditor::getParagraphStyleRanges(int* out_starts, int* out_ends, int capacity,
+                                        wchar_t* out_names_utf16, int names_capacity,
+                                        int* out_names_bytes_needed) const
+{
+    if (!m_edit || !m_edit->document()) {
+        if (out_names_bytes_needed) *out_names_bytes_needed = 0;
+        return 0;
+    }
+    QTextDocument* doc = m_edit->document();
+
+    // First pass: compute count + required names buffer size.
+    int range_count = 0;
+    int names_wchars_needed = 0;
+    for (QTextBlock b = doc->begin(); b != doc->end(); b = b.next()) {
+        QString style = QStringLiteral("Normal");
+        const QTextBlockFormat bf = b.blockFormat();
+        const int level = bf.headingLevel();
+        if (level >= 1 && level <= 9) {
+            style = QStringLiteral("Heading %1").arg(level);
+        } else {
+            const QVariant sn = bf.property(QTextFormat::UserProperty);
+            if (sn.isValid() && !sn.toString().isEmpty()) style = sn.toString();
+        }
+        range_count++;
+        names_wchars_needed += style.size() + 1; // + NUL
+    }
+    names_wchars_needed += 1; // final trailing NUL
+    if (out_names_bytes_needed) *out_names_bytes_needed = names_wchars_needed;
+
+    if (capacity < range_count || names_capacity < names_wchars_needed
+        || !out_starts || !out_ends || !out_names_utf16) {
+        return range_count; // sizing query; caller checks capacity
+    }
+
+    // Second pass: fill.
+    int i = 0;
+    int name_offset = 0;
+    for (QTextBlock b = doc->begin(); b != doc->end(); b = b.next()) {
+        QString style = QStringLiteral("Normal");
+        const QTextBlockFormat bf = b.blockFormat();
+        const int level = bf.headingLevel();
+        if (level >= 1 && level <= 9) {
+            style = QStringLiteral("Heading %1").arg(level);
+        } else {
+            const QVariant sn = bf.property(QTextFormat::UserProperty);
+            if (sn.isValid() && !sn.toString().isEmpty()) style = sn.toString();
+        }
+        const int start = b.position();
+        const int end   = start + b.length() - 1; // b.length() includes trailing PS
+        out_starts[i] = start;
+        out_ends[i]   = end;
+        // Copy style name + NUL into the concatenated buffer.
+        const int name_len = style.size();
+        style.toWCharArray(out_names_utf16 + name_offset);
+        out_names_utf16[name_offset + name_len] = L'\0';
+        name_offset += name_len + 1;
+        ++i;
+    }
+    // Final trailing NUL to terminate the concatenated list.
+    out_names_utf16[name_offset] = L'\0';
+    return range_count;
+}
+
 void SmqhEditor::setParagraphStyleName(const wchar_t* name)
 {
     if (!m_edit) return;
