@@ -4061,7 +4061,8 @@ fn do_paste_special(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
         // WM_PASTE - RichEdit's default OLE callback already knows how to
         // handle both formats, matching the C# comment on the same
         // fallback path.
-        bridge.paste();
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        RichEditAdapter(bridge.clone()).paste();
         println!("[scanmaster-app] Edit > Paste Special -> pasted as {chosen}");
     }
 }
@@ -4484,7 +4485,11 @@ fn do_speech_read_all() {
     if !ensure_sapi_voice() { return; }
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else { return };
-    bridge.select(0, 0);
+    {
+        use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+        RichEditAdapter(bridge.clone())
+            .set_selection(SelectionRange { start: 0, end: 0 });
+    }
     start_speech_from_cursor(&bridge, "Read All");
 }
 
@@ -4507,9 +4512,11 @@ fn do_speech_read_from_cursor() {
 /// `do_speech_read_from_cursor` (caret left wherever it already was) -
 /// both read from the current selection end to the end of the document.
 fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label: &str) {
-    let (_, end) = bridge.get_selection();
-    let len = bridge.get_document_length();
-    let text = bridge.get_text_range(end, len);
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+    let backend = RichEditAdapter(bridge.clone());
+    let end = backend.selection().end;
+    let len = backend.document_length();
+    let text = backend.text_range(SelectionRange { start: end, end: len });
     if text.trim().is_empty() {
         println!("[scanmaster-app] Speech > {label}: nothing to read");
         return;
