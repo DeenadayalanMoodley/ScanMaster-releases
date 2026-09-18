@@ -319,6 +319,73 @@ void SmqhEditor::setUnderline(bool on)
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
+void SmqhEditor::setFontFamily(const wchar_t* family)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setFontFamilies(QStringList()
+        << QString::fromWCharArray(family ? family : L""));
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setFontSize(double points)
+{
+    if (!m_edit || points <= 0.0) return;
+    QTextCharFormat fmt;
+    fmt.setFontPointSize(points);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+int SmqhEditor::getFontFamily(wchar_t* buffer, int capacity) const
+{
+    if (!m_edit) return 0;
+    QTextCharFormat f = m_edit->currentCharFormat();
+    const QStringList fams = f.fontFamilies().toStringList();
+    QString name = fams.isEmpty() ? f.font().family() : fams.first();
+    const int needed = name.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    name.toWCharArray(buffer);
+    buffer[to_copy] = L'\0';
+    return to_copy;
+}
+
+double SmqhEditor::getFontSize() const
+{
+    if (!m_edit) return 0.0;
+    const QTextCharFormat f = m_edit->currentCharFormat();
+    const double p = f.fontPointSize();
+    return p > 0.0 ? p : f.font().pointSizeF();
+}
+
+void SmqhEditor::setAlignment(const wchar_t* alignment)
+{
+    if (!m_edit) return;
+    const QString a = QString::fromWCharArray(alignment ? alignment : L"left").toLower();
+    Qt::Alignment al = Qt::AlignLeft;
+    if      (a == QStringLiteral("right"))    al = Qt::AlignRight;
+    else if (a == QStringLiteral("center"))   al = Qt::AlignHCenter;
+    else if (a == QStringLiteral("justify"))  al = Qt::AlignJustify;
+    m_edit->setAlignment(al);
+}
+
+int SmqhEditor::getAlignment(wchar_t* buffer, int capacity) const
+{
+    QString key = QStringLiteral("left");
+    if (m_edit) {
+        const Qt::Alignment a = m_edit->alignment();
+        if (a & Qt::AlignRight)   key = QStringLiteral("right");
+        else if (a & Qt::AlignHCenter) key = QStringLiteral("center");
+        else if (a & Qt::AlignJustify) key = QStringLiteral("justify");
+    }
+    const int needed = key.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    key.toWCharArray(buffer);
+    buffer[to_copy] = L'\0';
+    return to_copy;
+}
+
 void SmqhEditor::setSuperscript(bool on)
 {
     if (!m_edit) return;

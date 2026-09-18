@@ -32,6 +32,12 @@ public:
     void setSuperscript(bool on);
     void setSubscript(bool on);
     void setStrikethrough(bool on);
+    void setFontFamily(const wchar_t* family);
+    void setFontSize(double points);
+    int  getFontFamily(wchar_t* buffer, int capacity) const;
+    double getFontSize() const;
+    void setAlignment(const wchar_t* alignment);
+    int  getAlignment(wchar_t* buffer, int capacity) const;
     void setHeadingLevel(int level);
     void undo();
     void redo();

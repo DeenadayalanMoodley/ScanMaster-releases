@@ -172,6 +172,45 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_font_family(
+    smqh_editor_t* editor, const wchar_t* family)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setFontFamily(family);
+    return SMQH_OK;
+}
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_font_size(smqh_editor_t* editor, double points)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setFontSize(points);
+    return SMQH_OK;
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_get_font_family(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getFontFamily(buffer, capacity);
+}
+SMQH_API double SMQH_CALL smqh_editor_get_font_size(smqh_editor_t* editor)
+{
+    if (!editor) return 0.0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getFontSize();
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_alignment(
+    smqh_editor_t* editor, const wchar_t* alignment)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setAlignment(alignment);
+    return SMQH_OK;
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_get_alignment(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getAlignment(buffer, capacity);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_superscript(smqh_editor_t* editor, int32_t on)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;

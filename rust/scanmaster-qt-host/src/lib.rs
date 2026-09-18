@@ -78,6 +78,10 @@ type FnBoolFmt      = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnHeadingLevel = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnGetBilu      = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
 type FnGetSsStrike  = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
+type FnSetStr       = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
+type FnGetStr       = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
+type FnSetF64       = unsafe extern "system" fn(*mut SmqhEditor, f64) -> c_int;
+type FnGetF64       = unsafe extern "system" fn(*mut SmqhEditor) -> f64;
 type FnVoidOp       = unsafe extern "system" fn(*mut SmqhEditor);
 type FnBoolQuery    = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 
@@ -112,6 +116,12 @@ struct RawFns {
     set_sub: FnBoolFmt,
     set_strike: FnBoolFmt,
     get_ss_strike: FnGetSsStrike,
+    set_font_family: FnSetStr,
+    set_font_size: FnSetF64,
+    get_font_family: FnGetStr,
+    get_font_size: FnGetF64,
+    set_alignment: FnSetStr,
+    get_alignment: FnGetStr,
     undo: FnVoidOp,
     redo: FnVoidOp,
     cut: FnVoidOp,
@@ -203,6 +213,12 @@ impl QtHost {
         let set_sub = sym!(FnBoolFmt, "smqh_editor_set_subscript");
         let set_strike = sym!(FnBoolFmt, "smqh_editor_set_strikethrough");
         let get_ss_strike = sym!(FnGetSsStrike, "smqh_editor_get_super_sub_strike");
+        let set_font_family = sym!(FnSetStr, "smqh_editor_set_font_family");
+        let set_font_size = sym!(FnSetF64, "smqh_editor_set_font_size");
+        let get_font_family = sym!(FnGetStr, "smqh_editor_get_font_family");
+        let get_font_size = sym!(FnGetF64, "smqh_editor_get_font_size");
+        let set_alignment = sym!(FnSetStr, "smqh_editor_set_alignment");
+        let get_alignment = sym!(FnGetStr, "smqh_editor_get_alignment");
         let undo = sym!(FnVoidOp, "smqh_editor_undo");
         let redo = sym!(FnVoidOp, "smqh_editor_redo");
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
@@ -237,6 +253,8 @@ impl QtHost {
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
                 set_super, set_sub, set_strike, get_ss_strike,
+                set_font_family, set_font_size, get_font_family, get_font_size,
+                set_alignment, get_alignment,
                 undo, redo, cut, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
@@ -427,6 +445,39 @@ impl Editor {
     pub fn set_superscript(&self, on: bool)   { unsafe { (self.host.fns.set_super)(self.raw, on as i32); } }
     pub fn set_subscript(&self, on: bool)     { unsafe { (self.host.fns.set_sub)(self.raw, on as i32); } }
     pub fn set_strikethrough(&self, on: bool) { unsafe { (self.host.fns.set_strike)(self.raw, on as i32); } }
+
+    pub fn set_font_family(&self, family: &str) {
+        let mut u: Vec<u16> = family.encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.set_font_family)(self.raw, u.as_ptr()); }
+    }
+    pub fn set_font_size(&self, points: f64) {
+        unsafe { (self.host.fns.set_font_size)(self.raw, points); }
+    }
+    pub fn font_family(&self) -> String {
+        let needed = unsafe { (self.host.fns.get_font_family)(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 { return String::new(); }
+        let cap = (needed + 1) as usize;
+        let mut buf: Vec<u16> = vec![0; cap];
+        let n = unsafe { (self.host.fns.get_font_family)(self.raw, buf.as_mut_ptr(), cap as i32) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+    pub fn font_size(&self) -> f64 {
+        unsafe { (self.host.fns.get_font_size)(self.raw) }
+    }
+    pub fn set_alignment(&self, alignment: &str) {
+        let mut u: Vec<u16> = alignment.encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.set_alignment)(self.raw, u.as_ptr()); }
+    }
+    pub fn alignment(&self) -> String {
+        let needed = unsafe { (self.host.fns.get_alignment)(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 { return "left".to_string(); }
+        let cap = (needed + 1) as usize;
+        let mut buf: Vec<u16> = vec![0; cap];
+        let n = unsafe { (self.host.fns.get_alignment)(self.raw, buf.as_mut_ptr(), cap as i32) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
 
     /// (super, sub, strike) tri-state view of the selection.
     pub fn super_sub_strike(&self) -> (Option<bool>, Option<bool>, Option<bool>) {

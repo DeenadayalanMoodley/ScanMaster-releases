@@ -151,6 +151,26 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_bilu_formatting(
     smqh_editor_t* editor,
     int32_t* out_bold, int32_t* out_italic, int32_t* out_underline);
 
+// Per-selection font family (utf-16) and point size.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_font_family(
+    smqh_editor_t* editor, const wchar_t* family);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_font_size(
+    smqh_editor_t* editor, double points);
+// Query font family + size at the caret / start of selection.
+// `buffer`/`capacity` follow the plain_text pattern for the family.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_font_family(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+SMQH_API double  SMQH_CALL smqh_editor_get_font_size(smqh_editor_t* editor);
+
+// Paragraph alignment. `alignment` is one of "left", "right",
+// "center", "justify". Anything else is treated as "left".
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_alignment(
+    smqh_editor_t* editor, const wchar_t* alignment);
+// Returns the alignment key of the current block; buffer/capacity
+// follow the plain_text pattern.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_alignment(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+
 // Per-selection vertical alignment - super/sub script + strikethrough.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_superscript(smqh_editor_t* editor, int32_t on);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_subscript(smqh_editor_t* editor, int32_t on);

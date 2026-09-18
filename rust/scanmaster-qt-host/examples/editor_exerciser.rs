@@ -194,6 +194,37 @@ fn main() -> ExitCode {
         report.check("strikethrough on", strike == Some(true),
             || format!("got {strike:?}"));
 
+        // --- font family / size ---
+        editor.set_plain_text("Font test").ok();
+        pump(&host, 1);
+        editor.set_selection(0, 9);
+        editor.set_font_family("Arial");
+        editor.set_font_size(14.0);
+        pump(&host, 1);
+        editor.set_selection(0, 0); // move caret into the styled run
+        let fam = editor.font_family();
+        report.check("set_font_family + font_family", fam == "Arial",
+            || format!("expected \"Arial\", got {fam:?}"));
+        let sz = editor.font_size();
+        report.check("set_font_size + font_size", (sz - 14.0).abs() < 0.01,
+            || format!("expected 14.0, got {sz}"));
+
+        // --- alignment ---
+        editor.set_alignment("center");
+        pump(&host, 1);
+        let a = editor.alignment();
+        report.check("alignment center", a == "center",
+            || format!("expected \"center\", got {a:?}"));
+
+        editor.set_alignment("right");
+        pump(&host, 1);
+        let a = editor.alignment();
+        report.check("alignment right", a == "right",
+            || format!("expected \"right\", got {a:?}"));
+
+        editor.set_alignment("left");
+        pump(&host, 1);
+
         // --- heading ---
         editor.set_plain_text("heading line").ok();
         pump(&host, 1);

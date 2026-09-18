@@ -77,6 +77,14 @@ pub trait EditorBackend {
     fn bilu_formatting(&self) -> BiluFormatting;
     fn super_sub_strike(&self) -> SuperSubStrike;
 
+    // ---- font + alignment ----
+    fn set_font_family(&self, family: &str);
+    fn set_font_size(&self, points: f64);
+    fn font_family(&self) -> String;
+    fn font_size(&self) -> f64;
+    fn set_alignment(&self, alignment: &str);
+    fn alignment(&self) -> String;
+
     // ---- paragraph-level structure ----
     fn set_heading_level(&self, level: i32);
 
@@ -161,6 +169,12 @@ impl EditorBackend for QtEditor {
         let (s, b, k) = self.inner.super_sub_strike();
         SuperSubStrike { superscript: s, subscript: b, strikethrough: k }
     }
+    fn set_font_family(&self, family: &str) { self.inner.set_font_family(family); }
+    fn set_font_size(&self, points: f64)    { self.inner.set_font_size(points); }
+    fn font_family(&self) -> String         { self.inner.font_family() }
+    fn font_size(&self) -> f64              { self.inner.font_size() }
+    fn set_alignment(&self, alignment: &str) { self.inner.set_alignment(alignment); }
+    fn alignment(&self) -> String           { self.inner.alignment() }
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 
     fn undo(&self) { self.inner.undo(); }
@@ -236,6 +250,20 @@ pub mod richedit_adapter {
                 subscript: f.subscript,
                 strikethrough: f.strikethrough,
             }
+        }
+        fn set_font_family(&self, family: &str) { self.0.set_selection_font_family(family); }
+        fn set_font_size(&self, points: f64)    { self.0.set_selection_font_size(points as f32); }
+        fn font_family(&self) -> String {
+            let (name, _size) = self.0.get_selection_font_name_and_size();
+            name
+        }
+        fn font_size(&self) -> f64 {
+            let (_name, size) = self.0.get_selection_font_name_and_size();
+            size as f64
+        }
+        fn set_alignment(&self, alignment: &str) { self.0.set_selection_alignment(alignment); }
+        fn alignment(&self) -> String {
+            self.0.get_selection_formatting().alignment.unwrap_or_else(|| "left".to_string())
         }
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
 
