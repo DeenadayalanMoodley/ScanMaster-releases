@@ -6836,7 +6836,7 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: &Arc<richedit_bridge::RichEditB
 
     let saved_zoom = db.get_setting_int("prefs.zoom", 100).clamp(10, 500);
     ZOOM_NUMERATOR.with(|z| z.set(saved_zoom));
-    bridge.set_zoom(saved_zoom, 100);
+    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_zoom_percent(saved_zoom); }
 }
 
 /// Adds the `MFT_RADIOCHECK` menu-item type bit to an existing item (by
@@ -7370,7 +7370,7 @@ fn step_zoom(delta: i32) {
     });
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     if let Some(bridge) = bridge {
-        bridge.set_zoom(new_zoom, 100);
+        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_zoom_percent(new_zoom); }
         save_zoom_pref(new_zoom);
         println!("[scanmaster-app] View > Zoom (now {new_zoom}%)");
     } else {
@@ -7409,7 +7409,7 @@ fn apply_accessibility_template(
         points.map(|p| p as f32),
         fore_rgb,
     );
-    bridge.set_background_color(back_rgb);
+    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_background_color(back_rgb); }
     println!("[scanmaster-app] View > Accessibility Template > {name} applied");
 }
 

@@ -156,6 +156,19 @@ SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_zoom_percent(smqh_editor_t* editor, int32_t percent)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setZoomPercent(percent);
+    return SMQH_OK;
+}
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_background_color(smqh_editor_t* editor, int32_t rgb_or_minus_one)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setBackgroundColor(rgb_or_minus_one);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_image_at_caret(
     smqh_editor_t* editor,
     const uint8_t* bytes, int32_t byte_count,

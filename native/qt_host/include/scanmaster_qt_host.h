@@ -136,6 +136,13 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Set the widget's zoom level as a percentage (100 == natural).
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_zoom_percent(smqh_editor_t* editor, int32_t percent);
+
+// Set the widget's background color (0x00RRGGBB, or -1 to clear
+// back to the system default).
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_background_color(smqh_editor_t* editor, int32_t rgb_or_minus_one);
+
 // Insert an image at the caret. `bytes` is the raw image file
 // content (PNG/JPEG/etc.). `alt_text_utf16` may be NULL. `width`
 // and `height` are display sizes in pixels; pass 0 for either to

@@ -133,6 +133,8 @@ struct RawFns {
     is_dirty: FnBoolQuery,
     mark_dirty: FnVoidOp,
     mark_clean: FnVoidOp,
+    set_zoom_percent: FnHeadingLevel,
+    set_background_color: FnHeadingLevel,
     insert_image_at_caret: FnInsertImage,
     set_paragraph_style_name: FnSetStr,
     set_list_type: FnHeadingLevel,
@@ -247,6 +249,8 @@ impl QtHost {
         let is_dirty = sym!(FnBoolQuery, "smqh_editor_is_dirty");
         let mark_dirty = sym!(FnVoidOp, "smqh_editor_mark_dirty");
         let mark_clean = sym!(FnVoidOp, "smqh_editor_mark_clean");
+        let set_zoom_percent = sym!(FnHeadingLevel, "smqh_editor_set_zoom_percent");
+        let set_background_color = sym!(FnHeadingLevel, "smqh_editor_set_background_color");
         let insert_image_at_caret = sym!(FnInsertImage, "smqh_editor_insert_image_at_caret");
         let set_paragraph_style_name = sym!(FnSetStr, "smqh_editor_set_paragraph_style_name");
         let set_list_type   = sym!(FnHeadingLevel, "smqh_editor_set_list_type");
@@ -295,6 +299,7 @@ impl QtHost {
                 set_fg, set_hl, get_fg, get_hl,
                 focus,
                 is_dirty, mark_dirty, mark_clean,
+                set_zoom_percent, set_background_color,
                 insert_image_at_caret,
                 set_paragraph_style_name,
                 set_list_type,
@@ -484,6 +489,16 @@ impl Editor {
     pub fn is_dirty(&self) -> bool { unsafe { (self.host.fns.is_dirty)(self.raw) != 0 } }
     pub fn mark_dirty(&self)       { unsafe { (self.host.fns.mark_dirty)(self.raw); } }
     pub fn mark_clean(&self)       { unsafe { (self.host.fns.mark_clean)(self.raw); } }
+
+    /// Zoom as percent (25..400; other values are clamped).
+    pub fn set_zoom_percent(&self, percent: i32) {
+        unsafe { (self.host.fns.set_zoom_percent)(self.raw, percent); }
+    }
+
+    /// Widget background color (0x00RRGGBB, or `None` for system default).
+    pub fn set_background_color(&self, rgb: Option<i32>) {
+        unsafe { (self.host.fns.set_background_color)(self.raw, rgb.unwrap_or(-1)); }
+    }
 
     /// Insert an image at the current caret. `alt_text` is applied
     /// via QTextFormat::ImageAltText so NVDA's image announcement

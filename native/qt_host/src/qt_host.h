@@ -47,6 +47,8 @@ public:
     bool isDirty() const;
     void markDirty();
     void markClean();
+    void setZoomPercent(int percent);
+    void setBackgroundColor(int rgb_or_minus_one);
     int  insertImageAtCaret(const uint8_t* bytes, int byte_count,
                             const wchar_t* alt_text_utf16,
                             int width, int height);

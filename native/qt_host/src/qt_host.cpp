@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QBrush>
 #include <QColor>
+#include <QPalette>
 #include <QCoreApplication>
 #include <QString>
 #include <QTextBlock>
@@ -554,6 +555,34 @@ void SmqhEditor::focus()
     }
 #endif
     m_edit->setFocus(Qt::OtherFocusReason);
+}
+
+void SmqhEditor::setZoomPercent(int percent)
+{
+    if (!m_edit) return;
+    // Qt's zoomIn/zoomOut work in font-point-size deltas relative to
+    // the current zoom. To set an absolute percentage, we reset to
+    // an initial baseline (100%) tracked here and apply the delta.
+    static int s_current_percent = 100;
+    const int target = qBound(25, percent > 0 ? percent : 100, 400);
+    const int delta_pt = target - s_current_percent;
+    if (delta_pt != 0) {
+        if (delta_pt > 0)      m_edit->zoomIn(delta_pt);
+        else                   m_edit->zoomOut(-delta_pt);
+        s_current_percent = target;
+    }
+}
+
+void SmqhEditor::setBackgroundColor(int rgb_or_minus_one)
+{
+    if (!m_edit) return;
+    QPalette pal = m_edit->viewport()->palette();
+    if (rgb_or_minus_one < 0) {
+        pal.setColor(QPalette::Base, QApplication::palette().color(QPalette::Base));
+    } else {
+        pal.setColor(QPalette::Base, intToRgb(rgb_or_minus_one));
+    }
+    m_edit->viewport()->setPalette(pal);
 }
 
 int SmqhEditor::insertImageAtCaret(const uint8_t* bytes, int byte_count,

@@ -107,6 +107,10 @@ pub trait EditorBackend {
     fn is_read_only(&self) -> bool;
     fn selected_text(&self) -> String;
 
+    // ---- view: zoom + background ----
+    fn set_zoom_percent(&self, percent: i32);
+    fn set_background_color(&self, rgb: Option<i32>);
+
     // ---- images ----
     // Bytes are raw image file content (PNG/JPEG/etc.). None width/
     // height uses the natural dimensions.
@@ -226,6 +230,8 @@ impl EditorBackend for QtEditor {
     fn set_read_only(&self, on: bool) { self.inner.set_read_only(on); }
     fn is_read_only(&self) -> bool    { self.inner.is_read_only() }
     fn selected_text(&self) -> String { self.inner.selected_text() }
+    fn set_zoom_percent(&self, percent: i32) { self.inner.set_zoom_percent(percent); }
+    fn set_background_color(&self, rgb: Option<i32>) { self.inner.set_background_color(rgb); }
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>) {
         self.inner.insert_image_at_caret(bytes, alt_text, width, height);
@@ -344,6 +350,13 @@ pub mod richedit_adapter {
             false
         }
         fn selected_text(&self) -> String { self.0.get_selected_text() }
+        fn set_zoom_percent(&self, percent: i32) {
+            // Bridge takes numerator/denominator; percent maps to N/100.
+            self.0.set_zoom(percent, 100);
+        }
+        fn set_background_color(&self, rgb: Option<i32>) {
+            self.0.set_background_color(rgb);
+        }
         fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                                  width: Option<i32>, height: Option<i32>) {
             self.0.insert_image_at_caret(bytes, alt_text, width, height);
