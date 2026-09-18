@@ -425,6 +425,23 @@ void SmqhEditor::getBiluFormatting(int* bold, int* italic, int* underline) const
     if (underline) *underline = u;
 }
 
+void SmqhEditor::undo()       { if (m_edit) m_edit->undo(); }
+void SmqhEditor::redo()       { if (m_edit) m_edit->redo(); }
+void SmqhEditor::cut()        { if (m_edit) m_edit->cut(); }
+void SmqhEditor::copy()       { if (m_edit) m_edit->copy(); }
+void SmqhEditor::paste()      { if (m_edit) m_edit->paste(); }
+void SmqhEditor::selectAll()  { if (m_edit) m_edit->selectAll(); }
+bool SmqhEditor::canUndo() const
+{
+    if (!m_edit || !m_edit->document()) return false;
+    return m_edit->document()->isUndoAvailable();
+}
+bool SmqhEditor::canRedo() const
+{
+    if (!m_edit || !m_edit->document()) return false;
+    return m_edit->document()->isRedoAvailable();
+}
+
 void SmqhEditor::setHeadingLevel(int level)
 {
     if (!m_edit) return;

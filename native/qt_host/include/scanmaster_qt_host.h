@@ -133,6 +133,17 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
     smqh_editor_t* editor, int32_t level);
 
+// Clipboard + undo/redo. Each is a no-op when the editor cannot
+// perform it (e.g. undo on an empty history).
+SMQH_API void SMQH_CALL smqh_editor_undo(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_redo(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_cut(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_copy(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_paste(smqh_editor_t* editor);
+SMQH_API void SMQH_CALL smqh_editor_select_all(smqh_editor_t* editor);
+SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
+SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor);
+
 // Query the selection's current bold/italic/underline formatting.
 // Each out-param becomes: 1 = on, 0 = off, -1 = mixed / undefined.
 // A collapsed caret reports the char format at the cursor.

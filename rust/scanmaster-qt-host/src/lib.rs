@@ -78,6 +78,8 @@ type FnBoolFmt      = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnHeadingLevel = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnGetBilu      = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
 type FnGetSsStrike  = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
+type FnVoidOp       = unsafe extern "system" fn(*mut SmqhEditor);
+type FnBoolQuery    = unsafe extern "system" fn(*mut SmqhEditor) -> i32;
 
 type FnDestroy = unsafe extern "system" fn(*mut SmqhEditor);
 
@@ -110,6 +112,14 @@ struct RawFns {
     set_sub: FnBoolFmt,
     set_strike: FnBoolFmt,
     get_ss_strike: FnGetSsStrike,
+    undo: FnVoidOp,
+    redo: FnVoidOp,
+    cut: FnVoidOp,
+    copy: FnVoidOp,
+    paste: FnVoidOp,
+    select_all: FnVoidOp,
+    can_undo: FnBoolQuery,
+    can_redo: FnBoolQuery,
     destroy: FnDestroy,
 }
 
@@ -193,6 +203,14 @@ impl QtHost {
         let set_sub = sym!(FnBoolFmt, "smqh_editor_set_subscript");
         let set_strike = sym!(FnBoolFmt, "smqh_editor_set_strikethrough");
         let get_ss_strike = sym!(FnGetSsStrike, "smqh_editor_get_super_sub_strike");
+        let undo = sym!(FnVoidOp, "smqh_editor_undo");
+        let redo = sym!(FnVoidOp, "smqh_editor_redo");
+        let cut = sym!(FnVoidOp, "smqh_editor_cut");
+        let copy = sym!(FnVoidOp, "smqh_editor_copy");
+        let paste = sym!(FnVoidOp, "smqh_editor_paste");
+        let select_all = sym!(FnVoidOp, "smqh_editor_select_all");
+        let can_undo = sym!(FnBoolQuery, "smqh_editor_can_undo");
+        let can_redo = sym!(FnBoolQuery, "smqh_editor_can_redo");
         let destroy = sym!(FnDestroy, "smqh_editor_destroy");
 
         let rc = unsafe { init() };
@@ -219,6 +237,8 @@ impl QtHost {
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
                 set_super, set_sub, set_strike, get_ss_strike,
+                undo, redo, cut, copy, paste, select_all,
+                can_undo, can_redo,
                 destroy,
             }),
         })
@@ -394,6 +414,15 @@ impl Editor {
         let tri = |v: i32| match v { 0 => Some(false), 1 => Some(true), _ => None };
         (tri(b), tri(i), tri(u))
     }
+
+    pub fn undo(&self)       { unsafe { (self.host.fns.undo)(self.raw); } }
+    pub fn redo(&self)       { unsafe { (self.host.fns.redo)(self.raw); } }
+    pub fn cut(&self)        { unsafe { (self.host.fns.cut)(self.raw); } }
+    pub fn copy(&self)       { unsafe { (self.host.fns.copy)(self.raw); } }
+    pub fn paste(&self)      { unsafe { (self.host.fns.paste)(self.raw); } }
+    pub fn select_all(&self) { unsafe { (self.host.fns.select_all)(self.raw); } }
+    pub fn can_undo(&self) -> bool { unsafe { (self.host.fns.can_undo)(self.raw) != 0 } }
+    pub fn can_redo(&self) -> bool { unsafe { (self.host.fns.can_redo)(self.raw) != 0 } }
 
     pub fn set_superscript(&self, on: bool)   { unsafe { (self.host.fns.set_super)(self.raw, on as i32); } }
     pub fn set_subscript(&self, on: bool)     { unsafe { (self.host.fns.set_sub)(self.raw, on as i32); } }

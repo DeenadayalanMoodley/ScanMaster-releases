@@ -141,6 +141,29 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_underline(smqh_editor_t* editor
     return SMQH_OK;
 }
 
+#define SMQH_VOID_FORWARD(name, method)                                                    \
+    SMQH_API void SMQH_CALL name(smqh_editor_t* editor) {                                  \
+        if (editor) reinterpret_cast<SmqhEditor*>(editor)->method();                       \
+    }
+SMQH_VOID_FORWARD(smqh_editor_undo, undo)
+SMQH_VOID_FORWARD(smqh_editor_redo, redo)
+SMQH_VOID_FORWARD(smqh_editor_cut, cut)
+SMQH_VOID_FORWARD(smqh_editor_copy, copy)
+SMQH_VOID_FORWARD(smqh_editor_paste, paste)
+SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
+#undef SMQH_VOID_FORWARD
+
+SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->canUndo() ? 1 : 0;
+}
+SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->canRedo() ? 1 : 0;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
     smqh_editor_t* editor, int32_t level)
 {

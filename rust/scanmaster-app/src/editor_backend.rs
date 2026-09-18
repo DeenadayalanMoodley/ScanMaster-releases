@@ -79,8 +79,18 @@ pub trait EditorBackend {
 
     // ---- paragraph-level structure ----
     fn set_heading_level(&self, level: i32);
+
+    // ---- clipboard + undo/redo ----
+    fn undo(&self);
+    fn redo(&self);
+    fn cut(&self);
+    fn copy(&self);
+    fn paste(&self);
+    fn select_all(&self);
+    fn can_undo(&self) -> bool;
+    fn can_redo(&self) -> bool;
+
     // fn set_paragraph_style_name(&self, name: &str);   // future
-    // etc. - grow the trait per real call site.
 }
 
 /// Qt6-backed editor implementation. Wraps `scanmaster_qt_host::Editor`.
@@ -152,6 +162,15 @@ impl EditorBackend for QtEditor {
         SuperSubStrike { superscript: s, subscript: b, strikethrough: k }
     }
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
+
+    fn undo(&self) { self.inner.undo(); }
+    fn redo(&self) { self.inner.redo(); }
+    fn cut(&self) { self.inner.cut(); }
+    fn copy(&self) { self.inner.copy(); }
+    fn paste(&self) { self.inner.paste(); }
+    fn select_all(&self) { self.inner.select_all(); }
+    fn can_undo(&self) -> bool { self.inner.can_undo() }
+    fn can_redo(&self) -> bool { self.inner.can_redo() }
 }
 
 // -------- RichEdit adapter ----------------------------------------
@@ -219,5 +238,20 @@ pub mod richedit_adapter {
             }
         }
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }
+
+        fn undo(&self) { self.0.undo(); }
+        fn redo(&self) { self.0.redo(); }
+        fn cut(&self) { self.0.cut(); }
+        fn copy(&self) { self.0.copy(); }
+        fn paste(&self) { self.0.paste(); }
+        fn select_all(&self) { self.0.select_all(); }
+        fn can_undo(&self) -> bool { self.0.can_undo() }
+        fn can_redo(&self) -> bool {
+            // RichEditBridge doesn't expose can_redo; RichEdit's own
+            // menu handlers never gated on it either, so return false
+            // as the conservative default and revisit if a caller
+            // needs a real answer.
+            false
+        }
     }
 }

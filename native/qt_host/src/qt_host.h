@@ -33,6 +33,14 @@ public:
     void setSubscript(bool on);
     void setStrikethrough(bool on);
     void setHeadingLevel(int level);
+    void undo();
+    void redo();
+    void cut();
+    void copy();
+    void paste();
+    void selectAll();
+    bool canUndo() const;
+    bool canRedo() const;
     // Fills each out-param with 1 (on), 0 (off), or -1 (mixed).
     void getBiluFormatting(int* bold, int* italic, int* underline) const;
     void getSuperSubStrike(int* sup, int* sub, int* strike) const;
