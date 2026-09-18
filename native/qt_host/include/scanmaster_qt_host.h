@@ -136,6 +136,17 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
 // Move focus into the widget (Windows-level SetFocus onto its HWND).
 SMQH_API void SMQH_CALL smqh_editor_focus(smqh_editor_t* editor);
 
+// Apply a font family/size/color to the entire document. Any of the
+// pointers/values may be null / 0 / -1 respectively to leave that
+// facet unchanged. `points` <= 0 means "keep current size";
+// `fore_rgb` < 0 means "keep current color". Used by accessibility
+// themes to enforce a body-text look on the whole document.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_whole_document_font_and_color(
+    smqh_editor_t* editor,
+    const wchar_t* font_family_utf16_or_null,
+    double points,
+    int32_t fore_rgb_or_minus_one);
+
 // Set the widget's zoom level as a percentage (100 == natural).
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_zoom_percent(smqh_editor_t* editor, int32_t percent);
 

@@ -7404,12 +7404,16 @@ fn apply_accessibility_template(
         println!("[scanmaster-app] View > Accessibility Template > {name} ignored - RichEdit bridge not ready yet");
         return;
     };
-    bridge.set_whole_document_font_and_color(
-        font_face,
-        points.map(|p| p as f32),
-        fore_rgb,
-    );
-    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_background_color(back_rgb); }
+    {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        let backend = RichEditAdapter(bridge.clone());
+        backend.set_whole_document_font_and_color(
+            font_face.unwrap_or(""),
+            points.map(|p| p as f64),
+            fore_rgb,
+        );
+        backend.set_background_color(back_rgb);
+    }
     println!("[scanmaster-app] View > Accessibility Template > {name} applied");
 }
 

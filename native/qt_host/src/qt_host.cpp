@@ -557,6 +557,24 @@ void SmqhEditor::focus()
     m_edit->setFocus(Qt::OtherFocusReason);
 }
 
+void SmqhEditor::setWholeDocumentFontAndColor(const wchar_t* family, double points, int fore_rgb)
+{
+    if (!m_edit || !m_edit->document()) return;
+    QTextCursor c(m_edit->document());
+    c.select(QTextCursor::Document);
+    QTextCharFormat fmt;
+    if (family && family[0] != L'\0') {
+        fmt.setFontFamilies(QStringList() << QString::fromWCharArray(family));
+    }
+    if (points > 0.0) {
+        fmt.setFontPointSize(points);
+    }
+    if (fore_rgb >= 0) {
+        fmt.setForeground(QBrush(intToRgb(fore_rgb)));
+    }
+    c.mergeCharFormat(fmt);
+}
+
 void SmqhEditor::setZoomPercent(int percent)
 {
     if (!m_edit) return;

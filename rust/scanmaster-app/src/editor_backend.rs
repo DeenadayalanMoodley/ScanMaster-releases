@@ -111,6 +111,17 @@ pub trait EditorBackend {
     fn set_zoom_percent(&self, percent: i32);
     fn set_background_color(&self, rgb: Option<i32>);
 
+    // ---- whole-document formatting sweep ----
+    // Empty `family` leaves the font family alone; None `points` /
+    // None `fore_rgb` leave size / color alone. Used by
+    // accessibility themes.
+    fn set_whole_document_font_and_color(
+        &self,
+        family: &str,
+        points: Option<f64>,
+        fore_rgb: Option<i32>,
+    );
+
     // ---- images ----
     // Bytes are raw image file content (PNG/JPEG/etc.). None width/
     // height uses the natural dimensions.
@@ -232,6 +243,11 @@ impl EditorBackend for QtEditor {
     fn selected_text(&self) -> String { self.inner.selected_text() }
     fn set_zoom_percent(&self, percent: i32) { self.inner.set_zoom_percent(percent); }
     fn set_background_color(&self, rgb: Option<i32>) { self.inner.set_background_color(rgb); }
+    fn set_whole_document_font_and_color(
+        &self, family: &str, points: Option<f64>, fore_rgb: Option<i32>,
+    ) {
+        self.inner.set_whole_document_font_and_color(family, points, fore_rgb);
+    }
     fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                              width: Option<i32>, height: Option<i32>) {
         self.inner.insert_image_at_caret(bytes, alt_text, width, height);
@@ -356,6 +372,16 @@ pub mod richedit_adapter {
         }
         fn set_background_color(&self, rgb: Option<i32>) {
             self.0.set_background_color(rgb);
+        }
+        fn set_whole_document_font_and_color(
+            &self, family: &str, points: Option<f64>, fore_rgb: Option<i32>,
+        ) {
+            let face_opt = if family.is_empty() { None } else { Some(family) };
+            self.0.set_whole_document_font_and_color(
+                face_opt,
+                points.map(|p| p as f32),
+                fore_rgb,
+            );
         }
         fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                                  width: Option<i32>, height: Option<i32>) {

@@ -47,6 +47,7 @@ public:
     bool isDirty() const;
     void markDirty();
     void markClean();
+    void setWholeDocumentFontAndColor(const wchar_t* family, double points, int fore_rgb);
     void setZoomPercent(int percent);
     void setBackgroundColor(int rgb_or_minus_one);
     int  insertImageAtCaret(const uint8_t* bytes, int byte_count,

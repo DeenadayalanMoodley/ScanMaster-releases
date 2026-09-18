@@ -133,6 +133,7 @@ struct RawFns {
     is_dirty: FnBoolQuery,
     mark_dirty: FnVoidOp,
     mark_clean: FnVoidOp,
+    set_whole_doc_font_and_color: unsafe extern "system" fn(*mut SmqhEditor, *const u16, f64, i32) -> c_int,
     set_zoom_percent: FnHeadingLevel,
     set_background_color: FnHeadingLevel,
     insert_image_at_caret: FnInsertImage,
@@ -249,6 +250,9 @@ impl QtHost {
         let is_dirty = sym!(FnBoolQuery, "smqh_editor_is_dirty");
         let mark_dirty = sym!(FnVoidOp, "smqh_editor_mark_dirty");
         let mark_clean = sym!(FnVoidOp, "smqh_editor_mark_clean");
+        let set_whole_doc_font_and_color = sym!(
+            unsafe extern "system" fn(*mut SmqhEditor, *const u16, f64, i32) -> c_int,
+            "smqh_editor_set_whole_document_font_and_color");
         let set_zoom_percent = sym!(FnHeadingLevel, "smqh_editor_set_zoom_percent");
         let set_background_color = sym!(FnHeadingLevel, "smqh_editor_set_background_color");
         let insert_image_at_caret = sym!(FnInsertImage, "smqh_editor_insert_image_at_caret");
@@ -299,6 +303,7 @@ impl QtHost {
                 set_fg, set_hl, get_fg, get_hl,
                 focus,
                 is_dirty, mark_dirty, mark_clean,
+                set_whole_doc_font_and_color,
                 set_zoom_percent, set_background_color,
                 insert_image_at_caret,
                 set_paragraph_style_name,
@@ -489,6 +494,28 @@ impl Editor {
     pub fn is_dirty(&self) -> bool { unsafe { (self.host.fns.is_dirty)(self.raw) != 0 } }
     pub fn mark_dirty(&self)       { unsafe { (self.host.fns.mark_dirty)(self.raw); } }
     pub fn mark_clean(&self)       { unsafe { (self.host.fns.mark_clean)(self.raw); } }
+
+    /// Apply font family / size / color across the entire document.
+    /// Pass empty string for `family` to leave family unchanged;
+    /// pass `None` for size / color to leave those unchanged.
+    pub fn set_whole_document_font_and_color(
+        &self,
+        family: &str,
+        points: Option<f64>,
+        fore_rgb: Option<i32>,
+    ) {
+        let mut u: Vec<u16> = family.encode_utf16().collect();
+        u.push(0);
+        let ptr = if family.is_empty() { std::ptr::null() } else { u.as_ptr() };
+        unsafe {
+            (self.host.fns.set_whole_doc_font_and_color)(
+                self.raw,
+                ptr,
+                points.unwrap_or(0.0),
+                fore_rgb.unwrap_or(-1),
+            );
+        }
+    }
 
     /// Zoom as percent (25..400; other values are clamped).
     pub fn set_zoom_percent(&self, percent: i32) {

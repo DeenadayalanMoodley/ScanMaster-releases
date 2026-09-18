@@ -156,6 +156,18 @@ SMQH_VOID_FORWARD(smqh_editor_paste, paste)
 SMQH_VOID_FORWARD(smqh_editor_select_all, selectAll)
 #undef SMQH_VOID_FORWARD
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_whole_document_font_and_color(
+    smqh_editor_t* editor,
+    const wchar_t* font_family_utf16_or_null,
+    double points,
+    int32_t fore_rgb_or_minus_one)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setWholeDocumentFontAndColor(
+        font_family_utf16_or_null, points, fore_rgb_or_minus_one);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_zoom_percent(smqh_editor_t* editor, int32_t percent)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;
