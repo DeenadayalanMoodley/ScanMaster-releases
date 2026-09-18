@@ -149,6 +149,40 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_heading_level(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_superscript(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setSuperscript(on != 0);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_subscript(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setSubscript(on != 0);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_strikethrough(smqh_editor_t* editor, int32_t on)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setStrikethrough(on != 0);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_super_sub_strike(
+    smqh_editor_t* editor,
+    int32_t* out_super, int32_t* out_sub, int32_t* out_strike)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    int su = -1, sb = -1, st = -1;
+    reinterpret_cast<SmqhEditor*>(editor)->getSuperSubStrike(&su, &sb, &st);
+    if (out_super)  *out_super  = su;
+    if (out_sub)    *out_sub    = sb;
+    if (out_strike) *out_strike = st;
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_bilu_formatting(
     smqh_editor_t* editor,
     int32_t* out_bold, int32_t* out_italic, int32_t* out_underline)

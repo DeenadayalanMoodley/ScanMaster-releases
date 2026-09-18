@@ -77,6 +77,7 @@ type FnReplaceRange = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, *cons
 type FnBoolFmt      = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnHeadingLevel = unsafe extern "system" fn(*mut SmqhEditor, i32) -> c_int;
 type FnGetBilu      = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
+type FnGetSsStrike  = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32) -> c_int;
 
 type FnDestroy = unsafe extern "system" fn(*mut SmqhEditor);
 
@@ -105,6 +106,10 @@ struct RawFns {
     set_underline: FnBoolFmt,
     set_heading: FnHeadingLevel,
     get_bilu: FnGetBilu,
+    set_super: FnBoolFmt,
+    set_sub: FnBoolFmt,
+    set_strike: FnBoolFmt,
+    get_ss_strike: FnGetSsStrike,
     destroy: FnDestroy,
 }
 
@@ -184,6 +189,10 @@ impl QtHost {
         let set_underline = sym!(FnBoolFmt, "smqh_editor_set_underline");
         let set_heading = sym!(FnHeadingLevel, "smqh_editor_set_heading_level");
         let get_bilu = sym!(FnGetBilu, "smqh_editor_get_bilu_formatting");
+        let set_super = sym!(FnBoolFmt, "smqh_editor_set_superscript");
+        let set_sub = sym!(FnBoolFmt, "smqh_editor_set_subscript");
+        let set_strike = sym!(FnBoolFmt, "smqh_editor_set_strikethrough");
+        let get_ss_strike = sym!(FnGetSsStrike, "smqh_editor_get_super_sub_strike");
         let destroy = sym!(FnDestroy, "smqh_editor_destroy");
 
         let rc = unsafe { init() };
@@ -209,6 +218,7 @@ impl QtHost {
                 insert_caret, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
+                set_super, set_sub, set_strike, get_ss_strike,
                 destroy,
             }),
         })
@@ -383,6 +393,18 @@ impl Editor {
         unsafe { (self.host.fns.get_bilu)(self.raw, &mut b, &mut i, &mut u); }
         let tri = |v: i32| match v { 0 => Some(false), 1 => Some(true), _ => None };
         (tri(b), tri(i), tri(u))
+    }
+
+    pub fn set_superscript(&self, on: bool)   { unsafe { (self.host.fns.set_super)(self.raw, on as i32); } }
+    pub fn set_subscript(&self, on: bool)     { unsafe { (self.host.fns.set_sub)(self.raw, on as i32); } }
+    pub fn set_strikethrough(&self, on: bool) { unsafe { (self.host.fns.set_strike)(self.raw, on as i32); } }
+
+    /// (super, sub, strike) tri-state view of the selection.
+    pub fn super_sub_strike(&self) -> (Option<bool>, Option<bool>, Option<bool>) {
+        let (mut s, mut b, mut k) = (-1i32, -1i32, -1i32);
+        unsafe { (self.host.fns.get_ss_strike)(self.raw, &mut s, &mut b, &mut k); }
+        let tri = |v: i32| match v { 0 => Some(false), 1 => Some(true), _ => None };
+        (tri(s), tri(b), tri(k))
     }
 
     /// Install a WM_GETOBJECT filter that runs inside Qt's native

@@ -33,6 +33,15 @@ pub struct BiluFormatting {
     pub underline: Option<bool>,
 }
 
+/// Companion tri-state view for the other three per-selection char
+/// attributes callers usually flip together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SuperSubStrike {
+    pub superscript: Option<bool>,
+    pub subscript: Option<bool>,
+    pub strikethrough: Option<bool>,
+}
+
 /// The trait every editor backend implements. Additive - grow it
 /// as concrete migration passes need more methods, don't try to
 /// mirror the entire RichEdit surface up front.
@@ -62,7 +71,11 @@ pub trait EditorBackend {
     fn set_bold(&self, on: bool);
     fn set_italic(&self, on: bool);
     fn set_underline(&self, on: bool);
+    fn set_superscript(&self, on: bool);
+    fn set_subscript(&self, on: bool);
+    fn set_strikethrough(&self, on: bool);
     fn bilu_formatting(&self) -> BiluFormatting;
+    fn super_sub_strike(&self) -> SuperSubStrike;
 
     // ---- paragraph-level structure ----
     fn set_heading_level(&self, level: i32);
@@ -127,9 +140,16 @@ impl EditorBackend for QtEditor {
     fn set_bold(&self, on: bool)      { self.inner.set_bold(on); }
     fn set_italic(&self, on: bool)    { self.inner.set_italic(on); }
     fn set_underline(&self, on: bool) { self.inner.set_underline(on); }
+    fn set_superscript(&self, on: bool)   { self.inner.set_superscript(on); }
+    fn set_subscript(&self, on: bool)     { self.inner.set_subscript(on); }
+    fn set_strikethrough(&self, on: bool) { self.inner.set_strikethrough(on); }
     fn bilu_formatting(&self) -> BiluFormatting {
         let (b, i, u) = self.inner.bilu_formatting();
         BiluFormatting { bold: b, italic: i, underline: u }
+    }
+    fn super_sub_strike(&self) -> SuperSubStrike {
+        let (s, b, k) = self.inner.super_sub_strike();
+        SuperSubStrike { superscript: s, subscript: b, strikethrough: k }
     }
     fn set_heading_level(&self, level: i32) { self.inner.set_heading_level(level); }
 }
@@ -139,7 +159,7 @@ impl EditorBackend for QtEditor {
 // Kept in a submodule to avoid pulling RichEdit's ~3.2K-line module
 // into every downstream that only uses the trait.
 pub mod richedit_adapter {
-    use super::{BiluFormatting, EditorBackend, SelectionRange};
+    use super::{BiluFormatting, EditorBackend, SelectionRange, SuperSubStrike};
     use crate::richedit_bridge::RichEditBridge;
     use std::ffi::c_void;
     use std::sync::Arc;
@@ -179,12 +199,23 @@ pub mod richedit_adapter {
         fn set_bold(&self, on: bool)      { self.0.set_selection_bold(on); }
         fn set_italic(&self, on: bool)    { self.0.set_selection_italic(on); }
         fn set_underline(&self, on: bool) { self.0.set_selection_underline(on); }
+        fn set_superscript(&self, on: bool)   { self.0.set_selection_superscript(on); }
+        fn set_subscript(&self, on: bool)     { self.0.set_selection_subscript(on); }
+        fn set_strikethrough(&self, on: bool) { self.0.set_selection_strikethrough(on); }
         fn bilu_formatting(&self) -> BiluFormatting {
             let f = self.0.get_selection_formatting();
             BiluFormatting {
                 bold: f.bold,
                 italic: f.italic,
                 underline: f.underline,
+            }
+        }
+        fn super_sub_strike(&self) -> SuperSubStrike {
+            let f = self.0.get_selection_formatting();
+            SuperSubStrike {
+                superscript: f.superscript,
+                subscript: f.subscript,
+                strikethrough: f.strikethrough,
             }
         }
         fn set_heading_level(&self, level: i32) { self.0.set_selection_heading_level(level); }

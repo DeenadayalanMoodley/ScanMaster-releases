@@ -6626,43 +6626,35 @@ enum FormatToggle {
 /// stay on the RichEdit bridge until their EditorBackend equivalents
 /// land (Qt6 QTextCharFormat exposes them via VerticalAlignment).
 fn toggle_format(which: FormatToggle) {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] Format toggle ignored - RichEdit bridge not ready yet");
         return;
     };
+    let backend = RichEditAdapter(bridge);
+    let bilu = backend.bilu_formatting();
+    let sss = backend.super_sub_strike();
     match which {
-        FormatToggle::Bold | FormatToggle::Italic | FormatToggle::Underline => {
-            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-            let backend = RichEditAdapter(bridge.clone());
-            let f = backend.bilu_formatting();
-            match which {
-                FormatToggle::Bold => backend.set_bold(!f.bold.unwrap_or(false)),
-                FormatToggle::Italic => backend.set_italic(!f.italic.unwrap_or(false)),
-                FormatToggle::Underline => backend.set_underline(!f.underline.unwrap_or(false)),
-                _ => unreachable!(),
-            }
-        }
-        FormatToggle::Superscript => {
-            let fmt = bridge.get_selection_formatting();
-            bridge.set_selection_superscript(!fmt.superscript.unwrap_or(false));
-        }
-        FormatToggle::Subscript => {
-            let fmt = bridge.get_selection_formatting();
-            bridge.set_selection_subscript(!fmt.subscript.unwrap_or(false));
-        }
+        FormatToggle::Bold      => backend.set_bold(!bilu.bold.unwrap_or(false)),
+        FormatToggle::Italic    => backend.set_italic(!bilu.italic.unwrap_or(false)),
+        FormatToggle::Underline => backend.set_underline(!bilu.underline.unwrap_or(false)),
+        FormatToggle::Superscript => backend.set_superscript(!sss.superscript.unwrap_or(false)),
+        FormatToggle::Subscript   => backend.set_subscript(!sss.subscript.unwrap_or(false)),
     }
     println!("[scanmaster-app] Format toggle applied");
 }
 
 fn toggle_strikethrough() {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
     let Some(bridge) = bridge else {
         println!("[scanmaster-app] Format > Strikethrough ignored - RichEdit bridge not ready yet");
         return;
     };
-    let current = bridge.get_selection_strikethrough().unwrap_or(false);
-    bridge.set_selection_strikethrough(!current);
+    let backend = RichEditAdapter(bridge);
+    let current = backend.super_sub_strike().strikethrough.unwrap_or(false);
+    backend.set_strikethrough(!current);
     println!("[scanmaster-app] Format > Strikethrough -> {}", !current);
 }
 

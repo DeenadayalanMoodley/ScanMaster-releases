@@ -140,6 +140,15 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_bilu_formatting(
     smqh_editor_t* editor,
     int32_t* out_bold, int32_t* out_italic, int32_t* out_underline);
 
+// Per-selection vertical alignment - super/sub script + strikethrough.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_superscript(smqh_editor_t* editor, int32_t on);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_subscript(smqh_editor_t* editor, int32_t on);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_strikethrough(smqh_editor_t* editor, int32_t on);
+// Each out-param: 1 on, 0 off, -1 mixed. Collapsed caret reports current char format.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_super_sub_strike(
+    smqh_editor_t* editor,
+    int32_t* out_super, int32_t* out_sub, int32_t* out_strike);
+
 // Destroy the editor and release its HWND.
 SMQH_API void SMQH_CALL smqh_editor_destroy(smqh_editor_t* editor);
 

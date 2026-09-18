@@ -319,6 +319,71 @@ void SmqhEditor::setUnderline(bool on)
     m_edit->mergeCurrentCharFormat(fmt);
 }
 
+void SmqhEditor::setSuperscript(bool on)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setVerticalAlignment(on ? QTextCharFormat::AlignSuperScript
+                                : QTextCharFormat::AlignNormal);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setSubscript(bool on)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setVerticalAlignment(on ? QTextCharFormat::AlignSubScript
+                                : QTextCharFormat::AlignNormal);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::setStrikethrough(bool on)
+{
+    if (!m_edit) return;
+    QTextCharFormat fmt;
+    fmt.setFontStrikeOut(on);
+    m_edit->mergeCurrentCharFormat(fmt);
+}
+
+void SmqhEditor::getSuperSubStrike(int* sup, int* sub, int* strike) const
+{
+    if (sup)    *sup    = -1;
+    if (sub)    *sub    = -1;
+    if (strike) *strike = -1;
+    if (!m_edit) return;
+    QTextCursor c = m_edit->textCursor();
+    auto sampleAt = [](const QTextCharFormat& f) {
+        return std::make_tuple(
+            f.verticalAlignment() == QTextCharFormat::AlignSuperScript ? 1 : 0,
+            f.verticalAlignment() == QTextCharFormat::AlignSubScript ? 1 : 0,
+            f.fontStrikeOut() ? 1 : 0);
+    };
+    if (!c.hasSelection()) {
+        const auto [su, sb, st] = sampleAt(m_edit->currentCharFormat());
+        if (sup)    *sup    = su;
+        if (sub)    *sub    = sb;
+        if (strike) *strike = st;
+        return;
+    }
+    const int start = c.selectionStart();
+    const int end   = c.selectionEnd();
+    QTextCursor probe(m_edit->document());
+    int su = -1, sb = -1, st = -1;
+    bool first = true;
+    for (int pos = start; pos < end; ++pos) {
+        probe.setPosition(pos + 1);
+        const auto [nsu, nsb, nst] = sampleAt(probe.charFormat());
+        if (first) { su = nsu; sb = nsb; st = nst; first = false; continue; }
+        if (su != nsu) su = -1;
+        if (sb != nsb) sb = -1;
+        if (st != nst) st = -1;
+        if (su == -1 && sb == -1 && st == -1) break;
+    }
+    if (sup)    *sup    = su;
+    if (sub)    *sub    = sb;
+    if (strike) *strike = st;
+}
+
 // Sample bold/italic/underline across the selection. Returns -1 for
 // any attribute whose value changes across the range (Qt has no
 // "tri-state" primitive; we walk char-by-char). A collapsed caret

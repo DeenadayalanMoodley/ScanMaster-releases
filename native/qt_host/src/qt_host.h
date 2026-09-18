@@ -29,9 +29,13 @@ public:
     void setBold(bool on);
     void setItalic(bool on);
     void setUnderline(bool on);
+    void setSuperscript(bool on);
+    void setSubscript(bool on);
+    void setStrikethrough(bool on);
     void setHeadingLevel(int level);
     // Fills each out-param with 1 (on), 0 (off), or -1 (mixed).
     void getBiluFormatting(int* bold, int* italic, int* underline) const;
+    void getSuperSubStrike(int* sup, int* sub, int* strike) const;
     void setGeometry(int x, int y, int w, int h);
     void setEventCallback(smqh_event_cb_t cb, void* user_data);
     void installUiaFilter(smqh_wm_getobject_cb_t cb, void* user_data);
