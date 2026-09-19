@@ -343,10 +343,10 @@ fn on_issue_selected(hwnd: HWND) {
         cell.borrow().get(sel as usize).map(|i| (i.offset, i.length))
     });
     if let Some((offset, length)) = issue {
-        if let Some(bridge) = crate::richedit_bridge_clone() {
-            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-            RichEditAdapter(bridge).set_selection(SelectionRange { start: offset, end: offset + length });
-        }
+        crate::with_active_editor(|editor| {
+            use crate::editor_backend::SelectionRange;
+            editor.set_selection(SelectionRange { start: offset, end: offset + length });
+        });
     }
 }
 
@@ -364,13 +364,13 @@ fn do_apply(hwnd: HWND) {
         return;
     }
 
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-        RichEditAdapter(bridge).replace_range(
+    crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        editor.replace_range(
             SelectionRange { start: issue.offset, end: issue.offset + issue.length },
             &issue.replacement,
         );
-    }
+    });
 
     ISSUES.with(|cell| cell.borrow_mut().remove(sel as usize));
     rebuild_issue_list(hwnd);
@@ -392,16 +392,15 @@ fn do_apply_all(hwnd: HWND) {
     // Apply in reverse offset order so earlier offsets stay valid.
     let mut sorted = issues.clone();
     sorted.sort_by(|a, b| b.offset.cmp(&a.offset));
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-        let editor = RichEditAdapter(bridge);
+    crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
         for issue in &sorted {
             editor.replace_range(
                 SelectionRange { start: issue.offset, end: issue.offset + issue.length },
                 &issue.replacement,
             );
         }
-    }
+    });
 
     ISSUES.with(|cell| cell.borrow_mut().clear());
     rebuild_issue_list(hwnd);
@@ -413,14 +412,11 @@ fn do_apply_all(hwnd: HWND) {
 // ---------------------------------------------------------------------------
 
 fn get_editor_text() -> String {
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-    crate::richedit_bridge_clone()
-        .map(|b| {
-            let e = RichEditAdapter(b);
-            let len = e.document_length();
-            e.text_range(SelectionRange { start: 0, end: len })
-        })
-        .unwrap_or_default()
+    crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let len = editor.document_length();
+        editor.text_range(SelectionRange { start: 0, end: len })
+    }).unwrap_or_default()
 }
 
 fn populate_issue_list(hwnd: HWND, issues: &[GrammarIssue]) {

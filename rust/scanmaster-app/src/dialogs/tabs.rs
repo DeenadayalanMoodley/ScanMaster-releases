@@ -261,8 +261,6 @@ fn apply_tabs() {
     // already accepted the same tradeoff: approximate a tab stop as the
     // paragraph's left indent, applying only the FIRST (smallest) stop.
     // Not a fidelity regression versus C#, matching its documented scope.
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let stops = STOPS.with(|c| c.borrow().clone());
     let first_inches = stops
         .iter()
@@ -270,5 +268,5 @@ fn apply_tabs() {
         .fold(None, |acc: Option<f64>, p| Some(acc.map_or(p, |a| a.min(p))));
     // 1 inch = 1440 twips.
     let twips = first_inches.map(|inches| (inches * 1440.0).round() as i32).unwrap_or(0);
-    RichEditAdapter(bridge).set_left_indent_twips(twips);
+    crate::with_active_editor(|editor| editor.set_left_indent_twips(twips));
 }

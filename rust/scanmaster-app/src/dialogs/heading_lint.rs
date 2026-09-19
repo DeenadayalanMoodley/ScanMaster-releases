@@ -86,8 +86,7 @@ fn lint(editor: &dyn crate::editor_backend::EditorBackend) -> Vec<HeadingIssue> 
 }
 
 pub(crate) fn show_heading_lint_dialog(hwnd_owner: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    let issues = lint(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge));
+    let Some(issues) = crate::with_active_editor(|editor| lint(editor)) else { return };
 
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
@@ -191,11 +190,12 @@ fn do_goto(hwnd: HWND) {
         sel as usize
     };
     let offset = ISSUES.with(|c| c.borrow().get(idx).map(|i| i.offset));
-    if let (Some(offset), Some(bridge)) = (offset, crate::richedit_bridge_clone()) {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-        let editor = RichEditAdapter(bridge);
-        editor.set_selection(SelectionRange { start: offset, end: offset });
-        editor.focus();
+    if let Some(offset) = offset {
+        crate::with_active_editor(|editor| {
+            use crate::editor_backend::SelectionRange;
+            editor.set_selection(SelectionRange { start: offset, end: offset });
+            editor.focus();
+        });
     }
 }
 

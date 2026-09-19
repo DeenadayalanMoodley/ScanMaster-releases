@@ -49,9 +49,7 @@ pub(crate) fn show_font_dialog(hwnd_owner: HWND) {
     // already used elsewhere in `richedit_bridge.rs`, just not exposed to
     // dialogs). Mirrors the C# `FontDialog`'s constructor, which seeds
     // every control from the current selection's real formatting.
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        let editor = RichEditAdapter(bridge);
+    crate::with_active_editor(|editor| {
         let name = editor.font_family();
         let size = editor.font_size();
         let bilu = editor.bilu_formatting();
@@ -70,7 +68,7 @@ pub(crate) fn show_font_dialog(hwnd_owner: HWND) {
                 framework::set_checked(c.sub_check, sss.subscript.unwrap_or(false));
             }
         });
-    }
+    });
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -326,7 +324,6 @@ unsafe extern "system" fn font_wndproc(
 }
 
 fn apply_font() {
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
     let (font_name, size_text, bold, italic, underline, strike, super_, sub) = CONTROLS.with(|cell| {
         cell.borrow().as_ref().map(|c| (
             get_selected_listbox_text(c.font_list),
@@ -339,18 +336,18 @@ fn apply_font() {
             framework::is_checked(c.sub_check),
         )).unwrap_or_default()
     });
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let backend = RichEditAdapter(bridge);
-    if !font_name.is_empty() {
-        backend.set_font_family(&font_name);
-    }
-    if let Ok(size) = size_text.parse::<f64>() {
-        backend.set_font_size(size);
-    }
-    backend.set_bold(bold);
-    backend.set_italic(italic);
-    backend.set_underline(underline);
-    backend.set_strikethrough(strike);
-    backend.set_superscript(super_);
-    backend.set_subscript(sub);
+    crate::with_active_editor(|editor| {
+        if !font_name.is_empty() {
+            editor.set_font_family(&font_name);
+        }
+        if let Ok(size) = size_text.parse::<f64>() {
+            editor.set_font_size(size);
+        }
+        editor.set_bold(bold);
+        editor.set_italic(italic);
+        editor.set_underline(underline);
+        editor.set_strikethrough(strike);
+        editor.set_superscript(super_);
+        editor.set_subscript(sub);
+    });
 }

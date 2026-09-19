@@ -324,10 +324,7 @@ fn apply_style(hwnd: HWND) {
     if name.is_empty() { return; }
     let style = read_style_from_editor(hwnd, &name);
 
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        RichEditAdapter(bridge).apply_style_formatting(&style);
-    }
+    crate::with_active_editor(|editor| editor.apply_style_formatting(&style));
 
     if !is_builtin_style_name(&name) {
         if let Some(db) = crate::preferences_db_for_dialogs() {

@@ -590,16 +590,14 @@ fn on_status(hwnd: HWND) {
 fn on_page_done(hwnd: HWND) {
     let pages: Vec<ScannedPage> = std::mem::take(&mut *PENDING_PAGES.lock().unwrap());
     for page in pages {
-        if let Some(bridge) = crate::richedit_bridge_clone() {
-            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-            let editor = RichEditAdapter(bridge);
+        crate::with_active_editor(|editor| {
             if !page.ocr_text.is_empty() {
                 editor.insert_at_caret(&page.ocr_text);
             }
             if !page.image_bytes.is_empty() {
                 editor.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
             }
-        }
+        });
         // Real gap fixed: associates this page's own scanned image with
         // the page it just landed on (`Document.image_data`/`Page.
         // image_path`, the same fields C#'s `InsertScannedPage` sets),

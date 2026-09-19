@@ -147,22 +147,20 @@ unsafe extern "system" fn paragraph_wndproc(
 }
 
 fn apply_paragraph() {
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
     let alignment = if framework::is_checked(get_dlg_item(PARA_ID_ALIGN_CENTER)) { "center" }
         else if framework::is_checked(get_dlg_item(PARA_ID_ALIGN_RIGHT)) { "right" }
         else if framework::is_checked(get_dlg_item(PARA_ID_ALIGN_JUSTIFY)) { "justify" }
         else { "left" };
-    let backend = RichEditAdapter(bridge.clone());
-    backend.set_alignment(alignment);
-
     let left = parse_int(PARA_ID_LEFT);
     let _right = parse_int(PARA_ID_RIGHT);
     let before = parse_int(PARA_ID_BEFORE);
     let after = parse_int(PARA_ID_AFTER);
-    if left != 0 { backend.set_left_indent_twips(left); }
-    if before != 0 { backend.set_space_before_twips(before); }
-    if after != 0 { backend.set_space_after_twips(after); }
+    crate::with_active_editor(|editor| {
+        editor.set_alignment(alignment);
+        if left != 0 { editor.set_left_indent_twips(left); }
+        if before != 0 { editor.set_space_before_twips(before); }
+        if after != 0 { editor.set_space_after_twips(after); }
+    });
 }
 
 fn get_dlg_item(id: i32) -> HWND {

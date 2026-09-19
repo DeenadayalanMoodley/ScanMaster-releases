@@ -252,10 +252,9 @@ unsafe extern "system" fn clips_wndproc(
                             cell.borrow().as_ref().and_then(|s| s.find_by_id(&id).map(|c| c.content.clone()))
                         });
                         if let Some(content) = content {
-                            if let Some(bridge) = crate::richedit_bridge_clone() {
-                                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                                RichEditAdapter(bridge).insert_at_caret(&content);
-                            }
+                            crate::with_active_editor(|editor| {
+                                editor.insert_at_caret(&content);
+                            });
                         }
                     }
                 }

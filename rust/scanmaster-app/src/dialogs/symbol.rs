@@ -193,10 +193,9 @@ unsafe extern "system" fn symbol_wndproc(
                 SYM_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 SYM_ID_INSERT_BTN => {
                     if let Some(ch) = get_selected_symbol(hwnd) {
-                        if let Some(bridge) = crate::richedit_bridge_clone() {
-                            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                            RichEditAdapter(bridge).insert_at_caret(&ch);
-                        }
+                        crate::with_active_editor(|editor| {
+                            editor.insert_at_caret(&ch);
+                        });
                     }
                 }
                 SYM_ID_SYMBOL_LIST if code == 1 /* LBN_SELCHANGE */ => {

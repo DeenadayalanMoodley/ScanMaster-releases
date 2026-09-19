@@ -109,13 +109,10 @@ unsafe extern "system" fn goto_line_wndproc(
                     let text = get_text(hwnd, GTL_ID_LINE_BOX);
                     if let Ok(n) = text.trim().parse::<i32>() {
                         if n >= 1 {
-                            if let Some(bridge) = crate::richedit_bridge_clone() {
-                                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-                                let editor = RichEditAdapter(bridge);
+                            crate::with_active_editor(|editor| {
+                                use crate::editor_backend::SelectionRange;
                                 // Move caret to the start of the nth line.
-                                // Paragraph separator is \r (matches both
-                                // RichEdit convention and the Qt shim's
-                                // getTextRange normalisation).
+                                // Paragraph separator is \r on both backends.
                                 let len = editor.document_length();
                                 let full = editor.text_range(SelectionRange { start: 0, end: len });
                                 let mut offset = 0i32;
@@ -133,7 +130,7 @@ unsafe extern "system" fn goto_line_wndproc(
                                     editor.set_selection(SelectionRange { start: offset, end: offset });
                                     editor.focus();
                                 }
-                            }
+                            });
                             framework::hide_dialog(hwnd);
                         }
                     }

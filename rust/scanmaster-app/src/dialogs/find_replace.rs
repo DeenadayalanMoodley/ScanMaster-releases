@@ -310,7 +310,7 @@ pub(crate) fn route_find_replace_is_dialog_message(msg: &MSG) -> bool {
 /// focus in the dialog is what lets repeated Find Next presses work without
 /// re-clicking the button each time.
 fn do_find_next(
-    bridge: Arc<crate::richedit_bridge::RichEditBridge>,
+    editor: &dyn crate::editor_backend::EditorBackend,
     pattern: String,
     match_case: bool,
     whole_word: bool,
@@ -320,8 +320,7 @@ fn do_find_next(
         set_status_text("Type something to find.");
         return;
     }
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-    let editor = RichEditAdapter(bridge);
+    use crate::editor_backend::SelectionRange;
     let from = editor.selection().end;
     match editor.find_next(&pattern, match_case, whole_word, use_regex, from, true) {
         Some(m) => {
@@ -333,7 +332,7 @@ fn do_find_next(
 }
 
 fn do_replace(
-    bridge: Arc<crate::richedit_bridge::RichEditBridge>,
+    editor: &dyn crate::editor_backend::EditorBackend,
     pattern: String,
     replacement: String,
     match_case: bool,
@@ -344,8 +343,6 @@ fn do_replace(
         set_status_text("Type something to find.");
         return;
     }
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let editor = RichEditAdapter(bridge);
     if editor.replace_selection_if_matches(&pattern, &replacement, match_case, whole_word, use_regex) {
         set_status_text("Replaced current selection.");
     } else {
@@ -354,7 +351,7 @@ fn do_replace(
 }
 
 fn do_replace_all(
-    bridge: Arc<crate::richedit_bridge::RichEditBridge>,
+    editor: &dyn crate::editor_backend::EditorBackend,
     pattern: String,
     replacement: String,
     match_case: bool,
@@ -365,8 +362,7 @@ fn do_replace_all(
         set_status_text("Type something to find.");
         return;
     }
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let count = RichEditAdapter(bridge).replace_all(&pattern, &replacement, match_case, whole_word, use_regex);
+    let count = editor.replace_all(&pattern, &replacement, match_case, whole_word, use_regex);
     set_status_text(&format!("Replaced {count} occurrence(s)."));
 }
 
@@ -398,22 +394,22 @@ unsafe extern "system" fn find_replace_wndproc(
                     return LRESULT(0);
                 }
 
-                let bridge = crate::richedit_bridge_clone();
-                let Some(bridge) = bridge else {
-                    set_status_text("RichEdit bridge not ready yet.");
-                    return LRESULT(0);
-                };
                 let pattern = framework::get_control_text(find_edit);
                 let replacement = framework::get_control_text(replace_edit);
                 let match_case = framework::is_checked(match_case_hwnd);
                 let whole_word = framework::is_checked(whole_word_hwnd);
                 let use_regex = framework::is_checked(use_regex_hwnd);
 
-                match id {
-                    FR_ID_FIND_NEXT_BTN => do_find_next(bridge, pattern, match_case, whole_word, use_regex),
-                    FR_ID_REPLACE_BTN => do_replace(bridge, pattern, replacement, match_case, whole_word, use_regex),
-                    FR_ID_REPLACE_ALL_BTN => do_replace_all(bridge, pattern, replacement, match_case, whole_word, use_regex),
-                    _ => {}
+                let ran = crate::with_active_editor(|editor| {
+                    match id {
+                        FR_ID_FIND_NEXT_BTN => do_find_next(editor, pattern, match_case, whole_word, use_regex),
+                        FR_ID_REPLACE_BTN => do_replace(editor, pattern, replacement, match_case, whole_word, use_regex),
+                        FR_ID_REPLACE_ALL_BTN => do_replace_all(editor, pattern, replacement, match_case, whole_word, use_regex),
+                        _ => {}
+                    }
+                });
+                if ran.is_none() {
+                    set_status_text("Editor not ready yet.");
                 }
                 LRESULT(0)
             }

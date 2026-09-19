@@ -139,11 +139,12 @@ unsafe extern "system" fn wndproc(
                 MB_ID_GOTO_BTN => {
                     if let Some(idx) = selected_index(hwnd) {
                         let offset = crate::with_active_tab(|t| t.bookmarks.get(idx).map(|(_, o)| *o)).flatten();
-                        if let (Some(offset), Some(bridge)) = (offset, crate::richedit_bridge_clone()) {
-                            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-                            let editor = RichEditAdapter(bridge);
-                            editor.set_selection(SelectionRange { start: offset, end: offset });
-                            editor.focus();
+                        if let Some(offset) = offset {
+                            crate::with_active_editor(|editor| {
+                                use crate::editor_backend::SelectionRange;
+                                editor.set_selection(SelectionRange { start: offset, end: offset });
+                                editor.focus();
+                            });
                         }
                     }
                 }

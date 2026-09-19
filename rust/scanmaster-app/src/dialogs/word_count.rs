@@ -36,18 +36,17 @@ pub(crate) fn show_word_count_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     // Compute counts and populate
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-        let editor = RichEditAdapter(bridge);
+    crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
         let len = editor.document_length();
         let text = editor.text_range(SelectionRange { start: 0, end: len });
         let words = count_words(&text);
         let chars_no_spaces = text.chars().filter(|c| !c.is_whitespace()).count();
         let chars_with_spaces = text.chars().count();
         let paragraphs = text.split('\r').filter(|s| !s.is_empty()).count();
-        let pages = crate::page_manager::page_count(&editor).max(1) as usize;
+        let pages = crate::page_manager::page_count(editor).max(1) as usize;
         set_counts(hwnd, pages, words, chars_no_spaces, chars_with_spaces, paragraphs);
-    }
+    });
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
     }

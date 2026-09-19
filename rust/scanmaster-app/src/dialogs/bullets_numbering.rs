@@ -157,37 +157,31 @@ unsafe extern "system" fn bn_wndproc(
 }
 
 fn apply_list(hwnd: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
-
     // Real gap fixed here: both Bullet and Numbered lists used to apply
-    // the SAME "Quote" named-style stand-in - no real TOM list formatting
-    // at all, and no way to tell a bullet list from a numbered one once
-    // applied. `RichEditBridge::set_selection_list_type` now applies a
-    // genuine `ITextPara::SetListType` call - real, not a style-name hack.
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let backend = RichEditAdapter(bridge.clone());
-    if is_checked_id(hwnd, BN_ID_NONE) {
-        backend.set_list_type(0);
+    // the SAME "Quote" named-style stand-in. `set_list_type` on the
+    // trait now applies a genuine list-type set on both backends
+    // (RichEdit's ITextPara::SetListType, Qt's QTextCursor::insertList).
+    let list_type = if is_checked_id(hwnd, BN_ID_NONE) {
+        Some(0)
     } else if is_checked_id(hwnd, BN_ID_BULLET) {
-        // Real, genuine TOM limitation (not a Rust-side gap): `ITextPara`
-        // has one `tomListBullet` value, not a per-glyph choice - so the
-        // Disc/Circle/Square radio group can't change which character
-        // RichEdit draws. Applied uniformly regardless of that selection,
-        // flagged here rather than silently ignored.
-        backend.set_list_type(1);
+        // TOM limitation (not Rust-side): ITextPara has one
+        // tomListBullet value, not a per-glyph choice - the Disc/
+        // Circle/Square radio group can't change which character
+        // RichEdit draws. Applied uniformly regardless of that
+        // selection; Qt's ListDisc also has one glyph.
+        Some(1)
     } else if is_checked_id(hwnd, BN_ID_ORDERED) {
-        // Number STYLE, unlike bullet style, genuinely IS distinguishable
-        // via QTextList (ListDecimal / ListLowerAlpha / ListUpperAlpha)
-        // and via TOM's tomListNumberAsArabic/LCLetter/UCLetter. The
-        // trait's list_type enum encodes them as 2/3/4.
-        let list_type = if is_checked_id(hwnd, BN_ID_UC_LETTER) {
-            4
-        } else if is_checked_id(hwnd, BN_ID_LC_LETTER) {
-            3
-        } else {
-            2
-        };
-        backend.set_list_type(list_type);
+        // Number STYLE is distinguishable on both backends
+        // (ListDecimal / ListLowerAlpha / ListUpperAlpha on Qt;
+        // tomListNumberAsArabic/LCLetter/UCLetter on TOM).
+        Some(if is_checked_id(hwnd, BN_ID_UC_LETTER) { 4 }
+             else if is_checked_id(hwnd, BN_ID_LC_LETTER) { 3 }
+             else { 2 })
+    } else {
+        None
+    };
+    if let Some(t) = list_type {
+        crate::with_active_editor(|editor| editor.set_list_type(t));
     }
 }
 

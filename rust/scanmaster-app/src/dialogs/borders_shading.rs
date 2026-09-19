@@ -192,19 +192,16 @@ unsafe extern "system" fn bs_wndproc(
                     // confirmed finding), but shading has always had a real
                     // path via `set_selection_highlight_color` and just
                     // wasn't wired to this dialog's OK button.
-                    if let Some(bridge) = crate::richedit_bridge_clone() {
-                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                        let rgb = match get_shading_selection(hwnd) {
-                            0 => None,                    // No Fill
-                            1 => Some(0xFF_FF_E0),         // Light Yellow
-                            2 => Some(0xAD_D8_E6),         // Light Blue
-                            3 => Some(0x90_EE_90),         // Light Green
-                            4 => Some(0xD3_D3_D3),         // Light Grey
-                            5 => Some(0xFF_C0_CB),         // Light Red (pink-ish, matches C#'s own light-red swatch)
-                            _ => None,
-                        };
-                        RichEditAdapter(bridge).set_highlight_color(rgb);
-                    }
+                    let rgb = match get_shading_selection(hwnd) {
+                        0 => None,                    // No Fill
+                        1 => Some(0xFF_FF_E0),         // Light Yellow
+                        2 => Some(0xAD_D8_E6),         // Light Blue
+                        3 => Some(0x90_EE_90),         // Light Green
+                        4 => Some(0xD3_D3_D3),         // Light Grey
+                        5 => Some(0xFF_C0_CB),         // Light Red
+                        _ => None,
+                    };
+                    crate::with_active_editor(|editor| editor.set_highlight_color(rgb));
                     framework::hide_dialog(hwnd);
                 }
                 _ => {}

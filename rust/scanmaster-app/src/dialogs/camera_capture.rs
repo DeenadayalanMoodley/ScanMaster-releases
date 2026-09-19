@@ -184,7 +184,6 @@ fn do_capture(hwnd: HWND) {
 
 fn do_insert(hwnd: HWND) {
     let Some(bytes) = CAPTURED.with(|c| c.borrow().clone()) else { return };
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
 
     let want_ocr = get_checked(hwnd, CC_ID_OCR_CHECK);
     let mut ocr_text = String::new();
@@ -212,14 +211,12 @@ fn do_insert(hwnd: HWND) {
         }
     }
 
-    {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        let editor = RichEditAdapter(bridge.clone());
+    crate::with_active_editor(|editor| {
         editor.insert_image_at_caret(&bytes, None, None, None);
         if !ocr_text.is_empty() {
             editor.insert_at_caret(&format!("\r\n{ocr_text}\r\n"));
         }
-    }
+    });
 
     set_text(hwnd, CC_ID_STATUS, "Inserted into the document.");
     set_enabled(hwnd, CC_ID_INSERT_BTN, false);

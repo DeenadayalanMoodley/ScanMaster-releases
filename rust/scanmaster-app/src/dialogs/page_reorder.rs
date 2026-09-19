@@ -67,13 +67,12 @@ fn page_label(editor: &dyn crate::editor_backend::EditorBackend, offsets: &[i32]
 }
 
 pub(crate) fn show_page_reorder_dialog(hwnd_owner: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let editor = RichEditAdapter(bridge);
-    let count = crate::page_manager::page_count(&editor).max(1) as usize;
-    let offsets = editor.page_boundary_offsets();
-
-    let labels: Vec<String> = (0..count).map(|i| page_label(&editor, &offsets, i)).collect();
+    let Some(labels) = crate::with_active_editor(|editor| {
+        let count = crate::page_manager::page_count(editor).max(1) as usize;
+        let offsets = editor.page_boundary_offsets();
+        (0..count).map(|i| page_label(editor, &offsets, i)).collect::<Vec<_>>()
+    }) else { return };
+    let count = labels.len();
     LABELS.with(|c| *c.borrow_mut() = labels);
     ORDER.with(|c| *c.borrow_mut() = (0..count).collect());
 
@@ -203,24 +202,20 @@ fn do_move_down(hwnd: HWND) {
 /// single-page moves, reusing the existing `page_manager::reorder_page`
 /// primitive rather than duplicating its offset/replace-range logic.
 fn apply_order() {
-    let Some(bridge) = crate::richedit_bridge_clone() else {
-        println!("[scanmaster-app] Pages > Reorder Pages: no bridge, nothing applied");
-        return;
-    };
-    use crate::editor_backend::richedit_adapter::RichEditAdapter;
-    let editor = RichEditAdapter(bridge);
     let order = ORDER.with(|c| c.borrow().clone());
     println!("[scanmaster-app] Pages > Reorder Pages: applying order {order:?}");
-    let mut current: Vec<usize> = (0..order.len()).collect();
-    for (target_index, &desired_original) in order.iter().enumerate() {
-        let Some(current_pos) = current.iter().position(|&x| x == desired_original) else { continue };
-        if current_pos != target_index {
-            println!("[scanmaster-app] Pages > Reorder Pages: reorder_page({}, {})", current_pos + 1, target_index + 1);
-            crate::page_manager::reorder_page(&editor, current_pos as i32 + 1, target_index as i32 + 1);
-            let val = current.remove(current_pos);
-            current.insert(target_index, val);
+    crate::with_active_editor(|editor| {
+        let mut current: Vec<usize> = (0..order.len()).collect();
+        for (target_index, &desired_original) in order.iter().enumerate() {
+            let Some(current_pos) = current.iter().position(|&x| x == desired_original) else { continue };
+            if current_pos != target_index {
+                println!("[scanmaster-app] Pages > Reorder Pages: reorder_page({}, {})", current_pos + 1, target_index + 1);
+                crate::page_manager::reorder_page(editor, current_pos as i32 + 1, target_index as i32 + 1);
+                let val = current.remove(current_pos);
+                current.insert(target_index, val);
+            }
         }
-    }
+    });
 }
 
 unsafe extern "system" fn wndproc(

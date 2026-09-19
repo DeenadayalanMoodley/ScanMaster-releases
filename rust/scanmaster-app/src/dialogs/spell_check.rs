@@ -777,12 +777,12 @@ fn do_change(change_all: bool) {
     let Some((start, end)) = m else { return };
     let unknown = current_unknown_text();
 
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-    let editor = RichEditAdapter(bridge);
-    let original = editor.text_range(SelectionRange { start, end });
-
-    editor.replace_range(SelectionRange { start, end }, &replacement);
+    let Some(original) = crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let orig = editor.text_range(SelectionRange { start, end });
+        editor.replace_range(SelectionRange { start, end }, &replacement);
+        orig
+    }) else { return };
 
     // Persist the rule for ChangeAll so future occurrences auto-rewrite
     // without re-prompting. The C# code uses the unknown word (without
@@ -822,17 +822,17 @@ fn do_undo() {
         cell.borrow_mut().as_mut().and_then(|s| s.undo.pop())
     });
     let Some(entry) = entry else { return };
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+    crate::with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
         // Best-effort: if a later edit invalidated the offset, the
-        // replacement just lands at a wrong spot. Matches the C#
-        // version's try/catch ("offsets invalidated by a later edit --
+        // replacement lands at a wrong spot. Matches the C# version's
+        // try/catch ("offsets invalidated by a later edit --
         // best-effort revert").
-        RichEditAdapter(bridge).replace_range(
+        editor.replace_range(
             SelectionRange { start: entry.start, end: entry.start + entry.replaced_length },
             &entry.original_text,
         );
-    }
+    });
     STATE.with(|cell| {
         if let Some(s) = cell.borrow_mut().as_mut() {
             if let Some(ref key) = entry.change_all_key {

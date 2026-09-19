@@ -34,9 +34,7 @@ pub(crate) fn show_hyperlink_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     // Pre-fill with current selection if any
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        let text = RichEditAdapter(bridge).selected_text();
+    if let Some(text) = crate::with_active_editor(|editor| editor.selected_text()) {
         if !text.is_empty() {
             set_text(hwnd, HL_ID_TEXT_BOX, &text);
         }
@@ -138,14 +136,13 @@ unsafe extern "system" fn hyperlink_wndproc(
                         return windows::Win32::Foundation::LRESULT(0);
                     }
                     let display = if text.trim().is_empty() { url.clone() } else { text };
-                    if let Some(bridge) = crate::richedit_bridge_clone() {
-                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                        // Insert the hyperlink as display text followed by the URL
-                        // in brackets — RichEdit's native hyperlink auto-detection
-                        // (CFE_LINK) will turn it into a clickable link.
-                        let hyperlink_text = format!("{display} ({url})");
-                        RichEditAdapter(bridge).insert_at_caret(&hyperlink_text);
-                    }
+                    let hyperlink_text = format!("{display} ({url})");
+                    crate::with_active_editor(|editor| {
+                        // RichEdit's native hyperlink auto-detection
+                        // (CFE_LINK) turns the "text (url)" pattern into
+                        // a clickable link. On Qt this inserts plain text.
+                        editor.insert_at_caret(&hyperlink_text);
+                    });
                     framework::hide_dialog(hwnd);
                 }
                 _ => {}
