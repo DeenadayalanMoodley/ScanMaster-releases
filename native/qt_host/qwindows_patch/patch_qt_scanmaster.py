@@ -78,19 +78,21 @@ def patch(source: Path) -> None:
         "    }\n",
     )
 
-    # In GetText, convert bare \n to \r\n before returning the BSTR
-    # to UIA. NVDA reads via UIA's TextPattern and expects Windows-
-    # convention line endings on edit-class controls; \n alone
-    # confuses its line tracker (line-repeat behaviour on arrow-key).
+    # In GetText, convert bare \n to \r (carriage return) before
+    # returning the BSTR to UIA. NVDA reads via UIA's TextPattern and
+    # expects the RichEdit convention (single \r as paragraph
+    # separator); \n alone made NVDA repeat the current line, \r\n
+    # made NVDA announce "blank" between paragraphs and repeat the
+    # line you left on Enter. \r matches what a RichEdit control
+    # returns and is what NVDA's edit-mode navigation follows.
     replace_once(
         "    if ((maxLength > -1) && (rangeText.size() > maxLength))\n"
         "        rangeText.truncate(maxLength);\n"
         "    *pRetVal = QBStr(rangeText).release();\n",
         "    if ((maxLength > -1) && (rangeText.size() > maxLength))\n"
         "        rangeText.truncate(maxLength);\n"
-        "    // ScanMaster patch: normalise LF to CRLF for NVDA.\n"
-        "    rangeText.replace(QChar(u'\\r'), QString());\n"
-        "    rangeText.replace(QChar(u'\\n'), QStringLiteral(\"\\r\\n\"));\n"
+        "    // ScanMaster patch: normalise LF to CR for NVDA.\n"
+        "    rangeText.replace(QChar(u'\\n'), QChar(u'\\r'));\n"
         "    *pRetVal = QBStr(rangeText).release();\n",
     )
 
