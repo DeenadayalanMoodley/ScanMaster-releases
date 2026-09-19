@@ -30,9 +30,33 @@
 
 #ifdef _WIN32
 #  include <windows.h>
+#  include <commctrl.h>  // SetWindowSubclass
 #endif
 
 namespace {
+
+#ifdef _WIN32
+// Subclass proc for the Qt widget's outer HWND. Answers WM_GETDLGCODE
+// with all the DLGC_WANT_* flags set so the host's message loop's
+// `IsDialogMessageW` treats the widget as opaque and stops eating
+// arrow keys / Tab / Enter as dialog-navigation triggers. This
+// matches what RichEdit's own wndproc does natively - without it a
+// Qt tab looks focus-less: arrows move to the next control instead
+// of the caret, Enter never inserts a newline, etc.
+LRESULT CALLBACK qtChildDlgCodeSubclassProc(
+    HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR subclass_id, DWORD_PTR /*ref*/)
+{
+    if (msg == WM_GETDLGCODE) {
+        return DLGC_WANTALLKEYS | DLGC_WANTARROWS | DLGC_WANTCHARS | DLGC_WANTTAB;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(h, qtChildDlgCodeSubclassProc, subclass_id);
+    }
+    return DefSubclassProc(h, msg, w, l);
+}
+
+constexpr UINT_PTR SMQH_DLG_SUBCLASS_ID = 0x736D71685544;  // "smqhUD"
+#endif
 
 std::once_flag g_qapp_flag;
 QApplication* g_qapp = nullptr;
@@ -167,6 +191,10 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
         SetParent(child, parent);
         SetWindowPos(child, nullptr, x, y, w, h,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        // Tell IsDialogMessageW to leave our widget alone - see the
+        // qtChildDlgCodeSubclassProc comment above.
+        SetWindowSubclass(child, qtChildDlgCodeSubclassProc,
+                          SMQH_DLG_SUBCLASS_ID, 0);
 #endif
     }
     m_edit->show();
