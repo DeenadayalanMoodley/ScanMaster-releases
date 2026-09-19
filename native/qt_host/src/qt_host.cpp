@@ -1002,13 +1002,22 @@ int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const
 void SmqhEditor::setGeometry(int x, int y, int w, int h)
 {
     if (!m_edit) return;
+    // Since the QTextEdit's HWND was reparented to a foreign HWND
+    // via Win32 SetParent (WS_CHILD), Qt's QWindow-level geometry
+    // model still thinks it's a top-level window and any
+    // QWidget::setGeometry or m_edit->resize routes through QWindow
+    // which applies frame-margin compensation using SCREEN
+    // coordinates - fighting the parent-client coordinates we want.
+    // MoveWindow on the raw HWND is the only unambiguous path: it
+    // uses parent-client coords for WS_CHILD, Qt gets a normal
+    // WM_WINDOWPOSCHANGED / WM_SIZE from the OS and updates its
+    // viewport accordingly. No follow-up Qt-side call needed.
 #ifdef _WIN32
     if (m_qwindow) {
         HWND hwnd = reinterpret_cast<HWND>(m_qwindow->winId());
         MoveWindow(hwnd, x, y, w, h, TRUE);
     }
 #endif
-    m_edit->resize(w, h);
 }
 
 void SmqhEditor::setEventCallback(smqh_event_cb_t cb, void* user_data)
