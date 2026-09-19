@@ -88,12 +88,10 @@ mod winrt_tts;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-// Phase D adapter surface. Local `use` statements inside individual
-// call sites can still shadow this if they want the trait imported
-// alongside; the top-level one just spares every migrated site from
-// re-importing the adapter itself.
+// Phase D/F: trait surface + adapter. The trait's methods dispatch
+// against `t.editor()`'s Box<dyn EditorBackend> at call sites all
+// over this file, so both are widely-used at top level.
 use crate::editor_backend::richedit_adapter::RichEditAdapter;
-#[allow(unused_imports)]
 use crate::editor_backend::EditorBackend;
 
 use windows::core::PCWSTR;
@@ -4884,7 +4882,6 @@ fn update_status_bar() {
 fn update_window_title() {
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     let title = with_active_tab(|t| {
-        use crate::editor_backend::EditorBackend;
         let dirty = t.editor().is_dirty();
         if dirty { format!("*{} — ScanMaster", t.tab_label) } else { format!("{} — ScanMaster", t.tab_label) }
     })
