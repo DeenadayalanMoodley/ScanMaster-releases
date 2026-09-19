@@ -6420,24 +6420,24 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
 
         // Page navigation — direct port of C# GoToPage/NextPage/PrevPage/etc.
-        ID_PAGES_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::Next); } }
-        ID_PAGES_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::Prev); } }
-        ID_PAGES_FIRST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::First); } }
-        ID_PAGES_LAST => { if let Some(b) = richedit_bridge_clone() { page_manager::go_to_page_relative(&RichEditAdapter(b.clone()), page_manager::PageDirection::Last); } }
+        ID_PAGES_NEXT => { { crate::with_active_editor(|e| { page_manager::go_to_page_relative(e, page_manager::PageDirection::Next); }); } }
+        ID_PAGES_PREV => { { crate::with_active_editor(|e| { page_manager::go_to_page_relative(e, page_manager::PageDirection::Prev); }); } }
+        ID_PAGES_FIRST => { { crate::with_active_editor(|e| { page_manager::go_to_page_relative(e, page_manager::PageDirection::First); }); } }
+        ID_PAGES_LAST => { { crate::with_active_editor(|e| { page_manager::go_to_page_relative(e, page_manager::PageDirection::Last); }); } }
 
         // Heading navigation — direct port of C# NavigateByHeadingLevel
-        ID_PAGES_HEADING1_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 1, true); } }
-        ID_PAGES_HEADING2_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 2, true); } }
-        ID_PAGES_HEADING3_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 3, true); } }
-        ID_PAGES_HEADING4_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 4, true); } }
-        ID_PAGES_HEADING5_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 5, true); } }
-        ID_PAGES_HEADING6_NEXT => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 6, true); } }
-        ID_PAGES_HEADING1_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 1, false); } }
-        ID_PAGES_HEADING2_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 2, false); } }
-        ID_PAGES_HEADING3_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 3, false); } }
-        ID_PAGES_HEADING4_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 4, false); } }
-        ID_PAGES_HEADING5_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 5, false); } }
-        ID_PAGES_HEADING6_PREV => { if let Some(b) = richedit_bridge_clone() { page_manager::navigate_by_heading(&RichEditAdapter(b.clone()), 6, false); } }
+        ID_PAGES_HEADING1_NEXT => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 1, true); }); } }
+        ID_PAGES_HEADING2_NEXT => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 2, true); }); } }
+        ID_PAGES_HEADING3_NEXT => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 3, true); }); } }
+        ID_PAGES_HEADING4_NEXT => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 4, true); }); } }
+        ID_PAGES_HEADING5_NEXT => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 5, true); }); } }
+        ID_PAGES_HEADING6_NEXT => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 6, true); }); } }
+        ID_PAGES_HEADING1_PREV => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 1, false); }); } }
+        ID_PAGES_HEADING2_PREV => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 2, false); }); } }
+        ID_PAGES_HEADING3_PREV => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 3, false); }); } }
+        ID_PAGES_HEADING4_PREV => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 4, false); }); } }
+        ID_PAGES_HEADING5_PREV => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 5, false); }); } }
+        ID_PAGES_HEADING6_PREV => { { crate::with_active_editor(|e| { page_manager::navigate_by_heading(e, 6, false); }); } }
 
         // Page management — direct port of C# PageInsertAfter/PageDelete/etc.
         ID_PAGES_SET_MARKER => {
@@ -6446,12 +6446,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 with_active_tab_mut(|t| t.page_marker = marker);
             }
         }
-        ID_PAGES_INSERT_AFTER => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_after(&RichEditAdapter(b.clone())); } }
-        ID_PAGES_INSERT_BEFORE => { if let Some(b) = richedit_bridge_clone() { page_manager::insert_page_before(&RichEditAdapter(b.clone())); } }
-        ID_PAGES_COPY => { if let Some(b) = richedit_bridge_clone() { page_manager::copy_page(&RichEditAdapter(b.clone())); } }
-        ID_PAGES_DELETE => { if let Some(b) = richedit_bridge_clone() { page_manager::delete_page(&RichEditAdapter(b.clone())); } }
-        ID_PAGES_MOVE_UP => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&RichEditAdapter(b.clone()), true); } }
-        ID_PAGES_MOVE_DOWN => { if let Some(b) = richedit_bridge_clone() { page_manager::move_page(&RichEditAdapter(b.clone()), false); } }
+        ID_PAGES_INSERT_AFTER => { { crate::with_active_editor(|e| { page_manager::insert_page_after(e); }); } }
+        ID_PAGES_INSERT_BEFORE => { { crate::with_active_editor(|e| { page_manager::insert_page_before(e); }); } }
+        ID_PAGES_COPY => { { crate::with_active_editor(|e| { page_manager::copy_page(e); }); } }
+        ID_PAGES_DELETE => { { crate::with_active_editor(|e| { page_manager::delete_page(e); }); } }
+        ID_PAGES_MOVE_UP => { { crate::with_active_editor(|e| { page_manager::move_page(e, true); }); } }
+        ID_PAGES_MOVE_DOWN => { { crate::with_active_editor(|e| { page_manager::move_page(e, false); }); } }
         ID_PAGES_REORDER => {
             dialogs::page_reorder::show_page_reorder_dialog(hwnd);
         }
@@ -6470,7 +6470,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
 
         // Select page commands
-        ID_EDIT_SELECT_CURRENT_PAGE => { if let Some(b) = richedit_bridge_clone() { page_manager::select_current_page(&RichEditAdapter(b.clone())); } }
+        ID_EDIT_SELECT_CURRENT_PAGE => { { crate::with_active_editor(|e| { page_manager::select_current_page(e); }); } }
         ID_EDIT_SELECT_PREV_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&RichEditAdapter(b.clone())); page_manager::select_page(&RichEditAdapter(b.clone()), cur - 1); } }
         ID_EDIT_SELECT_NEXT_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&RichEditAdapter(b.clone())); page_manager::select_page(&RichEditAdapter(b.clone()), cur + 1); } }
         ID_EDIT_SELECT_PAGE_RANGE => {
@@ -6487,7 +6487,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
                 }
             }
         }
-        ID_EDIT_SELECT_ALL_PAGES => { if let Some(b) = richedit_bridge_clone() { page_manager::select_all_pages(&RichEditAdapter(b.clone())); } }
+        ID_EDIT_SELECT_ALL_PAGES => { { crate::with_active_editor(|e| { page_manager::select_all_pages(e); }); } }
         ID_EDIT_SELECT_MARKED => {
             if let Some(b) = richedit_bridge_clone() {
                 let marker = with_active_tab(|t| t.page_marker).unwrap_or(0);
