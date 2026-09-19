@@ -310,10 +310,21 @@ int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) 
     c.setPosition(start);
     c.setPosition(end, QTextCursor::KeepAnchor);
     const QString s = c.selectedText();
-    // QTextCursor::selectedText uses U+2029 paragraph separator; UIA
-    // callers expect newline-separated text.
+    // QTextCursor::selectedText uses U+2029 (Unicode paragraph
+    // separator). Convert to \r (single CR) rather than \n so:
+    //   1. NVDA + Windows edit-control convention: RichEdit uses \r
+    //      as its paragraph separator and NVDA handles that fine;
+    //      \n only made NVDA repeat the same line on Enter (user-
+    //      reported live).
+    //   2. Character-offset consistency: Qt's internal document
+    //      treats the paragraph separator as ONE character. Using
+    //      \r keeps every downstream offset (paragraph_style_ranges,
+    //      image_at position math, selection round-tripping) exactly
+    //      1:1 with the internal document. \r\n would shift every
+    //      byte offset after a paragraph break by 1 and break all
+    //      of it.
     QString normalised = s;
-    normalised.replace(QChar(0x2029), QChar('\n'));
+    normalised.replace(QChar(0x2029), QChar('\r'));
     const int needed = normalised.size();
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
@@ -921,7 +932,10 @@ int SmqhEditor::getSelectedText(wchar_t* buffer, int capacity) const
 {
     if (!m_edit) return 0;
     QString s = m_edit->textCursor().selectedText();
-    s.replace(QChar(0x2029), QChar('\n'));
+    // Paragraph separator normalised to \r to match getTextRange
+    // (see that function's own comment for the NVDA + offset-math
+    // reasoning).
+    s.replace(QChar(0x2029), QChar('\r'));
     const int needed = s.size();
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
@@ -990,7 +1004,11 @@ void SmqhEditor::setHeadingLevel(int level)
 int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const
 {
     if (!m_edit) return 0;
-    const QString s = m_edit->toPlainText();
+    // Qt's toPlainText() returns paragraphs joined by \n; normalise
+    // to \r to match getTextRange / getSelectedText (see that
+    // function's own comment for the NVDA + offset-math reasoning).
+    QString s = m_edit->toPlainText();
+    s.replace(QChar('\n'), QChar('\r'));
     const int needed = s.size();
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
