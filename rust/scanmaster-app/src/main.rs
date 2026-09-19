@@ -1474,11 +1474,21 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
-    RICHEDIT.with(|cell| {
-        if let Some(bridge) = cell.borrow().as_ref() {
-            position_editor_hwnd(hwnd_parent, bridge.hwnd());
-        }
-    });
+    // Position the active editor. RichEdit path uses SetWindowPos on
+    // its HWND; Qt path uses set_geometry through the trait since Qt
+    // doesn't populate RICHEDIT and its widget lives inside a
+    // Qt-managed HWND we don't own directly.
+    if let Some(bridge) = RICHEDIT.with(|cell| cell.borrow().clone()) {
+        position_editor_hwnd(hwnd_parent, bridge.hwnd());
+    } else {
+        let (x, y, w, h) = compute_editor_rect(hwnd_parent);
+        TABS.with(|cell| {
+            let idx = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+            if let Some(t) = cell.borrow().get(idx) {
+                t.editor().set_geometry(x, y, w, h);
+            }
+        });
+    }
 }
 
 /// The active tab's RichEdit HWND geometry - the outline/toolbar/tab-strip/
@@ -1487,7 +1497,11 @@ fn reflow_layout(hwnd_parent: HWND) {
 /// (multi-tab Stage 2) can position a newly-shown tab's RichEdit control
 /// the exact same way a resize would, without duplicating the geometry math
 /// or waiting for the next `WM_SIZE`.
-fn position_editor_hwnd(hwnd_frame: HWND, editor_hwnd: HWND) {
+/// Compute the (x, y, w, h) editor rect within `hwnd_frame`'s
+/// client area given the current view mode + visible-pane state.
+/// Backend-agnostic: shared between the RichEdit `position_editor_hwnd`
+/// SetWindowPos path and the Qt trait-based `set_geometry` path.
+fn compute_editor_rect(hwnd_frame: HWND) -> (i32, i32, i32, i32) {
     let mut client_rect = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd_frame, &mut client_rect);
@@ -1508,31 +1522,23 @@ fn position_editor_hwnd(hwnd_frame: HWND, editor_hwnd: HWND) {
         (client_rect.bottom - client_rect.top - content_top - statusbar_height).max(0);
     // View > Image Only shrinks the editor to zero width, matching the
     // same "present but zero-size, not ShowWindow-hidden" convention
-    // `outline_width`/`styles_pane_width` already use above - the editor
+    // `outline_width`/`styles_pane_width` already use - the editor
     // itself never needs to be truly hidden, just given no room to show.
     let page_image_width = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
         PageViewMode::TextOnly => 0,
         PageViewMode::Both => PAGE_IMAGE_PANEL_WIDTH,
-        PageViewMode::ImageOnly => {
-            unsafe {
-                let _ = SetWindowPos(
-                    editor_hwnd, None, outline_width, content_top, 0, content_height,
-                    SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
-                );
-            }
-            return;
-        }
+        PageViewMode::ImageOnly => return (outline_width, content_top, 0, content_height),
     };
     let editor_width =
         (client_rect.right - client_rect.left - outline_width - styles_pane_width - page_image_width).max(0);
+    (outline_width, content_top, editor_width, content_height)
+}
+
+fn position_editor_hwnd(hwnd_frame: HWND, editor_hwnd: HWND) {
+    let (x, y, w, h) = compute_editor_rect(hwnd_frame);
     unsafe {
         let _ = SetWindowPos(
-            editor_hwnd,
-            None,
-            outline_width,
-            content_top,
-            editor_width,
-            content_height,
+            editor_hwnd, None, x, y, w, h,
             SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0),
         );
     }
@@ -3624,15 +3630,18 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
         }
     }
     ACTIVE_TAB_INDEX.with(|c| c.set(new_index));
-    // Qt-tab fallback: give the widget focus via the trait so a Qt
-    // tab isn't left focus-less after a tab switch. Only fires when
-    // `new_bridge` is None (i.e., a Qt tab). RichEdit tabs are
-    // handled by the block below via the raw bridge path they
-    // already use.
+    // Qt-tab fallback: position + focus the widget via the trait so
+    // a Qt tab isn't left invisible or focus-less after a tab switch.
+    // Only fires when `new_bridge` is None (i.e., a Qt tab). RichEdit
+    // tabs are handled by the block below via the raw-bridge path
+    // they already use (position_editor_hwnd + new.focus()).
     if new_bridge.is_none() {
+        let (x, y, w, h) = compute_editor_rect(hwnd_frame);
         TABS.with(|cell| {
             if let Some(t) = cell.borrow().get(new_index) {
-                t.editor().focus();
+                let editor = t.editor();
+                editor.set_geometry(x, y, w, h);
+                editor.focus();
             }
         });
     }
