@@ -50,20 +50,24 @@ pub(crate) fn show_font_dialog(hwnd_owner: HWND) {
     // dialogs). Mirrors the C# `FontDialog`'s constructor, which seeds
     // every control from the current selection's real formatting.
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let (name, size) = bridge.get_selection_font_name_and_size();
-        let fmt = bridge.get_selection_formatting();
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        let editor = RichEditAdapter(bridge);
+        let name = editor.font_family();
+        let size = editor.font_size();
+        let bilu = editor.bilu_formatting();
+        let sss = editor.super_sub_strike();
         CONTROLS.with(|cell| {
             if let Some(c) = cell.borrow().as_ref() {
                 if !name.is_empty() {
                     select_listbox_string(c.font_list, &name);
                 }
                 framework::set_control_text(c.size_box, &format!("{:.0}", size));
-                framework::set_checked(c.bold_check, fmt.bold.unwrap_or(false));
-                framework::set_checked(c.italic_check, fmt.italic.unwrap_or(false));
-                framework::set_checked(c.underline_check, fmt.underline.unwrap_or(false));
-                framework::set_checked(c.strike_check, fmt.strikethrough.unwrap_or(false));
-                framework::set_checked(c.super_check, fmt.superscript.unwrap_or(false));
-                framework::set_checked(c.sub_check, fmt.subscript.unwrap_or(false));
+                framework::set_checked(c.bold_check, bilu.bold.unwrap_or(false));
+                framework::set_checked(c.italic_check, bilu.italic.unwrap_or(false));
+                framework::set_checked(c.underline_check, bilu.underline.unwrap_or(false));
+                framework::set_checked(c.strike_check, sss.strikethrough.unwrap_or(false));
+                framework::set_checked(c.super_check, sss.superscript.unwrap_or(false));
+                framework::set_checked(c.sub_check, sss.subscript.unwrap_or(false));
             }
         });
     }

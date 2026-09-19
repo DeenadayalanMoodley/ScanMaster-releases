@@ -16,6 +16,44 @@
 
 use std::ffi::c_void;
 
+// ---------- shared find/replace helpers --------------------------------
+// Used by the trait defaults for find_next / replace_all / replace_
+// selection_if_matches. Byte- vs UTF-16-code-unit conversion matters
+// because regex operates on byte offsets in the UTF-8 &str while the
+// trait's char-offset contract is UTF-16 code units.
+
+pub(crate) fn utf16_to_byte_index(s: &str, utf16_pos: usize) -> usize {
+    let mut utf16_count = 0;
+    for (byte_idx, ch) in s.char_indices() {
+        if utf16_count >= utf16_pos {
+            return byte_idx;
+        }
+        utf16_count += ch.len_utf16();
+    }
+    s.len()
+}
+
+pub(crate) fn byte_to_utf16_index(s: &str, byte_pos: usize) -> usize {
+    s[..byte_pos].encode_utf16().count()
+}
+
+pub(crate) fn build_find_regex(
+    pattern: &str,
+    match_case: bool,
+    whole_word: bool,
+    use_regex: bool,
+) -> Option<regex::Regex> {
+    let pattern_str = if use_regex { pattern.to_string() } else { regex::escape(pattern) };
+    let final_pattern = if whole_word {
+        format!(r"\b(?:{pattern_str})\b")
+    } else {
+        pattern_str
+    };
+    let mut b = regex::RegexBuilder::new(&final_pattern);
+    b.case_insensitive(!match_case);
+    b.build().ok()
+}
+
 // ---------- backend selection (Phase F) --------------------------------
 // Which editor backend the app should run against. Chosen at startup
 // via `active_backend_kind()` below. Today only `RichEdit` is actually
@@ -187,6 +225,13 @@ pub struct BiluFormatting {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+}
+
+/// A search match returned by `find_next`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindMatch {
+    pub start: i32,
+    pub end: i32,
 }
 
 /// An embedded image discovered at a caret position. `bytes` is the
@@ -446,6 +491,129 @@ pub trait EditorBackend {
 
     // ---- paragraph named style (empty string = clear) ----
     fn set_paragraph_style_name(&self, name: &str);
+
+    // ---- find / replace (default impls; RichEditAdapter overrides
+    // to hit the TOM-tuned bridge implementations that already exist).
+    fn find_next(
+        &self,
+        pattern: &str,
+        match_case: bool,
+        whole_word: bool,
+        use_regex: bool,
+        from_position: i32,
+        wrap_around: bool,
+    ) -> Option<FindMatch> {
+        let len = self.document_length();
+        let full = self.text_range(SelectionRange { start: 0, end: len });
+        let regex = build_find_regex(pattern, match_case, whole_word, use_regex)?;
+        let byte_from = utf16_to_byte_index(&full, from_position.max(0) as usize);
+        if let Some(m) = regex.find_at(&full, byte_from) {
+            return Some(FindMatch {
+                start: byte_to_utf16_index(&full, m.start()) as i32,
+                end: byte_to_utf16_index(&full, m.end()) as i32,
+            });
+        }
+        if wrap_around {
+            if let Some(m) = regex.find(&full) {
+                let s = byte_to_utf16_index(&full, m.start()) as i32;
+                if s < from_position {
+                    return Some(FindMatch {
+                        start: s,
+                        end: byte_to_utf16_index(&full, m.end()) as i32,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn replace_all(
+        &self,
+        pattern: &str,
+        replacement: &str,
+        match_case: bool,
+        whole_word: bool,
+        use_regex: bool,
+    ) -> i32 {
+        let len = self.document_length();
+        let full = self.text_range(SelectionRange { start: 0, end: len });
+        let Some(regex) = build_find_regex(pattern, match_case, whole_word, use_regex)
+        else { return 0; };
+        // Collect first (regex positions are byte offsets); apply
+        // back-to-front so earlier positions stay valid.
+        let mut matches: Vec<(i32, i32)> = regex.find_iter(&full)
+            .map(|m| (
+                byte_to_utf16_index(&full, m.start()) as i32,
+                byte_to_utf16_index(&full, m.end()) as i32,
+            ))
+            .collect();
+        let n = matches.len() as i32;
+        matches.reverse();
+        for (start, end) in matches {
+            self.replace_range(SelectionRange { start, end }, replacement);
+        }
+        n
+    }
+
+    fn replace_selection_if_matches(
+        &self,
+        pattern: &str,
+        replacement: &str,
+        match_case: bool,
+        whole_word: bool,
+        use_regex: bool,
+    ) -> bool {
+        let selected = self.selected_text();
+        let Some(regex) = build_find_regex(pattern, match_case, whole_word, use_regex)
+        else { return false; };
+        if regex.is_match(&selected) {
+            self.insert_at_caret(replacement);
+            return true;
+        }
+        false
+    }
+
+    /// Set the language (LCID) on the current selection. Windows-only
+    /// concept; Qt has no direct equivalent, so its default no-ops.
+    /// RichEditAdapter overrides to hit TOM.
+    fn set_selection_language(&self, _lcid: i32) {}
+
+    /// Apply every populated attribute of `style` to the current
+    /// selection. Default implementation composes trait primitives
+    /// (set_font_family / set_font_size / set_bold / set_italic /
+    /// set_underline / set_foreground_color / set_alignment /
+    /// set_space_before_twips / set_space_after_twips /
+    /// set_paragraph_style_name), so both backends inherit it for
+    /// free with no per-backend code.
+    fn apply_style_formatting(&self, style: &scanmaster_core::dom::Style) {
+        if let Some(face) = &style.font_face {
+            self.set_font_family(face);
+        }
+        if let Some(half_points) = style.font_size {
+            self.set_font_size(half_points as f64 / 2.0);
+        }
+        if let Some(b) = style.bold { self.set_bold(b); }
+        if let Some(i) = style.italic { self.set_italic(i); }
+        if let Some(u) = style.underline { self.set_underline(u); }
+        if let Some(colour) = &style.colour {
+            let s = colour.strip_prefix('#').unwrap_or(colour);
+            if s.len() == 6 {
+                if let Ok(rgb) = i32::from_str_radix(s, 16) {
+                    self.set_foreground_color(rgb);
+                }
+            }
+        }
+        if let Some(alignment) = &style.alignment {
+            self.set_alignment(alignment);
+        }
+        if let Some(twips) = style.space_before {
+            self.set_space_before_twips(twips);
+        }
+        if let Some(twips) = style.space_after {
+            self.set_space_after_twips(twips);
+        }
+        self.set_paragraph_style_name(&style.name);
+    }
 
     // ---- list type ----
     // 0 = none (remove), 1 = bullet, 2 = numbered, 3 = lower-letter,
@@ -864,6 +1032,32 @@ pub mod richedit_adapter {
         }
         fn set_paragraph_style_name(&self, name: &str) {
             self.0.set_selection_paragraph_style_name(name);
+        }
+        fn set_selection_language(&self, lcid: i32) {
+            self.0.set_selection_language(lcid);
+        }
+        fn apply_style_formatting(&self, style: &scanmaster_core::dom::Style) {
+            self.0.apply_style_formatting(style);
+        }
+        fn find_next(
+            &self, pattern: &str, match_case: bool, whole_word: bool,
+            use_regex: bool, from_position: i32, wrap_around: bool,
+        ) -> Option<super::FindMatch> {
+            self.0.find_next(pattern, match_case, whole_word, use_regex,
+                             from_position, wrap_around)
+                .map(|m| super::FindMatch { start: m.start, end: m.end })
+        }
+        fn replace_all(
+            &self, pattern: &str, replacement: &str, match_case: bool,
+            whole_word: bool, use_regex: bool,
+        ) -> i32 {
+            self.0.replace_all(pattern, replacement, match_case, whole_word, use_regex)
+        }
+        fn replace_selection_if_matches(
+            &self, pattern: &str, replacement: &str, match_case: bool,
+            whole_word: bool, use_regex: bool,
+        ) -> bool {
+            self.0.replace_selection_if_matches(pattern, replacement, match_case, whole_word, use_regex)
         }
         fn set_list_type(&self, list_type: i32) {
             use crate::richedit_bridge::{

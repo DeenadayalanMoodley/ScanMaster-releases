@@ -188,7 +188,8 @@ fn do_ok(hwnd: HWND) {
     let lcid = SHOWN_LOCALES.with(|c| c.borrow().get(idx).map(|e| e.lcid));
     if let Some(lcid) = lcid {
         if let Some(bridge) = crate::richedit_bridge_clone() {
-            bridge.set_selection_language(lcid as i32);
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            RichEditAdapter(bridge).set_selection_language(lcid as i32);
         }
     }
     framework::hide_dialog(hwnd);

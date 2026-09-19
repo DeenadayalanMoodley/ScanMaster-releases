@@ -867,7 +867,11 @@ fn element_names_for_combo() -> Vec<String> {
         .and_then(|db| db.get_custom_styles().ok())
         .unwrap_or_default();
     let doc_styles: std::collections::BTreeSet<String> = crate::richedit_bridge_clone()
-        .map(|bridge| bridge.get_paragraph_style_ranges_with_custom_styles(&custom_styles).into_iter().map(|(_, _, name)| name).collect())
+        .map(|bridge| {
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            RichEditAdapter(bridge).paragraph_style_ranges_with_custom_styles(&custom_styles)
+                .into_iter().map(|(_, _, name)| name).collect()
+        })
         .unwrap_or_default();
     let mut remaining: std::collections::BTreeSet<String> = doc_styles;
     for style in &custom_styles {

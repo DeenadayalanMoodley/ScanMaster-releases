@@ -193,6 +193,7 @@ unsafe extern "system" fn bs_wndproc(
                     // path via `set_selection_highlight_color` and just
                     // wasn't wired to this dialog's OK button.
                     if let Some(bridge) = crate::richedit_bridge_clone() {
+                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
                         let rgb = match get_shading_selection(hwnd) {
                             0 => None,                    // No Fill
                             1 => Some(0xFF_FF_E0),         // Light Yellow
@@ -202,7 +203,7 @@ unsafe extern "system" fn bs_wndproc(
                             5 => Some(0xFF_C0_CB),         // Light Red (pink-ish, matches C#'s own light-red swatch)
                             _ => None,
                         };
-                        bridge.set_selection_highlight_color(rgb);
+                        RichEditAdapter(bridge).set_highlight_color(rgb);
                     }
                     framework::hide_dialog(hwnd);
                 }

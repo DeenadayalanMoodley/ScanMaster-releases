@@ -320,10 +320,12 @@ fn do_find_next(
         set_status_text("Type something to find.");
         return;
     }
-    let from = bridge.get_selection().1;
-    match bridge.find_next(&pattern, match_case, whole_word, use_regex, from, true) {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+    let editor = RichEditAdapter(bridge);
+    let from = editor.selection().end;
+    match editor.find_next(&pattern, match_case, whole_word, use_regex, from, true) {
         Some(m) => {
-            bridge.select(m.start, m.end);
+            editor.set_selection(SelectionRange { start: m.start, end: m.end });
             set_status_text(&format!("Found at {}-{}.", m.start, m.end));
         }
         None => set_status_text(&format!("\"{pattern}\" not found.")),
@@ -342,7 +344,9 @@ fn do_replace(
         set_status_text("Type something to find.");
         return;
     }
-    if bridge.replace_selection_if_matches(&pattern, &replacement, match_case, whole_word, use_regex) {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let editor = RichEditAdapter(bridge);
+    if editor.replace_selection_if_matches(&pattern, &replacement, match_case, whole_word, use_regex) {
         set_status_text("Replaced current selection.");
     } else {
         set_status_text("Current selection doesn't match - use Find Next first.");
@@ -361,7 +365,8 @@ fn do_replace_all(
         set_status_text("Type something to find.");
         return;
     }
-    let count = bridge.replace_all(&pattern, &replacement, match_case, whole_word, use_regex);
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let count = RichEditAdapter(bridge).replace_all(&pattern, &replacement, match_case, whole_word, use_regex);
     set_status_text(&format!("Replaced {count} occurrence(s)."));
 }
 
