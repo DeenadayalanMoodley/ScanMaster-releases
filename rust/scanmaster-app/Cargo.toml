@@ -10,10 +10,12 @@ name = "scanmaster-app"
 path = "src/main.rs"
 
 [features]
-default = []
-# Phase D scaffolding: opt-in to compile the Qt6-backed EditorBackend
-# implementation. Off by default so main-branch builds are unchanged
-# while we migrate call sites incrementally.
+default = ["qt-editor"]
+# Qt6-backed EditorBackend implementation. As of v2.22 this is the
+# default shipping backend. The RichEdit fallback is still built and
+# used (it's what create_tab_editor_handle constructs by default),
+# but the trait routing means dialogs and commands work on Qt tabs
+# too. Disable this feature only for RichEdit-only debug builds.
 qt-editor = ["dep:scanmaster-qt-host"]
 
 [dependencies]
