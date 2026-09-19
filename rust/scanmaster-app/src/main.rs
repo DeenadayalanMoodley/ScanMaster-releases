@@ -2326,6 +2326,10 @@ fn run_app(
         );
     }
 
+    // Install the Qt event-pump timer BEFORE creating a Qt widget,
+    // so its very first events are drained. No-op on RichEdit.
+    install_qt_pump_timer_if_needed(hwnd);
+
     // Build the editor for this initial tab. Phase F: routes through
     // the BackendKind branch inside create_tab_editor_handle so a Qt
     // build path is one enum arm away. RichEdit-specific side effects
@@ -3323,6 +3327,30 @@ fn do_close_tab(hwnd: HWND) {
     switch_to_tab(hwnd, new_index);
 }
 
+/// Timer ID for the Qt event-pump WM_TIMER. Only relevant on
+/// SCANMASTER_EDITOR=qt runs; installed once by
+/// install_qt_pump_timer_if_needed() at startup.
+const QT_PUMP_TIMER_ID: usize = 0x51_54_50_75; // "QTPu"
+
+/// If the active backend is Qt, install a WM_TIMER on `hwnd` that
+/// fires every 16ms (~60Hz) to drain the Qt event queue. Without
+/// this, keystrokes and mouse events queued by Qt's platform plugin
+/// never dispatch to the widget. No-op for RichEdit backends and
+/// for builds without the qt-editor feature.
+fn install_qt_pump_timer_if_needed(hwnd: HWND) {
+    if editor_backend::active_backend_kind() != editor_backend::BackendKind::Qt {
+        return;
+    }
+    unsafe {
+        let id = windows::Win32::UI::WindowsAndMessaging::SetTimer(
+            Some(hwnd), QT_PUMP_TIMER_ID, 16, None,
+        );
+        if id == 0 {
+            eprintln!("[scanmaster-app] install_qt_pump_timer_if_needed: SetTimer failed");
+        }
+    }
+}
+
 /// Build the EditorHandle for a new tab based on the process-wide
 /// backend selection. Phase F: this is where the RichEdit-vs-Qt fork
 /// lives. On the RichEdit arm it also installs the UIA subclass and
@@ -3343,10 +3371,10 @@ fn create_tab_editor_handle(parent_hwnd: HWND) -> Result<editor_backend::EditorH
         }
         #[cfg(feature = "qt-editor")]
         BackendKind::Qt => {
-            // TODO Phase F+: wire the Qt event pump into the Win32
-            // message loop (WM_TIMER or idle-callback pump) BEFORE
-            // returning a live QtEditor here - without that, the
-            // widget renders but keystrokes never dispatch.
+            // The Qt event pump is drained by the WM_TIMER installed
+            // via install_qt_pump_timer_if_needed - the caller (run_app)
+            // is responsible for setting it up before entering the
+            // message loop. Without that, keystrokes never dispatch.
             let editor = unsafe {
                 editor_backend::create_qt_editor(
                     parent_hwnd.0 as *mut std::ffi::c_void, 0, 0, 800, 600,
@@ -8020,7 +8048,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 RICHEDIT.with(|cell| *cell.borrow_mut() = None);
                 OUTLINE.with(|cell| *cell.borrow_mut() = None);
                 STYLES_PANE.with(|cell| *cell.borrow_mut() = None);
+                // Cancel the Qt event-pump timer if it was installed.
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                    Some(hwnd), QT_PUMP_TIMER_ID,
+                );
                 PostQuitMessage(0);
+                LRESULT(0)
+            }
+            // Phase F: on a qt-editor build with SCANMASTER_EDITOR=qt,
+            // Qt's own event queue needs to be drained regularly or
+            // keystrokes/mouse never dispatch. Timer is installed by
+            // install_qt_pump_timer() from run_app; this is the drain
+            // callback.
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMER
+                if wparam.0 == QT_PUMP_TIMER_ID =>
+            {
+                #[cfg(feature = "qt-editor")]
+                if let Some(host) = editor_backend::qt_host() {
+                    host.pump_events();
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
