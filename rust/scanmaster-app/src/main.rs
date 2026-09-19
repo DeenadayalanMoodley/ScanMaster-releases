@@ -2315,22 +2315,13 @@ fn run_app(
     MAIN_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd));
     load_recent_files(hwnd);
 
-    // Log the Phase F backend selection - the choice itself doesn't
-    // actually alter what happens below yet (see BackendKind's doc
-    // comment for the wiring status), but reading it here at startup
-    // pins the process-lifetime OnceLock and makes the env-var
-    // configuration visible in logs.
+    // Log the Phase F backend selection. The tab factory
+    // (create_tab_editor_handle) branches on this: RichEdit constructs
+    // a RichEditBridge + UIA subclass; Qt constructs a Qt widget +
+    // registers the event-bridge callback + relies on the WM_TIMER
+    // pump installed immediately after this point.
     let backend = editor_backend::active_backend_kind();
     println!("[scanmaster-app] editor backend: {backend:?}");
-    if backend == editor_backend::BackendKind::Qt {
-        eprintln!(
-            "[scanmaster-app] WARNING: SCANMASTER_EDITOR=qt is honoured only by the \
-             EditorBackend trait; the tab factory below still constructs a RichEditBridge. \
-             The runtime editor will therefore be RichEdit until Phase F migrates tab \
-             storage. Trait-side coverage is available for testing via the exerciser \
-             (cargo run -p scanmaster-qt-host --example editor_exerciser)."
-        );
-    }
 
     // Install the Qt event-pump timer BEFORE creating a Qt widget,
     // so its very first events are drained. No-op on RichEdit.
