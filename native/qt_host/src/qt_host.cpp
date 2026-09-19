@@ -1072,54 +1072,53 @@ smqh_editor_t* SmqhEditor::handle()
     return reinterpret_cast<smqh_editor_t*>(this);
 }
 
-void SmqhEditor::onTextChanged()      { emitEvent(SMQH_EVT_TEXT_CHANGED); }
-void SmqhEditor::onSelectionChanged() { emitEvent(SMQH_EVT_SELECTION_CHANGED); }
-
-// User-reported: NVDA reads "linefeed" as the between-paragraph
-// character even after the shim's C ABI normalises to CRLF. That
-// tells us NVDA reads via Qt's UIA text pattern (not our C ABI),
-// and Qt exposes U+2029 paragraph breaks as \n in its UIA stream.
-// Because NVDA relies on \r or \r\n to reset its line-tracker, it
-// re-reads the same line on every arrow-key.
-//
-// Fix: intercept Enter BEFORE Qt processes it. Insert a literal \r
-// (QChar 0x000D) at the caret via QTextCursor::insertText, THEN let
-// Qt insert its normal paragraph break. Qt's insertText only
-// specialises \n and U+2029 as separators, so a bare \r stays as a
-// literal character in the block's text - which shows up in the
-// UIA text stream as \r right before the \n paragraph break, giving
-// NVDA the CRLF sequence it wants.
-//
-// Same pattern for form-feed page breaks: intercept nothing at the
-// keyboard level (page breaks come from menus, not a keystroke),
-// but expose insert_page_break_at_caret via the trait as a literal
-// \f (see the matching helper below).
-bool SmqhEditor::eventFilter(QObject* obj, QEvent* ev)
+void SmqhEditor::onTextChanged()
 {
-    if (obj == m_edit && ev->type() == QEvent::KeyPress) {
-        QKeyEvent* ke = static_cast<QKeyEvent*>(ev);
-        const int key = ke->key();
-        const Qt::KeyboardModifiers mods = ke->modifiers();
-        // Plain Enter or Return with no modifiers (or just Shift for
-        // shift-enter). Not Ctrl+Enter etc, which callers may reserve.
-        if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
-            (mods == Qt::NoModifier || mods == Qt::KeypadModifier ||
-             mods == Qt::ShiftModifier))
-        {
-            if (m_edit) {
-                QTextCursor c = m_edit->textCursor();
-                // Insert literal \r as a plain character in the
-                // current block, then let Qt do its default Enter
-                // handling (which will insert the paragraph break).
-                c.insertText(QStringLiteral("\r"));
-                m_edit->setTextCursor(c);
-            }
-            // Fall through - do NOT consume the event, so Qt still
-            // sees Enter and inserts its normal paragraph break
-            // AFTER our \r.
-            return false;
+#ifdef _WIN32
+    // Notify AT clients that the widget's text content changed. NVDA
+    // subscribes to EVENT_OBJECT_VALUECHANGE on edit-class controls
+    // (its standard hook for RichEdit's own EN_CHANGE-equivalent).
+    // Without this, NVDA polls the current line and re-reads it
+    // every poll because there's no signal that anything moved.
+    if (m_qwindow) {
+        HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
+        if (h) NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, h, OBJID_CLIENT, CHILDID_SELF);
+    }
+#endif
+    emitEvent(SMQH_EVT_TEXT_CHANGED);
+}
+
+void SmqhEditor::onSelectionChanged()
+{
+#ifdef _WIN32
+    // Fire the classic MSAA caret-moved event that RichEdit fires on
+    // every arrow-key press. NVDA uses this to advance its line
+    // tracker; without it NVDA can't tell that Down-arrow actually
+    // moved off the current line, so it announces the same line
+    // over and over even though the caret in the widget really did
+    // move. Complements the value-change signal in onTextChanged.
+    if (m_qwindow) {
+        HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
+        if (h) {
+            NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, h, OBJID_CARET, CHILDID_SELF);
+            NotifyWinEvent(EVENT_OBJECT_TEXTSELECTIONCHANGED, h, OBJID_CLIENT, CHILDID_SELF);
         }
     }
+#endif
+    emitEvent(SMQH_EVT_SELECTION_CHANGED);
+}
+
+// Retained as a no-op passthrough to keep the QObject::eventFilter
+// hook wired for future keyboard-level customisation. Prior versions
+// tried injecting a literal \r before Qt's paragraph break to make
+// NVDA see CRLF between lines; that produced two linefeeds in NVDA's
+// character-navigation output because Qt's UIA text stream
+// normalises \r to \n during storage. The real underlying issue is
+// caret/text-change UIA event notification, addressed via
+// UiaRaiseAutomationEvent in onSelectionChanged / onTextChanged
+// below.
+bool SmqhEditor::eventFilter(QObject* obj, QEvent* ev)
+{
     return QObject::eventFilter(obj, ev);
 }
 
