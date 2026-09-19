@@ -2326,12 +2326,26 @@ fn run_app(
         );
     }
 
-    // Create the RICHEDIT50W child window and TOM bridge.
-    let bridge = unsafe { richedit_bridge::RichEditBridge::create(hwnd) }?;
-    let bridge = Arc::new(bridge);
-    RICHEDIT.with(|cell| *cell.borrow_mut() = Some(bridge.clone()));
-    unsafe { install_richedit_uia_subclass(bridge.hwnd()) };
-    RICHEDIT_BY_HWND.with(|cell| cell.borrow_mut().insert(bridge.hwnd().0 as isize, bridge.clone()));
+    // Build the editor for this initial tab. Phase F: routes through
+    // the BackendKind branch inside create_tab_editor_handle so a Qt
+    // build path is one enum arm away. RichEdit-specific side effects
+    // (RICHEDIT thread_local, UIA subclass, RICHEDIT_BY_HWND map) still
+    // fire on the RichEdit arm only.
+    let handle = match create_tab_editor_handle(hwnd) {
+        Ok(h) => h,
+        Err(e) => {
+            println!("[scanmaster-app] editor create failed: {e}");
+            return Err(windows::core::Error::from_hresult(windows::core::HRESULT(-1)));
+        }
+    };
+    // Keep the RICHEDIT thread_local (Stage 1/2 back-compat surface)
+    // populated when the initial tab is RichEdit-backed. Stash a
+    // clone for the RichEdit-only setup calls further down before
+    // the handle moves into the tab.
+    let bridge = handle.as_richedit().cloned();
+    if let Some(b) = &bridge {
+        RICHEDIT.with(|cell| *cell.borrow_mut() = Some(b.clone()));
+    }
 
     // Status bar created HERE, after the editor - see the matching
     // comment in `main()` (where this used to happen, second, right after
@@ -2342,10 +2356,10 @@ fn run_app(
         STATUSBAR.with(|cell| *cell.borrow_mut() = Some(hwnd_status));
     }
 
-    // Multi-tab Stage 1: wrap the startup bridge into the first (and, until
-    // Stage 2, only) tab, and give the tab strip its one item so it isn't
-    // empty at launch.
-    let startup_tab = document_tab::DocumentTab::new(bridge.clone(), "Untitled".to_string());
+    // Multi-tab Stage 1: wrap the startup handle into the first (and,
+    // until Stage 2, only) tab, and give the tab strip its one item so
+    // it isn't empty at launch.
+    let startup_tab = document_tab::DocumentTab::from_handle(handle, "Untitled".to_string());
     TABS.with(|cell| cell.borrow_mut().push(startup_tab));
     ACTIVE_TAB_INDEX.with(|cell| cell.set(0));
     if let Some(hwnd_tabstrip) = TAB_STRIP.with(|cell| *cell.borrow()) {
@@ -2373,13 +2387,20 @@ fn run_app(
     // silently reset speech rate/volume to defaults (0/100) regardless of
     // what the user had actually configured.
     speech_manager::load_speech_prefs();
-    apply_saved_view_settings(hwnd, &bridge);
+    if let Some(b) = &bridge {
+        apply_saved_view_settings(hwnd, b);
+    }
     update_status_bar();
     update_window_title();
 
     reflow_layout(hwnd);
-    // Focus the editor.
-    RichEditAdapter(bridge.clone()).focus();
+    // Focus the editor (through the tab's trait view - works for
+    // either backend).
+    TABS.with(|cell| {
+        if let Some(t) = cell.borrow().first() {
+            t.editor().focus();
+        }
+    });
 
     // Run the message pump. Unlike the WebView2 path, this is a simple
     // blocking GetMessageW loop - no tokio integration needed since the
@@ -3302,6 +3323,46 @@ fn do_close_tab(hwnd: HWND) {
     switch_to_tab(hwnd, new_index);
 }
 
+/// Build the EditorHandle for a new tab based on the process-wide
+/// backend selection. Phase F: this is where the RichEdit-vs-Qt fork
+/// lives. On the RichEdit arm it also installs the UIA subclass and
+/// registers the widget in RICHEDIT_BY_HWND, since those side effects
+/// are semantically part of "make a RichEdit tab work". The Qt arm
+/// does none of that (Qt uses patched qwindows.dll for UIA and does
+/// not participate in the RICHEDIT_BY_HWND lookup path).
+fn create_tab_editor_handle(parent_hwnd: HWND) -> Result<editor_backend::EditorHandle, String> {
+    use editor_backend::{active_backend_kind, BackendKind};
+    match active_backend_kind() {
+        BackendKind::RichEdit => {
+            let bridge = unsafe { richedit_bridge::RichEditBridge::create(parent_hwnd) }
+                .map_err(|e| format!("RichEditBridge::create: {e:?}"))?;
+            let bridge = Arc::new(bridge);
+            unsafe { install_richedit_uia_subclass(bridge.hwnd()) };
+            RICHEDIT_BY_HWND.with(|cell| cell.borrow_mut().insert(bridge.hwnd().0 as isize, bridge.clone()));
+            Ok(editor_backend::EditorHandle::RichEdit(bridge))
+        }
+        #[cfg(feature = "qt-editor")]
+        BackendKind::Qt => {
+            // TODO Phase F+: wire the Qt event pump into the Win32
+            // message loop (WM_TIMER or idle-callback pump) BEFORE
+            // returning a live QtEditor here - without that, the
+            // widget renders but keystrokes never dispatch.
+            let editor = unsafe {
+                editor_backend::create_qt_editor(
+                    parent_hwnd.0 as *mut std::ffi::c_void, 0, 0, 800, 600,
+                )
+            }.ok_or_else(|| "create_qt_editor returned None; shim load failed".to_string())?;
+            Ok(editor_backend::EditorHandle::Qt(Arc::new(editor)))
+        }
+        #[cfg(not(feature = "qt-editor"))]
+        BackendKind::Qt => {
+            // active_backend_kind already logs the fallback message
+            // when qt-editor feature is off; unreachable in practice.
+            Err("Qt backend selected but binary built without --features qt-editor".into())
+        }
+    }
+}
+
 /// Create a brand-new tab: a fresh RICHEDIT50W control + `RichEditBridge` +
 /// UIA subclass (multi-tab Stage 1's decided model - one live instance per
 /// tab, not a single shared control with content swapped underneath it),
@@ -3313,15 +3374,17 @@ fn open_new_tab(
     file_path: Option<std::path::PathBuf>,
     tab_label: String,
 ) {
-    let bridge = match unsafe { richedit_bridge::RichEditBridge::create(hwnd_frame) } {
-        Ok(b) => Arc::new(b),
+    let handle = match create_tab_editor_handle(hwnd_frame) {
+        Ok(h) => h,
         Err(e) => {
-            println!("[scanmaster-app] open_new_tab: RichEditBridge::create failed: {e:?}");
+            println!("[scanmaster-app] open_new_tab: {e}");
             return;
         }
     };
-    unsafe { install_richedit_uia_subclass(bridge.hwnd()) };
-    RICHEDIT_BY_HWND.with(|cell| cell.borrow_mut().insert(bridge.hwnd().0 as isize, bridge.clone()));
+    // Stash the RichEdit Arc for the remaining bridge-shaped
+    // follow-up calls below; None on a Qt tab (those paths get
+    // guarded further down).
+    let bridge = handle.as_richedit().cloned();
     // Keep the status bar last in Z-order (see `run_app`'s matching
     // comment for the real object-navigation bug this maintains the fix
     // for) - every new tab's RichEdit control is created AFTER the status
@@ -3428,7 +3491,9 @@ fn open_new_tab(
             );
         }
 
-        bridge.load_pages(&doc.pages, images);
+        if let Some(b) = &bridge {
+            b.load_pages(&doc.pages, images);
+        }
 
         if show_progress {
             if let Some(progress_hwnd) = dialogs::pdf_progress::dialog_hwnd() {
@@ -3440,7 +3505,7 @@ fn open_new_tab(
         }
     }
 
-    let mut tab = document_tab::DocumentTab::new(bridge, tab_label.clone());
+    let mut tab = document_tab::DocumentTab::from_handle(handle, tab_label.clone());
     tab.document = document;
     tab.file_path = file_path;
 
