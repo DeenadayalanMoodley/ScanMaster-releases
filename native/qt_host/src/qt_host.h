@@ -14,6 +14,12 @@ public:
     SmqhEditor(void* parentHwnd, int x, int y, int w, int h);
     ~SmqhEditor() override;
 
+    // QObject event filter override - intercepts key events on the
+    // QTextEdit so we can plant literal \r / \f control characters
+    // in the document at paragraph and page-break boundaries (see
+    // eventFilter impl for the NVDA rationale).
+    bool eventFilter(QObject* obj, QEvent* ev) override;
+
     void* hwnd() const;
     void setPlainText(const wchar_t* text);
     void insertHtml(const wchar_t* html);

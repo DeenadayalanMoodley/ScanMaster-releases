@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QBrush>
 #include <QColor>
+#include <QKeyEvent>
 #include <QPalette>
 #include <QCoreApplication>
 #include <QString>
@@ -200,6 +201,11 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
     m_edit->show();
     m_edit->setFocus(Qt::OtherFocusReason);
 
+    // Install ourselves as a key-event filter so we can inject \r
+    // before Qt inserts its paragraph break on Enter (see eventFilter
+    // for the NVDA rationale).
+    m_edit->installEventFilter(this);
+
     QObject::connect(m_edit.data(), &QTextEdit::textChanged,
                      this, &SmqhEditor::onTextChanged);
     QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
@@ -317,19 +323,13 @@ int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) 
     QTextCursor c(m_edit->document());
     c.setPosition(start);
     c.setPosition(end, QTextCursor::KeepAnchor);
-    const QString s = c.selectedText();
-    // QTextCursor::selectedText uses U+2029 (Unicode paragraph
-    // separator). Convert to \r\n (Windows CRLF) rather than \n
-    // or \r alone: NVDA + Windows edit-control convention. Single
-    // \r or \n both make NVDA repeat the same line on Enter
-    // (user-reported and re-confirmed live after trying \r alone).
-    // Offset shift is real - Qt's internal document treats the
-    // paragraph separator as ONE character, so plain-text length
-    // grows by 1 per paragraph break; callers scanning the returned
-    // string for a specific character position must use
-    // paragraph_style_ranges (which speaks Qt's internal positions)
-    // instead of assuming 1 char per paragraph in the text.
-    QString normalised = s;
+    QString normalised = c.selectedText();
+    // Strip any literal \r our Enter interceptor injected (see the
+    // eventFilter comment), then convert U+2029 (Qt's internal
+    // paragraph separator) to CRLF. Order matters - if we didn't
+    // strip first, the interceptor's \r would combine with our
+    // added \r\n and produce \r\r\n.
+    normalised.replace(QChar('\r'), QString());
     normalised.replace(QChar(0x2029), QStringLiteral("\r\n"));
     const int needed = normalised.size();
     if (!buffer || capacity <= 0) return needed;
@@ -949,9 +949,8 @@ int SmqhEditor::getSelectedText(wchar_t* buffer, int capacity) const
 {
     if (!m_edit) return 0;
     QString s = m_edit->textCursor().selectedText();
-    // Paragraph separator normalised to \r\n to match getTextRange
-    // (see that function's own comment for the NVDA + offset-math
-    // reasoning).
+    // See getTextRange for the strip-then-convert reasoning.
+    s.replace(QChar('\r'), QString());
     s.replace(QChar(0x2029), QStringLiteral("\r\n"));
     const int needed = s.size();
     if (!buffer || capacity <= 0) return needed;
@@ -1021,10 +1020,13 @@ void SmqhEditor::setHeadingLevel(int level)
 int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const
 {
     if (!m_edit) return 0;
-    // Qt's toPlainText() returns paragraphs joined by \n; normalise
-    // to \r\n to match getTextRange / getSelectedText (see that
-    // function's own comment for the NVDA + offset-math reasoning).
+    // Qt's toPlainText() returns paragraphs joined by \n plus any
+    // literal \r our Enter interceptor injected. Strip \r first then
+    // insert \r\n before each \n so the output is always exactly one
+    // \r\n per paragraph break (see getTextRange for the full
+    // rationale).
     QString s = m_edit->toPlainText();
+    s.replace(QChar('\r'), QString());
     s.replace(QChar('\n'), QStringLiteral("\r\n"));
     const int needed = s.size();
     if (!buffer || capacity <= 0) return needed;
@@ -1072,6 +1074,54 @@ smqh_editor_t* SmqhEditor::handle()
 
 void SmqhEditor::onTextChanged()      { emitEvent(SMQH_EVT_TEXT_CHANGED); }
 void SmqhEditor::onSelectionChanged() { emitEvent(SMQH_EVT_SELECTION_CHANGED); }
+
+// User-reported: NVDA reads "linefeed" as the between-paragraph
+// character even after the shim's C ABI normalises to CRLF. That
+// tells us NVDA reads via Qt's UIA text pattern (not our C ABI),
+// and Qt exposes U+2029 paragraph breaks as \n in its UIA stream.
+// Because NVDA relies on \r or \r\n to reset its line-tracker, it
+// re-reads the same line on every arrow-key.
+//
+// Fix: intercept Enter BEFORE Qt processes it. Insert a literal \r
+// (QChar 0x000D) at the caret via QTextCursor::insertText, THEN let
+// Qt insert its normal paragraph break. Qt's insertText only
+// specialises \n and U+2029 as separators, so a bare \r stays as a
+// literal character in the block's text - which shows up in the
+// UIA text stream as \r right before the \n paragraph break, giving
+// NVDA the CRLF sequence it wants.
+//
+// Same pattern for form-feed page breaks: intercept nothing at the
+// keyboard level (page breaks come from menus, not a keystroke),
+// but expose insert_page_break_at_caret via the trait as a literal
+// \f (see the matching helper below).
+bool SmqhEditor::eventFilter(QObject* obj, QEvent* ev)
+{
+    if (obj == m_edit && ev->type() == QEvent::KeyPress) {
+        QKeyEvent* ke = static_cast<QKeyEvent*>(ev);
+        const int key = ke->key();
+        const Qt::KeyboardModifiers mods = ke->modifiers();
+        // Plain Enter or Return with no modifiers (or just Shift for
+        // shift-enter). Not Ctrl+Enter etc, which callers may reserve.
+        if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
+            (mods == Qt::NoModifier || mods == Qt::KeypadModifier ||
+             mods == Qt::ShiftModifier))
+        {
+            if (m_edit) {
+                QTextCursor c = m_edit->textCursor();
+                // Insert literal \r as a plain character in the
+                // current block, then let Qt do its default Enter
+                // handling (which will insert the paragraph break).
+                c.insertText(QStringLiteral("\r"));
+                m_edit->setTextCursor(c);
+            }
+            // Fall through - do NOT consume the event, so Qt still
+            // sees Enter and inserts its normal paragraph break
+            // AFTER our \r.
+            return false;
+        }
+    }
+    return QObject::eventFilter(obj, ev);
+}
 
 void SmqhEditor::emitEvent(smqh_event_kind_t kind)
 {
