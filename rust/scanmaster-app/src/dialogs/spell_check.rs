@@ -911,12 +911,13 @@ fn current_unknown_text() -> String {
 // ---------------------------------------------------------------------------
 
 fn find_next() {
-    let Some(bridge) = crate::richedit_bridge_clone() else {
+    if crate::with_active_editor(find_next_inner).is_none() {
         set_status("Editor not ready.");
-        return;
-    };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
-    let editor = RichEditAdapter(bridge);
+    }
+}
+
+fn find_next_inner(editor: &dyn crate::editor_backend::EditorBackend) {
+    use crate::editor_backend::SelectionRange;
     let checker_available = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.available())).unwrap_or(false);
     let lang = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.language().to_string())).unwrap_or_default();
     if !checker_available {

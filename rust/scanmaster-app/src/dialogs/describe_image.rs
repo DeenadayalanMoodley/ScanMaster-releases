@@ -37,16 +37,14 @@ pub(crate) fn show_describe_image_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     // Check if there's an image at the caret
-    if let Some(bridge) = crate::richedit_bridge_clone() {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        let editor = RichEditAdapter(bridge);
+    crate::with_active_editor(|editor| {
         let sel = editor.selection();
         if editor.image_at(sel.start).is_none() {
             set_status(hwnd, "No image found at the caret. Place the cursor on an image first.");
         } else {
             set_status(hwnd, "Image found. Click Describe to generate alt text.");
         }
-    }
+    });
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -144,14 +142,11 @@ unsafe extern "system" fn di_wndproc(
 }
 
 fn do_describe(hwnd: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else {
-        set_status(hwnd, "Editor not ready.");
-        return;
-    };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let editor = RichEditAdapter(bridge);
-    let sel = editor.selection();
-    let Some(image) = editor.image_at(sel.start) else {
+    let image = crate::with_active_editor(|editor| {
+        let sel = editor.selection();
+        editor.image_at(sel.start)
+    }).flatten();
+    let Some(image) = image else {
         set_status(hwnd, "No image at the caret.");
         return;
     };
@@ -231,13 +226,13 @@ fn do_describe(hwnd: HWND) {
 }
 
 fn do_apply(hwnd: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else { return; };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let editor = RichEditAdapter(bridge);
-    let sel = editor.selection();
     let alt_text = get_text(hwnd, DI_ID_RESULT_BOX);
     if alt_text.is_empty() { return; }
-    if editor.set_image_alt_text_at(sel.start, &alt_text) {
+    let applied = crate::with_active_editor(|editor| {
+        let sel = editor.selection();
+        editor.set_image_alt_text_at(sel.start, &alt_text)
+    }).unwrap_or(false);
+    if applied {
         set_status(hwnd, "Alt text applied.");
     } else {
         set_status(hwnd, "No image at the caret.");
