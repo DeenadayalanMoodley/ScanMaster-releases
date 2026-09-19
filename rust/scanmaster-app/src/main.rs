@@ -3333,6 +3333,31 @@ fn do_close_tab(hwnd: HWND) {
     switch_to_tab(hwnd, new_index);
 }
 
+/// Callback fired by the Qt shim on TextChanged/SelectionChanged/
+/// FocusIn/FocusOut. Runs on the UI thread (Qt is pumped from
+/// WM_TIMER on the UI thread, so we're synchronous with wndproc).
+/// Posts WM_APP_QT_EDITOR_EVENT to the main window so the app's
+/// existing EN_CHANGE-equivalent updates (title, status bar, dirty
+/// flag) can run from a clean stack rather than reentering the app
+/// mid-shim-call.
+#[cfg(feature = "qt-editor")]
+extern "system" fn qt_editor_event_bridge(
+    _editor: *mut scanmaster_qt_host::SmqhEditor,
+    kind: scanmaster_qt_host::EventKind,
+    _user: *mut std::ffi::c_void,
+) {
+    if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(main_hwnd),
+                WM_APP_QT_EDITOR_EVENT,
+                WPARAM(kind as usize),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
 /// Timer ID for the Qt event-pump WM_TIMER. Only relevant on
 /// SCANMASTER_EDITOR=qt runs; installed once by
 /// install_qt_pump_timer_if_needed() at startup.
@@ -3386,6 +3411,15 @@ fn create_tab_editor_handle(parent_hwnd: HWND) -> Result<editor_backend::EditorH
                     parent_hwnd.0 as *mut std::ffi::c_void, 0, 0, 800, 600,
                 )
             }.ok_or_else(|| "create_qt_editor returned None; shim load failed".to_string())?;
+            // Bridge Qt's TextChanged/SelectionChanged/FocusIn/Out
+            // events into the WM_APP_QT_EDITOR_EVENT path so the
+            // status bar + title bar + dirty flag update the same way
+            // EN_CHANGE / EN_SELCHANGE do on RichEdit.
+            unsafe {
+                let _ = editor.inner().set_event_callback(
+                    qt_editor_event_bridge, std::ptr::null_mut(),
+                );
+            }
             Ok(editor_backend::EditorHandle::Qt(Arc::new(editor)))
         }
         #[cfg(not(feature = "qt-editor"))]
@@ -4443,6 +4477,12 @@ const WM_APP_SPEECH_DONE: u32 = 0x8008;
 /// originally created it (the UI thread), not from whatever thread
 /// happens to detect the stuck Stop.
 const WM_APP_SPEECH_RESET_VOICE: u32 = 0x8009;
+/// Qt editor event bridge - wparam carries the smqh EventKind
+/// discriminant. Posted from the Qt shim's event callback (which
+/// runs on the UI thread since we pump Qt from WM_TIMER), handled
+/// by the main wndproc as the moral equivalent of EN_CHANGE /
+/// EN_SELCHANGE on the RichEdit path.
+const WM_APP_QT_EDITOR_EVENT: u32 = 0x800A;
 
 /// Real bug fixed here (user-reported: "trying to stop speech does not
 /// work, you have to exit the application"; "F4 is not working to stop
@@ -8088,6 +8128,30 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if let Some(host) = editor_backend::qt_host() {
                     host.pump_events();
                 }
+                LRESULT(0)
+            }
+            // Phase F: Qt event-bridge (see qt_editor_event_bridge for
+            // the callback that posts these).  Runs after any Qt event
+            // that changed text / selection / focus - refreshes the
+            // same UI surfaces EN_CHANGE / EN_SELCHANGE do on the
+            // RichEdit path. wparam carries the smqh EventKind
+            // discriminant (1=TextChanged, 2=SelectionChanged,
+            // 3=FocusIn, 4=FocusOut).
+            WM_APP_QT_EDITOR_EVENT => {
+                let kind = wparam.0;
+                // Text changes flip the dirty flag - mirror
+                // RichEditBridge's own EN_CHANGE bookkeeping.
+                if kind == 1 {
+                    TABS.with(|cell| {
+                        if let Some(t) = cell.borrow()
+                            .get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
+                        {
+                            t.editor().mark_dirty();
+                        }
+                    });
+                }
+                update_status_bar();
+                update_window_title();
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
