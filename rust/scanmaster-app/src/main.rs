@@ -3624,6 +3624,18 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
         }
     }
     ACTIVE_TAB_INDEX.with(|c| c.set(new_index));
+    // Qt-tab fallback: give the widget focus via the trait so a Qt
+    // tab isn't left focus-less after a tab switch. Only fires when
+    // `new_bridge` is None (i.e., a Qt tab). RichEdit tabs are
+    // handled by the block below via the raw bridge path they
+    // already use.
+    if new_bridge.is_none() {
+        TABS.with(|cell| {
+            if let Some(t) = cell.borrow().get(new_index) {
+                t.editor().focus();
+            }
+        });
+    }
     if let Some(new) = &new_bridge {
         unsafe { let _ = ShowWindow(new.hwnd(), SW_SHOW); }
         position_editor_hwnd(hwnd_frame, new.hwnd());
