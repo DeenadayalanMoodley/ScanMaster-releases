@@ -4724,6 +4724,12 @@ fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label
 /// same real per-word caret tracking and Stop/F4 behavior either way,
 /// `speak_one_segment` is shared by both.
 fn start_tracked_speech(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String, base_offset: i32) {
+    // Adapter for the trait-taking speech helpers below. The bridge
+    // is still passed in as the raw Arc for backward compat with
+    // callers, but every use of it here that hits speech_manager
+    // now goes through the trait.
+    let editor = RichEditAdapter(bridge.clone());
+    let editor: &dyn crate::editor_backend::EditorBackend = &editor;
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     let hwnd_raw = hwnd.0 as usize;
 
@@ -4775,7 +4781,7 @@ fn start_tracked_speech(bridge: &Arc<richedit_bridge::RichEditBridge>, text: Str
         if !has_any_element_styles {
             return None;
         }
-        let blocks = speech_manager::build_styled_blocks(bridge, base_offset, profile.id, &db);
+        let blocks = speech_manager::build_styled_blocks(editor, base_offset, profile.id, &db);
         if blocks.is_empty() { None } else { Some((profile, blocks)) }
     });
 
@@ -4819,7 +4825,8 @@ fn do_speech_stop() {
 /// position. Direct port of C# `NavigateAndSpeak`.
 fn speech_nav(unit: speech_manager::SpeakUnit, dir: speech_manager::NavDirection) {
     let Some(bridge) = richedit_bridge_clone() else { return };
-    speech_manager::navigate_and_speak(&bridge, unit, dir);
+    let editor = RichEditAdapter(bridge);
+    speech_manager::navigate_and_speak(&editor, unit, dir);
 }
 
 /// Update the status bar with the current speech rate/volume/pitch.
@@ -6809,12 +6816,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // Quoted text navigation
         ID_SPEECH_FIND_NEXT_QUOTED => {
             if let Some(bridge) = richedit_bridge_clone() {
-                speech_manager::find_quoted_text(&bridge, true);
+                speech_manager::find_quoted_text(&RichEditAdapter(bridge), true);
             }
         }
         ID_SPEECH_FIND_PREV_QUOTED => {
             if let Some(bridge) = richedit_bridge_clone() {
-                speech_manager::find_quoted_text(&bridge, false);
+                speech_manager::find_quoted_text(&RichEditAdapter(bridge), false);
             }
         }
 

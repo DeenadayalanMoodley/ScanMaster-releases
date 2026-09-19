@@ -290,6 +290,50 @@ pub trait EditorBackend {
     // ---- document walkers ----
     fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)>;
 
+    /// Paragraph-style scan that additionally considers the caller's
+    /// custom-style catalog. Default impl calls
+    /// `paragraph_style_ranges()` (fine on Qt, where custom styles
+    /// are stored as explicit paragraph style names); the RichEdit
+    /// adapter overrides to run TOM's direct-formatting fingerprint
+    /// match against `custom_styles` for paragraphs that come back
+    /// as "Normal", preserving the pre-Phase-D behaviour where a
+    /// direct-formatted paragraph gets recognised as its custom
+    /// style name for per-element speech overrides.
+    fn paragraph_style_ranges_with_custom_styles(
+        &self,
+        _custom_styles: &[scanmaster_core::dom::Style],
+    ) -> Vec<(i32, i32, String)> {
+        self.paragraph_style_ranges()
+    }
+
+    /// Return the word at `position` as `(start, end, text)`. Default
+    /// impl scans plain_text for the enclosing whitespace-delimited
+    /// span; backends with real word-boundary logic (RichEdit's TOM,
+    /// Qt's cursor word movement) may override for correctness on
+    /// punctuation and Unicode word breaks.
+    fn word_at(&self, position: i32) -> Option<(i32, i32, String)> {
+        let len = self.document_length();
+        if len <= 0 { return None; }
+        let text = self.text_range(SelectionRange { start: 0, end: len });
+        // Iterate UTF-16 units to stay consistent with the trait's
+        // char-offset contract; std char iterator uses code points
+        // but positions are UTF-16 code-unit indices.
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let pos = position.max(0).min(utf16.len() as i32) as usize;
+        let is_word = |c: u16| {
+            char::from_u32(c as u32)
+                .map(|ch| ch.is_alphanumeric() || ch == '_')
+                .unwrap_or(false)
+        };
+        let mut start = pos;
+        while start > 0 && is_word(utf16[start - 1]) { start -= 1; }
+        let mut end = pos;
+        while end < utf16.len() && is_word(utf16[end]) { end += 1; }
+        if start == end { return None; }
+        let word = String::from_utf16_lossy(&utf16[start..end]);
+        Some((start as i32, end as i32, word))
+    }
+
     // Full DOM export: walks the editor's document and produces a
     // scanmaster_core `Document` plus a keyed image blob map suitable
     // for save/export/audio/TOC etc.
@@ -776,6 +820,15 @@ pub mod richedit_adapter {
         }
         fn paragraph_style_ranges(&self) -> Vec<(i32, i32, String)> {
             self.0.get_paragraph_style_ranges()
+        }
+        fn paragraph_style_ranges_with_custom_styles(
+            &self,
+            custom_styles: &[scanmaster_core::dom::Style],
+        ) -> Vec<(i32, i32, String)> {
+            self.0.get_paragraph_style_ranges_with_custom_styles(custom_styles)
+        }
+        fn word_at(&self, position: i32) -> Option<(i32, i32, String)> {
+            self.0.get_word_at(position)
         }
         fn extract_document(
             &self,

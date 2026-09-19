@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::richedit_bridge::RichEditBridge;
+use crate::editor_backend::{EditorBackend, SelectionRange};
 use crate::sapi5::Sapi5Voice;
 
 // -----------------------------------------------------------------------
@@ -378,7 +379,7 @@ pub(crate) struct StyledTextBlock {
 /// Ranges before `start_from` (already-read text when starting from the
 /// caret, not from the top) are skipped/clipped, same as C#.
 pub(crate) fn build_styled_blocks(
-    bridge: &RichEditBridge,
+    editor: &dyn EditorBackend,
     start_from: i32,
     profile_id: i64,
     db: &crate::preferences_db::PreferencesDb,
@@ -389,7 +390,7 @@ pub(crate) fn build_styled_blocks(
     // always read back as "Normal" here, so per-element speech overrides
     // configured for that custom style could never actually apply to it.
     let custom_styles = db.get_custom_styles().unwrap_or_default();
-    for (r_start, r_end, style_name) in bridge.get_paragraph_style_ranges_with_custom_styles(&custom_styles) {
+    for (r_start, r_end, style_name) in editor.paragraph_style_ranges_with_custom_styles(&custom_styles) {
         if r_end <= start_from {
             continue;
         }
@@ -1366,41 +1367,42 @@ pub enum NavDirection {
 
 /// Move the caret by one unit in the given direction and speak the text
 /// at the new position. Direct port of `NavigateAndSpeak`.
-pub(crate) fn navigate_and_speak(bridge: &Arc<RichEditBridge>, unit: SpeakUnit, dir: NavDirection) {
+pub(crate) fn navigate_and_speak(editor: &dyn EditorBackend, unit: SpeakUnit, dir: NavDirection) {
     if dir == NavDirection::Current {
-        speak_at_caret(bridge, unit);
+        speak_at_caret(editor, unit);
         return;
     }
     let forward = dir == NavDirection::Next;
-    let full = bridge.get_text_range(0, -1);
-    let (caret, _) = bridge.get_selection();
+    let len = editor.document_length();
+    let full = editor.text_range(SelectionRange { start: 0, end: len });
+    let caret = editor.selection().start;
     let new_caret = move_caret(&full, caret, unit, forward);
-    bridge.select(new_caret, new_caret);
-    bridge.focus();
-    speak_at_caret(bridge, unit);
+    editor.set_selection(SelectionRange { start: new_caret, end: new_caret });
+    editor.focus();
+    speak_at_caret(editor, unit);
 }
 
 /// Speak the text at the current caret position for the given unit.
 /// Direct port of `SpeakAtCaret`.
-pub(crate) fn speak_at_caret(bridge: &Arc<RichEditBridge>, unit: SpeakUnit) {
-    let caret = bridge.get_selection().0;
-    let total = bridge.get_document_length();
-    let full = bridge.get_text_range(0, -1);
+pub(crate) fn speak_at_caret(editor: &dyn EditorBackend, unit: SpeakUnit) {
+    let caret = editor.selection().start;
+    let total = editor.document_length();
+    let full = editor.text_range(SelectionRange { start: 0, end: total });
 
     let text = match unit {
         SpeakUnit::Char => {
             let end = (caret + 1).min(total);
-            bridge.get_text_range(caret, end)
+            editor.text_range(SelectionRange { start: caret, end })
         }
         SpeakUnit::Word => {
-            if let Some((_, _, word)) = bridge.get_word_at(caret) {
+            if let Some((_, _, word)) = editor.word_at(caret) {
                 word
             } else {
                 String::new()
             }
         }
         SpeakUnit::Line | SpeakUnit::Sentence | SpeakUnit::Paragraph => {
-            // All three are approximated as "the enclosing RichEdit paragraph"
+            // All three are approximated as "the enclosing paragraph"
             // (delimited by '\r'), matching the C# `GetParagraphAtCaretNative`.
             get_paragraph_at(&full, caret)
         }
@@ -1581,18 +1583,18 @@ pub(crate) fn load_speech_prefs() {
 
 /// Find the next/previous quoted paragraph (style == "Quote") and move
 /// the caret there, optionally speaking it.
-pub(crate) fn find_quoted_text(bridge: &Arc<RichEditBridge>, forward: bool) {
-    let ranges = bridge.get_paragraph_style_ranges();
-    let (caret, _) = bridge.get_selection();
+pub(crate) fn find_quoted_text(editor: &dyn EditorBackend, forward: bool) {
+    let ranges = editor.paragraph_style_ranges();
+    let caret = editor.selection().start;
     let target = if forward {
         ranges.iter().find(|(start, _, style)| *start > caret && style == "Quote")
     } else {
         ranges.iter().rev().find(|(start, _, style)| *start < caret && style == "Quote")
     };
     if let Some((start, end, _)) = target {
-        bridge.select(*start, *end);
-        bridge.focus();
-        let text = bridge.get_text_range(*start, *end);
+        editor.set_selection(SelectionRange { start: *start, end: *end });
+        editor.focus();
+        let text = editor.text_range(SelectionRange { start: *start, end: *end });
         speak_async(&text);
     }
 }
@@ -1908,7 +1910,8 @@ mod styled_blocks_tests {
         let ranges = bridge.get_paragraph_style_ranges();
         let heading_range = ranges.iter().find(|(_, _, style)| style == "Heading 1").expect("heading paragraph must exist");
 
-        let blocks = build_styled_blocks(&bridge, 0, profile_id, &db);
+        let editor = crate::editor_backend::richedit_adapter::RichEditAdapter(std::sync::Arc::new(bridge));
+        let blocks = build_styled_blocks(&editor, 0, profile_id, &db);
         assert_eq!(blocks.len(), 1, "only the styled Heading 1 paragraph should produce a block, got: {:?}",
             blocks.iter().map(|b| (b.rel_start, b.rel_end)).collect::<Vec<_>>());
         let b = &blocks[0];
@@ -1951,7 +1954,8 @@ mod styled_blocks_tests {
             .map(|&(_, end, _)| end)
             .expect("heading paragraph must exist");
 
-        let blocks = build_styled_blocks(&bridge, heading_end, profile_id, &db);
+        let editor = crate::editor_backend::richedit_adapter::RichEditAdapter(std::sync::Arc::new(bridge));
+        let blocks = build_styled_blocks(&editor, heading_end, profile_id, &db);
         assert!(blocks.is_empty(), "a heading entirely before start_from should yield no blocks, got: {:?}",
             blocks.iter().map(|b| (b.rel_start, b.rel_end)).collect::<Vec<_>>());
     }
