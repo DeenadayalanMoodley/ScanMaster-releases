@@ -260,7 +260,15 @@ void* SmqhEditor::hwnd() const
 void SmqhEditor::setPlainText(const wchar_t* text)
 {
     if (!m_edit) return;
-    m_edit->setPlainText(QString::fromWCharArray(text ? text : L""));
+    // Normalise incoming line endings so a caller that just fed us
+    // back our own getPlainText result (CRLF) round-trips cleanly.
+    // Without this, Qt would turn each \r AND each \n into its own
+    // paragraph break - doubling paragraph count on every round
+    // trip. Order matters: \r\n first, THEN lone \r, THEN lone \n.
+    QString s = QString::fromWCharArray(text ? text : L"");
+    s.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    s.replace(QChar('\r'), QChar('\n'));
+    m_edit->setPlainText(s);
 }
 
 void SmqhEditor::insertHtml(const wchar_t* html)
@@ -311,20 +319,18 @@ int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) 
     c.setPosition(end, QTextCursor::KeepAnchor);
     const QString s = c.selectedText();
     // QTextCursor::selectedText uses U+2029 (Unicode paragraph
-    // separator). Convert to \r (single CR) rather than \n so:
-    //   1. NVDA + Windows edit-control convention: RichEdit uses \r
-    //      as its paragraph separator and NVDA handles that fine;
-    //      \n only made NVDA repeat the same line on Enter (user-
-    //      reported live).
-    //   2. Character-offset consistency: Qt's internal document
-    //      treats the paragraph separator as ONE character. Using
-    //      \r keeps every downstream offset (paragraph_style_ranges,
-    //      image_at position math, selection round-tripping) exactly
-    //      1:1 with the internal document. \r\n would shift every
-    //      byte offset after a paragraph break by 1 and break all
-    //      of it.
+    // separator). Convert to \r\n (Windows CRLF) rather than \n
+    // or \r alone: NVDA + Windows edit-control convention. Single
+    // \r or \n both make NVDA repeat the same line on Enter
+    // (user-reported and re-confirmed live after trying \r alone).
+    // Offset shift is real - Qt's internal document treats the
+    // paragraph separator as ONE character, so plain-text length
+    // grows by 1 per paragraph break; callers scanning the returned
+    // string for a specific character position must use
+    // paragraph_style_ranges (which speaks Qt's internal positions)
+    // instead of assuming 1 char per paragraph in the text.
     QString normalised = s;
-    normalised.replace(QChar(0x2029), QChar('\r'));
+    normalised.replace(QChar(0x2029), QStringLiteral("\r\n"));
     const int needed = normalised.size();
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
@@ -333,11 +339,22 @@ int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) 
     return to_copy;
 }
 
+// Normalise line endings on incoming text: \r\n / \r -> \n so Qt
+// treats each break as ONE paragraph rather than two (see the
+// matching setPlainText comment for the round-trip reasoning).
+static QString normaliseIncoming(const wchar_t* text)
+{
+    QString s = QString::fromWCharArray(text ? text : L"");
+    s.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    s.replace(QChar('\r'), QChar('\n'));
+    return s;
+}
+
 void SmqhEditor::insertAtCaret(const wchar_t* text)
 {
     if (!m_edit) return;
     QTextCursor c = m_edit->textCursor();
-    c.insertText(QString::fromWCharArray(text ? text : L""));
+    c.insertText(normaliseIncoming(text));
     m_edit->setTextCursor(c);
 }
 
@@ -350,7 +367,7 @@ void SmqhEditor::replaceRange(int start, int end, const wchar_t* text)
     end   = qBound(start, end, len);
     c.setPosition(start);
     c.setPosition(end, QTextCursor::KeepAnchor);
-    c.insertText(QString::fromWCharArray(text ? text : L""));
+    c.insertText(normaliseIncoming(text));
     m_edit->setTextCursor(c);
 }
 
@@ -932,10 +949,10 @@ int SmqhEditor::getSelectedText(wchar_t* buffer, int capacity) const
 {
     if (!m_edit) return 0;
     QString s = m_edit->textCursor().selectedText();
-    // Paragraph separator normalised to \r to match getTextRange
+    // Paragraph separator normalised to \r\n to match getTextRange
     // (see that function's own comment for the NVDA + offset-math
     // reasoning).
-    s.replace(QChar(0x2029), QChar('\r'));
+    s.replace(QChar(0x2029), QStringLiteral("\r\n"));
     const int needed = s.size();
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
@@ -1005,10 +1022,10 @@ int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const
 {
     if (!m_edit) return 0;
     // Qt's toPlainText() returns paragraphs joined by \n; normalise
-    // to \r to match getTextRange / getSelectedText (see that
+    // to \r\n to match getTextRange / getSelectedText (see that
     // function's own comment for the NVDA + offset-math reasoning).
     QString s = m_edit->toPlainText();
-    s.replace(QChar('\n'), QChar('\r'));
+    s.replace(QChar('\n'), QStringLiteral("\r\n"));
     const int needed = s.size();
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
