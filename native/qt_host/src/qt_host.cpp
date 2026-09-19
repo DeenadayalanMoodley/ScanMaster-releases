@@ -143,6 +143,14 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
     // Qt 6.11 makes the widget non-interactive when the host window is
     // not itself a QWindow. SetParent + WS_CHILD keeps Qt's wndproc
     // owning the child, which is what routes keyboard input.
+    //
+    // Tell Qt the window is frameless FIRST so its own margin
+    // bookkeeping matches what we're about to do with SetWindowLong.
+    // Without this Qt keeps a stale frame margin from the pre-reparent
+    // toplevel calculation and shifts every setGeometry() by ~8x51px,
+    // producing the "Unable to set geometry ... margins: 8, 31, 8, 8"
+    // warning and a misplaced widget.
+    m_edit->setWindowFlags(m_edit->windowFlags() | Qt::FramelessWindowHint);
     m_edit->winId();
     m_qwindow = m_edit->windowHandle();
     if (m_qwindow && parentHwnd) {
