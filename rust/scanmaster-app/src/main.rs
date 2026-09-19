@@ -581,6 +581,24 @@ pub(crate) fn richedit_bridge_clone() -> Option<Arc<richedit_bridge::RichEditBri
     active_bridge()
 }
 
+/// Run `f` with the active tab's editor as a trait object. Works on
+/// both backends (RichEdit and Qt) - dialogs and other callers use
+/// this instead of `richedit_bridge_clone()` when they only need
+/// trait-covered operations. Returns `None` (without invoking `f`)
+/// if there is no active tab, so callers can gate UI feedback on
+/// the Option like they do with `richedit_bridge_clone` today.
+pub(crate) fn with_active_editor<F, R>(f: F) -> Option<R>
+where
+    F: FnOnce(&dyn crate::editor_backend::EditorBackend) -> R,
+{
+    TABS.with(|cell| {
+        let tabs = cell.borrow();
+        let tab = tabs.get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))?;
+        let editor = tab.editor();
+        Some(f(editor.as_ref()))
+    })
+}
+
 /// The active tab's bridge - the new single source of truth for "the"
 /// editor, per the multi-tab plan's Stage 1. `RICHEDIT` (the old
 /// single-slot thread_local) is kept in sync alongside `TABS` for now so
