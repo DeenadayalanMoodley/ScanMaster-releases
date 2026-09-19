@@ -96,6 +96,56 @@ def patch(source: Path) -> None:
         "    *pRetVal = QBStr(rangeText).release();\n",
     )
 
+    # In ExpandToEnclosingUnit for TextUnit_Line, fix the blank-line
+    # case. Qt's original backward-walk looks for a non-separator
+    # character before recording m_startOffset. When the caret is on
+    # an empty paragraph (text[m_startOffset]=='\n') or past the
+    # last character (m_startOffset==len), that walk always lands
+    # inside the PREVIOUS non-empty line - so NVDA's "expand to
+    # current line, read text" query returns the previous line's
+    # content, which is exactly the "repeats the line you just left"
+    # behaviour the user reported.
+    #
+    # Fix: BEFORE the loop, detect an empty-line caret and set an
+    # empty range at that position, then return. NVDA gets an empty
+    # BSTR and announces the blank line correctly.
+    replace_once(
+        "    if (len < 1) {\n"
+        "        m_startOffset = 0;\n"
+        "        m_endOffset = 0;\n"
+        "    } else {\n"
+        "        if (unit == TextUnit_Character) {\n"
+        "            m_startOffset = qBound(0, m_startOffset, len - 1);\n"
+        "            m_endOffset = m_startOffset + 1;\n"
+        "        } else {\n"
+        "            QString text = textInterface->text(0, len);\n",
+        "    if (len < 1) {\n"
+        "        m_startOffset = 0;\n"
+        "        m_endOffset = 0;\n"
+        "    } else {\n"
+        "        if (unit == TextUnit_Character) {\n"
+        "            m_startOffset = qBound(0, m_startOffset, len - 1);\n"
+        "            m_endOffset = m_startOffset + 1;\n"
+        "        } else {\n"
+        "            QString text = textInterface->text(0, len);\n"
+        "            // ScanMaster patch: caret on an empty paragraph\n"
+        "            // (or past end of document) is a blank line -\n"
+        "            // don't let the backward-walk merge it into the\n"
+        "            // previous non-empty line. Return an empty range\n"
+        "            // at the caret so NVDA announces \"blank\".\n"
+        "            if (unit == TextUnit_Line) {\n"
+        "                const int cur = qBound(0, m_startOffset, len);\n"
+        "                const bool atEnd = cur >= len;\n"
+        "                const bool onSep = !atEnd && text[cur] == QChar(u'\\n');\n"
+        "                const bool afterSep = cur > 0 && text[cur - 1] == QChar(u'\\n');\n"
+        "                if (atEnd || (onSep && afterSep)) {\n"
+        "                    m_startOffset = cur;\n"
+        "                    m_endOffset = cur;\n"
+        "                    return S_OK;\n"
+        "                }\n"
+        "            }\n",
+    )
+
     target.write_text(text, encoding="utf-8")
 
     header_dest = target.parent / "scanmaster_formatting_p.h"
