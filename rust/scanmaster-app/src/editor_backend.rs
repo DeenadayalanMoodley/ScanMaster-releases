@@ -578,6 +578,22 @@ pub trait EditorBackend {
     /// RichEditAdapter overrides to hit TOM.
     fn set_selection_language(&self, _lcid: i32) {}
 
+    /// Push the user's autocorrect rule table into the live editor.
+    /// RichEdit stores these itself and applies them on the fly;
+    /// Qt has no built-in equivalent so the trait default no-ops.
+    fn set_autocorrect_rules(&self, _rules: &[(String, String)]) {}
+
+    /// Enable/disable the OS-level "spell as you type" squiggle
+    /// underline. RichEdit exposes this through the SES_USECTF /
+    /// IMF_SPELLCHECKING flag pair; Qt has no equivalent (its
+    /// spellcheck is app-level), so the trait default no-ops.
+    fn set_live_spell_check(&self, _enabled: bool) {}
+
+    /// Reapply saved AI/scan/reactivation-focus behaviour after the
+    /// editor's parent window regains foreground. RichEdit-specific
+    /// WinEvent workaround; Qt does not need it.
+    fn notify_reactivation_focus(&self) {}
+
     /// Apply every populated attribute of `style` to the current
     /// selection. Default implementation composes trait primitives
     /// (set_font_family / set_font_size / set_bold / set_italic /
@@ -1035,6 +1051,15 @@ pub mod richedit_adapter {
         }
         fn set_selection_language(&self, lcid: i32) {
             self.0.set_selection_language(lcid);
+        }
+        fn set_autocorrect_rules(&self, rules: &[(String, String)]) {
+            self.0.set_autocorrect_rules(rules);
+        }
+        fn set_live_spell_check(&self, enabled: bool) {
+            self.0.set_live_spell_check(enabled);
+        }
+        fn notify_reactivation_focus(&self) {
+            self.0.notify_reactivation_focus();
         }
         fn apply_style_formatting(&self, style: &scanmaster_core::dom::Style) {
             self.0.apply_style_formatting(style);

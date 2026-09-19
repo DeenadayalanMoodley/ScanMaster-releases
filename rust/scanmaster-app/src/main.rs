@@ -714,10 +714,9 @@ fn confirm_discard_all_tabs(hwnd: HWND) -> bool {
 /// `ApplyLiveSpellCheckToAllEditors`-style "push a changed preference into
 /// the live editor" call sites already work elsewhere in this app.
 pub(crate) fn reload_autocorrect_rules() {
-    let Some(bridge) = richedit_bridge_clone() else { return };
     let Some(db) = preferences_db_for_dialogs() else { return };
     let rules = db.get_autocorrect_rules().unwrap_or_default();
-    bridge.set_autocorrect_rules(&rules);
+    with_active_editor(|editor| editor.set_autocorrect_rules(&rules));
 }
 
 /// Applies the `prefs.spell_as_you_type` preference to the live editor's
@@ -729,10 +728,9 @@ pub(crate) fn reload_autocorrect_rules() {
 /// called the bridge method with the saved value. Called once at startup
 /// and again every time Preferences is saved.
 pub(crate) fn reload_live_spell_check() {
-    let Some(bridge) = richedit_bridge_clone() else { return };
     let Some(db) = preferences_db_for_dialogs() else { return };
     let enabled = db.get_setting_bool("prefs.spell_as_you_type", false);
-    bridge.set_live_spell_check(enabled);
+    with_active_editor(|editor| editor.set_live_spell_check(enabled));
 }
 
 /// Cross-module accessor for the live `AppPaths`. Used by the
@@ -4842,9 +4840,7 @@ fn do_speech_stop() {
 /// Speech navigation helper — moves caret and speaks the unit at the new
 /// position. Direct port of C# `NavigateAndSpeak`.
 fn speech_nav(unit: speech_manager::SpeakUnit, dir: speech_manager::NavDirection) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let editor = RichEditAdapter(bridge);
-    speech_manager::navigate_and_speak(&editor, unit, dir);
+    with_active_editor(|editor| speech_manager::navigate_and_speak(editor, unit, dir));
 }
 
 /// Update the status bar with the current speech rate/volume/pitch.
@@ -4875,7 +4871,7 @@ fn update_status_bar() {
     refresh_page_image_panel();
     refresh_formatting_toolbar();
     let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
-    let page_part = richedit_bridge_clone().map(|b| page_manager::page_status_string(&RichEditAdapter(b.clone())));
+    let page_part = with_active_editor(|editor| page_manager::page_status_string(editor));
     let speech_part = speech_manager::speech_status_string();
     let text = match page_part {
         Some(page) => format!("{page}   {speech_part}"),
@@ -4920,25 +4916,25 @@ fn update_window_title() {
 /// Insert SAPI SSML tags around the current selection (or at the caret
 /// if no selection). Direct port of the C# SAPI tag insertion.
 fn insert_sapi_tag(open_tag: &str, close_tag: &str) {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let backend = RichEditAdapter(bridge);
-    let sel = backend.selection();
-    if sel.start == sel.end {
-        // No selection - insert tags at caret, leave caret between them.
-        backend.insert_at_caret(open_tag);
-        if !close_tag.is_empty() {
-            let new_pos = sel.start + open_tag.chars().count() as i32;
-            backend.insert_at_caret(close_tag);
-            backend.set_selection(SelectionRange { start: new_pos, end: new_pos });
+    use crate::editor_backend::SelectionRange;
+    with_active_editor(|editor| {
+        let sel = editor.selection();
+        if sel.start == sel.end {
+            // No selection - insert tags at caret, leave caret between them.
+            editor.insert_at_caret(open_tag);
+            if !close_tag.is_empty() {
+                let new_pos = sel.start + open_tag.chars().count() as i32;
+                editor.insert_at_caret(close_tag);
+                editor.set_selection(SelectionRange { start: new_pos, end: new_pos });
+            }
+        } else {
+            // Selection - wrap it with tags in a single replace.
+            let range = SelectionRange { start: sel.start, end: sel.end };
+            let selected = editor.text_range(range);
+            let replacement = format!("{open_tag}{selected}{close_tag}");
+            editor.replace_range(range, &replacement);
         }
-    } else {
-        // Selection - wrap it with tags in a single replace.
-        let range = SelectionRange { start: sel.start, end: sel.end };
-        let selected = backend.text_range(range);
-        let replacement = format!("{open_tag}{selected}{close_tag}");
-        backend.replace_range(range, &replacement);
-    }
+    });
 }
 
 /// Helper called by the input dialog wndproc to set the result.
@@ -5130,8 +5126,7 @@ unsafe extern "system" fn input_dialog_wndproc(
 /// renders them (sequentially - see `run_audio_export`'s own doc comment
 /// for the real, flagged gap: no parallel rendering exists in this port).
 fn do_save_as_audio(hwnd: HWND) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let (doc, _images) = RichEditAdapter(bridge.clone()).extract_document();
+    let Some((doc, _images)) = with_active_editor(|editor| editor.extract_document()) else { return };
     let has_content = doc.pages.iter().flat_map(|p| &p.blocks).any(|b| !scanmaster_core::audio_export::block_text(b).trim().is_empty());
     if !has_content {
         let _ = show_message_box(hwnd, "Document is empty. Nothing to export.", "Save as Audio");
@@ -5371,11 +5366,11 @@ fn show_message_box(hwnd: HWND, text: &str, title: &str) -> windows::core::Resul
 /// the C# "Recognize Only" command — extracts the image at the caret,
 /// runs the configured OCR engine, and inserts the recognized text.
 fn do_ocr_only(hwnd: HWND) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    use crate::editor_backend::EditorBackend;
-    let editor = RichEditAdapter(bridge);
-    let caret = editor.selection().start;
-    let Some(image) = editor.image_at(caret) else {
+    let image = with_active_editor(|editor| {
+        let caret = editor.selection().start;
+        editor.image_at(caret)
+    }).flatten();
+    let Some(image) = image else {
         let _ = show_message_box(hwnd, "No image found at the caret. Place the cursor on an image first.", "OCR");
         return;
     };
@@ -5786,80 +5781,66 @@ fn do_print(hwnd: HWND) {
 /// so it's visually distinguishable, exactly like the C# original's own
 /// doc comment describes.
 fn do_insert_equation(hwnd: HWND) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
     let Some(expr) = show_input_dialog(
         hwnd,
         "Enter equation (plain text or LaTeX, e.g. x^2 + y^2 = z^2):",
         "Insert Equation",
         "",
     ) else { return };
-    let expr = expr.trim();
+    let expr = expr.trim().to_string();
     if expr.is_empty() { return; }
 
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let backend = RichEditAdapter(bridge.clone());
-    let sel = backend.selection();
-    let start = sel.start;
-    backend.insert_at_caret(expr);
-    let end = start + expr.encode_utf16().count() as i32;
-    backend.set_selection(SelectionRange { start, end });
-    backend.set_font_family("Cambria Math");
-    backend.set_selection(SelectionRange { start: end, end });
-    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).mark_dirty(); }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let sel = editor.selection();
+        let start = sel.start;
+        editor.insert_at_caret(&expr);
+        let end = start + expr.encode_utf16().count() as i32;
+        editor.set_selection(SelectionRange { start, end });
+        editor.set_font_family("Cambria Math");
+        editor.set_selection(SelectionRange { start: end, end });
+        editor.mark_dirty();
+    });
 }
 
 fn do_insert_object(hwnd: HWND) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
     let Some(choice) = dialogs::insert_object::show_insert_object_dialog(hwnd) else {
         println!("[scanmaster-app] Insert > Object cancelled");
         return;
     };
     match choice {
         dialogs::insert_object::InsertObjectChoice::File { path, link: _ } => {
-            // `link` (embed vs. link) has no real effect here yet - this
-            // port always reads and inserts the file's actual content
-            // (embed), matching C#'s own `LinkToFile` field which it
-            // likewise stores but never acts on differently at insert
-            // time in `ShowInsertObject` (both branches read the bytes
-            // regardless of `LinkToFile`'s value).
             let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
             if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif") {
                 match std::fs::read(&path) {
                     Ok(bytes) => {
-                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                        RichEditAdapter(bridge.clone())
-                            .insert_image_at_caret(&bytes, None, None, None);
+                        with_active_editor(|editor| editor.insert_image_at_caret(&bytes, None, None, None));
                     }
                     Err(e) => { let _ = show_message_box(hwnd, &format!("Cannot read image: {e}"), "Insert Object"); }
                 }
             } else {
                 match std::fs::read_to_string(&path) {
                     Ok(text) => {
-                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                        RichEditAdapter(bridge.clone()).insert_at_caret(&text);
+                        with_active_editor(|editor| editor.insert_at_caret(&text));
                     }
                     Err(e) => { let _ = show_message_box(hwnd, &format!("Cannot read file: {e}"), "Insert Object"); }
                 }
             }
         }
         dialogs::insert_object::InsertObjectChoice::Special(tag) => {
-            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-            let backend = RichEditAdapter(bridge.clone());
-            match tag.as_str() {
-                "hr" => backend.insert_at_caret(&format!("\r{}\r", "\u{2500}".repeat(40))),
-                // Matches the existing `do_insert_datetime`'s own real
-                // `chrono::Local::now()` formatting rather than duplicating a
-                // second date/time formatter.
-                "datetime" => backend.insert_at_caret(&chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
-                "pagenum" => backend.insert_at_caret("[Page #]"),
-                "filename" => {
-                    let name = with_active_tab(|t| t.file_path.clone()).flatten()
-                        .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
-                        .unwrap_or_else(|| "(untitled)".to_string());
-                    backend.insert_at_caret(&name);
+            let name_for_filename = with_active_tab(|t| t.file_path.clone()).flatten()
+                .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
+                .unwrap_or_else(|| "(untitled)".to_string());
+            with_active_editor(|editor| {
+                match tag.as_str() {
+                    "hr" => editor.insert_at_caret(&format!("\r{}\r", "\u{2500}".repeat(40))),
+                    // Matches do_insert_datetime's own formatter.
+                    "datetime" => editor.insert_at_caret(&chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
+                    "pagenum" => editor.insert_at_caret("[Page #]"),
+                    "filename" => editor.insert_at_caret(&name_for_filename),
+                    _ => {}
                 }
-                _ => {}
-            }
+            });
         },
     }
 }
@@ -5880,11 +5861,12 @@ fn do_insert_object(hwnd: HWND) {
 /// with `page_manager::current_page_index` standing in for C#'s own
 /// `CurrentPageIndex` (both are "which page is the caret in right now").
 fn do_insert_header_footer(hwnd: HWND) {
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let page_index = page_manager::current_page_index(&RichEditAdapter(bridge.clone())) as usize;
-
-    let mut doc = with_active_tab(|t| t.document.clone()).flatten()
-        .unwrap_or_else(|| RichEditAdapter(bridge.clone()).extract_document().0);
+    let cached_doc = with_active_tab(|t| t.document.clone()).flatten();
+    let Some((page_index, mut doc)) = with_active_editor(|editor| {
+        let idx = page_manager::current_page_index(editor) as usize;
+        let d = cached_doc.unwrap_or_else(|| editor.extract_document().0);
+        (idx, d)
+    }) else { return };
     if page_index >= doc.pages.len() {
         let _ = show_message_box(hwnd, "No current page to edit a header/footer for.", "Header and Footer");
         return;
@@ -5900,7 +5882,7 @@ fn do_insert_header_footer(hwnd: HWND) {
     doc.pages[page_index].header = text_lines_to_blocks(&new_header);
     doc.pages[page_index].footer = text_lines_to_blocks(&new_footer);
     with_active_tab_mut(|t| t.document = Some(doc));
-    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).mark_dirty(); }
+    with_active_editor(|editor| editor.mark_dirty());
     println!("[scanmaster-app] Insert > Header and Footer -> updated page {}", page_index + 1);
 }
 
@@ -5935,38 +5917,36 @@ fn text_lines_to_blocks(text: &str) -> Vec<scanmaster_core::Block> {
 
 /// Insert a table of contents based on heading structure.
 fn do_insert_toc(hwnd: HWND) {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let backend = RichEditAdapter(bridge);
-    let ranges = backend.paragraph_style_ranges();
-
-    let mut toc_entries: Vec<(i32, String)> = Vec::new();
-    for (start, end, style) in &ranges {
-        if let Some(level_str) = style.strip_prefix("Heading ") {
-            if let Ok(level) = level_str.parse::<i32>() {
-                let text = backend.text_range(SelectionRange { start: *start, end: *end })
-                    .trim().to_string();
-                if !text.is_empty() {
-                    toc_entries.push((level, text));
+    let entries_count = with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let ranges = editor.paragraph_style_ranges();
+        let mut toc_entries: Vec<(i32, String)> = Vec::new();
+        for (start, end, style) in &ranges {
+            if let Some(level_str) = style.strip_prefix("Heading ") {
+                if let Ok(level) = level_str.parse::<i32>() {
+                    let text = editor.text_range(SelectionRange { start: *start, end: *end })
+                        .trim().to_string();
+                    if !text.is_empty() {
+                        toc_entries.push((level, text));
+                    }
                 }
             }
         }
-    }
-
-    if toc_entries.is_empty() {
+        if toc_entries.is_empty() { return 0usize; }
+        let mut toc_text = String::from("Table of Contents\r\n\r\n");
+        for (level, text) in &toc_entries {
+            let indent = "  ".repeat((level - 1).max(0) as usize);
+            toc_text.push_str(&format!("{indent}{text}\r\n"));
+        }
+        toc_text.push_str("\r\n");
+        editor.insert_at_caret(&toc_text);
+        toc_entries.len()
+    }).unwrap_or(0);
+    if entries_count == 0 {
         let _ = show_message_box(hwnd, "No headings found. Add headings to generate a table of contents.", "Table of Contents");
-        return;
+    } else {
+        let _ = show_message_box(hwnd, &format!("Inserted TOC with {entries_count} entries."), "Table of Contents");
     }
-
-    let mut toc_text = String::from("Table of Contents\r\n\r\n");
-    for (level, text) in &toc_entries {
-        let indent = "  ".repeat((level - 1).max(0) as usize);
-        toc_text.push_str(&format!("{indent}{text}\r\n"));
-    }
-    toc_text.push_str("\r\n");
-
-    backend.insert_at_caret(&toc_text);
-    let _ = show_message_box(hwnd, &format!("Inserted TOC with {} entries.", toc_entries.len()), "Table of Contents");
 }
 
 // ── Bookmarks ──
@@ -5979,9 +5959,7 @@ fn do_insert_toc(hwnd: HWND) {
 // `with_active_tab`/`with_active_tab_mut`.
 
 fn do_bookmark_insert(hwnd: HWND) {
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let caret = RichEditAdapter(bridge).selection().start;
+    let Some(caret) = with_active_editor(|editor| editor.selection().start) else { return };
     let name = show_input_dialog(hwnd, "Enter bookmark name:", "Insert Bookmark", "");
     if let Some(name) = name {
         if !name.trim().is_empty() {
@@ -5992,35 +5970,35 @@ fn do_bookmark_insert(hwnd: HWND) {
 }
 
 fn do_bookmark_next() {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let backend = RichEditAdapter(bridge.clone());
-    let caret = backend.selection().start;
-    let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
-    let next = bookmarks.iter()
-        .filter(|(_, offset)| *offset > caret)
-        .min_by_key(|(_, offset)| *offset);
-    if let Some((name, offset)) = next {
-        backend.set_selection(SelectionRange { start: *offset, end: *offset });
-        backend.focus();
-        println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
-    }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let caret = editor.selection().start;
+        let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
+        if let Some((name, offset)) = bookmarks.iter()
+            .filter(|(_, o)| *o > caret)
+            .min_by_key(|(_, o)| *o)
+        {
+            editor.set_selection(SelectionRange { start: *offset, end: *offset });
+            editor.focus();
+            println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
+        }
+    });
 }
 
 fn do_bookmark_prev() {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let backend = RichEditAdapter(bridge.clone());
-    let caret = backend.selection().start;
-    let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
-    let prev = bookmarks.iter()
-        .filter(|(_, offset)| *offset < caret)
-        .max_by_key(|(_, offset)| *offset);
-    if let Some((name, offset)) = prev {
-        backend.set_selection(SelectionRange { start: *offset, end: *offset });
-        backend.focus();
-        println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
-    }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let caret = editor.selection().start;
+        let bookmarks = with_active_tab(|t| t.bookmarks.clone()).unwrap_or_default();
+        if let Some((name, offset)) = bookmarks.iter()
+            .filter(|(_, o)| *o < caret)
+            .max_by_key(|(_, o)| *o)
+        {
+            editor.set_selection(SelectionRange { start: *offset, end: *offset });
+            editor.focus();
+            println!("[scanmaster-app] Jumped to bookmark '{name}' at offset {offset}");
+        }
+    });
 }
 
 fn do_bookmark_manage(hwnd: HWND) {
@@ -6047,24 +6025,22 @@ fn do_bookmark_manage(hwnd: HWND) {
 // architecture's single-continuous-RichEdit-stream editor).
 
 fn do_comment_insert(hwnd: HWND) {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let backend = RichEditAdapter(bridge);
-    let sel = backend.selection();
-    let (start, end) = (sel.start, sel.end);
-    let mut anchor_text = if start == end {
-        String::new()
-    } else {
-        backend.text_range(SelectionRange { start, end }).trim().to_string()
-    };
+    let Some((start, end, mut anchor_text)) = with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let sel = editor.selection();
+        let anchor = if sel.start == sel.end {
+            String::new()
+        } else {
+            editor.text_range(SelectionRange { start: sel.start, end: sel.end }).trim().to_string()
+        };
+        (sel.start, sel.end, anchor)
+    }) else { return };
     if anchor_text.chars().count() > 100 {
         anchor_text = format!("{}...", anchor_text.chars().take(97).collect::<String>());
     }
 
     let Some(text) = show_input_dialog(hwnd, "Enter comment:", "Insert Comment", "") else { return };
-    if text.trim().is_empty() {
-        return;
-    }
+    if text.trim().is_empty() { return; }
 
     let author = std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string());
     let comment = document_tab::Comment {
@@ -6080,39 +6056,37 @@ fn do_comment_insert(hwnd: HWND) {
     // Highlight the commented selection, matching C#'s light-yellow
     // SetSelectionHighlightColor call on insert.
     if start != end {
-        backend.set_highlight_color(Some(0xFF_FF_E0));
+        with_active_editor(|editor| editor.set_highlight_color(Some(0xFF_FF_E0)));
     }
 
     let _ = show_message_box(hwnd, &format!("Comment added ({count} total)."), "Insert Comment");
 }
 
 fn do_comment_navigate(hwnd: HWND, forward: bool) {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let backend = RichEditAdapter(bridge);
-    let caret = backend.selection().start;
     let comments = with_active_tab(|t| t.comments.clone()).unwrap_or_default();
-    let open: Vec<&document_tab::Comment> = comments.iter().filter(|c| !c.resolved).collect();
+    let open: Vec<document_tab::Comment> = comments.into_iter().filter(|c| !c.resolved).collect();
     if open.is_empty() {
         let _ = show_message_box(hwnd, "No comments in the document.", "Comments");
         return;
     }
-
-    let target = if forward {
-        open.iter().filter(|c| c.caret_offset > caret).min_by_key(|c| c.caret_offset)
-            .or_else(|| open.iter().min_by_key(|c| c.caret_offset))
-    } else {
-        open.iter().filter(|c| c.caret_offset < caret).max_by_key(|c| c.caret_offset)
-            .or_else(|| open.iter().max_by_key(|c| c.caret_offset))
-    };
-
-    if let Some(comment) = target {
-        backend.set_selection(SelectionRange {
-            start: comment.caret_offset, end: comment.caret_offset,
-        });
-        backend.focus();
-        println!("[scanmaster-app] Comment by {}: {}", comment.author, comment.text);
-    }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let caret = editor.selection().start;
+        let target = if forward {
+            open.iter().filter(|c| c.caret_offset > caret).min_by_key(|c| c.caret_offset)
+                .or_else(|| open.iter().min_by_key(|c| c.caret_offset))
+        } else {
+            open.iter().filter(|c| c.caret_offset < caret).max_by_key(|c| c.caret_offset)
+                .or_else(|| open.iter().max_by_key(|c| c.caret_offset))
+        };
+        if let Some(comment) = target {
+            editor.set_selection(SelectionRange {
+                start: comment.caret_offset, end: comment.caret_offset,
+            });
+            editor.focus();
+            println!("[scanmaster-app] Comment by {}: {}", comment.author, comment.text);
+        }
+    });
 }
 
 // ── Batch audio export ──
@@ -6441,8 +6415,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         // Page management — direct port of C# PageInsertAfter/PageDelete/etc.
         ID_PAGES_SET_MARKER => {
-            if let Some(b) = richedit_bridge_clone() {
-                let marker = page_manager::set_page_marker(&RichEditAdapter(b.clone()));
+            if let Some(marker) = with_active_editor(|e| page_manager::set_page_marker(e)) {
                 with_active_tab_mut(|t| t.page_marker = marker);
             }
         }
@@ -6458,29 +6431,26 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         // Go to Page — uses the input dialog
         ID_EDIT_GOTO_PAGE => {
-            if let Some(b) = richedit_bridge_clone() {
-                let count = page_manager::page_count(&RichEditAdapter(b.clone()));
-                let cur = page_manager::current_page_index(&RichEditAdapter(b.clone()));
+            if let Some((count, cur)) = with_active_editor(|e| (page_manager::page_count(e), page_manager::current_page_index(e))) {
                 let val = show_input_dialog(hwnd, &format!("Enter page number (1-{count}):"), "Go to Page",
                     &(cur + 1).to_string());
                 if let Some(v) = val.and_then(|s| s.trim().parse::<i32>().ok()) {
-                    page_manager::go_to_page(&RichEditAdapter(b.clone()), v - 1);
+                    with_active_editor(|e| page_manager::go_to_page(e, v - 1));
                 }
             }
         }
 
         // Select page commands
         ID_EDIT_SELECT_CURRENT_PAGE => { { crate::with_active_editor(|e| { page_manager::select_current_page(e); }); } }
-        ID_EDIT_SELECT_PREV_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&RichEditAdapter(b.clone())); page_manager::select_page(&RichEditAdapter(b.clone()), cur - 1); } }
-        ID_EDIT_SELECT_NEXT_PAGE => { if let Some(b) = richedit_bridge_clone() { let cur = page_manager::current_page_index(&RichEditAdapter(b.clone())); page_manager::select_page(&RichEditAdapter(b.clone()), cur + 1); } }
+        ID_EDIT_SELECT_PREV_PAGE => { with_active_editor(|e| { let cur = page_manager::current_page_index(e); page_manager::select_page(e, cur - 1); }); }
+        ID_EDIT_SELECT_NEXT_PAGE => { with_active_editor(|e| { let cur = page_manager::current_page_index(e); page_manager::select_page(e, cur + 1); }); }
         ID_EDIT_SELECT_PAGE_RANGE => {
-            if let Some(b) = richedit_bridge_clone() {
-                let count = page_manager::page_count(&RichEditAdapter(b.clone()));
+            if let Some(count) = with_active_editor(|e| page_manager::page_count(e)) {
                 if let Some(first_text) = show_input_dialog(hwnd, &format!("First page (1-{count}):"), "Select Page Range", "1") {
                     if let Ok(first) = first_text.trim().parse::<i32>() {
                         if let Some(last_text) = show_input_dialog(hwnd, &format!("Last page (1-{count}):"), "Select Page Range", &count.to_string()) {
                             if let Ok(last) = last_text.trim().parse::<i32>() {
-                                page_manager::select_page_range(&RichEditAdapter(b.clone()), first, last);
+                                with_active_editor(|e| page_manager::select_page_range(e, first, last));
                             }
                         }
                     }
@@ -6489,10 +6459,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         }
         ID_EDIT_SELECT_ALL_PAGES => { { crate::with_active_editor(|e| { page_manager::select_all_pages(e); }); } }
         ID_EDIT_SELECT_MARKED => {
-            if let Some(b) = richedit_bridge_clone() {
-                let marker = with_active_tab(|t| t.page_marker).unwrap_or(0);
-                page_manager::select_marked(&RichEditAdapter(b.clone()), marker);
-            }
+            let marker = with_active_tab(|t| t.page_marker).unwrap_or(0);
+            with_active_editor(|e| page_manager::select_marked(e, marker));
         }
 
         // View modes — the continuous editor is always in "continuous" mode;
@@ -6594,10 +6562,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_INSERT_OBJECT => do_insert_object(hwnd),
         ID_INSERT_ENDNOTE => {
             // Insert endnote reference — same pattern as footnote
-            if let Some(bridge) = richedit_bridge_clone() {
-                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                RichEditAdapter(bridge).insert_note_ref_at_caret("en1", "1");
-            }
+            with_active_editor(|editor| editor.insert_note_ref_at_caret("en1", "1"));
         }
         ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),
         ID_INSERT_TOC => {
@@ -6833,14 +6798,10 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         // Quoted text navigation
         ID_SPEECH_FIND_NEXT_QUOTED => {
-            if let Some(bridge) = richedit_bridge_clone() {
-                speech_manager::find_quoted_text(&RichEditAdapter(bridge), true);
-            }
+            with_active_editor(|editor| speech_manager::find_quoted_text(editor, true));
         }
         ID_SPEECH_FIND_PREV_QUOTED => {
-            if let Some(bridge) = richedit_bridge_clone() {
-                speech_manager::find_quoted_text(&RichEditAdapter(bridge), false);
-            }
+            with_active_editor(|editor| speech_manager::find_quoted_text(editor, false));
         }
 
         // Audio export — Save as Audio
@@ -7337,8 +7298,7 @@ fn refresh_page_image_panel() {
         return; // hidden - nothing to refresh
     }
     let image_bytes = (|| {
-        let bridge = richedit_bridge_clone()?;
-        let page_index = page_manager::current_page_index(&RichEditAdapter(bridge.clone())) as usize;
+        let page_index = with_active_editor(|e| page_manager::current_page_index(e))? as usize;
         let doc = with_active_tab(|t| t.document.clone()).flatten()?;
         let page = doc.pages.get(page_index)?;
         let path = page.image_path.as_ref()?;
@@ -7389,14 +7349,15 @@ fn refresh_page_image_panel() {
 /// just landed on.
 pub(crate) fn attach_scanned_page_image(image_bytes: &[u8]) {
     if image_bytes.is_empty() { return; }
-    let Some(bridge) = richedit_bridge_clone() else { return };
-    let page_index = page_manager::current_page_index(&RichEditAdapter(bridge.clone())) as usize;
-
-    let mut doc = with_active_tab(|t| t.document.clone()).flatten()
-        .unwrap_or_else(|| RichEditAdapter(bridge.clone()).extract_document().0);
-    if page_index >= doc.pages.len() {
-        doc = RichEditAdapter(bridge.clone()).extract_document().0;
-    }
+    let cached_doc = with_active_tab(|t| t.document.clone()).flatten();
+    let Some((page_index, mut doc)) = with_active_editor(|editor| {
+        let idx = page_manager::current_page_index(editor) as usize;
+        let mut d = cached_doc.unwrap_or_else(|| editor.extract_document().0);
+        if idx >= d.pages.len() {
+            d = editor.extract_document().0;
+        }
+        (idx, d)
+    }) else { return };
     if page_index >= doc.pages.len() { return; }
 
     let key = format!("images/scan_{}.png", doc.image_data.len());
@@ -7940,10 +7901,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_APP_INSERT_TEXT => {
                 // Insert text from a background thread (OCR result)
                 if let Some(text) = PENDING_INSERT_TEXT.lock().unwrap().take() {
-                    if let Some(bridge) = richedit_bridge_clone() {
-                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                        RichEditAdapter(bridge).insert_at_caret(&text);
-                    }
+                    with_active_editor(|editor| editor.insert_at_caret(&text));
                 }
                 LRESULT(0)
             }
@@ -7967,10 +7925,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_SPEECH_CARET => {
                 if let Some(pos) = PENDING_SPEECH_CARET.lock().unwrap().take() {
-                    if let Some(bridge) = richedit_bridge_clone() {
-                        use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-                        RichEditAdapter(bridge).set_selection(SelectionRange { start: pos, end: pos });
-                    }
+                    with_active_editor(|editor| {
+                        use crate::editor_backend::SelectionRange;
+                        editor.set_selection(SelectionRange { start: pos, end: pos });
+                    });
                 }
                 LRESULT(0)
             }
