@@ -15,6 +15,14 @@ The additions:
    `ScanMasterUia::rangeAttribute` before falling back to
    BookMaster's, so a Qt paragraph with a document-defined style
    name or heading level becomes queryable.
+4. Normalise line endings in GetText from LF to CRLF. Qt's built-in
+   text interface converts U+2029 paragraph separators to \\n before
+   handing text to UIA - NVDA's edit-control mode expects Windows
+   CRLF conventions and re-reads the same line on arrow-key when it
+   sees bare \\n. Doing the substitution inside GetText is the only
+   place it reaches NVDA reliably (character injection at the
+   document level is normalised back to \\n by Qt during storage,
+   verified live).
 """
 
 import argparse
@@ -68,6 +76,22 @@ def patch(source: Path) -> None:
         "            m_startOffset, m_endOffset, attributeId, pRetVal);\n"
         "    }\n"
         "    }\n",
+    )
+
+    # In GetText, convert bare \n to \r\n before returning the BSTR
+    # to UIA. NVDA reads via UIA's TextPattern and expects Windows-
+    # convention line endings on edit-class controls; \n alone
+    # confuses its line tracker (line-repeat behaviour on arrow-key).
+    replace_once(
+        "    if ((maxLength > -1) && (rangeText.size() > maxLength))\n"
+        "        rangeText.truncate(maxLength);\n"
+        "    *pRetVal = QBStr(rangeText).release();\n",
+        "    if ((maxLength > -1) && (rangeText.size() > maxLength))\n"
+        "        rangeText.truncate(maxLength);\n"
+        "    // ScanMaster patch: normalise LF to CRLF for NVDA.\n"
+        "    rangeText.replace(QChar(u'\\r'), QString());\n"
+        "    rangeText.replace(QChar(u'\\n'), QStringLiteral(\"\\r\\n\"));\n"
+        "    *pRetVal = QBStr(rangeText).release();\n",
     )
 
     target.write_text(text, encoding="utf-8")
