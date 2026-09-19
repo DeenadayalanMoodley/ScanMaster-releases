@@ -7447,10 +7447,18 @@ fn focus_pane(pane: PaneKind) {
     match pane {
         PaneKind::Editor => {
             move_focus_into_webview();
-            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-            if let Some(bridge) = bridge {
-                RichEditAdapter(bridge).focus();
-            }
+            // Route through the active tab's trait editor so Qt tabs
+            // get focus too - the RICHEDIT thread_local is empty for
+            // Qt tabs so the old RichEdit-only path below would silently
+            // do nothing (that was the "F6 can't reach the editor"
+            // bug on Qt runs).
+            TABS.with(|cell| {
+                if let Some(t) = cell.borrow()
+                    .get(ACTIVE_TAB_INDEX.with(std::cell::Cell::get))
+                {
+                    t.editor().focus();
+                }
+            });
         }
         other => {
             if let Some(hwnd) = pane_hwnd(other) {
