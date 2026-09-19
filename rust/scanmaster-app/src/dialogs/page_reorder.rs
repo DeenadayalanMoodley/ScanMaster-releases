@@ -53,10 +53,11 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// Extracts the first non-empty trimmed line of the page's text, matching
 /// the C# dialog's `firstLine` label logic.
-fn page_label(bridge: &std::sync::Arc<crate::richedit_bridge::RichEditBridge>, offsets: &[i32], page_index: usize) -> String {
+fn page_label(editor: &dyn crate::editor_backend::EditorBackend, offsets: &[i32], page_index: usize) -> String {
+    use crate::editor_backend::SelectionRange;
     let start = offsets.get(page_index).copied().unwrap_or(0);
-    let end = offsets.get(page_index + 1).copied().unwrap_or_else(|| bridge.get_document_length());
-    let text = bridge.get_text_range(start, end);
+    let end = offsets.get(page_index + 1).copied().unwrap_or_else(|| editor.document_length());
+    let text = editor.text_range(SelectionRange { start, end });
     let first_line = text
         .split(['\r', '\n'])
         .map(|l| l.trim())
@@ -67,10 +68,12 @@ fn page_label(bridge: &std::sync::Arc<crate::richedit_bridge::RichEditBridge>, o
 
 pub(crate) fn show_page_reorder_dialog(hwnd_owner: HWND) {
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    let count = crate::page_manager::page_count(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge.clone())).max(1) as usize;
-    let offsets = bridge.get_page_boundary_offsets();
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+    let editor = RichEditAdapter(bridge);
+    let count = crate::page_manager::page_count(&editor).max(1) as usize;
+    let offsets = editor.page_boundary_offsets();
 
-    let labels: Vec<String> = (0..count).map(|i| page_label(&bridge, &offsets, i)).collect();
+    let labels: Vec<String> = (0..count).map(|i| page_label(&editor, &offsets, i)).collect();
     LABELS.with(|c| *c.borrow_mut() = labels);
     ORDER.with(|c| *c.borrow_mut() = (0..count).collect());
 
@@ -204,6 +207,8 @@ fn apply_order() {
         println!("[scanmaster-app] Pages > Reorder Pages: no bridge, nothing applied");
         return;
     };
+    use crate::editor_backend::richedit_adapter::RichEditAdapter;
+    let editor = RichEditAdapter(bridge);
     let order = ORDER.with(|c| c.borrow().clone());
     println!("[scanmaster-app] Pages > Reorder Pages: applying order {order:?}");
     let mut current: Vec<usize> = (0..order.len()).collect();
@@ -211,7 +216,7 @@ fn apply_order() {
         let Some(current_pos) = current.iter().position(|&x| x == desired_original) else { continue };
         if current_pos != target_index {
             println!("[scanmaster-app] Pages > Reorder Pages: reorder_page({}, {})", current_pos + 1, target_index + 1);
-            crate::page_manager::reorder_page(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge.clone()), current_pos as i32 + 1, target_index as i32 + 1);
+            crate::page_manager::reorder_page(&editor, current_pos as i32 + 1, target_index as i32 + 1);
             let val = current.remove(current_pos);
             current.insert(target_index, val);
         }

@@ -214,11 +214,11 @@ fn do_insert(hwnd: HWND) {
 
     {
         use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        RichEditAdapter(bridge.clone())
-            .insert_image_at_caret(&bytes, None, None, None);
-    }
-    if !ocr_text.is_empty() {
-        bridge.insert_text_at_caret(&format!("\r\n{ocr_text}\r\n"));
+        let editor = RichEditAdapter(bridge.clone());
+        editor.insert_image_at_caret(&bytes, None, None, None);
+        if !ocr_text.is_empty() {
+            editor.insert_at_caret(&format!("\r\n{ocr_text}\r\n"));
+        }
     }
 
     set_text(hwnd, CC_ID_STATUS, "Inserted into the document.");
