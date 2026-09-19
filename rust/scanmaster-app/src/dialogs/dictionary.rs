@@ -218,7 +218,8 @@ unsafe extern "system" fn dict_wndproc(
                     let word = get_selected_list_text(hwnd, DICT_ID_RESULTS_LIST);
                     if !word.is_empty() {
                         if let Some(bridge) = crate::richedit_bridge_clone() {
-                            bridge.insert_text_at_caret(&word);
+                            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                            RichEditAdapter(bridge).insert_at_caret(&word);
                         }
                     }
                 }

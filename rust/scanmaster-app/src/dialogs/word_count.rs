@@ -37,17 +37,15 @@ pub(crate) fn show_word_count_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     // Compute counts and populate
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let text = bridge.get_text_range(0, -1);
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+        let editor = RichEditAdapter(bridge);
+        let len = editor.document_length();
+        let text = editor.text_range(SelectionRange { start: 0, end: len });
         let words = count_words(&text);
         let chars_no_spaces = text.chars().filter(|c| !c.is_whitespace()).count();
         let chars_with_spaces = text.chars().count();
         let paragraphs = text.split('\r').filter(|s| !s.is_empty()).count();
-        // Real gap fixed here: this was hardcoded to 1 ("single-editor
-        // model; multi-page is Phase 2") even though `page_manager` has
-        // had a real `page_count` (based on tracked page-break offsets)
-        // since long before this dialog was written - it just was never
-        // called from here.
-        let pages = crate::page_manager::page_count(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge.clone())).max(1) as usize;
+        let pages = crate::page_manager::page_count(&editor).max(1) as usize;
         set_counts(hwnd, pages, words, chars_no_spaces, chars_with_spaces, paragraphs);
     }
     unsafe {

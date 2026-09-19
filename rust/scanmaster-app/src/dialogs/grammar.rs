@@ -344,7 +344,8 @@ fn on_issue_selected(hwnd: HWND) {
     });
     if let Some((offset, length)) = issue {
         if let Some(bridge) = crate::richedit_bridge_clone() {
-            bridge.select(offset, offset + length);
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+            RichEditAdapter(bridge).set_selection(SelectionRange { start: offset, end: offset + length });
         }
     }
 }
@@ -364,7 +365,11 @@ fn do_apply(hwnd: HWND) {
     }
 
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        bridge.replace_range(issue.offset, issue.offset + issue.length, &issue.replacement);
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+        RichEditAdapter(bridge).replace_range(
+            SelectionRange { start: issue.offset, end: issue.offset + issue.length },
+            &issue.replacement,
+        );
     }
 
     ISSUES.with(|cell| cell.borrow_mut().remove(sel as usize));
@@ -388,8 +393,13 @@ fn do_apply_all(hwnd: HWND) {
     let mut sorted = issues.clone();
     sorted.sort_by(|a, b| b.offset.cmp(&a.offset));
     if let Some(bridge) = crate::richedit_bridge_clone() {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+        let editor = RichEditAdapter(bridge);
         for issue in &sorted {
-            bridge.replace_range(issue.offset, issue.offset + issue.length, &issue.replacement);
+            editor.replace_range(
+                SelectionRange { start: issue.offset, end: issue.offset + issue.length },
+                &issue.replacement,
+            );
         }
     }
 
@@ -403,8 +413,13 @@ fn do_apply_all(hwnd: HWND) {
 // ---------------------------------------------------------------------------
 
 fn get_editor_text() -> String {
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
     crate::richedit_bridge_clone()
-        .map(|b| b.get_text_range(0, -1))
+        .map(|b| {
+            let e = RichEditAdapter(b);
+            let len = e.document_length();
+            e.text_range(SelectionRange { start: 0, end: len })
+        })
         .unwrap_or_default()
 }
 

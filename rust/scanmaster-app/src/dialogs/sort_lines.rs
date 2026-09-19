@@ -109,20 +109,22 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 /// C# `SortLinesCommand` behavior in `MainWindow.xaml.cs`.
 fn do_sort(hwnd: HWND) {
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+    let editor = RichEditAdapter(bridge);
     let ascending = is_checked_id(hwnd, SL_ID_ASC);
     let case_sensitive = is_checked_id(hwnd, SL_ID_CASE_CHECK);
 
-    let (sel_start, sel_end) = bridge.get_selection();
-    let doc_len = bridge.get_document_length();
+    let sel = editor.selection();
+    let doc_len = editor.document_length();
 
-    let (range_start, range_end) = if sel_start != sel_end {
-        let full = bridge.get_text_range(0, doc_len);
+    let (range_start, range_end) = if sel.start != sel.end {
+        let full = editor.text_range(SelectionRange { start: 0, end: doc_len });
         let chars: Vec<char> = full.chars().collect();
-        let mut start = sel_start.max(0) as usize;
+        let mut start = sel.start.max(0) as usize;
         while start > 0 && chars.get(start - 1).map(|c| *c != '\r' && *c != '\n').unwrap_or(false) {
             start -= 1;
         }
-        let mut end = (sel_end as usize).min(chars.len());
+        let mut end = (sel.end as usize).min(chars.len());
         while end < chars.len() && chars.get(end).map(|c| *c != '\r' && *c != '\n').unwrap_or(false) {
             end += 1;
         }
@@ -131,7 +133,7 @@ fn do_sort(hwnd: HWND) {
         (0, doc_len)
     };
 
-    let text = bridge.get_text_range(range_start, range_end);
+    let text = editor.text_range(SelectionRange { start: range_start, end: range_end });
     let mut lines: Vec<&str> = text.split(['\r', '\n']).collect();
     if case_sensitive {
         lines.sort_unstable();
@@ -142,7 +144,7 @@ fn do_sort(hwnd: HWND) {
         lines.reverse();
     }
     let sorted = lines.join("\r");
-    bridge.replace_range(range_start, range_end, &sorted);
+    editor.replace_range(SelectionRange { start: range_start, end: range_end }, &sorted);
     println!("[scanmaster-app] Tools > Sort Lines -> {} line(s) sorted (ascending={ascending}, case_sensitive={case_sensitive})", lines.len());
     framework::hide_dialog(hwnd);
 }

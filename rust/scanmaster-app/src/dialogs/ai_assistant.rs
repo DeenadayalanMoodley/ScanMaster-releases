@@ -196,7 +196,8 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     update_provider_info(hwnd);
     // Pre-fill with current selection
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let text = bridge.get_selected_text();
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        let text = RichEditAdapter(bridge).selected_text();
         if !text.is_empty() {
             set_text(hwnd, AI_ID_PROMPT_BOX, &text);
         }
@@ -220,7 +221,8 @@ unsafe extern "system" fn ai_wndproc(
                     let response = get_text(hwnd, AI_ID_RESPONSE_BOX);
                     if !response.is_empty() {
                         if let Some(bridge) = crate::richedit_bridge_clone() {
-                            bridge.insert_text_at_caret(&response);
+                            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                            RichEditAdapter(bridge).insert_at_caret(&response);
                         }
                     }
                 }

@@ -253,7 +253,8 @@ unsafe extern "system" fn clips_wndproc(
                         });
                         if let Some(content) = content {
                             if let Some(bridge) = crate::richedit_bridge_clone() {
-                                bridge.insert_text_at_caret(&content);
+                                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                                RichEditAdapter(bridge).insert_at_caret(&content);
                             }
                         }
                     }

@@ -110,10 +110,14 @@ unsafe extern "system" fn goto_line_wndproc(
                     if let Ok(n) = text.trim().parse::<i32>() {
                         if n >= 1 {
                             if let Some(bridge) = crate::richedit_bridge_clone() {
+                                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+                                let editor = RichEditAdapter(bridge);
                                 // Move caret to the start of the nth line.
-                                // RichEdit uses \r as line separator internally;
-                                // we count \r occurrences to find the offset.
-                                let full = bridge.get_text_range(0, -1);
+                                // Paragraph separator is \r (matches both
+                                // RichEdit convention and the Qt shim's
+                                // getTextRange normalisation).
+                                let len = editor.document_length();
+                                let full = editor.text_range(SelectionRange { start: 0, end: len });
                                 let mut offset = 0i32;
                                 let mut current_line = 1i32;
                                 for ch in full.chars() {
@@ -126,8 +130,8 @@ unsafe extern "system" fn goto_line_wndproc(
                                     offset += 1;
                                 }
                                 if current_line == n {
-                                    bridge.select(offset, offset);
-                                    bridge.focus();
+                                    editor.set_selection(SelectionRange { start: offset, end: offset });
+                                    editor.focus();
                                 }
                             }
                             framework::hide_dialog(hwnd);

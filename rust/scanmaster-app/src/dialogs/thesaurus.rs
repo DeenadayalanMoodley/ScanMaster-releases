@@ -44,7 +44,8 @@ pub(crate) fn show_thesaurus_dialog(hwnd_owner: HWND) {
     init_lookup();
     // Pre-fill with current selection
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let text = bridge.get_selected_text();
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        let text = RichEditAdapter(bridge).selected_text();
         if !text.is_empty() {
             set_text(hwnd, TH_ID_WORD_BOX, &text);
             do_lookup(hwnd);
@@ -166,7 +167,8 @@ unsafe extern "system" fn th_wndproc(
                         .or_else(|| get_selected_list_text(hwnd, TH_ID_ANTONYMS_LIST));
                     if let Some(w) = word {
                         if let Some(bridge) = crate::richedit_bridge_clone() {
-                            bridge.insert_text_at_caret(&w);
+                            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                            RichEditAdapter(bridge).insert_at_caret(&w);
                         }
                     }
                 }

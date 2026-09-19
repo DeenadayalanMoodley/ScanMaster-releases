@@ -183,8 +183,10 @@ unsafe extern "system" fn wndproc(
                     if let Some(idx) = selected_index(hwnd) {
                         let offset = crate::with_active_tab(|t| t.comments.get(idx).map(|c| c.caret_offset)).flatten();
                         if let (Some(offset), Some(bridge)) = (offset, crate::richedit_bridge_clone()) {
-                            bridge.select(offset, offset);
-                            bridge.focus();
+                            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+                            let editor = RichEditAdapter(bridge);
+                            editor.set_selection(SelectionRange { start: offset, end: offset });
+                            editor.focus();
                         }
                     }
                 }

@@ -778,9 +778,11 @@ fn do_change(change_all: bool) {
     let unknown = current_unknown_text();
 
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    let original = bridge.get_text_range(start, end);
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+    let editor = RichEditAdapter(bridge);
+    let original = editor.text_range(SelectionRange { start, end });
 
-    bridge.replace_range(start, end, &replacement);
+    editor.replace_range(SelectionRange { start, end }, &replacement);
 
     // Persist the rule for ChangeAll so future occurrences auto-rewrite
     // without re-prompting. The C# code uses the unknown word (without
@@ -821,13 +823,13 @@ fn do_undo() {
     });
     let Some(entry) = entry else { return };
     if let Some(bridge) = crate::richedit_bridge_clone() {
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
         // Best-effort: if a later edit invalidated the offset, the
         // replacement just lands at a wrong spot. Matches the C#
         // version's try/catch ("offsets invalidated by a later edit --
         // best-effort revert").
-        bridge.replace_range(
-            entry.start,
-            entry.start + entry.replaced_length,
+        RichEditAdapter(bridge).replace_range(
+            SelectionRange { start: entry.start, end: entry.start + entry.replaced_length },
             &entry.original_text,
         );
     }
@@ -913,6 +915,8 @@ fn find_next() {
         set_status("Editor not ready.");
         return;
     };
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+    let editor = RichEditAdapter(bridge);
     let checker_available = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.available())).unwrap_or(false);
     let lang = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.language().to_string())).unwrap_or_default();
     if !checker_available {
@@ -925,7 +929,8 @@ fn find_next() {
     // the top of the file. After a ChangeAll auto-replace, restart from
     // the (now-advanced) search_from.
     loop {
-        let full_text = bridge.get_text_range(0, -1);
+        let len = editor.document_length();
+        let full_text = editor.text_range(SelectionRange { start: 0, end: len });
         let words = split_words(&full_text);
         let mut auto_replaced = false;
         let search_from = STATE.with(|c| c.borrow().as_ref().map(|s| s.search_from)).unwrap_or(0);
@@ -949,7 +954,10 @@ fn find_next() {
                 continue;
             }
             if let Some(auto) = change_all_snap.get(&clean) {
-                bridge.replace_range(*offset, offset + word.chars().count() as i32, auto);
+                editor.replace_range(
+                    SelectionRange { start: *offset, end: offset + word.chars().count() as i32 },
+                    auto,
+                );
                 STATE.with(|cell| {
                     if let Some(s) = cell.borrow_mut().as_mut() {
                         s.search_from = offset + auto.chars().count() as i32;
@@ -969,7 +977,7 @@ fn find_next() {
                         s.search_from = match_end;
                     }
                 });
-                bridge.select(match_start, match_end);
+                editor.set_selection(SelectionRange { start: match_start, end: match_end });
 
                 if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
                     framework::set_control_text(c, &clean);

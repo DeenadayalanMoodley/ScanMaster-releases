@@ -45,8 +45,9 @@ thread_local! {
 /// Real port of C#'s `HeadingStructureLinter.Lint` - checks all three
 /// issue kinds: skipped levels, document starting above level 1, and
 /// empty headings (heading paragraphs with no non-whitespace text).
-fn lint(bridge: &std::sync::Arc<crate::richedit_bridge::RichEditBridge>) -> Vec<HeadingIssue> {
-    let ranges = bridge.get_paragraph_style_ranges();
+fn lint(editor: &dyn crate::editor_backend::EditorBackend) -> Vec<HeadingIssue> {
+    use crate::editor_backend::SelectionRange;
+    let ranges = editor.paragraph_style_ranges();
     let mut issues = Vec::new();
     let mut last_level: i32 = 0;
     let mut seen_first = false;
@@ -70,7 +71,7 @@ fn lint(bridge: &std::sync::Arc<crate::richedit_bridge::RichEditBridge>) -> Vec<
             });
         }
 
-        let text = bridge.get_text_range(*start, *end);
+        let text = editor.text_range(SelectionRange { start: *start, end: *end });
         if text.trim().is_empty() {
             issues.push(HeadingIssue {
                 offset: *start,
@@ -86,7 +87,7 @@ fn lint(bridge: &std::sync::Arc<crate::richedit_bridge::RichEditBridge>) -> Vec<
 
 pub(crate) fn show_heading_lint_dialog(hwnd_owner: HWND) {
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
-    let issues = lint(&bridge);
+    let issues = lint(&crate::editor_backend::richedit_adapter::RichEditAdapter(bridge));
 
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
@@ -191,8 +192,10 @@ fn do_goto(hwnd: HWND) {
     };
     let offset = ISSUES.with(|c| c.borrow().get(idx).map(|i| i.offset));
     if let (Some(offset), Some(bridge)) = (offset, crate::richedit_bridge_clone()) {
-        bridge.select(offset, offset);
-        bridge.focus();
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter, SelectionRange};
+        let editor = RichEditAdapter(bridge);
+        editor.set_selection(SelectionRange { start: offset, end: offset });
+        editor.focus();
     }
 }
 

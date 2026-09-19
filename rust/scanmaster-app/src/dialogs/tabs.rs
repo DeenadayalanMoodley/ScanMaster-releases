@@ -262,14 +262,13 @@ fn apply_tabs() {
     // paragraph's left indent, applying only the FIRST (smallest) stop.
     // Not a fidelity regression versus C#, matching its documented scope.
     let Some(bridge) = crate::richedit_bridge_clone() else { return };
+    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let stops = STOPS.with(|c| c.borrow().clone());
     let first_inches = stops
         .iter()
         .map(|(pos, _)| *pos)
         .fold(None, |acc: Option<f64>, p| Some(acc.map_or(p, |a| a.min(p))));
-    // 1 inch = 1440 twips - the same unit `set_selection_left_indent`
-    // already uses elsewhere (matches `PageBoundarySpaceBeforeTwips`'s own
-    // established convention in this codebase).
+    // 1 inch = 1440 twips.
     let twips = first_inches.map(|inches| (inches * 1440.0).round() as i32).unwrap_or(0);
-    bridge.set_selection_left_indent(twips);
+    RichEditAdapter(bridge).set_left_indent_twips(twips);
 }

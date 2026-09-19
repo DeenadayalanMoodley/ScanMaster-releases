@@ -35,7 +35,8 @@ pub(crate) fn show_hyperlink_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     // Pre-fill with current selection if any
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        let text = bridge.get_selected_text();
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        let text = RichEditAdapter(bridge).selected_text();
         if !text.is_empty() {
             set_text(hwnd, HL_ID_TEXT_BOX, &text);
         }
@@ -138,11 +139,12 @@ unsafe extern "system" fn hyperlink_wndproc(
                     }
                     let display = if text.trim().is_empty() { url.clone() } else { text };
                     if let Some(bridge) = crate::richedit_bridge_clone() {
+                        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
                         // Insert the hyperlink as display text followed by the URL
                         // in brackets — RichEdit's native hyperlink auto-detection
                         // (CFE_LINK) will turn it into a clickable link.
                         let hyperlink_text = format!("{display} ({url})");
-                        bridge.insert_text_at_caret(&hyperlink_text);
+                        RichEditAdapter(bridge).insert_at_caret(&hyperlink_text);
                     }
                     framework::hide_dialog(hwnd);
                 }

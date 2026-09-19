@@ -591,15 +591,13 @@ fn on_page_done(hwnd: HWND) {
     let pages: Vec<ScannedPage> = std::mem::take(&mut *PENDING_PAGES.lock().unwrap());
     for page in pages {
         if let Some(bridge) = crate::richedit_bridge_clone() {
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            let editor = RichEditAdapter(bridge);
             if !page.ocr_text.is_empty() {
-                bridge.insert_text_at_caret(&page.ocr_text);
+                editor.insert_at_caret(&page.ocr_text);
             }
             if !page.image_bytes.is_empty() {
-                {
-                    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                    RichEditAdapter(bridge.clone())
-                        .insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
-                }
+                editor.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
             }
         }
         // Real gap fixed: associates this page's own scanned image with
