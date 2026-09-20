@@ -104,17 +104,6 @@ SMQH_API int32_t SMQH_CALL smqh_editor_document_length(smqh_editor_t* editor)
     return reinterpret_cast<SmqhEditor*>(editor)->documentLength();
 }
 
-SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_caret_line_col(
-    smqh_editor_t* editor, int32_t* out_line, int32_t* out_col)
-{
-    if (!editor) return SMQH_ERR_INVALID_ARG;
-    int line = 1, col = 1;
-    reinterpret_cast<SmqhEditor*>(editor)->getCaretLineCol(&line, &col);
-    if (out_line) *out_line = line;
-    if (out_col)  *out_col  = col;
-    return SMQH_OK;
-}
-
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_at_caret(
     smqh_editor_t* editor, const wchar_t* text)
 {

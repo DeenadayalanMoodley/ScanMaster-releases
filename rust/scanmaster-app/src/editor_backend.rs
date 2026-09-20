@@ -694,38 +694,24 @@ pub trait EditorBackend {
     /// document, including 0 at the start and the document length at
     /// the end. Guaranteed non-empty and monotonically non-decreasing.
     /// Result has `pages + 1` entries.
-    ///
-    /// Result is cached per-thread keyed on doc length. The full-text
-    /// scan below is O(N), and this is called from update_status_bar
-    /// (twice) on every Qt SelectionChanged - i.e. every keystroke
-    /// caret move - so without a cache it stalls typing on any doc
-    /// with meaningful content. Doc-length change is a coarse but
-    /// safe invalidation signal: any character insert or delete moves
-    /// the length, which covers every real edit path.
     fn page_boundary_offsets(&self) -> Vec<i32> {
-        thread_local! {
-            static CACHE: std::cell::RefCell<Option<(i32, Vec<i32>)>>
-                = const { std::cell::RefCell::new(None) };
-        }
         let len = self.document_length();
-        if let Some(cached) = CACHE.with(|c| {
-            c.borrow().as_ref().and_then(|(cached_len, offsets)| {
-                if *cached_len == len { Some(offsets.clone()) } else { None }
-            })
-        }) {
-            return cached;
-        }
         let text = self.text_range(SelectionRange { start: 0, end: len });
         let mut offsets = vec![0i32];
+        // Iterate by UTF-16 code units so offsets stay consistent with
+        // the rest of the trait's char-offset contract (RichEdit and
+        // Qt both use UTF-16 positions).
         let mut utf16_pos: i32 = 0;
         for ch in text.chars() {
             if ch == '\u{000C}' {
+                // The offset AFTER the page-break marks the start of
+                // the next page; matches RichEditBridge::get_page_
+                // boundary_offsets exactly.
                 offsets.push(utf16_pos + 1);
             }
             utf16_pos += ch.len_utf16() as i32;
         }
         offsets.push(len);
-        CACHE.with(|c| *c.borrow_mut() = Some((len, offsets.clone())));
         offsets
     }
 
@@ -859,7 +845,6 @@ impl EditorBackend for QtEditor {
     fn text_range(&self, range: SelectionRange) -> String {
         self.inner.text_range(range.start, range.end)
     }
-    fn caret_line_col(&self) -> (i32, i32) { self.inner.caret_line_col() }
     fn insert_at_caret(&self, text: &str) { self.inner.insert_at_caret(text); }
     fn replace_range(&self, range: SelectionRange, text: &str) {
         self.inner.replace_range(range.start, range.end, text);

@@ -116,13 +116,6 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_selection(
     smqh_editor_t* editor, int32_t start, int32_t end);
 SMQH_API int32_t       SMQH_CALL smqh_editor_document_length(smqh_editor_t* editor);
 
-// Caret position as (line, column), 1-based, from QTextCursor's own
-// O(1) blockNumber() + columnNumber(). Avoids the O(N) text-scan the
-// Rust fallback used, which stalled typing on every keystroke because
-// SelectionChanged fires per character.
-SMQH_API smqh_status_t SMQH_CALL smqh_editor_get_caret_line_col(
-    smqh_editor_t* editor, int32_t* out_line, int32_t* out_col);
-
 // Editing - inserts at the current cursor, replaces the given range,
 // deletes the selection. Text is UTF-16.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_at_caret(

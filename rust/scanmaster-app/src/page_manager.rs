@@ -364,9 +364,7 @@ pub(crate) fn select_marked(editor: &dyn EditorBackend, marker: i32) {
 // Status bar helpers
 // -----------------------------------------------------------------------
 
-/// Build the page status string for the status bar. Safe to call on
-/// every keystroke: page_boundary_offsets() caches its full-text scan
-/// keyed on doc length, and caret_line_col() is O(1) on Qt.
+/// Build the page status string for the status bar.
 pub(crate) fn page_status_string(editor: &dyn EditorBackend) -> String {
     let cur = current_page_index(editor);
     let count = page_count(editor);

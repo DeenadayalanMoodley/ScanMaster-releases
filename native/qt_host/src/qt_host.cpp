@@ -314,20 +314,6 @@ int SmqhEditor::documentLength() const
     return qMax(0, m_edit->document()->characterCount() - 1);
 }
 
-void SmqhEditor::getCaretLineCol(int* line, int* col) const
-{
-    if (!m_edit) {
-        if (line) *line = 1;
-        if (col)  *col  = 1;
-        return;
-    }
-    // blockNumber() = 0-based paragraph, columnNumber() = 0-based UTF-16
-    // offset within the block. Both are O(1) on QTextCursor.
-    QTextCursor c = m_edit->textCursor();
-    if (line) *line = c.blockNumber() + 1;
-    if (col)  *col  = c.columnNumber() + 1;
-}
-
 int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) const
 {
     if (!m_edit || !m_edit->document()) return 0;

@@ -4143,13 +4143,65 @@ fn get_clipboard_text(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// Real Cut: read the current selection's text, put it on the real
+/// clipboard, THEN delete it (`replace_range(start, end, "")` - there's no
+/// dedicated "delete selection" bridge primitive, but an empty-string
+/// replace over the selection's own range is exactly that). Order matters:
+/// the clipboard write happens before the delete so a failed clipboard write
+/// doesn't silently lose the user's selection.
+fn do_cut(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
+    let text = { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).selected_text() };
+    if text.is_empty() {
+        println!("[scanmaster-app] Edit > Cut: nothing selected");
+        return;
+    }
+    if let Err(e) = set_clipboard_text(hwnd, &text) {
+        println!("[scanmaster-app] Edit > Cut: failed to write clipboard: {e:?}");
+        return;
+    }
+    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
+    let backend = RichEditAdapter(bridge.clone());
+    let sel = backend.selection();
+    backend.replace_range(SelectionRange { start: sel.start, end: sel.end }, "");
+    println!("[scanmaster-app] Edit > Cut -> {} char(s) cut", text.chars().count());
+}
+
+fn do_copy(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
+    let text = { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).selected_text() };
+    if text.is_empty() {
+        println!("[scanmaster-app] Edit > Copy: nothing selected");
+        return;
+    }
+    match set_clipboard_text(hwnd, &text) {
+        Ok(()) => println!(
+            "[scanmaster-app] Edit > Copy -> {} char(s) to the real Windows clipboard",
+            text.chars().count()
+        ),
+        Err(e) => println!("[scanmaster-app] Edit > Copy: failed to write clipboard: {e:?}"),
+    }
+}
+
+/// Real Paste: `insert_text_at_caret` replaces the current selection with
+/// the pasted text, matching normal paste-over-selection semantics for free
+/// - no separate "delete selection first" step needed here, unlike Cut.
+fn do_paste(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
+    match get_clipboard_text(hwnd) {
+        Some(text) if !text.is_empty() => {
+            use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+            RichEditAdapter(bridge.clone()).insert_at_caret(&text);
+            println!("[scanmaster-app] Edit > Paste -> {} char(s) pasted", text.chars().count());
+        }
+        _ => println!("[scanmaster-app] Edit > Paste: clipboard has no text"),
+    }
+}
+
 /// Edit > Paste Special - direct port of the C# `ShowPasteSpecial`, which
 /// is itself just a numbered-choice `InputDialog`, not a full custom
 /// dialog. Real gap fixed here: this used to be identical to plain Paste
 /// (always `bridge.paste()`, no format choice at all). Now lists whichever
 /// of Plain Text / Rich Text (RTF) / Bitmap Image are genuinely present on
 /// the real clipboard and lets the user pick.
-fn do_paste_special(hwnd: HWND) {
+fn do_paste_special(bridge: Arc<richedit_bridge::RichEditBridge>, hwnd: HWND) {
     use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
     use windows::Win32::System::Ole::{CF_UNICODETEXT, CF_DIB, CF_BITMAP};
 
@@ -4186,11 +4238,17 @@ fn do_paste_special(hwnd: HWND) {
     }
 
     let chosen = formats[idx - 1];
-    // Every format ultimately routes through the backend's native paste:
-    // Qt/RichEdit both accept whatever formats they support and drop the
-    // rest, matching the C# fallback path's behavior.
-    with_active_editor(|editor| editor.paste());
-    println!("[scanmaster-app] Edit > Paste Special -> pasted as {chosen}");
+    if chosen == "Plain Text" {
+        do_paste(bridge, hwnd);
+    } else {
+        // Rich Text / Bitmap Image both go through the native editor's own
+        // WM_PASTE - RichEdit's default OLE callback already knows how to
+        // handle both formats, matching the C# comment on the same
+        // fallback path.
+        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+        RichEditAdapter(bridge.clone()).paste();
+        println!("[scanmaster-app] Edit > Paste Special -> pasted as {chosen}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6211,19 +6269,39 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_EDIT_FIND => dialogs::find_replace::show_find_replace_dialog(hwnd, false),
         ID_EDIT_REPLACE => dialogs::find_replace::show_find_replace_dialog(hwnd, true),
 
-        ID_EDIT_UNDO => { with_active_editor(|editor| editor.undo()); }
-        ID_EDIT_REDO => { with_active_editor(|editor| editor.redo()); }
-        // Cut/Copy/Paste route through the backend's own clipboard
-        // integration (Qt uses the real Windows clipboard natively;
-        // RichEdit's implementation does the same via WM_CUT/COPY/PASTE),
-        // so no manual GetClipboardData plumbing is needed here.
-        ID_EDIT_CUT => { with_active_editor(|editor| editor.cut()); }
-        ID_EDIT_COPY => { with_active_editor(|editor| editor.copy()); }
+        ID_EDIT_UNDO => bridge_call!("Edit > Undo", |b: Arc<richedit_bridge::RichEditBridge>| b.undo()),
+        ID_EDIT_REDO => bridge_call!("Edit > Redo", |b: Arc<richedit_bridge::RichEditBridge>| b.redo()),
+        ID_EDIT_CUT => {
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                do_cut(bridge, hwnd);
+            } else {
+                println!("[scanmaster-app] Edit > Cut ignored - RichEdit bridge not ready yet");
+            }
+        }
+        ID_EDIT_COPY => {
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                do_copy(bridge, hwnd);
+            } else {
+                println!("[scanmaster-app] Edit > Copy ignored - RichEdit bridge not ready yet");
+            }
+        }
         // Paste Plain routes to the SAME real paste as Paste - this editor
         // has no rich-clipboard-format distinction to strip in the first
-        // place, so there is no separate "plain" behavior to implement.
-        ID_EDIT_PASTE | ID_EDIT_PASTE_PLAIN => { with_active_editor(|editor| editor.paste()); }
-        ID_EDIT_SELECT_ALL => { with_active_editor(|editor| editor.select_all()); }
+        // place (see `do_paste`'s doc comment: only `CF_UNICODETEXT` is ever
+        // read), so there is no separate "plain" behavior to implement.
+        ID_EDIT_PASTE | ID_EDIT_PASTE_PLAIN => {
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                do_paste(bridge, hwnd);
+            } else {
+                println!("[scanmaster-app] Edit > Paste ignored - RichEdit bridge not ready yet");
+            }
+        }
+        ID_EDIT_SELECT_ALL => {
+            bridge_call!("Edit > Selection > Select All", |b: Arc<richedit_bridge::RichEditBridge>| b.select_all());
+        }
 
         ID_VIEW_STD_TOOLBAR => toggle_checkable_window(id, &TOOLBAR, &STD_TOOLBAR_VISIBLE, "View > Standard Toolbar", Some("prefs.show_std_toolbar")),
         ID_VIEW_STATUS_BAR => toggle_checkable_window(id, &STATUSBAR, &STATUS_BAR_VISIBLE, "View > Status Bar", Some("prefs.show_statusbar")),
@@ -6472,7 +6550,12 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FILE_PRINT => {
             do_print(hwnd);
         }
-        ID_EDIT_PASTE_SPECIAL => { do_paste_special(hwnd); }
+        ID_EDIT_PASTE_SPECIAL => {
+            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
+            if let Some(bridge) = bridge {
+                do_paste_special(bridge, hwnd);
+            }
+        }
 
         // Insert features
         ID_INSERT_EQUATION => do_insert_equation(hwnd),

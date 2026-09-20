@@ -120,7 +120,6 @@ struct RawFns {
     get_sel: FnGetSel,
     set_sel: FnSetSel,
     doc_len: FnDocLen,
-    get_caret_line_col: FnGetSel, // (editor, *mut line, *mut col) -> status
     insert_caret: FnInsertCaret,
     replace_range: FnReplaceRange,
     set_bold: FnBoolFmt,
@@ -241,7 +240,6 @@ impl QtHost {
         let get_sel = sym!(FnGetSel, "smqh_editor_get_selection");
         let set_sel = sym!(FnSetSel, "smqh_editor_set_selection");
         let doc_len = sym!(FnDocLen, "smqh_editor_document_length");
-        let get_caret_line_col = sym!(FnGetSel, "smqh_editor_get_caret_line_col");
         let insert_caret = sym!(FnInsertCaret, "smqh_editor_insert_at_caret");
         let replace_range = sym!(FnReplaceRange, "smqh_editor_replace_range");
         let set_bold = sym!(FnBoolFmt, "smqh_editor_set_bold");
@@ -313,7 +311,7 @@ impl QtHost {
                 set_cb,
                 install_uia_filter,
                 get_text_range,
-                get_sel, set_sel, doc_len, get_caret_line_col,
+                get_sel, set_sel, doc_len,
                 insert_caret, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
@@ -486,14 +484,6 @@ impl Editor {
 
     pub fn document_length(&self) -> i32 {
         unsafe { (self.host.fns.doc_len)(self.raw) }
-    }
-
-    /// (line, column), both 1-based. O(1) via QTextCursor.
-    pub fn caret_line_col(&self) -> (i32, i32) {
-        let mut line: i32 = 1;
-        let mut col: i32 = 1;
-        unsafe { (self.host.fns.get_caret_line_col)(self.raw, &mut line, &mut col); }
-        (line, col)
     }
 
     pub fn insert_at_caret(&self, text: &str) {
