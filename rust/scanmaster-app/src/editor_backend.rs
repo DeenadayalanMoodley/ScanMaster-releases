@@ -180,31 +180,34 @@ impl EditorBackend for QtEditorRef {
 }
 
 /// Reads the `SCANMASTER_EDITOR` env var once and caches the result.
-/// Values: "richedit" (default), "qt". Unknown or empty falls back to
-/// RichEdit with a stderr note. This is process-lifetime because
-/// swapping the editor mid-run would strand every open document.
+/// As of v2.22 the default is Qt. `SCANMASTER_EDITOR=richedit` is kept
+/// as a one-release escape hatch for RichEdit-only debug builds; it
+/// will be removed in the next release once the Qt path has soaked.
 pub fn active_backend_kind() -> BackendKind {
     use std::sync::OnceLock;
     static CACHED: OnceLock<BackendKind> = OnceLock::new();
     *CACHED.get_or_init(|| {
         match std::env::var("SCANMASTER_EDITOR").ok().as_deref() {
-            Some("qt") | Some("Qt") | Some("QT") => {
+            Some("richedit") | Some("RichEdit") => BackendKind::RichEdit,
+            Some("qt") | Some("Qt") | Some("QT") | None | Some("") => {
                 #[cfg(feature = "qt-editor")]
                 { BackendKind::Qt }
                 #[cfg(not(feature = "qt-editor"))]
                 {
                     eprintln!(
-                        "[scanmaster-app] SCANMASTER_EDITOR=qt requested but binary built without --features qt-editor; falling back to RichEdit"
+                        "[scanmaster-app] Qt editor requested but binary built without --features qt-editor; falling back to RichEdit"
                     );
                     BackendKind::RichEdit
                 }
             }
-            Some("richedit") | Some("RichEdit") | None | Some("") => BackendKind::RichEdit,
             Some(other) => {
                 eprintln!(
-                    "[scanmaster-app] SCANMASTER_EDITOR={other:?} not recognised (expected \"qt\" or \"richedit\"); falling back to RichEdit"
+                    "[scanmaster-app] SCANMASTER_EDITOR={other:?} not recognised (expected \"qt\" or \"richedit\"); falling back to Qt"
                 );
-                BackendKind::RichEdit
+                #[cfg(feature = "qt-editor")]
+                { BackendKind::Qt }
+                #[cfg(not(feature = "qt-editor"))]
+                { BackendKind::RichEdit }
             }
         }
     })
