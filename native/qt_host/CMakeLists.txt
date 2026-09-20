@@ -33,7 +33,6 @@ target_compile_definitions(scanmaster_qt_host PRIVATE SCANMASTER_QT_HOST_BUILDIN
 target_link_libraries(scanmaster_qt_host PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets
     user32 gdi32 comctl32
-    uiautomationcore
 )
 
 set_target_properties(scanmaster_qt_host PROPERTIES
