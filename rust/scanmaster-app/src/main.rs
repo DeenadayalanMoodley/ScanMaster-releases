@@ -1107,17 +1107,14 @@ fn create_outline(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
 /// fix would need a genuine JS-side API addition (out of scope: this file
 /// is the SAME `editor-api.js` the shipping C# app uses verbatim, not
 /// something to modify casually from the Rust side).
-fn refresh_outline(bridge: Arc<richedit_bridge::RichEditBridge>) {
+fn refresh_outline(editor: &dyn crate::editor_backend::EditorBackend) {
     let Some(hwnd_outline) = OUTLINE.with(|cell| *cell.borrow()) else {
         return;
     };
 
-    let ranges = {
-        use crate::editor_backend::EditorBackend;
-        RichEditAdapter(bridge.clone()).paragraph_style_ranges()
-    };
+    let ranges = editor.paragraph_style_ranges();
 
-    let (doc, _image_data) = RichEditAdapter(bridge.clone()).extract_document();
+    let (doc, _image_data) = editor.extract_document();
     let blocks: Vec<&scanmaster_core::Block> = doc.pages.iter().flat_map(|p| p.blocks.iter()).collect();
 
     unsafe {
@@ -2519,7 +2516,23 @@ fn run_app(
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
-                if TranslateAcceleratorW(hwnd, live_accelerators(), &mut msg) == 0
+                // Qt's window doesn't hand Alt (menu-bar activation) or
+                // Alt+letter mnemonics up to the frame the way RichEdit's
+                // DefWindowProc does, so with the Qt editor focused the
+                // menu bar never opened. Route those system-key messages
+                // to the frame's own DefWindowProc instead. Accelerators
+                // (Alt+digit etc.) still get first crack.
+                use windows::Win32::UI::WindowsAndMessaging::{WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP};
+                let is_sys_key = msg.message == WM_SYSKEYDOWN
+                    || msg.message == WM_SYSKEYUP
+                    || msg.message == WM_SYSCHAR;
+                if is_sys_key && (msg.hwnd == hwnd || is_qt_window(msg.hwnd)) {
+                    if TranslateAcceleratorW(hwnd, live_accelerators(), &mut msg) == 0 {
+                        msg.hwnd = hwnd;
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                } else if TranslateAcceleratorW(hwnd, live_accelerators(), &mut msg) == 0
                     && !IsDialogMessageW(hwnd, &mut msg).as_bool()
                 {
                     let _ = TranslateMessage(&msg);
@@ -2529,6 +2542,13 @@ fn run_app(
         }
     }
     Ok(())
+}
+
+/// True if `hwnd` is one of Qt's native windows (class name starts with "Qt").
+fn is_qt_window(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut buf) };
+    n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("Qt")
 }
 
 fn log_result<T: std::fmt::Debug>(label: &str, result: &windows::core::Result<T>) {
@@ -3731,7 +3751,7 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
         // active tab if it's currently visible, the same "repopulate, don't
         // duplicate" treatment frame-level panes get per the plan.
         if OUTLINE_VISIBLE.with(std::cell::Cell::get) {
-            refresh_outline(new.clone());
+            refresh_outline(&RichEditAdapter(new.clone()));
         }
     }
     if let Some(hwnd_tabstrip) = TAB_STRIP.with(|cell| *cell.borrow()) {
@@ -3937,11 +3957,6 @@ fn merge_document_metadata(doc: &mut scanmaster_core::Document, source: &scanmas
 /// Save's side data reflects this save's real content, not what was loaded
 /// at the start of the session.
 fn save_document_to(path: std::path::PathBuf) {
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] File > Save ignored - RichEdit bridge not ready yet");
-        return;
-    };
     // Multi-tab Stage 5: read the ACTIVE tab's own `document` field, not
     // the global `CURRENT_DOCUMENT` compat shim - the global only gets
     // updated by `do_file_new`/`open_document_at_path`/a prior save, NOT by
@@ -3951,7 +3966,10 @@ fn save_document_to(path: std::path::PathBuf) {
     // metadata source.
     let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
     let format = file_format_for(&path);
-    let (mut doc, image_data) = RichEditAdapter(bridge.clone()).extract_document();
+    let Some((mut doc, image_data)) = with_active_editor(|editor| editor.extract_document()) else {
+        println!("[scanmaster-app] File > Save ignored - no active editor");
+        return;
+    };
     // Real bug fixed here: every inline image in the document was silently
     // dropped on save - `extract_pages` already correctly builds a real
     // `image_data` map (see that function's own doc comment for the
@@ -4052,7 +4070,7 @@ fn save_document_to(path: std::path::PathBuf) {
             // anywhere, including here - meaning a successful save never
             // actually cleared the dirty flag, so the new unsaved-changes
             // prompt would incorrectly keep firing even right after saving.
-            RichEditAdapter(bridge.clone()).mark_clean();
+            with_active_editor(|editor| editor.mark_clean());
             if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
                 add_recent_file(main_hwnd, &path);
             }
@@ -4205,11 +4223,6 @@ fn do_insert_image(hwnd: HWND) {
         println!("[scanmaster-app] Insert > Image cancelled");
         return;
     };
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Insert > Image ignored - RichEdit bridge not ready yet");
-        return;
-    };
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) => {
@@ -4218,11 +4231,9 @@ fn do_insert_image(hwnd: HWND) {
         }
     };
     let alt_text = path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string());
-    {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        RichEditAdapter(bridge.clone())
-            .insert_image_at_caret(&bytes, alt_text.as_deref(), None, None);
-    }
+    with_active_editor(|editor| {
+        editor.insert_image_at_caret(&bytes, alt_text.as_deref(), None, None);
+    });
     println!("[scanmaster-app] Insert > Image -> {} bytes from {}", bytes.len(), path.display());
 }
 
@@ -4233,48 +4244,28 @@ fn do_insert_table(hwnd: HWND) {
         println!("[scanmaster-app] Insert > Table cancelled");
         return;
     };
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Insert > Table ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    RichEditAdapter(bridge).insert_table_at_caret(rows, cols, None);
+    with_active_editor(|editor| editor.insert_table_at_caret(rows, cols, None));
     println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
 }
 
 /// Insert > Date and Time - inserts the current date/time as text.
 fn do_insert_datetime() {
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Insert > Date and Time ignored - RichEdit bridge not ready yet");
-        return;
-    };
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
-    {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        RichEditAdapter(bridge.clone()).insert_at_caret(&now);
-    }
+    with_active_editor(|editor| editor.insert_at_caret(&now));
     println!("[scanmaster-app] Insert > Date and Time -> {now}");
 }
 
 /// Format > Text Color - opens a color picker and sets the foreground color.
 fn do_format_text_color(hwnd: HWND) {
     let Some(rgb) = show_color_dialog(hwnd) else { return };
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else { return };
-    use crate::editor_backend::EditorBackend;
-    RichEditAdapter(bridge).set_foreground_color(rgb);
+    with_active_editor(|editor| editor.set_foreground_color(rgb));
     println!("[scanmaster-app] Format > Text Color -> 0x{rgb:06X}");
 }
 
 /// Format > Highlight - opens a color picker and sets the highlight color.
 fn do_format_highlight(hwnd: HWND) {
     let Some(rgb) = show_color_dialog(hwnd) else { return };
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else { return };
-    use crate::editor_backend::EditorBackend;
-    RichEditAdapter(bridge).set_highlight_color(Some(rgb));
+    with_active_editor(|editor| editor.set_highlight_color(Some(rgb)));
     println!("[scanmaster-app] Format > Highlight -> 0x{rgb:06X}");
 }
 
@@ -4625,14 +4616,10 @@ fn do_speech_read_all() {
         return;
     }
     if !ensure_sapi_voice() { return; }
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else { return };
-    {
-        use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-        RichEditAdapter(bridge.clone())
-            .set_selection(SelectionRange { start: 0, end: 0 });
-    }
-    start_speech_from_cursor(&bridge, "Read All");
+    with_active_editor(|editor| {
+        editor.set_selection(crate::editor_backend::SelectionRange { start: 0, end: 0 });
+        start_speech_from_cursor(editor, "Read All");
+    });
 }
 
 /// Same toggle shape as `do_speech_read_all`, direct port of C#'s
@@ -4645,17 +4632,14 @@ fn do_speech_read_from_cursor() {
         return;
     }
     if !ensure_sapi_voice() { return; }
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else { return };
-    start_speech_from_cursor(&bridge, "Read from Cursor");
+    with_active_editor(|editor| start_speech_from_cursor(editor, "Read from Cursor"));
 }
 
 /// Shared by `do_speech_read_all` (after moving the caret to 0) and
 /// `do_speech_read_from_cursor` (caret left wherever it already was) -
 /// both read from the current selection end to the end of the document.
-fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label: &str) {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let backend = RichEditAdapter(bridge.clone());
+fn start_speech_from_cursor(backend: &dyn crate::editor_backend::EditorBackend, label: &str) {
+    use crate::editor_backend::SelectionRange;
     let end = backend.selection().end;
     let len = backend.document_length();
     let text = backend.text_range(SelectionRange { start: end, end: len });
@@ -4663,7 +4647,7 @@ fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label
         println!("[scanmaster-app] Speech > {label}: nothing to read");
         return;
     }
-    start_tracked_speech(bridge, text, end);
+    start_tracked_speech(backend, text, end);
     println!("[scanmaster-app] Speech > {label} (from offset {end})");
 }
 
@@ -4681,13 +4665,7 @@ fn start_speech_from_cursor(bridge: &Arc<richedit_bridge::RichEditBridge>, label
 /// paragraph-style boundaries) instead of the plain single-voice path -
 /// same real per-word caret tracking and Stop/F4 behavior either way,
 /// `speak_one_segment` is shared by both.
-fn start_tracked_speech(bridge: &Arc<richedit_bridge::RichEditBridge>, text: String, base_offset: i32) {
-    // Adapter for the trait-taking speech helpers below. The bridge
-    // is still passed in as the raw Arc for backward compat with
-    // callers, but every use of it here that hits speech_manager
-    // now goes through the trait.
-    let editor = RichEditAdapter(bridge.clone());
-    let editor: &dyn crate::editor_backend::EditorBackend = &editor;
+fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text: String, base_offset: i32) {
     let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
     let hwnd_raw = hwnd.0 as usize;
 
@@ -5444,12 +5422,10 @@ fn do_batch_convert(hwnd: HWND) {
 /// old inline single-mode/no-preview/no-progress version. See that
 /// module's own doc comment for the full writeup.
 fn do_split_convert(hwnd: HWND) {
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
+    let Some((mut doc, image_data)) = with_active_editor(|editor| editor.extract_document()) else {
         let _ = show_message_box(hwnd, "No document is open.", "Split and Convert");
         return;
     };
-    let (mut doc, image_data) = RichEditAdapter(bridge.clone()).extract_document();
     doc.image_data = image_data;
     if doc.pages.iter().all(|p| p.blocks.is_empty()) {
         let _ = show_message_box(hwnd, "Document is empty; nothing to split.", "Split and Convert");
@@ -6190,18 +6166,6 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         return;
     }
 
-    macro_rules! bridge_call {
-        ($label:expr, $call:expr) => {{
-            let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-            if let Some(bridge) = bridge {
-                $call(bridge);
-                println!("[scanmaster-app] {}", $label);
-            } else {
-                println!("[scanmaster-app] {} ignored - RichEdit bridge not ready yet", $label);
-            }
-        }};
-    }
-
     match id {
         ID_FILE_NEW => do_file_new(hwnd),
         ID_FILE_OPEN => do_file_open(hwnd),
@@ -6233,7 +6197,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_ZOOM_NORMAL => {
             ZOOM_NUMERATOR.with(|z| z.set(100));
             save_zoom_pref(100);
-            bridge_call!("View > Normal Size (zoom 100%)", |b: Arc<richedit_bridge::RichEditBridge>| b.set_zoom(100, 100));
+            with_active_editor(|editor| editor.set_zoom_percent(100));
         }
 
         ID_VIEW_TEMPLATE_DEFAULT => apply_accessibility_template("Default", None, None, None, None),
@@ -6257,7 +6221,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_CYCLE_PANE_PREV => cycle_pane(hwnd, false),
 
         ID_INSERT_PAGE_BREAK => {
-            bridge_call!("Insert > Page Break", |b: Arc<richedit_bridge::RichEditBridge>| b.insert_page_break_at_caret());
+            with_active_editor(|editor| editor.insert_page_break_at_caret());
         }
 
         ID_FORMAT_BOLD => toggle_format(FormatToggle::Bold),
@@ -6558,10 +6522,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_INSERT_IMAGE => do_insert_image(hwnd),
         ID_INSERT_TABLE => do_insert_table(hwnd),
         ID_INSERT_FOOTNOTE => {
-            bridge_call!("Insert > Footnote", |b: Arc<richedit_bridge::RichEditBridge>| {
-                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-                RichEditAdapter(b).insert_note_ref_at_caret("fn1", "1");
-            });
+            with_active_editor(|editor| editor.insert_note_ref_at_caret("fn1", "1"));
         }
         ID_INSERT_DATETIME => do_insert_datetime(),
 
@@ -6751,13 +6712,12 @@ enum FormatToggle {
 /// stay on the RichEdit bridge until their EditorBackend equivalents
 /// land (Qt6 QTextCharFormat exposes them via VerticalAlignment).
 fn toggle_format(which: FormatToggle) {
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Format toggle ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    let backend = RichEditAdapter(bridge);
+    if with_active_editor(|editor| toggle_format_inner(editor, which)).is_none() {
+        println!("[scanmaster-app] Format toggle ignored - no active editor");
+    }
+}
+
+fn toggle_format_inner(backend: &dyn crate::editor_backend::EditorBackend, which: FormatToggle) {
     let bilu = backend.bilu_formatting();
     let sss = backend.super_sub_strike();
     match which {
@@ -6771,13 +6731,12 @@ fn toggle_format(which: FormatToggle) {
 }
 
 fn toggle_strikethrough() {
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Format > Strikethrough ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    let backend = RichEditAdapter(bridge);
+    if with_active_editor(toggle_strikethrough_inner).is_none() {
+        println!("[scanmaster-app] Format > Strikethrough ignored - no active editor");
+    }
+}
+
+fn toggle_strikethrough_inner(backend: &dyn crate::editor_backend::EditorBackend) {
     let current = backend.super_sub_strike().strikethrough.unwrap_or(false);
     backend.set_strikethrough(!current);
     println!("[scanmaster-app] Format > Strikethrough -> {}", !current);
@@ -6815,13 +6774,13 @@ fn toggle_case(s: String) -> String {
 /// placeholder: reads the real selection, transforms it in Rust, writes it
 /// back to the exact same range.
 fn apply_case_transform(label: &'static str, transform: fn(String) -> String) {
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] Format > Change Case > {label} ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    let backend = RichEditAdapter(bridge);
+    if with_active_editor(|editor| apply_case_transform_inner(editor, label, transform)).is_none() {
+        println!("[scanmaster-app] Format > Change Case > {label} ignored - no active editor");
+    }
+}
+
+fn apply_case_transform_inner(backend: &dyn crate::editor_backend::EditorBackend, label: &'static str, transform: fn(String) -> String) {
+    use crate::editor_backend::SelectionRange;
     let sel = backend.selection();
     if sel.start == sel.end {
         println!("[scanmaster-app] Format > Change Case > {label}: no selection, nothing to transform");
@@ -6835,14 +6794,11 @@ fn apply_case_transform(label: &'static str, transform: fn(String) -> String) {
 }
 
 fn set_heading_level(level: i32) {
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
     let label = if level == 0 { "Format > Styles > Normal".to_string() } else { format!("Format > Styles > Heading {level}") };
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    if let Some(bridge) = bridge {
-        RichEditAdapter(bridge).set_heading_level(level);
+    if with_active_editor(|editor| editor.set_heading_level(level)).is_some() {
         println!("[scanmaster-app] {label} applied");
     } else {
-        println!("[scanmaster-app] {label} ignored - RichEdit bridge not ready yet");
+        println!("[scanmaster-app] {label} ignored - no active editor");
     }
 }
 
@@ -7035,15 +6991,14 @@ fn handle_outline_notify(lparam: LPARAM) {
     let nmtv = unsafe { &*(lparam.0 as *const NMTREEVIEWW) };
     let offset = nmtv.itemNew.lParam.0 as i32;
 
-    use crate::editor_backend::{EditorBackend, SelectionRange, richedit_adapter::RichEditAdapter};
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] View > Navigation selection ignored - RichEdit bridge not ready yet");
+    use crate::editor_backend::SelectionRange;
+    if with_active_editor(|backend| {
+        backend.set_selection(SelectionRange { start: offset, end: offset });
+        backend.focus();
+    }).is_none() {
+        println!("[scanmaster-app] View > Navigation selection ignored - no active editor");
         return;
-    };
-    let backend = RichEditAdapter(bridge);
-    backend.set_selection(SelectionRange { start: offset, end: offset });
-    backend.focus();
+    }
     println!("[scanmaster-app] View > Navigation > jump to offset {offset}");
 }
 
@@ -7083,10 +7038,7 @@ fn toggle_outline_panel() {
     println!("[scanmaster-app] View > Navigation -> {}", if now_visible { "shown" } else { "hidden" });
 
     if now_visible {
-        let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-        if let Some(bridge) = bridge {
-            refresh_outline(bridge);
-        }
+        with_active_editor(refresh_outline);
     }
 }
 
@@ -7417,13 +7369,12 @@ fn handle_styles_pane_notify(lparam: LPARAM) {
     let Some(style) = all_styles.get(index as usize) else { return };
     let name = style.name.clone();
 
-    use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] View > Styles Pane > {name} ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    let backend = RichEditAdapter(bridge.clone());
+    if with_active_editor(|editor| apply_styles_pane_style(editor, &name)).is_none() {
+        println!("[scanmaster-app] View > Styles Pane > {name} ignored - no active editor");
+    }
+}
+
+fn apply_styles_pane_style(backend: &dyn crate::editor_backend::EditorBackend, name: &str) {
     let label = format!("View > Styles Pane > apply \"{name}\"");
     if name == "Normal" {
         backend.set_heading_level(0);
@@ -7432,11 +7383,9 @@ fn handle_styles_pane_notify(lparam: LPARAM) {
             backend.set_heading_level(level);
             return;
         }
-        // Named-style (non-heading) path stays on the bridge until
-        // EditorBackend grows set_paragraph_style_name.
-        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_paragraph_style_name(&name); }
+        backend.set_paragraph_style_name(name);
     } else {
-        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_paragraph_style_name(&name); }
+        backend.set_paragraph_style_name(name);
     }
     println!("[scanmaster-app] {label} applied");
 }
@@ -7454,13 +7403,11 @@ fn step_zoom(delta: i32) {
         z.set(v);
         v
     });
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    if let Some(bridge) = bridge {
-        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_zoom_percent(new_zoom); }
+    if with_active_editor(|editor| editor.set_zoom_percent(new_zoom)).is_some() {
         save_zoom_pref(new_zoom);
         println!("[scanmaster-app] View > Zoom (now {new_zoom}%)");
     } else {
-        println!("[scanmaster-app] View > Zoom ignored - RichEdit bridge not ready yet");
+        println!("[scanmaster-app] View > Zoom ignored - no active editor");
     }
 }
 
@@ -7485,20 +7432,16 @@ fn apply_accessibility_template(
     fore_rgb: Option<i32>,
     back_rgb: Option<i32>,
 ) {
-    let bridge = RICHEDIT.with(|cell| cell.borrow().clone());
-    let Some(bridge) = bridge else {
-        println!("[scanmaster-app] View > Accessibility Template > {name} ignored - RichEdit bridge not ready yet");
-        return;
-    };
-    {
-        use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
-        let backend = RichEditAdapter(bridge.clone());
+    if with_active_editor(|backend| {
         backend.set_whole_document_font_and_color(
             font_face.unwrap_or(""),
             points.map(|p| p as f64),
             fore_rgb,
         );
         backend.set_background_color(back_rgb);
+    }).is_none() {
+        println!("[scanmaster-app] View > Accessibility Template > {name} ignored - no active editor");
+        return;
     }
     println!("[scanmaster-app] View > Accessibility Template > {name} applied");
 }
@@ -7506,11 +7449,7 @@ fn apply_accessibility_template(
 /// Focuses the RichEdit editor control. Called on WM_SETFOCUS and after
 /// setup to ensure keyboard focus reaches the editor.
 fn move_focus_into_webview() {
-    RICHEDIT.with(|cell| {
-        if let Some(bridge) = cell.borrow().as_ref() {
-            RichEditAdapter(bridge.clone()).focus();
-        }
-    });
+    with_active_editor(|editor| editor.focus());
 }
 
 /// Installs a real window-subclass on the RichEdit child so its OWN
