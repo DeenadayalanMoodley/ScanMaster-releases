@@ -215,6 +215,35 @@ if ((Test-Path $ExistingCSharpTools) -and -not (Test-Path $ToolsDir)) {
 }
 
 # ---------------------------------------------------------------------------
+# 4b. Stage the Qt6 editor shim + Qt runtime alongside the app exe.
+#     As of v2.22 the Qt backend is the default at runtime, so the
+#     shim DLL and Qt6 runtime must ship inside app\ (which is the
+#     directory scanmaster-qt-host's load_default() searches first).
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "--- [4b/5] Staging Qt6 shim + runtime ---" -ForegroundColor Yellow
+$ShimSrc = Join-Path $TargetRelease "ScanMaster.Editor.QtHost.dll"
+if (-not (Test-Path $ShimSrc)) {
+    $ShimBuild = Join-Path $RepoRoot "native\qt_host\build\ScanMaster.Editor.QtHost.dll"
+    if (Test-Path $ShimBuild) { $ShimSrc = $ShimBuild }
+}
+if (Test-Path $ShimSrc) {
+    Copy-Item $ShimSrc (Join-Path $AppDir "ScanMaster.Editor.QtHost.dll") -Force
+    Write-Host "  Staged ScanMaster.Editor.QtHost.dll -> app\"
+
+    $DeployScript = Join-Path $RepoRoot "native\qt_host\deploy_qt_runtime.ps1"
+    if (Test-Path $DeployScript) {
+        & $DeployScript -Target $AppDir -Release
+        if ($LASTEXITCODE -ne 0) { throw "deploy_qt_runtime.ps1 failed." }
+    } else {
+        Write-Warning "deploy_qt_runtime.ps1 not found; Qt runtime DLLs NOT staged."
+    }
+} else {
+    Write-Warning "ScanMaster.Editor.QtHost.dll not found; the Qt editor will not work in this build."
+    Write-Warning "Build it first with: native\qt_host\build.ps1"
+}
+
+# ---------------------------------------------------------------------------
 # 5. Write or remove portable.marker to match -Portable - see that
 #    parameter's own doc comment for the real bug this fixes.
 # ---------------------------------------------------------------------------

@@ -28,9 +28,15 @@ $deploy = Join-Path $Qt6SdkDir "bin\windeployqt.exe"
 if (-not (Test-Path $deploy)) { throw "windeployqt.exe missing at $deploy" }
 
 if (Test-Path $Target -PathType Container) {
-    # Directory: deploy all .exe and .dll files in it.
-    $bins = Get-ChildItem $Target -Filter *.exe
-    $bins += Get-ChildItem $Target -Filter ScanMaster.Editor.QtHost.dll
+    # Directory: deploy against the shim DLL (which is what actually
+    # links Qt). The host exe dynamically loads the shim via
+    # libloading, so windeployqt can't find any Qt imports in the exe
+    # itself and refuses ("does not seem to be a Qt executable").
+    $bins = @(Get-ChildItem $Target -Filter ScanMaster.Editor.QtHost.dll)
+    if ($bins.Count -eq 0) {
+        # Fallback: any exe in the dir (spike/harness builds).
+        $bins = @(Get-ChildItem $Target -Filter *.exe)
+    }
 } else {
     $bins = @(Get-Item $Target)
 }

@@ -337,12 +337,23 @@ impl QtHost {
         })
     }
 
-    /// Load from the default build output location baked in at compile
-    /// time (env `SMQH_DEFAULT_LIB_DIR` from build.rs).
+    /// Load the shim. Tries the current executable's own directory
+    /// first (the shipped layout), then falls back to the build
+    /// output baked in at compile time (`SMQH_DEFAULT_LIB_DIR`).
     pub fn load_default() -> Result<Self, QtHostError> {
+        const NAME: &str = "ScanMaster.Editor.QtHost.dll";
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                let candidate = exe_dir.join(NAME);
+                if candidate.exists() {
+                    return Self::load_from(candidate);
+                }
+            }
+        }
+
         let dir = env!("SMQH_DEFAULT_LIB_DIR");
-        let dll = Path::new(dir).join("ScanMaster.Editor.QtHost.dll");
-        Self::load_from(dll)
+        Self::load_from(Path::new(dir).join(NAME))
     }
 
     /// Non-blocking. Drives the Qt event queue - call from a WM_TIMER
