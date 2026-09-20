@@ -112,8 +112,8 @@ public:
     smqh_editor_t* handle();
 
 private slots:
+    void onTextChanged();
     void onSelectionChanged();
-    void onContentsChange(int position, int charsRemoved, int charsAdded);
 
 private:
     void emitEvent(smqh_event_kind_t kind);
@@ -124,11 +124,6 @@ private:
     void* m_cb_user = nullptr;
     smqh_wm_getobject_cb_t m_uia_cb = nullptr;
     void* m_uia_cb_user = nullptr;
-    // Snapshot of the plain-text document as of the last contentsChange
-    // dispatch. Kept so QAccessibleTextRemoveEvent can carry the string
-    // that was actually removed (contentsChange fires post-change, so
-    // the removed slice is no longer in the document itself).
-    QString m_lastText;
 };
 
 // Bridge between the opaque C handle and the C++ object.

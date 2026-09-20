@@ -1,8 +1,6 @@
 #include "qt_host.h"
 
 #include <QAbstractNativeEventFilter>
-#include <QAccessible>
-#include <QAccessibleEvent>
 #include <QApplication>
 #include <QBrush>
 #include <QColor>
@@ -208,19 +206,10 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
     // for the NVDA rationale).
     m_edit->installEventFilter(this);
 
-    // contentsChange gives us (pos, removed, added) so we can raise
-    // the correct QAccessibleTextInsertEvent / QAccessibleTextRemoveEvent
-    // pairs on the underlying QTextDocument - Qt's Windows UIA bridge
-    // then translates those into UIA_Text_TextChangedEventId on the
-    // real provider NVDA is listening on. textChanged() alone doesn't
-    // carry the delta, and the events raised via UiaHostProviderFromHwnd
-    // are silently dropped by UIA (host providers cannot raise events -
-    // https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiahostproviderfromhwnd ).
-    QObject::connect(m_edit->document(), &QTextDocument::contentsChange,
-                     this, &SmqhEditor::onContentsChange);
+    QObject::connect(m_edit.data(), &QTextEdit::textChanged,
+                     this, &SmqhEditor::onTextChanged);
     QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
                      this, &SmqhEditor::onSelectionChanged);
-    m_lastText = m_edit->toPlainText();
 }
 
 SmqhEditor::~SmqhEditor()
@@ -1083,60 +1072,31 @@ smqh_editor_t* SmqhEditor::handle()
     return reinterpret_cast<smqh_editor_t*>(this);
 }
 
-void SmqhEditor::onContentsChange(int position, int charsRemoved, int charsAdded)
+void SmqhEditor::onTextChanged()
 {
-    if (!m_edit) return;
-
-    // Route text-change notifications through Qt's own accessibility
-    // bridge. Qt's Windows UIA plugin (QWindowsUiaMainProvider::
-    // notifyTextChange) translates these into real
-    // UIA_Text_TextChangedEventId events on the provider NVDA actually
-    // queries. This works iff Qt's UIA bridge has been activated by
-    // a prior WM_GETOBJECT the plugin processed - if it hasn't, the
-    // MSAA notify below is the fallback NVDA falls back to.
-    if (charsRemoved > 0) {
-        const QString gone = m_lastText.mid(position, charsRemoved);
-        QAccessibleTextRemoveEvent ev(m_edit, position, gone);
-        QAccessible::updateAccessibility(&ev);
-    }
-    if (charsAdded > 0) {
-        const QString added = m_edit->toPlainText().mid(position, charsAdded);
-        QAccessibleTextInsertEvent ev(m_edit, position, added);
-        QAccessible::updateAccessibility(&ev);
-    }
-    m_lastText = m_edit->toPlainText();
-
 #ifdef _WIN32
-    // Belt-and-braces MSAA. Some NVDA code paths (and other AT tools)
-    // observe EVENT_OBJECT_VALUECHANGE on edit-class controls; keeping
-    // this fires means we cover the case where Qt's UIA bridge did NOT
-    // activate for this HWND.
+    // Notify AT clients that the widget's text content changed. NVDA
+    // subscribes to EVENT_OBJECT_VALUECHANGE on edit-class controls
+    // (its standard hook for RichEdit's own EN_CHANGE-equivalent).
+    // Without this, NVDA polls the current line and re-reads it
+    // every poll because there's no signal that anything moved.
     if (m_qwindow) {
         HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
-        if (h) {
-            NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, h, OBJID_CLIENT, CHILDID_SELF);
-            OutputDebugStringA("[smqh] onContentsChange: fired VALUECHANGE + QAccessible text events\n");
-        }
+        if (h) NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, h, OBJID_CLIENT, CHILDID_SELF);
     }
 #endif
-
     emitEvent(SMQH_EVT_TEXT_CHANGED);
 }
 
 void SmqhEditor::onSelectionChanged()
 {
-    if (!m_edit) return;
-
-    QTextCursor c = m_edit->textCursor();
-    if (c.hasSelection()) {
-        QAccessibleTextSelectionEvent ev(m_edit, c.selectionStart(), c.selectionEnd());
-        QAccessible::updateAccessibility(&ev);
-    } else {
-        QAccessibleTextCursorEvent ev(m_edit, c.position());
-        QAccessible::updateAccessibility(&ev);
-    }
-
 #ifdef _WIN32
+    // Fire the classic MSAA caret-moved event that RichEdit fires on
+    // every arrow-key press. NVDA uses this to advance its line
+    // tracker; without it NVDA can't tell that Down-arrow actually
+    // moved off the current line, so it announces the same line
+    // over and over even though the caret in the widget really did
+    // move. Complements the value-change signal in onTextChanged.
     if (m_qwindow) {
         HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
         if (h) {
@@ -1145,7 +1105,6 @@ void SmqhEditor::onSelectionChanged()
         }
     }
 #endif
-
     emitEvent(SMQH_EVT_SELECTION_CHANGED);
 }
 
