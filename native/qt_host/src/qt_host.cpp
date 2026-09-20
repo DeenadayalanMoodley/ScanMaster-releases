@@ -1085,14 +1085,15 @@ smqh_editor_t* SmqhEditor::handle()
 
 void SmqhEditor::onContentsChange(int position, int charsRemoved, int charsAdded)
 {
-    // Route text-change notifications through Qt's own accessibility
-    // bridge. Qt's Windows UIA plugin translates these into real
-    // UIA_Text_TextChangedEventId events on QWindowsUiaMainProvider -
-    // which is the provider NVDA actually queries. UiaHostProviderFromHwnd
-    // returns a stub that "cannot raise events" per MSDN, which is why
-    // earlier attempts to raise the event directly did nothing.
     if (!m_edit) return;
 
+    // Route text-change notifications through Qt's own accessibility
+    // bridge. Qt's Windows UIA plugin (QWindowsUiaMainProvider::
+    // notifyTextChange) translates these into real
+    // UIA_Text_TextChangedEventId events on the provider NVDA actually
+    // queries. This works iff Qt's UIA bridge has been activated by
+    // a prior WM_GETOBJECT the plugin processed - if it hasn't, the
+    // MSAA notify below is the fallback NVDA falls back to.
     if (charsRemoved > 0) {
         const QString gone = m_lastText.mid(position, charsRemoved);
         QAccessibleTextRemoveEvent ev(m_edit, position, gone);
@@ -1105,18 +1106,27 @@ void SmqhEditor::onContentsChange(int position, int charsRemoved, int charsAdded
     }
     m_lastText = m_edit->toPlainText();
 
+#ifdef _WIN32
+    // Belt-and-braces MSAA. Some NVDA code paths (and other AT tools)
+    // observe EVENT_OBJECT_VALUECHANGE on edit-class controls; keeping
+    // this fires means we cover the case where Qt's UIA bridge did NOT
+    // activate for this HWND.
+    if (m_qwindow) {
+        HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
+        if (h) {
+            NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, h, OBJID_CLIENT, CHILDID_SELF);
+            OutputDebugStringA("[smqh] onContentsChange: fired VALUECHANGE + QAccessible text events\n");
+        }
+    }
+#endif
+
     emitEvent(SMQH_EVT_TEXT_CHANGED);
 }
 
 void SmqhEditor::onSelectionChanged()
 {
-    // Route selection/caret changes through Qt's accessibility bridge
-    // so it emits UIA_Text_TextSelectionChangedEventId on Qt's own
-    // provider (see onContentsChange for why the host-provider path
-    // does not work). Both events end up in
-    // QWindowsUiaMainProvider::notifyTextChange, which NVDA listens
-    // for in its UIA edit path.
     if (!m_edit) return;
+
     QTextCursor c = m_edit->textCursor();
     if (c.hasSelection()) {
         QAccessibleTextSelectionEvent ev(m_edit, c.selectionStart(), c.selectionEnd());
@@ -1125,6 +1135,17 @@ void SmqhEditor::onSelectionChanged()
         QAccessibleTextCursorEvent ev(m_edit, c.position());
         QAccessible::updateAccessibility(&ev);
     }
+
+#ifdef _WIN32
+    if (m_qwindow) {
+        HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
+        if (h) {
+            NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, h, OBJID_CARET, CHILDID_SELF);
+            NotifyWinEvent(EVENT_OBJECT_TEXTSELECTIONCHANGED, h, OBJID_CLIENT, CHILDID_SELF);
+        }
+    }
+#endif
+
     emitEvent(SMQH_EVT_SELECTION_CHANGED);
 }
 
