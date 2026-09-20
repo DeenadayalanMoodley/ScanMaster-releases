@@ -32,6 +32,9 @@
 #ifdef _WIN32
 #  include <windows.h>
 #  include <commctrl.h>  // SetWindowSubclass
+#  include <ole2.h>
+#  include <oleacc.h>
+#  include <uiautomation.h>  // brings in event IDs + provider APIs
 #endif
 
 namespace {
@@ -1072,6 +1075,30 @@ smqh_editor_t* SmqhEditor::handle()
     return reinterpret_cast<smqh_editor_t*>(this);
 }
 
+#ifdef _WIN32
+// Raise a UIA automation event on the widget's HWND. Uses
+// UiaHostProviderFromHwnd to grab UIA's default host provider for
+// the window - Qt registers its own IRawElementProviderSimple as
+// part of QAccessible, and events raised via the host provider
+// propagate up through UIA's event manager to any listening AT.
+//
+// This is what NVDA subscribes to for "the edit control's text
+// changed" - without it NVDA's line cache doesn't invalidate, so
+// after typing, "read current line" reports the stale (pre-typing)
+// contents until an arrow-key move triggers a caret re-read that
+// forces a fresh UIA text query.
+static void raiseUiaEvent(HWND h, EVENTID event_id)
+{
+    if (!h) return;
+    if (!UiaClientsAreListening()) return;
+    IRawElementProviderSimple* provider = nullptr;
+    if (SUCCEEDED(UiaHostProviderFromHwnd(h, &provider)) && provider) {
+        UiaRaiseAutomationEvent(provider, event_id);
+        provider->Release();
+    }
+}
+#endif
+
 void SmqhEditor::onTextChanged()
 {
 #ifdef _WIN32
@@ -1082,7 +1109,12 @@ void SmqhEditor::onTextChanged()
     // every poll because there's no signal that anything moved.
     if (m_qwindow) {
         HWND h = reinterpret_cast<HWND>(m_qwindow->winId());
-        if (h) NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, h, OBJID_CLIENT, CHILDID_SELF);
+        if (h) {
+            NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, h, OBJID_CLIENT, CHILDID_SELF);
+            // UIA event: NVDA's rich-text current-line cache
+            // invalidates on this, not on the MSAA VALUECHANGE alone.
+            raiseUiaEvent(h, UIA_Text_TextChangedEventId);
+        }
     }
 #endif
     emitEvent(SMQH_EVT_TEXT_CHANGED);
@@ -1102,6 +1134,8 @@ void SmqhEditor::onSelectionChanged()
         if (h) {
             NotifyWinEvent(EVENT_OBJECT_LOCATIONCHANGE, h, OBJID_CARET, CHILDID_SELF);
             NotifyWinEvent(EVENT_OBJECT_TEXTSELECTIONCHANGED, h, OBJID_CLIENT, CHILDID_SELF);
+            // Modern UIA equivalent of the selection-changed event.
+            raiseUiaEvent(h, UIA_Text_TextSelectionChangedEventId);
         }
     }
 #endif
