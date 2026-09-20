@@ -150,6 +150,29 @@ def patch(source: Path) -> None:
         "            }\n",
     )
 
+    # Character unit with the caret at/after end of document: stock Qt
+    # clamps onto the last character so NVDA repeats it. Return an empty
+    # range (NVDA reports blank / end of document, as RichEdit does).
+    replace_once(
+        "        if (unit == TextUnit_Character) {\n"
+        "            m_startOffset = qBound(0, m_startOffset, len - 1);\n"
+        "            m_endOffset = m_startOffset + 1;\n"
+        "        } else {\n",
+        "        if (unit == TextUnit_Character) {\n"
+        "            // ScanMaster patch: caret at/after end of document has no\n"
+        "            // character under it. Stock Qt clamps onto the last\n"
+        "            // character, so NVDA repeats it; return an empty range so\n"
+        "            // NVDA reports blank (end of document) like RichEdit.\n"
+        "            if (m_startOffset >= len) {\n"
+        "                m_startOffset = len;\n"
+        "                m_endOffset = len;\n"
+        "            } else {\n"
+        "                m_startOffset = qBound(0, m_startOffset, len - 1);\n"
+        "                m_endOffset = m_startOffset + 1;\n"
+        "            }\n"
+        "        } else {\n",
+    )
+
     target.write_text(text, encoding="utf-8")
 
     header_dest = target.parent / "scanmaster_formatting_p.h"
