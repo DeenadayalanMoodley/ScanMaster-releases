@@ -364,10 +364,24 @@ pub(crate) fn select_marked(editor: &dyn EditorBackend, marker: i32) {
 // Status bar helpers
 // -----------------------------------------------------------------------
 
-/// Build the page status string for the status bar.
-pub(crate) fn page_status_string(editor: &dyn EditorBackend) -> String {
+/// Just the "Page X of Y" part. Calls page_boundary_offsets(), which
+/// scans the whole document, so callers should cache the result and
+/// only refresh it when the document text actually changes - do NOT
+/// call it on every SelectionChanged (that stalls typing).
+pub(crate) fn page_only_status_string(editor: &dyn EditorBackend) -> String {
     let cur = current_page_index(editor);
     let count = page_count(editor);
+    format!("Page {} of {}", cur + 1, count)
+}
+
+/// The cheap per-caret bits (Ln/Col). O(1) on Qt via QTextCursor.
+pub(crate) fn caret_only_status_string(editor: &dyn EditorBackend) -> String {
     let (line, col) = editor.caret_line_col();
-    format!("Page {} of {}   Ln {}, Col {}", cur + 1, count, line, col)
+    format!("Ln {}, Col {}", line, col)
+}
+
+/// Combines the two above; safe to call on infrequent events. Do NOT
+/// call this on every keystroke.
+pub(crate) fn page_status_string(editor: &dyn EditorBackend) -> String {
+    format!("{}   {}", page_only_status_string(editor), caret_only_status_string(editor))
 }
