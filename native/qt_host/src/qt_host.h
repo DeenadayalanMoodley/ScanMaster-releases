@@ -28,6 +28,7 @@ public:
     void getSelection(int* start, int* end) const;
     void setSelection(int start, int end);
     int documentLength() const;
+    void getCaretLineCol(int* line, int* col) const;
     int getTextRange(int start, int end, wchar_t* buffer, int capacity) const;
     void insertAtCaret(const wchar_t* text);
     void replaceRange(int start, int end, const wchar_t* text);

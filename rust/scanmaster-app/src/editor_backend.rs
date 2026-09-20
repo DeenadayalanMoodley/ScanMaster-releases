@@ -845,6 +845,7 @@ impl EditorBackend for QtEditor {
     fn text_range(&self, range: SelectionRange) -> String {
         self.inner.text_range(range.start, range.end)
     }
+    fn caret_line_col(&self) -> (i32, i32) { self.inner.caret_line_col() }
     fn insert_at_caret(&self, text: &str) { self.inner.insert_at_caret(text); }
     fn replace_range(&self, range: SelectionRange, text: &str) {
         self.inner.replace_range(range.start, range.end, text);
