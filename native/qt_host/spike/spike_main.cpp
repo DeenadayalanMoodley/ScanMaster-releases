@@ -17,6 +17,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
             smqh_editor_set_geometry(g_editor, 0, 0, LOWORD(l), HIWORD(l));
         }
         return 0;
+    case WM_SETFOCUS:
+    case WM_ACTIVATE:
+        if (g_editor && (msg == WM_SETFOCUS || LOWORD(w) != WA_INACTIVE)) {
+            smqh_editor_focus(g_editor);
+        }
+        return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -54,6 +60,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow)
 
     // Idle-pump Qt via a WM_TIMER. 10 ms is plenty for keystrokes.
     SetTimer(host, 1, 10, nullptr);
+    smqh_editor_focus(g_editor);
 
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0)) {
