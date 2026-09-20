@@ -3371,6 +3371,12 @@ extern "system" fn qt_editor_event_bridge(
     kind: scanmaster_qt_host::EventKind,
     _user: *mut std::ffi::c_void,
 ) {
+    // Coalesce bursts (a document load fires thousands of change events):
+    // at most one un-handled message per event kind is ever queued.
+    let bit = 1u32 << (kind as u32);
+    if QT_EVENT_PENDING.fetch_or(bit, std::sync::atomic::Ordering::AcqRel) & bit != 0 {
+        return;
+    }
     if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -3382,6 +3388,9 @@ extern "system" fn qt_editor_event_bridge(
         }
     }
 }
+
+/// Bit per Qt event kind that already has a message queued for the frame.
+static QT_EVENT_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Timer ID for the Qt event-pump WM_TIMER. Only relevant on
 /// SCANMASTER_EDITOR=qt runs; installed once by
@@ -3584,8 +3593,20 @@ fn open_new_tab(
             );
         }
 
-        if let Some(b) = &bridge {
-            b.load_pages(&doc.pages, images);
+        println!(
+            "[scanmaster-app] loading {} page(s), {} block(s) into the editor",
+            doc.pages.len(),
+            doc.pages.iter().map(|p| p.blocks.len()).sum::<usize>()
+        );
+        handle.as_backend().load_pages(&doc.pages, images);
+        if bridge.is_none() {
+            // Qt tab: the load's change events are still queued; clean the tab
+            // after they have all been handled.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd_frame), WM_APP_QT_LOAD_DONE, WPARAM(0), LPARAM(0),
+                );
+            }
         }
 
         if show_progress {
@@ -4421,6 +4442,9 @@ const WM_APP_SPEECH_RESET_VOICE: u32 = 0x8009;
 /// by the main wndproc as the moral equivalent of EN_CHANGE /
 /// EN_SELCHANGE on the RichEdit path.
 const WM_APP_QT_EDITOR_EVENT: u32 = 0x800A;
+/// Posted after a document is loaded into a tab; queued behind the load's own
+/// change events, so it runs last and can leave the new tab marked clean.
+const WM_APP_QT_LOAD_DONE: u32 = 0x800B;
 
 /// Real bug fixed here (user-reported: "trying to stop speech does not
 /// work, you have to exit the application"; "F4 is not working to stop
@@ -5681,11 +5705,11 @@ fn do_page_setup(hwnd: HWND) {
 /// `StartDocW`/`StartPage`/`EM_FORMATRANGE`/`EndPage`/`EndDoc` job -
 /// see that module's own doc comment for the pagination technique.
 fn do_print(hwnd: HWND) {
-    let Some(bridge) = RICHEDIT.with(|cell| cell.borrow().clone()) else {
+    let Some(source) = printing::print_source_for_active_tab() else {
         let _ = show_message_box(hwnd, "No document is open.", "Print");
         return;
     };
-    let doc_len = RichEditAdapter(bridge.clone()).document_length();
+    let doc_len = source.doc_len();
     let title = with_active_tab(|t| t.file_path.clone())
         .flatten()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -5705,7 +5729,7 @@ fn do_print(hwnd: HWND) {
         .map(|db| (db.get_setting_int("prefs.page_setup_width", 0), db.get_setting_int("prefs.page_setup_height", 0)))
         .unwrap_or((0, 0));
 
-    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins, &title, paper_w, paper_h) {
+    match printing::print_document(hwnd, source.hwnd(), doc_len, margins, &title, paper_w, paper_h) {
         Ok(true) => println!("[scanmaster-app] File > Print: job sent"),
         Ok(false) => {} // user cancelled the Print dialog
         Err(e) => { let _ = show_message_box(hwnd, &format!("Print failed: {e}"), "Print"); }
@@ -7479,7 +7503,15 @@ fn apply_accessibility_template(
 /// Focuses the RichEdit editor control. Called on WM_SETFOCUS and after
 /// setup to ensure keyboard focus reaches the editor.
 fn move_focus_into_webview() {
-    with_active_editor(|editor| editor.focus());
+    // RichEdit tabs only, on purpose: forwarding frame focus into the Qt
+    // editor fights with dialogs (Print Preview, the system Print dialog)
+    // that are taking focus. Qt tabs get focus via `focus_pane` and the
+    // window manager's own restore-last-focused-child behaviour.
+    RICHEDIT.with(|cell| {
+        if let Some(bridge) = cell.borrow().as_ref() {
+            RichEditAdapter(bridge.clone()).focus();
+        }
+    });
 }
 
 /// Installs a real window-subclass on the RichEdit child so its OWN
@@ -8003,8 +8035,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // RichEdit path. wparam carries the smqh EventKind
             // discriminant (1=TextChanged, 2=SelectionChanged,
             // 3=FocusIn, 4=FocusOut).
+            WM_APP_QT_LOAD_DONE => {
+                with_active_editor(|editor| editor.mark_clean());
+                update_status_bar();
+                update_window_title();
+                LRESULT(0)
+            }
             WM_APP_QT_EDITOR_EVENT => {
                 let kind = wparam.0;
+                QT_EVENT_PENDING.fetch_and(!(1u32 << (kind as u32)), std::sync::atomic::Ordering::AcqRel);
                 // Text changes flip the dirty flag - mirror
                 // RichEditBridge's own EN_CHANGE bookkeeping.
                 if kind == 1 {

@@ -66,17 +66,27 @@ thread_local! {
     /// data now rather than a persisted-but-inert preference.
     static PAPER_SIZE: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
     static DOC_TITLE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The page-formatting RichEdit for the open preview (a hidden copy of the
+    /// document on Qt tabs). Released when the dialog closes.
+    static SOURCE: std::cell::RefCell<Option<printing::PrintSource>> = const { std::cell::RefCell::new(None) };
+}
+
+fn close_dialog(hwnd: HWND) {
+    SOURCE.with(|c| *c.borrow_mut() = None);
+    framework::hide_dialog(hwnd);
 }
 
 /// Opens Print Preview for the currently active document. Renders every
 /// page up front (see this module's own doc comment for why that's a
 /// real, deliberate simplification, not an oversight).
 pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else {
+    let Some(source) = printing::print_source_for_active_tab() else {
         let _ = crate::show_message_box(hwnd_owner, "No document is open.", "Print Preview");
         return;
     };
-    let doc_len = bridge.get_document_length();
+    let doc_len = source.doc_len();
+    let source_hwnd = source.hwnd();
+    SOURCE.with(|c| *c.borrow_mut() = Some(source));
     let title = crate::with_active_tab(|t| t.file_path.clone())
         .flatten()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -111,7 +121,7 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
     DOC_TITLE.with(|c| *c.borrow_mut() = title);
 
     let hwnd = ensure_dialog();
-    render_pages(hwnd, bridge.hwnd());
+    render_pages(hwnd, source_hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -235,11 +245,11 @@ fn show_current_page(hwnd: HWND) {
 }
 
 fn do_print(hwnd: HWND) {
-    let Some(bridge) = crate::richedit_bridge_clone() else { return };
+    let Some(source_hwnd) = SOURCE.with(|c| c.borrow().as_ref().map(|s| s.hwnd())) else { return };
     let doc_len = DOC_LEN.with(|c| c.get());
     let title = DOC_TITLE.with(|c| c.borrow().clone());
     let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
-    match printing::print_document(hwnd, bridge.hwnd(), doc_len, margins_from_state(), &title, paper_w, paper_h) {
+    match printing::print_document(hwnd, source_hwnd, doc_len, margins_from_state(), &title, paper_w, paper_h) {
         Ok(true) => set_text(hwnd, ID_STATUS, "Print job sent."),
         Ok(false) => {} // user cancelled the Print dialog - not an error
         Err(e) => set_text(hwnd, ID_STATUS, &format!("Print failed: {e}")),
@@ -252,12 +262,12 @@ unsafe extern "system" fn wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_CLOSE => { framework::hide_dialog(hwnd); LRESULT(0) }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { framework::hide_dialog(hwnd); LRESULT(0) }
+        WM_CLOSE => { close_dialog(hwnd); LRESULT(0) }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { close_dialog(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
-                ID_CLOSE_BTN => framework::hide_dialog(hwnd),
+                ID_CLOSE_BTN => close_dialog(hwnd),
                 ID_PREV_BTN => {
                     CURRENT_PAGE.with(|c| { let v = c.get(); if v > 0 { c.set(v - 1); } });
                     show_current_page(hwnd);

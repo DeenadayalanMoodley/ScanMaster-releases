@@ -360,8 +360,17 @@ pub(crate) fn free_preview_pages(pages: &[PreviewPage]) {
 /// can still pick something else in the dialog itself, and whatever
 /// they actually choose is what gets used to print, not overridden
 /// back to Page Setup's suggestion afterward.
+unsafe extern "system" fn print_dialog_hook(
+    _hwnd: HWND,
+    _msg: u32,
+    _wparam: windows::Win32::Foundation::WPARAM,
+    _lparam: windows::Win32::Foundation::LPARAM,
+) -> usize {
+    0
+}
+
 pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32) -> Result<bool, String> {
-    use windows::Win32::UI::Controls::Dialogs::{PrintDlgW, PRINTDLGW, PD_RETURNDC};
+    use windows::Win32::UI::Controls::Dialogs::{PrintDlgW, PRINTDLGW, PD_ENABLEPRINTHOOK, PD_RETURNDC};
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 
     // Pre-populate the dialog's initial DEVMODE with Page Setup's chosen
@@ -385,7 +394,12 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
     let mut pd = PRINTDLGW {
         lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
         hwndOwner: hwnd_owner,
-        Flags: PD_RETURNDC,
+        // A print hook makes Windows show the classic Print dialog instead of the
+        // Windows 11 "Printing from Win32 application" one, which sits on
+        // "Connecting" with Print disabled while an unreachable default printer
+        // times out. The classic dialog keeps Print usable.
+        Flags: PD_RETURNDC | PD_ENABLEPRINTHOOK,
+        lpfnPrintHook: Some(print_dialog_hook),
         nFromPage: 1,
         nToPage: 1,
         nMinPage: 1,
@@ -446,4 +460,63 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
         let _ = DeleteDC(printer_dc);
     }
     Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// Page-formatter source
+//
+// Printing and Print Preview lay pages out with a RichEdit control's
+// `EM_FORMATRANGE`. The Qt editor has no equivalent, so for a Qt tab the active
+// document is loaded into an invisible RichEdit that exists only to format
+// pages. It lives on its own hidden parent window so its change notifications
+// never reach the main frame.
+// ---------------------------------------------------------------------------
+
+pub(crate) struct PrintSource {
+    bridge: std::sync::Arc<crate::richedit_bridge::RichEditBridge>,
+    /// Hidden parent that owns `bridge`'s window when we built the formatter
+    /// ourselves (Qt tabs); `None` when reusing a RichEdit tab's own control.
+    holder: Option<HWND>,
+}
+
+impl PrintSource {
+    pub(crate) fn hwnd(&self) -> HWND { self.bridge.hwnd() }
+    pub(crate) fn doc_len(&self) -> i32 { self.bridge.get_document_length() }
+}
+
+impl Drop for PrintSource {
+    fn drop(&mut self) {
+        if let Some(holder) = self.holder {
+            unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(holder); }
+        }
+    }
+}
+
+/// A page-formatting RichEdit for the active tab's content, or `None` if there
+/// is no document.
+pub(crate) fn print_source_for_active_tab() -> Option<PrintSource> {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+    use windows::core::w;
+
+    if let Some(bridge) = crate::richedit_bridge_clone() {
+        return Some(PrintSource { bridge, holder: None });
+    }
+
+    let (doc, image_data) = crate::with_active_editor(|e| e.extract_document())?;
+    let holder = unsafe {
+        CreateWindowExW(
+            Default::default(), w!("STATIC"), w!(""), WS_POPUP,
+            0, 0, 800, 1000, None, None,
+            Some(crate::dialogs::framework::module_handle()), None,
+        )
+    }.ok()?;
+    let bridge = match unsafe { crate::richedit_bridge::RichEditBridge::create(holder) } {
+        Ok(b) => std::sync::Arc::new(b),
+        Err(_) => {
+            unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(holder); }
+            return None;
+        }
+    };
+    bridge.load_pages(&doc.pages, Some(&image_data));
+    Some(PrintSource { bridge, holder: Some(holder) })
 }

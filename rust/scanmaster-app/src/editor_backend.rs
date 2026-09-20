@@ -119,6 +119,7 @@ pub struct QtEditorRef(pub std::sync::Arc<QtEditor>);
 impl EditorBackend for QtEditorRef {
     fn hwnd(&self) -> *mut c_void { self.0.hwnd() }
     fn set_plain_text(&self, text: &str) { self.0.set_plain_text(text) }
+    fn insert_html(&self, html: &str) { self.0.insert_html(html) }
     fn plain_text(&self) -> String { self.0.plain_text() }
     fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) { self.0.set_geometry(x, y, w, h) }
     fn selection(&self) -> SelectionRange { self.0.selection() }
@@ -427,6 +428,8 @@ pub trait EditorBackend {
     // consumer. RichEditBridge overrides this with its own TOM-native
     // fast path via its adapter to preserve historic behaviour and
     // performance on the RichEdit code path.
+    //
+    // (load_pages below is the inverse: Document -> live editor.)
     fn extract_document(
         &self,
     ) -> (
@@ -715,6 +718,146 @@ pub trait EditorBackend {
         offsets
     }
 
+    /// Insert an HTML fragment at the caret. Qt-only; the RichEdit backend
+    /// loads documents through its own `load_pages` and never calls this.
+    fn insert_html(&self, _html: &str) {}
+
+    /// Replace the whole document with `pages`. Default implementation, used
+    /// by the Qt backend: build one HTML string and insert it in a single call
+    /// (per-block formatting calls make Qt re-lay-out the document each time and
+    /// took ~36 s for a 6,000-block file). RichEdit overrides this with its own
+    /// bulk loader.
+    ///
+    /// Carried over: headings, bullet lists, quotes, alignment, images, page
+    /// breaks, and bold/italic/underline/strike/super/subscript. Fonts, colours,
+    /// highlights and language tags are not applied yet.
+    fn load_pages(
+        &self,
+        pages: &[scanmaster_core::Page],
+        image_data: Option<&std::collections::HashMap<String, Vec<u8>>>,
+    ) {
+        use scanmaster_core::{Block, BlockType, Run};
+        const IMAGE_PLACEHOLDER: char = '\u{FFFC}';
+
+        fn esc(s: &str, out: &mut String) {
+            for ch in s.chars() {
+                match ch {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '\n' | '\r' => out.push(' '),
+                    c => out.push(c),
+                }
+            }
+        }
+        fn runs_html(runs: &[Run], out: &mut String) -> bool {
+            let mut any = false;
+            for run in runs {
+                let cleaned = scanmaster_core::dom::strip_control_chars(&run.text);
+                if cleaned.is_empty() {
+                    continue;
+                }
+                any = true;
+                let sup = run.superscript || run.note_ref.is_some();
+                let tags: [(bool, &str); 6] = [
+                    (run.bold, "b"),
+                    (run.italic, "i"),
+                    (run.underline, "u"),
+                    (run.strikethrough, "s"),
+                    (sup, "sup"),
+                    (run.subscript && !sup, "sub"),
+                ];
+                for (on, t) in tags.iter() {
+                    if *on { out.push('<'); out.push_str(t); out.push('>'); }
+                }
+                esc(&cleaned, out);
+                for (on, t) in tags.iter().rev() {
+                    if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
+                }
+            }
+            any
+        }
+        fn block_html(block: &Block, out: &mut String) {
+            let mut inner = String::new();
+            if !runs_html(&block.runs, &mut inner) {
+                return; // empty block: no paragraph, same as the RichEdit loader
+            }
+            let align = match block.alignment.as_str() {
+                a @ ("center" | "right" | "justify") => format!(" style=\"text-align:{a}\""),
+                _ => String::new(),
+            };
+            match block.block_kind {
+                BlockType::Heading => {
+                    let n = block.level.clamp(1, 6);
+                    out.push_str(&format!("<h{n}{align}>{inner}</h{n}>"));
+                }
+                BlockType::Quote => out.push_str(&format!("<blockquote{align}>{inner}</blockquote>")),
+                BlockType::List => out.push_str(&format!("<ul><li{align}>{inner}</li></ul>")),
+                _ => out.push_str(&format!("<p{align}>{inner}</p>")),
+            }
+        }
+
+        let mut html = String::from("<html><body style=\"white-space: pre-wrap\">");
+        let mut images: Vec<(&Block, &[u8])> = Vec::new();
+        for (page_idx, page) in pages.iter().enumerate() {
+            for block in &page.blocks {
+                match block.block_kind {
+                    BlockType::Break => html.push_str("<p>&#12;</p>"),
+                    BlockType::Image => {
+                        let bytes = block
+                            .image_path
+                            .as_deref()
+                            .and_then(|p| image_data.and_then(|m| m.get(p)));
+                        match bytes {
+                            Some(b) => {
+                                images.push((block, b.as_slice()));
+                                html.push_str("<p>&#65532;</p>");
+                            }
+                            None => {
+                                let label = match block.image_alt.as_deref() {
+                                    Some(alt) => format!("[Image: {alt}]"),
+                                    None => "[Image]".to_string(),
+                                };
+                                html.push_str("<p>");
+                                esc(&label, &mut html);
+                                html.push_str("</p>");
+                            }
+                        }
+                    }
+                    _ => block_html(block, &mut html),
+                }
+            }
+            if page_idx + 1 < pages.len() {
+                html.push_str("<p>&#12;</p>");
+            }
+        }
+        html.push_str("</body></html>");
+
+        self.set_plain_text("");
+        self.insert_html(&html);
+
+        if !images.is_empty() {
+            let len = self.document_length();
+            let full = self.text_range(SelectionRange { start: 0, end: len });
+            let mut at: i32 = 0;
+            let mut next = images.iter();
+            for ch in full.chars() {
+                if ch == IMAGE_PLACEHOLDER {
+                    if let Some((block, bytes)) = next.next() {
+                        self.replace_range(SelectionRange { start: at, end: at + 1 }, "");
+                        self.set_selection(SelectionRange { start: at, end: at });
+                        self.insert_image_at_caret(
+                            bytes, block.image_alt.as_deref(), block.image_width, block.image_height,
+                        );
+                    }
+                }
+                at += ch.len_utf16() as i32;
+            }
+        }
+
+        self.set_selection(SelectionRange { start: 0, end: 0 });
+    }
+
     // ---- composed inserts ----
     // These are default implementations built from primitives above,
     // so both backends inherit them without needing per-backend code.
@@ -824,6 +967,10 @@ impl EditorBackend for QtEditor {
         // RichEditBridge silently ignores COM failures too; keep the
         // signature infallible for now.
         let _ = self.inner.set_plain_text(text);
+    }
+
+    fn insert_html(&self, html: &str) {
+        let _ = self.inner.set_html(html);
     }
 
     fn plain_text(&self) -> String {
@@ -1058,6 +1205,13 @@ pub mod richedit_adapter {
             std::collections::HashMap<String, Vec<u8>>,
         ) {
             self.0.extract_pages()
+        }
+        fn load_pages(
+            &self,
+            pages: &[scanmaster_core::Page],
+            image_data: Option<&std::collections::HashMap<String, Vec<u8>>>,
+        ) {
+            self.0.load_pages(pages, image_data);
         }
         fn insert_image_at_caret(&self, bytes: &[u8], alt_text: Option<&str>,
                                  width: Option<i32>, height: Option<i32>) {
