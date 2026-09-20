@@ -368,5 +368,6 @@ pub(crate) fn select_marked(editor: &dyn EditorBackend, marker: i32) {
 pub(crate) fn page_status_string(editor: &dyn EditorBackend) -> String {
     let cur = current_page_index(editor);
     let count = page_count(editor);
-    format!("Page {} of {}", cur + 1, count)
+    let (line, col) = editor.caret_line_col();
+    format!("Page {} of {}   Ln {}, Col {}", cur + 1, count, line, col)
 }

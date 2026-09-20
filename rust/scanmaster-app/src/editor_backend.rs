@@ -354,6 +354,40 @@ pub trait EditorBackend {
         self.paragraph_style_ranges()
     }
 
+    /// Return the caret's (line, column) as 1-based indices, computed
+    /// by scanning the text from the document start up to the caret.
+    /// Column is UTF-16 units into the current line. Cheap enough for
+    /// the status-bar cadence; if it ever becomes a hot path on very
+    /// large documents, add a backend-native shim call for QTextCursor
+    /// blockNumber() / columnNumber().
+    fn caret_line_col(&self) -> (i32, i32) {
+        let caret = self.selection().start.max(0);
+        if caret == 0 { return (1, 1); }
+        let text = self.text_range(SelectionRange { start: 0, end: caret });
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let mut line: i32 = 1;
+        let mut col: i32 = 1;
+        let mut i = 0;
+        while i < utf16.len() {
+            let u = utf16[i];
+            // Treat CR, LF, and Unicode Paragraph/Line Separator as
+            // newlines; skip an LF that follows a CR (CRLF) so it
+            // doesn't count as a second break.
+            if u == 0x0D {
+                line += 1;
+                col = 1;
+                if i + 1 < utf16.len() && utf16[i + 1] == 0x0A { i += 1; }
+            } else if u == 0x0A || u == 0x2028 || u == 0x2029 {
+                line += 1;
+                col = 1;
+            } else {
+                col += 1;
+            }
+            i += 1;
+        }
+        (line, col)
+    }
+
     /// Return the word at `position` as `(start, end, text)`. Default
     /// impl scans plain_text for the enclosing whitespace-delimited
     /// span; backends with real word-boundary logic (RichEdit's TOM,
