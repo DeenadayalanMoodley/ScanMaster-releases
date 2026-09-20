@@ -4804,17 +4804,22 @@ fn update_speech_status_bar() {
 /// project's own `reference-nvda-statusbar` memory on why a single
 /// composed Name, not per-item AutomationProperties.Name, is what NVDA+End
 /// should read).
-thread_local! {
-    /// Cached "Page X of Y" for the active tab. Rebuilt only on
-    /// TextChanged / tab switch / navigation - see the doc comment
-    /// on page_manager::page_only_status_string for why it must NOT
-    /// be recomputed on every SelectionChanged (that stalls typing).
-    static CACHED_PAGE_PART: RefCell<String> = const { RefCell::new(String::new()) };
-}
-
-fn set_status_bar_text(text: &str) {
+fn update_status_bar() {
+    // Piggybacks on this function's own established "refresh after
+    // anything that could have changed" cadence - see
+    // `refresh_page_image_panel`'s doc comment for why that's close
+    // enough to "whenever the caret's page might have changed" for a
+    // display-only preview panel.
+    refresh_page_image_panel();
+    refresh_formatting_toolbar();
     let Some(hwnd_status) = STATUSBAR.with(|c| *c.borrow()) else { return };
-    let wide = to_wide(text);
+    let page_part = with_active_editor(|editor| page_manager::page_status_string(editor));
+    let speech_part = speech_manager::speech_status_string();
+    let text = match page_part {
+        Some(page) => format!("{page}   {speech_part}"),
+        None => speech_part,
+    };
+    let wide = to_wide(&text);
     unsafe {
         SendMessageW(
             hwnd_status,
@@ -4823,42 +4828,6 @@ fn set_status_bar_text(text: &str) {
             Some(LPARAM(wide.as_ptr() as isize)),
         );
     }
-}
-
-fn compose_status_text(page_part: &str, caret_part: &str, speech_part: &str) -> String {
-    let mut parts: Vec<&str> = Vec::with_capacity(3);
-    if !page_part.is_empty()   { parts.push(page_part); }
-    if !caret_part.is_empty()  { parts.push(caret_part); }
-    if !speech_part.is_empty() { parts.push(speech_part); }
-    parts.join("   ")
-}
-
-/// Full status refresh: rescans page boundaries + re-reads the caret.
-/// Call on TextChanged, tab switch, page navigation, and any command
-/// that mutates the document. NOT on every SelectionChanged.
-fn update_status_bar() {
-    refresh_page_image_panel();
-    refresh_formatting_toolbar();
-    let (page_part, caret_part) = with_active_editor(|editor| {
-        (
-            page_manager::page_only_status_string(editor),
-            page_manager::caret_only_status_string(editor),
-        )
-    }).unwrap_or_default();
-    CACHED_PAGE_PART.with(|c| *c.borrow_mut() = page_part.clone());
-    let speech_part = speech_manager::speech_status_string();
-    set_status_bar_text(&compose_status_text(&page_part, &caret_part, &speech_part));
-}
-
-/// Cheap caret-only refresh: reuses the cached "Page X of Y" and
-/// only re-reads Ln/Col (O(1) on Qt via QTextCursor). Safe to call
-/// on every SelectionChanged.
-fn update_status_bar_caret_only() {
-    refresh_formatting_toolbar();
-    let caret_part = with_active_editor(page_manager::caret_only_status_string).unwrap_or_default();
-    let page_part = CACHED_PAGE_PART.with(|c| c.borrow().clone());
-    let speech_part = speech_manager::speech_status_string();
-    set_status_bar_text(&compose_status_text(&page_part, &caret_part, &speech_part));
 }
 
 /// Sets the real frame title bar to reflect the active tab's own label and
@@ -8076,16 +8045,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             t.editor().mark_dirty();
                         }
                     });
-                    // Text mutated - rebuild page cache + refresh title.
-                    update_status_bar();
-                    update_window_title();
-                } else {
-                    // SelectionChanged / FocusIn / FocusOut fire on every
-                    // keystroke's caret move; only refresh the cheap bits
-                    // (Ln/Col + formatting toolbar), reusing the cached
-                    // "Page X of Y" from the last TextChanged.
-                    update_status_bar_caret_only();
                 }
+                update_status_bar();
+                update_window_title();
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
