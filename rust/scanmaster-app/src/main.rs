@@ -4782,7 +4782,37 @@ fn update_speech_status_bar() {
 /// project's own `reference-nvda-statusbar` memory on why a single
 /// composed Name, not per-item AutomationProperties.Name, is what NVDA+End
 /// should read).
+thread_local! {
+    /// (active tab index, selection start, selection end) as of the last
+    /// status-bar refresh - lets the Qt pump timer notice plain caret moves.
+    static LAST_QT_CARET: std::cell::Cell<(usize, i32, i32)> = const { std::cell::Cell::new((usize::MAX, -1, -1)) };
+}
+
+fn note_qt_caret() {
+    let idx = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    if let Some(sel) = with_active_editor(|e| e.selection()) {
+        LAST_QT_CARET.with(|c| c.set((idx, sel.start, sel.end)));
+    }
+}
+
+/// Qt's `QTextEdit::selectionChanged` does not fire for a plain caret move
+/// (arrows, click), only for selection changes, so the status bar (Ln/Col,
+/// page, formatting toolbar) went stale when navigating. Called from the Qt
+/// pump timer: refresh only when the caret/selection actually moved.
+#[cfg(feature = "qt-editor")]
+fn poll_qt_caret_change() {
+    if editor_backend::active_backend_kind() != editor_backend::BackendKind::Qt {
+        return;
+    }
+    let idx = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let Some(sel) = with_active_editor(|e| e.selection()) else { return };
+    if LAST_QT_CARET.with(|c| c.get()) != (idx, sel.start, sel.end) {
+        update_status_bar();
+    }
+}
+
 fn update_status_bar() {
+    note_qt_caret();
     // Piggybacks on this function's own established "refresh after
     // anything that could have changed" cadence - see
     // `refresh_page_image_panel`'s doc comment for why that's close
@@ -7962,6 +7992,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 #[cfg(feature = "qt-editor")]
                 if let Some(host) = editor_backend::qt_host() {
                     host.pump_events();
+                    poll_qt_caret_change();
                 }
                 LRESULT(0)
             }
