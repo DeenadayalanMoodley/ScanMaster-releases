@@ -46,6 +46,13 @@ SMQH_API smqh_status_t SMQH_CALL smqh_init(void);
 // or from a message-loop filter. Non-blocking.
 SMQH_API void          SMQH_CALL smqh_pump_events(void);
 
+// Call once, after every editor has been destroyed and before the process
+// exits. Stops accessibility notifications and runs Qt's pending deferred
+// deletes while the platform plugin is still alive; otherwise they run during
+// process teardown and crash inside Qt's accessibility cache when a screen
+// reader is attached.
+SMQH_API void          SMQH_CALL smqh_shutdown(void);
+
 // Create a QTextEdit as a child window of `parent_hwnd`.
 // Returns a handle; caller retains ownership until smqh_editor_destroy.
 SMQH_API smqh_editor_t* SMQH_CALL smqh_editor_create(
@@ -101,6 +108,26 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
 // can then answer NVDA queries against.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
     smqh_editor_t* editor, const wchar_t* html);
+
+// One image to place into a document loaded with
+// smqh_editor_load_html_document. Images replace U+FFFC placeholder characters
+// in the HTML, in document order.
+typedef struct {
+    const uint8_t* bytes;
+    int32_t byte_count;
+    const wchar_t* alt_utf16;   // may be NULL
+    int32_t width;              // display pixels, 0 = natural size
+    int32_t height;
+} smqh_image_t;
+
+// Replace the whole document with `html`, building it OFFLINE in a detached
+// QTextDocument and swapping it in with a single call. Editing the live document
+// step by step makes Qt raise hundreds of accessibility events, which a screen
+// reader has to chew through one at a time. Also gives the new document a clean
+// undo history. Returns SMQH_OK on success.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_load_html_document(
+    smqh_editor_t* editor, const wchar_t* html,
+    const smqh_image_t* images, int32_t image_count);
 
 // Read a plain-text range [start, end). Same size-query pattern as
 // smqh_editor_get_plain_text: pass NULL buffer to get required

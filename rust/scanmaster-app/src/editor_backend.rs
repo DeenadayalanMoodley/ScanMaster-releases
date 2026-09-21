@@ -120,6 +120,7 @@ impl EditorBackend for QtEditorRef {
     fn hwnd(&self) -> *mut c_void { self.0.hwnd() }
     fn set_plain_text(&self, text: &str) { self.0.set_plain_text(text) }
     fn insert_html(&self, html: &str) { self.0.insert_html(html) }
+    fn load_html_document(&self, html: &str, images: &[LoadImage<'_>]) -> bool { self.0.load_html_document(html, images) }
     fn plain_text(&self) -> String { self.0.plain_text() }
     fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) { self.0.set_geometry(x, y, w, h) }
     fn selection(&self) -> SelectionRange { self.0.selection() }
@@ -212,6 +213,14 @@ pub fn active_backend_kind() -> BackendKind {
             }
         }
     })
+}
+
+/// An image to place into a document loaded with `load_html_document`.
+pub struct LoadImage<'a> {
+    pub bytes: &'a [u8],
+    pub alt: Option<&'a str>,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// A minimal cross-backend selection state.
@@ -722,6 +731,12 @@ pub trait EditorBackend {
     /// loads documents through its own `load_pages` and never calls this.
     fn insert_html(&self, _html: &str) {}
 
+    /// Replace the whole document with `html`, built offline and swapped in with
+    /// one call (Qt only). `U+FFFC` placeholders in the HTML become `images`, in
+    /// order. Returns `false` if the backend can't, so the caller can fall back to
+    /// editing step by step.
+    fn load_html_document(&self, _html: &str, _images: &[LoadImage<'_>]) -> bool { false }
+
     /// Replace the whole document with `pages`. Default implementation, used
     /// by the Qt backend: build one HTML string and insert it in a single call
     /// (per-block formatting calls make Qt re-lay-out the document each time and
@@ -833,6 +848,20 @@ pub trait EditorBackend {
         }
         html.push_str("</body></html>");
 
+        let load_images: Vec<LoadImage<'_>> = images
+            .iter()
+            .map(|(block, bytes)| LoadImage {
+                bytes: *bytes,
+                alt: block.image_alt.as_deref(),
+                width: block.image_width.unwrap_or(0),
+                height: block.image_height.unwrap_or(0),
+            })
+            .collect();
+        if self.load_html_document(&html, &load_images) {
+            return;
+        }
+
+        // Fallback: edit the live document step by step.
         self.set_plain_text("");
         self.insert_html(&html);
 
@@ -971,6 +1000,14 @@ impl EditorBackend for QtEditor {
 
     fn insert_html(&self, html: &str) {
         let _ = self.inner.set_html(html);
+    }
+
+    fn load_html_document(&self, html: &str, images: &[LoadImage<'_>]) -> bool {
+        let imgs: Vec<scanmaster_qt_host::LoadImage<'_>> = images
+            .iter()
+            .map(|i| scanmaster_qt_host::LoadImage { bytes: i.bytes, alt: i.alt, width: i.width, height: i.height })
+            .collect();
+        self.inner.load_html_document(html, &imgs).is_ok()
     }
 
     fn plain_text(&self) -> String {

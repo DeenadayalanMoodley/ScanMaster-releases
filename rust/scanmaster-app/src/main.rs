@@ -29,6 +29,7 @@ mod addon_manager;
 mod ai_providers;
 mod audio_export_runner;
 mod editor_backend;
+mod hang_watchdog;
 mod keybindings;
 mod ocr_proofreader;
 // `pub(crate)` so the `dialogs` module can resolve dictionary
@@ -663,10 +664,11 @@ fn with_active_tab_mut<R>(f: impl FnOnce(&mut document_tab::DocumentTab) -> R) -
 /// to save, or the user chose Yes/No), `false` if the caller should abort
 /// (Cancel, or Yes followed by a save that didn't actually complete).
 fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool {
-    let Some(bridge) = TABS.with(|cell| cell.borrow().get(tab_index).and_then(|t| t.richedit_bridge().cloned())) else {
-        return true;
-    };
-    if !RichEditAdapter(bridge.clone()).is_dirty() {
+    // Read dirty state through the backend-agnostic accessor: on a Qt tab there
+    // is no RichEdit bridge, and looking for one here made every Qt tab look
+    // "clean", so Exit / Close Tab silently discarded unsaved work.
+    let tab_is_dirty = |idx: usize| TABS.with(|cell| cell.borrow().get(idx).map(|t| t.editor().is_dirty()));
+    if !tab_is_dirty(tab_index).unwrap_or(false) {
         return true;
     }
     switch_to_tab(hwnd, tab_index);
@@ -683,7 +685,7 @@ fn confirm_discard_unsaved_changes_for_tab(hwnd: HWND, tab_index: usize) -> bool
     match response {
         r if r == windows::Win32::UI::WindowsAndMessaging::IDYES => {
             do_file_save(hwnd);
-            !RichEditAdapter(bridge.clone()).is_dirty()
+            !tab_is_dirty(tab_index).unwrap_or(false)
         }
         r if r == windows::Win32::UI::WindowsAndMessaging::IDNO => true,
         _ => false, // IDCANCEL, or the message box itself failed
@@ -2440,7 +2442,7 @@ fn run_app(
     let mut msg = MSG::default();
     loop {
         let result = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0) };
-        if result.0 <= 0 {
+        if result.0 <= 0 || QUIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
         unsafe {
@@ -3397,6 +3399,23 @@ static QT_EVENT_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomi
 /// install_qt_pump_timer_if_needed() at startup.
 const QT_PUMP_TIMER_ID: usize = 0x51_54_50_75; // "QTPu"
 
+/// Set when the frame is being destroyed. The message loop checks it on every
+/// message because Qt's pump (`processEvents`) drains the whole thread queue and
+/// can swallow the WM_QUIT that `PostQuitMessage` sends, which left the process
+/// alive with no window after exit.
+static QUIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marks the app as quitting and guarantees the message loop wakes up to notice:
+/// a thread timer (no window) keeps sending WM_TIMER every 100 ms until the loop
+/// exits, so a message lost to Qt's pump can't strand it.
+fn request_quit() {
+    QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(None, 0x5155_4954, 100, None);
+    }
+}
+
 /// If the active backend is Qt, install a WM_TIMER on `hwnd` that
 /// fires every 16ms (~60Hz) to drain the Qt event queue. Without
 /// this, keystrokes and mouse events queued by Qt's platform plugin
@@ -3561,7 +3580,10 @@ fn open_new_tab(
         // itself remains unfixed.
         let total_blocks: usize = doc.pages.iter().map(|p| p.blocks.len()).sum();
         const SHOW_PROGRESS_BLOCK_THRESHOLD: usize = 300;
-        let show_progress = total_blocks > SHOW_PROGRESS_BLOCK_THRESHOLD;
+        // RichEdit loads slowly enough to warrant a progress window; the Qt loader
+        // builds the document offline in tens of milliseconds, and the window only
+        // stole keyboard focus from the editor (and from a screen reader).
+        let show_progress = total_blocks > SHOW_PROGRESS_BLOCK_THRESHOLD && bridge.is_some();
         if show_progress {
             // Real crash found and fixed here via a controlled before/after
             // comparison, not assumed: 8 of 8 baseline opens of the exact
@@ -3699,6 +3721,13 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
             tabs.get(new_index).and_then(|t| t.richedit_bridge().cloned()),
         )
     });
+    if old_index != new_index && old_bridge.is_none() {
+        // Qt tab: hide the outgoing editor so two editors aren't stacked.
+        let old_hwnd = TABS.with(|cell| cell.borrow().get(old_index).map(|t| t.editor().hwnd()));
+        if let Some(h) = old_hwnd {
+            unsafe { let _ = ShowWindow(HWND(h), SW_HIDE); }
+        }
+    }
     if old_index != new_index {
         if let Some(old) = &old_bridge {
             // Pause TSF on the outgoing control BEFORE hiding it - see
@@ -3720,6 +3749,7 @@ fn switch_to_tab(hwnd_frame: HWND, new_index: usize) {
         TABS.with(|cell| {
             if let Some(t) = cell.borrow().get(new_index) {
                 let editor = t.editor();
+                unsafe { let _ = ShowWindow(HWND(editor.hwnd()), SW_SHOW); }
                 editor.set_geometry(x, y, w, h);
                 editor.focus();
             }
@@ -3902,6 +3932,14 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
             scanmaster_core::pdf::import_pdf(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
         }
         FileFormat::Smdx => {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if ["azw", "azw3", "mobi", "prc", "kfx"].iter().any(|k| ext.eq_ignore_ascii_case(k)) {
+                    return Err(format!(
+                        ".{} (Kindle) files are not supported yet. Convert the book to EPUB (for example with Calibre) and open that instead",
+                        ext.to_ascii_lowercase()
+                    ));
+                }
+            }
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
             scanmaster_core::smdx::read_smdx(&bytes).map_err(|e| format!("failed to parse: {e}"))
         }
@@ -6215,6 +6253,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         if confirm_discard_all_tabs(hwnd) {
             unsafe {
                 let _ = DestroyWindow(hwnd);
+                // See QUIT_REQUESTED: Qt can swallow the WM_QUIT posted from WM_DESTROY.
+                request_quit();
             }
         }
         return;
@@ -7503,15 +7543,34 @@ fn apply_accessibility_template(
 /// Focuses the RichEdit editor control. Called on WM_SETFOCUS and after
 /// setup to ensure keyboard focus reaches the editor.
 fn move_focus_into_webview() {
-    // RichEdit tabs only, on purpose: forwarding frame focus into the Qt
-    // editor fights with dialogs (Print Preview, the system Print dialog)
-    // that are taking focus. Qt tabs get focus via `focus_pane` and the
-    // window manager's own restore-last-focused-child behaviour.
-    RICHEDIT.with(|cell| {
+    let richedit_focused = RICHEDIT.with(|cell| {
         if let Some(bridge) = cell.borrow().as_ref() {
             RichEditAdapter(bridge.clone()).focus();
+            true
+        } else {
+            false
         }
     });
+    if richedit_focused {
+        return;
+    }
+    // Qt tab: when a dialog or progress window closes, Windows hands focus to the
+    // frame itself, where keystrokes reach nothing. Pass it on to the editor - but
+    // only while the frame is the ACTIVE window and never re-entrantly, because
+    // forwarding while a dialog is being shown made the two fight over focus
+    // (Print Preview stack overflow).
+    thread_local! { static FORWARDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if FORWARDING.with(std::cell::Cell::get) {
+        return;
+    }
+    let Some(frame) = MAIN_HWND.with(|c| *c.borrow()) else { return };
+    let active = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+    if active != frame {
+        return;
+    }
+    FORWARDING.with(|c| c.set(true));
+    with_active_editor(|editor| editor.focus());
+    FORWARDING.with(|c| c.set(false));
 }
 
 /// Installs a real window-subclass on the RichEdit child so its OWN
@@ -7999,6 +8058,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_CLOSE => {
                 if confirm_discard_all_tabs(hwnd) {
                     let _ = DestroyWindow(hwnd);
+                    request_quit();
                 }
                 LRESULT(0)
             }
@@ -8010,7 +8070,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
                     Some(hwnd), QT_PUMP_TIMER_ID,
                 );
-                PostQuitMessage(0);
+                request_quit();
                 LRESULT(0)
             }
             // Phase F: on a qt-editor build with SCANMASTER_EDITOR=qt,
@@ -8217,10 +8277,20 @@ fn main() -> windows::core::Result<()> {
     // No tokio runtime needed for the editor - RichEdit/TOM is synchronous
     // COM. tokio is still available for OCR/TTS subsystems but the main
     // message loop is a simple blocking GetMessageW loop.
+    hang_watchdog::start(hwnd);
     let result = run_app(hwnd, haccel);
     if let Err(e) = &result {
         scanmaster_core::logging::log_error("Main", &format!("run_app failed: {e:?}"));
         eprintln!("[scanmaster-app] run_app failed: {e:?}");
+    }
+    // Tear the Qt editors down deterministically while Qt is still fully
+    // alive. Left to process teardown, their deferred deletes ran after the
+    // accessibility cache was gone and crashed in Qt6Gui on every exit with a
+    // screen reader attached.
+    TABS.with(|cell| cell.borrow_mut().clear());
+    #[cfg(feature = "qt-editor")]
+    if let Some(host) = editor_backend::qt_host() {
+        host.shutdown();
     }
     scanmaster_core::logging::shutdown();
     result.map(|_| ())

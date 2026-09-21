@@ -47,6 +47,25 @@ type FnCreate = unsafe extern "system" fn(*mut c_void, i32, i32, i32, i32) -> *m
 type FnHwnd = unsafe extern "system" fn(*mut SmqhEditor) -> *mut c_void;
 type FnSetPlain = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
 type FnSetHtml  = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
+
+/// C layout of `smqh_image_t`.
+#[repr(C)]
+struct RawImage {
+    bytes: *const u8,
+    byte_count: i32,
+    alt: *const u16,
+    width: i32,
+    height: i32,
+}
+type FnLoadHtmlDoc = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const RawImage, i32) -> c_int;
+
+/// An image for [`Editor::load_html_document`].
+pub struct LoadImage<'a> {
+    pub bytes: &'a [u8],
+    pub alt: Option<&'a str>,
+    pub width: i32,
+    pub height: i32,
+}
 type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
 type FnSetGeom = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> c_int;
 type FnSetCb = unsafe extern "system" fn(*mut SmqhEditor, EventCallback, *mut c_void) -> c_int;
@@ -108,10 +127,12 @@ struct RawFns {
     // time, even though we only invoke it once inside load_from.
     _init: FnInit,
     pump: FnPump,
+    shutdown: FnPump,
     create: FnCreate,
     hwnd: FnHwnd,
     set_plain: FnSetPlain,
     set_html: FnSetHtml,
+    load_html_doc: FnLoadHtmlDoc,
     get_plain: FnGetPlain,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
@@ -228,10 +249,12 @@ impl QtHost {
 
         let init = sym!(FnInit, "smqh_init");
         let pump = sym!(FnPump, "smqh_pump_events");
+        let shutdown = sym!(FnPump, "smqh_shutdown");
         let create = sym!(FnCreate, "smqh_editor_create");
         let hwnd = sym!(FnHwnd, "smqh_editor_hwnd");
         let set_plain = sym!(FnSetPlain, "smqh_editor_set_plain_text");
         let set_html = sym!(FnSetHtml, "smqh_editor_insert_html");
+        let load_html_doc = sym!(FnLoadHtmlDoc, "smqh_editor_load_html_document");
         let get_plain = sym!(FnGetPlain, "smqh_editor_get_plain_text");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
@@ -302,10 +325,12 @@ impl QtHost {
                 _lib: lib,
                 _init: init,
                 pump,
+                shutdown,
                 create,
                 hwnd,
                 set_plain,
                 set_html,
+                load_html_doc,
                 get_plain,
                 set_geom,
                 set_cb,
@@ -362,6 +387,12 @@ impl QtHost {
         unsafe { (self.fns.pump)() }
     }
 
+    /// Call once at process exit, after every editor is dropped: stops Qt
+    /// accessibility and runs pending deferred deletes while Qt is still alive.
+    pub fn shutdown(&self) {
+        unsafe { (self.fns.shutdown)() }
+    }
+
     /// Create a new QTextEdit child of `parent_hwnd`.
     ///
     /// # Safety
@@ -409,6 +440,35 @@ impl Editor {
     /// Seed the editor with rich HTML content (Qt parses subset).
     /// Used by the spike to create real heading blocks so NVDA has
     /// something to announce a heading level for.
+    /// Replace the whole document, built offline and swapped in with one call.
+    /// `U+FFFC` characters in `html` are replaced by `images`, in order.
+    pub fn load_html_document(&self, html: &str, images: &[LoadImage<'_>]) -> Result<(), QtHostError> {
+        let mut utf16: Vec<u16> = html.encode_utf16().collect();
+        utf16.push(0);
+        let alts: Vec<Option<Vec<u16>>> = images
+            .iter()
+            .map(|i| i.alt.map(|a| a.encode_utf16().chain(std::iter::once(0)).collect()))
+            .collect();
+        let raw: Vec<RawImage> = images
+            .iter()
+            .zip(alts.iter())
+            .map(|(i, a)| RawImage {
+                bytes: i.bytes.as_ptr(),
+                byte_count: i.bytes.len() as i32,
+                alt: a.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                width: i.width,
+                height: i.height,
+            })
+            .collect();
+        let rc = unsafe {
+            (self.host.fns.load_html_doc)(self.raw, utf16.as_ptr(), raw.as_ptr(), raw.len() as i32)
+        };
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+
     pub fn set_html(&self, html: &str) -> Result<(), QtHostError> {
         let mut utf16: Vec<u16> = html.encode_utf16().collect();
         utf16.push(0);

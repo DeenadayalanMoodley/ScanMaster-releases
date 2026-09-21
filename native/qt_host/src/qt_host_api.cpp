@@ -1,6 +1,10 @@
 // Thin C ABI layer. Casts C handles to C++ SmqhEditor*, forwards calls.
 #include "qt_host.h"
 
+#include <QAccessible>
+#include <QCoreApplication>
+#include <QEvent>
+
 extern "C" {
 
 // Provided by qt_host.cpp.
@@ -16,6 +20,15 @@ SMQH_API smqh_status_t SMQH_CALL smqh_init(void)
 SMQH_API void SMQH_CALL smqh_pump_events(void)
 {
     smqh_internal_pump();
+}
+
+SMQH_API void SMQH_CALL smqh_shutdown(void)
+{
+    if (!QCoreApplication::instance()) return;
+    QAccessible::setActive(false);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 SMQH_API smqh_editor_t* SMQH_CALL smqh_editor_create(
@@ -68,6 +81,15 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html(
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;
     reinterpret_cast<SmqhEditor*>(editor)->insertHtml(html);
+    return SMQH_OK;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_load_html_document(
+    smqh_editor_t* editor, const wchar_t* html,
+    const smqh_image_t* images, int32_t image_count)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->loadHtmlDocument(html, images, image_count);
     return SMQH_OK;
 }
 

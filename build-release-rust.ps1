@@ -223,8 +223,11 @@ if ((Test-Path $ExistingCSharpTools) -and -not (Test-Path $ToolsDir)) {
 Write-Host ""
 Write-Host "--- [4b/5] Staging Qt6 shim + runtime ---" -ForegroundColor Yellow
 $ShimSrc = Join-Path $TargetRelease "ScanMaster.Editor.QtHost.dll"
-if (-not (Test-Path $ShimSrc)) {
-    $ShimBuild = Join-Path $RepoRoot "native\qt_host\build\ScanMaster.Editor.QtHost.dll"
+$ShimBuild = Join-Path $RepoRoot "native\qt_host\build\ScanMaster.Editor.QtHost.dll"
+# The CMake output is the source of truth; target\release may hold a stale copy,
+# so take whichever is newer (a stale shim lacks new exports and the app won't start).
+if (-not (Test-Path $ShimSrc) -or
+    ((Test-Path $ShimBuild) -and (Get-Item $ShimBuild).LastWriteTime -gt (Get-Item $ShimSrc).LastWriteTime)) {
     if (Test-Path $ShimBuild) { $ShimSrc = $ShimBuild }
 }
 if (Test-Path $ShimSrc) {

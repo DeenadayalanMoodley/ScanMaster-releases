@@ -23,6 +23,7 @@ public:
     void* hwnd() const;
     void setPlainText(const wchar_t* text);
     void insertHtml(const wchar_t* html);
+    void loadHtmlDocument(const wchar_t* html, const smqh_image_t* images, int image_count);
     int getPlainText(wchar_t* buffer, int capacity) const;
 
     void getSelection(int* start, int* end) const;

@@ -277,6 +277,65 @@ void SmqhEditor::setPlainText(const wchar_t* text)
     m_edit->setPlainText(s);
 }
 
+void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* images, int image_count)
+{
+    if (!m_edit) return;
+    // Build in a detached document: nothing is attached to it, so Qt raises no
+    // accessibility events while it is populated.
+    QTextDocument* old = m_edit->document();
+    auto* doc = new QTextDocument();
+    if (old) {
+        doc->setDefaultFont(old->defaultFont());
+        doc->setDocumentMargin(old->documentMargin());
+        doc->setDefaultTextOption(old->defaultTextOption());
+    }
+    doc->setUndoRedoEnabled(false);
+    doc->setHtml(QString::fromWCharArray(html ? html : L""));
+
+    if (images && image_count > 0) {
+        static int s_next_load_id = 1;
+        const QString marker(QChar(0xFFFC));
+        QTextCursor found = doc->find(marker, 0);
+        int idx = 0;
+        while (!found.isNull() && idx < image_count) {
+            const smqh_image_t& im = images[idx++];
+            // Do NOT decode here: decoding every image on the UI thread froze the
+            // app for many seconds on a large book. A header-only check confirms the
+            // bytes are an image; Qt decodes the stored bytes lazily when the image
+            // is first laid out.
+            QByteArray blob;
+            bool ok = false;
+            if (im.bytes && im.byte_count > 0) {
+                blob = QByteArray(reinterpret_cast<const char*>(im.bytes), im.byte_count);
+                QBuffer probe(&blob);
+                probe.open(QIODevice::ReadOnly);
+                QImageReader reader(&probe);
+                ok = reader.canRead();
+            }
+            if (!ok) {
+                found.removeSelectedText();          // drop the placeholder
+            } else {
+                const QUrl url(QStringLiteral("smqh://image/L%1").arg(s_next_load_id++));
+                doc->addResource(QTextDocument::ImageResource, url, QVariant::fromValue(blob));
+                QTextImageFormat fmt;
+                fmt.setName(url.toString());
+                if (im.width > 0)  fmt.setWidth(im.width);
+                if (im.height > 0) fmt.setHeight(im.height);
+                if (im.alt_utf16) {
+                    const QString alt = QString::fromWCharArray(im.alt_utf16);
+                    if (!alt.isEmpty()) fmt.setProperty(QTextFormat::ImageAltText, alt);
+                }
+                found.insertImage(fmt);              // replaces the selected placeholder
+            }
+            found = doc->find(marker, found.position());
+        }
+    }
+
+    doc->setUndoRedoEnabled(true);
+    doc->setParent(m_edit);        // the editor owns it; setDocument deletes the old child document
+    m_edit->setDocument(doc);
+}
+
 void SmqhEditor::insertHtml(const wchar_t* html)
 {
     if (!m_edit) return;
