@@ -93,6 +93,35 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_load_html_document(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_load_html_begin(
+    smqh_editor_t* editor, const wchar_t* const* chunks, int32_t chunk_count,
+    const smqh_image_t* images, int32_t image_count)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    return reinterpret_cast<SmqhEditor*>(editor)->loadHtmlBegin(chunks, chunk_count, images, image_count)
+        ? SMQH_OK : SMQH_ERR_INVALID_ARG;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_load_html_poll(smqh_editor_t* editor, int32_t* out_percent)
+{
+    if (!editor) return 0;
+    int p = 0;
+    int s = reinterpret_cast<SmqhEditor*>(editor)->loadHtmlPoll(&p);
+    if (out_percent) *out_percent = p;
+    return s;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_load_html_finish(smqh_editor_t* editor)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    return reinterpret_cast<SmqhEditor*>(editor)->loadHtmlFinish() ? SMQH_OK : SMQH_ERR_INVALID_ARG;
+}
+
+SMQH_API void SMQH_CALL smqh_editor_load_html_cancel(smqh_editor_t* editor)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->loadHtmlCancel();
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_get_text_range(
     smqh_editor_t* editor, int32_t start, int32_t end,
     wchar_t* buffer, int32_t capacity)

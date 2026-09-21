@@ -58,6 +58,10 @@ struct RawImage {
     height: i32,
 }
 type FnLoadHtmlDoc = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const RawImage, i32) -> c_int;
+type FnLoadBegin = unsafe extern "system" fn(*mut SmqhEditor, *const *const u16, i32, *const RawImage, i32) -> c_int;
+type FnLoadPoll = unsafe extern "system" fn(*mut SmqhEditor, *mut i32) -> i32;
+type FnLoadFinish = unsafe extern "system" fn(*mut SmqhEditor) -> c_int;
+type FnLoadCancel = unsafe extern "system" fn(*mut SmqhEditor);
 
 /// An image for [`Editor::load_html_document`].
 pub struct LoadImage<'a> {
@@ -133,6 +137,10 @@ struct RawFns {
     set_plain: FnSetPlain,
     set_html: FnSetHtml,
     load_html_doc: FnLoadHtmlDoc,
+    load_begin: FnLoadBegin,
+    load_poll: FnLoadPoll,
+    load_finish: FnLoadFinish,
+    load_cancel: FnLoadCancel,
     get_plain: FnGetPlain,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
@@ -255,6 +263,10 @@ impl QtHost {
         let set_plain = sym!(FnSetPlain, "smqh_editor_set_plain_text");
         let set_html = sym!(FnSetHtml, "smqh_editor_insert_html");
         let load_html_doc = sym!(FnLoadHtmlDoc, "smqh_editor_load_html_document");
+        let load_begin = sym!(FnLoadBegin, "smqh_editor_load_html_begin");
+        let load_poll = sym!(FnLoadPoll, "smqh_editor_load_html_poll");
+        let load_finish = sym!(FnLoadFinish, "smqh_editor_load_html_finish");
+        let load_cancel = sym!(FnLoadCancel, "smqh_editor_load_html_cancel");
         let get_plain = sym!(FnGetPlain, "smqh_editor_get_plain_text");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
@@ -331,6 +343,10 @@ impl QtHost {
                 set_plain,
                 set_html,
                 load_html_doc,
+                load_begin,
+                load_poll,
+                load_finish,
+                load_cancel,
                 get_plain,
                 set_geom,
                 set_cb,
@@ -467,6 +483,55 @@ impl Editor {
             0 => Ok(()),
             other => Err(QtHostError::StatusError(other)),
         }
+    }
+
+    /// Start building the document on a worker thread. `chunks` are complete HTML
+    /// documents appended in order; images replace `U+FFFC` placeholders. Data is
+    /// copied, so the arguments need not outlive the call.
+    pub fn load_html_begin(&self, chunks: &[String], images: &[LoadImage<'_>]) -> Result<(), QtHostError> {
+        let wide: Vec<Vec<u16>> = chunks
+            .iter()
+            .map(|c| c.encode_utf16().chain(std::iter::once(0)).collect())
+            .collect();
+        let ptrs: Vec<*const u16> = wide.iter().map(|v| v.as_ptr()).collect();
+        let alts: Vec<Option<Vec<u16>>> = images
+            .iter()
+            .map(|i| i.alt.map(|a| a.encode_utf16().chain(std::iter::once(0)).collect()))
+            .collect();
+        let raw: Vec<RawImage> = images
+            .iter()
+            .zip(alts.iter())
+            .map(|(i, a)| RawImage {
+                bytes: i.bytes.as_ptr(),
+                byte_count: i.bytes.len() as i32,
+                alt: a.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                width: i.width,
+                height: i.height,
+            })
+            .collect();
+        let rc = unsafe {
+            (self.host.fns.load_begin)(self.raw, ptrs.as_ptr(), ptrs.len() as i32, raw.as_ptr(), raw.len() as i32)
+        };
+        match rc {
+            0 => Ok(()),
+            other => Err(QtHostError::StatusError(other)),
+        }
+    }
+
+    /// `(state, percent)`: state 0 none, 1 running, 2 done, 3 failed/cancelled.
+    pub fn load_html_poll(&self) -> (i32, i32) {
+        let mut pct: i32 = 0;
+        let state = unsafe { (self.host.fns.load_poll)(self.raw, &mut pct) };
+        (state, pct)
+    }
+
+    /// Swap the finished document in. Call on the UI thread once poll reports 2.
+    pub fn load_html_finish(&self) -> bool {
+        unsafe { (self.host.fns.load_finish)(self.raw) == 0 }
+    }
+
+    pub fn load_html_cancel(&self) {
+        unsafe { (self.host.fns.load_cancel)(self.raw) }
     }
 
     pub fn set_html(&self, html: &str) -> Result<(), QtHostError> {

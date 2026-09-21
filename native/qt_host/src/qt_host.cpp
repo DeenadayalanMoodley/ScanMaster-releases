@@ -13,6 +13,7 @@
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextDocumentFragment>
 #include <QBuffer>
 #include <QByteArray>
 #include <QImage>
@@ -215,6 +216,7 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
 SmqhEditor::~SmqhEditor()
 {
     uiaEditors().removeAll(this);
+    loadHtmlCancel();
     if (m_edit) {
         m_edit->deleteLater();
     }
@@ -336,6 +338,158 @@ void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* image
     m_edit->setDocument(doc);
 }
 
+// ---- background load ------------------------------------------------------
+
+void SmqhEditor::loadJoin()
+{
+    if (m_loader.joinable()) m_loader.join();
+}
+
+bool SmqhEditor::loadHtmlBegin(const wchar_t* const* chunks, int chunk_count,
+                               const smqh_image_t* images, int image_count)
+{
+    if (!m_edit || !chunks || chunk_count <= 0) return false;
+    if (m_loadState.load() == 1) return false;       // already running
+    loadJoin();
+    delete m_loadedDoc;                              // a finished-but-unclaimed result
+    m_loadedDoc = nullptr;
+
+    m_loadChunks.clear();
+    m_loadChunks.reserve(chunk_count);
+    for (int i = 0; i < chunk_count; ++i)
+        m_loadChunks.push_back(QString::fromWCharArray(chunks[i] ? chunks[i] : L""));
+
+    m_loadImages.clear();
+    for (int i = 0; images && i < image_count; ++i) {
+        PendingImage li;
+        if (images[i].bytes && images[i].byte_count > 0)
+            li.blob = QByteArray(reinterpret_cast<const char*>(images[i].bytes), images[i].byte_count);
+        if (images[i].alt_utf16) li.alt = QString::fromWCharArray(images[i].alt_utf16);
+        li.width = images[i].width;
+        li.height = images[i].height;
+        m_loadImages.push_back(std::move(li));
+    }
+
+    if (QTextDocument* old = m_edit->document()) {
+        m_loadFont = old->defaultFont();
+        m_loadMargin = old->documentMargin();
+        m_loadOption = old->defaultTextOption();
+    }
+    m_loadCancel = false;
+    m_loadPercent = 0;
+    m_loadState = 1;
+    m_loader = std::thread([this] { loadWorker(); });
+    return true;
+}
+
+void SmqhEditor::loadWorker()
+{
+    // Runs on a worker thread; touches only the detached document and the copies
+    // made in loadHtmlBegin. Nothing here is attached to the live editor.
+    auto* doc = new QTextDocument();
+    doc->setDefaultFont(m_loadFont);
+    doc->setDocumentMargin(m_loadMargin);
+    doc->setDefaultTextOption(m_loadOption);
+    doc->setUndoRedoEnabled(false);
+
+    const int steps = int(m_loadChunks.size()) + (m_loadImages.empty() ? 0 : 1);
+    for (size_t i = 0; i < m_loadChunks.size(); ++i) {
+        if (m_loadCancel) { delete doc; m_loadState = 3; return; }
+        if (i == 0) {
+            doc->setHtml(m_loadChunks[i]);
+        } else {
+            QTextCursor cur(doc);
+            cur.movePosition(QTextCursor::End);
+            cur.insertBlock(QTextBlockFormat(), QTextCharFormat());
+            // The first block of an inserted fragment merges into the block under
+            // the cursor and loses its own block format (a heading becomes a plain
+            // paragraph). So lead with a sacrificial paragraph that absorbs that
+            // loss, then remove it.
+            const int ePos = cur.position();
+            QString c = m_loadChunks[i];
+            const QString open = QStringLiteral("<html><body style=\"white-space: pre-wrap\">");
+            if (c.startsWith(open)) c.insert(open.size(), QStringLiteral("<p>x</p>"));
+            cur.insertFragment(QTextDocumentFragment::fromHtml(c));
+            if (ePos >= 1 && doc->characterAt(ePos) == QLatin1Char('x')) {
+                QTextCursor d(doc);
+                d.setPosition(ePos - 1);
+                d.setPosition(ePos + 1, QTextCursor::KeepAnchor);   // the separator before it, and the 'x'
+                d.removeSelectedText();
+            }
+        }
+        m_loadChunks[i].clear();
+        m_loadPercent = int((i + 1) * 100 / steps);
+    }
+
+    if (!m_loadImages.empty()) {
+        static std::atomic<int> s_next_load_id{1};
+        const QString marker(QChar(0xFFFC));
+        QTextCursor found = doc->find(marker, 0);
+        size_t idx = 0;
+        while (!found.isNull() && idx < m_loadImages.size()) {
+            if (m_loadCancel) { delete doc; m_loadState = 3; return; }
+            PendingImage& im = m_loadImages[idx++];
+            bool ok = false;
+            if (!im.blob.isEmpty()) {
+                QBuffer probe(&im.blob);
+                probe.open(QIODevice::ReadOnly);
+                QImageReader reader(&probe);
+                ok = reader.canRead();     // header only; Qt decodes lazily at layout
+            }
+            if (!ok) {
+                found.removeSelectedText();
+            } else {
+                const QUrl url(QStringLiteral("smqh://image/L%1").arg(s_next_load_id++));
+                doc->addResource(QTextDocument::ImageResource, url, QVariant::fromValue(im.blob));
+                QTextImageFormat fmt;
+                fmt.setName(url.toString());
+                if (im.width > 0)  fmt.setWidth(im.width);
+                if (im.height > 0) fmt.setHeight(im.height);
+                if (!im.alt.isEmpty()) fmt.setProperty(QTextFormat::ImageAltText, im.alt);
+                found.insertImage(fmt);
+            }
+            im.blob.clear();
+            found = doc->find(marker, found.position());
+        }
+    }
+
+    doc->moveToThread(QCoreApplication::instance()->thread());
+    m_loadedDoc = doc;
+    m_loadPercent = 100;
+    m_loadState = 2;
+}
+
+int SmqhEditor::loadHtmlPoll(int* percent) const
+{
+    if (percent) *percent = m_loadPercent.load();
+    return m_loadState.load();
+}
+
+bool SmqhEditor::loadHtmlFinish()
+{
+    loadJoin();
+    if (m_loadState.load() != 2 || !m_loadedDoc || !m_edit) {
+        m_loadState = 0;
+        return false;
+    }
+    QTextDocument* doc = m_loadedDoc;
+    m_loadedDoc = nullptr;
+    m_loadState = 0;
+    doc->setUndoRedoEnabled(true);
+    doc->setParent(m_edit);
+    m_edit->setDocument(doc);
+    return true;
+}
+
+void SmqhEditor::loadHtmlCancel()
+{
+    m_loadCancel = true;
+    loadJoin();
+    delete m_loadedDoc;
+    m_loadedDoc = nullptr;
+    m_loadState = 0;
+}
+
 void SmqhEditor::insertHtml(const wchar_t* html)
 {
     if (!m_edit) return;
@@ -379,10 +533,26 @@ int SmqhEditor::getTextRange(int start, int end, wchar_t* buffer, int capacity) 
     const int len = documentLength();
     start = qBound(0, start, len);
     end   = qBound(start, end, len);
-    QTextCursor c(m_edit->document());
-    c.setPosition(start);
-    c.setPosition(end, QTextCursor::KeepAnchor);
-    QString normalised = c.selectedText();
+    QString normalised;
+    if (end - start > 4096) {
+        // Big reads walk the blocks directly. A cursor's setPosition computes an
+        // x coordinate, which forces the whole document up to that point to be
+        // laid out - several seconds of frozen UI on a huge book.
+        QTextDocument* doc = m_edit->document();
+        for (QTextBlock b = doc->findBlock(start); b.isValid() && b.position() < end; b = b.next()) {
+            const QString t = b.text();
+            const int bpos = b.position();
+            const int from = qMax(start - bpos, 0);
+            const int to = qMin(end - bpos, int(t.size()));
+            if (to > from) normalised += t.mid(from, to - from);
+            if (bpos + t.size() < end) normalised += QChar(0x2029);   // block separator
+        }
+    } else {
+        QTextCursor c(m_edit->document());
+        c.setPosition(start);
+        c.setPosition(end, QTextCursor::KeepAnchor);
+        normalised = c.selectedText();
+    }
     // Strip any literal \r our Enter interceptor injected (see the
     // eventFilter comment), then convert U+2029 (Qt's internal
     // paragraph separator) to CRLF. Order matters - if we didn't

@@ -121,6 +121,10 @@ impl EditorBackend for QtEditorRef {
     fn set_plain_text(&self, text: &str) { self.0.set_plain_text(text) }
     fn insert_html(&self, html: &str) { self.0.insert_html(html) }
     fn load_html_document(&self, html: &str, images: &[LoadImage<'_>]) -> bool { self.0.load_html_document(html, images) }
+    fn begin_html_load(&self, chunks: &[String], images: &[LoadImage<'_>]) -> bool { self.0.begin_html_load(chunks, images) }
+    fn poll_html_load(&self) -> (i32, i32) { self.0.poll_html_load() }
+    fn finish_html_load(&self) -> bool { self.0.finish_html_load() }
+    fn cancel_html_load(&self) { self.0.cancel_html_load() }
     fn plain_text(&self) -> String { self.0.plain_text() }
     fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) { self.0.set_geometry(x, y, w, h) }
     fn selection(&self) -> SelectionRange { self.0.selection() }
@@ -263,6 +267,126 @@ pub struct SuperSubStrike {
     pub superscript: Option<bool>,
     pub subscript: Option<bool>,
     pub strikethrough: Option<bool>,
+}
+
+/// Build the HTML for `pages` as one or more complete HTML documents (each
+/// holding at most `max_blocks` blocks), plus the images whose placeholder
+/// characters they contain, in document order. Chunks are meant to be appended
+/// in order; a large document is split so it can be built in the background with
+/// progress. Carried over: headings, bullet lists, quotes, alignment, images, page
+/// breaks, and bold/italic/underline/strike/super/subscript.
+pub(crate) fn build_html_chunks<'a>(
+    pages: &'a [scanmaster_core::Page],
+    image_data: Option<&'a std::collections::HashMap<String, Vec<u8>>>,
+    max_blocks: usize,
+) -> (Vec<String>, Vec<(&'a scanmaster_core::Block, &'a [u8])>) {
+    use scanmaster_core::{Block, BlockType, Run};
+
+        fn esc(s: &str, out: &mut String) {
+            for ch in s.chars() {
+                match ch {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '\n' | '\r' => out.push(' '),
+                    c => out.push(c),
+                }
+            }
+        }
+        fn runs_html(runs: &[Run], out: &mut String) -> bool {
+            let mut any = false;
+            for run in runs {
+                let cleaned = scanmaster_core::dom::strip_control_chars(&run.text);
+                if cleaned.is_empty() {
+                    continue;
+                }
+                any = true;
+                let sup = run.superscript || run.note_ref.is_some();
+                let tags: [(bool, &str); 6] = [
+                    (run.bold, "b"),
+                    (run.italic, "i"),
+                    (run.underline, "u"),
+                    (run.strikethrough, "s"),
+                    (sup, "sup"),
+                    (run.subscript && !sup, "sub"),
+                ];
+                for (on, t) in tags.iter() {
+                    if *on { out.push('<'); out.push_str(t); out.push('>'); }
+                }
+                esc(&cleaned, out);
+                for (on, t) in tags.iter().rev() {
+                    if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
+                }
+            }
+            any
+        }
+        fn block_html(block: &Block, out: &mut String) {
+            let mut inner = String::new();
+            if !runs_html(&block.runs, &mut inner) {
+                return; // empty block: no paragraph, same as the RichEdit loader
+            }
+            let align = match block.alignment.as_str() {
+                a @ ("center" | "right" | "justify") => format!(" style=\"text-align:{a}\""),
+                _ => String::new(),
+            };
+            match block.block_kind {
+                BlockType::Heading => {
+                    let n = block.level.clamp(1, 6);
+                    out.push_str(&format!("<h{n}{align}>{inner}</h{n}>"));
+                }
+                BlockType::Quote => out.push_str(&format!("<blockquote{align}>{inner}</blockquote>")),
+                BlockType::List => out.push_str(&format!("<ul><li{align}>{inner}</li></ul>")),
+                _ => out.push_str(&format!("<p{align}>{inner}</p>")),
+            }
+        }
+
+        const OPEN: &str = "<html><body style=\"white-space: pre-wrap\">";
+        const CLOSE: &str = "</body></html>";
+        let mut chunks: Vec<String> = Vec::new();
+        let mut html = String::from(OPEN);
+        let mut in_chunk = 0usize;
+        let mut images: Vec<(&Block, &[u8])> = Vec::new();
+        for (page_idx, page) in pages.iter().enumerate() {
+            for block in &page.blocks {
+                if in_chunk >= max_blocks {
+                    html.push_str(CLOSE);
+                    chunks.push(std::mem::replace(&mut html, String::from(OPEN)));
+                    in_chunk = 0;
+                }
+                in_chunk += 1;
+                match block.block_kind {
+                    BlockType::Break => html.push_str("<p>&#12;</p>"),
+                    BlockType::Image => {
+                        let bytes = block
+                            .image_path
+                            .as_deref()
+                            .and_then(|p| image_data.and_then(|m| m.get(p)));
+                        match bytes {
+                            Some(b) => {
+                                images.push((block, b.as_slice()));
+                                html.push_str("<p>&#65532;</p>");
+                            }
+                            None => {
+                                let label = match block.image_alt.as_deref() {
+                                    Some(alt) => format!("[Image: {alt}]"),
+                                    None => "[Image]".to_string(),
+                                };
+                                html.push_str("<p>");
+                                esc(&label, &mut html);
+                                html.push_str("</p>");
+                            }
+                        }
+                    }
+                    _ => block_html(block, &mut html),
+                }
+            }
+            if page_idx + 1 < pages.len() {
+                html.push_str("<p>&#12;</p>");
+            }
+        }
+        html.push_str(CLOSE);
+        chunks.push(html);
+        (chunks, images)
 }
 
 /// The trait every editor backend implements. Additive - grow it
@@ -737,6 +861,36 @@ pub trait EditorBackend {
     /// editing step by step.
     fn load_html_document(&self, _html: &str, _images: &[LoadImage<'_>]) -> bool { false }
 
+    /// Start building the document on a background thread from HTML `chunks`
+    /// (Qt only). Returns `false` if the backend can't; the caller then loads
+    /// synchronously with `load_pages`.
+    fn begin_html_load(&self, _chunks: &[String], _images: &[LoadImage<'_>]) -> bool { false }
+    /// `(state, percent)`: 0 none, 1 running, 2 done, 3 failed/cancelled.
+    fn poll_html_load(&self) -> (i32, i32) { (0, 0) }
+    /// Swap the finished background-built document in (UI thread).
+    fn finish_html_load(&self) -> bool { false }
+    fn cancel_html_load(&self) {}
+
+    /// Start loading `pages` in the background; see `begin_html_load`.
+    fn begin_async_load(
+        &self,
+        pages: &[scanmaster_core::Page],
+        image_data: Option<&std::collections::HashMap<String, Vec<u8>>>,
+    ) -> bool {
+        const BLOCKS_PER_CHUNK: usize = 1500;
+        let (chunks, images) = build_html_chunks(pages, image_data, BLOCKS_PER_CHUNK);
+        let load_images: Vec<LoadImage<'_>> = images
+            .iter()
+            .map(|(block, bytes)| LoadImage {
+                bytes: *bytes,
+                alt: block.image_alt.as_deref(),
+                width: block.image_width.unwrap_or(0),
+                height: block.image_height.unwrap_or(0),
+            })
+            .collect();
+        self.begin_html_load(&chunks, &load_images)
+    }
+
     /// Replace the whole document with `pages`. Default implementation, used
     /// by the Qt backend: build one HTML string and insert it in a single call
     /// (per-block formatting calls make Qt re-lay-out the document each time and
@@ -751,102 +905,9 @@ pub trait EditorBackend {
         pages: &[scanmaster_core::Page],
         image_data: Option<&std::collections::HashMap<String, Vec<u8>>>,
     ) {
-        use scanmaster_core::{Block, BlockType, Run};
         const IMAGE_PLACEHOLDER: char = '\u{FFFC}';
-
-        fn esc(s: &str, out: &mut String) {
-            for ch in s.chars() {
-                match ch {
-                    '&' => out.push_str("&amp;"),
-                    '<' => out.push_str("&lt;"),
-                    '>' => out.push_str("&gt;"),
-                    '\n' | '\r' => out.push(' '),
-                    c => out.push(c),
-                }
-            }
-        }
-        fn runs_html(runs: &[Run], out: &mut String) -> bool {
-            let mut any = false;
-            for run in runs {
-                let cleaned = scanmaster_core::dom::strip_control_chars(&run.text);
-                if cleaned.is_empty() {
-                    continue;
-                }
-                any = true;
-                let sup = run.superscript || run.note_ref.is_some();
-                let tags: [(bool, &str); 6] = [
-                    (run.bold, "b"),
-                    (run.italic, "i"),
-                    (run.underline, "u"),
-                    (run.strikethrough, "s"),
-                    (sup, "sup"),
-                    (run.subscript && !sup, "sub"),
-                ];
-                for (on, t) in tags.iter() {
-                    if *on { out.push('<'); out.push_str(t); out.push('>'); }
-                }
-                esc(&cleaned, out);
-                for (on, t) in tags.iter().rev() {
-                    if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
-                }
-            }
-            any
-        }
-        fn block_html(block: &Block, out: &mut String) {
-            let mut inner = String::new();
-            if !runs_html(&block.runs, &mut inner) {
-                return; // empty block: no paragraph, same as the RichEdit loader
-            }
-            let align = match block.alignment.as_str() {
-                a @ ("center" | "right" | "justify") => format!(" style=\"text-align:{a}\""),
-                _ => String::new(),
-            };
-            match block.block_kind {
-                BlockType::Heading => {
-                    let n = block.level.clamp(1, 6);
-                    out.push_str(&format!("<h{n}{align}>{inner}</h{n}>"));
-                }
-                BlockType::Quote => out.push_str(&format!("<blockquote{align}>{inner}</blockquote>")),
-                BlockType::List => out.push_str(&format!("<ul><li{align}>{inner}</li></ul>")),
-                _ => out.push_str(&format!("<p{align}>{inner}</p>")),
-            }
-        }
-
-        let mut html = String::from("<html><body style=\"white-space: pre-wrap\">");
-        let mut images: Vec<(&Block, &[u8])> = Vec::new();
-        for (page_idx, page) in pages.iter().enumerate() {
-            for block in &page.blocks {
-                match block.block_kind {
-                    BlockType::Break => html.push_str("<p>&#12;</p>"),
-                    BlockType::Image => {
-                        let bytes = block
-                            .image_path
-                            .as_deref()
-                            .and_then(|p| image_data.and_then(|m| m.get(p)));
-                        match bytes {
-                            Some(b) => {
-                                images.push((block, b.as_slice()));
-                                html.push_str("<p>&#65532;</p>");
-                            }
-                            None => {
-                                let label = match block.image_alt.as_deref() {
-                                    Some(alt) => format!("[Image: {alt}]"),
-                                    None => "[Image]".to_string(),
-                                };
-                                html.push_str("<p>");
-                                esc(&label, &mut html);
-                                html.push_str("</p>");
-                            }
-                        }
-                    }
-                    _ => block_html(block, &mut html),
-                }
-            }
-            if page_idx + 1 < pages.len() {
-                html.push_str("<p>&#12;</p>");
-            }
-        }
-        html.push_str("</body></html>");
+        let (chunks, images) = build_html_chunks(pages, image_data, usize::MAX);
+        let html = chunks.concat();
 
         let load_images: Vec<LoadImage<'_>> = images
             .iter()
@@ -1009,6 +1070,17 @@ impl EditorBackend for QtEditor {
             .collect();
         self.inner.load_html_document(html, &imgs).is_ok()
     }
+
+    fn begin_html_load(&self, chunks: &[String], images: &[LoadImage<'_>]) -> bool {
+        let imgs: Vec<scanmaster_qt_host::LoadImage<'_>> = images
+            .iter()
+            .map(|i| scanmaster_qt_host::LoadImage { bytes: i.bytes, alt: i.alt, width: i.width, height: i.height })
+            .collect();
+        self.inner.load_html_begin(chunks, &imgs).is_ok()
+    }
+    fn poll_html_load(&self) -> (i32, i32) { self.inner.load_html_poll() }
+    fn finish_html_load(&self) -> bool { self.inner.load_html_finish() }
+    fn cancel_html_load(&self) { self.inner.load_html_cancel() }
 
     fn plain_text(&self) -> String {
         self.inner.plain_text()

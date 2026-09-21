@@ -3,7 +3,16 @@
 
 #include "scanmaster_qt_host.h"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
+#include <QByteArray>
+#include <QFont>
 #include <QObject>
+#include <QString>
+#include <QTextDocument>
+#include <QTextOption>
 #include <QPointer>
 #include <QTextEdit>
 #include <QWindow>
@@ -25,6 +34,14 @@ public:
     void insertHtml(const wchar_t* html);
     void loadHtmlDocument(const wchar_t* html, const smqh_image_t* images, int image_count);
     int getPlainText(wchar_t* buffer, int capacity) const;
+
+    // Background document load: a worker thread builds a detached QTextDocument
+    // (chunk by chunk, reporting percent); the UI thread swaps it in on finish.
+    bool loadHtmlBegin(const wchar_t* const* chunks, int chunk_count,
+                       const smqh_image_t* images, int image_count);
+    int  loadHtmlPoll(int* percent) const;   // 0 none, 1 running, 2 done, 3 failed/cancelled
+    bool loadHtmlFinish();
+    void loadHtmlCancel();
 
     void getSelection(int* start, int* end) const;
     void setSelection(int start, int end);
@@ -118,6 +135,20 @@ private slots:
 
 private:
     void emitEvent(smqh_event_kind_t kind);
+    void loadWorker();
+    void loadJoin();
+
+    struct PendingImage { QByteArray blob; QString alt; int width = 0; int height = 0; };
+    std::thread m_loader;
+    std::atomic<int>  m_loadState{0};
+    std::atomic<int>  m_loadPercent{0};
+    std::atomic<bool> m_loadCancel{false};
+    std::vector<QString> m_loadChunks;
+    std::vector<PendingImage> m_loadImages;
+    QFont m_loadFont;
+    qreal m_loadMargin = 4;
+    QTextOption m_loadOption;
+    QTextDocument* m_loadedDoc = nullptr;
 
     QPointer<QTextEdit> m_edit;
     QWindow* m_qwindow = nullptr;

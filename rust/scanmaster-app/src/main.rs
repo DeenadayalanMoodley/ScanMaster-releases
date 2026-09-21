@@ -3620,6 +3620,21 @@ fn open_new_tab(
             doc.pages.len(),
             doc.pages.iter().map(|p| p.blocks.len()).sum::<usize>()
         );
+        // A large document on the Qt editor is built on a worker thread with a
+        // progress dialog; the editor is attached when it is ready.
+        let image_bytes: usize = doc.image_data.values().map(|v| v.len()).sum();
+        // SCANMASTER_ASYNC_BLOCKS overrides the block threshold (0 = always, huge = never);
+        // used to compare the two loaders on the same document.
+        let block_threshold: usize = std::env::var("SCANMASTER_ASYNC_BLOCKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1500);
+        let want_async = bridge.is_none()
+            && (total_blocks > block_threshold || image_bytes > 20_000_000)
+            && !async_qt_load_active();
+        if want_async && begin_async_qt_load(hwnd_frame, &*handle.as_backend(), doc, &tab_label) {
+            println!("[scanmaster-app] building the document in the background");
+        } else {
         handle.as_backend().load_pages(&doc.pages, images);
         if bridge.is_none() {
             // Qt tab: the load's change events are still queued; clean the tab
@@ -3638,6 +3653,7 @@ fn open_new_tab(
                     dialogs::pdf_progress::FinishOutcome::Success,
                 );
             }
+        }
         }
     }
 
@@ -4483,6 +4499,161 @@ const WM_APP_QT_EDITOR_EVENT: u32 = 0x800A;
 /// Posted after a document is loaded into a tab; queued behind the load's own
 /// change events, so it runs last and can leave the new tab marked clean.
 const WM_APP_QT_LOAD_DONE: u32 = 0x800B;
+
+/// A large document being built on the Qt shim's worker thread. While it runs the
+/// frame is disabled (so nothing can edit, save or close the still-empty editor)
+/// and a progress dialog shows the percentage; the UI thread stays free to repaint
+/// and to honour Cancel.
+struct AsyncQtLoad {
+    editor_hwnd: isize,
+    frame: HWND,
+    label: String,
+    dialog_shown: bool,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    last_pct: i32,
+}
+
+thread_local! {
+    static ASYNC_QT_LOAD: std::cell::RefCell<Option<AsyncQtLoad>> = const { std::cell::RefCell::new(None) };
+}
+
+fn async_qt_load_active() -> bool {
+    ASYNC_QT_LOAD.with(|c| c.borrow().is_some())
+}
+
+/// Start building `doc`'s pages in the background. Returns `false` if the backend
+/// can't (caller loads synchronously).
+fn begin_async_qt_load(
+    frame: HWND,
+    backend: &dyn editor_backend::EditorBackend,
+    doc: &scanmaster_core::Document,
+    label: &str,
+) -> bool {
+    let images = if doc.image_data.is_empty() { None } else { Some(&doc.image_data) };
+    if !backend.begin_async_load(&doc.pages, images) {
+        return false;
+    }
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(frame, false);
+    }
+    ASYNC_QT_LOAD.with(|c| {
+        *c.borrow_mut() = Some(AsyncQtLoad {
+            editor_hwnd: backend.hwnd() as isize,
+            frame,
+            label: label.to_string(),
+            dialog_shown: false,
+            cancel: None,
+            last_pct: -1,
+        });
+    });
+    true
+}
+
+/// Driven by the Qt pump timer (every ~16 ms).
+fn poll_async_qt_load() {
+    let snapshot = ASYNC_QT_LOAD.with(|c| {
+        c.borrow().as_ref().map(|s| (s.editor_hwnd, s.frame, s.label.clone(), s.dialog_shown, s.cancel.clone(), s.last_pct))
+    });
+    let Some((editor_hwnd, frame, label, shown, cancel, last_pct)) = snapshot else { return };
+
+    if !shown {
+        // A parse-phase progress dialog may still be winding down; wait for it
+        // rather than have its late "finished" message hide ours.
+        if dialogs::pdf_progress::is_import_running() {
+            return;
+        }
+        let flag = dialogs::pdf_progress::show_pdf_progress_dialog(
+            frame, "Opening File", &label, "Loading into editor, percent complete:", 100,
+        );
+        println!("[scanmaster-app] async load: progress dialog shown");
+        ASYNC_QT_LOAD.with(|c| {
+            if let Some(s) = c.borrow_mut().as_mut() {
+                s.dialog_shown = true;
+                s.cancel = Some(flag);
+            }
+        });
+        return;
+    }
+
+    if cancel.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        with_active_editor(|e| e.cancel_html_load());
+        finish_async_qt_load(AsyncQtOutcome::Cancelled);
+        return;
+    }
+
+    let polled = with_active_editor(|e| {
+        if e.hwnd() as isize != editor_hwnd { None } else { Some(e.poll_html_load()) }
+    })
+    .flatten();
+    if polled.map(|p| p.0) != Some(1) { println!("[scanmaster-app] async load: poll -> {polled:?}"); }
+    let Some((state, pct)) = polled else {
+        finish_async_qt_load(AsyncQtOutcome::Failed("the editor was closed while loading".into()));
+        return;
+    };
+    match state {
+        1 => {
+            if pct != last_pct {
+                ASYNC_QT_LOAD.with(|c| {
+                    if let Some(s) = c.borrow_mut().as_mut() { s.last_pct = pct; }
+                });
+                if let Some(d) = dialogs::pdf_progress::dialog_hwnd() {
+                    dialogs::pdf_progress::report_progress(d.0 as usize, pct.clamp(0, 100) as u32, 100);
+                }
+            }
+        }
+        2 => {
+            let ok = with_active_editor(|e| e.finish_html_load()).unwrap_or(false);
+            finish_async_qt_load(if ok {
+                AsyncQtOutcome::Done
+            } else {
+                AsyncQtOutcome::Failed("could not attach the loaded document".into())
+            });
+        }
+        _ => finish_async_qt_load(AsyncQtOutcome::Failed("the document could not be built".into())),
+    }
+}
+
+enum AsyncQtOutcome {
+    Done,
+    Cancelled,
+    Failed(String),
+}
+
+fn finish_async_qt_load(outcome: AsyncQtOutcome) {
+    let Some(state) = ASYNC_QT_LOAD.with(|c| c.borrow_mut().take()) else { return };
+    match &outcome {
+        AsyncQtOutcome::Done => println!("[scanmaster-app] async load: done"),
+        AsyncQtOutcome::Cancelled => println!("[scanmaster-app] async load: cancelled"),
+        AsyncQtOutcome::Failed(e) => println!("[scanmaster-app] async load: FAILED: {e}"),
+    }
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(state.frame, true);
+    }
+    let ok = matches!(outcome, AsyncQtOutcome::Done);
+    if state.dialog_shown {
+        if let Some(d) = dialogs::pdf_progress::dialog_hwnd() {
+            use dialogs::pdf_progress::{report_finished, FinishOutcome};
+            let fo = match &outcome {
+                AsyncQtOutcome::Done => FinishOutcome::Success,
+                AsyncQtOutcome::Cancelled => FinishOutcome::Cancelled,
+                AsyncQtOutcome::Failed(e) => FinishOutcome::Failed(e.clone()),
+            };
+            report_finished(d.0 as usize, fo);
+        }
+    }
+    if ok {
+        // Queued after the dialog's own "finished" message, so focus moves once the
+        // dialog has gone.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(state.frame), WM_APP_QT_LOAD_DONE, WPARAM(1), LPARAM(0),
+            );
+        }
+    } else {
+        // The half-made tab is useless; close it (it is clean, so no prompt).
+        do_close_tab(state.frame);
+    }
+}
 
 /// Real bug fixed here (user-reported: "trying to stop speech does not
 /// work, you have to exit the application"; "F4 is not working to stop
@@ -8081,10 +8252,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             windows::Win32::UI::WindowsAndMessaging::WM_TIMER
                 if wparam.0 == QT_PUMP_TIMER_ID =>
             {
+                // Never re-enter: Qt's `processEvents` also dispatches Win32 messages,
+                // so a long layout slice inside it lets the next WM_TIMER call us
+                // again, and on a huge document that recursed until the stack ran out.
+                thread_local! { static IN_QT_PUMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
                 #[cfg(feature = "qt-editor")]
-                if let Some(host) = editor_backend::qt_host() {
-                    host.pump_events();
-                    poll_qt_caret_change();
+                if !IN_QT_PUMP.with(std::cell::Cell::get) {
+                    if let Some(host) = editor_backend::qt_host() {
+                        IN_QT_PUMP.with(|c| c.set(true));
+                        host.pump_events();
+                        IN_QT_PUMP.with(|c| c.set(false));
+                        poll_qt_caret_change();
+                        poll_async_qt_load();
+                    }
                 }
                 LRESULT(0)
             }
@@ -8097,6 +8277,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // 3=FocusIn, 4=FocusOut).
             WM_APP_QT_LOAD_DONE => {
                 with_active_editor(|editor| editor.mark_clean());
+                if wparam.0 == 1 {
+                    // Background load finished: refresh what depends on the text,
+                    // then hand keyboard focus to the editor.
+                    if OUTLINE_VISIBLE.with(std::cell::Cell::get) {
+                        with_active_editor(|editor| refresh_outline(editor));
+                    }
+                    move_focus_into_webview();
+                }
                 update_status_bar();
                 update_window_title();
                 LRESULT(0)
