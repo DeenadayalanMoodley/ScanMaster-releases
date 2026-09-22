@@ -1419,43 +1419,63 @@ pub(crate) fn speak_at_caret(editor: &dyn EditorBackend, unit: SpeakUnit) {
 
 /// Compute the new caret offset one unit forward/backward from the current
 /// position. Direct port of `MoveNativeCaret`.
+///
+/// Real bug fixed here (found via code review, then confirmed live: reading
+/// by line/sentence/paragraph past a curly quote or em-dash - i.e. almost
+/// any real scanned or EPUB/DOCX-imported document - panicked with "byte
+/// index N is not a char boundary", crashing the whole app): `caret` is a
+/// UTF-16 code-unit offset everywhere else in this codebase (confirmed by
+/// `EditorBackend::word_at`'s own doc comment: "positions are UTF-16
+/// code-unit indices"), but this function indexed/sliced `full` - a Rust
+/// `String`, i.e. UTF-8 bytes - directly with it. Every character outside
+/// ASCII takes a different number of UTF-8 bytes than UTF-16 code units
+/// (e.g. U+2019 '\u{2019}' is 3 bytes but 1 code unit), so `caret` drifted
+/// out of sync with real positions as soon as any such character appeared
+/// earlier in the text, and slicing on a `caret` that no longer landed on a
+/// UTF-8 character boundary panicked outright. Fixed by working over
+/// `full.encode_utf16()` throughout, the same pattern `word_at` already
+/// uses correctly.
 fn move_caret(full: &str, caret: i32, unit: SpeakUnit, forward: bool) -> i32 {
-    let len = full.len() as i32;
+    let units: Vec<u16> = full.encode_utf16().collect();
+    let len = units.len() as i32;
     let caret = caret.clamp(0, len);
     match unit {
         SpeakUnit::Char => {
             (caret + if forward { 1 } else { -1 }).clamp(0, len)
         }
         SpeakUnit::Word => {
-            let chars: Vec<char> = full.chars().collect();
+            let is_word = |c: u16| char::from_u32(c as u32).map(|ch| ch.is_alphanumeric()).unwrap_or(false);
             let ci = caret as usize;
             if forward {
                 let mut i = ci;
-                while i < chars.len() && chars[i].is_alphanumeric() { i += 1; }
-                while i < chars.len() && !chars[i].is_alphanumeric() { i += 1; }
+                while i < units.len() && is_word(units[i]) { i += 1; }
+                while i < units.len() && !is_word(units[i]) { i += 1; }
                 i as i32
             } else {
                 if ci == 0 { return 0; }
                 let mut i = ci - 1;
-                while i > 0 && !chars[i].is_alphanumeric() { i -= 1; }
-                while i > 0 && chars[i - 1].is_alphanumeric() { i -= 1; }
+                while i > 0 && !is_word(units[i]) { i -= 1; }
+                while i > 0 && is_word(units[i - 1]) { i -= 1; }
                 i as i32
             }
         }
         SpeakUnit::Line | SpeakUnit::Sentence | SpeakUnit::Paragraph => {
             // All approximated as paragraph (delimited by '\r')
+            const CR: u16 = b'\r' as u16;
             if forward {
-                let idx = full[caret as usize..].find('\r');
-                match idx {
-                    Some(i) => (caret + i as i32 + 1).min(len),
-                    None => len,
-                }
+                let mut i = caret as usize;
+                while i < units.len() && units[i] != CR { i += 1; }
+                if i < units.len() { (i as i32 + 1).min(len) } else { len }
             } else {
                 if caret == 0 { return 0; }
-                let before = &full[..caret as usize];
-                let idx = before.rfind('\r');
-                match idx {
-                    Some(i) => i as i32 + 1,
+                let mut j = caret as usize;
+                let mut found = None;
+                while j > 0 {
+                    j -= 1;
+                    if units[j] == CR { found = Some(j); break; }
+                }
+                match found {
+                    Some(j) => j as i32 + 1,
                     None => 0,
                 }
             }
@@ -1465,12 +1485,17 @@ fn move_caret(full: &str, caret: i32, unit: SpeakUnit, forward: bool) -> i32 {
 }
 
 /// Get the paragraph (line delimited by '\r') containing the given offset.
-/// Direct port of `GetParagraphAtCaretNative`.
+/// Direct port of `GetParagraphAtCaretNative`. Same UTF-16-code-unit fix as
+/// `move_caret` above, for the identical reason.
 fn get_paragraph_at(full: &str, caret: i32) -> String {
-    let caret = caret.clamp(0, full.len() as i32) as usize;
-    let start = full[..caret].rfind('\r').map(|i| i + 1).unwrap_or(0);
-    let end = full[caret..].find('\r').map(|i| caret + i).unwrap_or(full.len());
-    full[start..end].to_string()
+    let units: Vec<u16> = full.encode_utf16().collect();
+    const CR: u16 = b'\r' as u16;
+    let caret = caret.clamp(0, units.len() as i32) as usize;
+    let mut start = caret;
+    while start > 0 && units[start - 1] != CR { start -= 1; }
+    let mut end = caret;
+    while end < units.len() && units[end] != CR { end += 1; }
+    String::from_utf16_lossy(&units[start..end])
 }
 
 // -----------------------------------------------------------------------
@@ -1833,6 +1858,62 @@ mod voice_discovery_tests {
         let text = "Just one paragraph, no line breaks at all.";
         let chunks = split_into_paragraphs(text);
         assert_eq!(chunks, vec![(0, text.encode_utf16().count() as i32)]);
+    }
+
+    /// Real bug regression: `caret` is a UTF-16 code-unit offset everywhere
+    /// in this codebase (`EditorBackend::word_at`'s own doc comment), but
+    /// `move_caret`/`get_paragraph_at` used to index `full` (a Rust UTF-8
+    /// `String`) directly with it - wrong for any non-ASCII character
+    /// (silently wrong arithmetic) and an outright panic once slicing
+    /// landed off a UTF-8 char boundary. Every case below places the caret
+    /// AFTER a curly quote/em-dash/accented letter - exactly the case that
+    /// used to panic with "byte index N is not a char boundary" on any
+    /// real scanned or EPUB/DOCX-imported document.
+    #[test]
+    fn move_caret_and_get_paragraph_at_handle_non_ascii_text_without_panicking() {
+        // "She said “café—naïve”." - curly quotes, an em dash, two accented
+        // letters. UTF-8 byte length (32) is well past the UTF-16 code-unit
+        // length (25), so a byte-indexed caret would already be out of
+        // bounds by the end of this one short sentence.
+        let text = "She said \u{201c}caf\u{e9}\u{2014}na\u{ef}ve\u{201d}.";
+        let unit_len = text.encode_utf16().count() as i32;
+        assert!((text.len() as i32) > unit_len, "fixture must actually exercise the byte/unit-length gap");
+
+        // Walking Char-by-Char forward from 0 to the end must never panic
+        // and must land exactly on the true end.
+        let mut caret = 0;
+        for _ in 0..(unit_len + 5) {
+            caret = move_caret(text, caret, SpeakUnit::Char, true);
+        }
+        assert_eq!(caret, unit_len, "forward char walk should stop at the real end, not drift past/short due to byte/unit confusion");
+
+        // And back down to 0.
+        for _ in 0..(unit_len + 5) {
+            caret = move_caret(text, caret, SpeakUnit::Char, false);
+        }
+        assert_eq!(caret, 0);
+
+        // Word navigation starting from a caret placed AFTER the curly
+        // open-quote and the accented "café" (a position only reachable at
+        // all, without panicking, once offsets are counted in UTF-16 units,
+        // not bytes - the two differ here because of the preceding curly
+        // quote).
+        let after_cafe = "She said \u{201c}caf\u{e9}".encode_utf16().count() as i32;
+        let next_word_start = move_caret(text, after_cafe, SpeakUnit::Word, true);
+        assert!(next_word_start > after_cafe && next_word_start <= unit_len);
+
+        // Paragraph/line/sentence navigation and get_paragraph_at across a
+        // '\r' that itself comes after non-ASCII text.
+        let two_lines = format!("{text}\rSecond line, plain ASCII.");
+        let mid_second_line = (two_lines.encode_utf16().count() as i32) - 5;
+        let para = get_paragraph_at(&two_lines, mid_second_line);
+        assert_eq!(para, "Second line, plain ASCII.");
+        let para_start = move_caret(&two_lines, mid_second_line, SpeakUnit::Paragraph, false);
+        assert_eq!(get_paragraph_at(&two_lines, para_start), "Second line, plain ASCII.");
+        // And moving forward from inside the first (non-ASCII) line must
+        // land exactly at the start of the second line.
+        let forward_from_first_line = move_caret(&two_lines, unit_len - 3, SpeakUnit::Paragraph, true);
+        assert_eq!(get_paragraph_at(&two_lines, forward_from_first_line), "Second line, plain ASCII.");
     }
 }
 
