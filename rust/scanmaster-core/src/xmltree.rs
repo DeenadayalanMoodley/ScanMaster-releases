@@ -137,3 +137,40 @@ fn node_from_start(e: &BytesStart) -> Result<XmlNode, quick_xml::Error> {
         text: String::new(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_well_formed_nested_xml() {
+        let xml = br#"<root a="1"><child>text</child><child2/></root>"#;
+        let root = parse(xml).expect("well-formed xml");
+        assert_eq!(root.name, "root");
+        assert_eq!(root.attr("a"), Some("1"));
+        assert_eq!(root.children.len(), 2);
+        assert_eq!(root.child("child").unwrap().text, "text");
+    }
+
+    /// Stability regression: `Event::End(_) => stack.pop().expect(...)` in
+    /// `parse` relies on quick-xml's own `check_end_names` validation (on by
+    /// default) to reject a mismatched/orphan closing tag via `?` BEFORE
+    /// that arm ever runs. This is used on real, untrusted `.docx`/`.epub`
+    /// XML (`docx.rs`, `epub.rs`) - confirmed here rather than just assumed,
+    /// so malformed XML from a corrupted or hand-edited file returns a
+    /// normal `Err` and never panics the whole app.
+    #[test]
+    fn malformed_xml_returns_err_not_panic() {
+        let cases: &[&[u8]] = &[
+            b"<root><a>text</b></root>",     // mismatched closing tag name
+            b"<root></root></root>",         // extra closing tag past the root
+            b"<root><a>unterminated",        // truncated, never closed
+            b"",                             // empty input
+            b"not xml at all",
+        ];
+        for xml in cases {
+            let result = parse(xml);
+            assert!(result.is_err(), "expected Err for {:?}, got {:?}", String::from_utf8_lossy(xml), result.map(|n| n.name));
+        }
+    }
+}

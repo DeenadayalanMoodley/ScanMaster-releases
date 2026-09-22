@@ -749,6 +749,30 @@ mod tests {
     use super::*;
     use crate::dom::BlockType;
 
+    /// Stability regression: real-world/scraped/hand-edited HTML is routinely
+    /// not well-formed XML (unclosed tags, mismatched nesting, bare `&`). The
+    /// strict-XML `parse_ordered` path is expected to fail on these and fall
+    /// back to `extract_blocks_by_regex` (see `import_html`'s own match) -
+    /// confirmed here that the whole pipeline never panics and always
+    /// produces a usable document, for both paths.
+    #[test]
+    fn import_html_never_panics_on_malformed_input() {
+        let cases = [
+            "<p>unclosed paragraph",
+            "<b><i>mismatched</b></i>",
+            "<div><p>ok</div></p>",
+            "plain text, no tags at all",
+            "<p>bare ampersand: A & B</p>",
+            "",
+            "<<<>>>garbage<<<",
+            "<p>one</p><p>two</p><p>three",
+        ];
+        for html in cases {
+            let doc = import_html(html, "Test");
+            assert!(!doc.pages.is_empty(), "import_html({html:?}) produced no pages");
+        }
+    }
+
     #[test]
     fn export_wraps_headings_paragraphs_and_inline_formatting() {
         let doc = Document {

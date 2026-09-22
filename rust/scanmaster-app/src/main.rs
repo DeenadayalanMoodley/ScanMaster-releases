@@ -3977,7 +3977,7 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
 fn do_file_save(hwnd: HWND) {
     let existing = with_active_tab(|t| t.file_path.clone()).flatten();
     match existing {
-        Some(path) => save_document_to(path),
+        Some(path) => save_document_to(hwnd, path),
         None => do_file_save_as(hwnd),
     }
 }
@@ -3988,7 +3988,7 @@ fn do_file_save_as(hwnd: HWND) {
         println!("[scanmaster-app] File > Save As cancelled");
         return;
     };
-    save_document_to(path);
+    save_document_to(hwnd, path);
 }
 
 /// Carries `source`'s side data - document metadata (title/author/
@@ -4031,7 +4031,7 @@ fn merge_document_metadata(doc: &mut scanmaster_core::Document, source: &scanmas
 /// freshly-extracted `Document` as the new `CURRENT_DOCUMENT` so the next
 /// Save's side data reflects this save's real content, not what was loaded
 /// at the start of the session.
-fn save_document_to(path: std::path::PathBuf) {
+fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     // Multi-tab Stage 5: read the ACTIVE tab's own `document` field, not
     // the global `CURRENT_DOCUMENT` compat shim - the global only gets
     // updated by `do_file_new`/`open_document_at_path`/a prior save, NOT by
@@ -4041,6 +4041,21 @@ fn save_document_to(path: std::path::PathBuf) {
     // metadata source.
     let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
     let format = file_format_for(&path);
+    // Shared with File > Open's background import (`open_document_at_path`'s
+    // own doc comment) and Batch/Split Convert - one progress dialog and one
+    // `PENDING_*` hand-off slot per kind of background op, all serialised
+    // through this single guard, per `is_import_running`'s own doc comment.
+    if dialogs::pdf_progress::is_import_running() {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                Some(hwnd),
+                PCWSTR(to_wide("Another file is still opening or saving. Please wait for it to finish before saving.").as_ptr()),
+                PCWSTR(to_wide("Save File").as_ptr()),
+                windows::Win32::UI::WindowsAndMessaging::MB_OK,
+            );
+        }
+        return;
+    }
     let Some((mut doc, image_data)) = with_active_editor(|editor| editor.extract_document()) else {
         println!("[scanmaster-app] File > Save ignored - no active editor");
         return;
@@ -4068,90 +4083,41 @@ fn save_document_to(path: std::path::PathBuf) {
     // metadata_source`) that this merge step had simply never been
     // written, not intentionally deferred.
     merge_document_metadata(&mut doc, &metadata_source);
-    let bytes: Vec<u8> = match format {
-        FileFormat::PlainText => scanmaster_core::text::export_text(&doc).into_bytes(),
-        FileFormat::Rtf => scanmaster_core::rtf::export_rtf(&doc).into_bytes(),
-        FileFormat::Html => scanmaster_core::html::export_html(&doc).into_bytes(),
-        FileFormat::Markdown => scanmaster_core::markdown::export_markdown(&doc).into_bytes(),
-        FileFormat::Docx => match scanmaster_core::docx::write_docx(&doc) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Save failed to encode .docx: {e}");
-                return;
-            }
-        },
-        FileFormat::Epub => match scanmaster_core::epub::write_epub(&doc) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Save failed to encode .epub: {e}");
-                return;
-            }
-        },
-        FileFormat::Chm => {
-            println!("[scanmaster-app] File > Save failed: .chm export is not supported (import-only format)");
-            return;
-        }
-        FileFormat::Odt => match pandoc::export_odt_via_pandoc(&doc) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Save failed to encode .odt: {e}");
-                return;
-            }
-        },
-        FileFormat::Doc => {
-            println!("[scanmaster-app] File > Save failed: .doc export is not supported (import-only format)");
-            return;
-        }
-        FileFormat::Pdf => match scanmaster_core::pdf::export_pdf(&doc) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Save failed to encode .pdf: {e}");
-                return;
-            }
-        },
-        FileFormat::Smdx => match scanmaster_core::smdx::write_smdx(&doc) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                println!("[scanmaster-app] File > Save failed to encode .smdx: {e}");
-                return;
-            }
-        }
-        FileFormat::Zip => {
-            println!("[scanmaster-app] File > Save failed: .zip export is not supported (import-only format)");
-            return;
-        }
-    };
-    let byte_count = bytes.len();
-    match std::fs::write(&path, &bytes) {
-        Ok(()) => {
-            println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
-            CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
-            CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
-            // Multi-tab Stage 3: also update the ACTIVE tab's own fields -
-            // see `do_file_save`'s doc comment for why the global alone
-            // isn't enough once Close Tab/Exit can save several different
-            // tabs in one operation.
-            with_active_tab_mut(|t| {
-                t.document = Some(doc);
-                t.file_path = Some(path.clone());
-                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                    t.tab_label = name.to_string();
+
+    // Real freeze fixed here (see `WM_APP_SAVE_DONE`'s own doc comment for
+    // the measured PDF-specific numbers that made this necessary): encode
+    // and write on a background thread, same delayed/indeterminate progress
+    // dialog `open_document_at_path` already uses, so nothing about saving
+    // a large document can block the UI thread the way it used to.
+    let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+    let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog_delayed(hwnd, "Saving File", &label, "Saving", 400);
+    let _ = cancel_flag; // no chunked checkpoint to cancel mid-encode; Cancel is disabled in indeterminate mode.
+    let progress_hwnd_raw = dialogs::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    let hwnd_raw = hwnd.0 as usize;
+    let path_for_thread = path.clone();
+    std::thread::spawn(move || {
+        let result = encode_document_bytes(&doc, format).and_then(|bytes| {
+            let byte_count = bytes.len();
+            std::fs::write(&path_for_thread, &bytes)
+                .map(|()| byte_count)
+                .map_err(|e| format!("failed to write {}: {e}", path_for_thread.display()))
+        });
+        match result {
+            Ok(byte_count) => {
+                *PENDING_SAVE_DONE.lock().unwrap() = Some((doc, path_for_thread, byte_count));
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(HWND(hwnd_raw as *mut _)), WM_APP_SAVE_DONE, WPARAM(0), LPARAM(0),
+                    );
                 }
-            });
-            refresh_active_tab_strip_label();
-            // Real fix, found in the same sweep as confirm_discard_unsaved_changes:
-            // is_dirty()/clear_dirty() were correctly maintained on every
-            // mutating call but clear_dirty() was never actually called
-            // anywhere, including here - meaning a successful save never
-            // actually cleared the dirty flag, so the new unsaved-changes
-            // prompt would incorrectly keep firing even right after saving.
-            with_active_editor(|editor| editor.mark_clean());
-            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
-                add_recent_file(main_hwnd, &path);
+                dialogs::pdf_progress::report_finished(progress_hwnd_raw, dialogs::pdf_progress::FinishOutcome::Success);
+            }
+            Err(e) => {
+                println!("[scanmaster-app] File > Save failed: {e}");
+                dialogs::pdf_progress::report_finished(progress_hwnd_raw, dialogs::pdf_progress::FinishOutcome::Failed(e));
             }
         }
-        Err(e) => println!("[scanmaster-app] File > Save failed to write {}: {e}", path.display()),
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -4499,6 +4465,32 @@ const WM_APP_QT_EDITOR_EVENT: u32 = 0x800A;
 /// Posted after a document is loaded into a tab; queued behind the load's own
 /// change events, so it runs last and can leave the new tab marked clean.
 const WM_APP_QT_LOAD_DONE: u32 = 0x800B;
+/// Document/path/byte-count queued by `save_document_to`'s background
+/// encode+write thread, to run the post-save bookkeeping (adopt as
+/// `CURRENT_DOCUMENT`, update the active tab, clear the dirty flag, recent
+/// files) on the UI thread once `WM_APP_SAVE_DONE` arrives - same
+/// `Mutex`-backed-`static` cross-thread hand-off pattern as
+/// `PENDING_PDF_IMPORT` above, for the identical reason.
+static PENDING_SAVE_DONE: std::sync::Mutex<Option<(scanmaster_core::Document, std::path::PathBuf, usize)>> =
+    std::sync::Mutex::new(None);
+/// Real freeze fixed here (found live while auditing every format's import/
+/// export path): `save_document_to` used to encode AND write the file
+/// synchronously on the UI thread, with zero progress feedback - the same
+/// class of bug `open_document_at_path`'s own doc comment already documents
+/// fixing for File > Open. Measured concretely for `.pdf` specifically
+/// (`pdf::export_pdf`, backed by the third-party `printpdf` crate's HTML
+/// layout engine): 1,000 blocks took 0.6s, 5,000 took 2.4s, 20,000 took
+/// 11.3s, 50,000 took 44.2s (clearly super-linear, not just slow) and
+/// 100,000 blocks did not finish in 3 minutes - a document that size is
+/// entirely plausible (a large real book easily has tens of thousands of
+/// blocks; the 725,000-entry Collins dictionary used throughout this app's
+/// CHM/EPUB stability work has 153,841). Every other format's export stayed
+/// fast even at that dictionary's extreme scale (html 834ms, rtf 478ms,
+/// docx 2.2s, epub 1.5s, smdx 1.4s) - PDF's own third-party layout engine is
+/// the one genuinely unscalable case, not something this codebase's own
+/// logic can fix, but ALL formats now go through this same background path
+/// so none of them can freeze the UI regardless of document size.
+const WM_APP_SAVE_DONE: u32 = 0x800C;
 
 /// A large document being built on the Qt shim's worker thread. While it runs the
 /// frame is disabled (so nothing can edit, save or close the still-empty editor)
@@ -8102,6 +8094,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // (e.g. "Audio export complete." / "Audio export failed: ...").
                 if let Some((text, title)) = PENDING_MESSAGE_BOX.lock().unwrap().take() {
                     let _ = show_message_box(hwnd, &text, &title);
+                }
+                LRESULT(0)
+            }
+            WM_APP_SAVE_DONE => {
+                // Runs the exact post-save bookkeeping `save_document_to` used
+                // to do inline right after `std::fs::write` - see
+                // `PENDING_SAVE_DONE`'s own doc comment for why encoding and
+                // writing now happen on a background thread instead.
+                if let Some((doc, path, byte_count)) = PENDING_SAVE_DONE.lock().unwrap().take() {
+                    println!("[scanmaster-app] File > Save -> wrote {byte_count} bytes to {}", path.display());
+                    CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc.clone()));
+                    CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+                    with_active_tab_mut(|t| {
+                        t.document = Some(doc);
+                        t.file_path = Some(path.clone());
+                        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                            t.tab_label = name.to_string();
+                        }
+                    });
+                    refresh_active_tab_strip_label();
+                    with_active_editor(|editor| editor.mark_clean());
+                    add_recent_file(hwnd, &path);
                 }
                 LRESULT(0)
             }

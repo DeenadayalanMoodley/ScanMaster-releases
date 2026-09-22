@@ -56,7 +56,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         BlockType::Quote => {
             out.push_str("> ");
-            append_inline(out, &b.runs);
+            out.push_str(&rendered_inline_escaped(&b.runs));
             out.push('\n');
             out.push('\n');
         }
@@ -72,7 +72,7 @@ fn append_block(out: &mut String, b: &Block) {
             let bullet = if b.is_ordered { "1." } else { "-" };
             out.push_str(bullet);
             out.push(' ');
-            append_inline(out, &b.runs);
+            out.push_str(&rendered_inline_escaped(&b.runs));
             out.push('\n');
         }
         BlockType::Break => {
@@ -83,11 +83,65 @@ fn append_block(out: &mut String, b: &Block) {
             append_table(out, b);
         }
         _ => {
-            append_inline(out, &b.runs);
+            out.push_str(&rendered_inline_escaped(&b.runs));
             out.push('\n');
             out.push('\n');
         }
     }
+}
+
+/// Renders `runs` via `append_inline`, then escapes leading markdown block
+/// syntax on the resulting line - see `escape_leading_syntax`'s own doc
+/// comment for the real bug this fixes.
+fn rendered_inline_escaped(runs: &[Run]) -> String {
+    let mut line = String::new();
+    append_inline(&mut line, runs);
+    escape_leading_syntax(&line).into_owned()
+}
+
+/// Escapes markdown block-syntax characters at the very START of a rendered
+/// line so literal text (e.g. a dictionary entry beginning "1. obsolete
+/// form of...", or "- see also...") round-trips as one plain block instead
+/// of being silently reparsed as an ATX heading / list item / blockquote /
+/// thematic break on import. Real bug found live: exporting the 725,000-
+/// entry Collins dictionary (`.epub`) to Markdown and reading it back
+/// turned 153,841 blocks into 1,291,775 and dropped 25% of the text - most
+/// definitions happen to start with a number, dash, or `>`/`#`, none of it
+/// escaped. `*`/`_`/backtick/backslash are already escaped everywhere by
+/// `append_inline`'s blanket per-character replace, which incidentally also
+/// defuses the `***`/`___`/`` ``` `` thematic-break and fence forms - only
+/// the characters that are exclusively special at line-start are handled
+/// here. Applied to Quote/List content too, not just plain paragraphs:
+/// CommonMark parses blockquote and list-item content recursively as more
+/// block-level markdown, so the same "1. " or "# " at the start of THEIR
+/// text would misparse one level deeper, just less visibly.
+///
+/// Deliberate, flagged simplification: a paragraph whose text is exactly
+/// `===`/`---` immediately after another paragraph (setext heading syntax)
+/// is not covered - that depends on the NEXT block, not this one's own
+/// leading character, and is a narrower, not-yet-seen case.
+fn escape_leading_syntax(text: &str) -> std::borrow::Cow<'_, str> {
+    let Some(&first) = text.as_bytes().first() else {
+        return std::borrow::Cow::Borrowed(text);
+    };
+    if matches!(first, b'#' | b'-' | b'+' | b'>') {
+        return std::borrow::Cow::Owned(format!("\\{text}"));
+    }
+    if first.is_ascii_digit() {
+        let digits_end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+        // Ordered-list marker: 1-9 digits, then '.' or ')', then whitespace or end of line.
+        if (1..=9).contains(&digits_end) {
+            let rest = &text[digits_end..];
+            let mut chars = rest.chars();
+            if let Some(marker @ ('.' | ')')) = chars.next() {
+                let after = chars.as_str();
+                if after.is_empty() || after.starts_with([' ', '\t']) {
+                    return std::borrow::Cow::Owned(format!("{}\\{marker}{after}", &text[..digits_end]));
+                }
+            }
+        }
+    }
+    std::borrow::Cow::Borrowed(text)
 }
 
 fn append_inline(out: &mut String, runs: &[Run]) {
@@ -196,6 +250,47 @@ mod tests {
         };
         let md = export_markdown(&doc);
         assert_eq!(md, "## Title\n\nBody text.\n\n");
+    }
+
+    /// Real bug regression: paragraph text beginning with a markdown block
+    /// marker (`#`, `-`, `+`, `>`, or an ordered-list-looking `1. `/`1) `)
+    /// must round-trip as one plain paragraph - found live exporting a
+    /// 725,000-entry dictionary to Markdown, where the vast majority of
+    /// entries begin with a number or dash: 153,841 blocks became
+    /// 1,291,775 and 25% of the text vanished (consumed as list-marker
+    /// syntax) before this fix.
+    #[test]
+    fn paragraphs_starting_with_markdown_syntax_round_trip_as_one_block() {
+        let cases = [
+            "1. obsolete form of run",
+            "42) see also entry below",
+            "- a dash-prefixed definition",
+            "+ a plus-prefixed definition",
+            "# not actually a heading",
+            "> not actually a quote",
+            "9 a bare number, no marker, needs no escaping",
+            "1.2.3 a version-looking string, no trailing space after the first period",
+        ];
+        for text in cases {
+            let doc = Document {
+                pages: vec![Page {
+                    blocks: vec![Block {
+                        block_kind: BlockType::Paragraph,
+                        runs: vec![Run { text: text.to_string(), ..Default::default() }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let md = export_markdown(&doc);
+            let reimported = import_markdown(&md, "Test");
+            let got_blocks = &reimported.pages[0].blocks;
+            assert_eq!(got_blocks.len(), 1, "{text:?} exported as {md:?} became {} blocks on reimport", got_blocks.len());
+            assert_eq!(got_blocks[0].block_kind, BlockType::Paragraph, "{text:?} exported as {md:?} reimported as {:?}", got_blocks[0].block_kind);
+            let got_text: String = got_blocks[0].runs.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(got_text, text, "{text:?} exported as {md:?} lost/changed text on reimport");
+        }
     }
 
     #[test]
