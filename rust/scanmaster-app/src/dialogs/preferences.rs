@@ -205,6 +205,29 @@ const CATEGORIES: &[&str] = &[
     "Keyboard", "Autocorrect", "AI", "Advanced",
 ];
 
+/// Real freeze fixed here (found while auditing the AI options for
+/// stability): `PREF_ID_AI_REFRESH`'s handler used to call
+/// `provider.list_models(&cfg)` - a real HTTP request, up to the 120s
+/// `ureq` timeout - directly on the dialog's own message-pump thread, which
+/// is this app's ONE UI thread. A slow or unresponsive AI endpoint froze
+/// the entire application, not just this dialog, with no way to cancel -
+/// the exact class of bug already fixed for File > Open/Save elsewhere in
+/// this codebase. Backgrounded with the same `thread::spawn` +
+/// `Mutex`-backed `PENDING_*` + `PostMessageW` pattern `plugin_manager.rs`
+/// already uses for its own network-backed refresh.
+const PREF_WM_AI_MODELS_LOADED: u32 = 0x8030;
+static PENDING_AI_MODELS: std::sync::Mutex<Option<Result<Vec<String>, String>>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// Guards against a second Refresh click starting a second background
+    /// fetch while one is already in flight (their results would race for
+    /// the same `PENDING_AI_MODELS` slot).
+    static AI_REFRESH_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The model text the user had typed at the moment Refresh was clicked,
+    /// carried across to `PREF_WM_AI_MODELS_LOADED` so the "keep what the
+    /// user typed" behavior below survives the background hop.
+    static AI_REFRESH_TYPED_MODEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
@@ -877,6 +900,9 @@ unsafe extern "system" fn preferences_wndproc(
                     repopulate_ocr_lang_combo(hwnd, PREF_ID_SCAN_OCR_LANG, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_SCAN_OCR_ENGINE));
                 }
                 PREF_ID_AI_REFRESH => {
+                    if AI_REFRESH_RUNNING.with(std::cell::Cell::get) {
+                        return LRESULT(0); // already in flight - see PENDING_AI_MODELS' own doc comment
+                    }
                     let provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
                     let api_key = get_text(hwnd, PREF_ID_AI_API_KEY);
                     let model = get_text(hwnd, PREF_ID_AI_MODEL);
@@ -894,41 +920,79 @@ unsafe extern "system" fn preferences_wndproc(
                     } else {
                         None
                     };
-                    if let Some(provider) = crate::ai_providers::get(&provider_key) {
-                        let cfg = scanmaster_core::ai::AiProviderConfig { api_key: if api_key.is_empty() { None } else { Some(api_key) }, base_url, model: model.clone() };
-                        match provider.list_models(&cfg) {
-                            Ok(models) => {
-                                unsafe {
-                                    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT};
-                                    if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_MODEL) {
-                                        // Reset first - `populate_combo` only
-                                        // appends, and this handler can run
-                                        // more than once per dialog session,
-                                        // which would otherwise duplicate
-                                        // every entry on a second click.
-                                        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
-                                        populate_combo(combo, &models.iter().map(|m| m.as_str()).collect::<Vec<_>>());
-                                    }
-                                }
-                                // Keep whatever the user already had typed
-                                // if non-empty (matches the C# dialog's own
-                                // `keepText` behavior); otherwise default to
-                                // the first fetched model so the field
-                                // isn't left blank after a successful fetch.
-                                if model.trim().is_empty() {
-                                    if let Some(first) = models.first() {
-                                        set_text(hwnd, PREF_ID_AI_MODEL, first);
-                                    }
-                                } else {
-                                    set_text(hwnd, PREF_ID_AI_MODEL, &model);
-                                }
-                                let _ = crate::show_message_box(hwnd, &format!("Loaded {} model(s).", models.len()), "Refresh Models");
+                    if crate::ai_providers::get(&provider_key).is_some() {
+                        AI_REFRESH_RUNNING.with(|c| c.set(true));
+                        AI_REFRESH_TYPED_MODEL.with(|c| *c.borrow_mut() = model.clone());
+                        unsafe {
+                            if let Ok(btn) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PREF_ID_AI_REFRESH) {
+                                let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, false);
                             }
-                            Err(e) => { let _ = crate::show_message_box(hwnd, &format!("Error: {e}"), "Refresh Models"); }
                         }
+                        set_text(hwnd, PREF_ID_AI_MODEL, "Loading models…");
+                        let hwnd_raw = hwnd.0 as usize;
+                        let cfg = scanmaster_core::ai::AiProviderConfig { api_key: if api_key.is_empty() { None } else { Some(api_key) }, base_url, model };
+                        // `Box<dyn AiProvider>` isn't `Send` (the trait has no
+                        // such bound), so the provider is re-resolved from its
+                        // key INSIDE the thread instead of moving the box
+                        // across - cheap, `ai_providers::get` just constructs
+                        // a small stateless struct.
+                        std::thread::spawn(move || {
+                            let result = match crate::ai_providers::get(&provider_key) {
+                                Some(provider) => provider.list_models(&cfg),
+                                None => Err(format!("Unknown AI provider '{provider_key}'.")),
+                            };
+                            *PENDING_AI_MODELS.lock().unwrap() = Some(result);
+                            unsafe {
+                                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                    Some(HWND(hwnd_raw as *mut _)), PREF_WM_AI_MODELS_LOADED, WPARAM(0), LPARAM(0),
+                                );
+                            }
+                        });
                     }
                 }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        PREF_WM_AI_MODELS_LOADED => {
+            AI_REFRESH_RUNNING.with(|c| c.set(false));
+            unsafe {
+                if let Ok(btn) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PREF_ID_AI_REFRESH) {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, true);
+                }
+            }
+            let model = AI_REFRESH_TYPED_MODEL.with(|c| c.borrow().clone());
+            match PENDING_AI_MODELS.lock().unwrap().take() {
+                Some(Ok(models)) => {
+                    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT};
+                    unsafe {
+                        if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_MODEL) {
+                            // Reset first - `populate_combo` only appends, and
+                            // this handler can run more than once per dialog
+                            // session, which would otherwise duplicate every
+                            // entry on a second click.
+                            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+                            populate_combo(combo, &models.iter().map(|m| m.as_str()).collect::<Vec<_>>());
+                        }
+                    }
+                    // Keep whatever the user already had typed if non-empty
+                    // (matches the C# dialog's own `keepText` behavior);
+                    // otherwise default to the first fetched model so the
+                    // field isn't left blank after a successful fetch.
+                    if model.trim().is_empty() {
+                        if let Some(first) = models.first() {
+                            set_text(hwnd, PREF_ID_AI_MODEL, first);
+                        }
+                    } else {
+                        set_text(hwnd, PREF_ID_AI_MODEL, &model);
+                    }
+                    let _ = crate::show_message_box(hwnd, &format!("Loaded {} model(s).", models.len()), "Refresh Models");
+                }
+                Some(Err(e)) => {
+                    set_text(hwnd, PREF_ID_AI_MODEL, &model);
+                    let _ = crate::show_message_box(hwnd, &format!("Error: {e}"), "Refresh Models");
+                }
+                None => {}
             }
             LRESULT(0)
         }
