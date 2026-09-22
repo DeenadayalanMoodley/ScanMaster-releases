@@ -167,19 +167,53 @@ fn build_document(chm_path: &Path, temp_dir: &Path, title: &str) -> Result<Docum
         None => fallback_html_list(temp_dir),
     };
 
-    let mut file_to_page_index: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
-    let mut pages: Vec<Page> = Vec::new();
-
+    // Only the first toc_entries occurrence of each file path becomes a page -
+    // collect that ordered, deduplicated list first so the actual bottleneck
+    // (parsing potentially thousands of independent HTML files) can run in
+    // parallel below with no ordering dependency between files.
+    let mut unique_files: Vec<&str> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for e in &toc_entries {
         if e.file_path.is_empty() {
             continue;
         }
-        let key = e.file_path.to_lowercase();
-        if file_to_page_index.contains_key(&key) {
-            continue;
+        if seen.insert(e.file_path.to_lowercase()) {
+            unique_files.push(&e.file_path);
         }
+    }
 
-        let page_blocks = import_html_page(&e.file_path, &title);
+    // Real perf fix (found live: PyWin32.chm, 4,219 unique pages, took ~145s
+    // one file at a time on this single background thread - most of it idle
+    // CPU-wise, waiting on disk reads one at a time). Each file's read+parse
+    // is fully independent, so a bounded worker pool processes them in
+    // parallel - same `thread::scope` + atomic work-stealing index pattern
+    // `audio_export_runner::render_chapters_parallel` already uses in this
+    // codebase for its own embarrassingly-parallel per-item work.
+    let degree = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(unique_files.len().max(1));
+    let next_index = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<Vec<Block>>>> =
+        (0..unique_files.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..degree {
+            scope.spawn(|| loop {
+                let i = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= unique_files.len() {
+                    break;
+                }
+                let blocks = import_html_page(unique_files[i], &title);
+                *results[i].lock().unwrap() = Some(blocks);
+            });
+        }
+    });
+
+    let mut file_to_page_index: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+    let mut pages: Vec<Page> = Vec::new();
+
+    for (i, file_path) in unique_files.iter().enumerate() {
+        let page_blocks = results[i].lock().unwrap().take().unwrap_or_default();
         if page_blocks.is_empty() {
             continue;
         }
@@ -190,7 +224,7 @@ fn build_document(chm_path: &Path, temp_dir: &Path, title: &str) -> Result<Docum
 
         let page_index = pages.len() as i32;
         pages.push(Page { number: pages.len() as i32 + 1, blocks: page_blocks, ..Default::default() });
-        file_to_page_index.insert(key, page_index);
+        file_to_page_index.insert(file_path.to_lowercase(), page_index);
     }
 
     if pages.is_empty() {
@@ -587,6 +621,49 @@ mod tests {
             elapsed < std::time::Duration::from_secs(2),
             "parse_hhc took {elapsed:?} for {N} entries - looks quadratic again"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real bug regression: the per-page HTML parse loop was parallelized
+    /// (thread::scope + a work-stealing index) for speed, which must not
+    /// disturb page order or the "first occurrence wins" dedup semantics -
+    /// both are user-visible (reading/TOC order, which page a repeated TOC
+    /// entry points to).
+    #[test]
+    fn build_document_keeps_page_order_and_dedup_under_parallel_import() {
+        let dir = temp_test_dir("order");
+        const N: usize = 40;
+        let mut hhc = String::from("<UL>\n");
+        for i in 0..N {
+            std::fs::write(dir.join(format!("p{i}.htm")), format!("<html><body><p>Page {i} body</p></body></html>")).unwrap();
+            hhc.push_str(&format!(
+                "<LI> <OBJECT type=\"text/sitemap\">\n<param name=\"Name\" value=\"Page {i}\">\n<param name=\"Local\" value=\"p{i}.htm\">\n</OBJECT>\n"
+            ));
+            if i == 5 {
+                // A repeated reference to an already-seen file (real CHMs do this -
+                // e.g. an index page also listed under a topic) must map to the SAME
+                // page, not create a second one or disturb page 5's position.
+                hhc.push_str(
+                    "<LI> <OBJECT type=\"text/sitemap\">\n<param name=\"Name\" value=\"Page 5 again\">\n<param name=\"Local\" value=\"p5.htm\">\n</OBJECT>\n",
+                );
+            }
+        }
+        hhc.push_str("</UL>\n");
+        std::fs::write(dir.join("toc.hhc"), &hhc).unwrap();
+
+        let doc = build_document(Path::new("Fake.chm"), &dir, "").expect("build_document");
+        assert_eq!(doc.pages.len(), N, "one page per unique file, duplicate reference must not add a page");
+        for (i, page) in doc.pages.iter().enumerate() {
+            let text: String = page.blocks.iter().flat_map(|b| b.runs.iter()).map(|r| r.text.as_str()).collect();
+            assert!(text.contains(&format!("Page {i} body")), "page {i} has wrong content: {text:?}");
+        }
+
+        // The repeated TOC entry for p5.htm must resolve to the SAME page as the
+        // original "Page 5" entry, not a separate/duplicate one.
+        let toc = doc.table_of_contents.expect("toc");
+        let page5_entries: Vec<i32> = toc.iter().filter(|e| e.title.starts_with("Page 5")).map(|e| e.page_index).collect();
+        assert_eq!(page5_entries, vec![5, 5], "both 'Page 5' TOC entries must point at the same page index");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
