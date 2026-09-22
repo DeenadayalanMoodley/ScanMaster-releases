@@ -160,9 +160,10 @@ fn build_document(chm_path: &Path, temp_dir: &Path, title: &str) -> Result<Docum
         title.to_string()
     };
 
+    let file_index = build_filename_index(temp_dir);
     let hhc_file = find_hhc_file(temp_dir);
     let toc_entries = match &hhc_file {
-        Some(hhc) => parse_hhc(hhc, temp_dir),
+        Some(hhc) => parse_hhc(hhc, temp_dir, &file_index),
         None => fallback_html_list(temp_dir),
     };
 
@@ -239,7 +240,7 @@ fn find_hhc_file(temp_dir: &Path) -> Option<PathBuf> {
 // original's own forward character-scan rather than any XML parser.
 // ---------------------------------------------------------------------------
 
-fn parse_hhc(hhc_path: &Path, temp_dir: &Path) -> Vec<TocPageEntry> {
+fn parse_hhc(hhc_path: &Path, temp_dir: &Path, file_index: &std::collections::HashMap<String, String>) -> Vec<TocPageEntry> {
     let Ok(bytes) = std::fs::read(hhc_path) else { return Vec::new() };
     let content = String::from_utf8_lossy(&bytes);
     let chars: Vec<char> = content.chars().collect();
@@ -266,14 +267,13 @@ fn parse_hhc(hhc_path: &Path, temp_dir: &Path) -> Vec<TocPageEntry> {
             continue;
         }
         if tag.starts_with("OBJECT") {
-            let rest: String = chars[next..].iter().collect();
-            if let Some(close_rel) = find_ci(&rest, "</object>") {
-                let close_tag = next + close_rel;
-                let block: String = chars[next..(close_tag + "</object>".len())].iter().collect();
-                if let Some(entry) = parse_object_block(&block, depth, temp_dir) {
+            const CLOSE: &str = "</object>";
+            if let Some(close_tag) = find_ci_chars(&chars, next, CLOSE) {
+                let block: String = chars[next..(close_tag + CLOSE.len())].iter().collect();
+                if let Some(entry) = parse_object_block(&block, depth, temp_dir, file_index) {
                     result.push(entry);
                 }
-                pos = close_tag + "</object>".len();
+                pos = close_tag + CLOSE.len();
                 continue;
             } else {
                 pos = next + 1;
@@ -292,14 +292,42 @@ fn find_char(chars: &[char], from: usize, needle: char) -> Option<usize> {
 fn find_any(chars: &[char], from: usize, needles: &[char]) -> Option<usize> {
     chars[from..].iter().position(|c| needles.contains(c)).map(|i| i + from)
 }
-fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
-    haystack.to_lowercase().find(&needle.to_lowercase())
+/// Case-insensitive (ASCII) search for `needle` in `chars` starting at `from`.
+///
+/// Real bug fixed here (found live: a 1.2 MB real-world `.hhc` with ~7,000
+/// `<OBJECT>` entries pegged one CPU core at ~100% for 8+ minutes and never
+/// finished): the previous approach, `chars[next..].iter().collect::<String>()`
+/// then `.to_lowercase().find(...)`, allocated and lowercased the ENTIRE REST
+/// OF THE FILE on every single `<OBJECT>` tag, regardless of how close its
+/// matching `</object>` actually was - O(entries x remaining-file-size), i.e.
+/// quadratic in file size. This scans forward directly over the existing
+/// `chars` slice with no allocation, so the whole parse is linear again.
+fn find_ci_chars(chars: &[char], from: usize, needle: &str) -> Option<usize> {
+    let needle_lower: Vec<char> = needle.chars().map(|c| c.to_ascii_lowercase()).collect();
+    if needle_lower.is_empty() || from >= chars.len() {
+        return None;
+    }
+    let last_start = chars.len().checked_sub(needle_lower.len())?;
+    'outer: for start in from..=last_start {
+        for (i, &nc) in needle_lower.iter().enumerate() {
+            if chars[start + i].to_ascii_lowercase() != nc {
+                continue 'outer;
+            }
+        }
+        return Some(start);
+    }
+    None
 }
 
 /// Extracts `<param name="..." value="...">` pairs from one `<object>...
 /// </object>` block via plain substring scanning (no `regex` dependency
 /// needed for this narrow, very regular shape).
-fn parse_object_block(block: &str, depth: i32, temp_dir: &Path) -> Option<TocPageEntry> {
+fn parse_object_block(
+    block: &str,
+    depth: i32,
+    temp_dir: &Path,
+    file_index: &std::collections::HashMap<String, String>,
+) -> Option<TocPageEntry> {
     let mut name: Option<String> = None;
     let mut local: Option<String> = None;
 
@@ -332,7 +360,7 @@ fn parse_object_block(block: &str, depth: i32, temp_dir: &Path) -> Option<TocPag
         None => (local.as_str(), None),
     };
 
-    let full_path = resolve_html_path(file_ref, temp_dir);
+    let full_path = resolve_html_path(file_ref, temp_dir, file_index);
 
     Some(TocPageEntry {
         title: name,
@@ -361,10 +389,21 @@ fn extract_attr(tag_text: &str, attr_name: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-fn resolve_html_path(href: &str, temp_dir: &Path) -> Option<String> {
+/// Real bug fixed here (found live: PyWin32.chm's `.hhc` gives every single
+/// entry's `Local` value in the standard ms-its form
+/// `mk:@MSITStore:PyWin32.chm::/PyWin32.html`, not a plain relative path).
+/// Without stripping the scheme, the direct join+canonicalize below always
+/// failed, so EVERY entry (4,255 of them) fell through to the filename-only
+/// fallback - which, before the `file_index` fix just below, re-walked the
+/// entire extraction tree (6,795 files) per entry: confirmed live at 471s
+/// just to resolve paths for one CHM. Stripping the scheme up to the last
+/// "::" (the archive-internal path always follows it) restores the fast,
+/// non-recursive direct path for the common case.
+fn resolve_html_path(href: &str, temp_dir: &Path, file_index: &std::collections::HashMap<String, String>) -> Option<String> {
     if href.is_empty() {
         return None;
     }
+    let href = href.rsplit_once("::").map(|(_, after)| after).unwrap_or(href);
     let rel = href.replace('/', "\\").trim_start_matches('\\').to_string();
 
     let direct = temp_dir.join(&rel);
@@ -376,24 +415,34 @@ fn resolve_html_path(href: &str, temp_dir: &Path) -> Option<String> {
         }
     }
 
-    // Search by filename only (some CHMs use absolute paths in hrefs).
+    // Search by filename only (some CHMs use absolute or MSITStore-style hrefs
+    // whose implied relative path doesn't match the real extracted layout).
     let file_name = Path::new(&rel).file_name()?.to_str()?.to_string();
-    find_file_by_name(temp_dir, &file_name)
+    file_index.get(&file_name.to_lowercase()).cloned()
 }
 
-fn find_file_by_name(dir: &Path, file_name: &str) -> Option<String> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_file_by_name(&path, file_name) {
-                return Some(found);
+/// One-time index of every extracted file's lowercase filename -> full path,
+/// built once per import. Defense in depth alongside the scheme-prefix fix
+/// above: even if some other CHM's hrefs still miss the direct path for many
+/// entries, `resolve_html_path`'s fallback lookup stays O(1) per entry
+/// instead of re-walking the whole extraction tree (which is what actually
+/// made PyWin32.chm's import take 8 minutes - see that function's own doc
+/// comment).
+fn build_filename_index(temp_dir: &Path) -> std::collections::HashMap<String, String> {
+    let mut index = std::collections::HashMap::new();
+    fn walk(dir: &Path, index: &mut std::collections::HashMap<String, String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, index);
+            } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                index.entry(name.to_lowercase()).or_insert_with(|| path.to_string_lossy().to_string());
             }
-        } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(file_name)) {
-            return Some(path.to_string_lossy().to_string());
         }
     }
-    None
+    walk(temp_dir, &mut index);
+    index
 }
 
 // ---------------------------------------------------------------------------
@@ -509,6 +558,39 @@ mod tests {
         dir
     }
 
+    /// Real bug regression: a large `.hhc` with many `<OBJECT>` entries used
+    /// to take O(entries x file-size) because each entry's search for its
+    /// closing tag re-scanned (and reallocated/lowercased) the rest of the
+    /// file. 6,000 entries in a ~1 MB file used to peg a CPU core for
+    /// minutes; this must now finish well under a second.
+    #[test]
+    fn parse_hhc_stays_linear_on_many_entries() {
+        let dir = temp_test_dir("perf");
+        let mut hhc = String::from("<UL>\n");
+        const N: usize = 6000;
+        for i in 0..N {
+            hhc.push_str(&format!(
+                "<LI> <OBJECT type=\"text/sitemap\">\n<param name=\"Name\" value=\"Page {i}\">\n<param name=\"Local\" value=\"p{i}.htm\">\n</OBJECT>\n"
+            ));
+        }
+        hhc.push_str("</UL>\n");
+        let hhc_path = dir.join("toc.hhc");
+        std::fs::write(&hhc_path, &hhc).unwrap();
+
+        let index = build_filename_index(&dir);
+        let start = std::time::Instant::now();
+        let entries = parse_hhc(&hhc_path, &dir, &index);
+        let elapsed = start.elapsed();
+
+        assert_eq!(entries.len(), N);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "parse_hhc took {elapsed:?} for {N} entries - looks quadratic again"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn extract_attr_reads_quoted_value_case_insensitively() {
         let tag = r#"<param name="Local" value="chapter1.htm#s1">"#;
@@ -542,7 +624,8 @@ mod tests {
         let hhc_path = dir.join("toc.hhc");
         std::fs::write(&hhc_path, hhc).unwrap();
 
-        let entries = parse_hhc(&hhc_path, &dir);
+        let index = build_filename_index(&dir);
+        let entries = parse_hhc(&hhc_path, &dir, &index);
         assert_eq!(entries.len(), 3);
 
         assert_eq!(entries[0].title, "Chapter 1");
@@ -593,17 +676,24 @@ mod tests {
         let dir = temp_test_dir("resolve");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub").join("page.htm"), "content").unwrap();
+        let index = build_filename_index(&dir);
 
         // Direct relative path.
-        let direct = resolve_html_path("sub/page.htm", &dir).expect("direct resolve");
+        let direct = resolve_html_path("sub/page.htm", &dir, &index).expect("direct resolve");
         assert!(direct.ends_with("page.htm"));
 
         // Filename-only fallback (e.g. an absolute-looking href in the CHM).
-        let by_name = resolve_html_path("/some/other/page.htm", &dir).expect("filename fallback");
+        let by_name = resolve_html_path("/some/other/page.htm", &dir, &index).expect("filename fallback");
         assert!(by_name.ends_with("page.htm"));
 
-        assert_eq!(resolve_html_path("", &dir), None);
-        assert_eq!(resolve_html_path("nonexistent.htm", &dir), None);
+        // ms-its/MSITStore-style href (real bug: PyWin32.chm's .hhc uses this
+        // form for every entry - the archive-internal path follows the last "::").
+        let msits = resolve_html_path("mk:@MSITStore:some.chm::/sub/page.htm", &dir, &index)
+            .expect("ms-its resolve");
+        assert!(msits.ends_with("page.htm"));
+
+        assert_eq!(resolve_html_path("", &dir, &index), None);
+        assert_eq!(resolve_html_path("nonexistent.htm", &dir, &index), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
