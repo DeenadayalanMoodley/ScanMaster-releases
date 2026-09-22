@@ -22,7 +22,45 @@ fn doc_with_blocks(n: usize) -> Document {
     Document { pages: vec![Page { number: 1, blocks, ..Default::default() }], ..Default::default() }
 }
 
+/// A richer per-entry shape (heading + multi-run definition with bold/italic),
+/// closer to a real dictionary/reference book than `doc_with_blocks`'s flat
+/// single-run paragraphs - two blocks per "entry".
+fn doc_with_rich_blocks(n_entries: usize) -> Document {
+    let mut blocks = Vec::with_capacity(n_entries * 2);
+    for i in 0..n_entries {
+        blocks.push(Block {
+            block_kind: BlockType::Heading,
+            level: 3,
+            runs: vec![Run { text: format!("word{i}"), bold: true, ..Default::default() }],
+            ..Default::default()
+        });
+        blocks.push(Block {
+            block_kind: BlockType::Paragraph,
+            runs: vec![
+                Run { text: "(n.) ".to_string(), italic: true, ..Default::default() },
+                Run { text: format!("a definition of word{i}, with "), ..Default::default() },
+                Run { text: "emphasis".to_string(), italic: true, ..Default::default() },
+                Run { text: " and cross-references to related terms.".to_string(), ..Default::default() },
+            ],
+            ..Default::default()
+        });
+    }
+    Document { pages: vec![Page { number: 1, blocks, ..Default::default() }], ..Default::default() }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("rich") {
+        for n in [2_500usize, 10_000, 20_000, 40_000] {
+            let doc = doc_with_rich_blocks(n);
+            let total_blocks = n * 2;
+            let t0 = Instant::now();
+            match scanmaster_core::pdf::export_pdf(&doc) {
+                Ok(bytes) => println!("{n:>7} entries ({total_blocks:>7} blocks): OK in {:?} ({} bytes)", t0.elapsed(), bytes.len()),
+                Err(e) => println!("{n:>7} entries ({total_blocks:>7} blocks): ERROR after {:?}: {e}", t0.elapsed()),
+            }
+        }
+        return;
+    }
     for n in [1_000usize, 5_000, 20_000, 50_000, 100_000] {
         let doc = doc_with_blocks(n);
         let t0 = Instant::now();

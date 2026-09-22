@@ -281,8 +281,47 @@ fn pdf_doc_string(bytes: &[u8]) -> String {
 
 const TWIPS_PER_MM: f32 = 56.6929;
 
+/// Real perf fix (found live: a 725,000-entry dictionary's 153,841 blocks
+/// pegged one CPU core for 8+ minutes and never finished; measured directly
+/// with synthetic documents of increasing size: 1,000 blocks 0.6s, 5,000
+/// 2.4s, 20,000 11.3s, 50,000 44.2s - clearly super-linear, not just slow).
+/// Root cause is inside `printpdf`'s own dependency `azul-layout`
+/// (`solver3::display_list::paginate_display_list_with_slicer_and_breaks`):
+/// its per-page slicing loop re-scans EVERY item in the whole document's
+/// display list for EVERY page, an O(pages x items) cost that grows
+/// quadratically with document size since page count itself grows with
+/// document size. That's third-party layout-engine internals, not
+/// something this crate can patch in place.
+///
+/// Fix: split the HTML into chunks bounded by block count and render each
+/// chunk with its own `xml_to_pdf_pages` call (so each call's own O(pages x
+/// items) cost stays bounded to one chunk's size), then merge the resulting
+/// pages/fonts/images into one `PdfDocument`. `SharedFontPool` (this
+/// crate's own documented mechanism for "many render calls, one font scan")
+/// keeps font loading/parsing from being redone per chunk. Chunk boundaries
+/// are only ever a document `Page` boundary (where a forced `break-before`
+/// already existed in the single-call version) or, for one very long
+/// `Page`, an arbitrary block-count split - the latter can introduce one
+/// extra, not strictly necessary, page break at the seam (a real, narrow,
+/// flagged simplification: a small amount of "wasted" whitespace at that
+/// exact point, never lost or reordered content) instead of the
+/// uninterrupted natural flow the single-call version would have used
+/// there.
+const MAX_BLOCKS_PER_PDF_CHUNK: usize = 4000;
+/// Real bug fixed here (found live, via the same 725,000-entry dictionary):
+/// bounding chunks by BLOCK count alone isn't enough - a real dictionary
+/// entry averages 26 separate styling `Run`s per block (one entry has
+/// 1,594), each of which becomes its own inline HTML element, so a
+/// "4,000-block" chunk of dictionary content was actually well over
+/// 100,000 elements' worth of layout work, ~20x heavier than the plain
+/// single-run synthetic text this constant was originally tuned against -
+/// explaining why the dictionary was still taking many minutes after the
+/// block-based chunking fix alone. A chunk now flushes at whichever of the
+/// block or run budget is hit first.
+const MAX_RUNS_PER_PDF_CHUNK: usize = 20_000;
+
 pub fn export_pdf(doc: &Document) -> Result<Vec<u8>, String> {
-    let (html, images) = build_html(doc);
+    let chunks = build_html_chunks(doc, MAX_BLOCKS_PER_PDF_CHUNK, MAX_RUNS_PER_PDF_CHUNK);
 
     let layout = &doc.page_layout;
     let mut page_w = layout.width as f32 / TWIPS_PER_MM;
@@ -302,9 +341,24 @@ pub fn export_pdf(doc: &Document) -> Result<Vec<u8>, String> {
     };
 
     let fonts = BTreeMap::new();
-    let mut warnings = Vec::new();
-    let mut pdf = PdfDocument::from_html(&html, &images, &fonts, &options, &mut warnings)
+    // Built once, shared (cheaply, via `Arc`) across every chunk's render call -
+    // avoids re-scanning system fonts and re-parsing font files per chunk.
+    let font_pool = printpdf::html::build_font_pool(&BTreeMap::new(), None);
+
+    let mut pdf = PdfDocument::new(&doc.metadata.title);
+    for (html, images) in &chunks {
+        let mut warnings = Vec::new();
+        let chunk_pdf = PdfDocument::from_html_with_cache(
+            html, images, &fonts, &options, &mut warnings, Some(font_pool.clone()),
+        )
         .map_err(|e| format!("failed to render PDF from HTML: {e}"))?;
+        pdf.pages.extend(chunk_pdf.pages);
+        pdf.resources.fonts.map.extend(chunk_pdf.resources.fonts.map);
+        pdf.resources.xobjects.map.extend(chunk_pdf.resources.xobjects.map);
+        pdf.resources.extgstates.map.extend(chunk_pdf.resources.extgstates.map);
+        pdf.resources.shadings.map.extend(chunk_pdf.resources.shadings.map);
+        pdf.resources.layers.map.extend(chunk_pdf.resources.layers.map);
+    }
 
     pdf.metadata.info.document_title = doc.metadata.title.clone();
     pdf.metadata.info.author = doc.metadata.author.clone();
@@ -315,10 +369,7 @@ pub fn export_pdf(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(pdf.save(&PdfSaveOptions::default(), &mut save_warnings))
 }
 
-fn build_html(doc: &Document) -> (String, BTreeMap<String, Base64OrRaw>) {
-    let mut images: BTreeMap<String, Base64OrRaw> = BTreeMap::new();
-    let mut out = String::new();
-
+fn push_html_head(out: &mut String) {
     out.push_str("<!DOCTYPE html>\n<html><head><style>\n");
     out.push_str("body{font-family:'Times New Roman',serif;font-size:12pt;}\n");
     out.push_str("h1{font-size:22pt;font-weight:bold;}\n");
@@ -335,6 +386,27 @@ fn build_html(doc: &Document) -> (String, BTreeMap<String, Base64OrRaw>) {
     out.push_str("img{max-width:100%;}\n");
     out.push_str(".pagebreak{break-before:always;height:0;}\n");
     out.push_str("</style></head><body>\n");
+}
+
+/// Builds one or more complete HTML documents, each holding at most
+/// `max_blocks_per_chunk` blocks - see `MAX_BLOCKS_PER_PDF_CHUNK`'s own doc
+/// comment for why. Forced page breaks between the document's own `Page`s
+/// are preserved exactly as the single-chunk version emitted them; a chunk
+/// boundary that falls INSIDE one `Page` (only possible when a single
+/// `Page` alone exceeds the budget) has no such marker, since a fresh chunk
+/// is already its own independent render call starting at a fresh page.
+fn build_html_chunks(
+    doc: &Document,
+    max_blocks_per_chunk: usize,
+    max_runs_per_chunk: usize,
+) -> Vec<(String, BTreeMap<String, Base64OrRaw>)> {
+    let mut chunks = Vec::new();
+    let mut images: BTreeMap<String, Base64OrRaw> = BTreeMap::new();
+    let mut out = String::new();
+    push_html_head(&mut out);
+    let mut blocks_in_chunk = 0usize;
+    let mut runs_in_chunk = 0usize;
+    let mut has_content = false;
 
     for (i, page) in doc.pages.iter().enumerate() {
         if i > 0 {
@@ -342,11 +414,43 @@ fn build_html(doc: &Document) -> (String, BTreeMap<String, Base64OrRaw>) {
         }
         for block in &page.blocks {
             append_block(&mut out, block, doc, &mut images);
+            blocks_in_chunk += 1;
+            runs_in_chunk += count_runs_recursive(block);
+            has_content = true;
+            if blocks_in_chunk >= max_blocks_per_chunk || runs_in_chunk >= max_runs_per_chunk {
+                out.push_str("</body></html>\n");
+                chunks.push((std::mem::take(&mut out), std::mem::take(&mut images)));
+                push_html_head(&mut out);
+                blocks_in_chunk = 0;
+                runs_in_chunk = 0;
+                has_content = false;
+            }
         }
     }
 
-    out.push_str("</body></html>\n");
-    (out, images)
+    if has_content || chunks.is_empty() {
+        out.push_str("</body></html>\n");
+        chunks.push((out, images));
+    }
+    chunks
+}
+
+/// Counts `b`'s own runs plus every run nested inside table cells (mirrors
+/// `append_block`'s own recursive descent into `table_rows`) - used to keep
+/// `build_html_chunks`'s run budget accurate for tables too, not just plain
+/// blocks.
+fn count_runs_recursive(b: &Block) -> usize {
+    let mut n = b.runs.len();
+    if let Some(rows) = &b.table_rows {
+        for row in rows {
+            for cell in row {
+                for cb in cell {
+                    n += count_runs_recursive(cb);
+                }
+            }
+        }
+    }
+    n
 }
 
 fn append_block(
