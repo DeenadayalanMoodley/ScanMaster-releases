@@ -152,6 +152,30 @@ fn register_grammar_class(instance: windows::Win32::Foundation::HINSTANCE) {
     }
 }
 
+/// Real gap fixed: `prefs.lt_host` (Preferences > Grammar) was saved but
+/// never read anywhere - even in the C# original (confirmed by grep).
+/// The bundled offline engine `do_check` starts always binds
+/// `127.0.0.1` (see its own doc comment), so `lt_host` can't mean
+/// "the bundled engine's address" - the one thing it CAN sensibly mean
+/// is "a LanguageTool server I already have running somewhere else",
+/// e.g. on another machine on the same LAN. Only takes effect when the
+/// user actually changed it away from the field's own "localhost"
+/// default (which already means "use the bundled engine" via
+/// `prefs.grammar_enabled`) - otherwise this keeps the same public-API
+/// default the box has always shown.
+fn default_server_url() -> String {
+    let Some(db) = crate::preferences_db_for_dialogs() else {
+        return "https://api.languagetool.org/v2/check".to_string();
+    };
+    let host = db.get_setting("prefs.lt_host").unwrap_or_else(|| "localhost".to_string());
+    let host = host.trim();
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
+        return "https://api.languagetool.org/v2/check".to_string();
+    }
+    let port = db.get_setting_int("prefs.lt_port", 8081);
+    format!("http://{host}:{port}/v2/check")
+}
+
 fn create_grammar_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
     let static_class = framework::to_wide("STATIC");
     let edit_class = framework::to_wide("EDIT");
@@ -159,7 +183,7 @@ fn create_grammar_controls(hwnd: HWND, instance: windows::Win32::Foundation::HIN
     let listbox_class = framework::to_wide("LISTBOX");
 
     framework::control(hwnd, instance, &static_class, "&Server URL:", 0, 12, 10, 80, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "https://api.languagetool.org/v2/check", framework::EDIT_STYLE, 96, 8, 360, 22, GRAM_ID_SERVER_BOX);
+    framework::control(hwnd, instance, &edit_class, &default_server_url(), framework::EDIT_STYLE, 96, 8, 360, 22, GRAM_ID_SERVER_BOX);
     framework::control(hwnd, instance, &button_class, "&Check", framework::PUSHBUTTON_STYLE, 466, 8, 80, 22, GRAM_ID_CHECK_BTN);
 
     framework::control(hwnd, instance, &static_class, "Issues:", 0, 12, 40, 200, 18, 0);

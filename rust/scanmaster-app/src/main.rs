@@ -5714,10 +5714,17 @@ fn do_ocr_only(hwnd: HWND) {
         return;
     };
 
-    // Determine which OCR engine to use from preferences
+    // Determine which OCR engine to use from preferences. Real gap fixed:
+    // this used to read `prefs.scan_ocr_engine`/`prefs.scan_ocr_lang` (the
+    // Scanning page's own OCR fields, used for an actual Scan+OCR job) -
+    // the C# original's "Recognize Only" command reads `prefs.ocr_engine`/
+    // `prefs.ocr_lang` (the dedicated OCR page) instead, matching what the
+    // OCR page's own controls are for. This made the OCR page's engine/
+    // language selectors effectively vestigial for the app's main OCR
+    // command, confirmed by direct comparison against `MainWindow.xaml.cs`.
     let (engine, lang) = if let Some(db) = preferences_db_for_dialogs() {
-        let engine_str = db.get_setting("prefs.scan_ocr_engine").unwrap_or_else(|| "windows".to_string());
-        let lang = db.get_setting("prefs.scan_ocr_lang").unwrap_or_else(|| "en".to_string());
+        let engine_str = db.get_setting("prefs.ocr_engine").unwrap_or_else(|| "windows".to_string());
+        let lang = db.get_setting("prefs.ocr_lang").unwrap_or_else(|| "en".to_string());
         (scanner::OcrEngine::from_str(&engine_str), lang)
     } else {
         (scanner::OcrEngine::Windows, "en".to_string())
