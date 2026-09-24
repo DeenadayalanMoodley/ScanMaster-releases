@@ -135,18 +135,92 @@ fn backoff_for_attempt(attempt: u32, retry_after_header: Option<&str>) -> std::t
     std::time::Duration::from_secs(2u64.saturating_pow(attempt).min(30))
 }
 
-/// Sends a request (rebuilt fresh by `send_request` on every attempt,
-/// since a `ureq::Request` can't be replayed once consumed) and retries a
-/// `429` response up to `MAX_RETRIES` times, reading the `Retry-After`
-/// header if the server sent one. Returns `(status, body)` for the final
-/// attempt (whether that's a success, an exhausted-retries 429, or any
-/// other non-429 error - only 429 triggers a retry).
+/// The Mistral OCR model presets offered in Preferences, verified against a
+/// real account's `GET /v1/models` (2026-09-24). Mistral's IDs use hyphens
+/// (`mistral-ocr-4-1`); `mistral-ocr-latest` tracks the newest model.
+/// Preferences' Refresh button pulls the live list, since Mistral adds and
+/// retires models over time.
+pub const MISTRAL_OCR_MODEL_PRESETS: &[&str] = &["mistral-ocr-latest", "mistral-ocr-4-1", "mistral-ocr-4-0", "mistral-ocr-3"];
+
+/// Maps model names an earlier build offered as presets, which Mistral
+/// rejects with "Invalid model", to their real equivalents. Anything else
+/// is passed through unchanged (trimmed; empty means `mistral-ocr-latest`).
+pub fn normalize_mistral_ocr_model(model: &str) -> String {
+    match model.trim() {
+        "" | "mistral-ocr-2505" => "mistral-ocr-latest",
+        "mistral-ocr-4.1" => "mistral-ocr-4-1",
+        "mistral-ocr-4.0" => "mistral-ocr-4-0",
+        "mistral-ocr-3-25.12" => "mistral-ocr-3",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Lists the OCR-capable model IDs this Mistral key can use
+/// (`GET /v1/models`, keeping models whose `capabilities.ocr` is true),
+/// with `mistral-ocr-latest` first and the rest sorted.
+pub fn list_mistral_ocr_models(api_key: &str) -> Result<Vec<String>, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Enter a Mistral API key first.".to_string());
+    }
+    let (status, body) = send_with_retry(|| {
+        agent(30)
+            .get("https://api.mistral.ai/v1/models")
+            .header("Authorization", format!("Bearer {api_key}"))
+            .call()
+            .map_err(|e| format!("Mistral model list request failed: {e}"))
+    })?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Mistral HTTP {status}: {}", snippet(&body)));
+    }
+    let doc: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("Mistral: invalid JSON response: {e}"))?;
+    let mut ids: Vec<String> = doc
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|models| {
+            models
+                .iter()
+                .filter(|m| m.pointer("/capabilities/ocr").and_then(|v| v.as_bool()).unwrap_or(false))
+                .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    if let Some(pos) = ids.iter().position(|id| id == "mistral-ocr-latest") {
+        let latest = ids.remove(pos);
+        ids.insert(0, latest);
+    }
+    if ids.is_empty() {
+        return Err("This Mistral account didn't list any OCR models.".to_string());
+    }
+    Ok(ids)
+}
+
+/// Turns Mistral's `invalid_model` error into something actionable.
+fn mistral_error(status: u16, body: &str, model: &str) -> String {
+    if status == 400 && body.contains("invalid_model") {
+        return format!(
+            "Mistral doesn't recognise the OCR model \"{model}\". Pick another in Preferences > Cloud OCR \
+             (Refresh loads the models this account can use)."
+        );
+    }
+    format!("Mistral OCR HTTP {status}: {}", snippet(body))
+}
+
 fn zero_quota(response: &ureq::http::Response<ureq::Body>) -> bool {
     ["x-ratelimit-limit-req-minute", "x-ratelimit-limit-requests"].iter().any(|name| {
         response.headers().get(*name).and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim() == "0")
     })
 }
 
+/// Sends a request (rebuilt fresh by `send_request` on every attempt,
+/// since a `ureq::Request` can't be replayed once consumed) and retries a
+/// `429` response up to `MAX_RETRIES` times, reading the `Retry-After`
+/// header if the server sent one. Returns `(status, body)` for the final
+/// attempt (whether that's a success, an exhausted-retries 429, or any
+/// other non-429 error - only 429 triggers a retry).
 fn send_with_retry(
     mut send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
 ) -> Result<(u16, String), String> {
@@ -199,7 +273,7 @@ pub fn mistral_ocr(image_bytes: &[u8], api_key: &str, model: &str) -> Result<Ocr
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
     }
-    let model = if model.trim().is_empty() { "mistral-ocr-latest" } else { model.trim() };
+    let model = normalize_mistral_ocr_model(model);
     let body = serde_json::json!({
         "model": model,
         "document": { "type": "image_url", "image_url": image_data_url(image_bytes) },
@@ -214,7 +288,7 @@ pub fn mistral_ocr(image_bytes: &[u8], api_key: &str, model: &str) -> Result<Ocr
             .map_err(|e| format!("Mistral OCR request failed: {e}"))
     })?;
     if !(200..300).contains(&status) {
-        return Err(format!("Mistral OCR HTTP {status}: {}", snippet(&resp_body)));
+        return Err(mistral_error(status, &resp_body, &model));
     }
     let doc: serde_json::Value =
         serde_json::from_str(&resp_body).map_err(|e| format!("Mistral OCR: invalid JSON response: {e}"))?;
@@ -375,7 +449,7 @@ fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str) -> Result<
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
     }
-    let model = if model.trim().is_empty() { "mistral-ocr-latest" } else { model.trim() };
+    let model = normalize_mistral_ocr_model(model);
     let body = serde_json::json!({
         "model": model,
         "document": { "type": "document_url", "document_url": pdf_data_url(pdf_bytes) },
@@ -390,7 +464,7 @@ fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str) -> Result<
             .map_err(|e| format!("Mistral OCR request failed: {e}"))
     })?;
     if !(200..300).contains(&status) {
-        return Err(format!("Mistral OCR HTTP {status}: {}", snippet(&resp_body)));
+        return Err(mistral_error(status, &resp_body, &model));
     }
     let doc: serde_json::Value =
         serde_json::from_str(&resp_body).map_err(|e| format!("Mistral OCR: invalid JSON response: {e}"))?;
@@ -650,6 +724,25 @@ fn split_datalab_paginated_markdown(markdown: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_mistral_ocr_model_fixes_the_invalid_presets_an_earlier_build_offered() {
+        // "mistral-ocr-4.1" was rejected live by Mistral as "Invalid model".
+        assert_eq!(normalize_mistral_ocr_model("mistral-ocr-4.1"), "mistral-ocr-4-1");
+        assert_eq!(normalize_mistral_ocr_model("mistral-ocr-4.0"), "mistral-ocr-4-0");
+        assert_eq!(normalize_mistral_ocr_model("mistral-ocr-3-25.12"), "mistral-ocr-3");
+        assert_eq!(normalize_mistral_ocr_model("mistral-ocr-2505"), "mistral-ocr-latest");
+        assert_eq!(normalize_mistral_ocr_model("  "), "mistral-ocr-latest");
+        assert_eq!(normalize_mistral_ocr_model("mistral-ocr-4-0"), "mistral-ocr-4-0");
+    }
+
+    #[test]
+    fn mistral_error_explains_an_invalid_model() {
+        let body = r#"{"object":"error","message":"Invalid model: foo","type":"invalid_model","code":"1500"}"#;
+        let msg = mistral_error(400, body, "foo");
+        assert!(msg.contains("doesn't recognise the OCR model \"foo\""), "{msg}");
+        assert!(msg.contains("Refresh"), "{msg}");
+    }
 
     #[test]
     fn split_on_pagebreak_markers_drops_the_trailing_empty_segment() {

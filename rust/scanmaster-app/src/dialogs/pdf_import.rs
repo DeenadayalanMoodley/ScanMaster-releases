@@ -694,10 +694,7 @@ fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
         Method::Mistral => crate::pdf_render::OcrEngineChoice::Mistral {
             api_key: cloud_ocr_setting("prefs.ocr_mistral_key"),
-            model: {
-                let m = cloud_ocr_setting("prefs.ocr_mistral_model");
-                if m.is_empty() { "mistral-ocr-latest".to_string() } else { m }
-            },
+            model: crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
         },
         Method::Mathpix => crate::pdf_render::OcrEngineChoice::Mathpix {
             app_id: cloud_ocr_setting("prefs.ocr_mathpix_app_id"),

@@ -70,6 +70,7 @@ pub(crate) const PREF_ID_MATHPIX_APP_ID: i32 = 4462;
 pub(crate) const PREF_ID_MATHPIX_APP_KEY: i32 = 4463;
 pub(crate) const PREF_ID_DATALAB_KEY: i32 = 4464;
 pub(crate) const PREF_ID_MISTRAL_MODEL: i32 = 4465;
+pub(crate) const PREF_ID_MISTRAL_REFRESH: i32 = 4466;
 
 // Scanning page (4470 block)
 pub(crate) const PREF_ID_SCAN_DRIVER: i32 = 4471;
@@ -173,7 +174,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // OCR
     &[4715, 4716, PREF_ID_OCR_ENGINE_COMBO, 4717, PREF_ID_OCR_LANG_COMBO, PREF_ID_MANAGE_LANGUAGE_PACKS],
     // Cloud OCR
-    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY, 4890, PREF_ID_MISTRAL_MODEL],
+    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY, 4890, PREF_ID_MISTRAL_MODEL, PREF_ID_MISTRAL_REFRESH],
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
       4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
@@ -217,6 +218,13 @@ const CATEGORIES: &[&str] = &[
 /// `Mutex`-backed `PENDING_*` + `PostMessageW` pattern `plugin_manager.rs`
 /// already uses for its own network-backed refresh.
 const PREF_WM_AI_MODELS_LOADED: u32 = 0x8030;
+/// Same background-fetch pattern as the AI page's Refresh models, for the
+/// Cloud OCR page's Mistral model list.
+const PREF_WM_MISTRAL_MODELS_LOADED: u32 = 0x8031;
+static PENDING_MISTRAL_MODELS: std::sync::Mutex<Option<Result<Vec<String>, String>>> = std::sync::Mutex::new(None);
+thread_local! {
+    static MISTRAL_REFRESH_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 static PENDING_AI_MODELS: std::sync::Mutex<Option<Result<Vec<String>, String>>> = std::sync::Mutex::new(None);
 thread_local! {
     /// Guards against a second Refresh click starting a second background
@@ -457,15 +465,12 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+88, 200, 22, PREF_ID_MATHPIX_APP_KEY);
     framework::control(hwnd, instance, &static_class, "Datalab API key:", 0, x, y+120, 120, 18, 4722);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+118, 200, 22, PREF_ID_DATALAB_KEY);
-    // Real gap fixed: `mistral_ocr` hardcoded "mistral-ocr-latest" - Mistral
-    // publishes several named OCR model versions (OCR 3/4/4.1, plus dated
-    // pins like mistral-ocr-2505) with real behavior/pricing differences, so
-    // this needs to be user-choosable, not just "whatever's newest". Editable
-    // combo (not a fixed list) since Mistral adds new model IDs over time and
-    // a locked-down list would go stale.
+    // Editable combo: presets are verified real IDs, and Refresh loads the
+    // live list for this account, since Mistral adds and retires models.
     framework::control(hwnd, instance, &static_class, "Mistral OCR model:", 0, x, y+150, 120, 18, 4890);
     let mistral_model = framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+130, y+148, 200, 200, PREF_ID_MISTRAL_MODEL);
-    populate_combo(mistral_model, &["mistral-ocr-latest", "mistral-ocr-2505", "mistral-ocr-3-25.12", "mistral-ocr-4.0", "mistral-ocr-4.1"]);
+    populate_combo(mistral_model, crate::ocr_cloud::MISTRAL_OCR_MODEL_PRESETS);
+    framework::control(hwnd, instance, &button_class, "Re&fresh", framework::PUSHBUTTON_STYLE, x+336, y+148, 70, 22, PREF_ID_MISTRAL_REFRESH);
 
     // ── Scanning page ──
     let y = 24i32;
@@ -737,7 +742,7 @@ fn load_all_settings(hwnd: HWND) {
     set_text(hwnd, PREF_ID_MATHPIX_APP_ID, &db.get_setting("prefs.ocr_mathpix_app_id").unwrap_or_default());
     set_text(hwnd, PREF_ID_MATHPIX_APP_KEY, &db.get_setting("prefs.ocr_mathpix_app_key").unwrap_or_default());
     set_text(hwnd, PREF_ID_DATALAB_KEY, &db.get_setting("prefs.ocr_datalab_key").unwrap_or_default());
-    set_text(hwnd, PREF_ID_MISTRAL_MODEL, &db.get_setting("prefs.ocr_mistral_model").unwrap_or_else(|| "mistral-ocr-latest".to_string()));
+    set_text(hwnd, PREF_ID_MISTRAL_MODEL, &crate::ocr_cloud::normalize_mistral_ocr_model(&db.get_setting("prefs.ocr_mistral_model").unwrap_or_default()));
     // Scanning
     set_combo_sel_by_text(hwnd, PREF_ID_SCAN_DRIVER, &db.get_setting("prefs.scan_driver").unwrap_or_else(|| "wia-default".to_string()));
     set_combo_sel(hwnd, PREF_ID_SCAN_OPERATION, match db.get_setting("prefs.scan_operation").as_deref() { Some("scan") => 0, Some("ocr") => 2, _ => 1 });
@@ -834,9 +839,7 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting("prefs.ocr_mathpix_app_id", &get_text(hwnd, PREF_ID_MATHPIX_APP_ID));
     let _ = db.set_setting("prefs.ocr_mathpix_app_key", &get_text(hwnd, PREF_ID_MATHPIX_APP_KEY));
     let _ = db.set_setting("prefs.ocr_datalab_key", &get_text(hwnd, PREF_ID_DATALAB_KEY));
-    let mistral_model = get_text(hwnd, PREF_ID_MISTRAL_MODEL);
-    let mistral_model = mistral_model.trim();
-    let _ = db.set_setting("prefs.ocr_mistral_model", if mistral_model.is_empty() { "mistral-ocr-latest" } else { mistral_model });
+    let _ = db.set_setting("prefs.ocr_mistral_model", &crate::ocr_cloud::normalize_mistral_ocr_model(&get_text(hwnd, PREF_ID_MISTRAL_MODEL)));
     // Scanning
     let _ = db.set_setting("prefs.scan_driver", &get_combo_text(hwnd, PREF_ID_SCAN_DRIVER).to_lowercase());
     let op = get_combo_sel(hwnd, PREF_ID_SCAN_OPERATION);
@@ -934,6 +937,23 @@ unsafe extern "system" fn preferences_wndproc(
                 PREF_ID_SCAN_OCR_ENGINE if code == 1 => {
                     repopulate_ocr_lang_combo(hwnd, PREF_ID_SCAN_OCR_LANG, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_SCAN_OCR_ENGINE));
                 }
+                PREF_ID_MISTRAL_REFRESH => {
+                    if MISTRAL_REFRESH_RUNNING.with(std::cell::Cell::get) {
+                        return LRESULT(0);
+                    }
+                    MISTRAL_REFRESH_RUNNING.with(|c| c.set(true));
+                    set_enabled(hwnd, PREF_ID_MISTRAL_REFRESH, false);
+                    let api_key = get_text(hwnd, PREF_ID_MISTRAL_KEY);
+                    let hwnd_raw = hwnd.0 as usize;
+                    std::thread::spawn(move || {
+                        *PENDING_MISTRAL_MODELS.lock().unwrap() = Some(crate::ocr_cloud::list_mistral_ocr_models(&api_key));
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                Some(HWND(hwnd_raw as *mut _)), PREF_WM_MISTRAL_MODELS_LOADED, WPARAM(0), LPARAM(0),
+                            );
+                        }
+                    });
+                }
                 PREF_ID_AI_REFRESH => {
                     if AI_REFRESH_RUNNING.with(std::cell::Cell::get) {
                         return LRESULT(0); // already in flight - see PENDING_AI_MODELS' own doc comment
@@ -986,6 +1006,32 @@ unsafe extern "system" fn preferences_wndproc(
                     }
                 }
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        PREF_WM_MISTRAL_MODELS_LOADED => {
+            MISTRAL_REFRESH_RUNNING.with(|c| c.set(false));
+            set_enabled(hwnd, PREF_ID_MISTRAL_REFRESH, true);
+            match PENDING_MISTRAL_MODELS.lock().unwrap().take() {
+                Some(Ok(models)) => {
+                    let current = crate::ocr_cloud::normalize_mistral_ocr_model(&get_text(hwnd, PREF_ID_MISTRAL_MODEL));
+                    unsafe {
+                        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT};
+                        if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_MISTRAL_MODEL) {
+                            let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+                            populate_combo(combo, &models.iter().map(String::as_str).collect::<Vec<_>>());
+                        }
+                    }
+                    // Keep the current choice if this account offers it;
+                    // otherwise switch to the first (mistral-ocr-latest).
+                    let keep = if models.contains(&current) { current } else { models[0].clone() };
+                    set_text(hwnd, PREF_ID_MISTRAL_MODEL, &keep);
+                    let _ = crate::show_message_box(hwnd, &format!("Loaded {} Mistral OCR model(s).", models.len()), "Refresh Mistral Models");
+                }
+                Some(Err(e)) => {
+                    let _ = crate::show_message_box(hwnd, &format!("Error: {e}"), "Refresh Mistral Models");
+                }
+                None => {}
             }
             LRESULT(0)
         }
@@ -1177,6 +1223,14 @@ fn set_combo_sel_by_code(hwnd: HWND, id: i32, code: &str) {
                 let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(i as usize)), Some(LPARAM(0)));
                 return;
             }
+        }
+    }
+}
+
+fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
+    unsafe {
+        if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id) {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(child, enabled);
         }
     }
 }
