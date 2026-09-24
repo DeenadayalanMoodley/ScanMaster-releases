@@ -230,6 +230,111 @@ fn load_mem_catching_panics(bytes: &[u8]) -> Option<lopdf::Document> {
         .and_then(|r| r.ok())
 }
 
+/// One piece of a split PDF: `first_page` is the 1-based page number of its
+/// first page in the original document.
+pub struct PdfChunk {
+    pub first_page: u32,
+    pub page_count: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// Splits a PDF into consecutive page ranges, each saved as its own PDF of at
+/// most `max_bytes` and at most `max_pages` pages. Used to send documents
+/// larger than a cloud OCR service's per-request limit (Mistral: 50 MB /
+/// 1,000 pages) in several requests. Page ranges start from a size-based
+/// estimate and are halved until they fit, since page sizes vary a lot in
+/// scanned books. Fails if the PDF can't be parsed or a single page is
+/// larger than `max_bytes` on its own.
+pub fn split_pdf_by_size(bytes: &[u8], max_bytes: usize, max_pages: u32) -> Result<Vec<PdfChunk>, String> {
+    let doc = load_mem_catching_panics(bytes).ok_or_else(|| "The PDF could not be read for splitting.".to_string())?;
+    let total = doc.get_pages().len() as u32;
+    if total == 0 {
+        return Err("The PDF has no pages.".to_string());
+    }
+    let estimate = ((total as f64) * (max_bytes as f64) / (bytes.len().max(1) as f64) * 0.9) as u32;
+    let mut per_chunk = estimate.clamp(1, max_pages.max(1));
+
+    let mut chunks = Vec::new();
+    let mut first = 1u32;
+    while first <= total {
+        let last = (first + per_chunk - 1).min(total);
+        let chunk = extract_page_range(&doc, first, last)?;
+        if chunk.len() > max_bytes {
+            if first == last {
+                return Err(format!("Page {first} alone is larger than {} MB.", max_bytes / 1_000_000));
+            }
+            per_chunk = ((last - first + 1) / 2).max(1);
+            continue;
+        }
+        chunks.push(PdfChunk { first_page: first, page_count: last - first + 1, bytes: chunk });
+        first = last + 1;
+    }
+    Ok(chunks)
+}
+
+/// Saves pages `first..=last` (1-based) of `doc` as a standalone PDF.
+///
+/// Rebuilds the page tree as a single flat list of the kept pages instead of
+/// using `lopdf::Document::delete_pages`, which is quadratic - measured at
+/// 49 s to drop 384 pages from a real 101.7 MB, 584-page book, against
+/// under half a second for everything else. Attributes a page inherits from
+/// its parent Pages nodes (Resources, MediaBox, CropBox, Rotate) are copied
+/// onto the page first so flattening doesn't lose them. Outlines, named
+/// destinations, the open action and the structure tree are dropped: they
+/// reference every page, which would keep removed pages (and their images)
+/// alive through `prune_objects`, and OCR doesn't need them.
+fn extract_page_range(doc: &lopdf::Document, first: u32, last: u32) -> Result<Vec<u8>, String> {
+    use lopdf::Object;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
+        let mut part = doc.clone();
+        let pages = part.get_pages();
+        let keep: Vec<lopdf::ObjectId> = (first..=last).filter_map(|p| pages.get(&p).copied()).collect();
+        let err = |what: &str| format!("Splitting out pages {first}-{last} failed: {what}");
+
+        const INHERITABLE: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+        for id in &keep {
+            let mut inherited: Vec<(&[u8], Object)> = Vec::new();
+            let page = part.get_dictionary(*id).map_err(|e| err(&e.to_string()))?;
+            let mut parent = page.get(b"Parent").and_then(Object::as_reference).ok();
+            let mut depth = 0;
+            while let (Some(pid), true) = (parent, depth < 64) {
+                let Ok(node) = part.get_dictionary(pid) else { break };
+                for key in INHERITABLE {
+                    if !page.has(key) && !inherited.iter().any(|(k, _)| *k == key) {
+                        if let Ok(value) = node.get(key) {
+                            inherited.push((key, value.clone()));
+                        }
+                    }
+                }
+                parent = node.get(b"Parent").and_then(Object::as_reference).ok();
+                depth += 1;
+            }
+            let page = part.get_dictionary_mut(*id).map_err(|e| err(&e.to_string()))?;
+            for (key, value) in inherited {
+                page.set(key, value);
+            }
+        }
+
+        let catalog = part.catalog_mut().map_err(|e| err(&e.to_string()))?;
+        let root_pages = catalog.get(b"Pages").and_then(Object::as_reference).map_err(|e| err(&e.to_string()))?;
+        for key in [&b"Outlines"[..], b"Names", b"Dests", b"OpenAction", b"StructTreeRoot", b"PageLabels"] {
+            catalog.remove(key);
+        }
+        for id in &keep {
+            part.get_dictionary_mut(*id).map_err(|e| err(&e.to_string()))?.set("Parent", root_pages);
+        }
+        let root = part.get_dictionary_mut(root_pages).map_err(|e| err(&e.to_string()))?;
+        root.set("Kids", keep.iter().map(|id| Object::Reference(*id)).collect::<Vec<_>>());
+        root.set("Count", keep.len() as i64);
+
+        part.prune_objects();
+        let mut out = Vec::new();
+        part.save_to(&mut out).map_err(|e| err(&e.to_string()))?;
+        Ok(out)
+    }))
+    .unwrap_or_else(|_| Err(format!("Splitting out pages {first}-{last} crashed on malformed PDF data.")))
+}
+
 fn read_metadata(bytes: &[u8], fallback_title: &str) -> (String, String) {
     let doc = match load_mem_catching_panics(bytes) {
         Some(d) => d,
@@ -590,6 +695,70 @@ fn append_runs(out: &mut String, runs: &[Run]) {
 mod tests {
     use super::*;
     use crate::dom::PageLayout;
+
+    /// A real N-page PDF (one "Page k" line per page), built with lopdf.
+    fn multi_page_pdf(pages: u32) -> Vec<u8> {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+        let resources_id = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id } });
+        let mut kids: Vec<Object> = Vec::new();
+        for i in 1..=pages {
+            let content = Content {
+                operations: vec![
+                    Operation::new("BT", vec![]),
+                    Operation::new("Tf", vec!["F1".into(), 24.into()]),
+                    Operation::new("Td", vec![72.into(), 700.into()]),
+                    Operation::new("Tj", vec![Object::string_literal(format!("Page {i}"))]),
+                    Operation::new("ET", vec![]),
+                ],
+            };
+            let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+            let page_id = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => content_id });
+            kids.push(page_id.into());
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => kids, "Count" => pages as i64, "Resources" => resources_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn split_pdf_by_size_keeps_every_page_in_order() {
+        let pdf = multi_page_pdf(10);
+        // A byte cap well under the whole file forces several chunks.
+        let chunks = split_pdf_by_size(&pdf, pdf.len() / 3, 1000).unwrap();
+        assert!(chunks.len() >= 3, "expected several chunks, got {}", chunks.len());
+        let mut next = 1;
+        for chunk in &chunks {
+            assert_eq!(chunk.first_page, next);
+            assert!(chunk.bytes.len() <= pdf.len() / 3);
+            let texts = extract_pages_text(&chunk.bytes).unwrap();
+            assert_eq!(texts.len() as u32, chunk.page_count);
+            for (i, text) in texts.iter().enumerate() {
+                assert!(text.contains(&format!("Page {}", next + i as u32)), "chunk page {i}: {text:?}");
+            }
+            next += chunk.page_count;
+        }
+        assert_eq!(next, 11, "every page must appear exactly once");
+    }
+
+    #[test]
+    fn split_pdf_by_size_respects_the_page_cap() {
+        let pdf = multi_page_pdf(7);
+        let chunks = split_pdf_by_size(&pdf, usize::MAX, 3).unwrap();
+        assert_eq!(chunks.iter().map(|c| c.page_count).collect::<Vec<_>>(), vec![3, 3, 1]);
+    }
 
     fn sample_doc() -> Document {
         let mut doc = Document {

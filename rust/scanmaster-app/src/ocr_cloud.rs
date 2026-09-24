@@ -82,9 +82,11 @@ pub enum CloudDocumentResult {
 }
 
 impl CloudDocumentCall {
-    pub fn run(&self, pdf_bytes: &[u8]) -> Result<CloudDocumentResult, String> {
+    /// `on_part(done, total)` is called before each part when a large PDF
+    /// has to be sent in several parts (currently Mistral only).
+    pub fn run(&self, pdf_bytes: &[u8], on_part: &dyn Fn(u32, u32)) -> Result<CloudDocumentResult, String> {
         match self {
-            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model).map(CloudDocumentResult::Pages),
+            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model, on_part).map(CloudDocumentResult::Pages),
             CloudDocumentCall::Mathpix { app_id, app_key } => mathpix_ocr_document(pdf_bytes, app_id, app_key),
             CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key).map(CloudDocumentResult::Pages),
         }
@@ -246,7 +248,9 @@ fn send_with_retry(
                 ),
             ));
         }
-        if status == 429 && attempt < MAX_RETRIES {
+        // 502/503/504 are transient server failures (a real Mistral 503
+        // "Service unavailable" was seen mid-import); retry them like 429.
+        if matches!(status, 429 | 502 | 503 | 504) && attempt < MAX_RETRIES {
             let retry_after = response
                 .headers()
                 .get("retry-after")
@@ -427,36 +431,123 @@ fn poll_datalab_markdown(check_url: &str, api_key: &str, deadline_secs: u64) -> 
     }
 }
 
-fn pdf_data_url(pdf_bytes: &[u8]) -> String {
-    format!("data:application/pdf;base64,{}", base64::engine::general_purpose::STANDARD.encode(pdf_bytes))
-}
+/// Mistral's documented OCR limits are 50 MB and 1,000 pages per document.
+/// Parts are kept well under both: a 101.7 MB, 584-page book sent whole (as
+/// base64 JSON, ~136 MB) failed live with a 503; split into three ~35 MB
+/// parts it fits. Fewer pages per request also bounds each request's
+/// server-side processing time.
+const MISTRAL_MAX_PART_BYTES: usize = 40_000_000;
+const MISTRAL_MAX_PART_PAGES: u32 = 500;
 
-/// Whole-document Mistral OCR - same `/v1/ocr` endpoint as `mistral_ocr`,
-/// but `document.type` is `"document_url"` with a `data:application/pdf`
-/// URI instead of `"image_url"` with a `data:image/png` one. Confirmed
-/// against Mistral's own docs/examples before writing (not guessed): a
-/// base64 PDF uses `{"type": "document_url", "document_url":
-/// "data:application/pdf;base64,<...>"}`, the exact same data-URI
-/// convention as the image case, just a different MIME prefix. The
-/// response's `pages` array already covers the whole document in one
-/// call, each entry carrying its own `index` - sorted by that field
-/// rather than assumed to arrive in order, then returned as one string
-/// per page. Timeout is much longer than the single-page call's 90s
-/// since Mistral processes every page of a potentially large document
-/// before responding at all.
-fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str) -> Result<Vec<String>, String> {
+/// Whole-document Mistral OCR. The PDF is split into parts under Mistral's
+/// size/page limits (`scanmaster_core::pdf::split_pdf_by_size`); each part
+/// is uploaded through the Files API (`POST /v1/files`, purpose `ocr` - raw
+/// bytes, no base64 inflation), OCR'd via a short-lived signed URL, then
+/// deleted from the account whether or not OCR succeeded. Returns one
+/// markdown string per page, in order. `on_part(done, total)` reports
+/// progress when there's more than one part.
+fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str, on_part: &dyn Fn(u32, u32)) -> Result<Vec<String>, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
     }
     let model = normalize_mistral_ocr_model(model);
+    // If the PDF can't be split (e.g. lopdf can't parse it), still try it
+    // whole - Mistral may read it fine, and a real size error from Mistral
+    // is more useful than a local parse error.
+    let parts: Vec<(u32, Vec<u8>)> =
+        match scanmaster_core::pdf::split_pdf_by_size(pdf_bytes, MISTRAL_MAX_PART_BYTES, MISTRAL_MAX_PART_PAGES) {
+            Ok(chunks) => chunks.into_iter().map(|c| (c.first_page, c.bytes)).collect(),
+            Err(e) => {
+                scanmaster_core::logging::log_warn("CloudOcr", &format!("Couldn't split PDF for Mistral ({e}); sending it whole"));
+                vec![(1, pdf_bytes.to_vec())]
+            }
+        };
+    let total = parts.len() as u32;
+    let mut pages = Vec::new();
+    for (i, (first_page, part)) in parts.iter().enumerate() {
+        if total > 1 {
+            on_part(i as u32 + 1, total);
+        }
+        let part_pages = mistral_ocr_uploaded(part, api_key, &model).map_err(|e| {
+            if total > 1 { format!("{e} (part {} of {total}, starting at page {first_page})", i + 1) } else { e }
+        })?;
+        pages.extend(part_pages);
+    }
+    Ok(pages)
+}
+
+/// Uploads one PDF to the Mistral Files API, OCRs it through a signed URL,
+/// and deletes the upload afterwards (even if OCR failed), so documents
+/// don't pile up in the user's Mistral account.
+fn mistral_ocr_uploaded(pdf: &[u8], api_key: &str, model: &str) -> Result<Vec<String>, String> {
+    let file_id = mistral_upload_file(pdf, api_key)?;
+    let result = mistral_signed_url(&file_id, api_key).and_then(|url| mistral_ocr_url(&url, api_key, model));
+    mistral_delete_file(&file_id, api_key);
+    result
+}
+
+fn mistral_upload_file(pdf: &[u8], api_key: &str) -> Result<String, String> {
+    let boundary = "----ScanMasterBoundary5e1b7c3a9d24";
+    let mut body = Vec::with_capacity(pdf.len() + 512);
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nocr\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"document.pdf\"\r\nContent-Type: application/pdf\r\n\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(pdf);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let (status, resp) = send_with_retry(|| {
+        agent(600)
+            .post("https://api.mistral.ai/v1/files")
+            .header("Authorization", format!("Bearer {api_key}"))
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .send(&body[..])
+            .map_err(|e| format!("Mistral file upload failed: {e}"))
+    })?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Mistral file upload HTTP {status}: {}", snippet(&resp)));
+    }
+    let json: serde_json::Value = serde_json::from_str(&resp).map_err(|e| format!("Mistral upload: invalid JSON response: {e}"))?;
+    json.get("id").and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| "Mistral upload: response had no file id".to_string())
+}
+
+fn mistral_signed_url(file_id: &str, api_key: &str) -> Result<String, String> {
+    let (status, resp) = send_with_retry(|| {
+        agent(60)
+            .get(format!("https://api.mistral.ai/v1/files/{file_id}/url?expiry=1"))
+            .header("Authorization", format!("Bearer {api_key}"))
+            .call()
+            .map_err(|e| format!("Mistral signed URL request failed: {e}"))
+    })?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Mistral signed URL HTTP {status}: {}", snippet(&resp)));
+    }
+    let json: serde_json::Value = serde_json::from_str(&resp).map_err(|e| format!("Mistral signed URL: invalid JSON response: {e}"))?;
+    json.get("url").and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| "Mistral signed URL: response had no url".to_string())
+}
+
+fn mistral_delete_file(file_id: &str, api_key: &str) {
+    let result = agent(60)
+        .delete(format!("https://api.mistral.ai/v1/files/{file_id}"))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .call();
+    if !matches!(&result, Ok(r) if r.status().is_success()) {
+        scanmaster_core::logging::log_warn("CloudOcr", "Couldn't delete an uploaded file from the Mistral account");
+    }
+}
+
+/// `POST /v1/ocr` on an already-uploaded document's signed URL. The
+/// response's `pages` array is sorted by each entry's own `index` rather
+/// than trusting response order.
+fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<String>, String> {
     let body = serde_json::json!({
         "model": model,
-        "document": { "type": "document_url", "document_url": pdf_data_url(pdf_bytes) },
+        "document": { "type": "document_url", "document_url": url },
     })
     .to_string();
     let (status, resp_body) = send_with_retry(|| {
-        agent(300)
+        agent(900)
             .post("https://api.mistral.ai/v1/ocr")
             .header("Authorization", format!("Bearer {api_key}"))
             .header("Content-Type", "application/json")
@@ -464,7 +555,7 @@ fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str) -> Result<
             .map_err(|e| format!("Mistral OCR request failed: {e}"))
     })?;
     if !(200..300).contains(&status) {
-        return Err(mistral_error(status, &resp_body, &model));
+        return Err(mistral_error(status, &resp_body, model));
     }
     let doc: serde_json::Value =
         serde_json::from_str(&resp_body).map_err(|e| format!("Mistral OCR: invalid JSON response: {e}"))?;
@@ -503,9 +594,6 @@ fn sorted_pages_by_index(pages: &[serde_json::Value], field: &str) -> Vec<String
 /// If the DOCX conversion fails or times out, falls back to Mathpix's
 /// default `.mmd` text, split into pages on `\pagebreak` (see
 /// `split_on_pagebreak_markers`) with common LaTeX wrappers removed.
-/// Mathpix doesn't always emit one marker per page (a real 2-page test
-/// came back with a single trailing marker), in which case the text
-/// fallback yields one page; no text is lost.
 fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result<CloudDocumentResult, String> {
     let app_id = app_id.trim();
     let app_key = app_key.trim();

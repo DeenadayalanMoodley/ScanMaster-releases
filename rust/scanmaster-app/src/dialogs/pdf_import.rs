@@ -512,7 +512,8 @@ fn do_import(hwnd: HWND) {
         let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
         let _ = cancel_flag; // one atomic whole-document call - no per-page checkpoint to cancel mid-flight, same indeterminate-mode tradeoff the Text-extraction path below already makes.
         std::thread::spawn(move || {
-            let result = cloud_call.run(&bytes).and_then(|result| match result {
+            let on_part = |done: u32, total: u32| super::pdf_progress::report_progress(progress_hwnd_raw, done, total);
+            let result = cloud_call.run(&bytes, &on_part).and_then(|result| match result {
                 crate::ocr_cloud::CloudDocumentResult::Pages(page_texts) => {
                     let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
                     Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
