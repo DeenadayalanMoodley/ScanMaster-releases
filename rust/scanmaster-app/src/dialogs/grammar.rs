@@ -19,19 +19,58 @@
 //!   replacement, removes the issue from the list, and updates the status.
 
 use std::cell::RefCell;
+use std::sync::Mutex;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, RegisterClassW, ShowWindow,
+    CreateWindowExW, DefWindowProcW, IsDialogMessageW, MSG, PostMessageW, RegisterClassW, ShowWindow,
     CW_USEDEFAULT, IDC_ARROW, LoadCursorW, SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE,
     WM_COMMAND, WM_KEYDOWN, WS_CAPTION, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU,
 };
 
 use super::framework;
+use crate::language_tool_server::LanguageToolServer;
+
+const GRAM_WM_CHECK_DONE: u32 = 0x8080;
+
+// Kept running for the app's whole lifetime once started (matches C#'s own
+// `_ltServer` field on `MainWindow`, reused across repeated Grammar Check
+// calls rather than relaunching the JVM every time) - real gap fixed: this
+// module (a full, already-tested port of `LanguageToolServer.cs`, subprocess
+// management and all) existed with `#![allow(dead_code)]` and a doc comment
+// admitting "not wired into any menu/command yet", and nothing anywhere ever
+// constructed one. `prefs.grammar_enabled`/`prefs.lt_port` (Preferences >
+// Grammar) were themselves saved but never read by anything either - same
+// class of bug as the Scanning-tab audit. Wiring both gaps together: `Check`
+// now starts the bundled offline engine on `prefs.lt_port` in the
+// background when `prefs.grammar_enabled` is on, and only falls back to the
+// public API / built-in checks when the bundle truly isn't installed.
+//
+// Also fixes a real, separate freeze while in here: `do_check` used to call
+// `check_with_language_tool` (a blocking `ureq` HTTP round-trip) directly
+// from the button's WM_COMMAND handler, on the UI thread - the same
+// "synchronous network call on the one UI thread" bug class already fixed
+// for File Open/Save and Preferences' AI Refresh Models this session. Now
+// backgrounded with the same `thread::spawn` + `Mutex`-backed `PENDING_*` +
+// `PostMessage` hand-off pattern used everywhere else in this app.
+static LT_SERVER: Mutex<Option<LanguageToolServer>> = Mutex::new(None);
+static CHECK_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PENDING_CHECK_RESULT: Mutex<Option<(Vec<GrammarIssue>, String, Option<String>)>> = Mutex::new(None);
+
+/// Kills the bundled LanguageTool JVM subprocess, if one was ever started.
+/// Called from the main frame's `WM_DESTROY` - a normal process exit on
+/// Windows does NOT kill child processes by itself (no job object ties
+/// them together here), so without this a `java.exe` started by `Check`
+/// would keep running as an orphan after ScanMaster itself has closed.
+pub(crate) fn shutdown_language_tool_server() {
+    if let Some(server) = LT_SERVER.lock().unwrap().as_mut() {
+        server.shutdown();
+    }
+}
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "ScanMasterGrammarDialogClass";
 pub(crate) const WINDOW_TITLE: &str = "Grammar Check";
@@ -149,6 +188,7 @@ unsafe extern "system" fn grammar_wndproc(
     match msg {
         WM_CLOSE => { framework::hide_dialog(hwnd); LRESULT(0) }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 as u16 => { framework::hide_dialog(hwnd); LRESULT(0) }
+        GRAM_WM_CHECK_DONE => { on_check_done(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
@@ -171,29 +211,73 @@ unsafe extern "system" fn grammar_wndproc(
 // ---------------------------------------------------------------------------
 
 fn do_check(hwnd: HWND) {
+    if CHECK_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return; // a check is already running
+    }
     set_status(hwnd, "Checking grammar...");
     clear_issue_list(hwnd);
     ISSUES.with(|cell| cell.borrow_mut().clear());
 
-    let server_url = get_text(hwnd, GRAM_ID_SERVER_BOX);
+    let manual_url = get_text(hwnd, GRAM_ID_SERVER_BOX);
     let text = get_editor_text();
     if text.is_empty() {
         set_status(hwnd, "No text to check.");
+        CHECK_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
         return;
     }
 
-    // Try the LanguageTool server first (local or remote).
-    let issues = check_with_language_tool(&server_url, &text)
-        .unwrap_or_else(|e| {
-            set_status(hwnd, &format!("LanguageTool unavailable: {e}. Running built-in checks..."));
-            run_builtin_checks(&text)
-        });
+    let grammar_enabled = crate::preferences_db_for_dialogs()
+        .map(|db| db.get_setting_bool("prefs.grammar_enabled", false))
+        .unwrap_or(false);
+    let lt_port = crate::preferences_db_for_dialogs()
+        .map(|db| db.get_setting_int("prefs.lt_port", 8081))
+        .unwrap_or(8081) as u16;
+    let home_dir = crate::app_paths_for_dialogs().ok().map(|p| p.home_directory);
+    let hwnd_raw = hwnd.0 as usize;
+
+    std::thread::spawn(move || {
+        // Prefer the bundled offline engine when the user turned it on and
+        // it's actually installed; otherwise fall back to whatever URL is
+        // currently in the Server URL box (still user-editable - e.g. a
+        // remote LanguageTool server, or the public API it defaults to).
+        let bundled_url = if grammar_enabled {
+            home_dir.as_ref().and_then(|home| {
+                let mut guard = LT_SERVER.lock().unwrap();
+                let server = guard.get_or_insert_with(|| LanguageToolServer::new(home));
+                server.ensure_started(lt_port).then(|| server.url())
+            })
+        } else {
+            None
+        };
+        let effective_url = bundled_url.clone().unwrap_or(manual_url);
+
+        let (issues, note) = match check_with_language_tool(&effective_url, &text) {
+            Ok(issues) => (issues, None),
+            Err(e) => (run_builtin_checks(&text), Some(format!("LanguageTool unavailable ({e}). Using built-in checks."))),
+        };
+
+        *PENDING_CHECK_RESULT.lock().unwrap() = Some((issues, note.unwrap_or_default(), bundled_url));
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), GRAM_WM_CHECK_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+fn on_check_done(hwnd: HWND) {
+    CHECK_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    let Some((issues, note, bundled_url)) = PENDING_CHECK_RESULT.lock().unwrap().take() else { return };
+
+    if let Some(url) = bundled_url {
+        set_text(hwnd, GRAM_ID_SERVER_BOX, &url);
+    }
 
     let count = issues.len();
     ISSUES.with(|cell| *cell.borrow_mut() = issues.clone());
     populate_issue_list(hwnd, &issues);
 
-    if count == 0 {
+    if !note.is_empty() {
+        set_status(hwnd, &note);
+    } else if count == 0 {
         set_status(hwnd, "No grammar issues found.");
     } else {
         set_status(hwnd, &format!("Found {count} issue(s)."));
@@ -479,4 +563,14 @@ fn get_text(hwnd: HWND, id: i32) -> String {
         }
     }
     String::new()
+}
+
+fn set_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let wide = framework::to_wide(text);
+            let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+        }
+    }
 }

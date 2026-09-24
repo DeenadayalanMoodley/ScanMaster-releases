@@ -758,6 +758,13 @@ fn load_all_settings(hwnd: HWND) {
     set_check(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH, db.get_setting_bool("prefs.speech_highlight_paragraph", false));
     set_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR, &db.get_setting("prefs.speech_highlight_paragraph_colour").unwrap_or_else(|| "#E8F4FF".to_string()));
     set_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION, db.get_setting_bool("prefs.speech_track_insertion", true));
+    // Keyboard - real gap fixed: this combo was created but never
+    // populated/selected/saved, a permanently-empty dropdown sitting right
+    // above a label pointing at the real picker in Tools > Keyboard
+    // Manager. Now a genuine second way to switch the active profile,
+    // populated/selected exactly like Keyboard Manager's own
+    // `populate_profiles` does.
+    populate_kb_profile_combo(hwnd, &db);
     // Autocorrect
     // Defaults match the C# original (`PreferencesDialog.xaml.cs`) and the
     // cached fallbacks `reload_autocorrect_settings` uses - was `false`
@@ -849,6 +856,13 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting_bool("prefs.speech_highlight_paragraph", get_check(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH));
     let _ = db.set_setting("prefs.speech_highlight_paragraph_colour", get_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR).trim());
     let _ = db.set_setting_bool("prefs.speech_track_insertion", get_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION));
+    // Keyboard
+    if let Ok(profiles) = db.get_keyboard_profiles() {
+        let idx = get_combo_sel(hwnd, PREF_ID_KB_PROFILE);
+        if let Some(p) = profiles.get(idx) {
+            let _ = db.set_active_profile_id(p.id);
+        }
+    }
     // Autocorrect
     let _ = db.set_setting_bool("prefs.autocorrect_enabled", get_check(hwnd, PREF_ID_AC_ENABLED));
     let _ = db.set_setting_bool("prefs.autocorrect_on_space", get_check(hwnd, PREF_ID_AC_ON_SPACE));
@@ -1148,6 +1162,28 @@ fn set_combo_sel_by_code(hwnd: HWND, id: i32, code: &str) {
                 let _ = SendMessageW(c, CB_SETCURSEL, Some(WPARAM(i as usize)), Some(LPARAM(0)));
                 return;
             }
+        }
+    }
+}
+
+/// Populates and selects the Keyboard page's Profile combo - mirrors
+/// `dialogs::keyboard_manager::populate_profiles` exactly (same source of
+/// truth, `db.get_keyboard_profiles()`/`get_active_profile_id()`).
+fn populate_kb_profile_combo(hwnd: HWND, db: &crate::preferences_db::PreferencesDb) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT, CB_ADDSTRING, CB_SETCURSEL};
+        let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_KB_PROFILE) else { return };
+        let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
+        let Ok(profiles) = db.get_keyboard_profiles() else { return };
+        for p in &profiles {
+            let wide = framework::to_wide(&p.name);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+        let active_id = db.get_active_profile_id().unwrap_or(0);
+        if let Some(idx) = profiles.iter().position(|p| p.id == active_id) {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0)));
+        } else if !profiles.is_empty() {
+            let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), Some(LPARAM(0)));
         }
     }
 }

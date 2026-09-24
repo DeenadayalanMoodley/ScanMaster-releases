@@ -8425,6 +8425,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
                     Some(hwnd), AUTOSAVE_TIMER_ID,
                 );
+                dialogs::grammar::shutdown_language_tool_server();
                 request_quit();
                 LRESULT(0)
             }
