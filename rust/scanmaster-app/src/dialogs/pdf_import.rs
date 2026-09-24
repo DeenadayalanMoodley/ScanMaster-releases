@@ -79,6 +79,14 @@ enum Method {
     Windows,
     Tesseract,
     Paddle,
+    // Real gap closed: these three used to not exist at all in this Rust
+    // port (the module doc comment above used to flag this as a
+    // deliberate, tracked scope cut) - `ocr_cloud.rs` now has real,
+    // working clients for all three, so they're offered here exactly like
+    // the three local engines.
+    Mistral,
+    Mathpix,
+    Datalab,
 }
 
 const METHODS: &[(Method, &str)] = &[
@@ -87,6 +95,9 @@ const METHODS: &[(Method, &str)] = &[
     (Method::Windows, "Windows OCR"),
     (Method::Tesseract, "Tesseract"),
     (Method::Paddle, "PaddleOCR"),
+    (Method::Mistral, "Mistral OCR (Cloud)"),
+    (Method::Mathpix, "Mathpix (Cloud)"),
+    (Method::Datalab, "Datalab (Cloud)"),
 ];
 
 const DPIS: &[u32] = &[150, 300, 600];
@@ -278,7 +289,13 @@ fn method_engine_label(method: Method) -> &'static str {
     match method {
         Method::Tesseract => "Tesseract",
         Method::Paddle => "PaddleOCR",
-        Method::Windows | Method::Auto | Method::Text => "Windows OCR",
+        // Cloud engines auto-detect language server-side and don't take a
+        // language-pack argument at all (`ocr_cloud.rs`'s three functions
+        // ignore `lang` entirely) - reusing Windows OCR's broad list here
+        // just keeps the combo populated with something sensible rather
+        // than going empty if the user switches methods without reopening
+        // the dialog.
+        Method::Windows | Method::Auto | Method::Text | Method::Mistral | Method::Mathpix | Method::Datalab => "Windows OCR",
     }
 }
 
@@ -557,6 +574,12 @@ fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
         Method::Windows => crate::pdf_render::OcrEngineChoice::Windows,
         Method::Tesseract => crate::pdf_render::OcrEngineChoice::Tesseract,
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
+        Method::Mistral => crate::pdf_render::OcrEngineChoice::Mistral { api_key: cloud_ocr_setting("prefs.ocr_mistral_key") },
+        Method::Mathpix => crate::pdf_render::OcrEngineChoice::Mathpix {
+            app_id: cloud_ocr_setting("prefs.ocr_mathpix_app_id"),
+            app_key: cloud_ocr_setting("prefs.ocr_mathpix_app_key"),
+        },
+        Method::Datalab => crate::pdf_render::OcrEngineChoice::Datalab { api_key: cloud_ocr_setting("prefs.ocr_datalab_key") },
         Method::Auto | Method::Text => unreachable!("to_engine_choice only called after Auto resolution"),
     }
 }
@@ -723,17 +746,38 @@ fn required_engine_name(method: Method) -> Option<&'static str> {
         Method::Windows => Some("Windows OCR"),
         Method::Tesseract => Some("Tesseract"),
         Method::Paddle => Some("PaddleOCR"),
+        Method::Mistral => Some("Mistral OCR"),
+        Method::Mathpix => Some("Mathpix"),
+        Method::Datalab => Some("Datalab"),
         Method::Auto | Method::Text => None,
     }
 }
 
+/// For the three local engines this is a real installed-on-this-machine
+/// check; for the three cloud engines "available" means "Preferences >
+/// Cloud OCR has the credential(s) this provider needs saved" - a cheap
+/// DB read, not a network call (that happens for real, and can fail for
+/// real even when a key is present, once Import actually runs).
 fn engine_is_available(method: Method) -> bool {
     match method {
         Method::Windows => crate::ocr_windows::is_available(),
         Method::Tesseract => crate::ocr_tesseract::is_available(),
         Method::Paddle => crate::ocr_paddle::is_available(),
+        Method::Mistral => !cloud_ocr_setting("prefs.ocr_mistral_key").is_empty(),
+        Method::Mathpix => {
+            !cloud_ocr_setting("prefs.ocr_mathpix_app_id").is_empty() && !cloud_ocr_setting("prefs.ocr_mathpix_app_key").is_empty()
+        }
+        Method::Datalab => !cloud_ocr_setting("prefs.ocr_datalab_key").is_empty(),
         Method::Auto | Method::Text => true,
     }
+}
+
+fn cloud_ocr_setting(key: &str) -> String {
+    crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting(key))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// Rust port of `ScannedPdfImporter.TextToBlocks`: one paragraph per OCR

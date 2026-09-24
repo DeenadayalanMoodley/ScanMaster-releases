@@ -25,11 +25,21 @@ use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStre
 /// rendering and OCR-engine choice are logically separate concerns even
 /// though `render_and_ocr_blocking` below now interleaves them for real
 /// per-page progress reporting.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum OcrEngineChoice {
     Windows,
     Tesseract,
     Paddle,
+    /// Real gap closed: `ocr_cloud.rs` (Mistral OCR/Mathpix/Datalab) was
+    /// built with nothing to call it - these three variants are the
+    /// dispatch point `dialogs::pdf_import`'s Method combo now reaches.
+    /// Credentials travel with the choice itself (read once from
+    /// Preferences before the background thread starts) rather than
+    /// looked up per-page from inside this render/OCR loop, keeping
+    /// `pdf_render.rs` decoupled from `preferences_db`.
+    Mistral { api_key: String },
+    Mathpix { app_id: String, app_key: String },
+    Datalab { api_key: String },
 }
 
 async fn open_pdf(bytes: &[u8]) -> Result<PdfDocument, String> {
@@ -204,10 +214,13 @@ async fn render_and_ocr(
         }
 
         let png = render_page(&pdf_doc, i, dpi).await?;
-        let text = match engine {
+        let text = match &engine {
             OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
             OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
             OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
+            OcrEngineChoice::Mistral { api_key } => crate::ocr_cloud::mistral_ocr(&png, api_key).map(|r| r.text),
+            OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
+            OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
         }
         .unwrap_or_default(); // a single bad page shouldn't abort the whole import - matches
                                // ScannedPdfImporter's own "continue with empty text, surface
@@ -314,10 +327,13 @@ async fn render_and_ocr_mixed(
             pages.push((None, extracted.to_string()));
         } else {
             let png = render_page(&pdf_doc, i, dpi).await?;
-            let text = match engine {
+            let text = match &engine {
                 OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
                 OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
                 OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
+                OcrEngineChoice::Mistral { api_key } => crate::ocr_cloud::mistral_ocr(&png, api_key).map(|r| r.text),
+                OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
+                OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
             }
             .unwrap_or_default();
             pages.push((Some(png), text));

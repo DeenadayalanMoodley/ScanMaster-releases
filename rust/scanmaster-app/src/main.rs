@@ -43,6 +43,7 @@ mod document_tab;
 // compiled. The RichEdit bridge (richedit_bridge.rs) replaces it.
 // mod editor_bridge;
 mod ffmpeg;
+mod ocr_cloud;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;
