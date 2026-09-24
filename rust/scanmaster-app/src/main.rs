@@ -721,6 +721,31 @@ pub(crate) fn reload_autocorrect_rules() {
     with_active_editor(|editor| editor.set_autocorrect_rules(&rules));
 }
 
+// Cached copies of `prefs.autocorrect_*`, read on the UI thread's WM_CHAR
+// path on every space/tab/newline keystroke - real gap fixed: these three
+// Preferences checkboxes were saved to the DB but never read back by
+// anything (confirmed unreachable-from-anywhere by grep), so autocorrect
+// always ran unconditionally regardless of the "Enable autocorrect"/
+// "Correct on space" checkboxes, and "Capitalize sentences" did nothing at
+// all. A `Mutex`-backed cache (not a live DB read) matches the existing
+// `reload_autocorrect_rules`/`reload_live_spell_check` "push on save,
+// cheap read on every keystroke" pattern already used for autocorrect
+// rules and live spell check.
+static AUTOCORRECT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static AUTOCORRECT_ON_SPACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static AUTOCORRECT_SENTENCE_CASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refreshes the cached `prefs.autocorrect_*` flags from the DB. Called
+/// once at startup and again every time Preferences is saved, mirroring
+/// `reload_autocorrect_rules`/`reload_live_spell_check`.
+pub(crate) fn reload_autocorrect_settings() {
+    let Some(db) = preferences_db_for_dialogs() else { return };
+    use std::sync::atomic::Ordering;
+    AUTOCORRECT_ENABLED.store(db.get_setting_bool("prefs.autocorrect_enabled", true), Ordering::Relaxed);
+    AUTOCORRECT_ON_SPACE.store(db.get_setting_bool("prefs.autocorrect_on_space", true), Ordering::Relaxed);
+    AUTOCORRECT_SENTENCE_CASE.store(db.get_setting_bool("prefs.autocorrect_sentence_case", false), Ordering::Relaxed);
+}
+
 /// Applies the `prefs.spell_as_you_type` preference to the live editor's
 /// real native TSF-based squiggle mechanism (`set_live_spell_check` - a
 /// fully correct implementation, `EM_SETEDITSTYLE`/`EM_SETLANGOPTIONS`
@@ -2339,6 +2364,7 @@ fn run_app(
     // Install the Qt event-pump timer BEFORE creating a Qt widget,
     // so its very first events are drained. No-op on RichEdit.
     install_qt_pump_timer_if_needed(hwnd);
+    install_autosave_timer(hwnd);
 
     // Build the editor for this initial tab. Phase F: routes through
     // the BackendKind branch inside create_tab_editor_handle so a Qt
@@ -2394,6 +2420,7 @@ fn run_app(
         }
     }
     reload_autocorrect_rules();
+    reload_autocorrect_settings();
     reload_live_spell_check();
     // Real gap found in the same never-called-function sweep: this loads
     // saved rate/volume into the live SPEECH_RATE/SPEECH_VOLUME
@@ -2700,7 +2727,16 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
         nMaxFile: file_buf.len() as u32,
         lpstrDefExt: PCWSTR(def_ext.as_ptr()),
         Flags: if save {
-            OFN_OVERWRITEPROMPT | OFN_EXPLORER
+            // Real gap fixed: `prefs.confirm_overwrite` (Preferences >
+            // Advanced) was saved but this flag was unconditional, so
+            // unchecking it had no effect. Default matches the
+            // preference's own saved default (true) so behavior is
+            // unchanged until a user actually opts out.
+            if crate::preferences_db_for_dialogs().map(|db| db.get_setting_bool("prefs.confirm_overwrite", true)).unwrap_or(true) {
+                OFN_OVERWRITEPROMPT | OFN_EXPLORER
+            } else {
+                OFN_EXPLORER
+            }
         } else {
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER
         },
@@ -2733,7 +2769,22 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
 /// no prior content), so the old `confirm_discard_unsaved_changes` call is
 /// gone, not just parameterized. Real behavior change from single-doc days,
 /// per the plan.
-fn do_file_new(hwnd: HWND) {
+/// Reads `prefs.scan_insert_pos` (Preferences > Scanning) for the two
+/// generic Scan menu entries that don't already have an explicit
+/// position baked into their own command (`Scan Before/After Current
+/// Page`, `Scan at Beginning/End` always mean exactly what they say).
+fn saved_scan_insert_position() -> scanner::InsertPosition {
+    let insert = preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.scan_insert_pos"))
+        .unwrap_or_default()
+        .to_lowercase();
+    if insert.starts_with("before") { scanner::InsertPosition::Before }
+    else if insert.contains("begin") { scanner::InsertPosition::Begin }
+    else if insert.contains("end") { scanner::InsertPosition::End }
+    else { scanner::InsertPosition::After }
+}
+
+pub(crate) fn do_file_new(hwnd: HWND) {
     let doc = new_blank_document();
     let label = next_untitled_label();
     open_new_tab(hwnd, Some(doc.clone()), None, label);
@@ -2967,13 +3018,27 @@ fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Do
 /// _prefs.GetRecentFiles()) AddRecentFile(p);` in `MainWindow.xaml.cs`).
 fn load_recent_files(hwnd: HWND) {
     let paths = crate::preferences_db_for_dialogs()
-        .and_then(|db| db.get_recent_files(ID_FILE_RECENT_MAX as i32).ok())
+        .and_then(|db| db.get_recent_files(max_recent_files() as i32).ok())
         .unwrap_or_default()
         .into_iter()
         .map(std::path::PathBuf::from)
         .collect();
     RECENT_FILES.with(|c| *c.borrow_mut() = paths);
     rebuild_recent_files_menu(hwnd);
+}
+
+/// The user's `prefs.max_recent_files` (Preferences > Advanced), clamped
+/// to `[1, ID_FILE_RECENT_MAX]` - `ID_FILE_RECENT_MAX` stays the hard cap
+/// since it also sizes the reserved `ID_FILE_RECENT_BASE..` menu-command
+/// ID range, which can't grow past what was reserved. Real gap fixed:
+/// this setting was saved but every list-truncation site used the
+/// hardcoded constant directly, so the field on the Advanced page had no
+/// effect no matter what a user typed into it.
+fn max_recent_files() -> usize {
+    crate::preferences_db_for_dialogs()
+        .map(|db| db.get_setting_int("prefs.max_recent_files", ID_FILE_RECENT_MAX as i32))
+        .unwrap_or(ID_FILE_RECENT_MAX as i32)
+        .clamp(1, ID_FILE_RECENT_MAX as i32) as usize
 }
 
 /// Record a successfully opened/saved file in the Recent Files list:
@@ -2984,7 +3049,7 @@ fn add_recent_file(hwnd: HWND, path: &std::path::Path) {
         let mut list = c.borrow_mut();
         list.retain(|p| p != path);
         list.insert(0, path.to_path_buf());
-        list.truncate(ID_FILE_RECENT_MAX);
+        list.truncate(max_recent_files());
     });
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.add_recent_file(&path.to_string_lossy());
@@ -3414,6 +3479,77 @@ fn request_quit() {
         windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
         let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(None, 0x5155_4954, 100, None);
     }
+}
+
+/// Timer ID for the periodic autosave check, installed once at startup on
+/// the main frame - real gap fixed: `prefs.autosave`/`prefs.
+/// autosave_minutes` were a real, saved Preferences checkbox + interval
+/// field with no autosave logic anywhere in the codebase at all (confirmed
+/// by a case-insensitive grep for "autosave" outside `preferences.rs`
+/// turning up nothing). Ticks every 30s rather than trying to re-arm a
+/// timer whose period matches the user's chosen interval exactly - cheap,
+/// and avoids re-installing a `SetTimer` every time Preferences is saved.
+const AUTOSAVE_TIMER_ID: usize = 0x41_53_41_56; // "ASAV"
+const AUTOSAVE_TICK_MS: u32 = 30_000;
+
+static AUTOSAVE_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AUTOSAVE_INTERVAL_SECS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(300);
+static LAST_AUTOSAVE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Refreshes the cached autosave flags from the DB - called once at
+/// startup and again every time Preferences is saved, matching
+/// `reload_autocorrect_settings`/`reload_live_spell_check`.
+pub(crate) fn reload_autosave_settings() {
+    let Some(db) = preferences_db_for_dialogs() else { return };
+    use std::sync::atomic::Ordering;
+    AUTOSAVE_ENABLED.store(db.get_setting_bool("prefs.autosave", false), Ordering::Relaxed);
+    let minutes = db.get_setting_int("prefs.autosave_minutes", 5).max(1) as u32;
+    AUTOSAVE_INTERVAL_SECS.store(minutes * 60, Ordering::Relaxed);
+}
+
+fn install_autosave_timer(hwnd: HWND) {
+    reload_autosave_settings();
+    unsafe {
+        let id = windows::Win32::UI::WindowsAndMessaging::SetTimer(
+            Some(hwnd), AUTOSAVE_TIMER_ID, AUTOSAVE_TICK_MS, None,
+        );
+        if id == 0 {
+            eprintln!("[scanmaster-app] install_autosave_timer: SetTimer failed");
+        }
+    }
+}
+
+/// Autosaves the active tab if autosave is enabled, the interval has
+/// elapsed, the tab already has a file path (autosave must never pop a
+/// Save-As dialog - that would be the opposite of unattended), and the
+/// tab is actually dirty. Deliberately scoped to the active tab only:
+/// autosaving a background tab would need `switch_to_tab` first (per
+/// `confirm_discard_unsaved_changes_for_tab`'s own doc comment on why
+/// tab-switching has real side effects), which is too disruptive to do
+/// silently on a timer.
+fn autosave_tick(hwnd: HWND) {
+    use std::sync::atomic::Ordering;
+    if !AUTOSAVE_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let interval = std::time::Duration::from_secs(AUTOSAVE_INTERVAL_SECS.load(Ordering::Relaxed) as u64);
+    {
+        let mut last = LAST_AUTOSAVE_AT.lock().unwrap();
+        let now = std::time::Instant::now();
+        if let Some(prev) = *last {
+            if now.duration_since(prev) < interval {
+                return;
+            }
+        }
+        *last = Some(now);
+    }
+    let Some(path) = with_active_tab(|t| t.file_path.clone()).flatten() else { return };
+    let dirty = with_active_tab(|t| t.editor().is_dirty()).unwrap_or(false);
+    if !dirty {
+        return;
+    }
+    println!("[scanmaster-app] Autosave: saving {}", path.display());
+    save_document_to(hwnd, path);
 }
 
 /// If the active backend is Qt, install a WM_TIMER on `hwnd` that
@@ -6736,12 +6872,17 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SPEECH_BATCH_AUDIO => {
             do_batch_audio(hwnd);
         }
-        // Scan commands — open the scan dialog with the appropriate operation/position
+        // Scan commands — open the scan dialog with the appropriate operation/position.
+        // Real gap fixed: these two generic entry points (as opposed to
+        // the explicit Before/After/At Beginning/At End items right below,
+        // which deliberately always mean exactly what they say) used to
+        // hardcode `InsertPosition::After` regardless of the "Insert"
+        // default a user saved on Preferences > Scanning.
         ID_SCAN_DOCUMENT => {
-            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, saved_scan_insert_position());
         }
         ID_SCAN_ONLY => {
-            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::Scan, scanner::InsertPosition::After);
+            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::Scan, saved_scan_insert_position());
         }
         ID_SCAN_AND_RECOGNIZE => {
             dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
@@ -7927,7 +8068,18 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
     // normal forward path below), THEN check the word that's now sitting
     // just before it.
     const WM_CHAR: u32 = 0x0102;
-    if msg == WM_CHAR && matches!(wparam.0 as u32, 0x20 | 0x09 | 0x0D | 0x0A) {
+    // Real gap fixed: "Enable autocorrect"/"Correct on space" used to be
+    // ignored entirely (autocorrect always ran on all three trigger
+    // chars) - now gated by the cached `AUTOCORRECT_ENABLED`/
+    // `AUTOCORRECT_ON_SPACE` flags `reload_autocorrect_settings` keeps in
+    // sync with Preferences. Tab/newline still trigger even with "on
+    // space" off - that checkbox is specifically about the space bar.
+    let is_trigger_char = match wparam.0 as u32 {
+        0x20 => AUTOCORRECT_ON_SPACE.load(std::sync::atomic::Ordering::Relaxed),
+        0x09 | 0x0D | 0x0A => true,
+        _ => false,
+    };
+    if msg == WM_CHAR && is_trigger_char {
         let result = forward_to_original_richedit_wndproc(hwnd, msg, wparam, lparam);
         // Multi-tab Stage 4: same per-hwnd resolution as WM_GETOBJECT above
         // - a hidden/inactive tab shouldn't normally receive real keyboard
@@ -7935,7 +8087,12 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
         // active" keeps this correct by construction rather than by
         // accident.
         if let Some(bridge) = RICHEDIT_BY_HWND.with(|cell| cell.borrow().get(&(hwnd.0 as isize)).cloned()) {
-            let _ = bridge.apply_autocorrect_at_caret();
+            if AUTOCORRECT_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = bridge.apply_autocorrect_at_caret();
+            }
+            if AUTOCORRECT_SENTENCE_CASE.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = bridge.apply_sentence_case_at_caret();
+            }
         }
         return result;
     }
@@ -8265,6 +8422,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
                     Some(hwnd), QT_PUMP_TIMER_ID,
                 );
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                    Some(hwnd), AUTOSAVE_TIMER_ID,
+                );
                 request_quit();
                 LRESULT(0)
             }
@@ -8273,6 +8433,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // keystrokes/mouse never dispatch. Timer is installed by
             // install_qt_pump_timer() from run_app; this is the drain
             // callback.
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMER
+                if wparam.0 == AUTOSAVE_TIMER_ID =>
+            {
+                autosave_tick(hwnd);
+                LRESULT(0)
+            }
             windows::Win32::UI::WindowsAndMessaging::WM_TIMER
                 if wparam.0 == QT_PUMP_TIMER_ID =>
             {

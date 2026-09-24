@@ -114,12 +114,19 @@ struct DeviceEntry {
 
 pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, insert_pos: InsertPosition) -> Option<()> {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
+    let first_open = DIALOG.with(|cell| cell.borrow().is_none());
     let hwnd = ensure_dialog();
+    if first_open {
+        apply_saved_defaults(hwnd);
+    }
     set_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO, match operation {
         ScanOperation::Scan => 0,
         ScanOperation::ScanOcr => 1,
         ScanOperation::Ocr => 2,
     });
+    // Caller-supplied insert position (from the menu command that opened
+    // this dialog) takes priority over the saved Preferences default -
+    // matches the operation combo's own precedence right above.
     set_combo_sel(hwnd, SCAN_ID_INSERT_COMBO, match insert_pos {
         InsertPosition::After => 0,
         InsertPosition::Before => 1,
@@ -283,6 +290,83 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     let cancel_btn = framework::control(hwnd, instance, &button_class, "Ca&ncel", framework::PUSHBUTTON_STYLE, 120, 380, 100, 28, SCAN_ID_CANCEL_BTN);
     unsafe { let _ = EnableWindow(cancel_btn, false); }
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 608, 380, 100, 28, SCAN_ID_CLOSE_BTN);
+}
+
+/// Real gap fixed: this dialog's own combo defaults (driver/DPI/color/
+/// mode/insert), its "New document" checkbox, and its preview-pane
+/// visibility used to always reset to hardcoded values every launch,
+/// completely ignoring the Preferences > Scanning page a user had
+/// already filled in and saved (`prefs.scan_*`, written by
+/// `preferences.rs::save_all_settings` but never read anywhere -
+/// confirmed by grep before this fix). Applied once, the first time the
+/// dialog is created per app session - later opens keep whatever the
+/// user last picked in the dialog itself, matching how every other combo
+/// here already behaves across repeated opens.
+fn apply_saved_defaults(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+
+    let driver = db.get_setting("prefs.scan_driver").unwrap_or_default().to_lowercase();
+    set_combo_sel(hwnd, SCAN_ID_DRIVER_COMBO, if driver.contains("twain") { 3 }
+        else if driver.contains("escl") { 4 }
+        else if driver.contains("wia 2") { 2 }
+        else if driver.contains("wia 1") { 1 }
+        else { 0 });
+
+    let dpi = db.get_setting_int("prefs.scan_dpi", 300).to_string();
+    if let Some(idx) = ["75", "100", "150", "200", "300", "400", "600", "800", "1200"]
+        .iter().position(|v| *v == dpi)
+    {
+        set_combo_sel(hwnd, SCAN_ID_DPI_COMBO, idx);
+    }
+
+    let color = db.get_setting("prefs.scan_color_mode").unwrap_or_default().to_lowercase();
+    set_combo_sel(hwnd, SCAN_ID_COLOR_COMBO, if color.starts_with('b') || color.contains("black") { 2 }
+        else if color.starts_with("gray") || color.starts_with("grey") { 1 }
+        else { 0 });
+
+    let mode = db.get_setting("prefs.scan_mode").unwrap_or_default().to_lowercase();
+    set_combo_sel(hwnd, SCAN_ID_MODE_COMBO, if mode.contains("adf") { 1 }
+        else if mode.contains("manual") { 2 }
+        else if mode.contains("timed") { 3 }
+        else { 0 });
+
+    let insert = db.get_setting("prefs.scan_insert_pos").unwrap_or_default().to_lowercase();
+    set_combo_sel(hwnd, SCAN_ID_INSERT_COMBO, if insert.starts_with("before") { 1 }
+        else if insert.contains("begin") { 2 }
+        else if insert.contains("end") { 3 }
+        else { 0 });
+
+    set_check(hwnd, SCAN_ID_NEW_DOC_CHECK, db.get_setting("prefs.scan_destination").as_deref() == Some("new"));
+
+    let show_preview = db.get_setting_bool("prefs.scan_preview", true);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, ShowWindow, SW_SHOW, SW_HIDE};
+        if let Ok(preview) = GetDlgItem(Some(hwnd), SCAN_ID_PREVIEW) {
+            let _ = ShowWindow(preview, if show_preview { SW_SHOW } else { SW_HIDE });
+        }
+    }
+}
+
+fn set_check(hwnd: HWND, id: i32, on: bool) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_SETCHECK};
+        use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let state = if on { BST_CHECKED } else { BST_UNCHECKED };
+            let _ = SendMessageW(child, BM_SETCHECK, Some(WPARAM(state.0 as usize)), Some(LPARAM(0)));
+        }
+    }
+}
+
+fn get_check(hwnd: HWND, id: i32) -> bool {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_GETCHECK};
+        use windows::Win32::UI::Controls::BST_CHECKED;
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            return SendMessageW(child, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))).0 as u32 == BST_CHECKED.0 as u32;
+        }
+    }
+    false
 }
 
 fn selected_protocol(hwnd: HWND) -> ScannerProtocol {
@@ -475,8 +559,23 @@ fn start_scan(hwnd: HWND) {
         _ => ScanMode::Single,
     };
     let timed_seconds: u64 = get_edit_text(hwnd, SCAN_ID_TIMED_SECONDS_EDIT).trim().parse().unwrap_or(5);
+    // Real gap fixed: this used to be hardcoded to 50 regardless of the
+    // user-editable "Max ADF pages" field on Preferences > Scanning.
+    let max_adf_pages = crate::preferences_db_for_dialogs()
+        .map(|db| db.get_setting_int("prefs.scan_max_adf_pages", 50))
+        .unwrap_or(50);
 
-    let job = ScanJob { protocol, device_idx, dpi, color_mode, mode, max_adf_pages: 50, timed_seconds };
+    // Real gap fixed: the "New document" checkbox was created but never
+    // read anywhere - checking it now actually opens a fresh tab (the
+    // same path File > New uses) before the scanned page(s) land, instead
+    // of always inserting into whatever document was already active.
+    if get_check(hwnd, SCAN_ID_NEW_DOC_CHECK) {
+        if let Some(owner) = OWNER_HWND.with(|cell| *cell.borrow()) {
+            crate::do_file_new(owner);
+        }
+    }
+
+    let job = ScanJob { protocol, device_idx, dpi, color_mode, mode, max_adf_pages, timed_seconds };
 
     let cancel = Arc::new(AtomicBool::new(false));
     *SCAN_CANCEL.lock().unwrap() = Some(cancel.clone());

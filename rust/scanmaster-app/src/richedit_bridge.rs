@@ -1538,6 +1538,52 @@ impl RichEditBridge {
         false
     }
 
+    /// Capitalizes the just-typed word if it's the first word of a new
+    /// sentence - the "Capitalize sentences" Preferences checkbox
+    /// (`prefs.autocorrect_sentence_case`). Real gap fixed: the checkbox
+    /// existed in both the C# original and this port, saved to the DB,
+    /// but nothing anywhere ever implemented the behavior it describes -
+    /// confirmed by grep finding zero references to sentence-case logic
+    /// in either codebase. Same "replace-after" trigger-character design
+    /// as `apply_autocorrect_at_caret` right above (called independently
+    /// of it from the same WM_CHAR site), and deliberately only touches
+    /// the single first letter of the word rather than re-writing the
+    /// whole word, so it can't interact badly with an autocorrect rule
+    /// that already fired on the same trigger. Returns `true` if a
+    /// capitalization was applied.
+    pub fn apply_sentence_case_at_caret(&self) -> bool {
+        let (start, end) = self.get_selection();
+        if start != end || start < 1 {
+            return false;
+        }
+        let trigger_pos = start - 1; // the just-typed trigger char sits here
+        let read_start = (trigger_pos - 50).max(0);
+        let context = self.get_text_range(read_start, trigger_pos);
+        let word = last_word_in(&context);
+        if word.is_empty() {
+            return false;
+        }
+        let Some(first) = word.chars().next() else { return false };
+        if !first.is_lowercase() {
+            return false;
+        }
+        let word_byte_start = context.len() - word.len();
+        let before = context[..word_byte_start].trim_end();
+        // Sentence start = nothing before the word (only trustworthy when
+        // we actually read from the document's own start - otherwise an
+        // empty `before` just means the read window was too short) or the
+        // preceding text ends with sentence-terminating punctuation.
+        let is_sentence_start = (before.is_empty() && read_start == 0) || before.ends_with(['.', '!', '?']);
+        if !is_sentence_start {
+            return false;
+        }
+        let word_char_len = word.chars().count() as i32;
+        let word_start = trigger_pos - word_char_len;
+        let upper: String = first.to_uppercase().collect();
+        self.replace_range(word_start, word_start + 1, &upper);
+        true
+    }
+
     // ─── Dirty flag ─────────────────────────────────────────────────
 
     /// Whether the document has been modified.

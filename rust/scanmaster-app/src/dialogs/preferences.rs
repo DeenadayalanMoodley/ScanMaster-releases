@@ -759,8 +759,12 @@ fn load_all_settings(hwnd: HWND) {
     set_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR, &db.get_setting("prefs.speech_highlight_paragraph_colour").unwrap_or_else(|| "#E8F4FF".to_string()));
     set_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION, db.get_setting_bool("prefs.speech_track_insertion", true));
     // Autocorrect
-    set_check(hwnd, PREF_ID_AC_ENABLED, db.get_setting_bool("prefs.autocorrect_enabled", false));
-    set_check(hwnd, PREF_ID_AC_ON_SPACE, db.get_setting_bool("prefs.autocorrect_on_space", false));
+    // Defaults match the C# original (`PreferencesDialog.xaml.cs`) and the
+    // cached fallbacks `reload_autocorrect_settings` uses - was `false`
+    // for all three here, silently mismatched from the app's real
+    // behavior default of "autocorrect on, triggers on space".
+    set_check(hwnd, PREF_ID_AC_ENABLED, db.get_setting_bool("prefs.autocorrect_enabled", true));
+    set_check(hwnd, PREF_ID_AC_ON_SPACE, db.get_setting_bool("prefs.autocorrect_on_space", true));
     set_check(hwnd, PREF_ID_AC_SENTENCE_CASE, db.get_setting_bool("prefs.autocorrect_sentence_case", false));
     // AI
     set_check(hwnd, PREF_ID_AI_ENABLED, db.get_setting_bool("prefs.ai_enabled", false));
@@ -871,6 +875,8 @@ fn save_all_settings(hwnd: HWND) {
     // does this for its own settings - without this, a saved preference
     // only takes effect on next app restart.
     crate::reload_live_spell_check();
+    crate::reload_autocorrect_settings();
+    crate::reload_autosave_settings();
 }
 
 unsafe extern "system" fn preferences_wndproc(
