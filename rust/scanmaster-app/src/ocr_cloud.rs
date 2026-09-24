@@ -56,14 +56,19 @@ fn image_data_url(image_bytes: &[u8]) -> String {
 
 /// Mistral OCR - `POST /v1/ocr`, one page image per call (a page render is
 /// already a single PNG, so the multi-page `document_url` form other
-/// callers use doesn't apply here).
-pub fn mistral_ocr(image_bytes: &[u8], api_key: &str) -> Result<OcrResult, String> {
+/// callers use doesn't apply here). `model` is user-choosable
+/// (Preferences > Cloud OCR, `prefs.ocr_mistral_model`) - real gap fixed:
+/// Mistral publishes several named OCR model versions (OCR 3/4/4.1, plus
+/// dated pins like `mistral-ocr-2505`) with real behavior/pricing
+/// differences, and this used to always hardcode `"mistral-ocr-latest"`.
+pub fn mistral_ocr(image_bytes: &[u8], api_key: &str, model: &str) -> Result<OcrResult, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
     }
+    let model = if model.trim().is_empty() { "mistral-ocr-latest" } else { model.trim() };
     let body = serde_json::json!({
-        "model": "mistral-ocr-latest",
+        "model": model,
         "document": { "type": "image_url", "image_url": image_data_url(image_bytes) },
     })
     .to_string();
@@ -218,7 +223,7 @@ mod tests {
 
     #[test]
     fn mistral_ocr_refuses_an_empty_key_without_a_network_call() {
-        let err = mistral_ocr(b"fake png bytes", "").unwrap_err();
+        let err = mistral_ocr(b"fake png bytes", "", "mistral-ocr-latest").unwrap_err();
         assert!(err.contains("no API key set"), "unexpected message: {err}");
     }
 

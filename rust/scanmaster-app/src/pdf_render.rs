@@ -37,7 +37,7 @@ pub enum OcrEngineChoice {
     /// Preferences before the background thread starts) rather than
     /// looked up per-page from inside this render/OCR loop, keeping
     /// `pdf_render.rs` decoupled from `preferences_db`.
-    Mistral { api_key: String },
+    Mistral { api_key: String, model: String },
     Mathpix { app_id: String, app_key: String },
     Datalab { api_key: String },
 }
@@ -218,7 +218,7 @@ async fn render_and_ocr(
             OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
             OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
             OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
-            OcrEngineChoice::Mistral { api_key } => crate::ocr_cloud::mistral_ocr(&png, api_key).map(|r| r.text),
+            OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
             OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
             OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
         }
@@ -331,7 +331,7 @@ async fn render_and_ocr_mixed(
                 OcrEngineChoice::Windows => crate::ocr_windows::recognize(&png, lang).await.map(|r| r.text),
                 OcrEngineChoice::Tesseract => crate::ocr_tesseract::recognize(&png, lang).map(|r| r.text),
                 OcrEngineChoice::Paddle => crate::ocr_paddle::recognize(&png, lang).map(|r| r.text),
-                OcrEngineChoice::Mistral { api_key } => crate::ocr_cloud::mistral_ocr(&png, api_key).map(|r| r.text),
+                OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
                 OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
                 OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
             }

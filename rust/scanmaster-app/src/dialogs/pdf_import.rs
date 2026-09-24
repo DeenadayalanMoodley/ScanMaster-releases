@@ -574,7 +574,13 @@ fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
         Method::Windows => crate::pdf_render::OcrEngineChoice::Windows,
         Method::Tesseract => crate::pdf_render::OcrEngineChoice::Tesseract,
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
-        Method::Mistral => crate::pdf_render::OcrEngineChoice::Mistral { api_key: cloud_ocr_setting("prefs.ocr_mistral_key") },
+        Method::Mistral => crate::pdf_render::OcrEngineChoice::Mistral {
+            api_key: cloud_ocr_setting("prefs.ocr_mistral_key"),
+            model: {
+                let m = cloud_ocr_setting("prefs.ocr_mistral_model");
+                if m.is_empty() { "mistral-ocr-latest".to_string() } else { m }
+            },
+        },
         Method::Mathpix => crate::pdf_render::OcrEngineChoice::Mathpix {
             app_id: cloud_ocr_setting("prefs.ocr_mathpix_app_id"),
             app_key: cloud_ocr_setting("prefs.ocr_mathpix_app_key"),

@@ -69,6 +69,7 @@ pub(crate) const PREF_ID_MISTRAL_KEY: i32 = 4461;
 pub(crate) const PREF_ID_MATHPIX_APP_ID: i32 = 4462;
 pub(crate) const PREF_ID_MATHPIX_APP_KEY: i32 = 4463;
 pub(crate) const PREF_ID_DATALAB_KEY: i32 = 4464;
+pub(crate) const PREF_ID_MISTRAL_MODEL: i32 = 4465;
 
 // Scanning page (4470 block)
 pub(crate) const PREF_ID_SCAN_DRIVER: i32 = 4471;
@@ -172,7 +173,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // OCR
     &[4715, 4716, PREF_ID_OCR_ENGINE_COMBO, 4717, PREF_ID_OCR_LANG_COMBO, PREF_ID_MANAGE_LANGUAGE_PACKS],
     // Cloud OCR
-    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY],
+    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY, 4890, PREF_ID_MISTRAL_MODEL],
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
       4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
@@ -456,6 +457,15 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+88, 200, 22, PREF_ID_MATHPIX_APP_KEY);
     framework::control(hwnd, instance, &static_class, "Datalab API key:", 0, x, y+120, 120, 18, 4722);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x+130, y+118, 200, 22, PREF_ID_DATALAB_KEY);
+    // Real gap fixed: `mistral_ocr` hardcoded "mistral-ocr-latest" - Mistral
+    // publishes several named OCR model versions (OCR 3/4/4.1, plus dated
+    // pins like mistral-ocr-2505) with real behavior/pricing differences, so
+    // this needs to be user-choosable, not just "whatever's newest". Editable
+    // combo (not a fixed list) since Mistral adds new model IDs over time and
+    // a locked-down list would go stale.
+    framework::control(hwnd, instance, &static_class, "Mistral OCR model:", 0, x, y+150, 120, 18, 4890);
+    let mistral_model = framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+130, y+148, 200, 200, PREF_ID_MISTRAL_MODEL);
+    populate_combo(mistral_model, &["mistral-ocr-latest", "mistral-ocr-2505", "mistral-ocr-3-25.12", "mistral-ocr-4.0", "mistral-ocr-4.1"]);
 
     // ── Scanning page ──
     let y = 24i32;
@@ -727,6 +737,7 @@ fn load_all_settings(hwnd: HWND) {
     set_text(hwnd, PREF_ID_MATHPIX_APP_ID, &db.get_setting("prefs.ocr_mathpix_app_id").unwrap_or_default());
     set_text(hwnd, PREF_ID_MATHPIX_APP_KEY, &db.get_setting("prefs.ocr_mathpix_app_key").unwrap_or_default());
     set_text(hwnd, PREF_ID_DATALAB_KEY, &db.get_setting("prefs.ocr_datalab_key").unwrap_or_default());
+    set_text(hwnd, PREF_ID_MISTRAL_MODEL, &db.get_setting("prefs.ocr_mistral_model").unwrap_or_else(|| "mistral-ocr-latest".to_string()));
     // Scanning
     set_combo_sel_by_text(hwnd, PREF_ID_SCAN_DRIVER, &db.get_setting("prefs.scan_driver").unwrap_or_else(|| "wia-default".to_string()));
     set_combo_sel(hwnd, PREF_ID_SCAN_OPERATION, match db.get_setting("prefs.scan_operation").as_deref() { Some("scan") => 0, Some("ocr") => 2, _ => 1 });
@@ -823,6 +834,9 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting("prefs.ocr_mathpix_app_id", &get_text(hwnd, PREF_ID_MATHPIX_APP_ID));
     let _ = db.set_setting("prefs.ocr_mathpix_app_key", &get_text(hwnd, PREF_ID_MATHPIX_APP_KEY));
     let _ = db.set_setting("prefs.ocr_datalab_key", &get_text(hwnd, PREF_ID_DATALAB_KEY));
+    let mistral_model = get_text(hwnd, PREF_ID_MISTRAL_MODEL);
+    let mistral_model = mistral_model.trim();
+    let _ = db.set_setting("prefs.ocr_mistral_model", if mistral_model.is_empty() { "mistral-ocr-latest" } else { mistral_model });
     // Scanning
     let _ = db.set_setting("prefs.scan_driver", &get_combo_text(hwnd, PREF_ID_SCAN_DRIVER).to_lowercase());
     let op = get_combo_sel(hwnd, PREF_ID_SCAN_OPERATION);
