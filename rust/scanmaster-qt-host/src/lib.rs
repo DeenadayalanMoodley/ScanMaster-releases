@@ -142,6 +142,7 @@ struct RawFns {
     load_finish: FnLoadFinish,
     load_cancel: FnLoadCancel,
     get_plain: FnGetPlain,
+    get_structured_html: FnGetPlain,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
     install_uia_filter: FnInstallUiaFilter,
@@ -268,6 +269,7 @@ impl QtHost {
         let load_finish = sym!(FnLoadFinish, "smqh_editor_load_html_finish");
         let load_cancel = sym!(FnLoadCancel, "smqh_editor_load_html_cancel");
         let get_plain = sym!(FnGetPlain, "smqh_editor_get_plain_text");
+        let get_structured_html = sym!(FnGetPlain, "smqh_editor_get_structured_html");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
         let install_uia_filter = sym!(FnInstallUiaFilter, "smqh_editor_install_uia_filter");
@@ -348,6 +350,7 @@ impl QtHost {
                 load_finish,
                 load_cancel,
                 get_plain,
+                get_structured_html,
                 set_geom,
                 set_cb,
                 install_uia_filter,
@@ -554,6 +557,22 @@ impl Editor {
         let written =
             unsafe { (self.host.fns.get_plain)(self.raw, buf.as_mut_ptr(), cap as i32) };
         let written = written.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written])
+    }
+
+    /// The whole document as simple structural HTML for saving: headings,
+    /// `data-style` named styles, alignment, lists, tables, inline
+    /// formatting, images as `<img src="smqh-pos:N">` (fetch the bytes with
+    /// [`Self::image_at`]`(N)`), page breaks as `<!--smqh-page-->`.
+    pub fn structured_html(&self) -> String {
+        let f = self.host.fns.get_structured_html;
+        let needed = unsafe { f(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let cap = (needed + 1) as usize;
+        let mut buf: Vec<u16> = vec![0; cap];
+        let written = unsafe { f(self.raw, buf.as_mut_ptr(), cap as i32) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..written])
     }
 

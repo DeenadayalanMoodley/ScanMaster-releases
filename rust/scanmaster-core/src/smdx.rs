@@ -555,30 +555,29 @@ fn parse_styles(e: &XmlNode) -> std::collections::HashMap<String, Style> {
             Some(n) if !n.is_empty() => n.to_string(),
             _ => continue,
         };
-        dict.insert(
-            name.clone(),
-            Style {
-                name,
-                based_on: se.attr("based-on").map(str::to_string),
-                style_type: se.attr("style-type").unwrap_or("paragraph").to_string(),
-                linked_style: se.attr("linked-style").map(str::to_string),
-                hidden: attr_bool(se, "hidden"),
-                quick_style: se.attr("quick-style") != Some("false"),
-                bold: attr_bool_opt(se, "bold"),
-                italic: attr_bool_opt(se, "italic"),
-                underline: attr_bool_opt(se, "underline"),
-                font_face: se.attr("font-face").map(str::to_string),
-                font_size: attr_int_opt(se, "font-size"),
-                colour: se.attr("colour").map(str::to_string),
-                alignment: se.attr("alignment").map(str::to_string),
-                space_before: attr_int_opt(se, "space-before"),
-                space_after: attr_int_opt(se, "space-after"),
-                line_spacing: attr_int_opt(se, "line-spacing"),
-                indent_left: attr_int_opt(se, "indent-left"),
-                indent_right: attr_int_opt(se, "indent-right"),
-                indent_first: attr_int_opt(se, "indent-first"),
-            },
-        );
+        let mut style = Style {
+            name: name.clone(),
+            based_on: se.attr("based-on").map(str::to_string),
+            style_type: se.attr("style-type").unwrap_or("paragraph").to_string(),
+            linked_style: se.attr("linked-style").map(str::to_string),
+            hidden: attr_bool(se, "hidden"),
+            quick_style: se.attr("quick-style") != Some("false"),
+            bold: attr_bool_opt(se, "bold"),
+            italic: attr_bool_opt(se, "italic"),
+            underline: attr_bool_opt(se, "underline"),
+            font_face: se.attr("font-face").map(str::to_string),
+            font_size: attr_int_opt(se, "font-size"),
+            colour: se.attr("colour").map(str::to_string),
+            alignment: se.attr("alignment").map(str::to_string),
+            space_before: attr_int_opt(se, "space-before"),
+            space_after: attr_int_opt(se, "space-after"),
+            line_spacing: attr_int_opt(se, "line-spacing"),
+            indent_left: attr_int_opt(se, "indent-left"),
+            indent_right: attr_int_opt(se, "indent-right"),
+            indent_first: attr_int_opt(se, "indent-first"),
+        };
+        crate::builtin_styles::repair_legacy_size(&mut style);
+        dict.insert(name, style);
     }
     dict
 }

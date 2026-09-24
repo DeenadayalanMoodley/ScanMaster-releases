@@ -42,13 +42,38 @@ pub fn export_html(doc: &Document) -> String {
 
     for page in &doc.pages {
         out.push_str("<!-- page -->\n");
-        for block in &page.blocks {
-            append_block(&mut out, block);
-        }
+        append_blocks(&mut out, &page.blocks, append_block);
     }
 
     out.push_str("</body></html>\n");
     out
+}
+
+/// Writes `blocks` with `append_block`, wrapping each run of consecutive list
+/// items in ONE `<ul>`/`<ol>`. One list per item (the old output) made every
+/// numbered item "1." and made screen readers announce a new list each time.
+pub(crate) fn append_blocks(out: &mut String, blocks: &[Block], append_block: fn(&mut String, &Block)) {
+    let mut open: Option<&str> = None;
+    for b in blocks {
+        let want = match b.block_kind {
+            BlockType::List if b.is_ordered => Some("ol"),
+            BlockType::List => Some("ul"),
+            _ => None,
+        };
+        if open != want {
+            if let Some(t) = open {
+                out.push_str(&format!("</{t}>\n"));
+            }
+            if let Some(t) = want {
+                out.push_str(&format!("<{t}>\n"));
+            }
+            open = want;
+        }
+        append_block(out, b);
+    }
+    if let Some(t) = open {
+        out.push_str(&format!("</{t}>\n"));
+    }
 }
 
 fn append_block(out: &mut String, b: &Block) {
@@ -69,11 +94,11 @@ fn append_block(out: &mut String, b: &Block) {
             append_runs(out, &b.runs);
             out.push_str("</code></pre>\n");
         }
+        // The <ul>/<ol> around consecutive items comes from `append_blocks`.
         BlockType::List => {
-            let ltag = if b.is_ordered { "ol" } else { "ul" };
-            out.push_str(&format!("<{ltag}><li>"));
+            out.push_str("<li>");
             append_runs(out, &b.runs);
-            out.push_str(&format!("</li></{ltag}>\n"));
+            out.push_str("</li>\n");
         }
         BlockType::Break => {
             out.push_str("<hr />\n");
@@ -84,9 +109,7 @@ fn append_block(out: &mut String, b: &Block) {
                 out.push_str("<tr>");
                 for cell in row {
                     out.push_str("<td>");
-                    for cb in cell {
-                        append_block(out, cb);
-                    }
+                    append_blocks(out, cell, append_block);
                     out.push_str("</td>");
                 }
                 out.push_str("</tr>\n");
@@ -140,7 +163,11 @@ fn append_runs(out: &mut String, runs: &[Run]) {
 fn css_styles(styles: &HashMap<String, Style>) -> String {
     let mut out = String::new();
     out.push_str("body { font-family: 'Times New Roman', serif; font-size: 12pt; margin: 2em; }\n");
-    for s in styles.values() {
+    // Sorted: HashMap order changes run to run, so saving the same document
+    // twice used to produce different files.
+    let mut sorted: Vec<&Style> = styles.values().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    for s in sorted {
         if let Some(lvl_str) = s.name.strip_prefix("Heading ") {
             if let Ok(lvl) = lvl_str.parse::<i32>() {
                 let size = s.font_size.map(|fs| format!("font-size:{}pt;", fs as f64 / 2.0)).unwrap_or_default();
@@ -288,7 +315,7 @@ fn attach(stack: &mut [OpenElement], root: &mut Option<HtmlNode>, node: HtmlNode
 /// Appends to the last child if it's already a `Text` node, else pushes a
 /// new one - keeps text that arrived as a mix of real `Event::Text` and
 /// resolved `Event::GeneralRef` entities (e.g. `"Caf"` + `'é'` + `" & Bar"`)
-/// as ONE contiguous run in `collect_runs`, not artificially fragmented at
+/// as ONE contiguous run in `collect_inline`, not artificially fragmented at
 /// every entity boundary.
 fn push_text(children: &mut Vec<HtmlNode>, s: &str) {
     if let Some(HtmlNode::Text(last)) = children.last_mut() {
@@ -366,18 +393,6 @@ fn find_named_inclusive<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a HtmlNo
     None
 }
 
-/// `el.Descendants().Where(IsImg)` equivalent.
-fn find_descendants_named<'a>(node: &'a HtmlNode, name: &str, out: &mut Vec<&'a HtmlNode>) {
-    if let HtmlNode::Element { name: n, children, .. } = node {
-        if n.eq_ignore_ascii_case(name) {
-            out.push(node);
-        }
-        for c in children {
-            find_descendants_named(c, name, out);
-        }
-    }
-}
-
 /// `el.Elements("li")` equivalent - direct children only, not descendants.
 fn direct_children_named<'a>(node: &'a HtmlNode, name: &str) -> Vec<&'a HtmlNode> {
     match node {
@@ -406,24 +421,107 @@ fn make_image_block(el: &HtmlNode) -> Block {
     }
 }
 
-fn collect_runs(el: &HtmlNode, runs: &mut Vec<Run>, bold: bool, italic: bool, underline: bool) {
+#[derive(Clone, Copy, Default)]
+struct InlineFmt {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    sup: bool,
+    sub: bool,
+}
+
+impl InlineFmt {
+    fn with_tag(mut self, tag: &str) -> Self {
+        match tag {
+            "b" | "strong" => self.bold = true,
+            "i" | "em" => self.italic = true,
+            "u" | "ins" => self.underline = true,
+            "s" | "strike" | "del" => self.strike = true,
+            "sup" => self.sup = true,
+            "sub" => self.sub = true,
+            _ => {}
+        }
+        self
+    }
+
+    fn run(self, text: &str) -> Run {
+        Run {
+            text: text.to_string(),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strikethrough: self.strike,
+            superscript: self.sup,
+            subscript: self.sub,
+            ..Default::default()
+        }
+    }
+}
+
+/// A paragraph's inline content, in document order: formatted text runs and
+/// the images between them.
+enum InlinePiece {
+    Text(Run),
+    Image(Block),
+}
+
+fn collect_inline(el: &HtmlNode, fmt: InlineFmt, out: &mut Vec<InlinePiece>) {
     let HtmlNode::Element { children, .. } = el else { return };
     for node in children {
         match node {
             HtmlNode::Text(t) => {
                 if !t.is_empty() {
-                    runs.push(Run { text: t.clone(), bold, italic, underline, ..Default::default() });
+                    out.push(InlinePiece::Text(fmt.run(t)));
                 }
             }
             HtmlNode::Element { name, .. } => {
                 let tag = name.to_lowercase();
-                let b = bold || tag == "b" || tag == "strong";
-                let i = italic || tag == "i" || tag == "em";
-                let u = underline || tag == "u";
-                collect_runs(node, runs, b, i, u);
+                match tag.as_str() {
+                    // A hard line break inside a paragraph; dropping it used to
+                    // glue the words on either side together.
+                    "br" => out.push(InlinePiece::Text(fmt.run("\n"))),
+                    "img" => out.push(InlinePiece::Image(make_image_block(node))),
+                    _ => collect_inline(node, fmt.with_tag(&tag), out),
+                }
             }
         }
     }
+}
+
+/// Text runs of `el` (images skipped), starting from `fmt`.
+fn inline_runs(el: &HtmlNode, fmt: InlineFmt) -> Vec<Run> {
+    let mut pieces = Vec::new();
+    collect_inline(el, fmt, &mut pieces);
+    pieces
+        .into_iter()
+        .filter_map(|p| match p {
+            InlinePiece::Text(r) => Some(r),
+            InlinePiece::Image(_) => None,
+        })
+        .collect()
+}
+
+/// `style="text-align:..."` -> the DOM alignment name ("" = left/default).
+fn alignment_of(el: &HtmlNode) -> String {
+    let Some(style) = attr_of(el, "style") else { return String::new() };
+    for decl in style.split(';') {
+        if let Some((k, v)) = decl.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("text-align") {
+                let v = v.trim().to_ascii_lowercase();
+                if matches!(v.as_str(), "center" | "right" | "justify") {
+                    return v;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// Named paragraph style from `data-style` (written by the editor's save
+/// export), else `default`.
+fn style_of(el: &HtmlNode, default: &str) -> String {
+    attr_of(el, "data-style").filter(|s| !s.is_empty()).unwrap_or(default).to_string()
 }
 
 fn parse_children(parent: &HtmlNode, blocks: &mut Vec<Block>) {
@@ -442,30 +540,54 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
     match tag.as_str() {
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let level: i32 = tag[1..].parse().unwrap_or(1);
+            let mut runs = inline_runs(el, InlineFmt::default());
+            if runs.is_empty() {
+                runs.push(Run::default());
+            }
             blocks.push(Block {
                 block_kind: BlockType::Heading,
                 level,
                 style: format!("Heading {level}"),
-                runs: vec![Run { text: element_value(el), ..Default::default() }],
+                alignment: alignment_of(el),
+                runs,
                 ..Default::default()
             });
         }
         "p" => {
-            let mut imgs = Vec::new();
-            find_descendants_named(el, "img", &mut imgs);
-            for img in imgs {
-                blocks.push(make_image_block(img));
+            let mut pieces = Vec::new();
+            collect_inline(el, InlineFmt::default(), &mut pieces);
+            let has_image = pieces.iter().any(|p| matches!(p, InlinePiece::Image(_)));
+            let (alignment, style) = (alignment_of(el), style_of(el, "Normal"));
+            let mut runs: Vec<Run> = Vec::new();
+            let flush = |runs: &mut Vec<Run>, blocks: &mut Vec<Block>| {
+                // Next to an image, whitespace-only text is just markup
+                // indentation, not a paragraph of its own.
+                let keep = if has_image { runs.iter().any(|r| !r.text.trim().is_empty()) } else { !runs.is_empty() };
+                if keep {
+                    blocks.push(Block {
+                        block_kind: BlockType::Paragraph,
+                        style: style.clone(),
+                        alignment: alignment.clone(),
+                        runs: std::mem::take(runs),
+                        ..Default::default()
+                    });
+                }
+                runs.clear();
+            };
+            for piece in pieces {
+                match piece {
+                    InlinePiece::Text(r) => runs.push(r),
+                    InlinePiece::Image(img) => {
+                        flush(&mut runs, blocks);
+                        blocks.push(img);
+                    }
+                }
             }
-            let mut runs = Vec::new();
-            collect_runs(el, &mut runs, false, false, false);
-            if !runs.is_empty() {
-                blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
-            }
+            flush(&mut runs, blocks);
         }
         "img" => blocks.push(make_image_block(el)),
         "figcaption" => {
-            let mut runs = Vec::new();
-            collect_runs(el, &mut runs, false, false, false);
+            let runs = inline_runs(el, InlineFmt::default());
             if !runs.is_empty() {
                 blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
             }
@@ -473,7 +595,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
         "blockquote" => blocks.push(Block {
             block_kind: BlockType::Quote,
             style: "Quote".to_string(),
-            runs: vec![Run { text: element_value(el), ..Default::default() }],
+            runs: inline_runs(el, InlineFmt::default()),
             ..Default::default()
         }),
         "pre" | "code" => blocks.push(Block {
@@ -487,8 +609,9 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 blocks.push(Block {
                     block_kind: BlockType::List,
                     is_ordered: tag == "ol",
-                    style: "Normal".to_string(),
-                    runs: vec![Run { text: element_value(li), ..Default::default() }],
+                    style: style_of(li, "Normal"),
+                    alignment: alignment_of(li),
+                    runs: inline_runs(li, InlineFmt::default()),
                     ..Default::default()
                 });
             }
@@ -543,8 +666,7 @@ fn table_cell_blocks(cell: &HtmlNode) -> Vec<Block> {
     if has_block_child {
         parse_children(cell, &mut blocks);
     } else {
-        let mut runs = Vec::new();
-        collect_runs(cell, &mut runs, name.eq_ignore_ascii_case("th"), false, false);
+        let runs = inline_runs(cell, InlineFmt { bold: name.eq_ignore_ascii_case("th"), ..Default::default() });
         blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
     }
     blocks
@@ -870,6 +992,48 @@ mod tests {
         let html = export_html(&doc);
         assert!(html.contains("&lt;script&gt;&amp;&quot;"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn import_keeps_inline_formatting_alignment_styles_and_image_order() {
+        let html = "<h2 style=\"text-align:center\">A <b>bold</b> title</h2>\n\
+                    <p data-style=\"Caption\">x<sup>2</sup> H<sub>2</sub>O <s>old</s><br>next</p>\n\
+                    <p>before <img src=\"a.png\" alt=\"A\"> after</p>\n\
+                    <ul><li data-style=\"Note\"><i>item</i></li></ul>\n";
+        let doc = import_html(html, "Doc");
+        let b = &doc.pages[0].blocks;
+        assert_eq!(b[0].alignment, "center");
+        assert!(b[0].runs.iter().any(|r| r.bold && r.text == "bold"), "headings keep bold");
+        assert_eq!(b[1].style, "Caption");
+        assert!(b[1].runs.iter().any(|r| r.superscript && r.text == "2"));
+        assert!(b[1].runs.iter().any(|r| r.subscript && r.text == "2"));
+        assert!(b[1].runs.iter().any(|r| r.strikethrough && r.text == "old"));
+        let text: String = b[1].runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(text.ends_with("old\nnext"), "<br> keeps the words apart: {text:?}");
+        let kinds: Vec<BlockType> = b[2..5].iter().map(|x| x.block_kind.clone()).collect();
+        assert_eq!(kinds, vec![BlockType::Paragraph, BlockType::Image, BlockType::Paragraph], "image stays between its text");
+        assert_eq!(b[3].image_alt.as_deref(), Some("A"));
+        assert_eq!(b[5].block_kind, BlockType::List);
+        assert_eq!(b[5].style, "Note");
+        assert!(b[5].runs[0].italic);
+    }
+
+    #[test]
+    fn export_groups_consecutive_list_items_into_one_list() {
+        let item = |t: &str, ordered: bool| Block {
+            block_kind: BlockType::List,
+            is_ordered: ordered,
+            runs: vec![Run { text: t.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut doc = import_html("<p>x</p>", "Doc");
+        doc.pages[0].blocks = vec![item("a", true), item("b", true), item("c", false)];
+        let html = export_html(&doc);
+        assert!(html.contains("<ol>\n<li>a</li>\n<li>b</li>\n</ol>\n<ul>\n<li>c</li>\n</ul>\n"), "{html}");
+        // And it reads back as the same three items.
+        let back = import_html(&html, "Doc");
+        let kinds: Vec<(BlockType, bool)> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| (b.block_kind.clone(), b.is_ordered)).collect();
+        assert_eq!(kinds, vec![(BlockType::List, true), (BlockType::List, true), (BlockType::List, false)]);
     }
 
     #[test]

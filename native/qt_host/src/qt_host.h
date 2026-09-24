@@ -34,6 +34,8 @@ public:
     void insertHtml(const wchar_t* html);
     void loadHtmlDocument(const wchar_t* html, const smqh_image_t* images, int image_count);
     int getPlainText(wchar_t* buffer, int capacity) const;
+    // Whole document as simple structural HTML for Save (see the .cpp).
+    int getStructuredHtml(wchar_t* buffer, int capacity) const;
 
     // Background document load: a worker thread builds a detached QTextDocument
     // (chunk by chunk, reporting percent); the UI thread swaps it in on finish.

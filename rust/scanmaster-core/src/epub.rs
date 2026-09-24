@@ -152,9 +152,7 @@ fn build_chapter(page: &Page, book_title: &str) -> String {
     out.push_str("<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n");
     out.push_str("</head><body>\n");
 
-    for block in &page.blocks {
-        append_block(&mut out, block);
-    }
+    crate::html::append_blocks(&mut out, &page.blocks, append_block);
 
     out.push_str("</body></html>\n");
     out
@@ -178,11 +176,11 @@ fn append_block(out: &mut String, b: &Block) {
             append_runs(out, &b.runs);
             out.push_str("</code></pre>\n");
         }
+        // The <ul>/<ol> around consecutive items comes from `append_blocks`.
         BlockType::List => {
-            let ltag = if b.is_ordered { "ol" } else { "ul" };
-            out.push_str(&format!("<{ltag}><li>"));
+            out.push_str("<li>");
             append_runs(out, &b.runs);
-            out.push_str(&format!("</li></{ltag}>\n"));
+            out.push_str("</li>\n");
         }
         BlockType::Break => {
             out.push_str("<hr/>\n");
@@ -193,9 +191,7 @@ fn append_block(out: &mut String, b: &Block) {
                 out.push_str("<tr>");
                 for cell in row {
                     out.push_str("<td>");
-                    for cb in cell {
-                        append_block(out, cb);
-                    }
+                    crate::html::append_blocks(out, cell, append_block);
                     out.push_str("</td>");
                 }
                 out.push_str("</tr>\n");

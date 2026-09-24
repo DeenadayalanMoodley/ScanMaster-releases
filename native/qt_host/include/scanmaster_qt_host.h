@@ -70,6 +70,13 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_plain_text(
 SMQH_API int32_t SMQH_CALL smqh_editor_get_plain_text(
     smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
 
+// The whole document as simple structural HTML (headings, named styles,
+// alignment, lists, tables, inline formatting; images as
+// <img src="smqh-pos:N">, page breaks as <!--smqh-page-->), for saving.
+// Same size-query pattern as smqh_editor_get_plain_text.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_structured_html(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+
 // Move/resize the editor within its parent.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
     smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height);

@@ -169,6 +169,7 @@ impl EditorBackend for QtEditorRef {
         self.0.insert_image_at_caret(bytes, alt_text, width, height)
     }
     fn image_at(&self, position: i32) -> Option<ImageAt> { self.0.image_at(position) }
+    fn structured_html(&self) -> Option<String> { self.0.structured_html() }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
@@ -269,6 +270,70 @@ pub struct SuperSubStrike {
     pub strikethrough: Option<bool>,
 }
 
+/// Page-break marker in the Qt shim's structured HTML export.
+const STRUCTURED_PAGE_BREAK: &str = "<!--smqh-page-->";
+
+/// Turns the editor's structured HTML export back into a `Document`: one page
+/// per `<!--smqh-page-->`, parsed by the shared HTML importer. Images arrive as
+/// `<img src="smqh-pos:N">`; their bytes come from `image_at(N)` and are
+/// stored as `images/imageK.<ext>`, the same keys the old save path used.
+pub(crate) fn document_from_structured_html(
+    html: &str,
+    image_at: impl Fn(i32) -> Option<ImageAt>,
+) -> (scanmaster_core::Document, std::collections::HashMap<String, Vec<u8>>) {
+    use scanmaster_core::{Block, BlockType, Document, Page};
+
+    fn resolve_images(
+        blocks: Vec<Block>,
+        image_at: &dyn Fn(i32) -> Option<ImageAt>,
+        image_data: &mut std::collections::HashMap<String, Vec<u8>>,
+    ) -> Vec<Block> {
+        let mut out = Vec::with_capacity(blocks.len());
+        for mut block in blocks {
+            if let Some(rows) = block.table_rows.take() {
+                block.table_rows = Some(
+                    rows.into_iter()
+                        .map(|row| row.into_iter().map(|cell| resolve_images(cell, image_at, image_data)).collect())
+                        .collect(),
+                );
+            }
+            if block.block_kind == BlockType::Image {
+                let pos = block
+                    .image_path
+                    .as_deref()
+                    .and_then(|p| p.strip_prefix("smqh-pos:"))
+                    .and_then(|n| n.parse::<i32>().ok());
+                // An image whose bytes can't be fetched is dropped, as before.
+                let Some(img) = pos.and_then(|p| image_at(p)) else { continue };
+                let ext = if scanmaster_core::ai::sniff_image_mime(&img.bytes) == "image/jpeg" { "jpg" } else { "png" };
+                let key = format!("images/image{}.{ext}", image_data.len() + 1);
+                image_data.insert(key.clone(), img.bytes);
+                block.image_path = Some(key);
+                block.image_alt = img.alt_text.or(block.image_alt.filter(|a| !a.is_empty()));
+            }
+            out.push(block);
+        }
+        out
+    }
+
+    let body = html.trim();
+    let body = body.strip_prefix("<html><body>").unwrap_or(body);
+    let body = body.strip_suffix("</body></html>").unwrap_or(body);
+    let mut image_data = std::collections::HashMap::new();
+    let pages: Vec<Page> = body
+        .split(STRUCTURED_PAGE_BREAK)
+        .map(|part| {
+            let blocks = scanmaster_core::html::import_html(part, "")
+                .pages
+                .into_iter()
+                .flat_map(|p| p.blocks)
+                .collect();
+            Page { blocks: resolve_images(blocks, &image_at, &mut image_data), ..Default::default() }
+        })
+        .collect();
+    (Document { pages, ..Default::default() }, image_data)
+}
+
 /// Build the HTML for `pages` as one or more complete HTML documents (each
 /// holding at most `max_blocks` blocks), plus the images whose placeholder
 /// characters they contain, in document order. Chunks are meant to be appended
@@ -364,7 +429,10 @@ pub(crate) fn build_html_chunks<'a>(
                     out.push_str(&format!("<h{n}{align}>{inner}</h{n}>"));
                 }
                 BlockType::Quote => out.push_str(&format!("<blockquote{align}>{inner}</blockquote>")),
-                BlockType::List => out.push_str(&format!("<ul><li{align}>{inner}</li></ul>")),
+                // The surrounding <ul>/<ol> is opened and closed by the chunk loop, so
+                // consecutive items share ONE list (separate <ol>s would each
+                // restart their numbering at 1).
+                BlockType::List => out.push_str(&format!("<li{align}>{inner}</li>")),
                 _ => out.push_str(&format!("<p{align}>{inner}</p>")),
             }
         }
@@ -375,14 +443,28 @@ pub(crate) fn build_html_chunks<'a>(
         let mut html = String::from(OPEN);
         let mut in_chunk = 0usize;
         let mut images: Vec<(&Block, &[u8])> = Vec::new();
+        let mut open_list: Option<&str> = None;
+        fn set_list(html: &mut String, open: &mut Option<&str>, want: Option<&'static str>) {
+            if *open == want { return; }
+            if let Some(t) = open.take() { html.push_str(&format!("</{t}>")); }
+            if let Some(t) = want { html.push_str(&format!("<{t}>")); }
+            *open = want;
+        }
         for (page_idx, page) in pages.iter().enumerate() {
             for block in &page.blocks {
                 if in_chunk >= max_blocks {
+                    set_list(&mut html, &mut open_list, None);
                     html.push_str(CLOSE);
                     chunks.push(std::mem::replace(&mut html, String::from(OPEN)));
                     in_chunk = 0;
                 }
                 in_chunk += 1;
+                let list_tag = match block.block_kind {
+                    BlockType::List if block.is_ordered => Some("ol"),
+                    BlockType::List => Some("ul"),
+                    _ => None,
+                };
+                set_list(&mut html, &mut open_list, list_tag);
                 match block.block_kind {
                     BlockType::Break => html.push_str("<p>&#12;</p>"),
                     BlockType::Image => {
@@ -409,6 +491,7 @@ pub(crate) fn build_html_chunks<'a>(
                     _ => block_html(block, &mut html),
                 }
             }
+            set_list(&mut html, &mut open_list, None);
             if page_idx + 1 < pages.len() {
                 html.push_str("<p>&#12;</p>");
             }
@@ -598,6 +681,13 @@ pub trait EditorBackend {
         scanmaster_core::Document,
         std::collections::HashMap<String, Vec<u8>>,
     ) {
+        // Preferred: the backend's own structural export, which keeps
+        // bold/italic/lists/tables/alignment/named styles. The text-and-
+        // headings walk below is the fallback, and on its own it silently
+        // dropped all of that on every save.
+        if let Some(html) = self.structured_html() {
+            return document_from_structured_html(&html, |pos| self.image_at(pos));
+        }
         use scanmaster_core::{Block, BlockType, Document, Page, Run};
         const EMBEDDED_OBJECT: char = '\u{FFFC}';
         const PAGE_BREAK: char = '\u{000C}';
@@ -687,6 +777,11 @@ pub trait EditorBackend {
     // Look up the image at a character position. Returns None if the
     // position is not on an embedded image.
     fn image_at(&self, position: i32) -> Option<ImageAt>;
+
+    // The whole document as structural HTML for saving (the Qt shim's
+    // smqh_editor_get_structured_html format), or None when the backend
+    // has no such export and `extract_document` must rebuild it from text.
+    fn structured_html(&self) -> Option<String> { None }
     // Set the alt text on the image at `position` (no-op if there is
     // no image there). Returns true if an image was found and updated.
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
@@ -1190,6 +1285,9 @@ impl EditorBackend for QtEditor {
             bytes,
         })
     }
+    fn structured_html(&self) -> Option<String> {
+        Some(self.inner.structured_html())
+    }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)
     }
@@ -1455,6 +1553,50 @@ mod html_chunk_tests {
 
     fn para(text: &str, bold: bool) -> Block {
         Block { runs: vec![Run { text: text.into(), bold, ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn structured_save_html_keeps_structure_pages_and_images() {
+        use super::{document_from_structured_html, ImageAt};
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        let html = "<html><body>\n<h1>Title</h1>\n<p>plain <b>bold</b></p>\n\
+                    <ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<!--smqh-page-->\n\
+                    <table>\n<tr><td><p>a</p>\n</td><td><p><i>b</i></p>\n</td></tr>\n</table>\n\
+                    <p><img src=\"smqh-pos:42\" alt=\"\"></p>\n<p><img src=\"smqh-pos:7\" alt=\"x\"></p>\n</body></html>\n";
+        let (doc, images) = document_from_structured_html(html, |pos| {
+            (pos == 42).then(|| ImageAt { alt_text: Some("Cat".into()), bytes: jpeg.clone() })
+        });
+        assert_eq!(doc.pages.len(), 2);
+        let p1 = &doc.pages[0].blocks;
+        assert_eq!((p1[0].block_kind.clone(), p1[0].level), (BlockType::Heading, 1));
+        assert!(p1[1].runs.iter().any(|r| r.bold && r.text == "bold"));
+        assert_eq!(p1.iter().filter(|b| b.block_kind == BlockType::List).count(), 2);
+        let p2 = &doc.pages[1].blocks;
+        let rows = p2[0].table_rows.as_ref().expect("table survives the save");
+        assert!(rows[0][1][0].runs[0].italic);
+        // pos 7 has no bytes, so only one image block survives.
+        let imgs: Vec<&Block> = p2.iter().filter(|b| b.block_kind == BlockType::Image).collect();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].image_path.as_deref(), Some("images/image1.jpg"));
+        assert_eq!(imgs[0].image_alt.as_deref(), Some("Cat"));
+        assert_eq!(images.get("images/image1.jpg"), Some(&jpeg));
+    }
+
+    #[test]
+    fn consecutive_list_items_share_one_list() {
+        let item = |t: &str, ordered: bool| Block {
+            block_kind: BlockType::List,
+            is_ordered: ordered,
+            runs: vec![Run { text: t.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let pages = vec![Page {
+            blocks: vec![item("a", true), item("b", true), item("c", false), para("p", false), item("d", false)],
+            ..Default::default()
+        }];
+        let (chunks, _) = build_html_chunks(&pages, None, usize::MAX);
+        let html = chunks.concat();
+        assert!(html.contains("<ol><li>a</li><li>b</li></ol><ul><li>c</li></ul><p>p</p><ul><li>d</li></ul></body>"), "{html}");
     }
 
     #[test]

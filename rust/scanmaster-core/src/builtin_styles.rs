@@ -4,8 +4,11 @@ use std::collections::HashMap;
 
 use crate::dom::Style;
 
-/// Half-points: 24pt = 480, 18pt = 360, 14pt = 280, 13pt = 260, 12pt = 240,
-/// 10pt = 200 - matching the C# helper's own comment.
+/// Half-points: 24pt = 48, 18pt = 36, 14pt = 28, 13pt = 26, 12pt = 24,
+/// 10pt = 20. (The C# original, and this port until 2026-09, used 480/360/...,
+/// ten times too big: every consumer divides by 2, so Heading 1 came out at
+/// 240pt in the Styles dialog, when applied, and in DOCX/HTML exports. See
+/// [`repair_legacy_size`] for files saved with those values.)
 #[allow(clippy::too_many_arguments)]
 fn paragraph_style(
     name: &str,
@@ -59,19 +62,19 @@ fn character_style(
 /// All built-in styles, in the same order as the C# `All` array.
 pub fn all() -> Vec<Style> {
     vec![
-        paragraph_style("Normal", None, Some(false), Some(false), "Times New Roman", 240, 0, 0, None, "paragraph"),
+        paragraph_style("Normal", None, Some(false), Some(false), "Times New Roman", 24, 0, 0, None, "paragraph"),
         // Headings are linked styles in Word (paragraph-or-character).
-        paragraph_style("Heading 1", Some("Normal"), Some(true), Some(false), "Arial", 480, 240, 120, None, "linked"),
-        paragraph_style("Heading 2", Some("Normal"), Some(true), Some(false), "Arial", 360, 200, 100, None, "linked"),
-        paragraph_style("Heading 3", Some("Normal"), Some(true), Some(true), "Arial", 280, 160, 80, None, "linked"),
-        paragraph_style("Heading 4", Some("Normal"), Some(true), Some(false), "Arial", 260, 0, 0, None, "linked"),
-        paragraph_style("Heading 5", Some("Normal"), Some(true), Some(true), "Arial", 240, 0, 0, None, "linked"),
-        paragraph_style("Heading 6", Some("Normal"), Some(false), Some(true), "Arial", 240, 0, 0, None, "linked"),
-        paragraph_style("Quote", Some("Normal"), Some(false), Some(true), "Times New Roman", 240, 0, 0, None, "paragraph"),
-        paragraph_style("Code", Some("Normal"), Some(false), Some(false), "Courier New", 200, 0, 0, None, "paragraph"),
-        paragraph_style("Header", Some("Normal"), Some(false), Some(false), "Times New Roman", 240, 0, 0, Some("right"), "paragraph"),
-        paragraph_style("Footer", Some("Normal"), Some(false), Some(false), "Times New Roman", 240, 0, 0, Some("center"), "paragraph"),
-        paragraph_style("Caption", Some("Normal"), Some(false), Some(true), "Times New Roman", 200, 0, 0, None, "paragraph"),
+        paragraph_style("Heading 1", Some("Normal"), Some(true), Some(false), "Arial", 48, 240, 120, None, "linked"),
+        paragraph_style("Heading 2", Some("Normal"), Some(true), Some(false), "Arial", 36, 200, 100, None, "linked"),
+        paragraph_style("Heading 3", Some("Normal"), Some(true), Some(true), "Arial", 28, 160, 80, None, "linked"),
+        paragraph_style("Heading 4", Some("Normal"), Some(true), Some(false), "Arial", 26, 0, 0, None, "linked"),
+        paragraph_style("Heading 5", Some("Normal"), Some(true), Some(true), "Arial", 24, 0, 0, None, "linked"),
+        paragraph_style("Heading 6", Some("Normal"), Some(false), Some(true), "Arial", 24, 0, 0, None, "linked"),
+        paragraph_style("Quote", Some("Normal"), Some(false), Some(true), "Times New Roman", 24, 0, 0, None, "paragraph"),
+        paragraph_style("Code", Some("Normal"), Some(false), Some(false), "Courier New", 20, 0, 0, None, "paragraph"),
+        paragraph_style("Header", Some("Normal"), Some(false), Some(false), "Times New Roman", 24, 0, 0, Some("right"), "paragraph"),
+        paragraph_style("Footer", Some("Normal"), Some(false), Some(false), "Times New Roman", 24, 0, 0, Some("center"), "paragraph"),
+        paragraph_style("Caption", Some("Normal"), Some(false), Some(true), "Times New Roman", 20, 0, 0, None, "paragraph"),
         // Built-in character styles.
         character_style("Emphasis", None, Some(true), None, None, None),
         character_style("Strong", Some(true), None, None, None, None),
@@ -85,4 +88,44 @@ pub fn all() -> Vec<Style> {
 /// `all()` above) - see `Document::style` for case-insensitive lookup.
 pub fn create_default() -> HashMap<String, Style> {
     all().into_iter().map(|s| (s.name.clone(), s)).collect()
+}
+
+/// Corrects a style saved by a build whose built-in sizes were ten times too
+/// big (see `paragraph_style`): a built-in style name carrying exactly the old
+/// wrong size gets the real one. Any other size is the user's and is left alone.
+pub fn repair_legacy_size(style: &mut Style) {
+    let Some(size) = style.font_size else { return };
+    if let Some(builtin) = all().into_iter().find(|b| b.name.eq_ignore_ascii_case(&style.name)) {
+        if let Some(real) = builtin.font_size {
+            if size == real * 10 {
+                style.font_size = Some(real);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_sizes_are_real_half_points() {
+        let size = |n: &str| all().into_iter().find(|s| s.name == n).and_then(|s| s.font_size);
+        assert_eq!(size("Normal"), Some(24), "12pt");
+        assert_eq!(size("Heading 1"), Some(48), "24pt");
+        assert_eq!(size("Code"), Some(20), "10pt");
+    }
+
+    #[test]
+    fn repair_legacy_size_fixes_only_the_old_wrong_builtin_values() {
+        let mut old = Style { name: "Heading 1".into(), font_size: Some(480), ..Default::default() };
+        repair_legacy_size(&mut old);
+        assert_eq!(old.font_size, Some(48));
+        let mut users = Style { name: "Heading 1".into(), font_size: Some(40), ..Default::default() };
+        repair_legacy_size(&mut users);
+        assert_eq!(users.font_size, Some(40));
+        let mut custom = Style { name: "My Big".into(), font_size: Some(480), ..Default::default() };
+        repair_legacy_size(&mut custom);
+        assert_eq!(custom.font_size, Some(480));
+    }
 }

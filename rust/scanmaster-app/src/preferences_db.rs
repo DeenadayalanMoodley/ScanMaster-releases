@@ -873,7 +873,8 @@ impl PreferencesDb {
         let mut out = Vec::new();
         for row in rows {
             let json = row.map_err(|e| e.to_string())?;
-            if let Ok(style) = serde_json::from_str::<scanmaster_core::dom::Style>(&json) {
+            if let Ok(mut style) = serde_json::from_str::<scanmaster_core::dom::Style>(&json) {
+                scanmaster_core::builtin_styles::repair_legacy_size(&mut style);
                 out.push(style);
             }
         }
@@ -885,7 +886,10 @@ impl PreferencesDb {
             .query_row("SELECT data FROM styles WHERE name = ?1 COLLATE NOCASE", params![name], |r| r.get(0))
             .optional()
             .map_err(|e| e.to_string())?;
-        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+        Ok(json.and_then(|j| serde_json::from_str::<scanmaster_core::dom::Style>(&j).ok()).map(|mut s| {
+            scanmaster_core::builtin_styles::repair_legacy_size(&mut s);
+            s
+        }))
     }
 
     pub fn upsert_custom_style(&self, style: &scanmaster_core::dom::Style) -> Result<(), String> {

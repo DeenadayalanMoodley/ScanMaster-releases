@@ -60,6 +60,13 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_plain_text(
     return reinterpret_cast<SmqhEditor*>(editor)->getPlainText(buffer, capacity);
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_structured_html(
+    smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getStructuredHtml(buffer, capacity);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
     smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height)
 {

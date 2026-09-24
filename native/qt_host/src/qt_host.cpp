@@ -19,7 +19,9 @@
 #include <QImage>
 #include <QImageReader>
 #include <QTextImageFormat>
+#include <QTextFrame>
 #include <QTextList>
+#include <QTextTable>
 #include <QTextListFormat>
 #include <QUrl>
 #include <QVariant>
@@ -1261,6 +1263,181 @@ int SmqhEditor::getPlainText(wchar_t* buffer, int capacity) const
     if (!buffer || capacity <= 0) return needed;
     const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
     s.toWCharArray(buffer);
+    buffer[to_copy] = L'\0';
+    return to_copy;
+}
+
+// ---- structured HTML export (used by Save) ----
+// Qt's own toHtml() is CSS soup keyed to Qt's renderer. Save needs structure
+// instead: headings, named styles, alignment, lists, tables, inline
+// bold/italic/underline/strike/super/subscript, images and page breaks, as
+// plain tags ScanMaster's HTML importer reads back. Images are written as
+// <img src="smqh-pos:N"> (N = the image character's document position) so the
+// host can fetch their bytes with smqh_editor_get_image_at. A paragraph that is
+// only page-break characters (U+000C) becomes <!--smqh-page-->.
+namespace {
+
+void appendEscaped(QString& out, const QString& s)
+{
+    for (const QChar c : s) {
+        switch (c.unicode()) {
+        case '&': out += QStringLiteral("&amp;"); break;
+        case '<': out += QStringLiteral("&lt;"); break;
+        case '>': out += QStringLiteral("&gt;"); break;
+        case '"': out += QStringLiteral("&quot;"); break;
+        case 0x2028: case '\r': case '\n': out += QStringLiteral("<br>"); break;
+        default: out += c;
+        }
+    }
+}
+
+// `inHeading`: the editor draws headings bold itself, so bold there is the
+// heading's look, not formatting to save (it came back as <b> in every heading).
+void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
+{
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextFragment f = it.fragment();
+        if (!f.isValid()) continue;
+        const QTextCharFormat cf = f.charFormat();
+        const QString text = f.text();
+        if (cf.isImageFormat()) {
+            const QString alt = cf.property(QTextFormat::ImageAltText).toString();
+            for (int k = 0; k < text.size(); ++k) {
+                if (text[k] != QChar::ObjectReplacementCharacter) continue;
+                out += QStringLiteral("<img src=\"smqh-pos:%1\" alt=\"").arg(f.position() + k);
+                appendEscaped(out, alt);
+                out += QStringLiteral("\">");
+            }
+            continue;
+        }
+        const auto va = cf.verticalAlignment();
+        const bool on[] = {
+            !inHeading && cf.fontWeight() >= QFont::DemiBold,
+            cf.fontItalic(),
+            cf.fontUnderline(),
+            cf.fontStrikeOut(),
+            va == QTextCharFormat::AlignSuperScript,
+            va == QTextCharFormat::AlignSubScript,
+        };
+        static const char* const tags[] = { "b", "i", "u", "s", "sup", "sub" };
+        for (int i = 0; i < 6; ++i)
+            if (on[i]) out += QStringLiteral("<%1>").arg(QLatin1String(tags[i]));
+        appendEscaped(out, text);
+        for (int i = 5; i >= 0; --i)
+            if (on[i]) out += QStringLiteral("</%1>").arg(QLatin1String(tags[i]));
+    }
+}
+
+QString blockAttrs(const QTextBlockFormat& bf)
+{
+    QString a;
+    const Qt::Alignment al = bf.alignment() & Qt::AlignHorizontal_Mask;
+    if (al & Qt::AlignHCenter) a += QStringLiteral(" style=\"text-align:center\"");
+    else if (al & Qt::AlignRight) a += QStringLiteral(" style=\"text-align:right\"");
+    else if (al & Qt::AlignJustify) a += QStringLiteral(" style=\"text-align:justify\"");
+    const QVariant sn = bf.property(QTextFormat::UserProperty);
+    if (bf.headingLevel() == 0 && sn.isValid() && !sn.toString().isEmpty()) {
+        a += QStringLiteral(" data-style=\"");
+        appendEscaped(a, sn.toString());
+        a += QLatin1Char('"');
+    }
+    return a;
+}
+
+bool isOrdered(const QTextList* list)
+{
+    const auto st = list->format().style();
+    return st == QTextListFormat::ListDecimal || st == QTextListFormat::ListLowerAlpha
+        || st == QTextListFormat::ListUpperAlpha || st == QTextListFormat::ListLowerRoman
+        || st == QTextListFormat::ListUpperRoman;
+}
+
+void appendParagraph(QString& out, const QTextBlock& block, bool inCell)
+{
+    const QString text = block.text();
+    if (!inCell && !text.isEmpty() && text.count(QChar(0x0C)) == text.size()) {
+        out += QStringLiteral("<!--smqh-page-->\n");
+        return;
+    }
+    const QTextBlockFormat bf = block.blockFormat();
+    const int level = bf.headingLevel();
+    const QString tag = (level >= 1) ? QStringLiteral("h%1").arg(qMin(level, 6)) : QStringLiteral("p");
+    out += QLatin1Char('<') + tag + blockAttrs(bf) + QLatin1Char('>');
+    appendInline(out, block, level >= 1);
+    out += QStringLiteral("</") + tag + QStringLiteral(">\n");
+}
+
+void appendFrame(QString& out, QTextFrame* frame, bool inCell);
+
+void appendTable(QString& out, QTextTable* table)
+{
+    out += QStringLiteral("<table>\n");
+    for (int r = 0; r < table->rows(); ++r) {
+        out += QStringLiteral("<tr>");
+        for (int c = 0; c < table->columns(); ++c) {
+            const QTextTableCell cell = table->cellAt(r, c);
+            if (cell.row() != r || cell.column() != c) continue; // covered by a span
+            out += QStringLiteral("<td>");
+            for (auto it = cell.begin(); !it.atEnd(); ++it) {
+                if (QTextFrame* child = it.currentFrame()) appendFrame(out, child, true);
+                else if (it.currentBlock().isValid()) appendParagraph(out, it.currentBlock(), true);
+            }
+            out += QStringLiteral("</td>");
+        }
+        out += QStringLiteral("</tr>\n");
+    }
+    out += QStringLiteral("</table>\n");
+}
+
+void appendFrame(QString& out, QTextFrame* frame, bool inCell)
+{
+    QTextList* openList = nullptr;
+    auto closeList = [&]() {
+        if (!openList) return;
+        out += isOrdered(openList) ? QStringLiteral("</ol>\n") : QStringLiteral("</ul>\n");
+        openList = nullptr;
+    };
+    for (auto it = frame->begin(); !it.atEnd(); ++it) {
+        if (QTextFrame* child = it.currentFrame()) {
+            closeList();
+            if (auto* table = qobject_cast<QTextTable*>(child)) appendTable(out, table);
+            else appendFrame(out, child, inCell);
+            continue;
+        }
+        const QTextBlock block = it.currentBlock();
+        if (!block.isValid()) continue;
+        QTextList* list = block.textList();
+        if (!list) {
+            closeList();
+            appendParagraph(out, block, inCell);
+            continue;
+        }
+        if (list != openList) {
+            closeList();
+            openList = list;
+            out += isOrdered(list) ? QStringLiteral("<ol>\n") : QStringLiteral("<ul>\n");
+        }
+        out += QStringLiteral("<li") + blockAttrs(block.blockFormat()) + QLatin1Char('>');
+        appendInline(out, block);
+        out += QStringLiteral("</li>\n");
+    }
+    closeList();
+}
+
+} // namespace
+
+int SmqhEditor::getStructuredHtml(wchar_t* buffer, int capacity) const
+{
+    if (!m_edit || !m_edit->document()) return 0;
+    // Built on every call (size query, then fill); a save calls it twice,
+    // which is cheap next to encoding the file.
+    QString s = QStringLiteral("<html><body>\n");
+    appendFrame(s, m_edit->document()->rootFrame(), false);
+    s += QStringLiteral("</body></html>\n");
+    const int needed = s.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    memcpy(buffer, s.utf16(), size_t(to_copy) * sizeof(wchar_t));
     buffer[to_copy] = L'\0';
     return to_copy;
 }
