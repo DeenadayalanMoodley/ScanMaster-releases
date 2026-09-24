@@ -262,7 +262,7 @@ fn zero_quota(response: &ureq::http::Response<ureq::Body>) -> bool {
 fn send_with_retry(
     send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
 ) -> Result<(u16, String), String> {
-    send_with_retry_policy(send_request, MAX_RETRIES, backoff_for_attempt)
+    send_with_retry_policy(send_request, MAX_RETRIES, backoff_for_attempt).map(|(s, b, _)| (s, b))
 }
 
 /// [`send_with_retry`] with the whole-document policy
@@ -270,14 +270,25 @@ fn send_with_retry(
 fn send_with_patient_retry(
     send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
 ) -> Result<(u16, String), String> {
-    send_with_retry_policy(send_request, PATIENT_MAX_RETRIES, patient_backoff_for_attempt)
+    send_with_retry_policy(send_request, PATIENT_MAX_RETRIES, patient_backoff_for_attempt).map(|(s, b, _)| (s, b))
 }
 
+/// Mistral's `x-ratelimit-remaining-ocr-pages-minute` header: OCR pages the
+/// account may still send this minute (can be negative after one big call).
+fn ocr_pages_remaining(response: &ureq::http::Response<ureq::Body>) -> Option<i64> {
+    response
+        .headers()
+        .get("x-ratelimit-remaining-ocr-pages-minute")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// Returns `(status, body, OCR pages remaining this minute if reported)`.
 fn send_with_retry_policy(
     mut send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
     max_retries: u32,
     backoff: fn(u32, Option<&str>) -> std::time::Duration,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, String, Option<i64>), String> {
     let mut attempt = 0;
     loop {
         let mut response = send_request()?;
@@ -298,6 +309,7 @@ fn send_with_retry_policy(
                      billing and workspace limits in the provider's console. ({})",
                     snippet(&body)
                 ),
+                None,
             ));
         }
         // 502/503/504 are transient server failures (a real Mistral 503
@@ -317,8 +329,9 @@ fn send_with_retry_policy(
             attempt += 1;
             continue;
         }
+        let remaining = ocr_pages_remaining(&response);
         let body = read_body(&mut response);
-        return Ok((status, body));
+        return Ok((status, body, remaining));
     }
 }
 
@@ -494,7 +507,12 @@ fn poll_datalab_markdown(check_url: &str, api_key: &str, deadline_secs: u64) -> 
 /// parts it fits. Fewer pages per request also bounds each request's
 /// server-side processing time.
 const MISTRAL_MAX_PART_BYTES: usize = 40_000_000;
-const MISTRAL_MAX_PART_PAGES: u32 = 500;
+/// Pages per part. Mistral also limits OCR pages per minute per account (a
+/// real account reported `x-ratelimit-limit-ocr-pages-minute: 125`), and a
+/// 206-page part left the next part refused with 429 - so parts stay under
+/// that, and `mistral_ocr_document` waits for the minute to reset between
+/// parts when the reported budget is too low.
+const MISTRAL_MAX_PART_PAGES: u32 = 100;
 
 /// Whole-document Mistral OCR. The PDF is split into parts under Mistral's
 /// size/page limits (`scanmaster_core::pdf::split_pdf_by_size`); each part
@@ -517,22 +535,33 @@ fn mistral_ocr_document(
     // If the PDF can't be split (e.g. lopdf can't parse it), still try it
     // whole - Mistral may read it fine, and a real size error from Mistral
     // is more useful than a local parse error.
-    let parts: Vec<(u32, Vec<u8>)> =
+    let parts: Vec<(u32, u32, Vec<u8>)> =
         match scanmaster_core::pdf::split_pdf_by_size(pdf_bytes, MISTRAL_MAX_PART_BYTES, MISTRAL_MAX_PART_PAGES) {
-            Ok(chunks) => chunks.into_iter().map(|c| (c.first_page, c.bytes)).collect(),
+            Ok(chunks) => chunks.into_iter().map(|c| (c.first_page, c.page_count, c.bytes)).collect(),
             Err(e) => {
                 scanmaster_core::logging::log_warn("CloudOcr", &format!("Couldn't split PDF for Mistral ({e}); sending it whole"));
-                vec![(1, pdf_bytes.to_vec())]
+                vec![(1, 0, pdf_bytes.to_vec())]
             }
         };
     let total = parts.len() as u32;
     let mut pages = Vec::new();
-    for (i, (first_page, part)) in parts.iter().enumerate() {
+    let mut budget: Option<i64> = None;
+    for (i, (first_page, page_count, part)) in parts.iter().enumerate() {
         if total > 1 {
             on_part(i as u32 + 1, total);
         }
+        if let Some(wait) = wait_for_page_budget(budget, *page_count) {
+            scanmaster_core::logging::log_info(
+                "CloudOcr",
+                &format!("Mistral page budget {budget:?} < {page_count} pages; waiting {}s before part {}", wait.as_secs(), i + 1),
+            );
+            std::thread::sleep(wait);
+        }
         match mistral_ocr_uploaded(part, api_key, &model) {
-            Ok(part_pages) => pages.extend(part_pages),
+            Ok((part_pages, remaining)) => {
+                budget = remaining;
+                pages.extend(part_pages);
+            }
             Err(e) if i == 0 => {
                 return Err(if total > 1 { format!("{e} (part 1 of {total}, starting at page {first_page})") } else { e });
             }
@@ -544,6 +573,16 @@ fn mistral_ocr_document(
         }
     }
     Ok((pages, None))
+}
+
+/// How long to wait before sending a part of `pages` pages when Mistral last
+/// reported `remaining` OCR pages for this minute: a full minute when the
+/// part won't fit (the window resets within it), otherwise not at all.
+fn wait_for_page_budget(remaining: Option<i64>, pages: u32) -> Option<std::time::Duration> {
+    match remaining {
+        Some(r) if r < i64::from(pages.max(1)) => Some(std::time::Duration::from_secs(61)),
+        _ => None,
+    }
 }
 
 /// Warning for a multi-part import that stopped after `pages_done` pages.
@@ -558,7 +597,7 @@ fn partial_import_warning(pages_done: usize, failed_from_page: u32, error: &str)
 /// Uploads one PDF to the Mistral Files API, OCRs it through a signed URL,
 /// and deletes the upload afterwards (even if OCR failed), so documents
 /// don't pile up in the user's Mistral account.
-fn mistral_ocr_uploaded(pdf: &[u8], api_key: &str, model: &str) -> Result<Vec<MarkdownPage>, String> {
+fn mistral_ocr_uploaded(pdf: &[u8], api_key: &str, model: &str) -> Result<(Vec<MarkdownPage>, Option<i64>), String> {
     let file_id = mistral_upload_file(pdf, api_key)?;
     let result = mistral_signed_url(&file_id, api_key).and_then(|url| mistral_ocr_url(&url, api_key, model));
     mistral_delete_file(&file_id, api_key);
@@ -618,21 +657,21 @@ fn mistral_delete_file(file_id: &str, api_key: &str) {
 /// `POST /v1/ocr` on an already-uploaded document's signed URL. The
 /// response's `pages` array is sorted by each entry's own `index` rather
 /// than trusting response order.
-fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<MarkdownPage>, String> {
+fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<(Vec<MarkdownPage>, Option<i64>), String> {
     let body = serde_json::json!({
         "model": model,
         "document": { "type": "document_url", "document_url": url },
         "include_image_base64": true,
     })
     .to_string();
-    let (status, resp_body) = send_with_patient_retry(|| {
+    let (status, resp_body, remaining) = send_with_retry_policy(|| {
         agent(900)
             .post("https://api.mistral.ai/v1/ocr")
             .header("Authorization", format!("Bearer {api_key}"))
             .header("Content-Type", "application/json")
             .send(&body)
             .map_err(|e| format!("Mistral OCR request failed: {e}"))
-    })?;
+    }, PATIENT_MAX_RETRIES, patient_backoff_for_attempt)?;
     if !(200..300).contains(&status) {
         return Err(mistral_error(status, &resp_body, model));
     }
@@ -642,7 +681,7 @@ fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<Markdown
         .get("pages")
         .and_then(|p| p.as_array())
         .ok_or_else(|| "Mistral OCR: response had no 'pages' array".to_string())?;
-    Ok(mistral_markdown_pages(pages))
+    Ok((mistral_markdown_pages(pages), remaining))
 }
 
 /// Reads Mistral's `pages` array into `MarkdownPage`s sorted by each page's
@@ -992,6 +1031,19 @@ mod tests {
         assert_eq!(patient_backoff_for_attempt(0, Some("90")).as_secs(), 90);
         assert_eq!(patient_backoff_for_attempt(0, Some("9999")).as_secs(), 120);
         assert_eq!(patient_backoff_for_attempt(2, Some("junk")).as_secs(), 60);
+    }
+
+    #[test]
+    fn wait_for_page_budget_waits_a_minute_only_when_the_next_part_will_not_fit() {
+        assert_eq!(wait_for_page_budget(None, 100), None, "no budget reported yet");
+        assert_eq!(wait_for_page_budget(Some(125), 100), None);
+        assert_eq!(wait_for_page_budget(Some(25), 100).map(|d| d.as_secs()), Some(61));
+        assert_eq!(wait_for_page_budget(Some(-81), 100).map(|d| d.as_secs()), Some(61));
+    }
+
+    #[test]
+    fn mistral_parts_stay_under_a_125_page_per_minute_account_limit() {
+        assert!(MISTRAL_MAX_PART_PAGES < 125);
     }
 
     #[test]
