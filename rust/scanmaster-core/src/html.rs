@@ -251,7 +251,7 @@ fn append_block(out: &mut String, b: &Block) {
         }
         // The <ul>/<ol> around consecutive items comes from `append_blocks`.
         BlockType::List => {
-            out.push_str("<li>");
+            out.push_str(&format!("<li{}>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str("</li>\n");
         }
@@ -289,11 +289,21 @@ fn append_block(out: &mut String, b: &Block) {
                 "justify" => " style=\"text-align:justify\"",
                 _ => "",
             };
-            out.push_str(&format!("<p{align}>"));
+            out.push_str(&format!("<p{align}{}>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str("</p>\n");
         }
     }
+}
+
+/// ` data-style="Name"` for a named paragraph style, so it survives an HTML
+/// round trip (`style_of` reads it back); nothing for the defaults.
+fn style_attr(b: &Block) -> String {
+    let s = b.style.as_str();
+    if s.is_empty() || s == "Normal" || s.starts_with("Heading ") {
+        return String::new();
+    }
+    format!(" data-style=\"{}\"", esc_attr(s))
 }
 
 fn append_runs(out: &mut String, runs: &[Run]) {
@@ -728,8 +738,14 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 // indentation, not a paragraph of its own.
                 let keep = if has_image { runs.iter().any(|r| !r.text.trim().is_empty()) } else { !runs.is_empty() };
                 if keep {
+                    // The editor saves quotes and code as styled paragraphs.
+                    let block_kind = match style.as_str() {
+                        "Quote" => BlockType::Quote,
+                        "Code" => BlockType::Code,
+                        _ => BlockType::Paragraph,
+                    };
                     blocks.push(Block {
-                        block_kind: BlockType::Paragraph,
+                        block_kind,
                         style: style.clone(),
                         alignment: alignment.clone(),
                         runs: std::mem::take(runs),
@@ -1239,6 +1255,14 @@ mod tests {
         let mut back = import_html(&html, "Doc");
         resolve_html_images(&mut back, &|_| None);
         assert_eq!(image_bytes_in_order(&back), image_bytes_in_order(&doc));
+    }
+
+    #[test]
+    fn named_styles_round_trip_through_html() {
+        let html = "<p data-style=\"Caption\">c</p><p>n</p><ul><li data-style=\"A &amp; B\">i</li></ul>";
+        let back = import_html(&export_html(&import_html(html, "Doc")), "Doc");
+        let styles: Vec<&str> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| b.style.as_str()).collect();
+        assert_eq!(styles, vec!["Caption", "Normal", "A & B"]);
     }
 
     #[test]

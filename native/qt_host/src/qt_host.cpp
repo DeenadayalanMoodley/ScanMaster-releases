@@ -8,6 +8,7 @@
 #include <QPalette>
 #include <QCoreApplication>
 #include <QString>
+#include <QStringList>
 #include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextCharFormat>
@@ -281,6 +282,45 @@ void SmqhEditor::setPlainText(const wchar_t* text)
     m_edit->setPlainText(s);
 }
 
+// ---- named paragraph styles on load ----
+// Qt's HTML reader drops attributes it doesn't know, so the host marks each
+// styled block with Qt's own `-qt-user-state:N` and puts the style names in a
+// `<!--smqh-styles:Name|Name-->` comment at the start of the (first) chunk,
+// percent-escaped. These turn N back into the block's UserProperty style name
+// (what paragraph_style_ranges / setParagraphStyleName use), on the detached
+// document, so no accessibility events fire.
+namespace {
+
+QStringList readStyleTable(const QString& html)
+{
+    const QString prefix = QStringLiteral("<!--smqh-styles:");
+    const int at = html.indexOf(prefix);
+    if (at < 0 || at > 256) return {};
+    const int start = at + prefix.size();
+    const int end = html.indexOf(QStringLiteral("-->"), start);
+    if (end < 0) return {};
+    QStringList names;
+    for (const QString& part : html.mid(start, end - start).split(QLatin1Char('|')))
+        names << QUrl::fromPercentEncoding(part.toUtf8());
+    return names;
+}
+
+void applyStyleTable(QTextDocument* doc, const QStringList& names)
+{
+    if (names.isEmpty()) return;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        const int k = b.userState();
+        if (k < 0) continue;
+        b.setUserState(-1);
+        if (k >= names.size()) continue;
+        QTextBlockFormat bf = b.blockFormat();
+        bf.setProperty(QTextFormat::UserProperty, names[k]);
+        QTextCursor(b).setBlockFormat(bf);
+    }
+}
+
+} // namespace
+
 void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* images, int image_count)
 {
     if (!m_edit) return;
@@ -294,7 +334,11 @@ void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* image
         doc->setDefaultTextOption(old->defaultTextOption());
     }
     doc->setUndoRedoEnabled(false);
-    doc->setHtml(QString::fromWCharArray(html ? html : L""));
+    {
+        const QString source = QString::fromWCharArray(html ? html : L"");
+        doc->setHtml(source);
+        applyStyleTable(doc, readStyleTable(source));
+    }
 
     if (images && image_count > 0) {
         static int s_next_load_id = 1;
@@ -395,10 +439,12 @@ void SmqhEditor::loadWorker()
     doc->setUndoRedoEnabled(false);
 
     const int steps = int(m_loadChunks.size()) + (m_loadImages.empty() ? 0 : 1);
+    const QStringList styleNames = m_loadChunks.empty() ? QStringList() : readStyleTable(m_loadChunks[0]);
     for (size_t i = 0; i < m_loadChunks.size(); ++i) {
         if (m_loadCancel) { delete doc; m_loadState = 3; return; }
         if (i == 0) {
             doc->setHtml(m_loadChunks[i]);
+            applyStyleTable(doc, styleNames);
         } else {
             QTextCursor cur(doc);
             cur.movePosition(QTextCursor::End);
@@ -411,7 +457,13 @@ void SmqhEditor::loadWorker()
             QString c = m_loadChunks[i];
             const QString open = QStringLiteral("<html><body style=\"white-space: pre-wrap\">");
             if (c.startsWith(open)) c.insert(open.size(), QStringLiteral("<p>x</p>"));
-            cur.insertFragment(QTextDocumentFragment::fromHtml(c));
+            // Parsed into its own document first so the style names can be
+            // applied as block properties, which (unlike user states) are
+            // carried over by insertFragment.
+            QTextDocument part;
+            part.setHtml(c);
+            applyStyleTable(&part, styleNames);
+            cur.insertFragment(QTextDocumentFragment(&part));
             if (ePos >= 1 && doc->characterAt(ePos) == QLatin1Char('x')) {
                 QTextCursor d(doc);
                 d.setPosition(ePos - 1);

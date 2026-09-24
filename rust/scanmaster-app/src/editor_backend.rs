@@ -410,7 +410,26 @@ pub(crate) fn build_html_chunks<'a>(
             }
             out.push_str("</table>");
         }
-        fn block_html(block: &Block, out: &mut String) {
+        // Named paragraph styles ("Caption", "Quote", a user's own style) can't
+        // travel as HTML attributes: Qt's HTML reader drops what it doesn't know.
+        // So each styled block carries Qt's own `-qt-user-state:N`, and the
+        // names table (STYLE_TABLE_PREFIX comment at the start of the first
+        // chunk) lets the shim turn N back into the block's style name.
+        fn style_index(block: &Block, names: &mut Vec<String>) -> Option<usize> {
+            let name = match block.block_kind {
+                BlockType::Heading => return None, // the heading level is the style
+                BlockType::Quote if block.style.is_empty() || block.style == "Normal" => "Quote",
+                _ => block.style.as_str(),
+            };
+            if name.is_empty() || name == "Normal" || name.starts_with("Heading ") {
+                return None;
+            }
+            Some(names.iter().position(|n| n == name).unwrap_or_else(|| {
+                names.push(name.to_string());
+                names.len() - 1
+            }))
+        }
+        fn block_html(block: &Block, out: &mut String, names: &mut Vec<String>) {
             if let (BlockType::Table, Some(rows)) = (&block.block_kind, &block.table_rows) {
                 if !rows.is_empty() { table_html(rows, out); }
                 return;
@@ -419,10 +438,14 @@ pub(crate) fn build_html_chunks<'a>(
             if !runs_html(&block.runs, &mut inner) {
                 return; // empty block: no paragraph, same as the RichEdit loader
             }
-            let align = match block.alignment.as_str() {
-                a @ ("center" | "right" | "justify") => format!(" style=\"text-align:{a}\""),
-                _ => String::new(),
-            };
+            let mut decls: Vec<String> = Vec::new();
+            if let a @ ("center" | "right" | "justify") = block.alignment.as_str() {
+                decls.push(format!("text-align:{a}"));
+            }
+            if let Some(k) = style_index(block, names) {
+                decls.push(format!("-qt-user-state:{k}"));
+            }
+            let align = if decls.is_empty() { String::new() } else { format!(" style=\"{}\"", decls.join(";")) };
             match block.block_kind {
                 BlockType::Heading => {
                     let n = block.level.clamp(1, 6);
@@ -444,6 +467,7 @@ pub(crate) fn build_html_chunks<'a>(
         let mut in_chunk = 0usize;
         let mut images: Vec<(&Block, &[u8])> = Vec::new();
         let mut open_list: Option<&str> = None;
+        let mut style_names: Vec<String> = Vec::new();
         fn set_list(html: &mut String, open: &mut Option<&str>, want: Option<&'static str>) {
             if *open == want { return; }
             if let Some(t) = open.take() { html.push_str(&format!("</{t}>")); }
@@ -488,7 +512,7 @@ pub(crate) fn build_html_chunks<'a>(
                             }
                         }
                     }
-                    _ => block_html(block, &mut html),
+                    _ => block_html(block, &mut html, &mut style_names),
                 }
             }
             set_list(&mut html, &mut open_list, None);
@@ -498,7 +522,31 @@ pub(crate) fn build_html_chunks<'a>(
         }
         html.push_str(CLOSE);
         chunks.push(html);
+        if !style_names.is_empty() {
+            let table = style_names.iter().map(|n| escape_style_name(n)).collect::<Vec<_>>().join("|");
+            chunks[0].insert_str(OPEN.len(), &format!("<!--{STYLE_TABLE_PREFIX}{table}-->"));
+        }
         (chunks, images)
+}
+
+/// Starts the style-name table comment in loader HTML; the shim's
+/// `readStyleTable` (qt_host.cpp) parses it. Names are `|`-separated.
+const STYLE_TABLE_PREFIX: &str = "smqh-styles:";
+
+/// Percent-escapes the characters that would break the table comment
+/// (`%`, `-` so no `-->`, `>`, and the `|` separator).
+fn escape_style_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '-' => out.push_str("%2D"),
+            '>' => out.push_str("%3E"),
+            '|' => out.push_str("%7C"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The trait every editor backend implements. Additive - grow it
@@ -1580,6 +1628,21 @@ mod html_chunk_tests {
         assert_eq!(imgs[0].image_path.as_deref(), Some("images/image1.jpg"));
         assert_eq!(imgs[0].image_alt.as_deref(), Some("Cat"));
         assert_eq!(images.get("images/image1.jpg"), Some(&jpeg));
+    }
+
+    #[test]
+    fn named_styles_travel_as_user_state_with_a_names_table() {
+        let styled = |t: &str, style: &str| Block { style: style.into(), ..para(t, false) };
+        let quote = Block { block_kind: BlockType::Quote, ..para("q", false) };
+        let pages = vec![Page {
+            blocks: vec![styled("a", "Caption"), styled("b", "Normal"), styled("c", "My-Style|x"), styled("d", "Caption"), quote],
+            ..Default::default()
+        }];
+        let (chunks, _) = build_html_chunks(&pages, None, usize::MAX);
+        let html = chunks.concat();
+        assert!(html.starts_with("<html><body style=\"white-space: pre-wrap\"><!--smqh-styles:Caption|My%2DStyle%7Cx|Quote-->"), "{html}");
+        assert!(html.contains("<p style=\"-qt-user-state:0\">a</p><p>b</p><p style=\"-qt-user-state:1\">c</p><p style=\"-qt-user-state:0\">d</p>"), "{html}");
+        assert!(html.contains("<blockquote style=\"-qt-user-state:2\">q</blockquote>"), "{html}");
     }
 
     #[test]
