@@ -512,10 +512,20 @@ fn do_import(hwnd: HWND) {
         let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
         let _ = cancel_flag; // one atomic whole-document call - no per-page checkpoint to cancel mid-flight, same indeterminate-mode tradeoff the Text-extraction path below already makes.
         std::thread::spawn(move || {
-            match cloud_call.run(&bytes) {
-                Ok(page_texts) => {
+            let result = cloud_call.run(&bytes).and_then(|result| match result {
+                crate::ocr_cloud::CloudDocumentResult::Pages(page_texts) => {
                     let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
-                    let doc = build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang);
+                    Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
+                }
+                crate::ocr_cloud::CloudDocumentResult::Docx(docx) => scanmaster_core::docx::read_docx(&docx, &fallback_title)
+                    .map(|mut doc| {
+                        promote_visual_headings(&mut doc);
+                        doc
+                    })
+                    .map_err(|e| format!("The Word document returned by the OCR service could not be read: {e}")),
+            });
+            match result {
+                Ok(doc) => {
                     crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
                     super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
                 }
@@ -609,6 +619,56 @@ fn do_import(hwnd: HWND) {
             }
         }
     });
+}
+
+/// Mathpix's DOCX marks headings only with direct formatting (bold plus a
+/// larger font size) rather than Heading styles - confirmed on a real
+/// Mathpix DOCX, where a heading was `<w:b/><w:sz w:val="42"/>` on an
+/// ordinary paragraph. Without real headings a screen-reader user loses
+/// heading navigation, so short, fully bold paragraphs clearly larger than
+/// body text are promoted to headings, levels ranked by size (largest =
+/// level 1). Body size is the most common run size (runs with no explicit
+/// size count as the 12pt default), capped at 12pt so a document that is
+/// nothing but a heading still gets one. Only used for OCR-service DOCX
+/// output, never for Word files the user opens themselves.
+fn promote_visual_headings(doc: &mut scanmaster_core::Document) {
+    use scanmaster_core::dom::BlockType;
+    const DEFAULT_HALF_POINTS: i32 = 24;
+    let size_of = |r: &scanmaster_core::dom::Run| r.font_size.unwrap_or(DEFAULT_HALF_POINTS);
+
+    let mut counts: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
+    for block in doc.pages.iter().flat_map(|p| p.blocks.iter()) {
+        for run in &block.runs {
+            *counts.entry(size_of(run)).or_default() += run.text.trim().chars().count();
+        }
+    }
+    let Some(mode) = counts.into_iter().max_by_key(|(size, n)| (*n, -*size)).map(|(size, _)| size) else { return };
+    let body = mode.min(DEFAULT_HALF_POINTS);
+    let threshold = body * 5 / 4;
+
+    let is_candidate = |block: &scanmaster_core::dom::Block| {
+        let text: String = block.runs.iter().map(|r| r.text.as_str()).collect();
+        let text = text.trim();
+        block.block_kind == BlockType::Paragraph
+            && !text.is_empty()
+            && text.chars().count() <= 150
+            && block.runs.iter().filter(|r| !r.text.trim().is_empty()).all(|r| r.bold && size_of(r) >= threshold)
+    };
+    let block_size = |block: &scanmaster_core::dom::Block| block.runs.iter().filter(|r| !r.text.trim().is_empty()).map(size_of).max().unwrap_or(0);
+
+    let mut sizes: Vec<i32> =
+        doc.pages.iter().flat_map(|p| p.blocks.iter()).filter(|b| is_candidate(b)).map(block_size).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    sizes.dedup();
+
+    for block in doc.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
+        if is_candidate(block) {
+            let level = sizes.iter().position(|s| *s == block_size(block)).map_or(6, |i| (i + 1).min(6)) as i32;
+            block.block_kind = BlockType::Heading;
+            block.level = level;
+            block.style = format!("Heading {level}");
+        }
+    }
 }
 
 /// Builds the warning shown after import when one or more pages' OCR
@@ -939,6 +999,54 @@ fn is_checked_id(hwnd: HWND, id: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn para(text: &str, bold: bool, size: Option<i32>) -> scanmaster_core::dom::Block {
+        scanmaster_core::dom::Block {
+            runs: vec![scanmaster_core::dom::Run { text: text.to_string(), bold, font_size: size, ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    fn doc_of(blocks: Vec<scanmaster_core::dom::Block>) -> scanmaster_core::Document {
+        scanmaster_core::Document { pages: vec![scanmaster_core::dom::Page { blocks, ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn promote_visual_headings_ranks_bold_large_paragraphs_by_size() {
+        let mut doc = doc_of(vec![
+            para("Chapter One", true, Some(42)),
+            para("Section heading", true, Some(32)),
+            para("Ordinary body text that runs on for a while.", false, Some(22)),
+            para("More body text here.", false, Some(22)),
+            para("Bold but body-sized", true, Some(22)),
+        ]);
+        promote_visual_headings(&mut doc);
+        use scanmaster_core::dom::BlockType::*;
+        let kinds: Vec<(scanmaster_core::dom::BlockType, Option<i32>)> = doc.pages[0]
+            .blocks
+            .iter()
+            .map(|b| (b.block_kind.clone(), (b.block_kind == Heading).then_some(b.level)))
+            .collect();
+        assert_eq!(kinds, vec![(Heading, Some(1)), (Heading, Some(2)), (Paragraph, None), (Paragraph, None), (Paragraph, None)]);
+    }
+
+    #[test]
+    fn promote_visual_headings_handles_a_document_that_is_only_a_heading() {
+        // The real Mathpix DOCX shape from live testing: one bold 21pt
+        // paragraph and nothing else.
+        let mut doc = doc_of(vec![para("ACCESSIBILITY CLOUD OCR TEST", true, Some(42))]);
+        promote_visual_headings(&mut doc);
+        assert_eq!(doc.pages[0].blocks[0].block_kind, scanmaster_core::dom::BlockType::Heading);
+        assert_eq!(doc.pages[0].blocks[0].level, 1);
+    }
+
+    #[test]
+    fn promote_visual_headings_leaves_long_bold_large_paragraphs_alone() {
+        let long = "x".repeat(200);
+        let mut doc = doc_of(vec![para(&long, true, Some(42)), para("body", false, Some(22))]);
+        promote_visual_headings(&mut doc);
+        assert_eq!(doc.pages[0].blocks[0].block_kind, scanmaster_core::dom::BlockType::Paragraph);
+    }
 
     #[test]
     fn ocr_failure_warning_is_none_when_nothing_failed() {

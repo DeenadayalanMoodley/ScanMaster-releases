@@ -152,17 +152,36 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
         .child("body")
         .ok_or(DocxError::Invalid("word/document.xml has no <w:body>"))?;
 
+    // Hard page breaks (`<w:br w:type="page"/>`, and `<w:pageBreakBefore/>`)
+    // start a new `Page`. They used to be ignored, so every DOCX imported as
+    // one page - including this module's own `write_docx` output, which puts
+    // each break in its own paragraph, so a multi-page round trip collapsed.
+    let mut pages: Vec<Page> = Vec::new();
     let mut blocks = Vec::new();
+    let flush = |pages: &mut Vec<Page>, blocks: &mut Vec<Block>| {
+        let number = pages.len() as i32 + 1;
+        pages.push(Page { number, blocks: std::mem::take(blocks), ..Default::default() });
+    };
     for child in &body.children {
         match child.name.as_str() {
             "p" => {
+                let break_before = child.child("pPr").and_then(|pp| pp.child("pageBreakBefore")).is_some();
+                if break_before && !blocks.is_empty() {
+                    flush(&mut pages, &mut blocks);
+                }
                 if let Some(block) = convert_paragraph(child) {
-                    blocks.push(block);
+                    blocks.extend(split_block_at_line_breaks(block));
+                }
+                if paragraph_has_page_break(child) {
+                    flush(&mut pages, &mut blocks);
                 }
             }
             "tbl" => blocks.push(convert_table(child)),
             _ => {}
         }
+    }
+    if !blocks.is_empty() || pages.is_empty() {
+        flush(&mut pages, &mut blocks);
     }
 
     let mut merged_styles = crate::builtin_styles::create_default();
@@ -186,9 +205,70 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     Ok(Document {
         metadata: DocumentMetadata { title, author, subject, keywords, ..Default::default() },
         styles: merged_styles,
-        pages: vec![Page { number: 1, blocks, ..Default::default() }],
+        pages,
         ..Default::default()
     })
+}
+
+/// Splits a paragraph at in-paragraph line breaks ('\n' in its runs) into
+/// one paragraph per line, each keeping the original's paragraph
+/// formatting - the same one-paragraph-per-line shape the OCR import path
+/// uses, so every line is its own navigable unit.
+fn split_block_at_line_breaks(block: Block) -> Vec<Block> {
+    if !block.runs.iter().any(|r| r.text.contains('\n')) {
+        return vec![block];
+    }
+    let template = Block { runs: Vec::new(), ..block.clone() };
+    let mut out = vec![template.clone()];
+    for run in block.runs {
+        let mut parts = run.text.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            if !part.is_empty() {
+                out.last_mut().unwrap().runs.push(Run { text: part.to_string(), ..run.clone() });
+            }
+            if parts.peek().is_some() {
+                out.push(template.clone());
+            }
+        }
+    }
+    out.retain(|b| !b.runs.is_empty());
+    if out.is_empty() { vec![template] } else { out }
+}
+
+fn paragraph_has_page_break(p: &XmlNode) -> bool {
+    paragraph_runs(p).any(|r| r.children_named("br").any(|br| br.attr("w:type") == Some("page")))
+}
+
+/// A paragraph's `<w:r>` runs in document order, including runs nested in
+/// `<w:hyperlink>`, `<w:ins>` (tracked insertions) and `<w:smartTag>` -
+/// only direct `<w:r>` children used to be read, so any linked text was
+/// silently dropped on import.
+fn paragraph_runs(p: &XmlNode) -> impl Iterator<Item = &XmlNode> {
+    p.children.iter().flat_map(|c| -> Box<dyn Iterator<Item = &XmlNode>> {
+        match c.name.as_str() {
+            "r" => Box::new(std::iter::once(c)),
+            "hyperlink" | "ins" | "smartTag" => Box::new(c.children_named("r")),
+            _ => Box::new(std::iter::empty()),
+        }
+    })
+}
+
+/// Plain text of an Office Math (`<m:oMath>`) element: every `<m:t>`
+/// descendant in order. Equations used to be dropped entirely on import;
+/// this keeps their characters (e.g. "x=a+b") as readable text rather than
+/// losing them, though fraction/superscript layout is flattened.
+fn math_text(node: &XmlNode) -> String {
+    let mut out = String::new();
+    fn walk(n: &XmlNode, out: &mut String) {
+        if n.name == "t" {
+            out.push_str(&n.text);
+        }
+        for c in &n.children {
+            walk(c, out);
+        }
+    }
+    walk(node, &mut out);
+    out
 }
 
 fn read_zip_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
@@ -727,7 +807,20 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         style = "Quote".to_string();
     }
 
-    let runs: Vec<Run> = p.children_named("r").filter_map(convert_run).collect();
+    let mut runs: Vec<Run> = Vec::new();
+    for c in &p.children {
+        match c.name.as_str() {
+            "r" => runs.extend(convert_run(c)),
+            "hyperlink" | "ins" | "smartTag" => runs.extend(c.children_named("r").filter_map(convert_run)),
+            "oMath" | "oMathPara" => {
+                let text = math_text(c);
+                if !text.is_empty() {
+                    runs.push(Run { text, ..Default::default() });
+                }
+            }
+            _ => {}
+        }
+    }
     if runs.is_empty() && kind == BlockType::Paragraph {
         return None;
     }
@@ -760,7 +853,21 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
 }
 
 fn convert_run(run_el: &XmlNode) -> Option<Run> {
-    let text: String = run_el.children_named("t").map(|t| t.text.as_str()).collect();
+    // `<w:br/>` (a line break that isn't a page break) and `<w:cr/>` become
+    // '\n', which `split_block_at_line_breaks` turns into separate
+    // paragraphs; `<w:tab/>` becomes '\t'. Only `<w:t>` used to be read, so
+    // two lines separated by a line break were glued into one word
+    // ("TEXTPAGE") - confirmed live on a Mathpix-generated DOCX.
+    let mut text = String::new();
+    for c in &run_el.children {
+        match c.name.as_str() {
+            "t" => text.push_str(&c.text),
+            "tab" => text.push('\t'),
+            "br" if c.attr("w:type") != Some("page") => text.push('\n'),
+            "cr" => text.push('\n'),
+            _ => {}
+        }
+    }
     if text.is_empty() {
         return None;
     }
@@ -944,6 +1051,80 @@ fn build_core_props_xml(m: &DocumentMetadata) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::{Note, Page};
+
+    fn page_text(page: &Page) -> String {
+        page.blocks.iter().flat_map(|b| b.runs.iter()).map(|r| r.text.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A minimal .docx whose `word/document.xml` body is `body_xml`.
+    fn docx_from_body(body_xml: &str) -> Vec<u8> {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body_xml}</w:body></w:document>"#
+        );
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn multi_page_document_round_trips_as_multiple_pages() {
+        let page = |text: &str| Page {
+            blocks: vec![Block { runs: vec![Run { text: text.to_string(), ..Default::default() }], ..Default::default() }],
+            ..Default::default()
+        };
+        let doc = Document { pages: vec![page("First page"), page("Second page")], ..Default::default() };
+        let back = read_docx(&write_docx(&doc).unwrap(), "t").unwrap();
+        assert_eq!(back.pages.len(), 2, "page break must start a new page");
+        assert_eq!(page_text(&back.pages[0]), "First page");
+        assert_eq!(page_text(&back.pages[1]), "Second page");
+    }
+
+    #[test]
+    fn hyperlink_text_is_imported() {
+        let bytes = docx_from_body(
+            r#"<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>the site</w:t></w:r></w:hyperlink></w:p>"#,
+        );
+        let doc = read_docx(&bytes, "t").unwrap();
+        assert_eq!(page_text(&doc.pages[0]), "See  the site");
+    }
+
+    #[test]
+    fn equation_text_is_imported() {
+        let bytes = docx_from_body(
+            r#"<w:p><w:r><w:t xml:space="preserve">Area: </w:t></w:r><m:oMath><m:r><m:t>A=πr</m:t></m:r><m:sSup><m:e><m:r><m:t></m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>"#,
+        );
+        let doc = read_docx(&bytes, "t").unwrap();
+        let text = page_text(&doc.pages[0]);
+        assert!(text.contains("A=πr2"), "equation characters must survive import, got {text:?}");
+    }
+
+    #[test]
+    fn line_break_inside_a_paragraph_splits_it_instead_of_gluing_words() {
+        // The exact shape seen live in a Mathpix DOCX: two lines in one
+        // paragraph separated by <w:br/>, which used to import as
+        // "PAGE ONE MARKER TEXTPAGE TWO MARKER TEXT".
+        let bytes = docx_from_body(
+            r#"<w:p><w:r><w:t>PAGE ONE MARKER TEXT</w:t><w:br/><w:t>PAGE TWO MARKER TEXT</w:t></w:r></w:p>"#,
+        );
+        let doc = read_docx(&bytes, "t").unwrap();
+        let texts: Vec<String> = doc.pages[0].blocks.iter().map(|b| b.runs.iter().map(|r| r.text.as_str()).collect()).collect();
+        assert_eq!(texts, vec!["PAGE ONE MARKER TEXT", "PAGE TWO MARKER TEXT"]);
+    }
+
+    #[test]
+    fn page_break_before_starts_a_new_page() {
+        let bytes = docx_from_body(
+            r#"<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>"#,
+        );
+        let doc = read_docx(&bytes, "t").unwrap();
+        assert_eq!(doc.pages.len(), 2);
+        assert_eq!(page_text(&doc.pages[1]), "Two");
+    }
 
     fn sample_doc() -> Document {
         Document {

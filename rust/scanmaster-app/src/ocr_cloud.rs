@@ -46,14 +46,9 @@
 use base64::Engine as _;
 use scanmaster_core::ocr::OcrResult;
 
-/// Real fix, not a workaround: routes a cloud-engine PDF import through
-/// each provider's own whole-document endpoint first (one HTTP call,
-/// immune to per-page rate limiting), falling back to the old
-/// render-every-page-then-OCR-each-one path only if that fails (e.g. a
-/// provider-side size/page limit, or a transient outage) - so an import
-/// that used to be "584 rate-limited blank pages" now either succeeds in
-/// one shot or degrades to the slower-but-still-working per-page path,
-/// never silently blank.
+/// Routes a cloud-engine PDF import through the provider's whole-document
+/// endpoint (one request instead of one per page). A failure surfaces as
+/// an error to the user rather than silently producing blank pages.
 pub fn cloud_document_mode(engine: &crate::pdf_render::OcrEngineChoice) -> Option<CloudDocumentCall> {
     match engine {
         crate::pdf_render::OcrEngineChoice::Mistral { api_key, model } => {
@@ -76,14 +71,22 @@ pub enum CloudDocumentCall {
     Datalab { api_key: String },
 }
 
+/// What a whole-document cloud call returned.
+pub enum CloudDocumentResult {
+    /// Plain/markdown text, one string per page in page order.
+    Pages(Vec<String>),
+    /// A real Word document (Mathpix's DOCX conversion) - imported through
+    /// `scanmaster_core::docx::read_docx`, which keeps headings, lists,
+    /// tables, bold/italic and page breaks that the text path flattens.
+    Docx(Vec<u8>),
+}
+
 impl CloudDocumentCall {
-    /// Runs the whole-document call. Returns one string per page, in page
-    /// order.
-    pub fn run(&self, pdf_bytes: &[u8]) -> Result<Vec<String>, String> {
+    pub fn run(&self, pdf_bytes: &[u8]) -> Result<CloudDocumentResult, String> {
         match self {
-            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model),
+            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model).map(CloudDocumentResult::Pages),
             CloudDocumentCall::Mathpix { app_id, app_key } => mathpix_ocr_document(pdf_bytes, app_id, app_key),
-            CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key),
+            CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key).map(CloudDocumentResult::Pages),
         }
     }
 }
@@ -417,42 +420,19 @@ fn sorted_pages_by_index(pages: &[serde_json::Value], field: &str) -> Vec<String
     indexed.into_iter().map(|(_, text)| text).collect()
 }
 
-/// Whole-document Mathpix OCR - `POST /v3/pdf` (multipart: `file` +
-/// `options_json`), poll `GET /v3/pdf/{id}` until `status` is
-/// `"completed"`/`"error"`, then `GET /v3/pdf/{id}.mmd` for the combined
-/// Markdown result. `include_page_breaks: true` makes Mathpix insert a
-/// literal `\pagebreak` marker between each page's content in that
-/// result (confirmed via Mathpix's own docs) - the only page-boundary
-/// signal this endpoint gives, so that's what's split on.
+/// Whole-document Mathpix OCR via `POST /v3/pdf` (multipart `file` +
+/// `options_json`). Asks Mathpix to also convert the result to a Word
+/// document (`conversion_formats: {"docx": true}`) and returns that DOCX
+/// when the conversion succeeds: it keeps headings, lists, tables,
+/// bold/italic and page breaks, which the plain-text path flattens.
 ///
-/// Real, deliberate choice made after testing the alternative live:
-/// Mathpix's `conversion_formats: {"md": true}` option produces cleaner,
-/// non-LaTeX text, but converting to standard Markdown does NOT reliably
-/// preserve the `\pagebreak` markers (confirmed live: a real 2-page test
-/// document came back as a single merged page from `.md`, vs. correctly
-/// split from `.mmd`) - and needs a second, separately-polled async
-/// conversion phase on top. Staying on `.mmd` keeps real page-splitting
-/// working and needs only one polling phase; `strip_common_latex_wrappers`
-/// below cleans up the worst screen-reader-unfriendly artifacts (a styled
-/// run coming back as literal `\section*{...}` instead of its plain
-/// text, confirmed live on a real bold heading) without the conversion
-/// endpoint's page-loss tradeoff.
-///
-/// **Known real limitation, not silently swallowed**: `\pagebreak`
-/// insertion depends on Mathpix's own server-side page-detection actually
-/// firing per page, which doesn't always happen - confirmed live on a
-/// genuinely well-formed 2-page test PDF, whose `.mmd` result came back
-/// as both pages' text concatenated with only ONE trailing marker for
-/// the whole document (not the "N pages -> N markers" their own docs
-/// describe). When that happens, `split_on_pagebreak_markers` correctly
-/// falls back to treating the whole result as one page rather than
-/// guessing at a wrong split - all the text still comes through
-/// correctly, just without per-page boundaries. A real scanned book is
-/// more likely to trigger Mathpix's page detection than a minimal
-/// synthetic test file; not chased further since it's a server-side
-/// detection accuracy question, not something client-side parsing can
-/// fix.
-fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result<Vec<String>, String> {
+/// If the DOCX conversion fails or times out, falls back to Mathpix's
+/// default `.mmd` text, split into pages on `\pagebreak` (see
+/// `split_on_pagebreak_markers`) with common LaTeX wrappers removed.
+/// Mathpix doesn't always emit one marker per page (a real 2-page test
+/// came back with a single trailing marker), in which case the text
+/// fallback yields one page; no text is lost.
+fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result<CloudDocumentResult, String> {
     let app_id = app_id.trim();
     let app_key = app_key.trim();
     if app_id.is_empty() || app_key.is_empty() {
@@ -467,12 +447,11 @@ fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result
     );
     body.extend_from_slice(pdf_bytes);
     body.extend_from_slice(b"\r\n");
-    // Real bug found and fixed live: `include_page_breaks` inserts a
-    // marker AFTER every page including the last, so naively splitting on
-    // it leaves a trailing empty segment (confirmed live: a real 1-page
-    // test PDF came back as 2 "pages", the second one blank) -
-    // `split_on_pagebreak_markers` below drops empty segments to fix this.
-    let options_json = serde_json::json!({ "include_page_breaks": true }).to_string();
+    let options_json = serde_json::json!({
+        "include_page_breaks": true,
+        "conversion_formats": { "docx": true },
+    })
+    .to_string();
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"options_json\"\r\n\r\n{options_json}\r\n").as_bytes());
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
 
@@ -496,41 +475,40 @@ fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result
         .ok_or_else(|| "Mathpix: response had no pdf_id".to_string())?
         .to_string();
 
-    let mmd = poll_mathpix_pdf_result(&pdf_id, app_id, app_key, 600)?;
-    Ok(split_on_pagebreak_markers(&mmd).into_iter().map(|page| strip_common_latex_wrappers(&page)).collect())
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    wait_for_mathpix(&pdf_id, app_id, app_key, deadline, "/status", "PDF processing")?;
+    match wait_for_mathpix(&pdf_id, app_id, app_key, deadline, "/conversion_status/docx/status", "Word conversion")
+        .and_then(|()| fetch_mathpix_result(&pdf_id, app_id, app_key, "docx"))
+    {
+        Ok(docx) if !docx.is_empty() => return Ok(CloudDocumentResult::Docx(docx)),
+        Ok(_) => scanmaster_core::logging::log_warn("CloudOcr", "Mathpix returned an empty DOCX; using text result"),
+        Err(e) => scanmaster_core::logging::log_warn("CloudOcr", &format!("Mathpix DOCX unavailable ({e}); using text result")),
+    }
+
+    let mmd = String::from_utf8_lossy(&fetch_mathpix_result(&pdf_id, app_id, app_key, "mmd")?).into_owned();
+    Ok(CloudDocumentResult::Pages(
+        split_on_pagebreak_markers(&mmd).into_iter().map(|page| strip_common_latex_wrappers(&page)).collect(),
+    ))
 }
 
 /// Splits Mathpix's `\pagebreak`-delimited output into one string per
-/// page, dropping empty segments - real bug fixed: the marker is
-/// appended AFTER every page including the last, so a naive split leaves
-/// a trailing empty "page" (confirmed live on a real 1-page document).
+/// page, dropping empty segments: the marker follows every page including
+/// the last, so a naive split leaves a trailing empty "page".
 fn split_on_pagebreak_markers(text: &str) -> Vec<String> {
     let pages: Vec<String> = text.split("\\pagebreak").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     if pages.is_empty() { vec![text.trim().to_string()] } else { pages }
 }
 
-/// Strips the small set of LaTeX/Mathpix-Markdown wrapper commands that
-/// show up even on completely ordinary text (headings, bold/italic runs)
-/// - confirmed live: a single bold-styled heading came back as literal
-/// `\section*{ACCESSIBILITY CLOUD OCR TEST}`, which a screen reader would
-/// read character-by-character as gibberish. Deliberately narrow: only
-/// unwraps `\command{...}`/`\command*{...}` down to its inner text for a
-/// fixed list of common structural/styling commands - real math
-/// (`$x^2$`, `\frac{1}{2}`, etc.) is left untouched, since Mathpix's
-/// whole reason for existing is STEM content and there's no way to make
-/// genuine math notation read naturally as plain text without losing the
-/// mathematical meaning entirely.
+/// Unwraps common LaTeX structural/styling commands (`\section*{X}` ->
+/// `X`) that Mathpix emits even for ordinary headings and bold text, which
+/// a screen reader would otherwise read out literally. Real math (`$x^2$`,
+/// `\frac{1}{2}`) is left alone. Nested braces aren't handled - leaving
+/// such a command untouched is safer than a wrong unwrap.
 fn strip_common_latex_wrappers(text: &str) -> String {
     const WRAPPER_COMMANDS: &[&str] =
         &["section", "subsection", "subsubsection", "paragraph", "textbf", "textit", "emph", "underline", "title"];
     let mut out = text.to_string();
     for cmd in WRAPPER_COMMANDS {
-        // `\cmd{...}` or `\cmd*{...}` -> just `...`. `(?s)` lets `.` match
-        // newlines (a wrapped block can legitimately span lines); `[^{}]*`
-        // deliberately doesn't handle nested braces - good enough for the
-        // plain single-run case this exists for, and leaving a genuinely
-        // nested command alone (not mangling it) is safer than a wrong
-        // "fix".
         let pattern = format!(r"(?s)\\{cmd}\*?\{{([^{{}}]*)\}}");
         if let Ok(re) = regex::Regex::new(&pattern) {
             out = re.replace_all(&out, "$1").into_owned();
@@ -539,16 +517,20 @@ fn strip_common_latex_wrappers(text: &str) -> String {
     out
 }
 
-/// Polls `GET /v3/pdf/{pdf_id}` every 3s until `status` is `"completed"`
-/// or `"error"` (per Mathpix's own documented status values - `received`/
-/// `loaded`/`split` all mean "still working"), then fetches the combined
-/// `.mmd` (Mathpix Markdown) result. `deadline_secs` is generous (default
-/// caller passes 600 = 10 minutes) since a real multi-hundred-page
-/// document can take a while server-side.
-fn poll_mathpix_pdf_result(pdf_id: &str, app_id: &str, app_key: &str, deadline_secs: u64) -> Result<String, String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(deadline_secs);
+/// Polls `GET /v3/pdf/{pdf_id}` every 3s until the status string at JSON
+/// pointer `status_pointer` is `"completed"` (Ok) or `"error"` (Err), or
+/// `deadline` passes. Used for both the main OCR status (`/status`) and a
+/// requested conversion's status (`/conversion_status/docx/status`), which
+/// Mathpix reports separately - the DOCX isn't ready when OCR finishes.
+fn wait_for_mathpix(
+    pdf_id: &str,
+    app_id: &str,
+    app_key: &str,
+    deadline: std::time::Instant,
+    status_pointer: &str,
+    what: &str,
+) -> Result<(), String> {
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(3));
         let mut poll_response = agent(30)
             .get(format!("https://api.mathpix.com/v3/pdf/{pdf_id}"))
             .header("app_id", app_id)
@@ -562,32 +544,39 @@ fn poll_mathpix_pdf_result(pdf_id: &str, app_id: &str, app_key: &str, deadline_s
         }
         let result: serde_json::Value =
             serde_json::from_str(&poll_body).map_err(|e| format!("Mathpix: invalid poll JSON: {e}"))?;
-        match result.get("status").and_then(|s| s.as_str()) {
-            Some("completed") => break,
+        match result.pointer(status_pointer).and_then(|s| s.as_str()) {
+            Some("completed") => return Ok(()),
             Some("error") => {
                 let err = result.get("error").and_then(|e| e.as_str()).unwrap_or("processing error");
-                return Err(format!("Mathpix: {err}"));
+                return Err(format!("Mathpix {what} failed: {err}"));
             }
             _ => {
                 if std::time::Instant::now() > deadline {
-                    return Err("Mathpix: timed out waiting for PDF processing to finish.".to_string());
+                    return Err(format!("Mathpix: timed out waiting for {what} to finish."));
                 }
             }
         }
+        std::thread::sleep(std::time::Duration::from_secs(3));
     }
+}
 
-    let mut mmd_response = agent(60)
-        .get(format!("https://api.mathpix.com/v3/pdf/{pdf_id}.mmd"))
+/// Downloads `GET /v3/pdf/{pdf_id}.{ext}` as raw bytes (the DOCX is
+/// binary, so this can't go through the text-only `read_body`).
+fn fetch_mathpix_result(pdf_id: &str, app_id: &str, app_key: &str, ext: &str) -> Result<Vec<u8>, String> {
+    let mut response = agent(120)
+        .get(format!("https://api.mathpix.com/v3/pdf/{pdf_id}.{ext}"))
         .header("app_id", app_id)
         .header("app_key", app_key)
         .call()
-        .map_err(|e| format!("Mathpix result fetch failed: {e}"))?;
-    let mmd_status = mmd_response.status().as_u16();
-    let mmd_body = read_body(&mut mmd_response);
-    if !(200..300).contains(&mmd_status) {
-        return Err(format!("Mathpix result fetch HTTP {mmd_status}: {}", snippet(&mmd_body)));
+        .map_err(|e| format!("Mathpix {ext} download failed: {e}"))?;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut response.body_mut().as_reader(), &mut bytes)
+        .map_err(|e| format!("Mathpix {ext} download failed: {e}"))?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Mathpix {ext} download HTTP {status}: {}", snippet(&String::from_utf8_lossy(&bytes))));
     }
-    Ok(mmd_body)
+    Ok(bytes)
 }
 
 /// Whole-document Datalab OCR - reuses the same `/api/v1/convert`
