@@ -25,9 +25,164 @@ use crate::dom::{Block, BlockType, Document, DocumentMetadata, Page, Run, Style}
 // Export
 // ---------------------------------------------------------------------------
 
-/// Direct port of `HtmlExporter.Export`/`AppendBlock`/`AppendRuns`/
-/// `CssStyles`.
+/// Single-file HTML: images are embedded as `data:` URIs so the page is
+/// complete on its own (they used to be dropped entirely). For images as
+/// separate files use [`export_html_zip`].
 pub fn export_html(doc: &Document) -> String {
+    let pages = pages_with_image_srcs(doc, |_, bytes| {
+        use base64::Engine as _;
+        let (_, mime) = image_ext_mime(bytes, "");
+        format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    });
+    render_html(doc, &pages)
+}
+
+/// "Web page with images": a ZIP holding `index.html` plus every image as
+/// `images/imageN.ext`, referenced by relative path. Opening the ZIP (or the
+/// unzipped `index.html`) brings the images back; see [`resolve_html_images`].
+pub fn export_html_zip(doc: &Document) -> Result<Vec<u8>, String> {
+    use std::io::Write as _;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut by_key: HashMap<String, String> = HashMap::new();
+    let pages = pages_with_image_srcs(doc, |key, bytes| {
+        if let Some(name) = by_key.get(key) {
+            return name.clone();
+        }
+        let (ext, _) = image_ext_mime(bytes, key);
+        let name = format!("images/image{}.{ext}", files.len() + 1);
+        files.push((name.clone(), bytes.to_vec()));
+        by_key.insert(key.to_string(), name.clone());
+        name
+    });
+    let html = render_html(doc, &pages);
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    // Images are already compressed; storing them avoids wasted work.
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("index.html", deflate).map_err(|e| e.to_string())?;
+    zip.write_all(html.as_bytes()).map_err(|e| e.to_string())?;
+    for (name, bytes) in &files {
+        zip.start_file(name.as_str(), stored).map_err(|e| e.to_string())?;
+        zip.write_all(bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+/// A copy of the document's pages where every image block's `image_path` is
+/// the `src` to write (from `src_for(key, bytes)`); images without bytes keep
+/// no path and are written as their alt text only.
+fn pages_with_image_srcs(doc: &Document, mut src_for: impl FnMut(&str, &[u8]) -> String) -> Vec<Page> {
+    fn walk(blocks: &mut [Block], doc: &Document, src_for: &mut dyn FnMut(&str, &[u8]) -> String) {
+        for b in blocks {
+            if let Some(rows) = b.table_rows.as_mut() {
+                for row in rows.iter_mut() {
+                    for cell in row.iter_mut() {
+                        walk(cell, doc, src_for);
+                    }
+                }
+            }
+            if b.block_kind == BlockType::Image {
+                b.image_path = b
+                    .image_path
+                    .as_deref()
+                    .and_then(|k| doc.image_data.get(k).map(|bytes| src_for(k, bytes)));
+            }
+        }
+    }
+    let mut pages = doc.pages.clone();
+    for p in &mut pages {
+        walk(&mut p.blocks, doc, &mut src_for);
+    }
+    pages
+}
+
+/// File extension and MIME type of image bytes, by magic number, falling back
+/// to `key`'s own extension.
+pub(crate) fn image_ext_mime(bytes: &[u8], key: &str) -> (&'static str, &'static str) {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return ("png", "image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return ("jpg", "image/jpeg");
+    }
+    if bytes.starts_with(b"GIF8") {
+        return ("gif", "image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return ("webp", "image/webp");
+    }
+    if bytes.starts_with(b"BM") {
+        return ("bmp", "image/bmp");
+    }
+    let ext = key.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "svg" => ("svg", "image/svg+xml"),
+        "gif" => ("gif", "image/gif"),
+        "png" => ("png", "image/png"),
+        _ => ("jpg", "image/jpeg"),
+    }
+}
+
+/// Loads the images an imported HTML page refers to: each image block's `src`
+/// is a `data:` URI (decoded here) or a relative path handed to `load`. Found
+/// images are stored in `doc.image_data` as `images/imageN.ext`; the same
+/// `src` twice shares one entry. Images that can't be found stay as blocks
+/// without bytes (the editor shows their alt text).
+pub fn resolve_html_images(doc: &mut Document, load: &dyn Fn(&str) -> Option<Vec<u8>>) {
+    fn decode_data_uri(src: &str) -> Option<Vec<u8>> {
+        use base64::Engine as _;
+        let rest = src.strip_prefix("data:")?;
+        let (meta, payload) = rest.split_once(',')?;
+        if !meta.ends_with(";base64") {
+            return None;
+        }
+        let cleaned: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+        base64::engine::general_purpose::STANDARD.decode(cleaned).ok()
+    }
+    fn walk(
+        blocks: &mut [Block],
+        load: &dyn Fn(&str) -> Option<Vec<u8>>,
+        data: &mut HashMap<String, Vec<u8>>,
+        seen: &mut HashMap<String, String>,
+    ) {
+        for b in blocks {
+            if let Some(rows) = b.table_rows.as_mut() {
+                for row in rows.iter_mut() {
+                    for cell in row.iter_mut() {
+                        walk(cell, load, data, seen);
+                    }
+                }
+            }
+            if b.block_kind != BlockType::Image {
+                continue;
+            }
+            let Some(src) = b.image_path.clone().filter(|s| !s.is_empty()) else { continue };
+            if data.contains_key(&src) {
+                continue; // already a key into image_data
+            }
+            if let Some(key) = seen.get(&src) {
+                b.image_path = Some(key.clone());
+                continue;
+            }
+            let bytes = if src.starts_with("data:") { decode_data_uri(&src) } else { load(&src) };
+            if let Some(bytes) = bytes {
+                let (ext, _) = image_ext_mime(&bytes, &src);
+                let key = format!("images/image{}.{ext}", data.len() + 1);
+                data.insert(key.clone(), bytes);
+                seen.insert(src, key.clone());
+                b.image_path = Some(key);
+            }
+        }
+    }
+    let mut seen = HashMap::new();
+    let mut data = std::mem::take(&mut doc.image_data);
+    for p in &mut doc.pages {
+        walk(&mut p.blocks, load, &mut data, &mut seen);
+    }
+    doc.image_data = data;
+}
+
+fn render_html(doc: &Document, pages: &[Page]) -> String {
     let mut out = String::new();
     out.push_str("<!DOCTYPE html>\n");
     out.push_str(&format!("<html lang=\"{}\">\n", esc_attr(&doc.metadata.lang)));
@@ -40,7 +195,7 @@ pub fn export_html(doc: &Document) -> String {
     out.push_str("</style>\n");
     out.push_str("</head><body>\n");
 
-    for page in &doc.pages {
+    for page in pages {
         out.push_str("<!-- page -->\n");
         append_blocks(&mut out, &page.blocks, append_block);
     }
@@ -102,6 +257,15 @@ fn append_block(out: &mut String, b: &Block) {
         }
         BlockType::Break => {
             out.push_str("<hr />\n");
+        }
+        // `image_path` here is already the final src (see `pages_with_image_srcs`).
+        BlockType::Image => {
+            let alt = b.image_alt.as_deref().unwrap_or("");
+            match b.image_path.as_deref().filter(|s| !s.is_empty()) {
+                Some(src) => out.push_str(&format!("<p><img src=\"{}\" alt=\"{}\" /></p>\n", esc_attr(src), esc_attr(alt))),
+                None if !alt.is_empty() => out.push_str(&format!("<p>[Image: {}]</p>\n", esc(alt))),
+                None => {}
+            }
         }
         BlockType::Table if b.table_rows.is_some() => {
             out.push_str("<table border=\"1\">\n");
@@ -1016,6 +1180,65 @@ mod tests {
         assert_eq!(b[5].block_kind, BlockType::List);
         assert_eq!(b[5].style, "Note");
         assert!(b[5].runs[0].italic);
+    }
+
+    fn doc_with_images() -> Document {
+        let png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        let jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 9, 9];
+        let mut doc = import_html("<p>x</p>", "Doc");
+        doc.pages[0].blocks = vec![
+            Block { block_kind: BlockType::Image, image_path: Some("images/ocr_p0001_img-0".into()), image_alt: Some("Cat & dog".into()), ..Default::default() },
+            Block { runs: vec![Run { text: "between".into(), ..Default::default() }], ..Default::default() },
+            Block { block_kind: BlockType::Image, image_path: Some("images/b.jpg".into()), ..Default::default() },
+            Block { block_kind: BlockType::Image, image_path: Some("images/missing.png".into()), image_alt: Some("gone".into()), ..Default::default() },
+        ];
+        doc.image_data.insert("images/ocr_p0001_img-0".into(), png);
+        doc.image_data.insert("images/b.jpg".into(), jpg);
+        doc
+    }
+
+    fn image_bytes_in_order(doc: &Document) -> Vec<Vec<u8>> {
+        doc.pages.iter().flat_map(|p| &p.blocks)
+            .filter(|b| b.block_kind == BlockType::Image)
+            .filter_map(|b| b.image_path.as_ref().and_then(|k| doc.image_data.get(k)).cloned())
+            .collect()
+    }
+
+    #[test]
+    fn html_zip_round_trips_images_through_index_html_and_image_files() {
+        use std::io::Read as _;
+        let doc = doc_with_images();
+        let bytes = export_html_zip(&doc).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut names: Vec<String> = zip.file_names().map(str::to_string).collect();
+        names.sort();
+        assert_eq!(names, vec!["images/image1.png", "images/image2.jpg", "index.html"]);
+        let mut html = String::new();
+        zip.by_name("index.html").unwrap().read_to_string(&mut html).unwrap();
+        assert!(html.contains("<img src=\"images/image1.png\" alt=\"Cat &amp; dog\" />"), "{html}");
+        assert!(html.contains("[Image: gone]"), "an image without bytes keeps its alt text");
+
+        let mut back = import_html(&html, "Doc");
+        let load = |src: &str| {
+            let mut buf = Vec::new();
+            zip::ZipArchive::new(Cursor::new(export_html_zip(&doc).unwrap())).unwrap()
+                .by_name(src).ok()?.read_to_end(&mut buf).ok()?;
+            Some(buf)
+        };
+        resolve_html_images(&mut back, &load);
+        assert_eq!(image_bytes_in_order(&back), image_bytes_in_order(&doc));
+        let alts: Vec<_> = back.pages[0].blocks.iter().filter(|b| b.block_kind == BlockType::Image).map(|b| b.image_alt.clone()).collect();
+        assert_eq!(alts[0].as_deref(), Some("Cat & dog"));
+    }
+
+    #[test]
+    fn single_file_html_embeds_images_as_data_uris_and_reads_them_back() {
+        let doc = doc_with_images();
+        let html = export_html(&doc);
+        assert!(html.contains("<img src=\"data:image/png;base64,"), "{html}");
+        let mut back = import_html(&html, "Doc");
+        resolve_html_images(&mut back, &|_| None);
+        assert_eq!(image_bytes_in_order(&back), image_bytes_in_order(&doc));
     }
 
     #[test]

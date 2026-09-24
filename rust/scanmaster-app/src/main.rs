@@ -2728,6 +2728,13 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     let filter = to_wide(
         "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.zip)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
     );
+    // Saving to .zip writes a web page with its images, so say so there.
+    let filter = if save {
+        let text = String::from_utf16_lossy(&filter).replace("ZIP Archives (*.zip)", "Web Page with Images (*.zip)");
+        text.encode_utf16().collect::<Vec<u16>>()
+    } else {
+        filter
+    };
     let def_ext = to_wide("smdx");
 
     let mut file_buf = [0u16; 260];
@@ -3233,10 +3240,14 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
     let is_epub = has_entry(&mut archive, "META-INF/container.xml");
     let is_smdx = !is_epub && has_entry(&mut archive, "document.xml");
     let is_smf = !is_epub && !is_smdx && has_entry(&mut archive, "metadata.xml");
+    // A "web page with images" as ScanMaster saves it (index.html + images/).
+    let is_web_page = !is_epub && !is_smdx && !is_smf && has_entry(&mut archive, "index.html");
 
-    if is_epub || is_smdx {
+    if is_epub || is_smdx || is_web_page {
         let title = zip_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
-        let doc = if is_epub {
+        let doc = if is_web_page {
+            web_page_zip_document(&mut archive, &title)
+        } else if is_epub {
             scanmaster_core::epub::read_epub(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
         } else {
             scanmaster_core::smdx::read_smdx(&bytes).map_err(|e| format!("failed to parse: {e}"))
@@ -4081,7 +4092,17 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
         }
         FileFormat::Html => {
             let html = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
-            Ok(scanmaster_core::html::import_html(&html, &title))
+            let mut doc = scanmaster_core::html::import_html(&html, &title);
+            // Images referenced by relative path (e.g. an unzipped "web page
+            // with images") or embedded as data: URIs.
+            let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+            scanmaster_core::html::resolve_html_images(&mut doc, &|src| {
+                if src.contains("://") {
+                    return None; // never fetch from the network while opening a file
+                }
+                std::fs::read(base.join(percent_decode_path(src))).ok()
+            });
+            Ok(doc)
         }
         FileFormat::Markdown => {
             let md = std::fs::read_to_string(path).map_err(|e| format!("failed to read: {e}"))?;
@@ -4119,6 +4140,53 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
         // caller that skips that routing fails loudly instead of panicking.
         FileFormat::Zip => Err("ZIP files must be opened via open_zip_path, not imported directly".to_string()),
     }
+}
+
+/// Reads a "web page with images" ZIP: `index.html` through the HTML
+/// importer, images from the archive's own entries.
+fn web_page_zip_document(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&Vec<u8>>>,
+    title: &str,
+) -> Result<scanmaster_core::Document, String> {
+    let read = |archive: &mut zip::ZipArchive<std::io::Cursor<&Vec<u8>>>, name: &str| -> Option<Vec<u8>> {
+        let mut entry = archive.by_name(name).ok()?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut buf).ok()?;
+        Some(buf)
+    };
+    let html = read(archive, "index.html").ok_or("index.html could not be read")?;
+    let mut doc = scanmaster_core::html::import_html(&String::from_utf8_lossy(&html), title);
+    // Read every non-HTML entry up front; the resolver's closure can't borrow
+    // the archive mutably.
+    let names: Vec<String> = archive.file_names().filter(|n| !n.ends_with('/') && *n != "index.html").map(str::to_string).collect();
+    let files: std::collections::HashMap<String, Vec<u8>> =
+        names.into_iter().filter_map(|n| read(archive, &n).map(|b| (n, b))).collect();
+    scanmaster_core::html::resolve_html_images(&mut doc, &|src| {
+        let src = percent_decode_path(src.trim_start_matches("./"));
+        files.get(&src).cloned()
+    });
+    Ok(doc)
+}
+
+/// `%20`-style escapes in a relative `src` path, so `my%20pic.png` finds
+/// `my pic.png` on disk. Invalid escapes are kept as written.
+fn percent_decode_path(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Multi-tab Stage 3: reads the ACTIVE tab's own `file_path`, not the
@@ -5816,7 +5884,8 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
         FileFormat::Pdf => scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?,
         FileFormat::Smdx => scanmaster_core::smdx::write_smdx(doc).map_err(|e| format!("failed to encode .smdx: {e}"))?,
-        FileFormat::Zip => return Err("zip export is not supported (import-only format)".to_string()),
+        // Saving to .zip writes a web page with its images (index.html + images/).
+        FileFormat::Zip => scanmaster_core::html::export_html_zip(doc).map_err(|e| format!("failed to encode .zip: {e}"))?,
     })
 }
 
@@ -8726,4 +8795,18 @@ fn main() -> windows::core::Result<()> {
     }
     scanmaster_core::logging::shutdown();
     result.map(|_| ())
+}
+
+#[cfg(test)]
+mod percent_decode_tests {
+    use super::percent_decode_path;
+
+    #[test]
+    fn decodes_escapes_and_keeps_invalid_or_non_ascii_text() {
+        assert_eq!(percent_decode_path("images/my%20pic.png"), "images/my pic.png");
+        assert_eq!(percent_decode_path("100%.png"), "100%.png");
+        assert_eq!(percent_decode_path("a%zzb"), "a%zzb");
+        assert_eq!(percent_decode_path("café%2Fx"), "café/x");
+        assert_eq!(percent_decode_path("%C3%A9"), "é");
+    }
 }
