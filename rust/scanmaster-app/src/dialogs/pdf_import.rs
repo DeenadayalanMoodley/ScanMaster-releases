@@ -513,22 +513,26 @@ fn do_import(hwnd: HWND) {
         let _ = cancel_flag; // one atomic whole-document call - no per-page checkpoint to cancel mid-flight, same indeterminate-mode tradeoff the Text-extraction path below already makes.
         std::thread::spawn(move || {
             let on_part = |done: u32, total: u32| super::pdf_progress::report_progress(progress_hwnd_raw, done, total);
-            let result = cloud_call.run(&bytes, &on_part).and_then(|result| match result {
-                crate::ocr_cloud::CloudDocumentResult::Pages(page_texts) => {
-                    let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
-                    Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
+            let mut warning: Option<String> = None;
+            let result = cloud_call.run(&bytes, &on_part).and_then(|(result, partial)| {
+                warning = partial;
+                match result {
+                    crate::ocr_cloud::CloudDocumentResult::Pages(page_texts) => {
+                        let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
+                        Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
+                    }
+                    crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => Ok(build_document_from_markdown_pages(pages, &fallback_title)),
+                    crate::ocr_cloud::CloudDocumentResult::Docx(docx) => scanmaster_core::docx::read_docx(&docx, &fallback_title)
+                        .map(|mut doc| {
+                            promote_visual_headings(&mut doc);
+                            doc
+                        })
+                        .map_err(|e| format!("The Word document returned by the OCR service could not be read: {e}")),
                 }
-                crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => Ok(build_document_from_markdown_pages(pages, &fallback_title)),
-                crate::ocr_cloud::CloudDocumentResult::Docx(docx) => scanmaster_core::docx::read_docx(&docx, &fallback_title)
-                    .map(|mut doc| {
-                        promote_visual_headings(&mut doc);
-                        doc
-                    })
-                    .map_err(|e| format!("The Word document returned by the OCR service could not be read: {e}")),
             });
             match result {
                 Ok(doc) => {
-                    crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
+                    crate::post_pdf_import_done_with_warning(owner_hwnd_raw, doc, path, label, warning);
                     super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
                 }
                 Err(e) => {

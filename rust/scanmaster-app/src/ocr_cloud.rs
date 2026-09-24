@@ -95,12 +95,16 @@ pub enum CloudDocumentResult {
 impl CloudDocumentCall {
     /// `on_part(done, total)` is called before each part when a large PDF
     /// has to be sent in several parts (currently Mistral only).
-    pub fn run(&self, pdf_bytes: &[u8], on_part: &dyn Fn(u32, u32)) -> Result<CloudDocumentResult, String> {
+    /// The result, plus a warning when only part of the document came back
+    /// (a multi-part Mistral import whose later part failed keeps the pages
+    /// already read - and paid for - instead of discarding them).
+    pub fn run(&self, pdf_bytes: &[u8], on_part: &dyn Fn(u32, u32)) -> Result<(CloudDocumentResult, Option<String>), String> {
         match self {
-            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model, on_part).map(CloudDocumentResult::Markdown),
-            CloudDocumentCall::Mathpix { app_id, app_key } => mathpix_ocr_document(pdf_bytes, app_id, app_key),
+            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model, on_part)
+                .map(|(pages, warning)| (CloudDocumentResult::Markdown(pages), warning)),
+            CloudDocumentCall::Mathpix { app_id, app_key } => mathpix_ocr_document(pdf_bytes, app_id, app_key).map(|r| (r, None)),
             CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key).map(|pages| {
-                CloudDocumentResult::Markdown(pages.into_iter().map(|markdown| MarkdownPage { markdown, images: Vec::new() }).collect())
+                (CloudDocumentResult::Markdown(pages.into_iter().map(|markdown| MarkdownPage { markdown, images: Vec::new() }).collect()), None)
             }),
         }
     }
@@ -148,6 +152,25 @@ fn backoff_for_attempt(attempt: u32, retry_after_header: Option<&str>) -> std::t
         return std::time::Duration::from_secs(secs.min(60));
     }
     std::time::Duration::from_secs(2u64.saturating_pow(attempt).min(30))
+}
+
+/// Retries for whole-document calls. A document call can be hundreds of pages,
+/// and providers limit pages per minute: after a 206-page Mistral part, the
+/// next part got `429 rate_limited` and the quick policy's ~30s of waiting
+/// wasn't enough for the per-minute window to reset (real report, 584-page
+/// book). This waits 15s, 30s, then 60s steps - about five minutes in all -
+/// honoring a Retry-After of up to two minutes.
+const PATIENT_MAX_RETRIES: u32 = 6;
+
+fn patient_backoff_for_attempt(attempt: u32, retry_after_header: Option<&str>) -> std::time::Duration {
+    if let Some(secs) = retry_after_header.and_then(|s| s.trim().parse::<u64>().ok()) {
+        return std::time::Duration::from_secs(secs.clamp(1, 120));
+    }
+    std::time::Duration::from_secs(match attempt {
+        0 => 15,
+        1 => 30,
+        _ => 60,
+    })
 }
 
 /// The Mistral OCR model presets offered in Preferences, verified against a
@@ -237,7 +260,23 @@ fn zero_quota(response: &ureq::http::Response<ureq::Body>) -> bool {
 /// attempt (whether that's a success, an exhausted-retries 429, or any
 /// other non-429 error - only 429 triggers a retry).
 fn send_with_retry(
+    send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
+) -> Result<(u16, String), String> {
+    send_with_retry_policy(send_request, MAX_RETRIES, backoff_for_attempt)
+}
+
+/// [`send_with_retry`] with the whole-document policy
+/// ([`PATIENT_MAX_RETRIES`], [`patient_backoff_for_attempt`]).
+fn send_with_patient_retry(
+    send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
+) -> Result<(u16, String), String> {
+    send_with_retry_policy(send_request, PATIENT_MAX_RETRIES, patient_backoff_for_attempt)
+}
+
+fn send_with_retry_policy(
     mut send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
+    max_retries: u32,
+    backoff: fn(u32, Option<&str>) -> std::time::Duration,
 ) -> Result<(u16, String), String> {
     let mut attempt = 0;
     loop {
@@ -263,13 +302,18 @@ fn send_with_retry(
         }
         // 502/503/504 are transient server failures (a real Mistral 503
         // "Service unavailable" was seen mid-import); retry them like 429.
-        if matches!(status, 429 | 502 | 503 | 504) && attempt < MAX_RETRIES {
+        if matches!(status, 429 | 502 | 503 | 504) && attempt < max_retries {
             let retry_after = response
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            std::thread::sleep(backoff_for_attempt(attempt, retry_after.as_deref()));
+            let wait = backoff(attempt, retry_after.as_deref());
+            scanmaster_core::logging::log_warn(
+                "CloudOcr",
+                &format!("HTTP {status}; retry {} of {max_retries} in {}s", attempt + 1, wait.as_secs()),
+            );
+            std::thread::sleep(wait);
             attempt += 1;
             continue;
         }
@@ -459,7 +503,12 @@ const MISTRAL_MAX_PART_PAGES: u32 = 500;
 /// deleted from the account whether or not OCR succeeded. Returns one
 /// markdown string per page, in order. `on_part(done, total)` reports
 /// progress when there's more than one part.
-fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str, on_part: &dyn Fn(u32, u32)) -> Result<Vec<MarkdownPage>, String> {
+fn mistral_ocr_document(
+    pdf_bytes: &[u8],
+    api_key: &str,
+    model: &str,
+    on_part: &dyn Fn(u32, u32),
+) -> Result<(Vec<MarkdownPage>, Option<String>), String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
@@ -482,12 +531,28 @@ fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str, on_part: &
         if total > 1 {
             on_part(i as u32 + 1, total);
         }
-        let part_pages = mistral_ocr_uploaded(part, api_key, &model).map_err(|e| {
-            if total > 1 { format!("{e} (part {} of {total}, starting at page {first_page})", i + 1) } else { e }
-        })?;
-        pages.extend(part_pages);
+        match mistral_ocr_uploaded(part, api_key, &model) {
+            Ok(part_pages) => pages.extend(part_pages),
+            Err(e) if i == 0 => {
+                return Err(if total > 1 { format!("{e} (part 1 of {total}, starting at page {first_page})") } else { e });
+            }
+            Err(e) => {
+                let warning = partial_import_warning(pages.len(), *first_page, &e);
+                scanmaster_core::logging::log_warn("CloudOcr", &warning);
+                return Ok((pages, Some(warning)));
+            }
+        }
     }
-    Ok(pages)
+    Ok((pages, None))
+}
+
+/// Warning for a multi-part import that stopped after `pages_done` pages.
+fn partial_import_warning(pages_done: usize, failed_from_page: u32, error: &str) -> String {
+    format!(
+        "Only pages 1 to {pages_done} were imported. Mistral OCR stopped at page {failed_from_page}: {error}\n\n\
+         The pages already read have been kept. To get the rest, wait a few minutes, then import the PDF again, \
+         or split off the remaining pages and import those."
+    )
 }
 
 /// Uploads one PDF to the Mistral Files API, OCRs it through a signed URL,
@@ -510,7 +575,7 @@ fn mistral_upload_file(pdf: &[u8], api_key: &str) -> Result<String, String> {
     );
     body.extend_from_slice(pdf);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let (status, resp) = send_with_retry(|| {
+    let (status, resp) = send_with_patient_retry(|| {
         agent(600)
             .post("https://api.mistral.ai/v1/files")
             .header("Authorization", format!("Bearer {api_key}"))
@@ -526,7 +591,7 @@ fn mistral_upload_file(pdf: &[u8], api_key: &str) -> Result<String, String> {
 }
 
 fn mistral_signed_url(file_id: &str, api_key: &str) -> Result<String, String> {
-    let (status, resp) = send_with_retry(|| {
+    let (status, resp) = send_with_patient_retry(|| {
         agent(60)
             .get(format!("https://api.mistral.ai/v1/files/{file_id}/url?expiry=1"))
             .header("Authorization", format!("Bearer {api_key}"))
@@ -560,7 +625,7 @@ fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<Markdown
         "include_image_base64": true,
     })
     .to_string();
-    let (status, resp_body) = send_with_retry(|| {
+    let (status, resp_body) = send_with_patient_retry(|| {
         agent(900)
             .post("https://api.mistral.ai/v1/ocr")
             .header("Authorization", format!("Bearer {api_key}"))
@@ -917,6 +982,22 @@ mod tests {
         let got = mistral_markdown_pages(pages.as_array().unwrap());
         assert_eq!(got.iter().map(|p| p.markdown.as_str()).collect::<Vec<_>>(), vec!["first ![img-0.jpeg](img-0.jpeg)", "second"]);
         assert_eq!(got[0].images, vec![("img-0.jpeg".to_string(), vec![1, 2, 3]), ("img-1.jpeg".to_string(), vec![4, 5, 6])]);
+    }
+
+    #[test]
+    fn patient_backoff_waits_long_enough_for_a_per_minute_limit_to_reset() {
+        let waits: Vec<u64> = (0..PATIENT_MAX_RETRIES).map(|a| patient_backoff_for_attempt(a, None).as_secs()).collect();
+        assert_eq!(waits, vec![15, 30, 60, 60, 60, 60]);
+        assert!(waits.iter().sum::<u64>() >= 240, "several minutes in all");
+        assert_eq!(patient_backoff_for_attempt(0, Some("90")).as_secs(), 90);
+        assert_eq!(patient_backoff_for_attempt(0, Some("9999")).as_secs(), 120);
+        assert_eq!(patient_backoff_for_attempt(2, Some("junk")).as_secs(), 60);
+    }
+
+    #[test]
+    fn partial_import_warning_names_the_pages_kept_and_the_cause() {
+        let w = partial_import_warning(206, 207, "Mistral OCR HTTP 429: rate limited");
+        assert!(w.starts_with("Only pages 1 to 206 were imported. Mistral OCR stopped at page 207: Mistral OCR HTTP 429"), "{w}");
     }
 
     #[test]
