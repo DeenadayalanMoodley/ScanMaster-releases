@@ -747,6 +747,22 @@ pub(crate) fn reload_autocorrect_settings() {
     AUTOCORRECT_SENTENCE_CASE.store(db.get_setting_bool("prefs.autocorrect_sentence_case", false), Ordering::Relaxed);
 }
 
+/// Cached `prefs.speech_track_insertion` (Preferences > Speech) - read on
+/// the `WM_APP_SPEECH_CARET` handler's hot path (fires once per spoken
+/// word during Read All), same cached-atomic pattern as the autocorrect
+/// flags above rather than a DB read on every word.
+static SPEECH_TRACK_INSERTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Refreshes the cached `prefs.speech_track_insertion` flag - called once
+/// at startup and again every time Preferences is saved.
+pub(crate) fn reload_speech_track_insertion() {
+    let Some(db) = preferences_db_for_dialogs() else { return };
+    SPEECH_TRACK_INSERTION.store(
+        db.get_setting_bool("prefs.speech_track_insertion", true),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// Applies the `prefs.spell_as_you_type` preference to the live editor's
 /// real native TSF-based squiggle mechanism (`set_live_spell_check` - a
 /// fully correct implementation, `EM_SETEDITSTYLE`/`EM_SETLANGOPTIONS`
@@ -2422,6 +2438,7 @@ fn run_app(
     }
     reload_autocorrect_rules();
     reload_autocorrect_settings();
+    reload_speech_track_insertion();
     reload_live_spell_check();
     // Real gap found in the same never-called-function sweep: this loads
     // saved rate/volume into the live SPEECH_RATE/SPEECH_VOLUME
@@ -8233,10 +8250,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_SPEECH_CARET => {
                 if let Some(pos) = PENDING_SPEECH_CARET.lock().unwrap().take() {
-                    with_active_editor(|editor| {
-                        use crate::editor_backend::SelectionRange;
-                        editor.set_selection(SelectionRange { start: pos, end: pos });
-                    });
+                    // Real gap fixed: `prefs.speech_track_insertion`
+                    // (Preferences > Speech, "Track insertion pointer")
+                    // was saved but never read - the caret always jumped
+                    // to follow Read All/Read From Cursor regardless of
+                    // this checkbox. Default true keeps existing behavior
+                    // unchanged for anyone who never touched the setting.
+                    if SPEECH_TRACK_INSERTION.load(std::sync::atomic::Ordering::Relaxed) {
+                        with_active_editor(|editor| {
+                            use crate::editor_backend::SelectionRange;
+                            editor.set_selection(SelectionRange { start: pos, end: pos });
+                        });
+                    }
                 }
                 LRESULT(0)
             }

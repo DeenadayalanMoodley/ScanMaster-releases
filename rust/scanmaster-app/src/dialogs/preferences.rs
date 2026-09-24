@@ -891,6 +891,7 @@ fn save_all_settings(hwnd: HWND) {
     crate::reload_live_spell_check();
     crate::reload_autocorrect_settings();
     crate::reload_autosave_settings();
+    crate::reload_speech_track_insertion();
 }
 
 unsafe extern "system" fn preferences_wndproc(
