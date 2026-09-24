@@ -492,6 +492,46 @@ fn do_import(hwnd: HWND) {
         None => method,
     };
 
+    // Real gap closed here (user-reported: a 584-page cloud-OCR import
+    // came back completely blank - see `pdf_render::PdfOcrOutcome`'s own
+    // doc comment for that bug, since fixed with retries; this is the
+    // BETTER fix the user asked for on top of it): Mistral/Mathpix/
+    // Datalab all separately accept a whole PDF directly and return every
+    // page's text in ONE response - no `Windows.Data.Pdf` rendering, no
+    // per-page HTTP call, no per-page rate-limit exposure at all. Tried
+    // first for any of the three cloud engines; a real failure here
+    // (provider-side size/page limit, bad credentials, network outage)
+    // surfaces as a normal error message rather than silently falling
+    // back to the slower per-page path - the user picked this engine
+    // explicitly and should know if it genuinely didn't work, same as
+    // any other Import failure.
+    if let Some(cloud_call) = crate::ocr_cloud::cloud_document_mode(&to_engine_choice(effective_method)) {
+        framework::hide_dialog(hwnd);
+        let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
+        let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, "Sending document to cloud OCR", 0);
+        let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        let _ = cancel_flag; // one atomic whole-document call - no per-page checkpoint to cancel mid-flight, same indeterminate-mode tradeoff the Text-extraction path below already makes.
+        std::thread::spawn(move || {
+            match cloud_call.run(&bytes) {
+                Ok(page_texts) => {
+                    let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
+                    let doc = build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang);
+                    crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
+                }
+                Err(e) => {
+                    super::pdf_progress::report_finished(
+                        progress_hwnd_raw,
+                        super::pdf_progress::FinishOutcome::Failed(format!(
+                            "{e}\n\nTry again, pick a different Import method, or check this engine's credentials in Preferences > Cloud OCR."
+                        )),
+                    );
+                }
+            }
+        });
+        return;
+    }
+
     if effective_method == Method::Text {
         // Real bug fixed here (user-reported: "there is no progress bar
         // letting you know what is happening. you get the feeling the
