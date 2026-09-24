@@ -5098,7 +5098,17 @@ fn insert_sapi_tag(open_tag: &str, close_tag: &str) {
             // No selection - insert tags at caret, leave caret between them.
             editor.insert_at_caret(open_tag);
             if !close_tag.is_empty() {
-                let new_pos = sel.start + open_tag.chars().count() as i32;
+                // Real bug (currently unreachable, fixed anyway to close off
+                // the class of bug `speech_manager.rs`'s `move_caret`/
+                // `get_paragraph_at` had): caret offsets are UTF-16
+                // code-unit counts everywhere in this codebase
+                // (`EditorBackend::word_at`'s own doc comment), not Unicode
+                // scalar ("char") counts - the two only match while
+                // `open_tag` stays pure ASCII, true for every caller today
+                // (`<rate...>`, `<pitch...>`, `<emph>`, ...) but not
+                // guaranteed forever. `.encode_utf16().count()` is correct
+                // regardless.
+                let new_pos = sel.start + open_tag.encode_utf16().count() as i32;
                 editor.insert_at_caret(close_tag);
                 editor.set_selection(SelectionRange { start: new_pos, end: new_pos });
             }
