@@ -518,6 +518,7 @@ fn do_import(hwnd: HWND) {
                     let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
                     Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
                 }
+                crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => Ok(build_document_from_markdown_pages(pages, &fallback_title)),
                 crate::ocr_cloud::CloudDocumentResult::Docx(docx) => scanmaster_core::docx::read_docx(&docx, &fallback_title)
                     .map(|mut doc| {
                         promote_visual_headings(&mut doc);
@@ -620,6 +621,54 @@ fn do_import(hwnd: HWND) {
             }
         }
     });
+}
+
+/// Builds a Document from per-page Markdown OCR output (Mistral, Datalab).
+/// Each page goes through `scanmaster_core::markdown::import_markdown`, so
+/// `#` headings, lists, `|` tables and `**bold**` become real structure
+/// instead of symbols a screen reader reads out (seen live: a real book's
+/// Mistral output imported as literal "# bash Quick Reference" and pipe-
+/// delimited table rows).
+///
+/// Images the provider returned are embedded under a page-prefixed key -
+/// Mistral numbers images per request (`img-0.jpeg`), so parts of a split
+/// book would otherwise collide - with "Image on page N" as the
+/// description instead of the meaningless file-name alt text. References to
+/// images that weren't returned are removed rather than left as broken
+/// images.
+fn build_document_from_markdown_pages(pages: Vec<crate::ocr_cloud::MarkdownPage>, fallback_title: &str) -> scanmaster_core::Document {
+    let image_ref = regex::Regex::new(r"!\[[^\]]*\]\(([^)\s]*)\)").expect("static regex is valid");
+    let mut image_data = std::collections::HashMap::new();
+    let mut out_pages = Vec::with_capacity(pages.len());
+    for (i, page) in pages.into_iter().enumerate() {
+        let number = i + 1;
+        let mut keys = std::collections::HashMap::new();
+        for (id, bytes) in page.images {
+            let key = format!("images/ocr_p{number:04}_{id}");
+            keys.insert(id, key.clone());
+            image_data.insert(key, bytes);
+        }
+        let markdown = image_ref.replace_all(&page.markdown, |caps: &regex::Captures| match keys.get(&caps[1]) {
+            Some(key) => format!("![Image on page {number}]({key})"),
+            None => String::new(),
+        });
+        let sub = scanmaster_core::markdown::import_markdown(&markdown, fallback_title);
+        let mut blocks: Vec<scanmaster_core::dom::Block> = sub.pages.into_iter().flat_map(|p| p.blocks).collect();
+        if blocks.is_empty() {
+            blocks = text_to_blocks("");
+        }
+        out_pages.push(scanmaster_core::dom::Page { number: number as i32, blocks, ..Default::default() });
+    }
+    if out_pages.is_empty() {
+        out_pages.push(scanmaster_core::dom::Page { number: 1, blocks: text_to_blocks(""), ..Default::default() });
+    }
+    let mut doc = scanmaster_core::Document {
+        metadata: scanmaster_core::dom::DocumentMetadata { title: fallback_title.to_string(), ..Default::default() },
+        pages: out_pages,
+        ..Default::default()
+    };
+    doc.image_data = image_data;
+    doc
 }
 
 /// Mathpix's DOCX marks headings only with direct formatting (bold plus a
@@ -1007,6 +1056,40 @@ mod tests {
 
     fn doc_of(blocks: Vec<scanmaster_core::dom::Block>) -> scanmaster_core::Document {
         scanmaster_core::Document { pages: vec![scanmaster_core::dom::Page { blocks, ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn markdown_pages_become_real_structure_with_embedded_images() {
+        use scanmaster_core::dom::BlockType;
+        let pages = vec![
+            crate::ocr_cloud::MarkdownPage {
+                markdown: "# bash Quick Reference\n\nSome **bold** text.\n\n![img-0.jpeg](img-0.jpeg)\n\n![img-9.jpeg](img-9.jpeg)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n".to_string(),
+                images: vec![("img-0.jpeg".to_string(), vec![0x89, b'P', b'N', b'G'])],
+            },
+            crate::ocr_cloud::MarkdownPage { markdown: "## Contents\n\n- one\n- two\n".to_string(), images: Vec::new() },
+            crate::ocr_cloud::MarkdownPage { markdown: String::new(), images: Vec::new() },
+        ];
+        let doc = build_document_from_markdown_pages(pages, "Book");
+        assert_eq!(doc.pages.len(), 3);
+
+        let p1 = &doc.pages[0].blocks;
+        assert_eq!(p1[0].block_kind, BlockType::Heading);
+        assert_eq!(p1[0].level, 1);
+        let text: String = p1[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "bash Quick Reference", "no literal '#' left in the heading");
+        assert!(p1.iter().any(|b| b.runs.iter().any(|r| r.bold && r.text == "bold")), "**bold** must become a bold run");
+        let images: Vec<_> = p1.iter().filter(|b| b.block_kind == BlockType::Image).collect();
+        assert_eq!(images.len(), 1, "the image with no returned data must be dropped, not left broken");
+        assert_eq!(images[0].image_path.as_deref(), Some("images/ocr_p0001_img-0.jpeg"));
+        assert_eq!(images[0].image_alt.as_deref(), Some("Image on page 1"));
+        assert!(doc.image_data.contains_key("images/ocr_p0001_img-0.jpeg"));
+        assert!(p1.iter().any(|b| b.block_kind == BlockType::Table), "pipe table must become a real table");
+
+        let p2 = &doc.pages[1].blocks;
+        assert_eq!((p2[0].block_kind.clone(), p2[0].level), (BlockType::Heading, 2));
+        assert!(p2.iter().any(|b| b.block_kind == BlockType::List));
+
+        assert!(!doc.pages[2].blocks.is_empty(), "an empty page still gets a blank paragraph");
     }
 
     #[test]

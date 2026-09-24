@@ -273,8 +273,8 @@ pub struct SuperSubStrike {
 /// holding at most `max_blocks` blocks), plus the images whose placeholder
 /// characters they contain, in document order. Chunks are meant to be appended
 /// in order; a large document is split so it can be built in the background with
-/// progress. Carried over: headings, bullet lists, quotes, alignment, images, page
-/// breaks, and bold/italic/underline/strike/super/subscript.
+/// progress. Carried over: headings, bullet lists, quotes, tables, alignment, images,
+/// page breaks, and bold/italic/underline/strike/super/subscript.
 pub(crate) fn build_html_chunks<'a>(
     pages: &'a [scanmaster_core::Page],
     image_data: Option<&'a std::collections::HashMap<String, Vec<u8>>>,
@@ -320,7 +320,36 @@ pub(crate) fn build_html_chunks<'a>(
             }
             any
         }
+        // A table keeps its text in `table_rows`, not `runs`, so it needs its
+        // own path: `block_html` would see no runs and drop the whole table
+        // (which silently lost every table from Markdown/HTML/EPUB/cloud OCR
+        // imports on the way into the editor).
+        fn table_html(rows: &[Vec<Vec<Block>>], out: &mut String) {
+            out.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
+            for row in rows {
+                out.push_str("<tr>");
+                for cell in row {
+                    out.push_str("<td>");
+                    let mut first = true;
+                    for b in cell {
+                        let mut inner = String::new();
+                        if runs_html(&b.runs, &mut inner) {
+                            if !first { out.push_str("<br>"); }
+                            out.push_str(&inner);
+                            first = false;
+                        }
+                    }
+                    out.push_str("</td>");
+                }
+                out.push_str("</tr>");
+            }
+            out.push_str("</table>");
+        }
         fn block_html(block: &Block, out: &mut String) {
+            if let (BlockType::Table, Some(rows)) = (&block.block_kind, &block.table_rows) {
+                if !rows.is_empty() { table_html(rows, out); }
+                return;
+            }
             let mut inner = String::new();
             if !runs_html(&block.runs, &mut inner) {
                 return; // empty block: no paragraph, same as the RichEdit loader
@@ -1416,5 +1445,34 @@ pub mod richedit_adapter {
             // needs a real answer.
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod html_chunk_tests {
+    use super::build_html_chunks;
+    use scanmaster_core::{Block, BlockType, Page, Run};
+
+    fn para(text: &str, bold: bool) -> Block {
+        Block { runs: vec![Run { text: text.into(), bold, ..Default::default() }], ..Default::default() }
+    }
+
+    #[test]
+    fn tables_reach_the_editor_instead_of_vanishing() {
+        let table = Block {
+            block_kind: BlockType::Table,
+            table_rows: Some(vec![
+                vec![vec![para("vi", true)], vec![para("Emacs", true)]],
+                vec![vec![para("k", false)], vec![para("CTRL-p", false), para("<prev>", false)]],
+            ]),
+            ..Default::default()
+        };
+        let pages = vec![Page { blocks: vec![para("Before", false), table, para("After", false)], ..Default::default() }];
+        let (chunks, _) = build_html_chunks(&pages, None, usize::MAX);
+        let html = chunks.concat();
+        assert!(html.contains("<p>Before</p><table"), "{html}");
+        assert!(html.contains("<tr><td><b>vi</b></td><td><b>Emacs</b></td></tr>"), "{html}");
+        assert!(html.contains("<td>CTRL-p<br>&lt;prev&gt;</td>"), "{html}");
+        assert!(html.contains("</table><p>After</p>"), "{html}");
     }
 }

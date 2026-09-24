@@ -493,10 +493,61 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 });
             }
         }
+        "table" => {
+            let rows = table_rows(el);
+            if !rows.is_empty() {
+                blocks.push(Block { block_kind: BlockType::Table, table_rows: Some(rows), ..Default::default() });
+            }
+        }
         "br" => {}
         "head" | "title" | "meta" | "link" | "style" | "script" | "noscript" | "nav" => {}
         _ => parse_children(el, blocks),
     }
+}
+
+/// Rows of a `<table>`: its own `<tr>`s, directly or inside `<thead>`/
+/// `<tbody>`/`<tfoot>` (not rows of nested tables), each a list of cells.
+/// Tables used to fall through to `parse_children`, and since cell text is
+/// usually not wrapped in `<p>`, whole tables silently vanished from HTML,
+/// Markdown and EPUB imports.
+fn table_rows(table: &HtmlNode) -> Vec<Vec<Vec<Block>>> {
+    let mut trs = direct_children_named(table, "tr");
+    for section in ["thead", "tbody", "tfoot"] {
+        for part in direct_children_named(table, section) {
+            trs.extend(direct_children_named(part, "tr"));
+        }
+    }
+    trs.into_iter()
+        .map(|tr| {
+            let HtmlNode::Element { children, .. } = tr else { return Vec::new() };
+            children
+                .iter()
+                .filter(|c| matches!(c, HtmlNode::Element { name, .. } if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")))
+                .map(table_cell_blocks)
+                .collect()
+        })
+        .filter(|row: &Vec<Vec<Block>>| !row.is_empty())
+        .collect()
+}
+
+/// A cell's content: its block-level children if it has any (paragraphs,
+/// lists, images, nested tables), otherwise its inline text as one
+/// paragraph. Header cells (`<th>`) are bold.
+fn table_cell_blocks(cell: &HtmlNode) -> Vec<Block> {
+    const BLOCK_TAGS: &[&str] = &["p", "div", "ul", "ol", "table", "img", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
+    let HtmlNode::Element { name, children, .. } = cell else { return Vec::new() };
+    let has_block_child = children
+        .iter()
+        .any(|c| matches!(c, HtmlNode::Element { name, .. } if BLOCK_TAGS.iter().any(|t| name.eq_ignore_ascii_case(t))));
+    let mut blocks = Vec::new();
+    if has_block_child {
+        parse_children(cell, &mut blocks);
+    } else {
+        let mut runs = Vec::new();
+        collect_runs(cell, &mut runs, name.eq_ignore_ascii_case("th"), false, false);
+        blocks.push(Block { block_kind: BlockType::Paragraph, style: "Normal".to_string(), runs, ..Default::default() });
+    }
+    blocks
 }
 
 // ---------------------------------------------------------------------------
@@ -819,6 +870,27 @@ mod tests {
         let html = export_html(&doc);
         assert!(html.contains("&lt;script&gt;&amp;&quot;"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn import_keeps_tables_instead_of_dropping_them() {
+        // pulldown-cmark's output for a Markdown pipe table: cell text is not
+        // wrapped in <p>, which is why tables used to vanish on import.
+        let html = "<p>Before</p>\n<table><thead><tr><th>Key</th><th>Action</th></tr></thead>\n\
+                    <tbody><tr><td>cd</td><td>change <strong>directory</strong></td></tr>\n\
+                    <tr><td>pwd</td><td><p>print dir</p></td></tr></tbody></table>\n<p>After</p>\n";
+        let doc = import_html(html, "Doc");
+        let blocks = &doc.pages[0].blocks;
+        let kinds: Vec<BlockType> = blocks.iter().map(|b| b.block_kind.clone()).collect();
+        assert_eq!(kinds, vec![BlockType::Paragraph, BlockType::Table, BlockType::Paragraph]);
+        let rows = blocks[1].table_rows.as_ref().unwrap();
+        let cell = |r: usize, c: usize| rows[r][c].iter().flat_map(|b| b.runs.iter()).map(|x| x.text.as_str()).collect::<String>();
+        assert_eq!(rows.len(), 3);
+        assert_eq!((cell(0, 0), cell(0, 1)), ("Key".to_string(), "Action".to_string()));
+        assert!(rows[0][0][0].runs[0].bold, "header cells are bold");
+        assert_eq!((cell(1, 0), cell(1, 1)), ("cd".to_string(), "change directory".to_string()));
+        assert!(rows[1][1][0].runs.iter().any(|r| r.bold && r.text == "directory"));
+        assert_eq!(cell(2, 1), "print dir");
     }
 
     #[test]

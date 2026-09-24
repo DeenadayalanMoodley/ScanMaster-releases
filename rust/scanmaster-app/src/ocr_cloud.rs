@@ -71,10 +71,21 @@ pub enum CloudDocumentCall {
     Datalab { api_key: String },
 }
 
+/// One page of Markdown OCR output, plus the images it references by ID
+/// (`![img-0.jpeg](img-0.jpeg)`), already decoded to raw bytes.
+pub struct MarkdownPage {
+    pub markdown: String,
+    pub images: Vec<(String, Vec<u8>)>,
+}
+
 /// What a whole-document cloud call returned.
 pub enum CloudDocumentResult {
-    /// Plain/markdown text, one string per page in page order.
+    /// Plain text, one string per page in page order.
     Pages(Vec<String>),
+    /// Markdown, one entry per page in page order (Mistral, Datalab) -
+    /// imported as real headings, lists, tables and bold/italic rather than
+    /// showing the Markdown symbols as text.
+    Markdown(Vec<MarkdownPage>),
     /// A real Word document (Mathpix's DOCX conversion) - imported through
     /// `scanmaster_core::docx::read_docx`, which keeps headings, lists,
     /// tables, bold/italic and page breaks that the text path flattens.
@@ -86,9 +97,11 @@ impl CloudDocumentCall {
     /// has to be sent in several parts (currently Mistral only).
     pub fn run(&self, pdf_bytes: &[u8], on_part: &dyn Fn(u32, u32)) -> Result<CloudDocumentResult, String> {
         match self {
-            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model, on_part).map(CloudDocumentResult::Pages),
+            CloudDocumentCall::Mistral { api_key, model } => mistral_ocr_document(pdf_bytes, api_key, model, on_part).map(CloudDocumentResult::Markdown),
             CloudDocumentCall::Mathpix { app_id, app_key } => mathpix_ocr_document(pdf_bytes, app_id, app_key),
-            CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key).map(CloudDocumentResult::Pages),
+            CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key).map(|pages| {
+                CloudDocumentResult::Markdown(pages.into_iter().map(|markdown| MarkdownPage { markdown, images: Vec::new() }).collect())
+            }),
         }
     }
 }
@@ -446,7 +459,7 @@ const MISTRAL_MAX_PART_PAGES: u32 = 500;
 /// deleted from the account whether or not OCR succeeded. Returns one
 /// markdown string per page, in order. `on_part(done, total)` reports
 /// progress when there's more than one part.
-fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str, on_part: &dyn Fn(u32, u32)) -> Result<Vec<String>, String> {
+fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str, on_part: &dyn Fn(u32, u32)) -> Result<Vec<MarkdownPage>, String> {
     let api_key = api_key.trim();
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
@@ -480,7 +493,7 @@ fn mistral_ocr_document(pdf_bytes: &[u8], api_key: &str, model: &str, on_part: &
 /// Uploads one PDF to the Mistral Files API, OCRs it through a signed URL,
 /// and deletes the upload afterwards (even if OCR failed), so documents
 /// don't pile up in the user's Mistral account.
-fn mistral_ocr_uploaded(pdf: &[u8], api_key: &str, model: &str) -> Result<Vec<String>, String> {
+fn mistral_ocr_uploaded(pdf: &[u8], api_key: &str, model: &str) -> Result<Vec<MarkdownPage>, String> {
     let file_id = mistral_upload_file(pdf, api_key)?;
     let result = mistral_signed_url(&file_id, api_key).and_then(|url| mistral_ocr_url(&url, api_key, model));
     mistral_delete_file(&file_id, api_key);
@@ -540,10 +553,11 @@ fn mistral_delete_file(file_id: &str, api_key: &str) {
 /// `POST /v1/ocr` on an already-uploaded document's signed URL. The
 /// response's `pages` array is sorted by each entry's own `index` rather
 /// than trusting response order.
-fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<String>, String> {
+fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<MarkdownPage>, String> {
     let body = serde_json::json!({
         "model": model,
         "document": { "type": "document_url", "document_url": url },
+        "include_image_base64": true,
     })
     .to_string();
     let (status, resp_body) = send_with_retry(|| {
@@ -563,26 +577,40 @@ fn mistral_ocr_url(url: &str, api_key: &str, model: &str) -> Result<Vec<String>,
         .get("pages")
         .and_then(|p| p.as_array())
         .ok_or_else(|| "Mistral OCR: response had no 'pages' array".to_string())?;
-    Ok(sorted_pages_by_index(pages, "markdown"))
+    Ok(mistral_markdown_pages(pages))
 }
 
-/// Reads `field` (a markdown/text string) out of each element of a
-/// provider's `pages` array, sorted by that element's own `index` (rather
-/// than trusting response order) - shared by whichever whole-document
-/// callers get a real per-page array back instead of one big blob to
-/// split themselves.
-fn sorted_pages_by_index(pages: &[serde_json::Value], field: &str) -> Vec<String> {
-    let mut indexed: Vec<(i64, String)> = pages
+/// Reads Mistral's `pages` array into `MarkdownPage`s sorted by each page's
+/// own `index`, decoding each `images[].image_base64` (with or without a
+/// `data:` URI prefix; undecodable images are skipped).
+fn mistral_markdown_pages(pages: &[serde_json::Value]) -> Vec<MarkdownPage> {
+    let mut indexed: Vec<(i64, MarkdownPage)> = pages
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let idx = p.get("index").and_then(|v| v.as_i64()).unwrap_or(i as i64);
-            let text = p.get(field).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            (idx, text)
+            let markdown = p.get("markdown").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let images = p
+                .get("images")
+                .and_then(|v| v.as_array())
+                .map(|images| {
+                    images
+                        .iter()
+                        .filter_map(|img| {
+                            let id = img.get("id")?.as_str()?.to_string();
+                            let data = img.get("image_base64")?.as_str()?;
+                            let b64 = if data.starts_with("data:") { data.split_once(',')?.1 } else { data };
+                            let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+                            Some((id, bytes))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (idx, MarkdownPage { markdown, images })
         })
         .collect();
     indexed.sort_by_key(|(idx, _)| *idx);
-    indexed.into_iter().map(|(_, text)| text).collect()
+    indexed.into_iter().map(|(_, page)| page).collect()
 }
 
 /// Whole-document Mathpix OCR via `POST /v3/pdf` (multipart `file` +
@@ -877,14 +905,18 @@ mod tests {
     }
 
     #[test]
-    fn sorted_pages_by_index_orders_by_the_real_index_field_not_array_order() {
+    fn mistral_markdown_pages_sorts_by_index_and_decodes_images() {
         let pages = serde_json::json!([
-            { "index": 2, "markdown": "second" },
-            { "index": 0, "markdown": "zeroth" },
-            { "index": 1, "markdown": "first" },
+            { "index": 1, "markdown": "second", "images": [] },
+            { "index": 0, "markdown": "first ![img-0.jpeg](img-0.jpeg)", "images": [
+                { "id": "img-0.jpeg", "image_base64": "data:image/jpeg;base64,AQID" },
+                { "id": "img-1.jpeg", "image_base64": "BAUG" },
+                { "id": "bad.jpeg", "image_base64": "%%%not base64" },
+            ] },
         ]);
-        let sorted = sorted_pages_by_index(pages.as_array().unwrap(), "markdown");
-        assert_eq!(sorted, vec!["zeroth", "first", "second"]);
+        let got = mistral_markdown_pages(pages.as_array().unwrap());
+        assert_eq!(got.iter().map(|p| p.markdown.as_str()).collect::<Vec<_>>(), vec!["first ![img-0.jpeg](img-0.jpeg)", "second"]);
+        assert_eq!(got[0].images, vec![("img-0.jpeg".to_string(), vec![1, 2, 3]), ("img-1.jpeg".to_string(), vec![4, 5, 6])]);
     }
 
     #[test]
