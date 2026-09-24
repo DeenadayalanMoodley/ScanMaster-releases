@@ -178,6 +178,15 @@ pub struct PdfOcrOutcome {
     /// One `(png_bytes, recognized_text)` per page completed so far.
     pub pages: Vec<(Vec<u8>, String)>,
     pub cancelled: bool,
+    /// How many pages' OCR call returned an error (text silently defaulted
+    /// to empty for that page) and the first such error message. Real gap
+    /// fixed: a per-page OCR failure used to be swallowed with zero trace
+    /// anywhere - confirmed live with a real 584-page import where every
+    /// page hit a cloud-OCR rate limit and the result was 584 silently
+    /// blank pages with no indication anything had gone wrong. The caller
+    /// surfaces this as a warning after import instead of staying silent.
+    pub failed_pages: u32,
+    pub first_error: Option<String>,
 }
 
 /// Renders each page AND runs OCR on it before moving to the next page
@@ -208,9 +217,11 @@ async fn render_and_ocr(
     let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
 
     let mut pages = Vec::with_capacity(page_count as usize);
+    let mut failed_pages = 0u32;
+    let mut first_error = None;
     for i in 0..page_count {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(PdfOcrOutcome { pages, cancelled: true });
+            return Ok(PdfOcrOutcome { pages, cancelled: true, failed_pages, first_error });
         }
 
         let png = render_page(&pdf_doc, i, dpi).await?;
@@ -221,16 +232,26 @@ async fn render_and_ocr(
             OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
             OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
             OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
-        }
-        .unwrap_or_default(); // a single bad page shouldn't abort the whole import - matches
-                               // ScannedPdfImporter's own "continue with empty text, surface
-                               // the first error in the document description" behavior.
+        };
+        // A single bad page shouldn't abort the whole import (matches
+        // ScannedPdfImporter's own "continue with empty text" behavior),
+        // but the error itself is now tracked instead of silently dropped.
+        let text = match text {
+            Ok(text) => text,
+            Err(e) => {
+                failed_pages += 1;
+                if first_error.is_none() {
+                    first_error = Some(format!("Page {}: {e}", i + 1));
+                }
+                String::new()
+            }
+        };
 
         pages.push((png, text));
         on_progress(i + 1, page_count);
     }
 
-    Ok(PdfOcrOutcome { pages, cancelled: false })
+    Ok(PdfOcrOutcome { pages, cancelled: false, failed_pages, first_error })
 }
 
 /// Blocking wrapper around `render_and_ocr`, for the PDF Import dialog's
@@ -284,6 +305,8 @@ pub fn render_and_ocr_blocking(
 pub struct MixedPdfOutcome {
     pub pages: Vec<(Option<Vec<u8>>, String)>,
     pub cancelled: bool,
+    pub failed_pages: u32,
+    pub first_error: Option<String>,
 }
 
 /// Real gap closed here (user-reported: "if it is auto, and we have a mix
@@ -317,9 +340,11 @@ async fn render_and_ocr_mixed(
     let page_count = pdf_doc.PageCount().map_err(|e| e.message())?;
 
     let mut pages = Vec::with_capacity(page_count as usize);
+    let mut failed_pages = 0u32;
+    let mut first_error = None;
     for i in 0..page_count {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(MixedPdfOutcome { pages, cancelled: true });
+            return Ok(MixedPdfOutcome { pages, cancelled: true, failed_pages, first_error });
         }
 
         let extracted = text_pages.get(i as usize).map(String::as_str).unwrap_or("");
@@ -334,14 +359,23 @@ async fn render_and_ocr_mixed(
                 OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
                 OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
                 OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
-            }
-            .unwrap_or_default();
+            };
+            let text = match text {
+                Ok(text) => text,
+                Err(e) => {
+                    failed_pages += 1;
+                    if first_error.is_none() {
+                        first_error = Some(format!("Page {}: {e}", i + 1));
+                    }
+                    String::new()
+                }
+            };
             pages.push((Some(png), text));
         }
         on_progress(i + 1, page_count);
     }
 
-    Ok(MixedPdfOutcome { pages, cancelled: false })
+    Ok(MixedPdfOutcome { pages, cancelled: false, failed_pages, first_error })
 }
 
 /// Blocking wrapper around `render_and_ocr_mixed` - same COM-init/

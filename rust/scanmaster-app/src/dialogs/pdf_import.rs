@@ -472,8 +472,9 @@ fn do_import(hwnd: HWND) {
                     super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Cancelled);
                 }
                 Ok(outcome) => {
+                    let warning = ocr_failure_warning(outcome.failed_pages, outcome.pages.len(), outcome.first_error.as_deref());
                     let doc = build_document_from_mixed_pages(outcome.pages, &fallback_title, &ai_opts, &lang);
-                    crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
+                    crate::post_pdf_import_done_with_warning(owner_hwnd_raw, doc, path, label, warning);
                     super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
                 }
                 Err(e) => {
@@ -558,8 +559,9 @@ fn do_import(hwnd: HWND) {
                 super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Cancelled);
             }
             Ok(outcome) => {
+                let warning = ocr_failure_warning(outcome.failed_pages, outcome.pages.len(), outcome.first_error.as_deref());
                 let doc = build_document_from_ocr_pages(outcome.pages, &fallback_title, &ai_opts, &lang);
-                crate::post_pdf_import_done(owner_hwnd_raw, doc, path, label);
+                crate::post_pdf_import_done_with_warning(owner_hwnd_raw, doc, path, label, warning);
                 super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
             }
             Err(e) => {
@@ -567,6 +569,22 @@ fn do_import(hwnd: HWND) {
             }
         }
     });
+}
+
+/// Builds the warning shown after import when one or more pages' OCR
+/// call failed (rate limit, network error, bad credentials, etc.) - see
+/// `pdf_render::PdfOcrOutcome`'s own doc comment for the real 584-page
+/// silently-blank-import bug this closes.
+fn ocr_failure_warning(failed_pages: u32, total_pages: usize, first_error: Option<&str>) -> Option<String> {
+    if failed_pages == 0 {
+        return None;
+    }
+    let first_error = first_error.unwrap_or("unknown error");
+    Some(format!(
+        "OCR failed on {failed_pages} of {total_pages} page(s) - those pages were imported blank.\n\n\
+         First error: {first_error}\n\n\
+         This is often a temporary rate limit or network issue - try Import again, or check the engine's credentials in Preferences > Cloud OCR."
+    ))
 }
 
 fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
@@ -881,6 +899,18 @@ fn is_checked_id(hwnd: HWND, id: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_failure_warning_is_none_when_nothing_failed() {
+        assert!(ocr_failure_warning(0, 10, None).is_none());
+    }
+
+    #[test]
+    fn ocr_failure_warning_reports_count_and_first_error_when_something_failed() {
+        let warning = ocr_failure_warning(584, 584, Some("Page 1: Mistral OCR HTTP 429: rate_limited")).unwrap();
+        assert!(warning.contains("584 of 584"), "should report the failure count: {warning}");
+        assert!(warning.contains("rate_limited"), "should include the first real error: {warning}");
+    }
 
     #[test]
     fn text_to_blocks_splits_lines_and_drops_blanks() {

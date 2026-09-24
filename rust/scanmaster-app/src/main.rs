@@ -4555,7 +4555,7 @@ thread_local! {
 /// `static` cross-thread pattern as `PENDING_INSERT_TEXT`/
 /// `PENDING_MESSAGE_BOX` above, for the same reason (`thread_local!` would
 /// silently write to the background thread's own separate copy).
-static PENDING_PDF_IMPORT: std::sync::Mutex<Option<(scanmaster_core::Document, std::path::PathBuf, String)>> =
+static PENDING_PDF_IMPORT: std::sync::Mutex<Option<(scanmaster_core::Document, std::path::PathBuf, String, Option<String>)>> =
     std::sync::Mutex::new(None);
 /// Custom window message posted once the PDF Import dialog's background
 /// thread finishes a real import (text extraction or render+OCR) and the
@@ -4899,7 +4899,24 @@ pub(crate) fn post_speech_reset_voice(hwnd_raw: usize) {
 /// (text or OCR) finishes successfully - queues the result and posts
 /// `WM_APP_PDF_IMPORT_DONE` so `open_new_tab` runs on the UI thread.
 pub(crate) fn post_pdf_import_done(hwnd_raw: usize, doc: scanmaster_core::Document, path: std::path::PathBuf, label: String) {
-    *PENDING_PDF_IMPORT.lock().unwrap() = Some((doc, path, label));
+    post_pdf_import_done_with_warning(hwnd_raw, doc, path, label, None);
+}
+
+/// Same as `post_pdf_import_done`, plus a warning message shown (via a
+/// real message box, once the new tab is open) if OCR failed on one or
+/// more pages during this import. Real gap fixed: a per-page OCR failure
+/// used to be silently swallowed into an empty page with zero indication
+/// anywhere - confirmed live with a real 584-page cloud-OCR import that
+/// came back completely blank from a rate limit, with nothing telling the
+/// user anything had gone wrong.
+pub(crate) fn post_pdf_import_done_with_warning(
+    hwnd_raw: usize,
+    doc: scanmaster_core::Document,
+    path: std::path::PathBuf,
+    label: String,
+    warning: Option<String>,
+) {
+    *PENDING_PDF_IMPORT.lock().unwrap() = Some((doc, path, label, warning));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_PDF_IMPORT_DONE, WPARAM(0), LPARAM(0));
@@ -8325,7 +8342,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // doc comment for why this can't happen on the import thread
                 // itself. Same "already open, switch instead of duplicating"
                 // check `open_document_at_path` does.
-                if let Some((doc, path, label)) = PENDING_PDF_IMPORT.lock().unwrap().take() {
+                if let Some((doc, path, label, warning)) = PENDING_PDF_IMPORT.lock().unwrap().take() {
                     if let Some(existing_index) = find_tab_by_path(&path) {
                         switch_to_tab(hwnd, existing_index);
                     } else {
@@ -8333,6 +8350,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
                         CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = Some(path.clone()));
                         add_recent_file(hwnd, &path);
+                    }
+                    if let Some(warning) = warning {
+                        let _ = show_message_box(hwnd, &warning, "Import PDF");
                     }
                 }
                 LRESULT(0)

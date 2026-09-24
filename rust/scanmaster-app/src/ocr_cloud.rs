@@ -54,6 +54,56 @@ fn image_data_url(image_bytes: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(image_bytes))
 }
 
+/// Real bug fixed here (found live, not in review): a multi-page PDF
+/// import fires one HTTP request per page in a tight sequential loop with
+/// no pacing at all, and these APIs have real per-second/per-minute rate
+/// limits (Mistral's own docs: as low as 1 request/second on a lower
+/// tier). A 584-page real-world import came back with every single page
+/// blank - the first page (or an early one) hit `429 rate_limited`, and
+/// since nothing retried, every page after it hit the exact same limit
+/// immediately too, and `pdf_render.rs`'s per-page `unwrap_or_default()`
+/// silently swallowed all 584 errors with zero indication to the user.
+/// Retries a 429 up to `MAX_RETRIES` times, honoring a real `Retry-After`
+/// header when the server sends one (capped at 60s so one page can't
+/// stall an import indefinitely), falling back to exponential backoff
+/// (2s/4s/8s/16s) otherwise.
+const MAX_RETRIES: u32 = 4;
+
+fn backoff_for_attempt(attempt: u32, retry_after_header: Option<&str>) -> std::time::Duration {
+    if let Some(secs) = retry_after_header.and_then(|s| s.trim().parse::<u64>().ok()) {
+        return std::time::Duration::from_secs(secs.min(60));
+    }
+    std::time::Duration::from_secs(2u64.saturating_pow(attempt).min(30))
+}
+
+/// Sends a request (rebuilt fresh by `send_request` on every attempt,
+/// since a `ureq::Request` can't be replayed once consumed) and retries a
+/// `429` response up to `MAX_RETRIES` times, reading the `Retry-After`
+/// header if the server sent one. Returns `(status, body)` for the final
+/// attempt (whether that's a success, an exhausted-retries 429, or any
+/// other non-429 error - only 429 triggers a retry).
+fn send_with_retry(
+    mut send_request: impl FnMut() -> Result<ureq::http::Response<ureq::Body>, String>,
+) -> Result<(u16, String), String> {
+    let mut attempt = 0;
+    loop {
+        let mut response = send_request()?;
+        let status = response.status().as_u16();
+        if status == 429 && attempt < MAX_RETRIES {
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            std::thread::sleep(backoff_for_attempt(attempt, retry_after.as_deref()));
+            attempt += 1;
+            continue;
+        }
+        let body = read_body(&mut response);
+        return Ok((status, body));
+    }
+}
+
 /// Mistral OCR - `POST /v1/ocr`, one page image per call (a page render is
 /// already a single PNG, so the multi-page `document_url` form other
 /// callers use doesn't apply here). `model` is user-choosable
@@ -72,14 +122,14 @@ pub fn mistral_ocr(image_bytes: &[u8], api_key: &str, model: &str) -> Result<Ocr
         "document": { "type": "image_url", "image_url": image_data_url(image_bytes) },
     })
     .to_string();
-    let mut response = agent(90)
-        .post("https://api.mistral.ai/v1/ocr")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", "application/json")
-        .send(body)
-        .map_err(|e| format!("Mistral OCR request failed: {e}"))?;
-    let status = response.status().as_u16();
-    let resp_body = read_body(&mut response);
+    let (status, resp_body) = send_with_retry(|| {
+        agent(90)
+            .post("https://api.mistral.ai/v1/ocr")
+            .header("Authorization", format!("Bearer {api_key}"))
+            .header("Content-Type", "application/json")
+            .send(&body)
+            .map_err(|e| format!("Mistral OCR request failed: {e}"))
+    })?;
     if !(200..300).contains(&status) {
         return Err(format!("Mistral OCR HTTP {status}: {}", snippet(&resp_body)));
     }
@@ -105,15 +155,15 @@ pub fn mathpix_ocr(image_bytes: &[u8], app_id: &str, app_key: &str) -> Result<Oc
         return Err("Mathpix: app ID/key not set (Preferences > Cloud OCR).".to_string());
     }
     let body = serde_json::json!({ "src": image_data_url(image_bytes), "formats": ["text"] }).to_string();
-    let mut response = agent(60)
-        .post("https://api.mathpix.com/v3/text")
-        .header("app_id", app_id)
-        .header("app_key", app_key)
-        .header("Content-Type", "application/json")
-        .send(body)
-        .map_err(|e| format!("Mathpix request failed: {e}"))?;
-    let status = response.status().as_u16();
-    let resp_body = read_body(&mut response);
+    let (status, resp_body) = send_with_retry(|| {
+        agent(60)
+            .post("https://api.mathpix.com/v3/text")
+            .header("app_id", app_id)
+            .header("app_key", app_key)
+            .header("Content-Type", "application/json")
+            .send(&body)
+            .map_err(|e| format!("Mathpix request failed: {e}"))
+    })?;
     if !(200..300).contains(&status) {
         return Err(format!("Mathpix HTTP {status}: {}", snippet(&resp_body)));
     }
@@ -152,14 +202,14 @@ pub fn datalab_ocr(image_bytes: &[u8], api_key: &str) -> Result<OcrResult, Strin
     }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
 
-    let mut response = agent(60)
-        .post("https://www.datalab.to/api/v1/convert")
-        .header("X-Api-Key", api_key)
-        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
-        .send(&body[..])
-        .map_err(|e| format!("Datalab request failed: {e}"))?;
-    let status = response.status().as_u16();
-    let resp_body = read_body(&mut response);
+    let (status, resp_body) = send_with_retry(|| {
+        agent(60)
+            .post("https://www.datalab.to/api/v1/convert")
+            .header("X-Api-Key", api_key)
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .send(&body[..])
+            .map_err(|e| format!("Datalab request failed: {e}"))
+    })?;
     if !(200..300).contains(&status) {
         return Err(format!("Datalab HTTP {status}: {}", snippet(&resp_body)));
     }
@@ -220,6 +270,30 @@ fn poll_datalab_result(check_url: &str, api_key: &str) -> Result<OcrResult, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backoff_for_attempt_honors_a_sane_retry_after_header() {
+        assert_eq!(backoff_for_attempt(0, Some("5")), std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn backoff_for_attempt_caps_an_absurd_retry_after_header() {
+        assert_eq!(backoff_for_attempt(0, Some("99999")), std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn backoff_for_attempt_falls_back_to_exponential_when_no_header() {
+        assert_eq!(backoff_for_attempt(0, None), std::time::Duration::from_secs(1));
+        assert_eq!(backoff_for_attempt(1, None), std::time::Duration::from_secs(2));
+        assert_eq!(backoff_for_attempt(2, None), std::time::Duration::from_secs(4));
+    }
+
+    #[test]
+    fn backoff_for_attempt_ignores_a_garbage_retry_after_header() {
+        // Falls back to exponential backoff rather than panicking or hanging
+        // forever on an unparseable header value.
+        assert_eq!(backoff_for_attempt(0, Some("not-a-number")), std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn mistral_ocr_refuses_an_empty_key_without_a_network_call() {
