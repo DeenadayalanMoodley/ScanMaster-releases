@@ -186,14 +186,21 @@ fn build_docling() -> AddonDescriptor {
         id: "docling".to_string(),
         display_name: "Docling document layout".to_string(),
         category: AddonCategory::DocumentTool,
-        description: "Offline PDF import that keeps the structure: headings, lists, tables, code, pictures with captions and                       reading order, with running headers and page numbers removed. Works on text PDFs and scans (scans are read                       with Tesseract). Adds \"Docling\" to the PDF Import methods. Needs about 3 GB of free memory while importing."
-            .to_string(),
+        description: concat!(
+            "Offline PDF import that keeps the structure: headings, lists, tables, code, pictures with captions and ",
+            "reading order, with running headers and page numbers removed. Works on text PDFs and scans (scans are read ",
+            "with Tesseract). Adds \"Docling\" to the PDF Import methods. Needs about 3 GB of free memory while importing."
+        )
+        .to_string(),
         root_dir: "tools/docling".to_string(),
         files: vec![zip],
         estimated_bytes: 285_296_492,
         license_note: Some(
-            "docling.rs is MIT-licensed (github.com/docling-project/docling.rs). Models: Docling layout (Apache-2.0) and              TableFormer (CDLA-Permissive-2.0 / Apache-2.0) from docling-project, PP-OCR (Apache-2.0); PDFium (BSD-3-Clause)."
-                .to_string(),
+            concat!(
+                "docling.rs is MIT-licensed (github.com/docling-project/docling.rs). Models: Docling layout (Apache-2.0) and ",
+                "TableFormer (CDLA-Permissive-2.0 / Apache-2.0) from docling-project, PP-OCR (Apache-2.0); PDFium (BSD-3-Clause)."
+            )
+            .to_string(),
         ),
     }
 }
@@ -236,6 +243,7 @@ mod tests {
         assert_eq!(d.files[0].relative_path, "docling-rs.exe");
         assert_eq!(d.files[0].extract_zip_to.as_deref(), Some(""));
         assert_eq!(d.files[0].sha256_hex.as_deref().map(str::len), Some(64));
+        assert!(!d.description.contains("  ") && !d.license_note.unwrap().contains("  "), "no stray wrapping spaces");
     }
 
     #[test]
