@@ -155,6 +155,92 @@ pub(crate) fn navigate_by_block_kind(
     target
 }
 
+/// Element kinds reported by `EditorBackend::elements`.
+pub(crate) const ELEMENT_LIST: i32 = 1;
+pub(crate) const ELEMENT_TABLE: i32 = 2;
+pub(crate) const ELEMENT_IMAGE: i32 = 3;
+
+/// Browse-mode navigation to the next/previous list, table or image (not
+/// the next item or cell of the one the caret is in), or quote (consecutive
+/// "Quote"-styled paragraphs). Returns `Some(moved)`, or `None` when the
+/// backend can't report elements, so the caller falls back to
+/// `navigate_by_block_kind`'s page-level search.
+pub(crate) fn navigate_by_element(editor: &dyn EditorBackend, kind: scanmaster_core::dom::BlockType, forward: bool) -> Option<bool> {
+    use scanmaster_core::dom::BlockType;
+    // (first start, last start) of each list/table/image/quote, in order.
+    let groups: Vec<(i32, i32)> = if kind == BlockType::Quote {
+        let mut out: Vec<(i32, i32)> = Vec::new();
+        let mut prev_end: Option<i32> = None;
+        for (start, end, style) in editor.paragraph_style_ranges() {
+            if style != "Quote" {
+                prev_end = None;
+                continue;
+            }
+            match (prev_end, out.last_mut()) {
+                (Some(_), Some(last)) => last.1 = start,
+                _ => out.push((start, start)),
+            }
+            prev_end = Some(end);
+        }
+        out
+    } else {
+        let want = match kind {
+            BlockType::List => ELEMENT_LIST,
+            BlockType::Table => ELEMENT_TABLE,
+            BlockType::Image => ELEMENT_IMAGE,
+            _ => return None,
+        };
+        let elements = editor.elements()?;
+        let mut out: Vec<(i32, i32)> = Vec::new();
+        let mut current: Option<i32> = None;
+        for (start, k, group) in elements.into_iter().filter(|e| e.1 == want) {
+            if current == Some(group) {
+                if let Some(last) = out.last_mut() {
+                    last.1 = start;
+                }
+            } else {
+                out.push((start, start));
+                current = Some(group);
+            }
+        }
+        out
+    };
+    Some(match pick_group(&groups, editor.selection().start, forward) {
+        Some(start) => {
+            editor.set_selection(SelectionRange { start, end: start });
+            editor.focus();
+            true
+        }
+        None => false,
+    })
+}
+
+/// The group to move to: the first one starting after the caret (forward),
+/// or the last one starting before it that the caret isn't already inside.
+fn pick_group(groups: &[(i32, i32)], caret: i32, forward: bool) -> Option<i32> {
+    if forward {
+        groups.iter().find(|g| g.0 > caret).map(|g| g.0)
+    } else {
+        groups.iter().rev().find(|g| g.0 < caret && !(g.0 <= caret && caret <= g.1)).map(|g| g.0)
+    }
+}
+
+#[cfg(test)]
+mod element_nav_tests {
+    use super::pick_group;
+
+    #[test]
+    fn pick_group_moves_to_the_next_or_previous_whole_group() {
+        let groups = [(10, 30), (50, 50), (80, 95)];
+        assert_eq!(pick_group(&groups, 0, true), Some(10));
+        assert_eq!(pick_group(&groups, 20, true), Some(50), "from inside the first table, the next one");
+        assert_eq!(pick_group(&groups, 95, true), None);
+        assert_eq!(pick_group(&groups, 60, false), Some(50));
+        assert_eq!(pick_group(&groups, 85, false), Some(50), "inside the last group: the one before it");
+        assert_eq!(pick_group(&groups, 10, false), None);
+    }
+}
+
 /// Navigate to the next/previous heading of any level (1-6).
 pub(crate) fn navigate_by_any_heading(editor: &dyn EditorBackend, forward: bool) {
     let ranges = editor.paragraph_style_ranges();

@@ -40,6 +40,9 @@ pub struct SmqhEditor {
 }
 
 pub type EventCallback = extern "system" fn(*mut SmqhEditor, EventKind, *mut c_void);
+/// Key filter: `(editor, virtual key, modifiers [1 Shift, 2 Ctrl, 4 Alt, 8 Win], user)`;
+/// return non-zero to swallow the key. Runs inside Qt's event handling.
+pub type KeyFilter = extern "system" fn(*mut SmqhEditor, i32, i32, *mut c_void) -> i32;
 
 type FnInit = unsafe extern "system" fn() -> c_int;
 type FnPump = unsafe extern "system" fn();
@@ -71,6 +74,9 @@ pub struct LoadImage<'a> {
     pub height: i32,
 }
 type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
+type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
+type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
+type FnGetElements = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32, i32) -> i32;
 type FnSetGeom = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> c_int;
 type FnSetCb = unsafe extern "system" fn(*mut SmqhEditor, EventCallback, *mut c_void) -> c_int;
 
@@ -143,6 +149,9 @@ struct RawFns {
     load_cancel: FnLoadCancel,
     get_plain: FnGetPlain,
     get_structured_html: FnGetPlain,
+    announce: FnAnnounce,
+    set_key_filter: FnSetKeyFilter,
+    get_elements: FnGetElements,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
     install_uia_filter: FnInstallUiaFilter,
@@ -270,6 +279,9 @@ impl QtHost {
         let load_cancel = sym!(FnLoadCancel, "smqh_editor_load_html_cancel");
         let get_plain = sym!(FnGetPlain, "smqh_editor_get_plain_text");
         let get_structured_html = sym!(FnGetPlain, "smqh_editor_get_structured_html");
+        let announce = sym!(FnAnnounce, "smqh_editor_announce");
+        let set_key_filter = sym!(FnSetKeyFilter, "smqh_editor_set_key_filter");
+        let get_elements = sym!(FnGetElements, "smqh_editor_get_elements");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
         let install_uia_filter = sym!(FnInstallUiaFilter, "smqh_editor_install_uia_filter");
@@ -351,6 +363,9 @@ impl QtHost {
                 load_cancel,
                 get_plain,
                 get_structured_html,
+                announce,
+                set_key_filter,
+                get_elements,
                 set_geom,
                 set_cb,
                 install_uia_filter,
@@ -574,6 +589,35 @@ impl Editor {
         let mut buf: Vec<u16> = vec![0; cap];
         let written = unsafe { f(self.raw, buf.as_mut_ptr(), cap as i32) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..written])
+    }
+
+    /// Registers a key filter (see [`KeyFilter`]).
+    ///
+    /// # Safety
+    /// `user_data` must stay valid for the editor's lifetime.
+    pub unsafe fn set_key_filter(&self, cb: KeyFilter, user_data: *mut c_void) {
+        (self.host.fns.set_key_filter)(self.raw, cb, user_data);
+    }
+
+    /// Screen-reader announcement (a UIA notification). `assertive`
+    /// interrupts current speech.
+    pub fn announce(&self, text: &str, assertive: bool) {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { (self.host.fns.announce)(self.raw, wide.as_ptr(), assertive as i32) };
+    }
+
+    /// Lists, tables and images as `(start, kind, group)`: kind 1 = list
+    /// item, 2 = table cell, 3 = image; `group` = which list/table.
+    pub fn elements(&self) -> Vec<(i32, i32, i32)> {
+        let f = self.host.fns.get_elements;
+        let n = unsafe { f(self.raw, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        let cap = n as usize;
+        let (mut s, mut k, mut g) = (vec![0i32; cap], vec![0i32; cap], vec![0i32; cap]);
+        let got = unsafe { f(self.raw, s.as_mut_ptr(), k.as_mut_ptr(), g.as_mut_ptr(), cap as i32) }.clamp(0, cap as i32) as usize;
+        (0..got).map(|i| (s[i], k[i], g[i])).collect()
     }
 
     pub fn set_geometry(&self, x: i32, y: i32, w: i32, h: i32) -> Result<(), QtHostError> {

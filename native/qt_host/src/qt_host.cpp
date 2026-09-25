@@ -23,6 +23,8 @@
 #include <QTextFrame>
 #include <QTextList>
 #include <QTextTable>
+#include <QAccessible>
+#include <QHash>
 #include <QTextListFormat>
 #include <QUrl>
 #include <QVariant>
@@ -1478,6 +1480,55 @@ void appendFrame(QString& out, QTextFrame* frame, bool inCell)
 
 } // namespace
 
+void SmqhEditor::announce(const wchar_t* text, bool assertive)
+{
+    if (!m_edit || !text) return;
+    // Qt's Windows accessibility bridge turns this into UiaRaiseNotificationEvent,
+    // which screen readers speak (the host's browse mode uses it).
+    QAccessibleAnnouncementEvent ev(m_edit, QString::fromWCharArray(text));
+    ev.setPoliteness(assertive ? QAccessible::AnnouncementPoliteness::Assertive
+                               : QAccessible::AnnouncementPoliteness::Polite);
+    QAccessible::updateAccessibility(&ev);
+}
+
+// Kinds: 1 = list item, 2 = table cell, 3 = image. `group` identifies the list
+// or table a block belongs to (each image is its own group), so the host can
+// move to the next *list* or *table* rather than the next item or cell.
+int SmqhEditor::getElements(int* starts, int* kinds, int* groups, int capacity) const
+{
+    if (!m_edit || !m_edit->document()) return 0;
+    QHash<const void*, int> listIds, tableIds;
+    int n = 0;
+    auto add = [&](int start, int kind, int group) {
+        if (starts && kinds && groups && n < capacity) {
+            starts[n] = start;
+            kinds[n] = kind;
+            groups[n] = group;
+        }
+        ++n;
+    };
+    QTextDocument* doc = m_edit->document();
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        if (QTextList* list = b.textList()) {
+            auto it = listIds.find(list);
+            if (it == listIds.end()) it = listIds.insert(list, listIds.size());
+            add(b.position(), 1, it.value());
+        }
+        if (QTextTable* table = QTextCursor(b).currentTable()) {
+            auto it = tableIds.find(table);
+            if (it == tableIds.end()) it = tableIds.insert(table, tableIds.size());
+            add(b.position(), 2, it.value());
+        }
+        for (auto f = b.begin(); !f.atEnd(); ++f) {
+            if (f.fragment().isValid() && f.fragment().charFormat().isImageFormat()) {
+                add(f.fragment().position(), 3, f.fragment().position());
+                break;
+            }
+        }
+    }
+    return n;
+}
+
 int SmqhEditor::getStructuredHtml(wchar_t* buffer, int capacity) const
 {
     if (!m_edit || !m_edit->document()) return 0;
@@ -1577,6 +1628,18 @@ void SmqhEditor::onSelectionChanged()
 // below.
 bool SmqhEditor::eventFilter(QObject* obj, QEvent* ev)
 {
+    // Host key filter (browse mode). Checked here rather than in the host's
+    // Win32 message loop because Qt's own processEvents also drains that
+    // queue, so keys can reach Qt without passing through the host loop.
+    if (m_keyCb && obj == m_edit && ev->type() == QEvent::KeyPress) {
+        auto* ke = static_cast<QKeyEvent*>(ev);
+        const Qt::KeyboardModifiers m = ke->modifiers();
+        const int mods = ((m & Qt::ShiftModifier) ? 1 : 0) | ((m & Qt::ControlModifier) ? 2 : 0)
+                       | ((m & Qt::AltModifier) ? 4 : 0) | ((m & Qt::MetaModifier) ? 8 : 0);
+        if (m_keyCb(reinterpret_cast<smqh_editor_t*>(this), int32_t(ke->nativeVirtualKey()), mods, m_keyUser)) {
+            return true;
+        }
+    }
     return QObject::eventFilter(obj, ev);
 }
 

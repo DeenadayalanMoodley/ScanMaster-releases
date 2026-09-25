@@ -170,6 +170,8 @@ impl EditorBackend for QtEditorRef {
     }
     fn image_at(&self, position: i32) -> Option<ImageAt> { self.0.image_at(position) }
     fn structured_html(&self) -> Option<String> { self.0.structured_html() }
+    fn announce(&self, text: &str) -> bool { self.0.announce(text) }
+    fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { self.0.elements() }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
@@ -830,6 +832,15 @@ pub trait EditorBackend {
     // smqh_editor_get_structured_html format), or None when the backend
     // has no such export and `extract_document` must rebuild it from text.
     fn structured_html(&self) -> Option<String> { None }
+
+    // Screen-reader announcement from the editor itself. Returns false when
+    // the backend can't (the RichEdit path has its own UIA provider for this).
+    fn announce(&self, _text: &str) -> bool { false }
+
+    // Lists, tables and images as (start, kind, group) - see
+    // `ElementKind` - for browse-mode navigation by element, or None when
+    // the backend can't report them (navigation then falls back to pages).
+    fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { None }
     // Set the alt text on the image at `position` (no-op if there is
     // no image there). Returns true if an image was found and updated.
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
@@ -1335,6 +1346,13 @@ impl EditorBackend for QtEditor {
     }
     fn structured_html(&self) -> Option<String> {
         Some(self.inner.structured_html())
+    }
+    fn announce(&self, text: &str) -> bool {
+        self.inner.announce(text, false);
+        true
+    }
+    fn elements(&self) -> Option<Vec<(i32, i32, i32)>> {
+        Some(self.inner.elements())
     }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)

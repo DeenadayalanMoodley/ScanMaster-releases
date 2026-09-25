@@ -77,6 +77,17 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_plain_text(
 SMQH_API int32_t SMQH_CALL smqh_editor_get_structured_html(
     smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
 
+// Screen-reader announcement (a UIA notification). assertive != 0
+// interrupts current speech.
+SMQH_API void SMQH_CALL smqh_editor_announce(
+    smqh_editor_t* editor, const wchar_t* text, int32_t assertive);
+
+// Lists, tables and images as (start, kind, group) triples: kind 1 list
+// item, 2 table cell, 3 image; group = which list/table. Returns the
+// count; call with capacity 0 to size the arrays.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_elements(
+    smqh_editor_t* editor, int32_t* starts, int32_t* kinds, int32_t* groups, int32_t capacity);
+
 // Move/resize the editor within its parent.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
     smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height);
@@ -88,6 +99,17 @@ typedef void (SMQH_CALL *smqh_event_cb_t)(
 
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_event_callback(
     smqh_editor_t* editor, smqh_event_cb_t cb, void* user_data);
+
+// Key filter: called for every key press in the editor before Qt handles
+// it, whichever message loop delivered the key. `vk` is the Windows virtual
+// key; `modifiers` bits: 1 Shift, 2 Ctrl, 4 Alt, 8 Win. Return non-zero to
+// swallow the key. Runs inside Qt's event handling: decide quickly and defer
+// any real work.
+typedef int32_t (SMQH_CALL *smqh_key_cb_t)(
+    smqh_editor_t* editor, int32_t vk, int32_t modifiers, void* user_data);
+
+SMQH_API void SMQH_CALL smqh_editor_set_key_filter(
+    smqh_editor_t* editor, smqh_key_cb_t cb, void* user_data);
 
 // Install a Qt-native-event filter that intercepts WM_GETOBJECT on
 // the editor's HWND (and every child Qt creates under it) and calls

@@ -2592,6 +2592,99 @@ fn run_app(
     Ok(())
 }
 
+/// Browse mode for the Qt editor, as the shim's key filter (every key press
+/// in the editor, whichever message loop delivered it - Qt's own
+/// `processEvents` also drains the thread's queue, so a check in the host's
+/// loop alone let keys through at random). H/T/L/Q/G/1-6 (Shift reverses)
+/// are swallowed and the move runs afterwards via `WM_APP_BROWSE_KEY`,
+/// outside Qt's event handling. Keys that would change the text (letters,
+/// digits, punctuation, Space, Enter, Backspace, Delete) are swallowed too:
+/// Qt's read-only mode would also remove the keyboard caret and stop
+/// arrow-key reading, so the editor stays editable and browse mode blocks
+/// typing itself. Ctrl/Alt/Win chords pass through.
+#[cfg(feature = "qt-editor")]
+extern "system" fn qt_browse_key_filter(
+    _editor: *mut scanmaster_qt_host::SmqhEditor,
+    vk: i32,
+    modifiers: i32,
+    _user: *mut std::ffi::c_void,
+) -> i32 {
+    if !BROWSE_MODE.with(std::cell::Cell::get) || modifiers & (2 | 4 | 8) != 0 {
+        return 0;
+    }
+    let vk = vk as u16;
+    if browse_nav_key(vk) {
+        if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                let _ = PostMessageW(Some(main_hwnd), WM_APP_BROWSE_KEY, WPARAM(vk as usize), LPARAM((modifiers & 1) as isize));
+            }
+        }
+        return 1;
+    }
+    matches!(vk, 0x08 | 0x0D | 0x20 | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2) as i32
+}
+
+/// H, T, L, Q, G, 1-6.
+fn browse_nav_key(vk: u16) -> bool {
+    matches!(vk, 0x48 | 0x54 | 0x4C | 0x51 | 0x47 | 0x31..=0x36)
+}
+
+/// Runs a browse-mode move on the active editor and announces the result
+/// (same keys and messages as the RichEdit editor's `richedit_subclass_proc`).
+fn run_browse_navigation(vk: u16, shift: bool) {
+    let forward = !shift;
+    use scanmaster_core::dom::BlockType;
+    let element = |kind: BlockType| -> Box<dyn FnOnce(&dyn crate::editor_backend::EditorBackend)> {
+        Box::new(move |b| {
+            if page_manager::navigate_by_element(b, kind.clone(), forward).is_none() {
+                page_manager::navigate_by_block_kind(b, kind, forward);
+            }
+        })
+    };
+    let target: Option<(String, Box<dyn FnOnce(&dyn crate::editor_backend::EditorBackend)>)> = match vk {
+        0x48 /* H */ => Some(("heading".to_string(), Box::new(move |b| page_manager::navigate_by_any_heading(b, forward)))),
+        0x54 /* T */ => Some(("table".to_string(), element(BlockType::Table))),
+        0x4C /* L */ => Some(("list".to_string(), element(BlockType::List))),
+        0x51 /* Q */ => Some(("quote".to_string(), element(BlockType::Quote))),
+        0x47 /* G */ => Some(("image".to_string(), element(BlockType::Image))),
+        0x31..=0x36 => {
+            let level = (vk - 0x30) as i32;
+            Some((format!("heading {level}"), Box::new(move |b| page_manager::navigate_by_heading(b, level, forward))))
+        }
+        _ => None,
+    };
+    let Some((label, action)) = target else { return };
+    let text = with_active_editor(|editor| {
+        let before = editor.selection();
+        action(editor);
+        if editor.selection() != before {
+            let page = page_manager::current_page_index(editor);
+            format!("{}{} on page {}", label[..1].to_uppercase(), &label[1..], page + 1)
+        } else if forward {
+            format!("No more {label} after this point.")
+        } else {
+            format!("No more {label} before this point.")
+        }
+    });
+    if let Some(text) = text {
+        announce_for_screen_reader(text);
+    }
+}
+
+/// Screen-reader announcement on the active editor, whichever backend it is:
+/// the RichEdit editor's own UIA provider (via `WM_APP_RAISE_TAB_NOTIFICATION`),
+/// or the Qt editor's accessibility announcement.
+fn announce_for_screen_reader(text: String) {
+    if let Some(bridge) = active_bridge() {
+        announce_text(&bridge, text);
+        return;
+    }
+    // The Qt editor raises it through Qt's own accessibility bridge (a UIA
+    // host provider for its window was tried and never reached UIA clients).
+    with_active_editor(|e| e.announce(&text));
+}
+
 /// True if `hwnd` is one of Qt's native windows (class name starts with "Qt").
 fn is_qt_window(hwnd: HWND) -> bool {
     let mut buf = [0u16; 64];
@@ -3642,6 +3735,7 @@ fn create_tab_editor_handle(parent_hwnd: HWND) -> Result<editor_backend::EditorH
                 let _ = editor.inner().set_event_callback(
                     qt_editor_event_bridge, std::ptr::null_mut(),
                 );
+                editor.inner().set_key_filter(qt_browse_key_filter, std::ptr::null_mut());
             }
             Ok(editor_backend::EditorHandle::Qt(Arc::new(editor)))
         }
@@ -4619,6 +4713,11 @@ const WM_APP_RAISE_UIA_EVENT: u32 = 0x8003;
 /// carries the payload since this message (unlike `WM_APP_RAISE_UIA_EVENT`)
 /// needs a display string, not just an event ID.
 const WM_APP_RAISE_TAB_NOTIFICATION: u32 = 0x8004;
+
+/// A browse-mode key swallowed by `qt_browse_key_filter`: wParam = virtual
+/// key, lParam = 1 when Shift was held. Runs the move outside Qt's event
+/// handling.
+const WM_APP_BROWSE_KEY: u32 = 0x8090;
 thread_local! {
     static PENDING_TAB_NOTIFICATION: RefCell<Option<(isize, String)>> = const { RefCell::new(None) };
 }
@@ -6891,17 +6990,21 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_BROWSE_MODE => {
             let now_on = !BROWSE_MODE.with(std::cell::Cell::get);
             BROWSE_MODE.with(|c| c.set(now_on));
+            // RichEdit's read-only mode keeps its caret; Qt's doesn't, so the
+            // Qt editor stays editable and `browse_mode_key_for_qt` blocks
+            // typing instead.
             if let Some(bridge) = active_bridge() {
-                { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_read_only(now_on); }
-                let text = if now_on {
-                    "Browse mode on — H heading, T table, L list, Q quote, \
-                     G image, 1-6 heading level. Shift+letter reverses. \
-                     Ctrl+Shift+` to exit."
-                } else {
-                    "Browse mode off — editing resumed."
-                };
-                announce_text(&bridge, text.to_string());
+                use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter};
+                RichEditAdapter(bridge.clone()).set_read_only(now_on);
             }
+            let text = if now_on {
+                "Browse mode on — H heading, T table, L list, Q quote, \
+                 G image, 1-6 heading level. Shift+letter reverses. \
+                 Ctrl+Shift+` to exit."
+            } else {
+                "Browse mode off — editing resumed."
+            };
+            announce_for_screen_reader(text.to_string());
             if let Some(view_menu) = VIEW_MENU.with(|c| *c.borrow()) {
                 use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
                 let flag = if now_on { MF_CHECKED } else { MF_UNCHECKED };
@@ -8152,10 +8255,10 @@ extern "system" fn richedit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
             let target: Option<(String, Box<dyn FnOnce(&dyn crate::editor_backend::EditorBackend)>)> =
                 match wparam.0 as u16 {
                     0x48 /* H */ => Some(("heading".to_string(), Box::new(move |b| page_manager::navigate_by_any_heading(b, forward)))),
-                    0x54 /* T */ => Some(("table".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Table, forward); }))),
-                    0x4C /* L */ => Some(("list".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::List, forward); }))),
-                    0x51 /* Q */ => Some(("quote".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Quote, forward); }))),
-                    0x47 /* G */ => Some(("image".to_string(), Box::new(move |b| { page_manager::navigate_by_block_kind(b, BlockType::Image, forward); }))),
+                    0x54 /* T */ => Some(("table".to_string(), Box::new(move |b| { if page_manager::navigate_by_element(b, BlockType::Table, forward).is_none() { page_manager::navigate_by_block_kind(b, BlockType::Table, forward); } }))),
+                    0x4C /* L */ => Some(("list".to_string(), Box::new(move |b| { if page_manager::navigate_by_element(b, BlockType::List, forward).is_none() { page_manager::navigate_by_block_kind(b, BlockType::List, forward); } }))),
+                    0x51 /* Q */ => Some(("quote".to_string(), Box::new(move |b| { if page_manager::navigate_by_element(b, BlockType::Quote, forward).is_none() { page_manager::navigate_by_block_kind(b, BlockType::Quote, forward); } }))),
+                    0x47 /* G */ => Some(("image".to_string(), Box::new(move |b| { if page_manager::navigate_by_element(b, BlockType::Image, forward).is_none() { page_manager::navigate_by_block_kind(b, BlockType::Image, forward); } }))),
                     0x31..=0x36 => {
                         let level = (wparam.0 as u16 - 0x30) as i32;
                         Some((format!("heading {level}"), Box::new(move |b| page_manager::navigate_by_heading(b, level, forward))))
@@ -8303,6 +8406,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let provider = uia_provider::root_provider_for(&bridge);
                     let _ = windows::Win32::UI::Accessibility::UiaRaiseAutomationEvent(&provider, event_id);
                 }
+                LRESULT(0)
+            }
+            WM_APP_BROWSE_KEY => {
+                run_browse_navigation(wparam.0 as u16, lparam.0 != 0);
                 LRESULT(0)
             }
             WM_APP_RAISE_TAB_NOTIFICATION => {

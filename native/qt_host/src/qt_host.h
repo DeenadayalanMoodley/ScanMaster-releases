@@ -36,6 +36,10 @@ public:
     int getPlainText(wchar_t* buffer, int capacity) const;
     // Whole document as simple structural HTML for Save (see the .cpp).
     int getStructuredHtml(wchar_t* buffer, int capacity) const;
+    // Screen-reader announcement (UIA notification via Qt's announcement event).
+    void announce(const wchar_t* text, bool assertive);
+    // Lists, tables and images: (start position, kind, group) triples.
+    int getElements(int* starts, int* kinds, int* groups, int capacity) const;
 
     // Background document load: a worker thread builds a detached QTextDocument
     // (chunk by chunk, reporting percent); the UI thread swaps it in on finish.
@@ -118,6 +122,7 @@ public:
     void getSuperSubStrike(int* sup, int* sub, int* strike) const;
     void setGeometry(int x, int y, int w, int h);
     void setEventCallback(smqh_event_cb_t cb, void* user_data);
+    void setKeyFilter(smqh_key_cb_t cb, void* user_data) { m_keyCb = cb; m_keyUser = user_data; }
     void installUiaFilter(smqh_wm_getobject_cb_t cb, void* user_data);
 
     // Match `hwnd` against the editor's outer HWND or any HWND owned
@@ -155,6 +160,8 @@ private:
     QPointer<QTextEdit> m_edit;
     QWindow* m_qwindow = nullptr;
     smqh_event_cb_t m_cb = nullptr;
+    smqh_key_cb_t m_keyCb = nullptr;
+    void* m_keyUser = nullptr;
     void* m_cb_user = nullptr;
     smqh_wm_getobject_cb_t m_uia_cb = nullptr;
     void* m_uia_cb_user = nullptr;

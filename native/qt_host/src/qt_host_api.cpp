@@ -67,6 +67,25 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_structured_html(
     return reinterpret_cast<SmqhEditor*>(editor)->getStructuredHtml(buffer, capacity);
 }
 
+SMQH_API void SMQH_CALL smqh_editor_set_key_filter(
+    smqh_editor_t* editor, smqh_key_cb_t cb, void* user_data)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->setKeyFilter(cb, user_data);
+}
+
+SMQH_API void SMQH_CALL smqh_editor_announce(
+    smqh_editor_t* editor, const wchar_t* text, int32_t assertive)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->announce(text, assertive != 0);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_elements(
+    smqh_editor_t* editor, int32_t* starts, int32_t* kinds, int32_t* groups, int32_t capacity)
+{
+    if (!editor) return 0;
+    return reinterpret_cast<SmqhEditor*>(editor)->getElements(starts, kinds, groups, capacity);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
     smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height)
 {
