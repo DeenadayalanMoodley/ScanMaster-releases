@@ -79,6 +79,8 @@ enum Method {
     Windows,
     Tesseract,
     Paddle,
+    /// Docling (local layout analysis; Plugin Manager add-on).
+    Docling,
     // Real gap closed: these three used to not exist at all in this Rust
     // port (the module doc comment above used to flag this as a
     // deliberate, tracked scope cut) - `ocr_cloud.rs` now has real,
@@ -95,6 +97,7 @@ const METHODS: &[(Method, &str)] = &[
     (Method::Windows, "Windows OCR"),
     (Method::Tesseract, "Tesseract"),
     (Method::Paddle, "PaddleOCR"),
+    (Method::Docling, "Docling (local, keeps headings and tables)"),
     (Method::Mistral, "Mistral OCR (Cloud)"),
     (Method::Mathpix, "Mathpix (Cloud)"),
     (Method::Datalab, "Datalab (Cloud)"),
@@ -287,7 +290,8 @@ fn populate_info(hwnd: HWND, path: &std::path::Path) {
 /// dialog.
 fn method_engine_label(method: Method) -> &'static str {
     match method {
-        Method::Tesseract => "Tesseract",
+        // Docling OCRs scans with Tesseract, so it offers Tesseract's languages.
+        Method::Tesseract | Method::Docling => "Tesseract",
         Method::Paddle => "PaddleOCR",
         // Cloud engines auto-detect language server-side and don't take a
         // language-pack argument at all (`ocr_cloud.rs`'s three functions
@@ -399,7 +403,11 @@ fn do_import(hwnd: HWND) {
             let _ = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     Some(hwnd),
-                    PCWSTR(framework::to_wide(&format!("{engine_name} is not available on this machine.")).as_ptr()),
+                    PCWSTR(framework::to_wide(&if method == Method::Docling {
+                        "Docling is not installed. Install it from Tools > Plugin Manager, then import again.".to_string()
+                    } else {
+                        format!("{engine_name} is not available on this machine.")
+                    }).as_ptr()),
                     PCWSTR(framework::to_wide("Import PDF").as_ptr()),
                     windows::Win32::UI::WindowsAndMessaging::MB_OK,
                 )
@@ -505,12 +513,22 @@ fn do_import(hwnd: HWND) {
     // back to the slower per-page path - the user picked this engine
     // explicitly and should know if it genuinely didn't work, same as
     // any other Import failure.
-    if let Some(cloud_call) = crate::ocr_cloud::cloud_document_mode(&to_engine_choice(effective_method)) {
+    if let Some(mut cloud_call) = crate::ocr_cloud::cloud_document_mode(&to_engine_choice(effective_method)) {
         framework::hide_dialog(hwnd);
         let owner_hwnd = OWNER_HWND.with(|c| c.borrow().unwrap());
-        let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, "Sending document to cloud OCR", 0);
+        let phase = if effective_method == Method::Docling { "Analysing pages with Docling" } else { "Sending document to cloud OCR" };
+        let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, phase, 0);
         let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        let _ = cancel_flag; // one atomic whole-document call - no per-page checkpoint to cancel mid-flight, same indeterminate-mode tradeoff the Text-extraction path below already makes.
+        // Cloud calls are one atomic request with nothing to cancel mid-flight;
+        // Docling is a local process that can be stopped.
+        if let crate::ocr_cloud::CloudDocumentCall::Docling { lang: l, title, cancel } = &mut cloud_call {
+            *l = lang.clone();
+            *title = fallback_title.clone();
+            *cancel = Some(cancel_flag.clone());
+            super::pdf_progress::allow_cancel();
+        }
+        let is_docling = effective_method == Method::Docling;
+        let cancel_for_thread = cancel_flag.clone();
         std::thread::spawn(move || {
             let on_part = |done: u32, total: u32| super::pdf_progress::report_progress(progress_hwnd_raw, done, total);
             let mut warning: Option<String> = None;
@@ -522,6 +540,7 @@ fn do_import(hwnd: HWND) {
                         Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
                     }
                     crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => Ok(build_document_from_markdown_pages(pages, &fallback_title)),
+                    crate::ocr_cloud::CloudDocumentResult::Structured(doc) => Ok(doc),
                     crate::ocr_cloud::CloudDocumentResult::Docx(docx) => scanmaster_core::docx::read_docx(&docx, &fallback_title)
                         .map(|mut doc| {
                             promote_visual_headings(&mut doc);
@@ -534,6 +553,15 @@ fn do_import(hwnd: HWND) {
                 Ok(doc) => {
                     crate::post_pdf_import_done_with_warning(owner_hwnd_raw, doc, path, label, warning);
                     super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
+                }
+                Err(_) if cancel_for_thread.load(std::sync::atomic::Ordering::Relaxed) => {
+                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Cancelled);
+                }
+                Err(e) if is_docling => {
+                    super::pdf_progress::report_finished(
+                        progress_hwnd_raw,
+                        super::pdf_progress::FinishOutcome::Failed(format!("{e}\n\nTry again, or pick a different Import method.")),
+                    );
                 }
                 Err(e) => {
                     super::pdf_progress::report_finished(
@@ -746,6 +774,8 @@ fn to_engine_choice(method: Method) -> crate::pdf_render::OcrEngineChoice {
         Method::Windows => crate::pdf_render::OcrEngineChoice::Windows,
         Method::Tesseract => crate::pdf_render::OcrEngineChoice::Tesseract,
         Method::Paddle => crate::pdf_render::OcrEngineChoice::Paddle,
+        // The language is filled in by `do_import`, which has it.
+        Method::Docling => crate::pdf_render::OcrEngineChoice::Docling { lang: String::new() },
         Method::Mistral => crate::pdf_render::OcrEngineChoice::Mistral {
             api_key: cloud_ocr_setting("prefs.ocr_mistral_key"),
             model: crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
@@ -921,6 +951,7 @@ fn required_engine_name(method: Method) -> Option<&'static str> {
         Method::Windows => Some("Windows OCR"),
         Method::Tesseract => Some("Tesseract"),
         Method::Paddle => Some("PaddleOCR"),
+        Method::Docling => Some("Docling"),
         Method::Mistral => Some("Mistral OCR"),
         Method::Mathpix => Some("Mathpix"),
         Method::Datalab => Some("Datalab"),
@@ -938,6 +969,7 @@ fn engine_is_available(method: Method) -> bool {
         Method::Windows => crate::ocr_windows::is_available(),
         Method::Tesseract => crate::ocr_tesseract::is_available(),
         Method::Paddle => crate::ocr_paddle::is_available(),
+        Method::Docling => crate::ocr_docling::is_available(),
         Method::Mistral => !cloud_ocr_setting("prefs.ocr_mistral_key").is_empty(),
         Method::Mathpix => {
             !cloud_ocr_setting("prefs.ocr_mathpix_app_id").is_empty() && !cloud_ocr_setting("prefs.ocr_mathpix_app_key").is_empty()

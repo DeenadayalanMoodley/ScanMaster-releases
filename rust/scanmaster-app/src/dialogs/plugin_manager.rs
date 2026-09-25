@@ -167,7 +167,7 @@ fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     };
 
     framework::control(hwnd, instance, &static_class,
-        "Manage speech engine and voice addons. Select an addon to see details.",
+        "Manage add-ons: speech engines, voices and document tools. Select an add-on to see details.",
         0, 12, 10, 596, 30, 0);
 
     // Real bug fixed: missing LBS_NOTIFY (0x0001) meant this listbox never

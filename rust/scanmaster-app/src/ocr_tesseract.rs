@@ -49,6 +49,16 @@ pub fn is_available() -> bool {
     find_tesseract().exists() || which_on_path("tesseract").is_some()
 }
 
+/// The Tesseract executable, its tessdata folder and the `-l` code for
+/// `language`, for tools that drive Tesseract themselves (Docling). `None`
+/// when Tesseract isn't installed.
+pub fn setup_for(language: &str) -> Option<(PathBuf, Option<PathBuf>, String)> {
+    let exe = find_tesseract();
+    let exe = if exe.exists() { exe } else { which_on_path("tesseract")? };
+    let tessdata = find_tessdata(&exe);
+    Some((exe, tessdata, resolve_lang(language)))
+}
+
 pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String> {
     let exe = find_tesseract();
     let exe = if exe.exists() {

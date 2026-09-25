@@ -7,6 +7,8 @@
 pub enum AddonCategory {
     SpeechEngine,
     SpeechVoice,
+    /// Document conversion tools (Docling).
+    DocumentTool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -20,8 +20,14 @@ const SUPERTONIC_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMa
 // provenance/license attribution.
 const PIPER_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/piper-assets-v1/";
 
+// Docling (docling-project/docling.rs v1.69.1, built for Windows x64) with its
+// int8 layout/TableFormer models, PP-OCR models and pdfium.dll, zipped with
+// the files at the zip root. Hosted with the other mirrors so no
+// huggingface.co access is needed.
+const DOCLING_BASE_URL: &str = "https://github.com/DeenadayalanMoodley/ScanMaster-releases/releases/download/docling-assets-v1/";
+
 pub fn all() -> Vec<AddonDescriptor> {
-    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper()];
+    let mut catalog = vec![build_supertonic(), build_kokoro(), build_piper(), build_docling()];
     catalog.extend(PIPER_VOICES.iter().map(|v| build_piper_voice(v.0, v.1, v.2, v.3)));
     catalog
 }
@@ -167,6 +173,31 @@ fn build_piper() -> AddonDescriptor {
     }
 }
 
+fn build_docling() -> AddonDescriptor {
+    // Extracted into the addon root; `docling-rs.exe` is the file whose
+    // presence marks it installed. Must match `ocr_docling::ADDON_ROOT`.
+    let mut zip = AddonFile::new(
+        "docling-rs.exe",
+        format!("{DOCLING_BASE_URL}docling-rs-1.69.1-win-x64.zip"),
+        "d1c4945864b649aa4df25eb41bd29643c475c6710d6b9c75440e7a84fb74fd62",
+    );
+    zip.extract_zip_to = Some(String::new());
+    AddonDescriptor {
+        id: "docling".to_string(),
+        display_name: "Docling document layout".to_string(),
+        category: AddonCategory::DocumentTool,
+        description: "Offline PDF import that keeps the structure: headings, lists, tables, code, pictures with captions and                       reading order, with running headers and page numbers removed. Works on text PDFs and scans (scans are read                       with Tesseract). Adds \"Docling\" to the PDF Import methods. Needs about 3 GB of free memory while importing."
+            .to_string(),
+        root_dir: "tools/docling".to_string(),
+        files: vec![zip],
+        estimated_bytes: 285_296_492,
+        license_note: Some(
+            "docling.rs is MIT-licensed (github.com/docling-project/docling.rs). Models: Docling layout (Apache-2.0) and              TableFormer (CDLA-Permissive-2.0 / Apache-2.0) from docling-project, PP-OCR (Apache-2.0); PDFium (BSD-3-Clause)."
+                .to_string(),
+        ),
+    }
+}
+
 fn build_piper_voice(voice_id: &str, onnx_sha256: &str, json_sha256: &str, onnx_bytes: u64) -> AddonDescriptor {
     AddonDescriptor {
         id: format!("piper-voice-{}", voice_id.to_lowercase()),
@@ -188,13 +219,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_returns_supertonic_kokoro_piper_plus_every_piper_voice() {
+    fn all_returns_supertonic_kokoro_piper_docling_plus_every_piper_voice() {
         let catalog = all();
-        assert_eq!(catalog.len(), 3 + PIPER_VOICES.len());
+        assert_eq!(catalog.len(), 4 + PIPER_VOICES.len());
         assert!(catalog.iter().any(|d| d.id == "supertonic"));
         assert!(catalog.iter().any(|d| d.id == "kokoro"));
         assert!(catalog.iter().any(|d| d.id == "piper"));
         assert!(catalog.iter().any(|d| d.id == "piper-voice-en_us-amy-low"));
+    }
+
+    #[test]
+    fn docling_addon_extracts_its_zip_into_tools_docling() {
+        let d = find("docling").expect("docling in the catalog");
+        assert_eq!(d.root_dir, "tools/docling");
+        assert_eq!(d.files.len(), 1);
+        assert_eq!(d.files[0].relative_path, "docling-rs.exe");
+        assert_eq!(d.files[0].extract_zip_to.as_deref(), Some(""));
+        assert_eq!(d.files[0].sha256_hex.as_deref().map(str::len), Some(64));
     }
 
     #[test]

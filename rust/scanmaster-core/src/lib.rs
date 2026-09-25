@@ -6,6 +6,7 @@
 pub mod builtin_styles;
 pub mod dom;
 pub mod document_splitter;
+pub mod docling_json;
 pub mod docx;
 pub mod epub;
 pub mod audio_effects;

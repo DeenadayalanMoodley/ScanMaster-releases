@@ -189,6 +189,15 @@ fn setup_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &
     (hwnd, cancel_flag)
 }
 
+/// Enables Cancel on a dialog opened without a known total (where it starts
+/// disabled), for work that can actually stop part-way - e.g. Docling, whose
+/// process is killed when the cancel flag is set. UI thread only.
+pub(crate) fn allow_cancel() {
+    if let Some(hwnd) = dialog_hwnd() {
+        set_enabled(hwnd, PROG_ID_CANCEL_BTN, true);
+    }
+}
+
 /// Called from the background render/OCR thread after each page.
 pub(crate) fn report_progress(dialog_hwnd_raw: usize, current: u32, total: u32) {
     *PENDING_PROGRESS.lock().unwrap() = Some((current, total));
@@ -379,6 +388,13 @@ unsafe extern "system" fn wndproc(
 }
 
 fn apply_progress(hwnd: HWND, current: u32, total: u32) {
+    // Opened without a known total (marquee), and the work has now reported
+    // one (Docling's page count, Mistral's part count): switch to a real bar.
+    if TOTAL.with(Cell::get) != total && total > 0 {
+        TOTAL.with(|c| c.set(total));
+        set_indeterminate(hwnd, false);
+        set_progress_range(hwnd, total);
+    }
     let phase = PHASE.with(|c| c.borrow().clone());
     set_text(hwnd, PROG_ID_PAGE_LABEL, &format!("{phase} {current} / {total}"));
     set_progress_pos(hwnd, current);

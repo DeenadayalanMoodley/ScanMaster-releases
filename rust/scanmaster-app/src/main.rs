@@ -44,6 +44,7 @@ mod document_tab;
 // mod editor_bridge;
 mod ffmpeg;
 mod ocr_cloud;
+mod ocr_docling;
 mod ocr_paddle;
 mod ocr_tesseract;
 mod ocr_windows;

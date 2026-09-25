@@ -61,6 +61,9 @@ pub fn cloud_document_mode(engine: &crate::pdf_render::OcrEngineChoice) -> Optio
         crate::pdf_render::OcrEngineChoice::Datalab { api_key } => {
             Some(CloudDocumentCall::Datalab { api_key: api_key.clone() })
         }
+        crate::pdf_render::OcrEngineChoice::Docling { lang } => {
+            Some(CloudDocumentCall::Docling { lang: lang.clone(), title: String::new(), cancel: None })
+        }
         _ => None,
     }
 }
@@ -69,6 +72,9 @@ pub enum CloudDocumentCall {
     Mistral { api_key: String, model: String },
     Mathpix { app_id: String, app_key: String },
     Datalab { api_key: String },
+    /// Local, not cloud - but the same whole-document shape, so it shares
+    /// this path (progress, warnings, hand-off). See `ocr_docling.rs`.
+    Docling { lang: String, title: String, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> },
 }
 
 /// One page of Markdown OCR output, plus the images it references by ID
@@ -86,6 +92,8 @@ pub enum CloudDocumentResult {
     /// imported as real headings, lists, tables and bold/italic rather than
     /// showing the Markdown symbols as text.
     Markdown(Vec<MarkdownPage>),
+    /// A finished document (Docling's JSON, already converted).
+    Structured(scanmaster_core::Document),
     /// A real Word document (Mathpix's DOCX conversion) - imported through
     /// `scanmaster_core::docx::read_docx`, which keeps headings, lists,
     /// tables, bold/italic and page breaks that the text path flattens.
@@ -106,6 +114,10 @@ impl CloudDocumentCall {
             CloudDocumentCall::Datalab { api_key } => datalab_ocr_document(pdf_bytes, api_key).map(|pages| {
                 (CloudDocumentResult::Markdown(pages.into_iter().map(|markdown| MarkdownPage { markdown, images: Vec::new() }).collect()), None)
             }),
+            CloudDocumentCall::Docling { lang, title, cancel } => {
+                crate::ocr_docling::convert(pdf_bytes, title, lang, on_part, cancel.as_deref())
+                    .map(|doc| (CloudDocumentResult::Structured(doc), None))
+            }
         }
     }
 }

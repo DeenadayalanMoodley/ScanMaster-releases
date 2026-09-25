@@ -40,6 +40,11 @@ pub enum OcrEngineChoice {
     Mistral { api_key: String, model: String },
     Mathpix { app_id: String, app_key: String },
     Datalab { api_key: String },
+    /// Docling (`ocr_docling.rs`): whole-document layout analysis, routed
+    /// through `ocr_cloud::cloud_document_mode` like the cloud engines, so it
+    /// never reaches the per-page loops below. `lang` is the import
+    /// language (Tesseract OCR + spelling dictionary).
+    Docling { lang: String },
 }
 
 async fn open_pdf(bytes: &[u8]) -> Result<PdfDocument, String> {
@@ -232,6 +237,7 @@ async fn render_and_ocr(
             OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
             OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
             OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
+            OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
         };
         // A single bad page shouldn't abort the whole import (matches
         // ScannedPdfImporter's own "continue with empty text" behavior),
@@ -359,6 +365,7 @@ async fn render_and_ocr_mixed(
                 OcrEngineChoice::Mistral { api_key, model } => crate::ocr_cloud::mistral_ocr(&png, api_key, model).map(|r| r.text),
                 OcrEngineChoice::Mathpix { app_id, app_key } => crate::ocr_cloud::mathpix_ocr(&png, app_id, app_key).map(|r| r.text),
                 OcrEngineChoice::Datalab { api_key } => crate::ocr_cloud::datalab_ocr(&png, api_key).map(|r| r.text),
+                OcrEngineChoice::Docling { .. } => Err("Docling converts whole documents, not single pages".to_string()),
             };
             let text = match text {
                 Ok(text) => text,
