@@ -67,7 +67,7 @@ for particular situations:</p>
       <strong>Scan &rsaquo; Manage OCR Languages…</strong>.</li>
   <li><strong>Windows OCR</strong> — built into Windows; uses the languages installed in Windows.</li>
   <li><strong>PaddleOCR</strong> — optional; stronger on some Asian scripts and handwriting. Its models download the first time you use it.</li>
-  <li><strong>Cloud OCR engines</strong> — Mistral OCR, Mathpix, Datalab, Doctly, and Tensorlake —
+  <li><strong>Cloud OCR engines</strong> — Mistral OCR, Mathpix, and Datalab —
       each needs its own API key, entered on the <strong>Cloud OCR</strong> tab in Preferences.</li>
   <li><strong>AI Vision OCR</strong> — reuses your configured AI provider and a vision-capable model
       to read a page. Slower and less precise on layout than the engines above, but handles messy
@@ -87,13 +87,52 @@ for particular situations:</p>
 <h2>Open a PDF</h2>
 <ol>
   <li>Choose <strong>File &rsaquo; Open</strong> and select the PDF.</li>
-  <li>If the PDF already contains text, Scan Master extracts it directly — no OCR needed.</li>
-  <li>If it is a scanned/picture PDF, the <strong>Import PDF</strong> dialog appears: choose the
-      import method, OCR language, and DPI, then optionally tick any of the three
-      <strong>AI assistance</strong> checkboxes (proofread, preserve exact layout, describe
-      embedded images) to have AI clean up and structure the OCR result — see
-      <a href="ai_features.html">AI Features</a> for what each one does.</li>
+  <li>The <strong>Import PDF</strong> dialog appears. Choose the import method, the language, and
+      the DPI (used when pages are read as pictures), then press <strong>Import</strong>.</li>
+  <li>Optionally tick any of the three <strong>AI assistance</strong> checkboxes (proofread,
+      preserve exact layout, describe embedded images) to have AI clean up and structure the
+      result — see <a href="ai_features.html">AI Features</a> for what each one does.</li>
 </ol>
+
+<h3>Import methods</h3>
+<dl>
+  <dt>Auto</dt>
+  <dd>The default. If the Docling add-on is installed, Auto uses Docling. Otherwise it checks each
+  page: pages that contain text are extracted directly, and scanned pages are read with Windows OCR.</dd>
+  <dt>Text extraction only</dt>
+  <dd>Takes the text already stored in the PDF. Very fast, but gives plain paragraphs: no headings,
+  lists, or tables, and pages with several columns can come out in the wrong order.</dd>
+  <dt>Windows OCR, Tesseract, PaddleOCR</dt>
+  <dd>Read every page as a picture with the chosen OCR engine. Gives plain text for each page.</dd>
+  <dt>Docling (local, keeps headings and tables)</dt>
+  <dd>Analyses the layout of each page on your own computer, for text PDFs and scans alike. You get a
+  structured document: headings, bulleted and numbered lists, real tables, code examples, and
+  pictures with their captions, in the correct reading order, with running page headers and page
+  numbers removed. Scanned pages are read with Tesseract, so any Tesseract language you have
+  installed works. Nothing is sent over the internet and there is no cost per page.
+  Docling is a free add-on: install <strong>Docling document layout</strong> from
+  <strong>Tools &rsaquo; Plugin Manager&hellip;</strong> (a 285 MB download). It takes roughly
+  half a second per page for text PDFs and about one second per page for scans, and needs
+  about 3 GB of free memory while it works. The progress window shows the pages done so far,
+  and <strong>Cancel</strong> stops it.</dd>
+  <dt>Mistral OCR, Mathpix, Datalab (cloud)</dt>
+  <dd>Send the whole PDF to that online service and bring back a structured document. Each needs an
+  API key on the <strong>Cloud OCR</strong> tab in Preferences and is charged by the provider.
+  These are the most accurate choice for badly scanned books and for mathematics.</dd>
+</dl>
+<div class="tip">Which to choose? For most PDFs, install Docling and leave the method on
+<strong>Auto</strong>. Use a cloud engine when a scan is poor or the book is full of equations.
+Docling sets heading levels from section numbers such as &ldquo;2.1&rdquo;, so in books
+without numbered sections the headings all come out at the same level.</div>
+
+<h2>Open PowerPoint and Excel files</h2>
+<p>With the Docling add-on installed, <strong>File &rsaquo; Open</strong> also opens PowerPoint
+presentations (<code>.pptx</code>) and Excel workbooks (<code>.xlsx</code>, <code>.xls</code>).
+Each slide becomes a page, with the slide title as a heading and its bullet points as a list.
+Each worksheet becomes a page, headed by the sheet's name, with its cells as a table. These
+files can be opened, and then saved in any other format, but Scan Master cannot save back to
+PowerPoint or Excel. The same applies to <strong>Batch Document Convert</strong> and ZIP
+archives that contain these files.</p>
 
 <h2>OCR diagnostics and privacy</h2>
 <p>When OCR diagnostics are enabled for troubleshooting, debug artifacts are written in encrypted

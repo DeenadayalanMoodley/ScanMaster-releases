@@ -45,11 +45,11 @@ pub(crate) const BA_ID_CONVERT_BTN: i32 = 5908;
 pub(crate) const BA_ID_ADD_FOLDER_BTN: i32 = 5909;
 pub(crate) const BA_ID_CLOSE_BTN: i32 = 2;
 
-/// Same 12 document extensions `show_multi_file_dialog`'s filter already
+/// Same document extensions `show_multi_file_dialog`'s filter already
 /// lists - reused by the recursive "Add Folder" scan so both entry points
 /// accept the identical set of importable formats.
 const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "smdx", "docx", "epub", "pdf", "html", "htm", "txt", "rtf", "md", "odt", "doc", "chm",
+    "smdx", "docx", "epub", "pdf", "html", "htm", "txt", "rtf", "md", "odt", "doc", "chm", "pptx", "xlsx", "xls",
 ];
 
 thread_local! {
@@ -480,7 +480,7 @@ fn show_multi_file_dialog(hwnd: HWND) -> Vec<PathBuf> {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 32768];
     let filter = framework::to_wide(
-        "Documents (*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm)\0*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm\0All Files\0*.*\0\0",
+        "Documents (*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm;*.pptx;*.xlsx;*.xls)\0*.smdx;*.docx;*.epub;*.pdf;*.html;*.htm;*.txt;*.rtf;*.md;*.odt;*.doc;*.chm;*.pptx;*.xlsx;*.xls\0All Files\0*.*\0\0",
     );
     let title = framework::to_wide("Add books");
     let mut ofn = OPENFILENAMEW {

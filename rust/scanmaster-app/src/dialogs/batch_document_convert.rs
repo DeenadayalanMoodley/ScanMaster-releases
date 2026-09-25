@@ -247,7 +247,7 @@ fn refresh_file_list(hwnd: HWND) {
 fn do_add_files(hwnd: HWND) {
     use windows::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 32768];
-    let filter = framework::to_wide("All supported\0*.docx;*.epub;*.md;*.txt;*.html;*.rtf;*.odt;*.doc;*.chm;*.pdf;*.smdx\0Word Documents\0*.docx\0EPUB\0*.epub\0Markdown\0*.md\0Text\0*.txt\0HTML\0*.html\0All Files\0*.*\0\0");
+    let filter = framework::to_wide("All supported\0*.docx;*.epub;*.md;*.txt;*.html;*.rtf;*.odt;*.doc;*.chm;*.pdf;*.smdx;*.pptx;*.xlsx;*.xls\0Word Documents\0*.docx\0EPUB\0*.epub\0Markdown\0*.md\0Text\0*.txt\0HTML\0*.html\0All Files\0*.*\0\0");
     let title = framework::to_wide("Add Documents");
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,

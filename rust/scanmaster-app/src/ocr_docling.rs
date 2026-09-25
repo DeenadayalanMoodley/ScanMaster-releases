@@ -46,22 +46,46 @@ pub fn convert(
     let root = find_root().ok_or("Docling is not installed. Install it from Tools > Plugin Manager.")?;
     let work = std::env::temp_dir().join(format!("scanmaster_docling_{}_{}", std::process::id(), unique_suffix()));
     std::fs::create_dir_all(&work).map_err(|e| format!("could not create a temp folder: {e}"))?;
-    let result = run(&root, &work, pdf_bytes, title, language, on_progress, cancel);
+    let result = run(&root, &work, "document.pdf", pdf_bytes, title, language, on_progress, cancel);
     let _ = std::fs::remove_dir_all(&work);
     result
 }
 
+/// File types Docling opens directly (no layout models or OCR involved, so
+/// they convert in well under a second): PowerPoint and Excel, which
+/// ScanMaster has no importer of its own for.
+pub const OFFICE_EXTENSIONS: &[&str] = &["pptx", "xlsx", "xls"];
+
+/// Converts a PowerPoint or Excel file with Docling: each slide or sheet
+/// becomes a page (sheets headed by their names).
+pub fn convert_office_file(path: &Path, title: &str) -> Result<scanmaster_core::Document, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let root = find_root().ok_or_else(|| {
+        format!(
+            "Opening .{ext} files needs the Docling add-on. Install \"Docling document layout\" from Tools > Plugin Manager, then open the file again."
+        )
+    })?;
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+    let work = std::env::temp_dir().join(format!("scanmaster_docling_{}_{}", std::process::id(), unique_suffix()));
+    std::fs::create_dir_all(&work).map_err(|e| format!("could not create a temp folder: {e}"))?;
+    let result = run(&root, &work, &format!("document.{ext}"), &bytes, title, "en", &|_, _| {}, None);
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run(
     root: &Path,
     work: &Path,
-    pdf_bytes: &[u8],
+    input_name: &str,
+    input_bytes: &[u8],
     title: &str,
     language: &str,
     on_progress: &dyn Fn(u32, u32),
     cancel: Option<&AtomicBool>,
 ) -> Result<scanmaster_core::Document, String> {
-    let input = work.join("document.pdf");
-    std::fs::write(&input, pdf_bytes).map_err(|e| format!("could not write the PDF to a temp file: {e}"))?;
+    let input = work.join(input_name);
+    std::fs::write(&input, input_bytes).map_err(|e| format!("could not write a temp copy of the file: {e}"))?;
 
     let mut cmd = Command::new(root.join(EXE_NAME));
     cmd.current_dir(root) // it finds .models\ and .pdfium\ next to the CWD
@@ -131,10 +155,11 @@ fn run(
         let tail: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty() && !l.chars().all(|c| c == '.')).collect();
         let tail = tail[tail.len().saturating_sub(4)..].join("\n");
         scanmaster_core::logging::log_warn("Docling", &format!("exit {:?}: {log}", status.code()));
-        return Err(format!("Docling could not convert this PDF (exit code {}).\n{tail}", status.code().unwrap_or(-1)));
+        return Err(format!("Docling could not convert this file (exit code {}).\n{tail}", status.code().unwrap_or(-1)));
     }
 
-    let json = std::fs::read_to_string(work.join("document.json")).map_err(|e| format!("Docling produced no output: {e}"))?;
+    let json_name = Path::new(input_name).with_extension("json");
+    let json = std::fs::read_to_string(work.join(json_name)).map_err(|e| format!("Docling produced no output: {e}"))?;
     let dict_root = crate::spell_checker::SpellChecker::default_dictionary_root(root.parent().and_then(Path::parent).unwrap_or(root));
     let checker = crate::spell_checker::SpellChecker::new(language, &dict_root);
     let is_word = |w: &str| checker.check(w);

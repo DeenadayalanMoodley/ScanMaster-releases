@@ -92,7 +92,7 @@ enum Method {
 }
 
 const METHODS: &[(Method, &str)] = &[
-    (Method::Auto, "Auto (detect text vs. scanned)"),
+    (Method::Auto, "Auto (Docling when installed, otherwise detect text vs. scanned)"),
     (Method::Text, "Text extraction only"),
     (Method::Windows, "Windows OCR"),
     (Method::Tesseract, "Tesseract"),
@@ -299,6 +299,8 @@ fn method_engine_label(method: Method) -> &'static str {
         // just keeps the combo populated with something sensible rather
         // than going empty if the user switches methods without reopening
         // the dialog.
+        // Auto hands everything to Docling when it's installed.
+        Method::Auto if crate::ocr_docling::is_available() => "Tesseract",
         Method::Windows | Method::Auto | Method::Text | Method::Mistral | Method::Mathpix | Method::Datalab => "Windows OCR",
     }
 }
@@ -445,6 +447,11 @@ fn do_import(hwnd: HWND) {
     // minutes of unnecessary OCR). An all-text or all-scanned document
     // still takes the existing, simpler single-method paths below -
     // nothing to mix, no reason to pay the extra per-page bookkeeping.
+    //
+    // With the Docling add-on installed, Auto uses it for everything: it
+    // handles text, scanned and mixed pages itself and keeps headings,
+    // lists and tables, which plain text extraction and page OCR don't.
+    let method = if method == Method::Auto && crate::ocr_docling::is_available() { Method::Docling } else { method };
     let auto_pages_text = (method == Method::Auto).then(|| scanmaster_core::pdf::extract_pages_text(&bytes).ok()).flatten();
     let auto_resolution = auto_pages_text.as_ref().map(|pages_text| classify_for_auto(pages_text));
 

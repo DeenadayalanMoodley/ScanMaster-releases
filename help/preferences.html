@@ -70,7 +70,7 @@ for screen-reader use rather than visual appearance).</p>
 <dl>
   <dt>Default OCR engine</dt>
   <dd>Windows OCR (built-in), Tesseract, PaddleOCR, one of the cloud engines
-  (Mistral OCR, Mathpix, Datalab, Doctly, Tensorlake), or
+  (Mistral OCR, Mathpix, Datalab), or
   <strong>AI Vision (uses AI provider)</strong> — see below.
   Applies to all new scans.</dd>
   <dt>Default OCR language</dt>
@@ -86,16 +86,17 @@ preferences database and sent only to the named provider's endpoint.</p>
 <dl>
   <dt>Mistral OCR — API key</dt>
   <dd>Token from <a href="https://console.mistral.ai/">console.mistral.ai</a>. Calls
-  <code>https://api.mistral.ai/v1/ocr</code> with the <code>mistral-ocr-latest</code> model.</dd>
+  <code>https://api.mistral.ai/v1/ocr</code>.</dd>
+  <dt>Mistral OCR — model</dt>
+  <dd>Which Mistral OCR model to use (<code>mistral-ocr-latest</code> by default).
+  <strong>Refresh</strong> fetches the models your account can use right now. Large PDFs are sent in
+  parts of up to 100 pages, and Scan Master waits between parts when Mistral's pages-per-minute
+  limit for your account would otherwise be exceeded.</dd>
   <dt>Mathpix — App ID + App Key</dt>
   <dd>Two-field credential from <a href="https://accounts.mathpix.com/">accounts.mathpix.com</a>.
   Excellent for math, tables, and structured documents.</dd>
   <dt>Datalab Marker — API key</dt>
   <dd>From <a href="https://www.datalab.to/">datalab.to</a>. Layout-aware OCR.</dd>
-  <dt>Doctly.ai — API key</dt>
-  <dd>From <a href="https://doctly.ai/">doctly.ai</a>.</dd>
-  <dt>Tensorlake — API key</dt>
-  <dd>From <a href="https://tensorlake.ai/">tensorlake.ai</a>.</dd>
   <dt>AI Vision OCR</dt>
   <dd>Reuses the provider, model, and API key from the AI tab. Pick a
   vision-capable model (e.g. <code>llava</code> or <code>qwen2-vl</code> on

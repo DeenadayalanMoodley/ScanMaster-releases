@@ -48,6 +48,7 @@ pub fn import_docling_json(json: &str, title: &str, is_word: Option<IsWord<'_>>)
         pages: vec![Vec::new(); page_count],
         current_page: 1,
         image_data: HashMap::new(),
+        sheets: 0,
     };
     if let Some(children) = root["body"].get("children").and_then(Value::as_array) {
         for child in children {
@@ -74,6 +75,8 @@ struct Builder<'a> {
     pages: Vec<Vec<Block>>,
     current_page: usize,
     image_data: HashMap<String, Vec<u8>>,
+    /// Spreadsheet sheets seen so far (sheet N is page N).
+    sheets: usize,
 }
 
 impl<'a> Builder<'a> {
@@ -104,6 +107,15 @@ impl<'a> Builder<'a> {
         }
         let is_group = reference["$ref"].as_str().is_some_and(|r| r.starts_with("#/groups/"));
         let label = item.get("label").and_then(Value::as_str).unwrap_or("");
+        if is_group && label == "sheet" {
+            // A spreadsheet sheet: its own page, headed by the sheet's name.
+            self.sheets += 1;
+            self.current_page = self.sheets.clamp(1, self.pages.len());
+            if let Some(name) = item.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {
+                let runs = vec![Run { text: name.trim().to_string(), ..Default::default() }];
+                self.pages[self.current_page - 1].push(Block { block_kind: BlockType::Heading, level: 1, style: "Heading 1".into(), runs, ..Default::default() });
+            }
+        }
         if is_group {
             let depth = if matches!(label, "list" | "ordered_list") { list_depth + 1 } else { list_depth };
             self.visit_children(item, depth);
@@ -432,6 +444,28 @@ mod tests {
         assert_eq!(doc.image_data.get(p3[0].image_path.as_deref().unwrap()).map(|b| &b[..4]), Some(&[0x89, b'P', b'N', b'G'][..]));
         assert_eq!((p3[1].style.as_str(), p3[1].runs[0].text.as_str()), ("Caption", "A cat"));
         assert_eq!(p3.len(), 2, "furniture (page footer) dropped");
+    }
+
+    #[test]
+    fn spreadsheet_sheets_become_pages_headed_by_their_names() {
+        let json = r##"{
+          "body": {"children": [{"$ref": "#/groups/0"}, {"$ref": "#/groups/1"}]},
+          "groups": [
+            {"label": "sheet", "name": "Grades", "children": [{"$ref": "#/tables/0"}]},
+            {"label": "sheet", "name": "Empty", "children": []}
+          ],
+          "texts": [],
+          "tables": [{"prov": [{"page_no": 1}], "data": {"num_rows": 1, "num_cols": 2, "table_cells": [
+            {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "text": "Greg"},
+            {"start_row_offset_idx": 0, "start_col_offset_idx": 1, "text": "B"}]}}],
+          "pages": {"1": {"page_no": 1}, "2": {"page_no": 2}}
+        }"##;
+        let doc = import_docling_json(json, "Book", None).unwrap();
+        assert_eq!(doc.pages.len(), 2);
+        assert_eq!(doc.pages[0].blocks[0].runs[0].text, "Grades");
+        assert_eq!(doc.pages[0].blocks[1].block_kind, BlockType::Table);
+        assert_eq!(doc.pages[1].blocks.len(), 1, "an empty sheet still shows its name");
+        assert_eq!(doc.pages[1].blocks[0].runs[0].text, "Empty");
     }
 
     #[test]

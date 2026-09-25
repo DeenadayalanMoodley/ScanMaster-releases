@@ -2727,7 +2727,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     // is ever added/removed from the individual list, this one should be
     // updated to match.
     let filter = to_wide(
-        "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.zip)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
+        "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0PowerPoint Presentations (*.pptx)\0*.pptx\0Excel Workbooks (*.xlsx;*.xls)\0*.xlsx;*.xls\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
     );
     // Saving to .zip writes a web page with its images, so say so there.
     let filter = if save {
@@ -2845,6 +2845,9 @@ enum FileFormat {
     /// `ExportDispatcher.cs` at all.
     Doc,
     Pdf,
+    /// PowerPoint/Excel (`.pptx`/`.xlsx`/`.xls`): import-only, converted by
+    /// the Docling add-on (`ocr_docling::convert_office_file`).
+    Office,
     /// Not a document format on its own - `.zip` needs the self-describing-
     /// container check / picker-dialog logic in `open_zip_path` before any
     /// real import can happen, so this variant only exists to route
@@ -2866,6 +2869,7 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("doc") => FileFormat::Doc,
         Some(ext) if ext.eq_ignore_ascii_case("pdf") => FileFormat::Pdf,
         Some(ext) if ext.eq_ignore_ascii_case("zip") => FileFormat::Zip,
+        Some(ext) if ocr_docling::OFFICE_EXTENSIONS.iter().any(|o| ext.eq_ignore_ascii_case(o)) => FileFormat::Office,
         _ => FileFormat::Smdx,
     }
 }
@@ -3282,7 +3286,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
     // Not self-describing: list every entry whose extension this port can
     // actually import (mirrors C#'s `ZipImporter.SupportedExtensions`,
     // minus `.smf` since there's no importer for it here).
-    const SUPPORTED_EXTS: &[&str] = &["smdx", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf"];
+    const SUPPORTED_EXTS: &[&str] = &["smdx", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf", "pptx", "xlsx", "xls"];
     let mut entries: Vec<String> = archive.file_names()
         .filter(|name| {
             std::path::Path::new(name).extension()
@@ -3296,7 +3300,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
 
     if entries.is_empty() {
         let _ = show_message_box(hwnd,
-            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf",
+            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf .pptx .xlsx .xls",
                 zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("")),
             "Open Error");
         return;
@@ -4118,6 +4122,7 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
             scanmaster_core::epub::read_epub(&bytes, &title).map_err(|e| format!("failed to parse: {e}"))
         }
         FileFormat::Chm => chm::import_chm(path, &title).map_err(|e| format!("failed to parse: {e}")),
+        FileFormat::Office => ocr_docling::convert_office_file(path, &title),
         FileFormat::Odt | FileFormat::Doc => pandoc::import_via_pandoc(path, &title).map_err(|e| format!("failed to parse: {e}")),
         FileFormat::Pdf => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
@@ -5881,6 +5886,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Docx => scanmaster_core::docx::write_docx(doc).map_err(|e| format!("failed to encode .docx: {e}"))?,
         FileFormat::Epub => scanmaster_core::epub::write_epub(doc).map_err(|e| format!("failed to encode .epub: {e}"))?,
         FileFormat::Chm => return Err("chm export is not supported (import-only format)".to_string()),
+        FileFormat::Office => return Err("PowerPoint and Excel export is not supported (import-only formats)".to_string()),
         FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
         FileFormat::Pdf => scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?,
@@ -6084,6 +6090,9 @@ mod batch_convert_tests {
     fn encode_document_bytes_rejects_chm_and_doc_export() {
         let doc = scanmaster_core::Document::default();
         assert!(encode_document_bytes(&doc, FileFormat::Chm).is_err());
+        assert!(encode_document_bytes(&doc, FileFormat::Office).is_err());
+        assert!(file_format_for(std::path::Path::new("deck.PPTX")) == FileFormat::Office);
+        assert!(file_format_for(std::path::Path::new("grades.xlsx")) == FileFormat::Office);
         assert!(encode_document_bytes(&doc, FileFormat::Doc).is_err());
     }
 }
