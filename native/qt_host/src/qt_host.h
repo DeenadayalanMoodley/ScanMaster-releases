@@ -46,6 +46,8 @@ public:
     void setHighlights(const int* starts, const int* ends, const int* colors, int count);
     // Language tag (e.g. "fr-FR") of the paragraphs the selection touches; empty clears it.
     void setBlockLanguage(const wchar_t* tag);
+    // 1 right-to-left, 0 left-to-right, for the paragraphs the selection touches.
+    void setBlockDirection(int rtl);
 
     // Background document load: a worker thread builds a detached QTextDocument
     // (chunk by chunk, reporting percent); the UI thread swaps it in on finish.

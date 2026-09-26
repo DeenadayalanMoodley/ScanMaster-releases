@@ -2,6 +2,7 @@
 #include "qt_host.h"
 
 #include <QAccessible>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>
 
@@ -20,6 +21,12 @@ SMQH_API smqh_status_t SMQH_CALL smqh_init(void)
 SMQH_API void SMQH_CALL smqh_pump_events(void)
 {
     smqh_internal_pump();
+}
+
+SMQH_API void SMQH_CALL smqh_set_wheel_scroll_lines(int32_t lines)
+{
+    smqh_internal_ensure_qapp();
+    if (lines > 0) QApplication::setWheelScrollLines(lines);
 }
 
 SMQH_API void SMQH_CALL smqh_shutdown(void)
@@ -77,6 +84,11 @@ SMQH_API void SMQH_CALL smqh_editor_set_marks(
     smqh_editor_t* editor, const int32_t* starts, const int32_t* ends, int32_t count)
 {
     if (editor) reinterpret_cast<SmqhEditor*>(editor)->setMarks(starts, ends, count);
+}
+
+SMQH_API void SMQH_CALL smqh_editor_set_block_direction(smqh_editor_t* editor, int32_t rtl)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->setBlockDirection(rtl);
 }
 
 SMQH_API void SMQH_CALL smqh_editor_set_block_language(smqh_editor_t* editor, const wchar_t* tag)

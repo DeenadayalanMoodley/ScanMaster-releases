@@ -1197,6 +1197,14 @@ void SmqhEditor::setBlockLanguage(const wchar_t* tag)
     c.mergeBlockFormat(bf); // every paragraph the selection touches
 }
 
+void SmqhEditor::setBlockDirection(int rtl)
+{
+    if (!m_edit) return;
+    QTextBlockFormat bf;
+    bf.setLayoutDirection(rtl ? Qt::RightToLeft : Qt::LeftToRight);
+    m_edit->textCursor().mergeBlockFormat(bf); // every paragraph the selection touches
+}
+
 void SmqhEditor::setListType(int list_type)
 {
     if (!m_edit) return;
@@ -1432,6 +1440,8 @@ QString blockAttrs(const QTextBlockFormat& bf)
         appendEscaped(a, lang);
         a += QLatin1Char('"');
     }
+    if (bf.hasProperty(QTextFormat::LayoutDirection) && bf.layoutDirection() == Qt::RightToLeft)
+        a += QStringLiteral(" dir=\"rtl\"");
     return a;
 }
 

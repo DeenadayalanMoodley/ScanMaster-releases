@@ -309,6 +309,9 @@ fn style_attr(b: &Block) -> String {
     if let Some(lang) = b.lang.as_deref().filter(|l| !l.is_empty()) {
         out.push_str(&format!(" lang=\"{}\"", esc_attr(lang)));
     }
+    if let Some(dir @ ("rtl" | "ltr")) = b.direction.as_deref() {
+        out.push_str(&format!(" dir=\"{dir}\""));
+    }
     out
 }
 
@@ -703,6 +706,11 @@ fn lang_of(el: &HtmlNode) -> Option<String> {
     attr_of(el, "lang").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string)
 }
 
+/// Paragraph direction from a `dir` attribute (`rtl`/`ltr`).
+fn dir_of(el: &HtmlNode) -> Option<String> {
+    attr_of(el, "dir").map(|d| d.trim().to_ascii_lowercase()).filter(|d| d == "rtl" || d == "ltr")
+}
+
 /// Named paragraph style from `data-style` (written by the editor's save
 /// export), else `default`.
 fn style_of(el: &HtmlNode, default: &str) -> String {
@@ -735,6 +743,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 style: format!("Heading {level}"),
                 alignment: alignment_of(el),
                 lang: lang_of(el),
+                direction: dir_of(el),
                 runs,
                 ..Default::default()
             });
@@ -743,7 +752,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             let mut pieces = Vec::new();
             collect_inline(el, InlineFmt::default(), &mut pieces);
             let has_image = pieces.iter().any(|p| matches!(p, InlinePiece::Image(_)));
-            let (alignment, style, lang) = (alignment_of(el), style_of(el, "Normal"), lang_of(el));
+            let (alignment, style, lang, direction) = (alignment_of(el), style_of(el, "Normal"), lang_of(el), dir_of(el));
             let mut runs: Vec<Run> = Vec::new();
             let flush = |runs: &mut Vec<Run>, blocks: &mut Vec<Block>| {
                 // Next to an image, whitespace-only text is just markup
@@ -761,6 +770,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                         style: style.clone(),
                         alignment: alignment.clone(),
                         lang: lang.clone(),
+                        direction: direction.clone(),
                         runs: std::mem::take(runs),
                         ..Default::default()
                     });
@@ -805,6 +815,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                     style: style_of(li, "Normal"),
                     alignment: alignment_of(li),
                     lang: lang_of(li),
+                    direction: dir_of(li),
                     runs: inline_runs(li, InlineFmt::default()),
                     ..Default::default()
                 });
@@ -1277,6 +1288,14 @@ mod tests {
         let back = import_html(&export_html(&import_html(html, "Doc")), "Doc");
         let langs: Vec<Option<&str>> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| b.lang.as_deref()).collect();
         assert_eq!(langs, vec![Some("fr-FR"), Some("de"), Some("es"), None]);
+    }
+
+    #[test]
+    fn paragraph_direction_round_trips_through_html() {
+        let html = "<p dir=\"rtl\">مرحبا</p><h2 dir=\"RTL\">عنوان</h2><ul><li dir=\"rtl\">أ</li></ul><p dir=\"sideways\">x</p><p>plain</p>";
+        let back = import_html(&export_html(&import_html(html, "Doc")), "Doc");
+        let dirs: Vec<Option<&str>> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| b.direction.as_deref()).collect();
+        assert_eq!(dirs, vec![Some("rtl"), Some("rtl"), Some("rtl"), None, None]);
     }
 
     #[test]

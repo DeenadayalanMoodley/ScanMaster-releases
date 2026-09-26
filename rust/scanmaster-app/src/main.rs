@@ -2725,9 +2725,12 @@ fn run_app(
     // silently reset speech rate/volume to defaults (0/100) regardless of
     // what the user had actually configured.
     speech_manager::load_speech_prefs();
-    if let Some(b) = &bridge {
-        apply_saved_view_settings(hwnd, b);
-    }
+    // Real gap fixed: this used to run only for a RichEdit first tab, so
+    // with the (default) Qt editor no saved View setting - toolbars,
+    // status bar, outline, styles pane, page view, browse mode, zoom - was
+    // restored at startup.
+    apply_saved_view_settings(hwnd, bridge.as_ref());
+    apply_new_document_defaults_to_startup_tab();
     update_status_bar();
     update_window_title();
 
@@ -3080,17 +3083,51 @@ fn sample_document() -> scanmaster_core::Document {
 /// `Block`/`Page`'s own `Default` impls already produce, not a hand-built
 /// special case. An empty-content paragraph node is valid ProseMirror
 /// content (`text*` allows zero children), so this loads cleanly.
+///
+/// Preferences > Languages sets its language and text direction.
 fn new_blank_document() -> scanmaster_core::Document {
-    scanmaster_core::Document {
+    let db = preferences_db_for_dialogs();
+    let lang = db.as_ref().and_then(|d| d.get_setting("prefs.doc_language")).map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+    let direction = db.as_ref().and_then(|d| d.get_setting("prefs.doc_direction")).filter(|d| d == "rtl");
+    let mut doc = scanmaster_core::Document {
         pages: vec![scanmaster_core::Page {
             blocks: vec![scanmaster_core::Block {
                 block_kind: scanmaster_core::BlockType::Paragraph,
                 runs: vec![scanmaster_core::Run { text: String::new(), ..Default::default() }],
+                direction: direction.clone(),
                 ..Default::default()
             }],
+            lang: lang.clone(),
+            direction,
             ..Default::default()
         }],
         ..Default::default()
+    };
+    if let Some(lang) = lang {
+        doc.metadata.lang = lang;
+    }
+    doc
+}
+
+/// The startup "Untitled" tab starts as an empty editor rather than a
+/// loaded document; give it `new_blank_document`'s language/direction so
+/// it matches File > New.
+fn apply_new_document_defaults_to_startup_tab() {
+    let doc = new_blank_document();
+    apply_blank_document_direction();
+    with_active_tab_mut(|t| t.document = Some(doc));
+}
+
+/// A blank document's empty first paragraph doesn't survive the HTML load,
+/// so a right-to-left default (Preferences > Languages) is set on the
+/// editor's paragraph directly.
+fn apply_blank_document_direction() {
+    let rtl = preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.doc_direction")).as_deref() == Some("rtl");
+    if rtl {
+        with_active_editor(|editor| {
+            editor.set_selection_direction(true);
+            editor.mark_clean();
+        });
     }
 }
 
@@ -3209,6 +3246,7 @@ pub(crate) fn do_file_new(hwnd: HWND) {
     let doc = new_blank_document();
     let label = next_untitled_label();
     open_new_tab(hwnd, Some(doc.clone()), None, label);
+    apply_blank_document_direction();
     // Compatibility shim, not yet the real per-tab source of truth (Stage 5
     // migrates this): keep the old single-slot globals pointed at whatever
     // was most recently opened/created, since call sites Stage 5 hasn't
@@ -3844,6 +3882,7 @@ fn do_close_tab(hwnd: HWND) {
         let doc = new_blank_document();
         let label = next_untitled_label();
         open_new_tab(hwnd, Some(doc), None, label);
+        apply_blank_document_direction();
         return;
     }
 
@@ -4706,9 +4745,19 @@ fn save_document_to(hwnd: HWND, path: std::path::PathBuf) {
     let progress_hwnd_raw = dialogs::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
     let hwnd_raw = hwnd.0 as usize;
     let path_for_thread = path.clone();
+    // Preferences > Advanced > "Back up on save": the previous version is
+    // kept beside the file as `<name>.bak` before it is overwritten.
+    let backup = preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.backup_on_save", false));
     std::thread::spawn(move || {
         let result = encode_document_bytes(&doc, format).and_then(|bytes| {
             let byte_count = bytes.len();
+            if backup && path_for_thread.is_file() {
+                let mut bak = path_for_thread.clone().into_os_string();
+                bak.push(".bak");
+                if let Err(e) = std::fs::copy(&path_for_thread, &bak) {
+                    println!("[scanmaster-app] File > Save: backup to {} failed: {e}", std::path::Path::new(&bak).display());
+                }
+            }
             std::fs::write(&path_for_thread, &bytes)
                 .map(|()| byte_count)
                 .map_err(|e| format!("failed to write {}: {e}", path_for_thread.display()))
@@ -7923,7 +7972,7 @@ fn set_heading_level(level: i32) {
 /// booleans are only re-toggled when the saved value differs from the
 /// hardcoded creation-time default - calling a flip function when
 /// nothing needs to change would incorrectly invert it.
-fn apply_saved_view_settings(hwnd: HWND, bridge: &Arc<richedit_bridge::RichEditBridge>) {
+fn apply_saved_view_settings(hwnd: HWND, bridge: Option<&Arc<richedit_bridge::RichEditBridge>>) {
     let Some(db) = preferences_db_for_dialogs() else { return };
 
     if db.get_setting_bool("prefs.show_std_toolbar", true) != STD_TOOLBAR_VISIBLE.with(std::cell::Cell::get) {
@@ -7949,7 +7998,9 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: &Arc<richedit_bridge::RichEditB
     let saved_browse_mode = db.get_setting_bool("prefs.browse_mode", false);
     if saved_browse_mode {
         BROWSE_MODE.with(|c| c.set(true));
-        { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_read_only(true); }
+        // RichEdit only: the Qt editor stays editable and its key filter
+        // blocks typing (see ID_VIEW_BROWSE_MODE).
+        if let Some(bridge) = bridge { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_read_only(true); }
         if let Some(view_menu) = VIEW_MENU.with(|c| *c.borrow()) {
             use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED};
             unsafe { let _ = CheckMenuItem(view_menu, ID_VIEW_BROWSE_MODE as u32, (MF_BYCOMMAND | MF_CHECKED).0); }
@@ -7966,9 +8017,11 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: &Arc<richedit_bridge::RichEditB
     };
     set_page_view_mode(hwnd, saved_mode);
 
+    apply_lines_per_scroll();
+
     let saved_zoom = db.get_setting_int("prefs.zoom", 100).clamp(10, 500);
     ZOOM_NUMERATOR.with(|z| z.set(saved_zoom));
-    { use crate::editor_backend::{EditorBackend, richedit_adapter::RichEditAdapter}; RichEditAdapter(bridge.clone()).set_zoom_percent(saved_zoom); }
+    with_active_editor(|editor| editor.set_zoom_percent(saved_zoom));
 }
 
 /// Adds the `MFT_RADIOCHECK` menu-item type bit to an existing item (by
@@ -8243,6 +8296,40 @@ fn set_page_view_mode(hwnd: HWND, mode: PageViewMode) {
 /// Simplest real behavior consistent with that: toggle between Text Only
 /// and Both, i.e. show-or-hide the image panel without disturbing
 /// whether the editor itself is also visible.
+/// Preferences > Appearance > "Show page sidebar" (the page-image panel,
+/// View > Page Sidebar): applied at once. Showing it from Text Only means
+/// Both, as the menu toggle does; an already visible panel is kept as is.
+/// Preferences > General > "Lines per scroll" for the Qt editors (only
+/// once the user has saved one - until then Windows' own setting applies).
+pub(crate) fn apply_lines_per_scroll() {
+    #[cfg(feature = "qt-editor")]
+    if editor_backend::active_backend_kind() != editor_backend::BackendKind::Qt {
+        return;
+    }
+    #[cfg(feature = "qt-editor")]
+    if let (Some(host), Some(lines)) = (
+        editor_backend::qt_host(),
+        preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.lines_per_scroll")).and_then(|v| v.trim().parse::<i32>().ok()),
+    ) {
+        host.set_wheel_scroll_lines(lines.clamp(1, 100));
+    }
+}
+
+pub(crate) fn apply_status_bar_preference(show: bool) {
+    if show != STATUS_BAR_VISIBLE.with(std::cell::Cell::get) {
+        toggle_checkable_window(ID_VIEW_STATUS_BAR, &STATUSBAR, &STATUS_BAR_VISIBLE, "View > Status Bar", Some("prefs.show_statusbar"));
+    }
+}
+
+pub(crate) fn apply_page_sidebar_preference(show: bool) {
+    let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) else { return };
+    let current = PAGE_VIEW_MODE.with(std::cell::Cell::get);
+    if show == (current != PageViewMode::TextOnly) {
+        return;
+    }
+    set_page_view_mode(hwnd, if show { PageViewMode::Both } else { PageViewMode::TextOnly });
+}
+
 fn toggle_page_sidebar(hwnd: HWND) {
     let next = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
         PageViewMode::TextOnly => PageViewMode::Both,

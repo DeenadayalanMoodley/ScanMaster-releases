@@ -411,14 +411,14 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "&Text", radio_style, x+80, y+120, 60, 20, PREF_ID_TB_TEXT);
     framework::control(hwnd, instance, &button_class, "&Both", radio_style, x+148, y+120, 60, 20, PREF_ID_TB_BOTH);
     framework::control(hwnd, instance, &button_class, "Show &status bar", framework::CHECKBOX_STYLE, x, y+180, 120, 20, PREF_ID_SHOW_STATUSBAR);
-    framework::control(hwnd, instance, &button_class, "Show &sidebar", framework::CHECKBOX_STYLE, x, y+204, 120, 20, PREF_ID_SHOW_SIDEBAR);
+    framework::control(hwnd, instance, &button_class, "Show page image &sidebar", framework::CHECKBOX_STYLE, x, y+204, 220, 20, PREF_ID_SHOW_SIDEBAR);
 
     // ── Languages page ──
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "Languages", 0, x, y, 200, 18, 4707);
     framework::control(hwnd, instance, &static_class, "Document &language:", 0, x, y+30, 120, 18, 4708);
     let doc_lang = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+130, y+28, 150, 200, PREF_ID_DOC_LANG_COMBO);
-    populate_combo(doc_lang, &["en", "fr", "de", "es", "it", "pt-BR", "ru", "ja", "ko", "zh-Hans"]);
+    populate_combo(doc_lang, &["en", "fr", "de", "es", "it", "pt-BR", "nl", "pl", "sv", "tr", "ru", "ar", "he", "fa", "ur", "hi", "ja", "ko", "zh-Hans"]);
     framework::control(hwnd, instance, &static_class, "Document &direction:", 0, x, y+60, 120, 18, 4709);
     let doc_dir = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+130, y+58, 150, 200, PREF_ID_DOC_DIR_COMBO);
     populate_combo(doc_dir, &["LTR (Left-to-Right)", "RTL (Right-to-Left)"]);
@@ -722,7 +722,8 @@ fn load_all_settings(hwnd: HWND) {
     set_check(hwnd, PREF_ID_TB_TEXT, tb == "text");
     set_check(hwnd, PREF_ID_TB_BOTH, tb == "both");
     set_check(hwnd, PREF_ID_SHOW_STATUSBAR, db.get_setting_bool("prefs.show_statusbar", true));
-    set_check(hwnd, PREF_ID_SHOW_SIDEBAR, db.get_setting_bool("prefs.show_sidebar", true));
+    // The page sidebar is the page-image panel, whose state is View > Text Only/Image Only/Both.
+    set_check(hwnd, PREF_ID_SHOW_SIDEBAR, db.get_setting("prefs.page_view_mode").is_some_and(|m| m != "text"));
     // Languages
     set_combo_sel_by_text(hwnd, PREF_ID_DOC_LANG_COMBO, &db.get_setting("prefs.doc_language").unwrap_or_else(|| "en".to_string()));
     set_combo_sel(hwnd, PREF_ID_DOC_DIR_COMBO, if db.get_setting("prefs.doc_direction").as_deref() == Some("rtl") { 1 } else { 0 });
@@ -820,7 +821,8 @@ fn save_all_settings(hwnd: HWND) {
     let tb = if get_check(hwnd, PREF_ID_TB_ICONS) { "icons" } else if get_check(hwnd, PREF_ID_TB_TEXT) { "text" } else { "both" };
     let _ = db.set_setting("prefs.toolbar_style", tb);
     let _ = db.set_setting_bool("prefs.show_statusbar", get_check(hwnd, PREF_ID_SHOW_STATUSBAR));
-    let _ = db.set_setting_bool("prefs.show_sidebar", get_check(hwnd, PREF_ID_SHOW_SIDEBAR));
+    crate::apply_status_bar_preference(get_check(hwnd, PREF_ID_SHOW_STATUSBAR));
+    crate::apply_page_sidebar_preference(get_check(hwnd, PREF_ID_SHOW_SIDEBAR));
     // Languages
     let _ = db.set_setting("prefs.doc_language", &get_combo_text(hwnd, PREF_ID_DOC_LANG_COMBO));
     let _ = db.set_setting("prefs.doc_direction", if get_combo_sel(hwnd, PREF_ID_DOC_DIR_COMBO) == 1 { "rtl" } else { "ltr" });
@@ -909,6 +911,7 @@ fn save_all_settings(hwnd: HWND) {
     crate::reload_autocorrect_settings();
     crate::reload_autosave_settings();
     crate::reload_speech_track_insertion();
+    crate::apply_lines_per_scroll();
 }
 
 unsafe extern "system" fn preferences_wndproc(

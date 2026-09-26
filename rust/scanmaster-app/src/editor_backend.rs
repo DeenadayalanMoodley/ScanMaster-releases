@@ -174,6 +174,7 @@ impl EditorBackend for QtEditorRef {
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { self.0.elements() }
     fn set_spell_marks(&self, ranges: &[(i32, i32)]) -> bool { self.0.set_spell_marks(ranges) }
     fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) { self.0.set_reading_highlights(ranges) }
+    fn set_selection_direction(&self, rtl: bool) { self.0.set_selection_direction(rtl) }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
@@ -448,14 +449,20 @@ pub(crate) fn build_html_chunks<'a>(
                 names.len() - 1
             }))
         }
-        fn block_html(block: &Block, out: &mut String, names: &mut Vec<String>) {
+        fn block_html(block: &Block, page_dir: Option<&str>, out: &mut String, names: &mut Vec<String>) {
             if let (BlockType::Table, Some(rows)) = (&block.block_kind, &block.table_rows) {
                 if !rows.is_empty() { table_html(rows, out); }
                 return;
             }
             let mut inner = String::new();
             if !runs_html(&block.runs, &mut inner) {
-                return; // empty block: no paragraph, same as the RichEdit loader
+                // Empty block: no paragraph, same as the RichEdit loader -
+                // except an empty right-to-left one (a new RTL document),
+                // whose direction the next typed text should get.
+                if block.direction.as_deref().or(page_dir) == Some("rtl") && block.block_kind == BlockType::Paragraph {
+                    out.push_str("<p dir=\"rtl\"></p>");
+                }
+                return;
             }
             let mut decls: Vec<String> = Vec::new();
             if let a @ ("center" | "right" | "justify") = block.alignment.as_str() {
@@ -464,7 +471,12 @@ pub(crate) fn build_html_chunks<'a>(
             if let Some(k) = style_index(block, names) {
                 decls.push(format!("-qt-user-state:{k}"));
             }
-            let align = if decls.is_empty() { String::new() } else { format!(" style=\"{}\"", decls.join(";")) };
+            let mut align = if decls.is_empty() { String::new() } else { format!(" style=\"{}\"", decls.join(";")) };
+            // Right-to-left paragraphs (the block's own direction, else its
+            // page's): Qt reads `dir` into the block's layout direction.
+            if block.direction.as_deref().or(page_dir) == Some("rtl") {
+                align.push_str(" dir=\"rtl\"");
+            }
             match block.block_kind {
                 BlockType::Heading => {
                     let n = block.level.clamp(1, 6);
@@ -531,7 +543,7 @@ pub(crate) fn build_html_chunks<'a>(
                             }
                         }
                     }
-                    _ => block_html(block, &mut html, &mut style_names),
+                    _ => block_html(block, page.direction.as_deref(), &mut html, &mut style_names),
                 }
             }
             set_list(&mut html, &mut open_list, None);
@@ -866,6 +878,10 @@ pub trait EditorBackend {
 
     // Reading highlights `(start, end, 0xRRGGBB)`, drawn only; empty clears.
     fn set_reading_highlights(&self, _ranges: &[(i32, i32, i32)]) {}
+
+    // Right-to-left (or left-to-right) for the paragraphs the selection
+    // touches. Qt only; RichEdit ignores it.
+    fn set_selection_direction(&self, _rtl: bool) {}
     // Set the alt text on the image at `position` (no-op if there is
     // no image there). Returns true if an image was found and updated.
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
@@ -1393,6 +1409,9 @@ impl EditorBackend for QtEditor {
     }
     fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) {
         self.inner.set_highlights(ranges);
+    }
+    fn set_selection_direction(&self, rtl: bool) {
+        self.inner.set_block_direction(rtl);
     }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)

@@ -53,6 +53,10 @@ SMQH_API void          SMQH_CALL smqh_pump_events(void);
 // reader is attached.
 SMQH_API void          SMQH_CALL smqh_shutdown(void);
 
+// Lines the mouse wheel scrolls per notch, for every editor (Preferences >
+// General > Lines per scroll). <= 0 keeps the Windows setting.
+SMQH_API void          SMQH_CALL smqh_set_wheel_scroll_lines(int32_t lines);
+
 // Create a QTextEdit as a child window of `parent_hwnd`.
 // Returns a handle; caller retains ownership until smqh_editor_destroy.
 SMQH_API smqh_editor_t* SMQH_CALL smqh_editor_create(
@@ -87,6 +91,10 @@ SMQH_API void SMQH_CALL smqh_editor_set_marks(
 // Sets the language tag (e.g. "fr-FR") of the paragraphs the selection
 // touches; saved as lang="..." by the structured export. Empty clears it.
 SMQH_API void SMQH_CALL smqh_editor_set_block_language(smqh_editor_t* editor, const wchar_t* tag);
+
+// Text direction of the paragraphs the selection touches: rtl != 0 for
+// right-to-left. Saved as dir="rtl" by the structured export.
+SMQH_API void SMQH_CALL smqh_editor_set_block_direction(smqh_editor_t* editor, int32_t rtl);
 
 // Reading highlights: background colours (0xRRGGBB) over [starts[i], ends[i])
 // (drawn only, below the spelling marks). count 0 clears them.
