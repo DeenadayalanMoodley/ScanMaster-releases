@@ -23,6 +23,7 @@ pub mod clips;
 pub mod comments;
 pub mod describe_image;
 pub mod dictionary;
+pub mod effect_presets_page;
 pub mod find_replace;
 pub mod find_replace_constants;
 pub mod font;

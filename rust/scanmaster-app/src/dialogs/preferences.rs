@@ -184,9 +184,8 @@ pub(crate) const PREF_ID_BACKUP_ON_SAVE: i32 = 4532;
 pub(crate) const PREF_ID_CONFIRM_OVERWRITE: i32 = 4533;
 pub(crate) const PREF_ID_LOG_LEVEL: i32 = 4534;
 
-// Effect Presets page (4540 block)
-pub(crate) const PREF_ID_EFFECT_TYPE: i32 = 4541;
-pub(crate) const PREF_ID_EFFECT_NAME: i32 = 4542;
+// Effect Presets page (4540 block): see `effect_presets_page`.
+const EFFECT_PRESETS_PAGE: usize = 9;
 
 /// Real bug found via a live screenshot of this dialog: every page's
 /// static labels and group-box titles were created with control ID `0`
@@ -230,7 +229,7 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_SPEECH_HL_PARAGRAPH, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
       PREF_ID_SPEECH_TRACK_INSERTION],
     // Effect Presets
-    &[4740, 4741, PREF_ID_EFFECT_TYPE, 4742, PREF_ID_EFFECT_NAME],
+    super::effect_presets_page::PAGE_IDS,
     // Keyboard
     &[4743, 4744, PREF_ID_KB_PROFILE, 4745],
     // Autocorrect
@@ -593,14 +592,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "&Track insertion pointer with speech", framework::CHECKBOX_STYLE, x, y+368, 260, 20, PREF_ID_SPEECH_TRACK_INSERTION);
 
     // ── Effect Presets page ──
-    let y = 24i32;
-    framework::control(hwnd, instance, &static_class, "Effect Presets", 0, x, y, 200, 18, 4740);
-    framework::control(hwnd, instance, &static_class, "Effect &type:", 0, x, y+30, 80, 18, 4741);
-    let eff_type = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+28, 150, 200, PREF_ID_EFFECT_TYPE);
-    populate_combo(eff_type, &["Reverb", "Echo", "Compression", "Chorus", "Distortion", "Flanger", "Gargle", "Equalizer"]);
-    framework::control(hwnd, instance, &static_class, "Preset &name:", 0, x, y+60, 80, 18, 4742);
-    framework::control(hwnd, instance, &combobox_class, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+90, y+58, 150, 200, PREF_ID_EFFECT_NAME);
+    super::effect_presets_page::create(hwnd, instance, x);
 
     // ── Keyboard page ──
     let y = 24i32;
@@ -756,10 +748,14 @@ fn show_page(hwnd: HWND, page_idx: usize) {
             }
         }
     }
+    if page_idx == EFFECT_PRESETS_PAGE {
+        super::effect_presets_page::on_shown(hwnd);
+    }
 }
 
 fn load_all_settings(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    super::effect_presets_page::load(hwnd);
     // General
     set_text(hwnd, PREF_ID_ZOOM_BOX, &db.get_setting_int("prefs.zoom", 100).to_string());
     set_text(hwnd, PREF_ID_LINES_BOX, &db.get_setting_int("prefs.lines_per_scroll", 3).to_string());
@@ -1018,6 +1014,9 @@ unsafe extern "system" fn preferences_wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if super::effect_presets_page::on_command(hwnd, id, code) {
+                return LRESULT(0);
+            }
             match id {
                 PREF_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 PREF_ID_OK_BTN => { save_all_settings(hwnd); framework::hide_dialog(hwnd); }
