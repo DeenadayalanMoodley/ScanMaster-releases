@@ -5912,12 +5912,15 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
             "{name} not installed or has no voice here, so SAPI 5 is reading instead. Install it from Tools, Plugin Manager."
         ));
     }
+    // The reading rate lives on this (UI) thread; the reading thread used
+    // to read its own always-default copy, so neural voices ignored it.
+    let rate = speech_manager::SPEECH_RATE.with(|c| c.get());
     if engine != "sapi5" && speech_manager::engine_is_ready(&engine) {
         SPEECH_READING.with(|c| c.set(true));
         let cancel = install_speech_cancel_flag();
         let output = speech_manager::live_speech_output();
         std::thread::spawn(move || {
-            speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel, output);
+            speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel, output, rate);
         });
         return;
     }
@@ -5965,8 +5968,12 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
             });
         }
         None => {
+            // Rendered ahead and played back to back with exactly the
+            // configured pauses (see speak_multi_engine_with_tracking).
+            let _ = voice;
+            let output = speech_manager::live_speech_output();
             std::thread::spawn(move || {
-                speech_manager::speak_with_tracking(voice, text, base_offset, hwnd_raw, cancel);
+                speech_manager::speak_multi_engine_with_tracking("sapi5".to_string(), text, base_offset, hwnd_raw, cancel, output, rate);
             });
         }
     }

@@ -152,39 +152,139 @@ fn speak_chunked_with_pauses(
     pause_sentence_ms: i32,
     pause_paragraph_ms: i32,
 ) -> bool {
-    if pause_sentence_ms == 0 && pause_paragraph_ms == 0 {
-        // Real bug fixed (user-reported: Read All / Read from Cursor silent
-        // on a 784-page EPUB with the Andrew natural voice, fine on a short
-        // document): the whole document went to SAPI in ONE Speak call, and
-        // a voice adapter can sit silent on megabytes of input. The text is
-        // now handed over in the pieces chosen in Speech Settings > Chunk
-        // granularity (sentence, line, paragraph, page...), and any piece
-        // still very large is split at sentences so reading starts at once.
-        mark_read_step("speech thread started");
-        let granularity = chunk_granularity();
-        let chunks = synthesis_chunks(text, &granularity);
-        mark_read_step("text split");
-        println!(
-            "[scanmaster-app] Speech: SAPI reading in {} {granularity} chunk(s), first {} characters",
-            chunks.len(),
-            chunks.first().map_or(0, |(s, e)| e - s)
-        );
-        for (start, end) in chunks {
+    // The text goes to SAPI in the pieces chosen in Speech Settings > Chunk
+    // granularity (a big book in ONE Speak call used to stay silent for
+    // seconds), queued a few ahead so the voice goes straight from one to
+    // the next, with exactly the Preferences > Speech pauses between them:
+    // "Pause after sentence" after a piece ending a sentence, "Pause after
+    // paragraph" at a paragraph end, and nothing else (speaking one piece
+    // at a time used to add the voice's start-up delay at every boundary).
+    // Sentence pauses need sentence-sized pieces, so a sentence pause
+    // makes the pieces sentences.
+    mark_read_step("speech thread started");
+    let granularity = if pause_sentence_ms > 0 { "sentence".to_string() } else { chunk_granularity() };
+    let chunks = synthesis_chunks(text, &granularity);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let pauses: Vec<i32> = chunks.iter().map(|&(s, e)| pause_after_chunk(&units, s, e, pause_sentence_ms, pause_paragraph_ms)).collect();
+    mark_read_step("text split");
+    println!(
+        "[scanmaster-app] Speech: SAPI reading in {} {granularity} chunk(s), first {} characters, pauses {pause_sentence_ms}/{pause_paragraph_ms} ms",
+        chunks.len(),
+        chunks.first().map_or(0, |(s, e)| e - s)
+    );
+    speak_queued(voice, text, &chunks, &pauses, base_offset, hwnd_raw, cancel)
+}
+
+/// The pause (ms) after the text chunk `start..end` of `units`: the
+/// paragraph pause when a paragraph ends there (a line break or the end of
+/// the text follows), else the sentence pause when it ends a sentence.
+fn pause_after_chunk(units: &[u16], start: i32, end: i32, pause_sentence_ms: i32, pause_paragraph_ms: i32) -> i32 {
+    let is_break = |u: u16| u == 0x0D || u == 0x0A || u == 0x2029 || u == 0x0C || u == 0x0B;
+    let is_blank = |u: u16| u == b' ' as u16 || u == b'\t' as u16 || u == 0xA0;
+    let (start, end) = (start.max(0) as usize, (end.max(0) as usize).min(units.len()));
+    // Paragraph end: a break inside the chunk's trailing whitespace, or right after it.
+    let mut k = end;
+    let mut paragraph = false;
+    while k > start && (is_blank(units[k - 1]) || is_break(units[k - 1])) {
+        paragraph |= is_break(units[k - 1]);
+        k -= 1;
+    }
+    let mut j = end;
+    while j < units.len() && is_blank(units[j]) {
+        j += 1;
+    }
+    paragraph |= j >= units.len() || is_break(units[j]);
+    // Sentence end: . ! ? (or an ellipsis) before any closing quotes/brackets.
+    let mut t = k;
+    while t > start && matches!(units[t - 1], 0x22 | 0x27 | 0x29 | 0x5D | 0x2019 | 0x201D | 0xBB) {
+        t -= 1;
+    }
+    let sentence = t > start && matches!(units[t - 1], 0x2E | 0x21 | 0x3F | 0x2026);
+    if paragraph {
+        pause_paragraph_ms.max(if sentence { pause_sentence_ms } else { 0 })
+    } else if sentence {
+        pause_sentence_ms
+    } else {
+        0
+    }
+}
+
+/// Speaks `chunks` of `text` through SAPI's queue, a few ahead of the one
+/// playing, with `pauses[i]` ms of silence after chunk i; reports the
+/// reading position (per word) to the editor. Returns `true` if cancelled.
+fn speak_queued(
+    voice: &Sapi5Voice,
+    text: &str,
+    chunks: &[(i32, i32)],
+    pauses: &[i32],
+    base_offset: i32,
+    hwnd_raw: usize,
+    cancel: &AtomicBool,
+) -> bool {
+    const AHEAD: usize = 3;
+    let mut next = 0usize;
+    // (stream number, document offset of that chunk) for queued text.
+    let mut queued: std::collections::VecDeque<(u32, i32)> = std::collections::VecDeque::new();
+    let mut last_reported = -1;
+    let mut logged_start = false;
+    let mut quiet_since: Option<std::time::Instant> = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            escalating_stop(voice, hwnd_raw);
+            return true;
+        }
+        let status = match voice.get_status() {
+            Ok(s) => s,
+            Err(e) => {
+                scanmaster_core::logging::log_error("Speech", &format!("get_status failed: {e:?}"));
+                return false;
+            }
+        };
+        while queued.front().is_some_and(|(n, _)| *n < status.current_stream) {
+            queued.pop_front();
+        }
+        while next < chunks.len() && queued.len() < AHEAD {
+            let (start, end) = chunks[next];
             let chunk = utf16_slice(text, start, end);
-            if speak_one_segment(voice, &chunk, base_offset + start, hwnd_raw, cancel) {
-                return true;
+            if !chunk.trim().is_empty() {
+                match voice.speak_queued_text(&chunk) {
+                    Ok(stream) => queued.push_back((stream, base_offset + start)),
+                    Err(e) => scanmaster_core::logging::log_error("Speech", &format!("queueing text failed: {e:?}")),
+                }
+            }
+            if pauses[next] > 0 {
+                let _ = voice.speak_queued_silence(pauses[next]);
+            }
+            next += 1;
+        }
+        if status.is_speaking {
+            if !logged_start {
+                mark_read_step("SAPI started speaking");
+                logged_start = true;
+            }
+            quiet_since = None;
+            if let Some(&(_, chunk_offset)) = queued.iter().find(|(n, _)| *n == status.current_stream) {
+                let pos = chunk_offset + status.word_char_pos as i32;
+                if pos != last_reported {
+                    crate::post_speech_caret_update(hwnd_raw, pos);
+                    last_reported = pos;
+                }
+            }
+        } else if SPEECH_PAUSED.load(Ordering::Relaxed) {
+            quiet_since = None; // paused, not finished
+        } else if next >= chunks.len() && status.all_done && queued.back().is_none_or(|(n, _)| *n <= status.current_stream) {
+            return false; // everything spoken
+        } else {
+            // Not speaking yet (an online voice can take seconds to start)
+            // or between items; give up only after a long silence.
+            let since = *quiet_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() > Duration::from_secs(20) {
+                scanmaster_core::logging::log_warn("Speech", "SAPI stayed silent for 20 s; reading stopped");
+                return false;
             }
         }
-        return false;
+        pump_messages_for(Duration::from_millis(50));
     }
-    for (start, end, ends_paragraph) in split_into_pause_chunks(text) {
-        let chunk = utf16_slice(text, start, end);
-        let cancelled = speak_one_segment(voice, &chunk, base_offset + start, hwnd_raw, cancel);
-        if cancelled { return true; }
-        let pause_ms = if ends_paragraph { pause_paragraph_ms } else { pause_sentence_ms };
-        if pause_ms > 0 && cancellable_sleep(pause_ms, cancel) { return true; }
-    }
-    false
 }
 
 /// One utterance's worth of the real `speak_async` + `GetStatus`-poll +
@@ -627,156 +727,259 @@ pub(crate) fn speak_multi_engine_with_tracking(
     hwnd_raw: usize,
     cancel: Arc<AtomicBool>,
     output: crate::wasapi_output::WasapiOutput,
+    rate: i32,
 ) {
-    // Real bug fixed here (found while fixing the pause bug below): this
-    // function makes WASAPI COM calls (`WasapiOutput`/`WasapiSession`, both
-    // `CoCreateInstance`-based) on whatever thread `start_tracked_speech`
-    // spawned it on, with no COM apartment ever initialized - previously
-    // masked because each chunk's COM objects were both created AND
-    // released within one `play_wav_bytes_cancellable` call; once a
-    // `WasapiSession` below lives across the whole read instead, this
-    // becomes load-bearing.
-    //
-    // Real regression found and fixed here (user-reported, live: "Play/
-    // Pause is now nonresponsive" - reproduced as the WinRT engine's Read
-    // All hanging forever with no error, confirmed via real timestamped
-    // diagnostics that `winrt_tts::synthesize_to_wav_blocking` never
-    // returned): the first version of this fix initialized COM as
-    // `COINIT_APARTMENTTHREADED` (STA), copying `speak_with_tracking`'s own
-    // pattern verbatim - correct for SAPI5 (a real STA COM object) but
-    // wrong here, since this function's WinRT branch (`winrt_tts::
-    // synthesize_to_wav_blocking`) blocks synchronously on a
-    // `tokio::runtime::Builder::new_current_thread()` `block_on` waiting
-    // for a WinRT projected async operation to complete - and on an STA
-    // thread, that completion can be marshaled back only via that same
-    // thread's own message queue, which nothing is pumping while it's
-    // parked inside `block_on`. Classic COM deadlock: STA + a blocking
-    // wait with no message loop = the callback that would end the wait
-    // can never be delivered. `COINIT_MULTITHREADED` (MTA) doesn't have
-    // this requirement - confirmed live: the exact same call that hung
-    // indefinitely under STA returned in ~50ms under MTA, and Pause/Resume
-    // (verified via a real multi-paragraph read, pausing mid-document and
-    // resuming) works correctly once the engine can actually make
-    // progress at all. WASAPI and the ONNX-based neural engines have no
-    // apartment-model requirement of their own, so MTA is safe for every
-    // branch this function has, not just WinRT.
+    // The reading pipeline for every engine (SAPI 5 included): a helper
+    // thread renders the chunks (Speech Settings > Chunk granularity) a
+    // couple ahead, with the silence engines put around each utterance
+    // trimmed; this thread plays them back to back through one audio stream
+    // with exactly the Preferences > Speech pauses between them, on the
+    // chosen output device with the profile's pan/effects, and follows the
+    // words being heard. Speaking one piece at a time used to add each
+    // engine's start-up delay and lead/tail silence at every boundary
+    // (user report: "the chunking adds extra pauses").
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
+    let (pause_sentence, pause_paragraph) = read_pause_prefs();
+    let granularity = if pause_sentence > 0 { "sentence".to_string() } else { chunk_granularity() };
+    let chunks = synthesis_chunks(&text, &granularity);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let pauses: Vec<i32> = chunks.iter().map(|&(s, e)| pause_after_chunk(&units, s, e, pause_sentence, pause_paragraph)).collect();
+    println!(
+        "[scanmaster-app] Speech: {engine} reading in {} {granularity} chunk(s), pauses {pause_sentence}/{pause_paragraph} ms",
+        chunks.len()
+    );
+    mark_read_step("text split");
 
-    let rate = SPEECH_RATE.with(|c| c.get());
-    let voice_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice"));
-    let (_pause_sentence, pause_paragraph) = read_pause_prefs();
-    let home_dir = crate::app_paths_for_dialogs()
-        .map(|p| p.home_directory.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<RenderedChunk, String>>(2);
+    let producer_cancel = cancel.clone();
+    let producer_text = text.clone();
+    let producer_engine = engine.clone();
+    let producer = std::thread::spawn(move || {
+        render_chunks(&producer_engine, &producer_text, &chunks, &pauses, rate, &producer_cancel, &tx);
+    });
 
-    // Real bug fixed here (user-reported: long unnatural pauses between
-    // Kokoro/Supertonic chunks): `loaded_neural`/`wasapi_session` are now
-    // created ONCE for the whole read session and reused across every
-    // paragraph, instead of `NeuralEngine::synthesize` reloading the ONNX
-    // model(s) from disk and `play_wav_bytes_cancellable` reopening the
-    // WASAPI device on every single chunk - see `LoadedNeural`'s and
-    // `WasapiSession`'s own doc comments for the full story. `engine`/
-    // `voice_id` are resolved once above and never re-read inside the loop,
-    // so there's no mid-session engine/voice change to react to here.
-    let mut loaded_neural: Option<LoadedNeural> = None;
-    let mut wasapi_session: Option<crate::wasapi_output::WasapiSession> = None;
-
-    for (start, end) in split_for_synthesis(&text, &chunk_granularity()) {
-        if cancel.load(Ordering::Relaxed) { break; }
-        // Coarse pause: hold here between paragraphs while paused, same
-        // `SPEECH_PAUSED` flag the SAPI5 path uses.
-        while SPEECH_PAUSED.load(Ordering::Relaxed) {
-            if cancel.load(Ordering::Relaxed) {
-                if let Some(session) = wasapi_session.take() {
-                    let _ = session.close(&cancel);
-                }
-                crate::post_speech_done(hwnd_raw);
-                unsafe { windows::Win32::System::Com::CoUninitialize() };
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+    let mut session: Option<crate::wasapi_output::WasapiSession> = None;
+    let mut any_played = false;
+    let mut failed_first: Option<String> = None;
+    for item in rx.iter() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
         }
-        let chunk = utf16_slice(&text, start, end);
-        if chunk.trim().is_empty() { continue; }
+        let chunk = match item {
+            Ok(c) => c,
+            Err(e) => {
+                scanmaster_core::logging::log_error("Speech", &format!("{engine}: {e}"));
+                if !any_played {
+                    failed_first = Some(e);
+                }
+                break;
+            }
+        };
+        if session.is_none() {
+            match crate::wasapi_output::WasapiSession::open(&output) {
+                Ok(s) => session = Some(s),
+                Err(e) => {
+                    scanmaster_core::logging::log_error("Speech", &format!("audio output could not be opened: {e}"));
+                    failed_first = Some(format!("audio output: {e}"));
+                    break;
+                }
+            }
+        }
+        let player = session.as_ref().unwrap();
+        if !any_played {
+            mark_read_step("first audio queued");
+            any_played = true;
+        }
+        let chunk_offset = base_offset + chunk.start;
+        crate::post_speech_caret_update(hwnd_raw, chunk_offset);
+        let mut last_word = usize::MAX;
+        let words = &chunk.words;
+        let mut on_progress = |played: usize| {
+            // The last word that has started playing.
+            let idx = words.partition_point(|&(sample, _)| sample <= played);
+            if idx > 0 && idx - 1 != last_word {
+                last_word = idx - 1;
+                crate::post_speech_caret_update(hwnd_raw, chunk_offset + words[idx - 1].1 as i32);
+            }
+        };
+        match player.play_chunk_tracked(&chunk.pcm, chunk.rate, &cancel, &SPEECH_PAUSED, &mut on_progress) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(e) => {
+                scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
+                break;
+            }
+        }
+        if chunk.pause_ms > 0 {
+            let silence = vec![0.0f32; (chunk.rate as usize * chunk.pause_ms as usize) / 1000];
+            if let Ok(true) = player.play_chunk_tracked(&silence, chunk.rate, &cancel, &SPEECH_PAUSED, &mut |_| {}) {
+                break;
+            }
+        }
+    }
+    drop(rx); // lets the renderer stop if it is still working
+    if let Some(s) = session {
+        let _ = s.close(&cancel);
+    }
+    let _ = producer.join();
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
 
-        match engine.as_str() {
-            "winrt" => {
-                let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                let wav_bytes = crate::winrt_tts::synthesize_to_wav_blocking(&chunk, voice_id.as_deref(), speaking_rate)
-                    .map_err(|e| format!("{e:?}"));
-                match wav_bytes {
-                    Ok(bytes) => {
-                        if let Err(e) = play_wav_bytes_cancellable(&bytes, &cancel, &output) {
-                            scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
+    // A SAPI voice that can't render into memory still reads the old way.
+    if engine == "sapi5" && failed_first.is_some() && !cancel.load(Ordering::Relaxed) {
+        scanmaster_core::logging::log_warn("Speech", "SAPI rendering failed; reading directly with the voice");
+        if let Ok(voice) = Sapi5Voice::new() {
+            if let Some(id) = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")).filter(|v| !v.is_empty()) {
+                let _ = voice.set_voice_by_id(&id);
+            }
+            let _ = voice.set_rate(rate);
+            let _ = voice.set_output_device(crate::active_speech_output_device().as_deref());
+            speak_with_tracking(voice, text, base_offset, hwnd_raw, cancel);
+            return;
+        }
+    }
+    crate::post_speech_done(hwnd_raw);
+}
+
+/// One rendered chunk, ready to play.
+struct RenderedChunk {
+    /// UTF-16 offset of the chunk in the text being read.
+    start: i32,
+    pcm: Vec<f32>,
+    rate: u32,
+    /// (sample index, UTF-16 offset within the chunk) per word, if known.
+    words: Vec<(usize, u32)>,
+    pause_ms: i32,
+}
+
+/// Renders `chunks` of `text` with `engine`, in order, into `tx` (which
+/// holds only a couple, so rendering stays just ahead of playback).
+fn render_chunks(
+    engine: &str,
+    text: &str,
+    chunks: &[(i32, i32)],
+    pauses: &[i32],
+    rate: i32,
+    cancel: &AtomicBool,
+    tx: &std::sync::mpsc::SyncSender<Result<RenderedChunk, String>>,
+) {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+    let voice_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")).filter(|v| !v.is_empty());
+    let home_dir = crate::app_paths_for_dialogs().map(|p| p.home_directory.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut sapi: Option<crate::sapi5::SapiRenderer> = None;
+    let mut neural: Option<LoadedNeural> = None;
+    let mut pending_pause = 0i32;
+    for (i, &(start, end)) in chunks.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let piece = utf16_slice(text, start, end);
+        if piece.trim().is_empty() {
+            pending_pause = pending_pause.max(pauses[i]);
+            continue;
+        }
+        let rendered: Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> = match engine {
+            "sapi5" | "" => {
+                if sapi.is_none() {
+                    match crate::sapi5::SapiRenderer::new(voice_id.as_deref(), rate) {
+                        Ok(r) => sapi = Some(r),
+                        Err(e) => {
+                            let _ = tx.send(Err(format!("SAPI voice could not be prepared: {e}")));
                             break;
                         }
                     }
-                    Err(e) => {
-                        scanmaster_core::logging::log_error("Speech", &format!("{engine} synthesis failed: {e}"));
-                        break;
-                    }
                 }
+                sapi.as_ref().unwrap().render(&piece).map(|(pcm, words)| (pcm, crate::sapi5::SAPI_RENDER_RATE, words)).map_err(|e| format!("SAPI rendering failed: {e}"))
+            }
+            "winrt" => {
+                let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
+                crate::winrt_tts::synthesize_to_wav_blocking(&piece, voice_id.as_deref(), speaking_rate)
+                    .map_err(|e| format!("WinRT synthesis failed: {e:?}"))
+                    .and_then(|wav| decode_wav_mono(&wav))
+                    .map(|(pcm, r)| (pcm, r, Vec::new()))
             }
             "piper" | "kokoro" | "supertonic" => {
-                if loaded_neural.is_none() {
-                    let neural_kind = match engine.as_str() {
+                if neural.is_none() {
+                    let kind = match engine {
                         "piper" => NeuralEngine::Piper,
                         "kokoro" => NeuralEngine::Kokoro,
                         _ => NeuralEngine::Supertonic,
                     };
-                    match LoadedNeural::load(neural_kind, &home_dir, voice_id.as_deref()) {
-                        Ok(l) => loaded_neural = Some(l),
+                    match LoadedNeural::load(kind, &home_dir, voice_id.as_deref()) {
+                        Ok(l) => neural = Some(l),
                         Err(e) => {
-                            scanmaster_core::logging::log_error("Speech", &format!("{engine} load failed: {e}"));
+                            let _ = tx.send(Err(format!("{engine} could not be loaded: {e}")));
                             break;
                         }
                     }
                 }
-                let synth_result = loaded_neural.as_mut().unwrap().synthesize(&chunk, rate);
-                match synth_result {
-                    Ok((pcm, sample_rate)) => {
-                        if wasapi_session.is_none() {
-                            match crate::wasapi_output::WasapiSession::open(&output) {
-                                Ok(s) => wasapi_session = Some(s),
-                                Err(e) => {
-                                    scanmaster_core::logging::log_error("Speech", &format!("WASAPI session open failed: {e}"));
-                                    break;
-                                }
-                            }
-                        }
-                        match wasapi_session.as_ref().unwrap().play_chunk_cancellable(&pcm, sample_rate, &cancel) {
-                            Ok(cancelled) => {
-                                if cancelled { break; }
-                            }
-                            Err(e) => {
-                                scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
-                                break;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        scanmaster_core::logging::log_error("Speech", &format!("{engine} synthesis failed: {e}"));
-                        break;
-                    }
-                }
+                neural.as_mut().unwrap().synthesize(&piece, rate).map(|(pcm, r)| (pcm, r, Vec::new()))
             }
-            other => {
-                scanmaster_core::logging::log_error("Speech", &format!("unknown speech engine {other:?}"));
+            other => Err(format!("unknown speech engine {other:?}")),
+        };
+        let (pcm, sample_rate, words) = match rendered {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(Err(e));
                 break;
             }
+        };
+        let (pcm, words) = trim_silence(pcm, sample_rate, words);
+        let chunk = RenderedChunk { start, pcm, rate: sample_rate, words, pause_ms: pauses[i].max(pending_pause) };
+        pending_pause = 0;
+        if tx.send(Ok(chunk)).is_err() {
+            break; // playback stopped
         }
-
-        if cancel.load(Ordering::Relaxed) { break; }
-        crate::post_speech_caret_update(hwnd_raw, base_offset + end);
-        if pause_paragraph > 0 && cancellable_sleep(pause_paragraph, &cancel) { break; }
     }
-    if let Some(session) = wasapi_session {
-        let _ = session.close(&cancel);
-    }
-    crate::post_speech_done(hwnd_raw);
     unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
+/// Drops the silence an engine puts before and after an utterance (keeping
+/// a short natural edge), shifting word positions to match.
+fn trim_silence(pcm: Vec<f32>, rate: u32, words: Vec<(usize, u32)>) -> (Vec<f32>, Vec<(usize, u32)>) {
+    const THRESHOLD: f32 = 0.004;
+    let Some(first) = pcm.iter().position(|s| s.abs() > THRESHOLD) else { return (pcm, words) };
+    let last = pcm.iter().rposition(|s| s.abs() > THRESHOLD).unwrap_or(pcm.len() - 1);
+    let keep_lead = rate as usize / 50; // 20 ms
+    let keep_tail = rate as usize / 10; // 100 ms
+    let start = first.saturating_sub(keep_lead);
+    let end = (last + keep_tail).min(pcm.len());
+    let words = words.into_iter().map(|(sample, pos)| (sample.saturating_sub(start), pos)).collect();
+    (pcm[start..end].to_vec(), words)
+}
+
+/// Mono f32 samples and sample rate from 16-bit PCM WAV bytes (channels
+/// averaged).
+fn decode_wav_mono(wav: &[u8]) -> Result<(Vec<f32>, u32), String> {
+    if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Err("not a WAV file".into());
+    }
+    let (mut rate, mut channels, mut bits) = (24000u32, 1usize, 16u16);
+    let mut pos = 12;
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let size = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        let body = &wav[(pos + 8).min(wav.len())..(pos + 8 + size).min(wav.len())];
+        if id == b"fmt " && body.len() >= 16 {
+            channels = u16::from_le_bytes([body[2], body[3]]).max(1) as usize;
+            rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+            bits = u16::from_le_bytes([body[14], body[15]]);
+        } else if id == b"data" {
+            if bits != 16 {
+                return Err(format!("unsupported WAV sample size {bits}"));
+            }
+            let frames = body.chunks_exact(2 * channels).map(|f| {
+                let sum: f32 = f.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).sum();
+                sum / channels as f32
+            });
+            return Ok((frames.collect(), rate));
+        }
+        pos += 8 + size + (size % 2);
+    }
+    Err("WAV has no data".into())
 }
 
 /// Coalesces `split_into_pause_chunks`'s sentence-level chunks back into
@@ -2090,6 +2293,25 @@ mod voice_discovery_tests {
         }
         assert!(chunks.iter().all(|(s, e)| e - s <= 2000 + 800), "chunks stay bounded");
         assert_eq!(reading_chunks("Short."), vec![(0, 6)]);
+    }
+
+    #[test]
+    fn pauses_follow_sentence_and_paragraph_ends() {
+        let text = "One two. Three \u{201C}four!\u{201D}\rHeading\rlast words";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let at = |s: &str| text.encode_utf16().count() as i32 - text[text.find(s).unwrap()..].encode_utf16().count() as i32;
+        let end_of = |s: &str| at(s) + s.encode_utf16().count() as i32;
+        // "One two." ends a sentence mid-paragraph -> sentence pause
+        assert_eq!(pause_after_chunk(&units, 0, end_of("One two."), 300, 900), 300);
+        // quoted sentence at a paragraph end -> the longer paragraph pause
+        assert_eq!(pause_after_chunk(&units, at("Three"), end_of("\u{201D}"), 300, 900), 900);
+        // heading without punctuation at a paragraph end -> paragraph pause
+        assert_eq!(pause_after_chunk(&units, at("Heading"), end_of("Heading"), 300, 900), 900);
+        // mid-sentence piece -> no pause; end of text counts as a paragraph end
+        assert_eq!(pause_after_chunk(&units, at("One"), end_of("One"), 300, 900), 0);
+        assert_eq!(pause_after_chunk(&units, at("last"), units.len() as i32, 300, 900), 900);
+        // no pauses configured -> none added
+        assert_eq!(pause_after_chunk(&units, 0, end_of("One two."), 0, 0), 0);
     }
 
     #[test]

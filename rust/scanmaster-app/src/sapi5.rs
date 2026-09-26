@@ -35,6 +35,10 @@ pub struct VoiceStatus {
     pub is_speaking: bool,
     pub word_char_pos: u32,
     pub word_char_len: u32,
+    /// Number of the queued item being spoken (see `speak_queued_text`).
+    pub current_stream: u32,
+    /// Everything queued has been spoken.
+    pub all_done: bool,
 }
 
 /// Mirrors `ScanMaster.Core.Speech.VoiceInfo` - `Engine` is always
@@ -222,6 +226,26 @@ impl Sapi5Voice {
         unsafe { self.voice.Speak(&text, SPF_ASYNC.0 as u32, None) }.map(|_| ())
     }
 
+    /// Queues `text` (plain text, never read as SAPI XML) after whatever is
+    /// already queued, returning its stream number - `get_status().
+    /// current_stream` says which queued item is being spoken.
+    pub fn speak_queued_text(&self, text: &str) -> Result<u32> {
+        const SPF_IS_NOT_XML: u32 = 0x10;
+        let text = windows::core::HSTRING::from(text);
+        let mut stream = 0u32;
+        unsafe { self.voice.Speak(&text, SPF_ASYNC.0 as u32 | SPF_IS_NOT_XML, Some(&mut stream)) }?;
+        Ok(stream)
+    }
+
+    /// Queues `ms` milliseconds of silence.
+    pub fn speak_queued_silence(&self, ms: i32) -> Result<u32> {
+        const SPF_IS_XML: u32 = 0x08;
+        let xml = windows::core::HSTRING::from(format!("<silence msec=\"{}\"/>", ms.max(0)));
+        let mut stream = 0u32;
+        unsafe { self.voice.Speak(&xml, SPF_ASYNC.0 as u32 | SPF_IS_XML, Some(&mut stream)) }?;
+        Ok(stream)
+    }
+
     /// Blocks until the current async utterance finishes, or `timeout_ms`
     /// elapses (0 = wait forever) - direct `ISpVoice::WaitUntilDone` call.
     pub fn wait_until_done(&self, timeout_ms: u32) -> Result<()> {
@@ -270,6 +294,8 @@ impl Sapi5Voice {
         unsafe { self.voice.GetStatus(&mut status, &mut bookmark)? };
         Ok(VoiceStatus {
             is_speaking: status.dwRunningState == SPRS_IS_SPEAKING.0 as u32,
+            current_stream: status.ulCurrentStream,
+            all_done: status.dwRunningState & 1 != 0, // SPRS_DONE
             word_char_pos: status.ulInputWordPos,
             word_char_len: status.ulInputWordLen,
         })
@@ -334,6 +360,109 @@ mod device_tests {
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         for d in crate::wasapi_output::enumerate_devices().unwrap() {
             println!("{} -> waveOut {:?} id={}", d.name, super::waveout_index_for_endpoint(&d.id), d.id);
+        }
+    }
+}
+
+/// Renders text with a SAPI voice into memory instead of the speakers, so
+/// ScanMaster can play the audio itself (back to back, exact pauses, output
+/// device, effects) and prepare the next piece while one plays. One voice
+/// is kept for all pieces.
+pub struct SapiRenderer {
+    voice: ISpVoice,
+}
+
+/// Sample rate of `SapiRenderer` output (mono, 16-bit, then f32).
+pub const SAPI_RENDER_RATE: u32 = 22050;
+
+impl SapiRenderer {
+    pub fn new(voice_id: Option<&str>, rate: i32) -> Result<Self> {
+        let voice: ISpVoice = unsafe { CoCreateInstance(&SpVoice, None, CLSCTX_ALL)? };
+        unsafe {
+            voice.SetRate(rate.clamp(-10, 10))?;
+            voice.SetVolume(100)?;
+            if let Some(id) = voice_id.filter(|i| !i.is_empty()) {
+                let _ = set_voice_by_id_raw(&voice, id);
+            }
+            // Word-boundary events (SPFEI: the event bit plus the two
+            // reserved bits SAPI requires).
+            const WORD_BOUNDARY: u64 = 1 << 5;
+            let interest = WORD_BOUNDARY | (1u64 << 30) | (1u64 << 33);
+            voice.SetInterest(interest, interest)?;
+        }
+        Ok(Self { voice })
+    }
+
+    /// Mono samples at `SAPI_RENDER_RATE` and, per word, (sample index,
+    /// UTF-16 character position in `text`).
+    pub fn render(&self, text: &str) -> Result<(Vec<f32>, Vec<(usize, u32)>)> {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::Media::Audio::WAVEFORMATEX;
+        use windows::Win32::Media::Speech::{ISpEventSource, ISpStream, SpStream, SPEVENT};
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+        use windows::core::Interface;
+        const SPDFID_WAVE_FORMAT_EX: windows::core::GUID = windows::core::GUID::from_u128(0xC31ADBAE_527F_4ff5_A230_F62BB61FF70C);
+        const SPF_IS_NOT_XML: u32 = 0x10;
+        unsafe {
+            let base = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+            let format = WAVEFORMATEX {
+                wFormatTag: 1,
+                nChannels: 1,
+                nSamplesPerSec: SAPI_RENDER_RATE,
+                nAvgBytesPerSec: SAPI_RENDER_RATE * 2,
+                nBlockAlign: 2,
+                wBitsPerSample: 16,
+                cbSize: 0,
+            };
+            let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL)?;
+            stream.SetBaseStream(&base, &SPDFID_WAVE_FORMAT_EX, &format)?;
+            self.voice.SetOutput(&stream, false)?;
+            let text_w = windows::core::HSTRING::from(text);
+            self.voice.Speak(&text_w, SPF_DEFAULT.0 as u32 | SPF_IS_NOT_XML, None)?;
+
+            let mut words = Vec::new();
+            let source: ISpEventSource = self.voice.cast()?;
+            loop {
+                let mut events = [SPEVENT::default(); 64];
+                let mut fetched = 0u32;
+                if source.GetEvents(events.len() as u32, events.as_mut_ptr(), &mut fetched).is_err() || fetched == 0 {
+                    break;
+                }
+                for e in &events[..fetched as usize] {
+                    if e._bitfield & 0xFFFF == 5 {
+                        words.push(((e.ullAudioStreamOffset / 2) as usize, e.lParam.0 as u32));
+                    }
+                }
+            }
+
+            let mut stat = STATSTG::default();
+            base.Stat(&mut stat, STATFLAG_NONAME)?;
+            base.Seek(0, STREAM_SEEK_SET, None)?;
+            let mut bytes = vec![0u8; stat.cbSize as usize];
+            let mut read = 0u32;
+            let _ = base.Read(bytes.as_mut_ptr() as *mut _, bytes.len() as u32, Some(&mut read));
+            bytes.truncate(read as usize);
+            let samples = bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+            Ok((samples, words))
+        }
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    /// `cargo test --release live_sapi_render -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_sapi_render() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        for id in [None, Some(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\Edge-en-US-AndrewNeural")] {
+            let r = super::SapiRenderer::new(id, 0).unwrap();
+            let t = std::time::Instant::now();
+            let (pcm, words) = r.render("Hello world. This is a second sentence.").unwrap();
+            let lead = pcm.iter().position(|s| s.abs() > 0.01).unwrap_or(0);
+            let tail = pcm.len() - pcm.iter().rposition(|s| s.abs() > 0.01).unwrap_or(0);
+            println!("{:?}: {} samples ({:.2}s) in {:?}, lead {:.2}s tail {:.2}s, words {:?}", id.map(|i| &i[i.len()-20..]), pcm.len(), pcm.len() as f32 / 22050.0, t.elapsed(), lead as f32/22050.0, tail as f32/22050.0, words);
         }
     }
 }

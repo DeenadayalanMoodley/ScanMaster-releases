@@ -326,6 +326,80 @@ impl WasapiSession {
         }
     }
 
+    /// Like `play_chunk_cancellable`, but waits until the chunk has nearly
+    /// finished playing (so the next one follows with no gap as long as it
+    /// is ready), calls `on_progress(input samples played)` as it goes (for
+    /// word tracking), and while `paused` is set halts the stream in place.
+    /// Returns `Ok(true)` if cancelled.
+    pub fn play_chunk_tracked(
+        &self,
+        samples: &[f32],
+        input_sample_rate: u32,
+        cancel: &std::sync::atomic::AtomicBool,
+        paused: &std::sync::atomic::AtomicBool,
+        on_progress: &mut dyn FnMut(usize),
+    ) -> WinResult<bool> {
+        use std::sync::atomic::Ordering::Relaxed;
+        unsafe {
+            let mut mono = samples.to_vec();
+            if let Some(effects) = &self.effects {
+                let mut chain = build_chain(input_sample_rate, 1, effects);
+                apply_chain(&mut chain, &mut mono, 1);
+            }
+            let (panned, panned_channels) =
+                if self.pan != 0.0 { (pan_mono_to_stereo(&mono, self.pan), 2usize) } else { (mono, 1usize) };
+            let mut with_volume = panned;
+            apply_volume(&mut with_volume, self.volume);
+            let resampled = resample(&with_volume, panned_channels, input_sample_rate, self.device_rate);
+            let device_ready = adapt_channels(&resampled, panned_channels, self.device_channels);
+
+            let total_frames = device_ready.len() / self.device_channels.max(1);
+            // Frames already queued from earlier chunks play first.
+            let queued_before = self.client.GetCurrentPadding()? as usize;
+            let mut written_frames = 0usize;
+            let low_water = (self.device_rate as usize) / 8; // return with ~125 ms left
+            let to_input = |device_frames: usize| device_frames * input_sample_rate as usize / self.device_rate.max(1) as usize;
+            loop {
+                if cancel.load(Relaxed) {
+                    return Ok(true);
+                }
+                if paused.load(Relaxed) {
+                    self.client.Stop()?;
+                    while paused.load(Relaxed) {
+                        if cancel.load(Relaxed) {
+                            return Ok(true);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
+                    }
+                    self.client.Start()?;
+                }
+                let padding = self.client.GetCurrentPadding()? as usize;
+                // Frames of this chunk already heard.
+                let played = (written_frames + queued_before).saturating_sub(padding).saturating_sub(queued_before).min(total_frames);
+                on_progress(to_input(played));
+                if written_frames >= total_frames {
+                    if padding <= low_water {
+                        return Ok(false);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    continue;
+                }
+                let available = self.buffer_frames as usize - padding.min(self.buffer_frames as usize);
+                let to_write = available.min(total_frames - written_frames);
+                if to_write == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+                let ptr = self.render.GetBuffer(to_write as u32)?;
+                let dst = std::slice::from_raw_parts_mut(ptr as *mut f32, to_write * self.device_channels);
+                let src_start = written_frames * self.device_channels;
+                dst.copy_from_slice(&device_ready[src_start..src_start + to_write * self.device_channels]);
+                self.render.ReleaseBuffer(to_write as u32, 0)?;
+                written_frames += to_write;
+            }
+        }
+    }
+
     /// Called once when the read session ends (Stop, or end of document):
     /// drains remaining buffered audio to real silence (the old per-chunk
     /// drain loop, now done once) then stops the stream.
