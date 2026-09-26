@@ -100,6 +100,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.9] - 2026-09-26
+
+### Fixed
+
+- **Cancel works during cloud OCR and Docling imports.** Cancel is always available and takes you
+  straight back to the editor, even while a request is still in progress or ScanMaster is waiting
+  out a rate limit (anything that comes back later is ignored). Before, a failing Mistral import
+  could not be cancelled and ScanMaster looked frozen for minutes.
+- **The import progress window says what it is waiting for**, for example "The OCR service is
+  limiting requests (HTTP 429). Trying again in 60 seconds (attempt 2 of 6)".
+- **Import error messages no longer get lost:** they are attached to the main window instead of
+  the progress window that had just been hidden.
+- **Speech says when it can't use your choice:** if the configured speech engine isn't installed in
+  this copy, or the saved voice isn't on this computer, Read All and Read from Cursor now say so
+  instead of silently reading with SAPI's default voice.
+
+---
+
 ## [2.22.0-beta.8] - 2026-09-26
 
 ### New
