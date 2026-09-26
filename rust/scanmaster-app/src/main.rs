@@ -3209,7 +3209,7 @@ fn show_smdx_file_dialog(hwnd: HWND, save: bool, initial: Option<&std::path::Pat
     // is ever added/removed from the individual list, this one should be
     // updated to match.
     let filter = to_wide(
-        "All Supported Files (*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip)\0*.smdx;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0PowerPoint Presentations (*.pptx)\0*.pptx\0Excel Workbooks (*.xlsx;*.xls)\0*.xlsx;*.xls\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
+        "All Supported Files (*.smdx;*.smf;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip)\0*.smdx;*.smf;*.txt;*.rtf;*.html;*.htm;*.md;*.markdown;*.docx;*.epub;*.chm;*.odt;*.doc;*.pdf;*.pptx;*.xlsx;*.xls;*.zip\0ScanMaster Documents (*.smdx)\0*.smdx\0Legacy ScanMaster Documents (*.smf)\0*.smf\0Text Files (*.txt)\0*.txt\0Rich Text Format (*.rtf)\0*.rtf\0HTML Files (*.html;*.htm)\0*.html;*.htm\0Markdown Files (*.md;*.markdown)\0*.md;*.markdown\0Word Documents (*.docx)\0*.docx\0EPUB Files (*.epub)\0*.epub\0CHM Help Files (*.chm)\0*.chm\0OpenDocument Text (*.odt)\0*.odt\0Legacy Word Documents (*.doc)\0*.doc\0PDF Files (*.pdf)\0*.pdf\0PowerPoint Presentations (*.pptx)\0*.pptx\0Excel Workbooks (*.xlsx;*.xls)\0*.xlsx;*.xls\0ZIP Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
     );
     // Saving to .zip writes a web page with its images, so say so there.
     let filter = if save {
@@ -3331,6 +3331,9 @@ enum FileFormat {
     /// PowerPoint/Excel (`.pptx`/`.xlsx`/`.xls`): import-only, converted by
     /// the Docling add-on (`ocr_docling::convert_office_file`).
     Office,
+    /// Legacy C# ScanMaster document (`.smf`): a ZIP of `pages/page_N.rtf`
+    /// plus `metadata.xml`. Import-only, like the C# app.
+    Smf,
     /// Not a document format on its own - `.zip` needs the self-describing-
     /// container check / picker-dialog logic in `open_zip_path` before any
     /// real import can happen, so this variant only exists to route
@@ -3352,6 +3355,7 @@ fn file_format_for(path: &std::path::Path) -> FileFormat {
         Some(ext) if ext.eq_ignore_ascii_case("doc") => FileFormat::Doc,
         Some(ext) if ext.eq_ignore_ascii_case("pdf") => FileFormat::Pdf,
         Some(ext) if ext.eq_ignore_ascii_case("zip") => FileFormat::Zip,
+        Some(ext) if ext.eq_ignore_ascii_case("smf") => FileFormat::Smf,
         Some(ext) if ocr_docling::OFFICE_EXTENSIONS.iter().any(|o| ext.eq_ignore_ascii_case(o)) => FileFormat::Office,
         _ => FileFormat::Smdx,
     }
@@ -3423,6 +3427,54 @@ unsafe extern "system" fn rtf_stream_in_callback(
 /// content after the table correctly. The earlier repro's malformed RTF was
 /// leaving RichEdit's parser stuck in table mode, silently swallowing
 /// everything after; not a real product-facing bug against real RTF files.
+/// Legacy C# ScanMaster `.smf` (port of `SmfImporter.cs`): a ZIP holding
+/// `metadata.xml` (title/author/subject/keywords) and one RTF per page,
+/// `pages/page_N.rtf`, read in page-number order through the RTF importer.
+fn import_smf(bytes: &[u8], fallback_title: &str) -> Result<scanmaster_core::Document, String> {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not an SMF (ZIP) file: {e}"))?;
+    let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+    let mut entry_bytes = |name: &str| -> Option<Vec<u8>> {
+        let mut e = zip.by_name(name).ok()?;
+        let mut buf = Vec::new();
+        e.read_to_end(&mut buf).ok()?;
+        Some(buf)
+    };
+    let mut doc = scanmaster_core::Document::default();
+    doc.metadata.title = fallback_title.to_string();
+    if let Some(meta) = entry_bytes("metadata.xml").and_then(|b| scanmaster_core::xmltree::parse(&b).ok()) {
+        let field = |name: &str| meta.child(name).map(|n| n.text.trim().to_string()).filter(|t| !t.is_empty());
+        if let Some(t) = field("title") { doc.metadata.title = t; }
+        doc.metadata.author = field("author").unwrap_or_default();
+        doc.metadata.subject = field("subject").unwrap_or_default();
+        doc.metadata.keywords = field("keywords").unwrap_or_default();
+    }
+    let mut pages: Vec<(i32, String)> = names
+        .iter()
+        .filter_map(|name| {
+            let lower = name.to_ascii_lowercase();
+            if !lower.starts_with("pages/") || !lower.ends_with(".rtf") {
+                return None;
+            }
+            let stem = std::path::Path::new(name).file_stem()?.to_str()?;
+            let number = stem.rsplit_once('_')?.1.parse::<i32>().ok()?;
+            Some((number, name.to_string()))
+        })
+        .collect();
+    pages.sort();
+    for (number, name) in pages {
+        let Some(rtf) = entry_bytes(&name) else { continue };
+        let page_doc = import_rtf_via_richedit(&rtf, "");
+        doc.image_data.extend(page_doc.image_data);
+        let blocks = page_doc.pages.into_iter().flat_map(|p| p.blocks).collect();
+        doc.pages.push(scanmaster_core::Page { number, blocks, ..Default::default() });
+    }
+    if doc.pages.is_empty() {
+        return Err("no pages (pages/page_N.rtf) found in the SMF file".to_string());
+    }
+    Ok(doc)
+}
+
 fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Document {
     use windows::Win32::UI::Controls::RichEdit::{EDITSTREAM, EM_STREAMIN, SF_RTF};
     use windows::Win32::UI::WindowsAndMessaging::{ES_MULTILINE, WM_GETTEXT, WS_POPUP};
@@ -3757,19 +3809,26 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
     }
 
     if is_smf {
-        // This Rust port has no SMF importer at all yet (a separate,
-        // pre-existing gap - see zip_picker's own doc comment) - flagged
-        // rather than silently mis-importing as SMDX.
-        let _ = show_message_box(hwnd,
-            "This ZIP is an SMF document, which this build cannot import yet.",
-            "Open Error");
+        // A legacy .smf saved with a .zip name.
+        let title = zip_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+        match import_smf(&bytes, &title) {
+            Ok(doc) => {
+                let label = zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+                open_new_tab(hwnd, Some(doc.clone()), Some(zip_path.clone()), label);
+                CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                add_recent_file(hwnd, &zip_path);
+            }
+            Err(e) => {
+                let _ = show_message_box(hwnd, &format!("Could not open '{}':\n{e}", zip_path.display()), "Open Error");
+            }
+        }
         return;
     }
 
     // Not self-describing: list every entry whose extension this port can
     // actually import (mirrors C#'s `ZipImporter.SupportedExtensions`,
     // minus `.smf` since there's no importer for it here).
-    const SUPPORTED_EXTS: &[&str] = &["smdx", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf", "pptx", "xlsx", "xls"];
+    const SUPPORTED_EXTS: &[&str] = &["smdx", "smf", "txt", "rtf", "html", "htm", "md", "markdown", "docx", "epub", "chm", "odt", "doc", "pdf", "pptx", "xlsx", "xls"];
     let mut entries: Vec<String> = archive.file_names()
         .filter(|name| {
             std::path::Path::new(name).extension()
@@ -3783,7 +3842,7 @@ fn open_zip_path(hwnd: HWND, zip_path: std::path::PathBuf) {
 
     if entries.is_empty() {
         let _ = show_message_box(hwnd,
-            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf .pptx .xlsx .xls",
+            &format!("No supported files found inside '{}'.\n\nSupported: .smdx .smf .txt .rtf .html .htm .md .docx .epub .chm .odt .doc .pdf .pptx .xlsx .xls",
                 zip_path.file_name().and_then(|s| s.to_str()).unwrap_or("")),
             "Open Error");
         return;
@@ -4595,6 +4654,10 @@ pub(crate) fn import_document_from_path(path: &std::path::Path) -> Result<scanma
         }
         FileFormat::Chm => chm::import_chm(path, &title).map_err(|e| format!("failed to parse: {e}")),
         FileFormat::Office => ocr_docling::convert_office_file(path, &title),
+        FileFormat::Smf => {
+            let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
+            import_smf(&bytes, &title)
+        }
         FileFormat::Odt | FileFormat::Doc => pandoc::import_via_pandoc(path, &title).map_err(|e| format!("failed to parse: {e}")),
         FileFormat::Pdf => {
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read: {e}"))?;
@@ -6528,6 +6591,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Epub => scanmaster_core::epub::write_epub(doc).map_err(|e| format!("failed to encode .epub: {e}"))?,
         FileFormat::Chm => return Err("chm export is not supported (import-only format)".to_string()),
         FileFormat::Office => return Err("PowerPoint and Excel export is not supported (import-only formats)".to_string()),
+        FileFormat::Smf => return Err("saving as legacy .smf is not supported (import-only format); use Save As".to_string()),
         FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
         FileFormat::Pdf => scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?,
