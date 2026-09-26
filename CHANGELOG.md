@@ -100,6 +100,47 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.12] - 2026-09-27
+
+### New
+
+- **Effect presets you can name and edit.** Tools > Preferences > Effect Presets: choose an effect (Reverb,
+  Echo, Compression, Chorus, Distortion, Flanger, Gargle, Equalizer), see its presets, and create, edit,
+  rename or delete them, with every setting of the effect. In Speech Settings, Voice Effects and Element
+  Effects now simply pick Off or a preset for each effect; editing a preset updates every voice that uses it.
+- **Every command can have a shortcut.** The Keyboard Manager now lists every menu command (Thesaurus, the
+  absolute rate/volume/pitch settings and all SAPI tag commands were missing), and the shortcut shown in
+  each menu is always the one that really works, updating as soon as you change it.
+- **New default shortcuts** that the menus used to show but never worked: speech navigation (word
+  Ctrl+Alt+Left/Right, line Alt+Up/Down, sentence Alt+Shift+Left/Right, paragraph Alt+Shift+Up/Down),
+  rate Ctrl+[ / Ctrl+], volume Ctrl+Shift+[ / Ctrl+Shift+], Insert Date and Time Alt+Shift+D, Scan
+  Ctrl+Shift+Q, Camera Ctrl+Shift+C, Insert Comment Ctrl+Alt+M, find quoted text Alt+Q / Alt+Shift+Q.
+  Zoom In is now Ctrl+numeric-keypad-plus (Ctrl+= is Subscript).
+- **Add Autocorrect Entry for Word (Ctrl+Space)** now works: it opens Autocorrect with the word at the
+  cursor (or the selection) ready for its replacement.
+
+### Fixed
+
+- **Focus lands where it should.** After a message box or another window closes (for example "Loaded N
+  models" after Refresh models), focus goes back to the control you were on instead of the dialog itself.
+  When a task finishes, focus moves to its result and the outcome is spoken (AI answers, image
+  descriptions, grammar issues, device and language lists, add-on installs, conversions, scans).
+- **Dialogs are fully visible:** they open centred over ScanMaster and are sized to show all their controls
+  (Preferences' OK and Cancel, the small prompts and Word Count were cut off). Missing labels added and
+  duplicate Alt letters removed across many dialogs.
+- **Spelling (F7)** used the Czech dictionary for English (so ordinary words were flagged and it took
+  half a minute to open). It now uses US English, opens at once, starts at the cursor, highlights the right
+  word, skips words in capitals and says when the check is complete.
+- **Reading has no extra pauses** between pieces of text; only the sentence and paragraph pauses set in
+  Preferences are used.
+- **Scanning (WIA)** failed with "No scan item found"; the scanner's page source is now found.
+- **Adding a shortcut:** Alt combinations can be captured, keys already in use are moved only after asking,
+  and keys that typing needs are refused. Shortcuts work reliably while the editor has focus.
+- AI Assistant, Describe Image and the Dictionary's AI synonyms no longer freeze ScanMaster while waiting.
+- Help > Release Notes shows the release notes (it always said they couldn't be found).
+
+---
+
 ## [2.22.0-beta.11] - 2026-09-26
 
 ### New

@@ -127,10 +127,12 @@ preferences database and sent only to the named provider's endpoint.</p>
   paragraph, page, section, word or character. The same setting as in Speech Settings.</dd>
   <dt>Active speech profile</dt>
   <dd>The named profile applied on launch. Edit profiles in Speech &rsaquo; Speech Settings.</dd>
-  <dt>Pause between sentences (ms)</dt>
-  <dd>Milliseconds of silence inserted between sentences during Read All.</dd>
-  <dt>Pause between paragraphs (ms)</dt>
-  <dd>Milliseconds of silence inserted between paragraphs during Read All.</dd>
+  <dt>Pause after sentence (ms)</dt>
+  <dd>Milliseconds of silence after each sentence while reading aloud (0 = none). With a sentence pause,
+      text is sent to the voice a sentence at a time so the pause lands exactly at each sentence end.</dd>
+  <dt>Pause after paragraph (ms)</dt>
+  <dd>Milliseconds of silence after each paragraph while reading aloud (0 = none). These are the only
+      pauses: there is no extra gap between the pieces of text the voice is given.</dd>
 </dl>
 
 <h2>Effect Presets</h2>
