@@ -972,6 +972,7 @@ fn save_all_settings(hwnd: HWND) {
     crate::reload_speech_track_insertion();
     crate::apply_lines_per_scroll();
     crate::apply_toolbar_style();
+    crate::apply_theme();
 }
 
 unsafe extern "system" fn preferences_wndproc(

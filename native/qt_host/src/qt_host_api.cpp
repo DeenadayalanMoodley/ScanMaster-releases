@@ -3,6 +3,8 @@
 
 #include <QAccessible>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QStyleHints>
 #include <QCoreApplication>
 #include <QEvent>
 
@@ -27,6 +29,13 @@ SMQH_API void SMQH_CALL smqh_set_wheel_scroll_lines(int32_t lines)
 {
     smqh_internal_ensure_qapp();
     if (lines > 0) QApplication::setWheelScrollLines(lines);
+}
+
+SMQH_API void SMQH_CALL smqh_set_color_scheme(int32_t scheme)
+{
+    smqh_internal_ensure_qapp();
+    QGuiApplication::styleHints()->setColorScheme(
+        scheme == 2 ? Qt::ColorScheme::Dark : scheme == 1 ? Qt::ColorScheme::Light : Qt::ColorScheme::Unknown);
 }
 
 SMQH_API void SMQH_CALL smqh_shutdown(void)

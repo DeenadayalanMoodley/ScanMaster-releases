@@ -47,6 +47,7 @@ pub type KeyFilter = extern "system" fn(*mut SmqhEditor, i32, i32, *mut c_void) 
 type FnInit = unsafe extern "system" fn() -> c_int;
 type FnPump = unsafe extern "system" fn();
 type FnSetWheelLines = unsafe extern "system" fn(i32);
+type FnSetColorScheme = unsafe extern "system" fn(i32);
 type FnCreate = unsafe extern "system" fn(*mut c_void, i32, i32, i32, i32) -> *mut SmqhEditor;
 type FnHwnd = unsafe extern "system" fn(*mut SmqhEditor) -> *mut c_void;
 type FnSetPlain = unsafe extern "system" fn(*mut SmqhEditor, *const u16) -> c_int;
@@ -144,6 +145,7 @@ struct RawFns {
     pump: FnPump,
     shutdown: FnPump,
     set_wheel_lines: FnSetWheelLines,
+    set_color_scheme: FnSetColorScheme,
     create: FnCreate,
     hwnd: FnHwnd,
     set_plain: FnSetPlain,
@@ -279,6 +281,7 @@ impl QtHost {
         let pump = sym!(FnPump, "smqh_pump_events");
         let shutdown = sym!(FnPump, "smqh_shutdown");
         let set_wheel_lines = sym!(FnSetWheelLines, "smqh_set_wheel_scroll_lines");
+        let set_color_scheme = sym!(FnSetColorScheme, "smqh_set_color_scheme");
         let create = sym!(FnCreate, "smqh_editor_create");
         let hwnd = sym!(FnHwnd, "smqh_editor_hwnd");
         let set_plain = sym!(FnSetPlain, "smqh_editor_set_plain_text");
@@ -368,6 +371,7 @@ impl QtHost {
                 pump,
                 shutdown,
                 set_wheel_lines,
+                set_color_scheme,
                 create,
                 hwnd,
                 set_plain,
@@ -441,6 +445,11 @@ impl QtHost {
     /// the Windows setting).
     pub fn set_wheel_scroll_lines(&self, lines: i32) {
         unsafe { (self.fns.set_wheel_lines)(lines) }
+    }
+
+    /// Colour scheme for every editor: 0 follow Windows, 1 light, 2 dark.
+    pub fn set_color_scheme(&self, scheme: i32) {
+        unsafe { (self.fns.set_color_scheme)(scheme) }
     }
 
     pub fn pump_events(&self) {

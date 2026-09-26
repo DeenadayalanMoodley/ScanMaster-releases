@@ -57,6 +57,9 @@ SMQH_API void          SMQH_CALL smqh_shutdown(void);
 // General > Lines per scroll). <= 0 keeps the Windows setting.
 SMQH_API void          SMQH_CALL smqh_set_wheel_scroll_lines(int32_t lines);
 
+// Colour scheme for every editor: 0 follow Windows, 1 light, 2 dark.
+SMQH_API void          SMQH_CALL smqh_set_color_scheme(int32_t scheme);
+
 // Create a QTextEdit as a child window of `parent_hwnd`.
 // Returns a handle; caller retains ownership until smqh_editor_destroy.
 SMQH_API smqh_editor_t* SMQH_CALL smqh_editor_create(

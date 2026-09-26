@@ -8065,6 +8065,7 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: Option<&Arc<richedit_bridge::Ri
     set_page_view_mode(hwnd, saved_mode);
 
     apply_lines_per_scroll();
+    apply_theme();
 
     let saved_zoom = db.get_setting_int("prefs.zoom", 100).clamp(10, 500);
     ZOOM_NUMERATOR.with(|z| z.set(saved_zoom));
@@ -8359,6 +8360,61 @@ pub(crate) fn apply_lines_per_scroll() {
         preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.lines_per_scroll")).and_then(|v| v.trim().parse::<i32>().ok()),
     ) {
         host.set_wheel_scroll_lines(lines.clamp(1, 100));
+    }
+}
+
+/// Windows' "app mode" (Settings > Personalization > Colors): true when
+/// apps should be dark.
+fn windows_apps_use_dark_mode() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let key = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = to_wide("AppsUseLightTheme");
+    let mut value: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut value as *mut u32 as *mut _), Some(&mut size))
+    };
+    ok.is_ok() && value == 0
+}
+
+/// Preferences > Appearance > Theme (light / dark / system): the editors'
+/// colour scheme, the window's title bar and the outline and styles panes.
+/// Was saved but never applied.
+pub(crate) fn apply_theme() {
+    let theme = preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.theme")).unwrap_or_else(|| "system".to_string());
+    let dark = match theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => windows_apps_use_dark_mode(),
+    };
+    #[cfg(feature = "qt-editor")]
+    if editor_backend::active_backend_kind() == editor_backend::BackendKind::Qt {
+        if let Some(host) = editor_backend::qt_host() {
+            host.set_color_scheme(match theme.as_str() { "dark" => 2, "light" => 1, _ => 0 });
+        }
+    }
+    let Some(main) = MAIN_HWND.with(|c| *c.borrow()) else { return };
+    unsafe {
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+        use windows::Win32::UI::Controls::SetWindowTheme;
+        let flag: i32 = dark as i32; // Win32 BOOL
+        let _ = DwmSetWindowAttribute(main, DWMWA_USE_IMMERSIVE_DARK_MODE, &flag as *const _ as *const _, std::mem::size_of_val(&flag) as u32);
+        let theme_name = to_wide(if dark { "DarkMode_Explorer" } else { "Explorer" });
+        // TVM_SETBKCOLOR / TVM_SETTEXTCOLOR, LVM_SETBKCOLOR / LVM_SETTEXTBKCOLOR / LVM_SETTEXTCOLOR; -1 / CLR_DEFAULT = system colours.
+        let (bk, fg): (isize, isize) = if dark { (0x202020, 0xF0F0F0) } else { (-1, -1) };
+        if let Some(tree) = OUTLINE.with(|c| *c.borrow()) {
+            let _ = SetWindowTheme(tree, PCWSTR(theme_name.as_ptr()), PCWSTR::null());
+            SendMessageW(tree, 0x111D, None, Some(LPARAM(bk)));
+            SendMessageW(tree, 0x111E, None, Some(LPARAM(fg)));
+        }
+        if let Some(list) = STYLES_PANE.with(|c| *c.borrow()) {
+            let _ = SetWindowTheme(list, PCWSTR(theme_name.as_ptr()), PCWSTR::null());
+            let lv_bk = if dark { 0x202020 } else { 0xFF00_0000u32 as i32 as isize }; // CLR_DEFAULT
+            SendMessageW(list, 0x1001, None, Some(LPARAM(lv_bk)));
+            SendMessageW(list, 0x1026, None, Some(LPARAM(lv_bk)));
+            SendMessageW(list, 0x1024, None, Some(LPARAM(if dark { 0xF0F0F0 } else { 0xFF00_0000u32 as i32 as isize })));
+        }
+        let _ = InvalidateRect(Some(main), None, true);
     }
 }
 
