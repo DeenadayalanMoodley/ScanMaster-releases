@@ -6154,10 +6154,7 @@ unsafe extern "system" fn input_dialog_wndproc(
                 1 /* OK (IDOK) */ => {
                     unsafe {
                         if let Ok(edit) = GetDlgItem(Some(hwnd), 100) {
-                            let mut buf = [0u16; 512];
-                            let len = GetWindowTextW(edit, &mut buf);
-                            let text = String::from_utf16_lossy(&buf[..len as usize]);
-                            show_input_dialog_set_result(text);
+                            show_input_dialog_set_result(dialogs::framework::get_control_text(edit));
                         }
                     }
                     INPUT_DIALOG_DONE.with(|c| c.set(true));

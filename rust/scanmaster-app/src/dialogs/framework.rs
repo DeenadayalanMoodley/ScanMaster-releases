@@ -49,9 +49,12 @@ pub(crate) fn is_checked(hwnd: HWND) -> bool {
 /// Read an `EDIT`/`STATIC` control's text. Lifted from
 /// `main.rs::get_control_text`.
 pub(crate) fn get_control_text(hwnd: HWND) -> String {
-    let mut buf = [0u16; 512];
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..len as usize])
+    // Sized to the control's text (was a fixed 512-unit buffer, silently
+    // truncating anything longer - e.g. multi-line prompt boxes).
+    let len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(hwnd) }.max(0) as usize;
+    let mut buf = vec![0u16; len + 1];
+    let got = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..got.min(len)])
 }
 
 /// Write text to a `STATIC`/`EDIT` control. The 512-char buffer in

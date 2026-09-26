@@ -136,6 +136,43 @@ pub(crate) const PREF_ID_AI_REFRESH: i32 = 4526;
 pub(crate) const PREF_ID_AI_PROOFREAD: i32 = 4527;
 pub(crate) const PREF_ID_AI_LAYOUT: i32 = 4528;
 pub(crate) const PREF_ID_AI_DESCRIBE: i32 = 4529;
+pub(crate) const PREF_ID_AI_PROMPT_KIND: i32 = 4516;
+pub(crate) const PREF_ID_AI_PROMPT_TEXT: i32 = 4517;
+pub(crate) const PREF_ID_AI_PROMPT_RESET: i32 = 4518;
+
+/// The AI prompts Preferences > AI edits: (label, settings key, default).
+/// A saved empty value means "use the default".
+fn ai_prompts() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        ("Proofread OCR", "prefs.ai_proofread_prompt", crate::ocr_proofreader::DEFAULT_PROOFREAD_PROMPT),
+        ("Preserve layout", "prefs.ai_layout_prompt", crate::ocr_proofreader::DEFAULT_STRUCTURED_PROMPT),
+        ("Describe images", "prefs.ai_image_alt_prompt", crate::ocr_proofreader::DEFAULT_IMAGE_ALT_PROMPT),
+    ]
+}
+
+thread_local! {
+    /// Prompt texts being edited (switching the prompt combo keeps edits)
+    /// and which one the text box shows.
+    static AI_PROMPT_EDITS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static AI_PROMPT_SHOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Windows edit controls want CRLF line breaks.
+fn to_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+fn stash_shown_prompt(hwnd: HWND) {
+    let text = get_text(hwnd, PREF_ID_AI_PROMPT_TEXT).replace("\r\n", "\n");
+    let shown = AI_PROMPT_SHOWN.with(std::cell::Cell::get);
+    AI_PROMPT_EDITS.with(|e| if let Some(slot) = e.borrow_mut().get_mut(shown) { *slot = text });
+}
+
+fn show_prompt(hwnd: HWND, index: usize) {
+    AI_PROMPT_SHOWN.with(|c| c.set(index));
+    let text = AI_PROMPT_EDITS.with(|e| e.borrow().get(index).cloned()).unwrap_or_default();
+    set_text(hwnd, PREF_ID_AI_PROMPT_TEXT, &to_crlf(&text));
+}
 
 // Advanced page (4530 block)
 pub(crate) const PREF_ID_MAX_RECENT: i32 = 4531;
@@ -196,7 +233,8 @@ const PAGE_IDS: &[&[i32]] = &[
     &[4746, PREF_ID_AC_ENABLED, PREF_ID_AC_ON_SPACE, PREF_ID_AC_SENTENCE_CASE],
     // AI
     &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, PREF_ID_AI_API_KEY, 4750, PREF_ID_AI_MODEL,
-      PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE],
+      PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
+      4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, PREF_ID_AI_PROMPT_TEXT],
     // Advanced
     &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL],
 ];
@@ -587,6 +625,13 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "&Proofread OCR by default", framework::CHECKBOX_STYLE, x, y+180, 180, 20, PREF_ID_AI_PROOFREAD);
     framework::control(hwnd, instance, &button_class, "&Preserve layout by default", framework::CHECKBOX_STYLE, x, y+204, 180, 20, PREF_ID_AI_LAYOUT);
     framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+228, 180, 20, PREF_ID_AI_DESCRIBE);
+    // The instructions sent to the AI for each job (were only changeable
+    // by editing the settings database).
+    framework::control(hwnd, instance, &static_class, "Edit prompt &for:", 0, x, y+262, 95, 18, 4755);
+    let prompt_kind = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+100, y+258, 150, 200, PREF_ID_AI_PROMPT_KIND);
+    populate_combo(prompt_kind, &ai_prompts().map(|p| p.0));
+    framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+258, 110, 22, PREF_ID_AI_PROMPT_RESET);
+    framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+288, 440, 130, PREF_ID_AI_PROMPT_TEXT);
 
     // ── Advanced page ──
     let y = 24i32;
@@ -801,6 +846,13 @@ fn load_all_settings(hwnd: HWND) {
     set_check(hwnd, PREF_ID_AI_PROOFREAD, db.get_setting_bool("prefs.ai_proofread_ocr_default", false));
     set_check(hwnd, PREF_ID_AI_LAYOUT, db.get_setting_bool("prefs.ai_preserve_layout_default", false));
     set_check(hwnd, PREF_ID_AI_DESCRIBE, db.get_setting_bool("prefs.ai_describe_images_default", false));
+    let prompts: Vec<String> = ai_prompts()
+        .iter()
+        .map(|(_, key, default)| db.get_setting(key).filter(|p| !p.trim().is_empty()).unwrap_or_else(|| default.to_string()))
+        .collect();
+    AI_PROMPT_EDITS.with(|e| *e.borrow_mut() = prompts);
+    set_combo_sel(hwnd, PREF_ID_AI_PROMPT_KIND, 0);
+    show_prompt(hwnd, 0);
     // Advanced
     set_text(hwnd, PREF_ID_MAX_RECENT, &db.get_setting_int("prefs.max_recent_files", 10).to_string());
     set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
@@ -896,6 +948,13 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting_bool("prefs.ai_proofread_ocr_default", get_check(hwnd, PREF_ID_AI_PROOFREAD));
     let _ = db.set_setting_bool("prefs.ai_preserve_layout_default", get_check(hwnd, PREF_ID_AI_LAYOUT));
     let _ = db.set_setting_bool("prefs.ai_describe_images_default", get_check(hwnd, PREF_ID_AI_DESCRIBE));
+    stash_shown_prompt(hwnd);
+    let edits = AI_PROMPT_EDITS.with(|e| e.borrow().clone());
+    for ((_, key, default), text) in ai_prompts().iter().zip(&edits) {
+        // Unchanged (or emptied) = the default, so a later default update applies.
+        let custom = text.trim() != default.trim() && !text.trim().is_empty();
+        let _ = db.set_setting(key, if custom { text.as_str() } else { "" });
+    }
     // Advanced
     if let Ok(v) = get_text(hwnd, PREF_ID_MAX_RECENT).parse::<i32>() { let _ = db.set_setting_int("prefs.max_recent_files", v); }
     let _ = db.set_setting_bool("prefs.backup_on_save", get_check(hwnd, PREF_ID_BACKUP_ON_SAVE));
@@ -935,6 +994,17 @@ unsafe extern "system" fn preferences_wndproc(
                     super::language_packs::show_language_packs_dialog(hwnd);
                 }
                 PREF_ID_AI_PROVIDER if code == 1 /* CBN_SELCHANGE */ => on_ai_provider_changed(hwnd),
+                PREF_ID_AI_PROMPT_KIND if code == 1 /* CBN_SELCHANGE */ => {
+                    stash_shown_prompt(hwnd);
+                    show_prompt(hwnd, get_combo_sel(hwnd, PREF_ID_AI_PROMPT_KIND));
+                }
+                PREF_ID_AI_PROMPT_RESET => {
+                    let shown = AI_PROMPT_SHOWN.with(std::cell::Cell::get);
+                    if let Some((_, _, default)) = ai_prompts().get(shown) {
+                        set_text(hwnd, PREF_ID_AI_PROMPT_TEXT, &to_crlf(default));
+                        stash_shown_prompt(hwnd);
+                    }
+                }
                 PREF_ID_OCR_ENGINE_COMBO if code == 1 => {
                     repopulate_ocr_lang_combo(hwnd, PREF_ID_OCR_LANG_COMBO, ocr_engine_label_for_lang_lookup(hwnd, PREF_ID_OCR_ENGINE_COMBO));
                 }

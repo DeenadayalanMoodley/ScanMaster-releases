@@ -220,8 +220,13 @@ fn get_list_text_at(hwnd: HWND, id: i32, index: i32) -> Option<String> {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, LB_GETTEXT};
         if let Ok(list) = GetDlgItem(Some(hwnd), id) {
-            let mut buf = [0u16; 512];
-            let len = SendMessageW(list, LB_GETTEXT, Some(windows::Win32::Foundation::WPARAM(index as usize)), Some(windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+            // LB_GETTEXT takes no buffer size: size it with LB_GETTEXTLEN (a
+            // fixed buffer overran on a long replacement).
+            const LB_GETTEXTLEN: u32 = 0x018A;
+            let need = SendMessageW(list, LB_GETTEXTLEN, Some(windows::Win32::Foundation::WPARAM(index as usize)), None).0;
+            if need < 0 { return None; }
+            let mut buf = vec![0u16; need as usize + 1];
+            let len = SendMessageW(list, LB_GETTEXT, Some(windows::Win32::Foundation::WPARAM(index as usize)), Some(windows::Win32::Foundation::LPARAM(buf.as_mut_ptr() as isize))).0.clamp(0, need) as usize;
             if len > 0 {
                 return Some(String::from_utf16_lossy(&buf[..len]));
             }

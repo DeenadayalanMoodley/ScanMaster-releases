@@ -112,6 +112,7 @@ pub(crate) fn proofread_page(
     let mut image_alt = None;
     if opt.describe_images && provider.supports_vision() && !page_image.is_empty() {
         let alt_prompt = db.get_setting("prefs.ai_image_alt_prompt")
+            .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_IMAGE_ALT_PROMPT.to_string());
         let req = scanmaster_core::ai::AiCompletionRequest {
             system_prompt: alt_prompt,
@@ -136,6 +137,7 @@ fn proofread_plain(
     cfg: &scanmaster_core::ai::AiProviderConfig,
 ) -> Result<String, String> {
     let system_prompt = db.get_setting("prefs.ai_proofread_prompt")
+        .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_PROOFREAD_PROMPT.to_string());
     let max_tokens = (input_text.len() as i64 * 2).clamp(1024, 8192);
     let req = scanmaster_core::ai::AiCompletionRequest {
@@ -159,6 +161,7 @@ fn proofread_structured(
     cfg: &scanmaster_core::ai::AiProviderConfig,
 ) -> Result<Vec<Block>, String> {
     let system_prompt = db.get_setting("prefs.ai_layout_prompt")
+        .filter(|p| !p.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_STRUCTURED_PROMPT.to_string());
     let max_tokens = (input_text.len() as i64 * 3).clamp(2048, 16384);
     let req = scanmaster_core::ai::AiCompletionRequest {
@@ -352,7 +355,7 @@ fn strip_code_fence_wrapper(reply: &str) -> String {
     inner.strip_suffix("```").unwrap_or(inner).trim_end().to_string()
 }
 
-const DEFAULT_PROOFREAD_PROMPT: &str =
+pub(crate) const DEFAULT_PROOFREAD_PROMPT: &str =
     "You are an OCR error corrector. Your ONLY job is to fix scanning/OCR artefacts \
     in the text below. Fix: letter swaps (rn→m, l→1, O→0), joined or split words, \
     broken hyphenation across line breaks, stray punctuation from misrecognition, \
@@ -366,7 +369,7 @@ const DEFAULT_PROOFREAD_PROMPT: &str =
     - If the text looks correct, return it unchanged.\n\
     - Your response must contain ONLY the corrected version of the input text.";
 
-const DEFAULT_STRUCTURED_PROMPT: &str =
+pub(crate) const DEFAULT_STRUCTURED_PROMPT: &str =
     "You are an OCR error corrector that preserves document structure. \
     Fix OCR artefacts (letter swaps, joined/split words, broken hyphenation, \
     garbled characters) while preserving the document's exact layout and formatting.\n\n\
@@ -391,7 +394,7 @@ const DEFAULT_STRUCTURED_PROMPT: &str =
     - Use \"runs\" with formatting flags only where the original text clearly has \
     bold, italic, or other emphasis. Plain text should use the simple \"text\" field.";
 
-const DEFAULT_IMAGE_ALT_PROMPT: &str =
+pub(crate) const DEFAULT_IMAGE_ALT_PROMPT: &str =
     "Write a concise, neutral alt-text description for this figure, suitable for a \
     blind screen-reader user. One or two sentences. No commentary, no preamble, \
     no 'image of' or 'this picture shows' — just the description.";
