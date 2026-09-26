@@ -5,8 +5,10 @@
 //!
 //! - one `Page` per PDF page (every item carries its page number in `prov`);
 //! - `title` -> Heading 1, `section_header` -> Heading 2 and deeper, with the
-//!   level taken from a leading section number ("1.2 Foo" -> Heading 3), since
-//!   Docling itself reports every section header as level 1;
+//!   level taken from a leading section number ("1.2 Foo" -> Heading 3), else
+//!   from the header's printed size relative to the other headers (estimated
+//!   from its box and length), since Docling itself reports every section
+//!   header as level 1;
 //! - `list` groups -> list items (ordered when the item is `enumerated`,
 //!   nested lists one level deeper);
 //! - tables -> `table_rows` grids (spanned cells keep their text in the
@@ -42,8 +44,10 @@ pub fn import_docling_json(json: &str, title: &str, is_word: Option<IsWord<'_>>)
         .unwrap_or(0)
         .max(1) as usize;
 
+    let size_levels = root.get("texts").and_then(Value::as_array).map(|t| font_size_levels(t)).unwrap_or_default();
     let mut b = Builder {
         root: &root,
+        size_levels,
         is_word,
         pages: vec![Vec::new(); page_count],
         current_page: 1,
@@ -70,6 +74,8 @@ pub fn import_docling_json(json: &str, title: &str, is_word: Option<IsWord<'_>>)
 
 struct Builder<'a> {
     root: &'a Value,
+    /// Heading levels from printed size, by `texts` item address.
+    size_levels: HashMap<usize, i32>,
     is_word: Option<IsWord<'a>>,
     /// Blocks per page, index = page number - 1.
     pages: Vec<Vec<Block>>,
@@ -172,7 +178,11 @@ impl<'a> Builder<'a> {
         let block = match label {
             "title" => Block { block_kind: BlockType::Heading, level: 1, style: "Heading 1".into(), runs, ..Default::default() },
             "section_header" => {
-                let level = heading_level(&runs[0].text, item.get("level").and_then(Value::as_i64).unwrap_or(1));
+                let docling_level = item.get("level").and_then(Value::as_i64).unwrap_or(1);
+                let level = match section_number_depth(&runs[0].text) {
+                    Some(_) => heading_level(&runs[0].text, docling_level),
+                    None => self.size_levels.get(&(item as *const Value as usize)).copied().unwrap_or_else(|| heading_level(&runs[0].text, docling_level)),
+                };
                 Block { block_kind: BlockType::Heading, level, style: format!("Heading {level}"), runs, ..Default::default() }
             }
             "list_item" => Block {
@@ -268,6 +278,81 @@ fn decode_data_uri(uri: &str) -> Option<Vec<u8>> {
         return None;
     }
     base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()
+}
+
+/// Printed size of a text item, estimated from its box: area / characters
+/// ~ 0.55 x size^2 (character width ~ 0.55 em at ~1.0-1.2 line height), which
+/// holds for wrapped headers too, unlike the box height alone.
+fn estimated_font_size(item: &Value) -> Option<f64> {
+    let b = item.get("prov")?.as_array()?.first()?.get("bbox")?;
+    let (l, r, t, bottom) = (b.get("l")?.as_f64()?, b.get("r")?.as_f64()?, b.get("t")?.as_f64()?, b.get("b")?.as_f64()?);
+    let chars = item.get("text")?.as_str()?.chars().filter(|c| !c.is_whitespace()).count();
+    let area = (r - l).abs() * (t - bottom).abs();
+    (chars > 0 && area > 0.0).then(|| (area / (0.55 * chars as f64)).sqrt())
+}
+
+/// Heading levels for the unnumbered section headers, from their printed
+/// size: sizes are grouped into tiers (a new tier starts below 87% of the
+/// current tier's largest), the biggest tiers become Heading 2, 3 and 4, and
+/// headers no bigger than body text (run-in headings) the lowest level. A
+/// lone header far bigger than the rest (a cover or book title) is Heading 1.
+/// Empty when sizes don't separate into at least two tiers - the caller then
+/// keeps Docling's own level.
+fn font_size_levels(texts: &[Value]) -> HashMap<usize, i32> {
+    let mut body: Vec<f64> = texts
+        .iter()
+        .filter(|t| t.get("label").and_then(Value::as_str) == Some("text"))
+        .filter_map(estimated_font_size)
+        .collect();
+    body.sort_by(f64::total_cmp);
+    let body_size = body.get(body.len() / 2).copied().unwrap_or(0.0);
+    let mut headers: Vec<(usize, f64)> = texts
+        .iter()
+        .filter(|t| t.get("label").and_then(Value::as_str) == Some("section_header"))
+        .filter(|t| t.get("text").and_then(Value::as_str).is_some_and(|x| section_number_depth(x).is_none()))
+        .filter_map(|t| Some((t as *const Value as usize, estimated_font_size(t)?)))
+        .collect();
+    headers.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let run_in_limit = body_size * 1.1;
+    let mut tiers: Vec<Vec<(usize, f64)>> = Vec::new();
+    let mut run_in: Vec<usize> = Vec::new();
+    for (key, size) in headers {
+        if body_size > 0.0 && size <= run_in_limit {
+            run_in.push(key);
+        } else if tiers.last().is_some_and(|t| size >= t[0].1 * 0.87) {
+            tiers.last_mut().unwrap().push((key, size));
+        } else {
+            tiers.push(vec![(key, size)]);
+        }
+    }
+    if tiers.len() + usize::from(!run_in.is_empty()) < 2 {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    let mut next = 2;
+    for (i, tier) in tiers.iter().enumerate() {
+        let title_like = i == 0 && tier.len() == 1 && tiers.get(1).is_some_and(|t| tier[0].1 > t[0].1 * 1.8);
+        let level = if title_like { 1 } else { let l = next.min(4); next += 1; l };
+        for (key, _) in tier {
+            out.insert(*key, level);
+        }
+    }
+    let lowest = next.clamp(2, 4);
+    for key in run_in {
+        out.insert(key, lowest);
+    }
+    out
+}
+
+/// Depth of a leading section number ("3.1 Words" -> 2), `None` if unnumbered.
+fn section_number_depth(text: &str) -> Option<usize> {
+    let number = text.split_whitespace().next()?.trim_end_matches('.');
+    let parts: Vec<&str> = number.split('.').collect();
+    let numbered = !number.is_empty()
+        && parts.len() <= 5
+        && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()))
+        && text.split_whitespace().count() > 1;
+    numbered.then_some(parts.len())
 }
 
 /// Heading level for a Docling section header. Docling reports nearly every
@@ -378,6 +463,51 @@ mod tests {
             "log in to the shell then writing scripts",
             "justified text: \"in to\" is not glued into \"into\""
         );
+    }
+
+    #[test]
+    fn unnumbered_headers_get_levels_from_their_printed_size() {
+        // A header `size` points tall and one line long gets a box of
+        // height ~size and width ~0.55 x size x chars.
+        let item = |label: &str, text: &str, size: f64| {
+            let chars = text.chars().filter(|c| !c.is_whitespace()).count() as f64;
+            serde_json::json!({"label": label, "text": text, "level": 1,
+                "prov": [{"page_no": 1, "bbox": {"l": 50.0, "r": 50.0 + 0.55 * size * chars, "t": 700.0, "b": 700.0 - size}}]})
+        };
+        let texts = vec![
+            item("section_header", "Book Title", 46.0),
+            item("section_header", "Chapter", 17.0),
+            item("section_header", "Another Chapter", 16.0),
+            item("section_header", "Section", 13.0),
+            item("section_header", "Subsection", 11.0),
+            item("section_header", "Run in", 9.2),
+            item("section_header", "2.1 Numbered", 30.0),
+            item("text", "Body text of the book at nine points.", 9.0),
+            item("text", "More body text.", 9.0),
+        ];
+        let levels = font_size_levels(&texts);
+        let level_of = |i: usize| levels.get(&(&texts[i] as *const Value as usize)).copied();
+        assert_eq!(level_of(0), Some(1), "a lone huge header is the title");
+        assert_eq!((level_of(1), level_of(2)), (Some(2), Some(2)));
+        assert_eq!(level_of(3), Some(3));
+        assert_eq!(level_of(4), Some(4));
+        assert_eq!(level_of(5), Some(4), "body-sized run-in header -> lowest level");
+        assert_eq!(level_of(6), None, "numbered headers keep the section-number rule");
+        // Every header the same size: no information, Docling's level stays.
+        let flat = vec![item("section_header", "A", 12.0), item("section_header", "B", 12.0), item("text", "body", 9.0)];
+        assert!(font_size_levels(&flat).is_empty());
+    }
+
+    /// Heading levels for a real Docling JSON: `SM_DOCLING_JSON=path cargo
+    /// test ... real_docling_heading_levels -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_docling_heading_levels() {
+        let path = std::env::var("SM_DOCLING_JSON").expect("SM_DOCLING_JSON");
+        let doc = import_docling_json(&std::fs::read_to_string(path).unwrap(), "t", None).unwrap();
+        for b in doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| b.block_kind == BlockType::Heading).take(40) {
+            println!("H{} {}{}", b.level, "  ".repeat(b.level as usize), b.runs.iter().map(|r| r.text.as_str()).collect::<String>());
+        }
     }
 
     #[test]
