@@ -84,6 +84,10 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_structured_html(
 SMQH_API void SMQH_CALL smqh_editor_set_marks(
     smqh_editor_t* editor, const int32_t* starts, const int32_t* ends, int32_t count);
 
+// Sets the language tag (e.g. "fr-FR") of the paragraphs the selection
+// touches; saved as lang="..." by the structured export. Empty clears it.
+SMQH_API void SMQH_CALL smqh_editor_set_block_language(smqh_editor_t* editor, const wchar_t* tag);
+
 SMQH_API void SMQH_CALL smqh_editor_announce(
     smqh_editor_t* editor, const wchar_t* text, int32_t assertive);
 

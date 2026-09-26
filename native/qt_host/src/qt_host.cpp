@@ -307,6 +307,12 @@ QStringList readStyleTable(const QString& html)
     return names;
 }
 
+// Block property holding a paragraph's language tag (e.g. "fr-FR");
+// QTextFormat::UserProperty holds the named style.
+constexpr int kLanguageProperty = QTextFormat::UserProperty + 1;
+
+// Each table entry is "style" or "style<U+001F>language" (either part may be
+// empty); the host builds it in `build_html_chunks`.
 void applyStyleTable(QTextDocument* doc, const QStringList& names)
 {
     if (names.isEmpty()) return;
@@ -315,8 +321,11 @@ void applyStyleTable(QTextDocument* doc, const QStringList& names)
         if (k < 0) continue;
         b.setUserState(-1);
         if (k >= names.size()) continue;
+        const QString style = names[k].section(QChar(0x1F), 0, 0);
+        const QString lang = names[k].section(QChar(0x1F), 1, 1);
         QTextBlockFormat bf = b.blockFormat();
-        bf.setProperty(QTextFormat::UserProperty, names[k]);
+        if (!style.isEmpty()) bf.setProperty(QTextFormat::UserProperty, style);
+        if (!lang.isEmpty()) bf.setProperty(kLanguageProperty, lang);
         QTextCursor(b).setBlockFormat(bf);
     }
 }
@@ -1166,6 +1175,28 @@ void SmqhEditor::setParagraphStyleName(const wchar_t* name)
     c.setBlockFormat(bf);
 }
 
+void SmqhEditor::setBlockLanguage(const wchar_t* tag)
+{
+    if (!m_edit) return;
+    const QString t = QString::fromWCharArray(tag ? tag : L"");
+    QTextCursor c = m_edit->textCursor();
+    QTextBlockFormat bf;
+    if (t.isEmpty()) {
+        // mergeBlockFormat can't clear a property; walk the selected blocks.
+        QTextBlock b = m_edit->document()->findBlock(c.selectionStart());
+        const QTextBlock last = m_edit->document()->findBlock(c.selectionEnd());
+        for (; b.isValid(); b = b.next()) {
+            QTextBlockFormat f = b.blockFormat();
+            f.clearProperty(QTextFormat::UserProperty + 1);
+            QTextCursor(b).setBlockFormat(f);
+            if (b == last) break;
+        }
+        return;
+    }
+    bf.setProperty(QTextFormat::UserProperty + 1, t);
+    c.mergeBlockFormat(bf); // every paragraph the selection touches
+}
+
 void SmqhEditor::setListType(int list_type)
 {
     if (!m_edit) return;
@@ -1393,6 +1424,12 @@ QString blockAttrs(const QTextBlockFormat& bf)
     if (bf.headingLevel() == 0 && sn.isValid() && !sn.toString().isEmpty()) {
         a += QStringLiteral(" data-style=\"");
         appendEscaped(a, sn.toString());
+        a += QLatin1Char('"');
+    }
+    const QString lang = bf.property(QTextFormat::UserProperty + 1).toString();
+    if (!lang.isEmpty()) {
+        a += QStringLiteral(" lang=\"");
+        appendEscaped(a, lang);
         a += QLatin1Char('"');
     }
     return a;

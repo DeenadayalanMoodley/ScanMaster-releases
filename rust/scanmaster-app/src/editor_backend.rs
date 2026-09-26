@@ -273,6 +273,16 @@ pub struct SuperSubStrike {
     pub strikethrough: Option<bool>,
 }
 
+/// Windows LCID -> BCP-47 tag ("fr-FR"); empty for 0 / unknown.
+pub(crate) fn lcid_to_tag(lcid: i32) -> String {
+    if lcid <= 0 {
+        return String::new();
+    }
+    let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+    let n = unsafe { windows::Win32::Globalization::LCIDToLocaleName(lcid as u32, Some(&mut buf), 0) };
+    if n <= 1 { String::new() } else { String::from_utf16_lossy(&buf[..(n - 1) as usize]) }
+}
+
 /// Page-break marker in the Qt shim's structured HTML export.
 const STRUCTURED_PAGE_BREAK: &str = "<!--smqh-page-->";
 
@@ -418,17 +428,22 @@ pub(crate) fn build_html_chunks<'a>(
         // So each styled block carries Qt's own `-qt-user-state:N`, and the
         // names table (STYLE_TABLE_PREFIX comment at the start of the first
         // chunk) lets the shim turn N back into the block's style name.
+        // Entry = style name, plus U+001F and the language tag when the block
+        // has one (the shim splits them again).
         fn style_index(block: &Block, names: &mut Vec<String>) -> Option<usize> {
-            let name = match block.block_kind {
-                BlockType::Heading => return None, // the heading level is the style
+            let style = match block.block_kind {
+                BlockType::Heading => "", // the heading level is the style
                 BlockType::Quote if block.style.is_empty() || block.style == "Normal" => "Quote",
                 _ => block.style.as_str(),
             };
-            if name.is_empty() || name == "Normal" || name.starts_with("Heading ") {
+            let style = if style == "Normal" || style.starts_with("Heading ") { "" } else { style };
+            let lang = block.lang.as_deref().unwrap_or("");
+            if style.is_empty() && lang.is_empty() {
                 return None;
             }
-            Some(names.iter().position(|n| n == name).unwrap_or_else(|| {
-                names.push(name.to_string());
+            let entry = if lang.is_empty() { style.to_string() } else { format!("{style}\u{1F}{lang}") };
+            Some(names.iter().position(|n| *n == entry).unwrap_or_else(|| {
+                names.push(entry);
                 names.len() - 1
             }))
         }
@@ -546,6 +561,7 @@ fn escape_style_name(name: &str) -> String {
             '-' => out.push_str("%2D"),
             '>' => out.push_str("%3E"),
             '|' => out.push_str("%7C"),
+            '\u{1F}' => out.push_str("%1F"),
             c => out.push(c),
         }
     }
@@ -1363,6 +1379,9 @@ impl EditorBackend for QtEditor {
         self.inner.set_marks(ranges);
         true
     }
+    fn set_selection_language(&self, lcid: i32) {
+        self.inner.set_block_language(&lcid_to_tag(lcid));
+    }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)
     }
@@ -1670,6 +1689,18 @@ mod html_chunk_tests {
         assert!(html.starts_with("<html><body style=\"white-space: pre-wrap\"><!--smqh-styles:Caption|My%2DStyle%7Cx|Quote-->"), "{html}");
         assert!(html.contains("<p style=\"-qt-user-state:0\">a</p><p>b</p><p style=\"-qt-user-state:1\">c</p><p style=\"-qt-user-state:0\">d</p>"), "{html}");
         assert!(html.contains("<blockquote style=\"-qt-user-state:2\">q</blockquote>"), "{html}");
+    }
+
+    #[test]
+    fn paragraph_language_travels_in_the_style_table() {
+        let fr = Block { lang: Some("fr-FR".into()), ..para("Bonjour", false) };
+        let cap_de = Block { style: "Caption".into(), lang: Some("de".into()), ..para("Bild", false) };
+        let h = Block { block_kind: BlockType::Heading, level: 2, lang: Some("es".into()), ..para("Hola", false) };
+        let pages = vec![Page { blocks: vec![fr, cap_de, h], ..Default::default() }];
+        let (chunks, _) = build_html_chunks(&pages, None, usize::MAX);
+        let html = chunks.concat();
+        assert!(html.contains("<!--smqh-styles:%1Ffr%2DFR|Caption%1Fde|%1Fes-->"), "{html}");
+        assert!(html.contains("<h2 style=\"-qt-user-state:2\">Hola</h2>"), "{html}");
     }
 
     #[test]

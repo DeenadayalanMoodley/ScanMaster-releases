@@ -77,6 +77,7 @@ type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i
 type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
 type FnSetMarks = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, i32);
+type FnSetBlockLanguage = unsafe extern "system" fn(*mut SmqhEditor, *const u16);
 type FnGetElements = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32, i32) -> i32;
 type FnSetGeom = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> c_int;
 type FnSetCb = unsafe extern "system" fn(*mut SmqhEditor, EventCallback, *mut c_void) -> c_int;
@@ -153,6 +154,7 @@ struct RawFns {
     announce: FnAnnounce,
     set_key_filter: FnSetKeyFilter,
     set_marks: FnSetMarks,
+    set_block_language: FnSetBlockLanguage,
     get_elements: FnGetElements,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
@@ -284,6 +286,7 @@ impl QtHost {
         let announce = sym!(FnAnnounce, "smqh_editor_announce");
         let set_key_filter = sym!(FnSetKeyFilter, "smqh_editor_set_key_filter");
         let set_marks = sym!(FnSetMarks, "smqh_editor_set_marks");
+        let set_block_language = sym!(FnSetBlockLanguage, "smqh_editor_set_block_language");
         let get_elements = sym!(FnGetElements, "smqh_editor_get_elements");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
@@ -369,6 +372,7 @@ impl QtHost {
                 announce,
                 set_key_filter,
                 set_marks,
+                set_block_language,
                 get_elements,
                 set_geom,
                 set_cb,
@@ -601,6 +605,13 @@ impl Editor {
     /// `user_data` must stay valid for the editor's lifetime.
     pub unsafe fn set_key_filter(&self, cb: KeyFilter, user_data: *mut c_void) {
         (self.host.fns.set_key_filter)(self.raw, cb, user_data);
+    }
+
+    /// Language tag (e.g. "fr-FR") of the paragraphs the selection touches;
+    /// empty clears it.
+    pub fn set_block_language(&self, tag: &str) {
+        let wide: Vec<u16> = tag.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { (self.host.fns.set_block_language)(self.raw, wide.as_ptr()) };
     }
 
     /// Spelling marks: red wavy underlines over each `(start, end)` range

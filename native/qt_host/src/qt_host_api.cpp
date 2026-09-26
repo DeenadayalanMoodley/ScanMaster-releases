@@ -79,6 +79,11 @@ SMQH_API void SMQH_CALL smqh_editor_set_marks(
     if (editor) reinterpret_cast<SmqhEditor*>(editor)->setMarks(starts, ends, count);
 }
 
+SMQH_API void SMQH_CALL smqh_editor_set_block_language(smqh_editor_t* editor, const wchar_t* tag)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->setBlockLanguage(tag);
+}
+
 SMQH_API void SMQH_CALL smqh_editor_announce(
     smqh_editor_t* editor, const wchar_t* text, int32_t assertive)
 {

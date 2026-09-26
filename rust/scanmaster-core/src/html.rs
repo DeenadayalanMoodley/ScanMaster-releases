@@ -235,7 +235,7 @@ fn append_block(out: &mut String, b: &Block) {
     match b.block_kind {
         BlockType::Heading => {
             let htag = format!("h{}", b.level);
-            out.push_str(&format!("<{htag}>"));
+            out.push_str(&format!("<{htag}{}>", style_attr(b)));
             append_runs(out, &b.runs);
             out.push_str(&format!("</{htag}>\n"));
         }
@@ -297,13 +297,19 @@ fn append_block(out: &mut String, b: &Block) {
 }
 
 /// ` data-style="Name"` for a named paragraph style, so it survives an HTML
-/// round trip (`style_of` reads it back); nothing for the defaults.
+/// round trip (`style_of` reads it back), plus ` lang="xx"` for a paragraph
+/// in another language (screen readers switch voice on it); nothing for
+/// the defaults.
 fn style_attr(b: &Block) -> String {
+    let mut out = String::new();
     let s = b.style.as_str();
-    if s.is_empty() || s == "Normal" || s.starts_with("Heading ") {
-        return String::new();
+    if !(s.is_empty() || s == "Normal" || s.starts_with("Heading ")) {
+        out.push_str(&format!(" data-style=\"{}\"", esc_attr(s)));
     }
-    format!(" data-style=\"{}\"", esc_attr(s))
+    if let Some(lang) = b.lang.as_deref().filter(|l| !l.is_empty()) {
+        out.push_str(&format!(" lang=\"{}\"", esc_attr(lang)));
+    }
+    out
 }
 
 fn append_runs(out: &mut String, runs: &[Run]) {
@@ -692,6 +698,11 @@ fn alignment_of(el: &HtmlNode) -> String {
     String::new()
 }
 
+/// Paragraph language from a `lang` attribute.
+fn lang_of(el: &HtmlNode) -> Option<String> {
+    attr_of(el, "lang").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string)
+}
+
 /// Named paragraph style from `data-style` (written by the editor's save
 /// export), else `default`.
 fn style_of(el: &HtmlNode, default: &str) -> String {
@@ -723,6 +734,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                 level,
                 style: format!("Heading {level}"),
                 alignment: alignment_of(el),
+                lang: lang_of(el),
                 runs,
                 ..Default::default()
             });
@@ -731,7 +743,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             let mut pieces = Vec::new();
             collect_inline(el, InlineFmt::default(), &mut pieces);
             let has_image = pieces.iter().any(|p| matches!(p, InlinePiece::Image(_)));
-            let (alignment, style) = (alignment_of(el), style_of(el, "Normal"));
+            let (alignment, style, lang) = (alignment_of(el), style_of(el, "Normal"), lang_of(el));
             let mut runs: Vec<Run> = Vec::new();
             let flush = |runs: &mut Vec<Run>, blocks: &mut Vec<Block>| {
                 // Next to an image, whitespace-only text is just markup
@@ -748,6 +760,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                         block_kind,
                         style: style.clone(),
                         alignment: alignment.clone(),
+                        lang: lang.clone(),
                         runs: std::mem::take(runs),
                         ..Default::default()
                     });
@@ -791,6 +804,7 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
                     is_ordered: tag == "ol",
                     style: style_of(li, "Normal"),
                     alignment: alignment_of(li),
+                    lang: lang_of(li),
                     runs: inline_runs(li, InlineFmt::default()),
                     ..Default::default()
                 });
@@ -1255,6 +1269,14 @@ mod tests {
         let mut back = import_html(&html, "Doc");
         resolve_html_images(&mut back, &|_| None);
         assert_eq!(image_bytes_in_order(&back), image_bytes_in_order(&doc));
+    }
+
+    #[test]
+    fn paragraph_language_round_trips_through_html() {
+        let html = "<p lang=\"fr-FR\">Bonjour</p><h2 lang=\"de\">Titel</h2><ul><li lang=\"es\">uno</li></ul><p>plain</p>";
+        let back = import_html(&export_html(&import_html(html, "Doc")), "Doc");
+        let langs: Vec<Option<&str>> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| b.lang.as_deref()).collect();
+        assert_eq!(langs, vec![Some("fr-FR"), Some("de"), Some("es"), None]);
     }
 
     #[test]
