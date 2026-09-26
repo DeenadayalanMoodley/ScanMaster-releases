@@ -44,6 +44,67 @@
 //! provider's whole-document call itself fails.
 
 use base64::Engine as _;
+
+// ---------------------------------------------------------------------------
+// Cancel + status for whole-document calls
+// ---------------------------------------------------------------------------
+//
+// A whole-document call can wait minutes (rate-limit retries, a provider's
+// processing queue). The import dialog's Cancel sets a flag and returns to the
+// editor at once; these let the waits here notice it, and tell the dialog what
+// is being waited for. Thread-local because the call runs synchronously on the
+// import's own worker thread (see `with_context`).
+
+thread_local! {
+    static CONTEXT: std::cell::RefCell<Option<CallContext>> = const { std::cell::RefCell::new(None) };
+}
+
+struct CallContext {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    status: Box<dyn Fn(&str)>,
+}
+
+/// Runs `f` with a cancel flag and a status callback that this module's
+/// waits use on this thread.
+pub fn with_context<R>(
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    status: Box<dyn Fn(&str)>,
+    f: impl FnOnce() -> R,
+) -> R {
+    CONTEXT.with(|c| *c.borrow_mut() = Some(CallContext { cancel, status }));
+    let result = f();
+    CONTEXT.with(|c| *c.borrow_mut() = None);
+    result
+}
+
+const CANCELLED: &str = "Import cancelled.";
+
+fn cancelled() -> bool {
+    CONTEXT.with(|c| c.borrow().as_ref().is_some_and(|ctx| ctx.cancel.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+fn report_status(text: &str) {
+    CONTEXT.with(|c| {
+        if let Some(ctx) = c.borrow().as_ref() {
+            (ctx.status)(text);
+        }
+    });
+}
+
+/// Sleeps for `wait`, waking early (with an error) if the import is cancelled.
+fn wait_or_cancel(wait: std::time::Duration) -> Result<(), String> {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        let now = std::time::Instant::now();
+        if now >= end {
+            return Ok(());
+        }
+        std::thread::sleep((end - now).min(std::time::Duration::from_millis(250)));
+    }
+}
 use scanmaster_core::ocr::OcrResult;
 
 /// Routes a cloud-engine PDF import through the provider's whole-document
@@ -303,6 +364,9 @@ fn send_with_retry_policy(
 ) -> Result<(u16, String, Option<i64>), String> {
     let mut attempt = 0;
     loop {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         let mut response = send_request()?;
         let status = response.status().as_u16();
         // A 429 whose own limit header says the quota is ZERO is an
@@ -337,7 +401,13 @@ fn send_with_retry_policy(
                 "CloudOcr",
                 &format!("HTTP {status}; retry {} of {max_retries} in {}s", attempt + 1, wait.as_secs()),
             );
-            std::thread::sleep(wait);
+            let why = if status == 429 { "is limiting requests" } else { "is temporarily unavailable" };
+            report_status(&format!(
+                "The OCR service {why} (HTTP {status}). Trying again in {} seconds (attempt {} of {max_retries})…",
+                wait.as_secs(),
+                attempt + 1
+            ));
+            wait_or_cancel(wait)?;
             attempt += 1;
             continue;
         }
@@ -483,7 +553,7 @@ pub fn datalab_ocr(image_bytes: &[u8], api_key: &str) -> Result<OcrResult, Strin
 fn poll_datalab_markdown(check_url: &str, api_key: &str, deadline_secs: u64) -> Result<String, String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(deadline_secs);
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        wait_or_cancel(std::time::Duration::from_secs(2))?;
         let mut poll_response = agent(30)
             .get(check_url)
             .header("X-Api-Key", api_key)
@@ -567,13 +637,24 @@ fn mistral_ocr_document(
                 "CloudOcr",
                 &format!("Mistral page budget {budget:?} < {page_count} pages; waiting {}s before part {}", wait.as_secs(), i + 1),
             );
-            std::thread::sleep(wait);
+            report_status(&format!(
+                "Waiting {} seconds for Mistral's pages-per-minute limit before part {} of {total}…",
+                wait.as_secs(),
+                i + 1
+            ));
+            if let Err(e) = wait_or_cancel(wait) {
+                return Err(e);
+            }
+        }
+        if cancelled() {
+            return Err(CANCELLED.to_string());
         }
         match mistral_ocr_uploaded(part, api_key, &model) {
             Ok((part_pages, remaining)) => {
                 budget = remaining;
                 pages.extend(part_pages);
             }
+            Err(e) if e == CANCELLED => return Err(e),
             Err(e) if i == 0 => {
                 return Err(if total > 1 { format!("{e} (part 1 of {total}, starting at page {first_page})") } else { e });
             }
@@ -862,7 +943,7 @@ fn wait_for_mathpix(
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        wait_or_cancel(std::time::Duration::from_secs(3))?;
     }
 }
 
@@ -1043,6 +1124,25 @@ mod tests {
         assert_eq!(patient_backoff_for_attempt(0, Some("90")).as_secs(), 90);
         assert_eq!(patient_backoff_for_attempt(0, Some("9999")).as_secs(), 120);
         assert_eq!(patient_backoff_for_attempt(2, Some("junk")).as_secs(), 60);
+    }
+
+    #[test]
+    fn wait_or_cancel_returns_early_when_the_import_is_cancelled() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let flag = Arc::new(AtomicBool::new(false));
+        let statuses = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = statuses.clone();
+        let started = std::time::Instant::now();
+        let result = with_context(flag.clone(), Box::new(move |s| seen.borrow_mut().push(s.to_string())), || {
+            assert!(wait_or_cancel(std::time::Duration::from_millis(50)).is_ok());
+            report_status("waiting");
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            wait_or_cancel(std::time::Duration::from_secs(60))
+        });
+        assert_eq!(result, Err(CANCELLED.to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "a cancel ends a long wait at once");
+        assert_eq!(statuses.borrow().as_slice(), ["waiting"]);
+        assert!(!cancelled(), "the context ends with the call");
     }
 
     #[test]

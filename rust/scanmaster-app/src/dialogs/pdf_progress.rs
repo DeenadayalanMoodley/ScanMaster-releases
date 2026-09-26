@@ -48,6 +48,8 @@ const PROG_WM_REPORT: u32 = 0x8012;
 /// or because it noticed cancellation - carries the outcome via
 /// `PENDING_FINISH`.
 const PROG_WM_FINISHED: u32 = 0x8013;
+/// A status line from the background work (e.g. "retrying in 60 seconds").
+const PROG_WM_STATUS: u32 = 0x8018;
 
 pub(crate) enum FinishOutcome {
     Success,
@@ -63,6 +65,9 @@ thread_local! {
     static PHASE: RefCell<String> = const { RefCell::new(String::new()) };
     static TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     static CANCEL_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// Cancel closes the dialog at once instead of waiting for the work to
+    /// stop (see `allow_cancel_immediately`).
+    static QUICK_CANCEL: Cell<bool> = const { Cell::new(false) };
     /// Set once `Complete`/cancel/fail has actually finished, so `WM_CLOSE`
     /// (Alt+F4 / the window's own X button) doesn't let the user dismiss the
     /// dialog while the background thread is still mid-import - same
@@ -78,6 +83,7 @@ thread_local! {
 /// UI thread's message handler.
 static PENDING_PROGRESS: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 static PENDING_FINISH: std::sync::Mutex<Option<FinishOutcome>> = std::sync::Mutex::new(None);
+static PENDING_STATUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Shows the progress dialog and returns a fresh cancellation flag for the
 /// caller to pass into `pdf_render::render_and_ocr_blocking` and to check
@@ -165,6 +171,7 @@ fn setup_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &
     PHASE.with(|c| *c.borrow_mut() = phase.to_string());
     TITLE.with(|c| *c.borrow_mut() = title.to_string());
     IMPORT_RUNNING.with(|c| c.set(true));
+    QUICK_CANCEL.with(|c| c.set(false));
 
     set_text(hwnd, PROG_ID_FILENAME, filename);
     set_progress_range(hwnd, total.max(1));
@@ -195,6 +202,25 @@ fn setup_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &
 pub(crate) fn allow_cancel() {
     if let Some(hwnd) = dialog_hwnd() {
         set_enabled(hwnd, PROG_ID_CANCEL_BTN, true);
+    }
+}
+
+/// Like `allow_cancel`, for work that may be stuck in a long network call:
+/// Cancel sets the flag and closes the dialog immediately, returning to the
+/// editor. The worker must then finish silently - check the cancel flag and
+/// report nothing (no progress, no outcome, no document). UI thread only.
+pub(crate) fn allow_cancel_immediately() {
+    QUICK_CANCEL.with(|c| c.set(true));
+    allow_cancel();
+}
+
+/// Shows a status line from the background work in place of the page count
+/// (e.g. why it is waiting). Any thread.
+pub(crate) fn report_status(dialog_hwnd_raw: usize, text: &str) {
+    *PENDING_STATUS.lock().unwrap() = Some(text.to_string());
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(dialog_hwnd_raw as *mut _)), PROG_WM_STATUS, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -362,7 +388,17 @@ unsafe extern "system" fn wndproc(
         }
         PROG_WM_REPORT => {
             if let Some((current, total)) = PENDING_PROGRESS.lock().unwrap().take() {
-                apply_progress(hwnd, current, total);
+                if IMPORT_RUNNING.with(Cell::get) {
+                    apply_progress(hwnd, current, total);
+                }
+            }
+            LRESULT(0)
+        }
+        PROG_WM_STATUS => {
+            if let Some(text) = PENDING_STATUS.lock().unwrap().take() {
+                if IMPORT_RUNNING.with(Cell::get) {
+                    set_text(hwnd, PROG_ID_PAGE_LABEL, &text);
+                }
             }
             LRESULT(0)
         }
@@ -378,8 +414,13 @@ unsafe extern "system" fn wndproc(
                 if let Some(flag) = CANCEL_FLAG.with(|c| c.borrow().clone()) {
                     flag.store(true, Ordering::Relaxed);
                 }
-                set_enabled(hwnd, PROG_ID_CANCEL_BTN, false);
-                set_text(hwnd, PROG_ID_PAGE_LABEL, "Cancelling…");
+                if QUICK_CANCEL.with(Cell::get) {
+                    // Back to the editor now; the worker finishes silently.
+                    on_finished(hwnd, FinishOutcome::Cancelled);
+                } else {
+                    set_enabled(hwnd, PROG_ID_CANCEL_BTN, false);
+                    set_text(hwnd, PROG_ID_PAGE_LABEL, "Cancelling…");
+                }
             }
             LRESULT(0)
         }
@@ -434,9 +475,13 @@ fn on_finished(hwnd: HWND, outcome: FinishOutcome) {
             // message. Both now use the real title this invocation was
             // shown with.
             let title = TITLE.with(|c| c.borrow().clone());
+            // Owned by the main window, not this dialog: this dialog has just
+            // been hidden, and a message box owned by a hidden window could
+            // end up out of sight, leaving ScanMaster looking frozen.
+            let owner = OWNER_HWND.with(|c| *c.borrow()).unwrap_or(hwnd);
             let _ = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                    Some(hwnd),
+                    Some(owner),
                     PCWSTR(framework::to_wide(&format!("{title} failed: {e}")).as_ptr()),
                     PCWSTR(framework::to_wide(&title).as_ptr()),
                     windows::Win32::UI::WindowsAndMessaging::MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR,

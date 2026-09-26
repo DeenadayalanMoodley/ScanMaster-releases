@@ -526,20 +526,37 @@ fn do_import(hwnd: HWND) {
         let phase = if effective_method == Method::Docling { "Analysing pages with Docling" } else { "Sending document to cloud OCR" };
         let cancel_flag = super::pdf_progress::show_pdf_progress_dialog(owner_hwnd, "Importing PDF", &label, phase, 0);
         let progress_hwnd_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        // Cloud calls are one atomic request with nothing to cancel mid-flight;
-        // Docling is a local process that can be stopped.
         if let crate::ocr_cloud::CloudDocumentCall::Docling { lang: l, title, cancel } = &mut cloud_call {
             *l = lang.clone();
             *title = fallback_title.clone();
-            *cancel = Some(cancel_flag.clone());
-            super::pdf_progress::allow_cancel();
+            *cancel = Some(cancel_flag.clone()); // kills the Docling process
         }
+        // Cancel always works and returns to the editor at once, even while a
+        // request is in flight or a rate-limit retry is waiting (user report:
+        // a failing Mistral import could not be cancelled and ScanMaster
+        // looked frozen for minutes). The worker then finishes silently.
+        super::pdf_progress::allow_cancel_immediately();
         let is_docling = effective_method == Method::Docling;
         let cancel_for_thread = cancel_flag.clone();
         std::thread::spawn(move || {
-            let on_part = |done: u32, total: u32| super::pdf_progress::report_progress(progress_hwnd_raw, done, total);
+            let is_cancelled = || cancel_for_thread.load(std::sync::atomic::Ordering::Relaxed);
+            let on_part = |done: u32, total: u32| {
+                if !is_cancelled() {
+                    super::pdf_progress::report_progress(progress_hwnd_raw, done, total);
+                }
+            };
+            let status_flag = cancel_for_thread.clone();
+            let status = Box::new(move |text: &str| {
+                if !status_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    super::pdf_progress::report_status(progress_hwnd_raw, text);
+                }
+            });
             let mut warning: Option<String> = None;
-            let result = cloud_call.run(&bytes, &on_part).and_then(|(result, partial)| {
+            let run = crate::ocr_cloud::with_context(cancel_for_thread.clone(), status, || cloud_call.run(&bytes, &on_part));
+            if is_cancelled() {
+                return; // the dialog already closed; drop whatever came back
+            }
+            let result = run.and_then(|(result, partial)| {
                 warning = partial;
                 match result {
                     crate::ocr_cloud::CloudDocumentResult::Pages(page_texts) => {
@@ -560,9 +577,6 @@ fn do_import(hwnd: HWND) {
                 Ok(doc) => {
                     crate::post_pdf_import_done_with_warning(owner_hwnd_raw, doc, path, label, warning);
                     super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Success);
-                }
-                Err(_) if cancel_for_thread.load(std::sync::atomic::Ordering::Relaxed) => {
-                    super::pdf_progress::report_finished(progress_hwnd_raw, super::pdf_progress::FinishOutcome::Cancelled);
                 }
                 Err(e) if is_docling => {
                     super::pdf_progress::report_finished(
