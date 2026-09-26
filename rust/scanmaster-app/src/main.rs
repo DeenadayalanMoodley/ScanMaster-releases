@@ -8222,6 +8222,31 @@ pub(crate) fn attach_scanned_page_image(image_bytes: &[u8]) {
     refresh_page_image_panel();
 }
 
+/// Records `image_bytes` as the scan image of the newly inserted page
+/// `index`: page side data is index-based, so the cached document gets a
+/// new page there (shifting later pages' images with their pages).
+pub(crate) fn insert_scanned_page_image(index: usize, image_bytes: &[u8]) {
+    if image_bytes.is_empty() { return; }
+    let page_total = with_active_editor(|e| page_manager::page_count(e) as usize).unwrap_or(0);
+    let cached = with_active_tab(|t| t.document.clone()).flatten();
+    let mut doc = match cached {
+        Some(mut d) if index <= d.pages.len() && d.pages.len() + 1 == page_total => {
+            d.pages.insert(index, scanmaster_core::Page::default());
+            d
+        }
+        _ => match with_active_editor(|e| e.extract_document().0) {
+            Some(d) => d,
+            None => return,
+        },
+    };
+    if index >= doc.pages.len() { return; }
+    let key = format!("images/scan_{}.png", doc.image_data.len());
+    doc.image_data.insert(key.clone(), image_bytes.to_vec());
+    doc.pages[index].image_path = Some(key);
+    with_active_tab_mut(|t| t.document = Some(doc));
+    refresh_page_image_panel();
+}
+
 /// The panes F6/Shift+F6 cycle between, in on-screen order (top toolbar,
 /// left outline, center editor, right styles pane, bottom status bar).
 /// Mirrors the C# app's `MainWindow.xaml.cs` `CyclePane` pane array, minus

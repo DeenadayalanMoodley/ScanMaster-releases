@@ -720,25 +720,80 @@ fn on_status(hwnd: HWND) {
 /// split this session's other dialogs already established.
 fn on_page_done(hwnd: HWND) {
     let pages: Vec<ScannedPage> = std::mem::take(&mut *PENDING_PAGES.lock().unwrap());
+    // Real gap fixed: the Insert combo was never read - every page landed
+    // at the caret. Like C#'s `InsertScannedPage`, each scanned page now
+    // becomes its own new page before/after the current one, or at the
+    // beginning/end (always the end in a new document).
+    let position = if get_check(hwnd, SCAN_ID_NEW_DOC_CHECK) {
+        InsertPosition::End
+    } else {
+        match get_combo_sel(hwnd, SCAN_ID_INSERT_COMBO) {
+            1 => InsertPosition::Before,
+            2 => InsertPosition::Begin,
+            3 => InsertPosition::End,
+            _ => InsertPosition::After,
+        }
+    };
     for page in pages {
-        crate::with_active_editor(|editor| {
-            if !page.ocr_text.is_empty() {
-                editor.insert_at_caret(&page.ocr_text);
-            }
-            if !page.image_bytes.is_empty() {
-                editor.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
-            }
-        });
-        // Real gap fixed: associates this page's own scanned image with
-        // the page it just landed on (`Document.image_data`/`Page.
-        // image_path`, the same fields C#'s `InsertScannedPage` sets),
-        // independent of whether it was ALSO inserted inline above - so
-        // View > Image Only/Both has something real to show even for an
-        // OCR-to-text-only scan where the bitmap itself never enters the
-        // RichEdit flow at all.
-        crate::attach_scanned_page_image(&page.image_bytes);
+        let Some(index) = crate::with_active_editor(|editor| insert_scanned_page(editor, &page, position)) else { continue };
+        // The page's own scan, for View > Image Only/Both (as C# sets
+        // `Page.ImagePath`).
+        crate::insert_scanned_page_image(index, &page.image_bytes);
         set_preview(hwnd, &page.image_bytes);
     }
+}
+
+/// Inserts one scanned page as a new page at `position` and returns its
+/// 0-based index. The OCR text becomes the page's paragraphs; a page with
+/// no text (Scan Only, or OCR found nothing) gets the image inline so it
+/// isn't empty.
+fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: &ScannedPage, position: InsertPosition) -> usize {
+    use crate::editor_backend::SelectionRange;
+    use crate::page_manager;
+    let text = page.ocr_text.lines().map(str::trim_end).collect::<Vec<_>>().join("\r\n");
+    let text = text.trim_matches(['\r', '\n']).to_string();
+    let put_content = || {
+        if !text.is_empty() {
+            editor.insert_at_caret(&text);
+        } else if !page.image_bytes.is_empty() {
+            editor.insert_image_at_caret(&page.image_bytes, Some("Scanned page"), None, None);
+        }
+    };
+    let len = editor.document_length();
+    let empty = editor.text_range(SelectionRange { start: 0, end: len }).trim().is_empty();
+    if empty {
+        editor.replace_range(SelectionRange { start: 0, end: len }, "");
+        editor.set_selection(SelectionRange { start: 0, end: 0 });
+        put_content();
+        editor.set_selection(SelectionRange { start: 0, end: 0 });
+        return 0;
+    }
+    let offsets = editor.page_boundary_offsets();
+    let count = page_manager::page_count(editor).max(1);
+    let cur = page_manager::current_page_index(editor);
+    let target = match position {
+        InsertPosition::Begin => 0,
+        InsertPosition::Before => cur,
+        InsertPosition::After => cur + 1,
+        InsertPosition::End => count,
+    }
+    .clamp(0, count);
+    if target == 0 {
+        // New first page: content, then a break before the old first page.
+        editor.set_selection(SelectionRange { start: 0, end: 0 });
+        put_content();
+        editor.insert_page_break_at_caret();
+    } else {
+        // Every later page starts with its own break, so a break followed
+        // by the content lands just before page `target`'s break (or at
+        // the end).
+        let at = if target >= count { editor.document_length() } else { offsets.get(target as usize).copied().unwrap_or(len) };
+        editor.set_selection(SelectionRange { start: at, end: at });
+        editor.insert_page_break_at_caret();
+        put_content();
+    }
+    page_manager::go_to_page(editor, target);
+    target as usize
 }
 
 fn on_scan_done(hwnd: HWND) {
