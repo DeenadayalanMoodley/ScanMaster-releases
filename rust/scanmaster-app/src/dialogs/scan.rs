@@ -111,7 +111,7 @@ static SCANNING_IN_BACKGROUND: AtomicBool = AtomicBool::new(false);
 static LAST_STATUS: Mutex<String> = Mutex::new(String::new());
 /// OCR engine + language for the running "Scan + OCR" job (`None` = Scan
 /// Only). Read by the worker thread, so a real static, not thread_local.
-static SCAN_OCR: Mutex<Option<(scanner::OcrEngine, String)>> = Mutex::new(None);
+static SCAN_OCR: Mutex<Option<(scanner::OcrEngine, String, scanner::CloudOcrKeys)>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct DeviceEntry {
@@ -140,6 +140,7 @@ pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, inser
         InsertPosition::Begin => 2,
         InsertPosition::End => 3,
     });
+    set_control_text(hwnd, SCAN_ID_SCAN_BTN, "&Scan");
     start_refresh_devices(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
@@ -252,7 +253,9 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // found via a real screenshot of the live dialog.
     framework::control(hwnd, instance, &static_class, "OCR &engine:", 0, 12, 100, 90, 18, 0);
     let ocr_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 106, 98, 120, 200, SCAN_ID_OCR_ENGINE_COMBO);
-    populate_combo(ocr_combo, &["Windows OCR", "Tesseract", "PaddleOCR"]);
+    populate_combo(ocr_combo, OCR_ENGINE_LABELS);
+    // CB_SETDROPPEDWIDTH: the cloud engines' names are wider than the box.
+    unsafe { SendMessageW(ocr_combo, 0x0160, Some(WPARAM(200)), None); }
     set_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO, 0); // Windows
 
     // OCR language - real per-engine list (was the same hardcoded 10-code
@@ -344,6 +347,13 @@ fn apply_saved_defaults(hwnd: HWND) {
         else { 0 });
 
     set_check(hwnd, SCAN_ID_NEW_DOC_CHECK, db.get_setting("prefs.scan_destination").as_deref() == Some("new"));
+
+    let engine = db.get_setting("prefs.scan_ocr_engine").unwrap_or_default().to_lowercase();
+    set_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO, if engine.contains("tesseract") { 1 } else if engine.contains("paddle") { 2 } else { 0 });
+    repopulate_lang_combo_from_current_engine(hwnd);
+    if let Some(lang) = db.get_setting("prefs.scan_ocr_lang").filter(|l| !l.is_empty()) {
+        select_lang_code(hwnd, &lang);
+    }
 
     let show_preview = db.get_setting_bool("prefs.scan_preview", true);
     unsafe {
@@ -595,13 +605,9 @@ fn start_scan(hwnd: HWND) {
     // engine/language combos were shown but never read, so every scan
     // landed as an image only.
     *SCAN_OCR.lock().unwrap() = (get_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO) == 1).then(|| {
-        let engine = match get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO) {
-            1 => scanner::OcrEngine::Tesseract,
-            2 => scanner::OcrEngine::Paddle,
-            _ => scanner::OcrEngine::Windows,
-        };
+        let engine = ocr_engine_at(get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO));
         let lang = crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, SCAN_ID_OCR_LANG_COMBO));
-        (engine, if lang.is_empty() { "en".to_string() } else { lang })
+        (engine, if lang.is_empty() { "en".to_string() } else { lang }, scanner::CloudOcrKeys::load())
     });
 
     let job = ScanJob { protocol, device_idx, dpi, color_mode, mode, max_adf_pages, timed_seconds };
@@ -707,16 +713,11 @@ fn report_status(hwnd_raw: usize, text: &str) {
 fn report_page(hwnd_raw: usize, mut page: ScannedPage) {
     // Runs on the worker thread, so OCR never blocks the UI.
     let ocr = SCAN_OCR.lock().unwrap().clone();
-    if let Some((engine, lang)) = ocr {
+    if let Some((engine, lang, keys)) = ocr {
         if !page.image_bytes.is_empty() && page.ocr_text.is_empty() {
             report_status(hwnd_raw, "Recognising text...");
-            let result = match engine {
-                scanner::OcrEngine::Tesseract => crate::ocr_tesseract::recognize(&page.image_bytes, &lang),
-                scanner::OcrEngine::Paddle => crate::ocr_paddle::recognize(&page.image_bytes, &lang),
-                _ => crate::ocr_windows::recognize_blocking(&page.image_bytes, &lang),
-            };
-            match result {
-                Ok(r) => page.ocr_text = r.text,
+            match scanner::recognize_image(engine, &page.image_bytes, &lang, &keys) {
+                Ok(text) => page.ocr_text = text,
                 Err(e) => report_status(hwnd_raw, &format!("OCR failed: {e}")),
             }
         }
@@ -818,6 +819,14 @@ fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: 
 fn on_scan_done(hwnd: HWND) {
     set_busy(hwnd, false);
     *SCAN_CANCEL.lock().unwrap() = None;
+    // Manual mode: one page per click, so after a page the button says so
+    // (C#'s "Scan Next Page"; Close is "Done").
+    let manual = get_combo_sel(hwnd, SCAN_ID_MODE_COMBO) == 2;
+    let page_added = LAST_STATUS.lock().unwrap().starts_with("Scan complete");
+    if manual && page_added {
+        set_control_text(hwnd, SCAN_ID_SCAN_BTN, "Scan &Next Page");
+        set_status(hwnd, "Page added. Put the next page on the scanner and choose Scan Next Page, or Close when you're done.");
+    }
     if SCANNING_IN_BACKGROUND.swap(false, Ordering::SeqCst) {
         let status = LAST_STATUS.lock().unwrap().clone();
         crate::announce_for_screen_reader(if status.is_empty() { "Scan finished.".to_string() } else { status });
@@ -853,6 +862,33 @@ fn set_busy(hwnd: HWND, busy: bool) {
         set_enabled(hwnd, id, !busy);
     }
     set_enabled(hwnd, SCAN_ID_CANCEL_BTN, busy);
+}
+
+fn set_control_text(hwnd: HWND, id: i32, text: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
+            let wide = framework::to_wide(text);
+            let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
+        }
+    }
+}
+
+/// Selects the language whose code is `code` in the OCR language combo
+/// (items read "Name (code)"), if it is there.
+fn select_lang_code(hwnd: HWND, code: &str) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_GETCOUNT};
+        let Ok(combo) = GetDlgItem(Some(hwnd), SCAN_ID_OCR_LANG_COMBO) else { return };
+        let count = SendMessageW(combo, CB_GETCOUNT, None, None).0.max(0) as usize;
+        for i in 0..count {
+            set_combo_sel(hwnd, SCAN_ID_OCR_LANG_COMBO, i);
+            if crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, SCAN_ID_OCR_LANG_COMBO)) == code {
+                return;
+            }
+        }
+        set_combo_sel(hwnd, SCAN_ID_OCR_LANG_COMBO, 0);
+    }
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
@@ -917,10 +953,25 @@ fn repopulate_lang_combo(hwnd: HWND, engine_label: &str) {
     }
 }
 
+/// The Scan + OCR engines: the local ones, and the cloud ones (each page is
+/// sent to the service, with the key saved in Preferences > Cloud OCR).
+const OCR_ENGINE_LABELS: &[&str] = &["Windows OCR", "Tesseract", "PaddleOCR", "Mistral OCR (cloud)", "Mathpix (cloud)", "Datalab (cloud)"];
+
+fn ocr_engine_at(index: usize) -> scanner::OcrEngine {
+    match index {
+        1 => scanner::OcrEngine::Tesseract,
+        2 => scanner::OcrEngine::Paddle,
+        3 => scanner::OcrEngine::MistralOcr,
+        4 => scanner::OcrEngine::Mathpix,
+        5 => scanner::OcrEngine::Datalab,
+        _ => scanner::OcrEngine::Windows,
+    }
+}
+
 fn repopulate_lang_combo_from_current_engine(hwnd: HWND) {
-    const ENGINE_LABELS: &[&str] = &["Windows OCR", "Tesseract", "PaddleOCR"];
-    let label = ENGINE_LABELS.get(get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO)).copied().unwrap_or("Windows OCR");
-    repopulate_lang_combo(hwnd, label);
+    // Cloud engines detect the language themselves; the list is Windows'.
+    let label = OCR_ENGINE_LABELS.get(get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO)).copied().unwrap_or("Windows OCR");
+    repopulate_lang_combo(hwnd, if label.ends_with("(cloud)") { "Windows OCR" } else { label });
 }
 
 fn populate_combo(combo: HWND, items: &[&str]) {
