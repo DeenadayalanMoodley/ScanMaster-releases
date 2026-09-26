@@ -395,6 +395,11 @@ type OpenElement = (String, Vec<(String, String)>, Vec<HtmlNode>);
 
 fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
     let mut reader = Reader::from_reader(Cursor::new(xml));
+    // Mismatched closing tags are handled below, like a browser does
+    // (they used to fail the whole parse - e.g. a fragment ending in a
+    // stray `</body></html>`, which lost content).
+    reader.config_mut().check_end_names = false;
+    reader.config_mut().allow_unmatched_ends = true;
     let mut root: Option<HtmlNode> = None;
     let mut stack: Vec<OpenElement> = Vec::new();
     let mut buf = Vec::new();
@@ -452,7 +457,20 @@ fn parse_ordered(xml: &[u8]) -> Result<HtmlNode, quick_xml::Error> {
                     }
                 }
             }
-            Event::End(_) => {
+            Event::End(e) => {
+                let end_name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let end_local = end_name.rsplit(':').next().unwrap_or(&end_name).to_string();
+                // A closing tag with no open element of that name is
+                // ignored; one that closes an outer element first closes
+                // the unclosed elements inside it.
+                let Some(depth) = stack.iter().rposition(|(n, _, _)| n.eq_ignore_ascii_case(&end_local)) else {
+                    buf.clear();
+                    continue;
+                };
+                while stack.len() > depth + 1 {
+                    let (name, attrs, children) = stack.pop().unwrap();
+                    attach(&mut stack, &mut root, HtmlNode::Element { name, attrs, children });
+                }
                 let (name, attrs, children) = stack.pop().expect("End event with no matching Start");
                 let node = HtmlNode::Element { name, attrs, children };
                 // A closing tag at the top level (stack now empty) when

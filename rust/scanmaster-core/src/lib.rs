@@ -22,6 +22,7 @@ pub mod kokoro;
 pub mod lang_tags;
 pub mod logging;
 pub mod markdown;
+pub mod mobi;
 pub mod ocr;
 pub mod pdf;
 pub mod piper;
