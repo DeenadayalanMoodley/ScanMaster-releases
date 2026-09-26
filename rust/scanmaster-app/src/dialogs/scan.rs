@@ -105,6 +105,9 @@ static PENDING_TEST: Mutex<Option<String>> = Mutex::new(None);
 static PENDING_PAGES: Mutex<Vec<ScannedPage>> = Mutex::new(Vec::new());
 static SCAN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static WORKER_RUNNING: Mutex<bool> = Mutex::new(false);
+/// OCR engine + language for the running "Scan + OCR" job (`None` = Scan
+/// Only). Read by the worker thread, so a real static, not thread_local.
+static SCAN_OCR: Mutex<Option<(scanner::OcrEngine, String)>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct DeviceEntry {
@@ -575,6 +578,19 @@ fn start_scan(hwnd: HWND) {
         }
     }
 
+    // Real gap fixed: "Scan + OCR" never ran OCR - the operation and OCR
+    // engine/language combos were shown but never read, so every scan
+    // landed as an image only.
+    *SCAN_OCR.lock().unwrap() = (get_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO) == 1).then(|| {
+        let engine = match get_combo_sel(hwnd, SCAN_ID_OCR_ENGINE_COMBO) {
+            1 => scanner::OcrEngine::Tesseract,
+            2 => scanner::OcrEngine::Paddle,
+            _ => scanner::OcrEngine::Windows,
+        };
+        let lang = crate::language_packs::code_from_combo_label(&get_combo_text(hwnd, SCAN_ID_OCR_LANG_COMBO));
+        (engine, if lang.is_empty() { "en".to_string() } else { lang })
+    });
+
     let job = ScanJob { protocol, device_idx, dpi, color_mode, mode, max_adf_pages, timed_seconds };
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -670,7 +686,23 @@ fn report_status(hwnd_raw: usize, text: &str) {
     unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_STATUS, WPARAM(0), LPARAM(0)); }
 }
 
-fn report_page(hwnd_raw: usize, page: ScannedPage) {
+fn report_page(hwnd_raw: usize, mut page: ScannedPage) {
+    // Runs on the worker thread, so OCR never blocks the UI.
+    let ocr = SCAN_OCR.lock().unwrap().clone();
+    if let Some((engine, lang)) = ocr {
+        if !page.image_bytes.is_empty() && page.ocr_text.is_empty() {
+            report_status(hwnd_raw, "Recognising text...");
+            let result = match engine {
+                scanner::OcrEngine::Tesseract => crate::ocr_tesseract::recognize(&page.image_bytes, &lang),
+                scanner::OcrEngine::Paddle => crate::ocr_paddle::recognize(&page.image_bytes, &lang),
+                _ => crate::ocr_windows::recognize_blocking(&page.image_bytes, &lang),
+            };
+            match result {
+                Ok(r) => page.ocr_text = r.text,
+                Err(e) => report_status(hwnd_raw, &format!("OCR failed: {e}")),
+            }
+        }
+    }
     PENDING_PAGES.lock().unwrap().push(page);
     unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_PAGE_DONE, WPARAM(0), LPARAM(0)); }
 }
