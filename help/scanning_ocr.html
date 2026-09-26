@@ -29,14 +29,22 @@ turns that picture into text you can edit and have read aloud.</p>
     <ul>
       <li><strong>DPI</strong>: 300 is recommended for OCR.</li>
       <li><strong>Colour</strong>: Grayscale is fastest for plain text.</li>
-      <li><strong>Scan mode</strong>: Single Page, Multi-Page from a feeder (ADF), or Manual Multi-Page from a flatbed.</li>
-      <li><strong>Output</strong>: Text only, Image only, or both.</li>
+      <li><strong>Scan mode</strong>: Single Page, Multi-Page from a feeder (ADF), Manual (one page per click
+          on Scan), or Timed (a page every few seconds until you press Cancel).</li>
+      <li><strong>Operation</strong>: Scan + OCR (text), Scan Only (the page as a picture), or OCR Only
+          (read the pages already in your document).</li>
+      <li><strong>OCR engine</strong> and <strong>language</strong> for Scan + OCR.</li>
+      <li><strong>Insert</strong>: where each scanned page goes — after or before the current page, or at the
+          beginning or end. Every scanned page becomes a page of its own, and its picture is kept with it
+          (see it with <strong>View &rsaquo; Image Only</strong> or <strong>Both</strong>).</li>
     </ul>
   </li>
   <li>Click <strong>Scan</strong>. The page is scanned, read by OCR, and added to your document as text.</li>
 </ol>
-<div class="tip">For several pages from a flatbed, choose <strong>Manual Multi-Page</strong>: after each
-sheet click <strong>Scan Next Page</strong>, and <strong>Done</strong> when finished.</div>
+<div class="tip">For several pages from a flatbed, choose <strong>Manual</strong> and click
+<strong>Scan</strong> once for each sheet. To keep working while a scan runs, turn on
+<strong>Scan in background</strong> in <strong>Tools &rsaquo; Preferences &rsaquo; Scanning</strong>: the
+Scan dialog closes, and Scan Master tells you when the scan has finished.</div>
 
 <h2>Capture from a camera</h2>
 <ol>
@@ -52,8 +60,11 @@ for particular situations:</p>
   <li><strong>Scan Only…</strong> — scan a page as an image without running OCR on it.</li>
   <li><strong>Scan and Recognize…</strong> — scan and OCR in one step (the same as the main Scan
       Document command).</li>
-  <li><strong>Recognize Pages…</strong> — run OCR on pages already in your document that were
-      scanned as image-only.</li>
+  <li><strong>Recognize Pages…</strong> and <strong>OCR All Pages</strong> — run OCR again on every page
+      that has a scanned picture, replacing each page's text (for example after scanning image-only,
+      or to try another OCR engine or language from <strong>Preferences &rsaquo; OCR</strong>).</li>
+  <li><strong>OCR Current Page</strong> (<kbd>Ctrl+Shift+O</kbd>) — the same for just the page you are on;
+      without a scanned picture it reads the image at the cursor instead.</li>
   <li><strong>Scan Before Current Page</strong> / <strong>Scan After Current Page</strong> /
       <strong>Scan at Beginning</strong> / <strong>Scan at End</strong> — control exactly where the
       new scanned page lands, instead of always at the end.</li>
