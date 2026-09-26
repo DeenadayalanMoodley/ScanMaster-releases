@@ -100,6 +100,28 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.11] - 2026-09-26
+
+### New
+
+- **Choose where speech plays:** an **Output device** list (System default, or any speakers, headphones,
+  USB or virtual audio device) in Tools > Preferences > Speech and in Speech > Speech Settings. Both show
+  the same choice, it is saved in your speech profile, and every voice uses it, SAPI 5 included.
+
+### Fixed
+
+- **Read All and Read from Cursor start straight away on big books.** On a large EPUB, reading could stay
+  silent for 7-10 seconds (so it looked as if it didn't work): ScanMaster was busy for several seconds
+  after opening the book, and the whole book was handed to the voice in one piece. Reading now starts in
+  about a second.
+- **Chunk granularity is honoured by SAPI 5 voices too** (sentence, line, paragraph, page, section, ...),
+  and Preferences and Speech Settings no longer overwrite each other's choice. Preferences also offers
+  Section.
+- Voice styles for document elements no longer slow down the start of reading.
+- Saving a profile in Speech Settings no longer resets its output device and pan.
+
+---
+
 ## [2.22.0-beta.10] - 2026-09-26
 
 ### Important
