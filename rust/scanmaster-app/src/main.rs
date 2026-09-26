@@ -1158,35 +1158,7 @@ fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
             None,
         );
 
-        let open_label = to_wide("Open");
-        let save_label = to_wide("Save");
-        let buttons = [
-            TBBUTTON {
-                iBitmap: -2, // I_IMAGENONE: text-only button, no bitmap staged for this spike
-                idCommand: ID_TB_OPEN as i32,
-                fsState: TBSTATE_ENABLED as u8,
-                fsStyle: TBSTYLE_BUTTON as u8,
-                bReserved: [0; 6],
-                dwData: 0,
-                iString: open_label.as_ptr() as isize,
-            },
-            TBBUTTON {
-                iBitmap: -2,
-                idCommand: ID_TB_SAVE as i32,
-                fsState: TBSTATE_ENABLED as u8,
-                fsStyle: TBSTYLE_BUTTON as u8,
-                bReserved: [0; 6],
-                dwData: 0,
-                iString: save_label.as_ptr() as isize,
-            },
-        ];
-        SendMessageW(
-            hwnd_toolbar,
-            TB_ADDBUTTONSW,
-            Some(WPARAM(buttons.len())),
-            Some(LPARAM(buttons.as_ptr() as isize)),
-        );
-        SendMessageW(hwnd_toolbar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+        populate_toolbar(hwnd_toolbar, STD_TOOLBAR_BUTTONS);
 
         hwnd_toolbar
     }
@@ -1204,6 +1176,123 @@ fn create_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINST
 /// `ID_FORMAT_UNDERLINE` - the exact same IDs the Format menu's items
 /// already use, so a button click reaches `toggle_format` through the
 /// same `WM_COMMAND` dispatch, not a parallel toolbar-specific path.
+/// One toolbar button: command, label (also the tooltip and the name a
+/// screen reader reads), index into the Windows standard small toolbar
+/// bitmap (`None` = no icon), and whether it toggles. `ID_SEP` = separator.
+struct ToolbarButton {
+    id: usize,
+    label: &'static str,
+    image: Option<i32>,
+    check: bool,
+}
+const ID_SEP: usize = 0;
+const fn tb(id: usize, label: &'static str, image: Option<i32>) -> ToolbarButton {
+    ToolbarButton { id, label, image, check: false }
+}
+const TB_SEP: ToolbarButton = tb(ID_SEP, "", None);
+
+/// The Standard toolbar (New, Open, Save, Print, Cut, Copy, Paste, Undo,
+/// Redo, Find - the C# app's set). Images: STD_FILENEW 6, STD_FILEOPEN 7,
+/// STD_FILESAVE 8, STD_PRINT 14, STD_CUT 0, STD_COPY 1, STD_PASTE 2,
+/// STD_UNDO 3, STD_REDOW 4, STD_FIND 12.
+const STD_TOOLBAR_BUTTONS: &[ToolbarButton] = &[
+    tb(ID_FILE_NEW, "New", Some(6)),
+    tb(ID_FILE_OPEN, "Open", Some(7)),
+    tb(ID_FILE_SAVE, "Save", Some(8)),
+    tb(ID_FILE_PRINT, "Print", Some(14)),
+    TB_SEP,
+    tb(ID_EDIT_CUT, "Cut", Some(0)),
+    tb(ID_EDIT_COPY, "Copy", Some(1)),
+    tb(ID_EDIT_PASTE, "Paste", Some(2)),
+    TB_SEP,
+    tb(ID_EDIT_UNDO, "Undo", Some(3)),
+    tb(ID_EDIT_REDO, "Redo", Some(4)),
+    TB_SEP,
+    tb(ID_EDIT_FIND, "Find", Some(12)),
+];
+const FMT_TOOLBAR_BUTTONS: &[ToolbarButton] = &[
+    ToolbarButton { id: ID_FORMAT_BOLD, label: "Bold", image: None, check: true },
+    ToolbarButton { id: ID_FORMAT_ITALIC, label: "Italic", image: None, check: true },
+    ToolbarButton { id: ID_FORMAT_UNDERLINE, label: "Underline", image: None, check: true },
+];
+
+/// (Re)fills a toolbar's buttons in Preferences > Appearance's toolbar
+/// style: "icons" (icon only; the label stays the tooltip and accessible
+/// name), "text", or "both" (icon beside its label). Buttons without an
+/// icon always show their label.
+fn populate_toolbar(hwnd_toolbar: HWND, buttons: &[ToolbarButton]) {
+    const TB_LOADIMAGES: u32 = 0x0432;
+    const TB_SETEXTENDEDSTYLE: u32 = 0x0454;
+    const TB_DELETEBUTTON: u32 = 0x0416;
+    const TB_BUTTONCOUNT: u32 = 0x0418;
+    const TBSTYLE_EX_MIXEDBUTTONS: isize = 0x0008;
+    const TBSTYLE_LIST: isize = 0x1000;
+    const BTNS_SEP: u8 = 0x01;
+    const BTNS_CHECK: u8 = 0x02;
+    const BTNS_SHOWTEXT: u8 = 0x40;
+    const BTNS_AUTOSIZE: u8 = 0x10;
+    const I_IMAGENONE: i32 = -2;
+    let style = preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.toolbar_style"))
+        .unwrap_or_else(|| "both".to_string());
+    let (icons, text) = match style.as_str() {
+        "icons" => (true, false),
+        "text" => (false, true),
+        _ => (true, true),
+    };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE};
+        let old = GetWindowLongPtrW(hwnd_toolbar, GWL_STYLE);
+        let _ = SetWindowLongPtrW(hwnd_toolbar, GWL_STYLE, old | TBSTYLE_LIST);
+        SendMessageW(hwnd_toolbar, TB_SETEXTENDEDSTYLE, Some(WPARAM(0)), Some(LPARAM(TBSTYLE_EX_MIXEDBUTTONS)));
+        if icons && buttons.iter().any(|b| b.image.is_some()) {
+            // IDB_STD_SMALL_COLOR from comctl32 (HINST_COMMCTRL = -1).
+            SendMessageW(hwnd_toolbar, TB_LOADIMAGES, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+        let count = SendMessageW(hwnd_toolbar, TB_BUTTONCOUNT, None, None).0;
+        for _ in 0..count {
+            SendMessageW(hwnd_toolbar, TB_DELETEBUTTON, Some(WPARAM(0)), None);
+        }
+        let labels: Vec<Vec<u16>> = buttons.iter().map(|b| to_wide(b.label)).collect();
+        let items: Vec<TBBUTTON> = buttons
+            .iter()
+            .zip(&labels)
+            .map(|(b, label)| {
+                if b.id == ID_SEP {
+                    return TBBUTTON { iBitmap: 0, idCommand: 0, fsState: 0, fsStyle: BTNS_SEP, bReserved: [0; 6], dwData: 0, iString: 0 };
+                }
+                let image = if icons { b.image } else { None };
+                let show_text = text || image.is_none();
+                TBBUTTON {
+                    iBitmap: image.unwrap_or(I_IMAGENONE),
+                    idCommand: b.id as i32,
+                    fsState: TBSTATE_ENABLED as u8,
+                    fsStyle: (TBSTYLE_BUTTON as u8) | BTNS_AUTOSIZE | if b.check { BTNS_CHECK } else { 0 } | if show_text { BTNS_SHOWTEXT } else { 0 },
+                    bReserved: [0; 6],
+                    dwData: 0,
+                    iString: label.as_ptr() as isize,
+                }
+            })
+            .collect();
+        SendMessageW(hwnd_toolbar, TB_ADDBUTTONSW, Some(WPARAM(items.len())), Some(LPARAM(items.as_ptr() as isize)));
+        SendMessageW(hwnd_toolbar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
+/// Re-applies the toolbar style after Preferences are saved.
+pub(crate) fn apply_toolbar_style() {
+    if let Some(tb) = TOOLBAR.with(|c| *c.borrow()) {
+        populate_toolbar(tb, STD_TOOLBAR_BUTTONS);
+    }
+    if let Some(tb) = FMT_TOOLBAR.with(|c| *c.borrow()) {
+        populate_toolbar(tb, FMT_TOOLBAR_BUTTONS);
+        refresh_formatting_toolbar();
+    }
+    if let Some(hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        reflow_layout(hwnd);
+    }
+}
+
 fn create_formatting_toolbar(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
     unsafe {
         let class_name = to_wide("ToolbarWindow32");
@@ -1230,46 +1319,7 @@ fn create_formatting_toolbar(hwnd_parent: HWND, instance: windows::Win32::Founda
             None,
         );
 
-        const TBSTYLE_CHECK: u32 = 0x0002;
-        let bold_label = to_wide("Bold");
-        let italic_label = to_wide("Italic");
-        let underline_label = to_wide("Underline");
-        let buttons = [
-            TBBUTTON {
-                iBitmap: -2,
-                idCommand: ID_FORMAT_BOLD as i32,
-                fsState: TBSTATE_ENABLED as u8,
-                fsStyle: TBSTYLE_CHECK as u8,
-                bReserved: [0; 6],
-                dwData: 0,
-                iString: bold_label.as_ptr() as isize,
-            },
-            TBBUTTON {
-                iBitmap: -2,
-                idCommand: ID_FORMAT_ITALIC as i32,
-                fsState: TBSTATE_ENABLED as u8,
-                fsStyle: TBSTYLE_CHECK as u8,
-                bReserved: [0; 6],
-                dwData: 0,
-                iString: italic_label.as_ptr() as isize,
-            },
-            TBBUTTON {
-                iBitmap: -2,
-                idCommand: ID_FORMAT_UNDERLINE as i32,
-                fsState: TBSTATE_ENABLED as u8,
-                fsStyle: TBSTYLE_CHECK as u8,
-                bReserved: [0; 6],
-                dwData: 0,
-                iString: underline_label.as_ptr() as isize,
-            },
-        ];
-        SendMessageW(
-            hwnd_toolbar,
-            TB_ADDBUTTONSW,
-            Some(WPARAM(buttons.len())),
-            Some(LPARAM(buttons.as_ptr() as isize)),
-        );
-        SendMessageW(hwnd_toolbar, TB_AUTOSIZE, Some(WPARAM(0)), Some(LPARAM(0)));
+        populate_toolbar(hwnd_toolbar, FMT_TOOLBAR_BUTTONS);
 
         hwnd_toolbar
     }
