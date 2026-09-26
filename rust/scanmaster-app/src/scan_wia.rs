@@ -208,7 +208,8 @@ mod wia_props {
     pub const IPS_CONTRAST: i32 = 6150;
     pub const IPA_DATATYPE: i32 = 4103;
     pub const IPA_ITEM_FLAGS: i32 = 4101;
-    pub const ITEM_FLAG_TRANSFER: i32 = 0x10;
+    /// WiaItemTypeImage (0x10) or WiaItemTypeTransfer (0x2000): a scannable item.
+    pub const ITEM_FLAG_TRANSFER: i32 = 0x10 | 0x2000;
 }
 
 /// WIA data type values (IPA_DATATYPE)
@@ -303,34 +304,42 @@ fn wia_connect(prog_id: &str, device_id: &str) -> Result<IDispatch, String> {
         .map_err(|e| format!("Connect did not return IDispatch: {e}"))
 }
 
-/// Find the first scan item (with ITEM_FLAG_TRANSFER) under a WIA device root.
-/// Port of Wia2Scanner.FindScanItem().
-fn find_scan_item(root: &IDispatch) -> Result<IDispatch, String> {
-    find_transfer_item(root).map_err(|e| format!("FindScanItem failed: {e}"))
+/// The scan item under a connected WIA device: the first item (searching
+/// the device's `Items`, then theirs) whose item-flags property has the
+/// transfer flag, else the device's first item. Port of
+/// Wia2Scanner.FindScanItem(). (This used to read "ItemFlags" and
+/// "Children", which the WIA automation objects don't have - the flags
+/// are property 4101 in `Properties` and sub-items are `Items` - so every
+/// scan failed with "No scan item found".)
+fn find_scan_item(device: &IDispatch) -> Result<IDispatch, String> {
+    let items = get_prop_dispatch(device, "Items").map_err(|e| format!("FindScanItem failed: the scanner has no items ({e})"))?;
+    let count = get_prop_i32(&items, "Count").unwrap_or(0);
+    scanmaster_core::logging::log_info("Scan", &format!("WIA: device has {count} item(s)"));
+    if let Some(found) = find_transfer_item(&items, 0) {
+        return Ok(found);
+    }
+    scanmaster_core::logging::log_info("Scan", "WIA: no item has the transfer flag; using the first item");
+    get_item_dispatch(&items, 1).map_err(|e| format!("FindScanItem failed: the scanner reported no scan item ({e})"))
 }
 
-fn find_transfer_item(item: &IDispatch) -> Result<IDispatch, String> {
-    // Check if this item has the transfer flag
-    if let Ok(flags) = get_prop_i32(item, "ItemFlags") {
+/// Depth-first search of an `Items` collection for an item with the
+/// transfer flag.
+fn find_transfer_item(items: &IDispatch, depth: u32) -> Option<IDispatch> {
+    let count = get_prop_i32(items, "Count").ok()?;
+    for i in 1..=count {
+        let Ok(item) = get_item_dispatch(items, i) else { continue };
+        let flags = find_property(&item, wia_props::IPA_ITEM_FLAGS).and_then(|p| get_prop_i32(&p, "Value")).unwrap_or(0);
+        scanmaster_core::logging::log_info("Scan", &format!("WIA: item {i} (level {depth}) flags 0x{flags:X}"));
         if flags & wia_props::ITEM_FLAG_TRANSFER != 0 {
-            return Ok(item.clone());
+            return Some(item);
         }
-    }
-
-    // Try to get Children collection
-    if let Ok(children) = get_prop_dispatch(item, "Children") {
-        if let Ok(count) = get_prop_i32(&children, "Count") {
-            for i in 1..=count {
-                if let Ok(child) = get_item_dispatch(&children, i) {
-                    if let Ok(found) = find_transfer_item(&child) {
-                        return Ok(found);
-                    }
-                }
+        if depth < 3 {
+            if let Some(found) = get_prop_dispatch(&item, "Items").ok().and_then(|sub| find_transfer_item(&sub, depth + 1)) {
+                return Some(found);
             }
         }
     }
-
-    Err("No scan item found".to_string())
+    None
 }
 
 /// WIA automation format GUID for PNG (wiaFormatPNG).
@@ -471,5 +480,25 @@ pub fn test_connection(prog_id: &str, device_id: &str) -> Result<(bool, String),
     match wia_connect(prog_id, device_id) {
         Ok(_root) => Ok((true, "Connected successfully".to_string())),
         Err(e) => Ok((false, format!("Connection failed: {}", e))),
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// Needs a WIA scanner: finds each one's scan item and reads its
+    /// resolutions (no page is scanned). `cargo test -- --ignored live_wia`
+    #[test]
+    #[ignore]
+    fn live_wia_finds_scan_item() {
+        ensure_com_initialized();
+        for prog_id in ["WIA.DeviceManager"] {
+            let devices = get_devices(prog_id).expect("enumerate");
+            println!("{prog_id}: {} scanner(s)", devices.len());
+            for d in devices {
+                println!("  {} -> {:?}", d.name, supported_dpi(prog_id, &d.device_id));
+            }
+        }
     }
 }
