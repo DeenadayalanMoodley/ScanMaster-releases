@@ -100,6 +100,58 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.10] - 2026-09-26
+
+### Important
+
+- **The updater now actually updates.** Before, ScanMaster downloaded an update, said "please restart"
+  and stayed open, so nothing could be replaced (portable copies rolled back after 10 seconds; the
+  installer found ScanMaster's files in use). Now ScanMaster closes itself after the download (asking
+  you to save first), the update is installed, and ScanMaster starts again by itself. **If you are on
+  beta.9 or earlier, install this version by hand once** (download the setup or the zip); later updates
+  work automatically. The update dialog now shows full versions (for example v2.22.0-beta.9 to
+  v2.22.0-beta.10).
+
+### New
+
+- **Scanning:** Scan + OCR really recognises the text now (it used to insert only the picture), with
+  Windows OCR, Tesseract, PaddleOCR or the Mistral, Mathpix and Datalab cloud engines. Each scanned page
+  becomes its own page before or after the current one, at the beginning or at the end, and keeps its
+  picture (View > Image Only or Both). Manual mode offers **Scan Next Page**. The resolution list comes
+  from your scanner. "Scan in background" and the default operation, OCR engine and language from
+  Preferences are used.
+- **OCR Current Page** (Ctrl+Shift+O) and **OCR All Pages** re-read pages from their scanned pictures;
+  Recognize Pages and the Scan dialog's OCR Only do the same.
+- **Kindle books without DRM open:** .mobi, .azw3, .azw and .prc, with title, author, pages and
+  pictures. Protected books and .kfx files get an explanation instead.
+- **Old Scan Master documents (.smf)** open.
+- **Pictures in Word documents** come in, including Mathpix's Word output.
+- **File > Export As** saves a copy in another format without changing the open file.
+- **View > Read Status Bar** speaks the status line.
+- **Preferences that now work:** theme (light, dark or follow Windows: editor, title bar, menus,
+  toolbars and side panes), toolbar style (icons, text or both, with a full Standard toolbar), back up
+  on save (keeps name.ext.bak), lines per scroll, show status bar / page image sidebar, document
+  language and right-to-left direction, and an editor for the three AI prompts.
+- **Speech:** reading highlights (word, sentence, paragraph), read on caret move, chunk size for neural
+  voices, and neural voices follow your volume and voice effects. Rate and volume from Speech Settings
+  are remembered.
+- **Qt editor:** autocorrect and sentence capitals, live spelling marks, Tools > Language, Shift+Tab
+  outdent, and the Bold/Italic/Underline buttons follow the selection.
+- **Scanner Diagnostics** lists each camera's video modes.
+
+### Fixed
+
+- **Positions in the editor no longer drift after each paragraph:** go to line, find and replace, sort
+  lines, page commands, autocorrect and spelling marks were off by one character per paragraph.
+- **Saved View settings** (toolbars, panes, zoom, browse mode) are restored at startup again.
+- **PDF export:** every page starts a new PDF page, and files are about 9 times smaller.
+- **Docling import:** headings get levels from their printed size instead of all being Heading 2.
+- **HTML import** no longer loses content after a stray closing tag.
+- Long text in dialog boxes is no longer cut off at 512 characters.
+- Scan Master closes properly when Windows shuts down or an installer asks it to.
+
+---
+
 ## [2.22.0-beta.9] - 2026-09-26
 
 ### Fixed

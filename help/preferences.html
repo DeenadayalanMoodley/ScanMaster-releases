@@ -22,39 +22,44 @@ unless noted.</p>
 
 <h2>General</h2>
 <dl>
-  <dt>Restore last session on startup</dt>
-  <dd>Re-opens the documents that were open when Scan Master was last closed.</dd>
-  <dt>Maximum recent files</dt>
-  <dd>How many files appear in the File &rsaquo; Recent Files list (1–50).</dd>
+  <dt>Default zoom</dt>
+  <dd>The zoom percentage used for documents.</dd>
+  <dt>Lines per scroll</dt>
+  <dd>How many lines the mouse wheel scrolls per notch in the editor. Until you save a value, the
+  Windows setting is used.</dd>
+  <dt>Auto-save every … minutes</dt>
+  <dd>Saves open documents that already have a file name at this interval.</dd>
 </dl>
 
 <h2>Appearance</h2>
 <dl>
-  <dt>Editor font</dt>
-  <dd>The default font face and size for the editing area (does not change existing document content).</dd>
-  <dt>Default zoom</dt>
-  <dd>The zoom percentage applied when opening a new document (75–250%).</dd>
-  <dt>Show standard toolbar</dt>
-  <dd>Toggle visibility of the standard toolbar.</dd>
-  <dt>Show formatting toolbar</dt>
-  <dd>Toggle visibility of the formatting toolbar.</dd>
+  <dt>Theme</dt>
+  <dd><strong>Light</strong>, <strong>Dark</strong>, or <strong>System</strong> (follows the Windows
+  app mode in Settings &rsaquo; Personalization &rsaquo; Colors). Dark changes the editor, the title
+  bar, the menus and menu bar, both toolbars and the side panes. The status bar and the document tab
+  strip keep the Windows colours so that screen readers can still read the status bar.</dd>
+  <dt>Toolbar style</dt>
+  <dd><strong>Icons</strong>, <strong>Text</strong>, or <strong>Both</strong>. With icons only, each
+  button's name is still its tooltip and what a screen reader announces.</dd>
+  <dt>Show status bar</dt>
+  <dd>Shows or hides the status bar (the same as View &rsaquo; Status Bar).</dd>
+  <dt>Show page image sidebar</dt>
+  <dd>Shows the scanned picture of the current page beside the text (the same as View &rsaquo; Both).</dd>
 </dl>
-<p>Beyond these defaults, <strong>View &rsaquo; Accessibility Template</strong> switches the whole
-window's colours, fonts, and spacing in one step: <strong>Default</strong>, <strong>Low
-Vision</strong> (larger text, higher contrast), <strong>Dyslexia</strong> (a dyslexia-friendly
-font and spacing), <strong>High Contrast</strong>, and <strong>Screen Reader</strong> (optimised
-for screen-reader use rather than visual appearance).</p>
+<p>Beyond these, <strong>View &rsaquo; Accessibility Template</strong> switches the whole window's
+colours, fonts and spacing in one step.</p>
 
 <h2>Languages</h2>
 <dl>
-  <dt>Default document language</dt>
-  <dd>The BCP47 language tag applied to new documents (used for spell checking and SAPI
-  voice selection).</dd>
-  <dt>Default writing direction</dt>
-  <dd>Left-to-right, right-to-left, or automatic detection, applied to new documents.</dd>
+  <dt>Document language</dt>
+  <dd>The language of new documents. It is saved with the document (for example as the language of a
+  saved web page) and used for spelling and speech.</dd>
+  <dt>Document direction</dt>
+  <dd>Left-to-right or right-to-left for new documents. Right-to-left paragraphs are kept when you save
+  and open documents.</dd>
 </dl>
-<p>Spell-check language is on the <em>Spelling</em> tab and OCR language packs are on the
-<em>OCR</em> tab. The application interface is currently English only.</p>
+<p>Tools &rsaquo; Language sets the language of the selected paragraphs. Spell-check language is on the
+<em>Spelling</em> tab and OCR language packs on the <em>OCR</em> tab.</p>
 
 <h2>Spelling</h2>
 <dl>
@@ -121,6 +126,23 @@ preferences database and sent only to the named provider's endpoint.</p>
   <dd>Milliseconds of silence inserted between paragraphs during Read All.</dd>
 </dl>
 
+<h2>Scanning</h2>
+<dl>
+  <dt>Driver, resolution, colour, scan mode</dt>
+  <dd>The starting choices in the Scan dialog. The resolution list offers what your scanner reports.</dd>
+  <dt>Operation</dt>
+  <dd>What Scan &rsaquo; Scan Document does by default: Scan + OCR, Scan Only, or OCR Only.</dd>
+  <dt>Insert position and destination</dt>
+  <dd>Where scanned pages go (after or before the current page, beginning, end) and whether they go into
+  a new document.</dd>
+  <dt>OCR engine and language</dt>
+  <dd>The Scan dialog's starting OCR engine and language for Scan + OCR.</dd>
+  <dt>Scan in background</dt>
+  <dd>Closes the Scan dialog while the scan runs; Scan Master tells you when it has finished.</dd>
+  <dt>Show preview, maximum ADF pages</dt>
+  <dd>The Scan dialog's picture preview, and the most pages taken from a document feeder in one go.</dd>
+</dl>
+
 <h2>Keyboard</h2>
 <dl>
   <dt>Active keyboard profile</dt>
@@ -159,16 +181,23 @@ preferences database and sent only to the named provider's endpoint.</p>
   <dt>Post-OCR defaults</dt>
   <dd>Whether AI proofread / layout-preserving mode / image description run
   by default after each new OCR pass.</dd>
+  <dt>Edit prompt for</dt>
+  <dd>The instructions sent to the AI for each job: <strong>Proofread OCR</strong>,
+  <strong>Preserve layout</strong> and <strong>Describe images</strong>. Choose one in the list and edit it
+  in the box below; <strong>Reset to default</strong> puts back the built-in text. An unchanged prompt
+  keeps following the built-in one when Scan Master is updated.</dd>
 </dl>
 
 <h2>Advanced</h2>
 <dl>
-  <dt>Pandoc executable path</dt>
-  <dd>Override the default Pandoc search path. Leave blank to use <code>tools\pandoc.exe</code> or the system PATH.</dd>
-  <dt>Tesseract executable path</dt>
-  <dd>Override the default Tesseract path. Leave blank to use <code>tools\tesseract\tesseract.exe</code>.</dd>
-  <dt>Database file location</dt>
-  <dd>Shows the current path to <code>scan_master.db</code>. Read-only.</dd>
+  <dt>Maximum recent files</dt>
+  <dd>How many files appear in File &rsaquo; Recent Files.</dd>
+  <dt>Back up on save</dt>
+  <dd>Before a file is overwritten, its previous version is kept beside it as <code>name.ext.bak</code>.</dd>
+  <dt>Confirm overwrite</dt>
+  <dd>Asks before Save As replaces an existing file.</dd>
+  <dt>Log level</dt>
+  <dd>How much Scan Master writes to its log file, for troubleshooting.</dd>
 </dl>
 
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">
