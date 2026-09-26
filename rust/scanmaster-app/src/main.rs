@@ -5461,6 +5461,14 @@ pub(crate) fn apply_speech_voice_rate_volume(voice_id: Option<&str>, rate: i32, 
     });
     speech_manager::SPEECH_RATE.with(|c| c.set(rate));
     speech_manager::SPEECH_VOLUME.with(|c| c.set(volume));
+    // Persist as the reading rate/volume too: startup loads only
+    // prefs.speech_rate/speech_volume, so a rate or volume chosen in Speech
+    // Settings (saved to the profile and prefs.speech_sapi_rate) used to be
+    // lost on the next start.
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting_int("prefs.speech_rate", rate.clamp(-10, 10));
+        let _ = db.set_setting_int("prefs.speech_volume", volume.clamp(0, 100));
+    }
 }
 
 /// Real Play/Pause toggle - direct port of C#'s `SpeakAll()`: idle ->
