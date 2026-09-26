@@ -721,6 +721,92 @@ pub(crate) fn reload_autocorrect_rules() {
     let Some(db) = preferences_db_for_dialogs() else { return };
     let rules = db.get_autocorrect_rules().unwrap_or_default();
     with_active_editor(|editor| editor.set_autocorrect_rules(&rules));
+    AUTOCORRECT_RULES.with(|c| *c.borrow_mut() = rules);
+}
+
+thread_local! {
+    /// Autocorrect rules for editors without their own copy (the Qt editor;
+    /// the RichEdit bridge keeps one via `set_autocorrect_rules`).
+    static AUTOCORRECT_RULES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn utf16_len(s: &str) -> i32 {
+    s.encode_utf16().count() as i32
+}
+
+/// The word just before a trigger character, split off any punctuation
+/// around it: returns `(core, core_start, core_end)` as UTF-16 offsets
+/// (the editor's own unit), or `None` if there's no word.
+fn word_before(editor: &dyn crate::editor_backend::EditorBackend, trigger_pos: i32) -> Option<(String, i32, i32, String)> {
+    use crate::editor_backend::SelectionRange;
+    let read_start = (trigger_pos - 60).max(0);
+    let context = editor.text_range(SelectionRange { start: read_start, end: trigger_pos });
+    let word_start_byte = context.rfind(char::is_whitespace).map(|i| i + context[i..].chars().next().map_or(1, char::len_utf8)).unwrap_or(0);
+    let word = &context[word_start_byte..];
+    let core_start_byte = word.find(|c: char| c.is_alphanumeric()).unwrap_or(word.len());
+    let core_end_byte = word.rfind(|c: char| c.is_alphanumeric()).map(|i| i + word[i..].chars().next().map_or(1, char::len_utf8)).unwrap_or(core_start_byte);
+    let core = &word[core_start_byte..core_end_byte.max(core_start_byte)];
+    if core.is_empty() {
+        return None;
+    }
+    let before = &context[..word_start_byte + core_start_byte];
+    let start = read_start + utf16_len(before);
+    Some((core.to_string(), start, start + utf16_len(core), context[..word_start_byte].to_string()))
+}
+
+/// Autocorrect + sentence capitalisation for the word just finished by a
+/// trigger character (space/Enter/Tab), for any editor backend. Runs just
+/// after the trigger character has been inserted (the Qt key filter posts
+/// `WM_APP_AUTOCORRECT`). Same rules as the RichEdit path
+/// (`RichEditBridge::apply_autocorrect_at_caret`/`apply_sentence_case_at_caret`),
+/// plus punctuation around the word ("teh," is corrected) and keeping a
+/// capitalised typo capitalised ("Teh" -> "The").
+fn autocorrect_after_trigger(editor: &dyn crate::editor_backend::EditorBackend) {
+    use crate::editor_backend::SelectionRange;
+    use std::sync::atomic::Ordering;
+    let sel = editor.selection();
+    if sel.start != sel.end || sel.start < 2 {
+        return;
+    }
+    let caret = sel.start;
+    let trigger_pos = caret - 1;
+    let Some((core, start, end, before)) = word_before(editor, trigger_pos) else { return };
+    let mut delta = 0;
+    let mut changed = false;
+    if AUTOCORRECT_ENABLED.load(Ordering::Relaxed) {
+        let replacement = AUTOCORRECT_RULES.with(|c| {
+            c.borrow().iter().find(|(t, _)| t.eq_ignore_ascii_case(&core)).map(|(_, r)| r.clone())
+        });
+        if let Some(mut replacement) = replacement {
+            if core.chars().next().is_some_and(char::is_uppercase) && replacement.chars().next().is_some_and(char::is_lowercase) {
+                let mut chars = replacement.chars();
+                replacement = chars.next().map(|f| f.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
+            }
+            if replacement != core {
+                editor.replace_range(SelectionRange { start, end }, &replacement);
+                delta = utf16_len(&replacement) - (end - start);
+                changed = true;
+            }
+        }
+    }
+    if AUTOCORRECT_SENTENCE_CASE.load(Ordering::Relaxed) {
+        let first = editor.text_range(SelectionRange { start, end: start + 1 });
+        if first.chars().next().is_some_and(char::is_lowercase) {
+            let prev = before.trim_end();
+            let read_from_doc_start = start - utf16_len(&before) <= 0;
+            if (prev.is_empty() && read_from_doc_start) || prev.ends_with(['.', '!', '?']) {
+                let upper: String = first.to_uppercase();
+                editor.replace_range(SelectionRange { start, end: start + 1 }, &upper);
+                changed = true;
+            }
+        }
+    }
+    // Replacing moves the caret to the end of the replaced text (before the
+    // trigger character); put it back after the trigger.
+    if changed {
+        let pos = caret + delta;
+        editor.set_selection(SelectionRange { start: pos, end: pos });
+    }
 }
 
 // Cached copies of `prefs.autocorrect_*`, read on the UI thread's WM_CHAR
@@ -776,6 +862,114 @@ pub(crate) fn reload_live_spell_check() {
     let Some(db) = preferences_db_for_dialogs() else { return };
     let enabled = db.get_setting_bool("prefs.spell_as_you_type", false);
     with_active_editor(|editor| editor.set_live_spell_check(enabled));
+    LIVE_SPELL_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    LIVE_SPELL_CHECKER.with(|c| *c.borrow_mut() = None); // language may have changed
+    if enabled {
+        schedule_live_spell_pass();
+    } else {
+        with_active_editor(|editor| editor.set_spell_marks(&[]));
+    }
+}
+
+/// "Check spelling as you type" for editors that don't do it themselves
+/// (the Qt editor - RichEdit uses its own TSF squiggles): a pass over the
+/// document after typing pauses, marking unknown words with red wavy
+/// underlines (`set_spell_marks`, drawn only - the text is untouched).
+static LIVE_SPELL_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const LIVE_SPELL_TIMER_ID: usize = 0x5350_4C4C; // "SPLL"
+const LIVE_SPELL_MAX_CHARS: i32 = 400_000;
+const LIVE_SPELL_MAX_MARKS: usize = 3000;
+
+thread_local! {
+    static LIVE_SPELL_CHECKER: std::cell::RefCell<Option<spell_checker::SpellChecker>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a live-spelling pass 0.7 s after the last call (typing restarts the wait).
+fn schedule_live_spell_pass() {
+    if !LIVE_SPELL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(main_hwnd), LIVE_SPELL_TIMER_ID, 700, None);
+        }
+    }
+}
+
+/// UTF-16 ranges of the words `is_word` rejects. Words are runs of letters
+/// with inner apostrophes; all-caps words (acronyms), single letters and
+/// anything touching a digit are skipped.
+fn misspelled_ranges(text: &str, is_word: &dyn Fn(&str) -> bool, max: usize) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut pos: i32 = 0; // UTF-16 offset of the current char
+    let mut word = String::new();
+    let mut word_start = 0;
+    let mut touches_digit = false;
+    let mut flush = |word: &mut String, start: i32, end: i32, digit: bool, out: &mut Vec<(i32, i32)>| {
+        let w = word.trim_end_matches('\'');
+        let n = w.chars().count();
+        let all_caps = w.chars().all(|c| !c.is_lowercase());
+        if n > 1 && !digit && !all_caps && !is_word(w) {
+            out.push((start, start + w.encode_utf16().count() as i32));
+        }
+        let _ = end;
+        word.clear();
+    };
+    let mut prev_digit = false;
+    for c in text.chars() {
+        let is_letter = c.is_alphabetic() || (c == '\'' && !word.is_empty());
+        if is_letter {
+            if word.is_empty() {
+                word_start = pos;
+                touches_digit = prev_digit;
+            }
+            word.push(c);
+        } else if !word.is_empty() {
+            flush(&mut word, word_start, pos, touches_digit || c.is_ascii_digit(), &mut out);
+            if out.len() >= max {
+                return out;
+            }
+        }
+        prev_digit = c.is_ascii_digit();
+        pos += c.len_utf16() as i32;
+    }
+    if !word.is_empty() {
+        flush(&mut word, word_start, pos, touches_digit, &mut out);
+    }
+    out.truncate(max);
+    out
+}
+
+fn run_live_spell_pass() {
+    if !LIVE_SPELL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let ready = LIVE_SPELL_CHECKER.with(|c| {
+        if c.borrow().is_none() {
+            let lang = preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.spell_lang")).unwrap_or_else(|| "en".to_string());
+            if let Ok(paths) = app_paths_for_dialogs() {
+                let root = spell_checker::SpellChecker::default_dictionary_root(&paths.home_directory);
+                *c.borrow_mut() = Some(spell_checker::SpellChecker::new(&lang, &root));
+            }
+        }
+        c.borrow().as_ref().is_some_and(|sc| sc.available())
+    });
+    if !ready {
+        return;
+    }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let len = editor.document_length().min(LIVE_SPELL_MAX_CHARS);
+        let text = editor.text_range(SelectionRange { start: 0, end: len });
+        let ranges = LIVE_SPELL_CHECKER.with(|c| {
+            let c = c.borrow();
+            let sc = c.as_ref().unwrap();
+            misspelled_ranges(&text, &|w| sc.check(w), LIVE_SPELL_MAX_MARKS)
+        });
+        if editor.set_spell_marks(&ranges) {
+            println!("[scanmaster-app] live spelling: {} word(s) marked", ranges.len());
+        }
+    });
 }
 
 /// Cross-module accessor for the live `AppPaths`. Used by the
@@ -1014,7 +1208,9 @@ fn create_formatting_toolbar(hwnd_parent: HWND, instance: windows::Win32::Founda
 fn refresh_formatting_toolbar() {
     let Some(hwnd_fmt) = FMT_TOOLBAR.with(|c| *c.borrow()) else { return };
     const TB_CHECKBUTTON: u32 = 0x0402;
-    let fmt = active_bridge().map(|b| b.get_selection_formatting());
+    // Any editor backend (this read only the RichEdit bridge, so with the Qt
+    // editor the B/I/U buttons never showed the selection's formatting).
+    let fmt = with_active_editor(|e| e.bilu_formatting());
     let bold = fmt.as_ref().and_then(|f| f.bold).unwrap_or(false);
     let italic = fmt.as_ref().and_then(|f| f.italic).unwrap_or(false);
     let underline = fmt.as_ref().and_then(|f| f.underline).unwrap_or(false);
@@ -2609,10 +2805,34 @@ extern "system" fn qt_browse_key_filter(
     modifiers: i32,
     _user: *mut std::ffi::c_void,
 ) -> i32 {
-    if !BROWSE_MODE.with(std::cell::Cell::get) || modifiers & (2 | 4 | 8) != 0 {
+    if modifiers & (2 | 4 | 8) != 0 {
         return 0;
     }
     let vk = vk as u16;
+    let post = |msg: u32, w: usize| {
+        if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                let _ = PostMessageW(Some(main_hwnd), msg, WPARAM(w), LPARAM(0));
+            }
+        }
+    };
+    if !BROWSE_MODE.with(std::cell::Cell::get) {
+        // Editing keys the RichEdit editor handled in `richedit_subclass_proc`.
+        use std::sync::atomic::Ordering;
+        match vk {
+            // Shift+Tab: outdent (remove the tab just before the caret).
+            0x09 if modifiers & 1 != 0 => {
+                post(WM_APP_SHIFT_TAB, 0);
+                return 1;
+            }
+            // Autocorrect triggers: let the character be typed, then correct.
+            0x20 if AUTOCORRECT_ON_SPACE.load(Ordering::Relaxed) => post(WM_APP_AUTOCORRECT, 0),
+            0x0D | 0x09 => post(WM_APP_AUTOCORRECT, 0),
+            _ => {}
+        }
+        return 0;
+    }
     if browse_nav_key(vk) {
         if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
             unsafe {
@@ -4127,23 +4347,10 @@ fn switch_to_tab_with_announcement(hwnd_frame: HWND, new_index: usize) {
     switch_to_tab(hwnd_frame, new_index);
 
     if !tabstrip_focused {
-        if let Some(bridge) = active_bridge() {
-            let label = with_active_tab(|t| t.tab_label.clone()).unwrap_or_default();
-            let total = TABS.with(|c| c.borrow().len());
-            let text = format!("{label}, tab {} of {total}", new_index + 1);
-            // Deferred via WM_APP_RAISE_TAB_NOTIFICATION - see that
-            // constant's own doc comment for why this can no longer be
-            // fired synchronously here.
-            PENDING_TAB_NOTIFICATION.with(|cell| {
-                *cell.borrow_mut() = Some((bridge.hwnd().0 as isize, text));
-            });
-            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
-                unsafe {
-                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-                    let _ = PostMessageW(Some(main_hwnd), WM_APP_RAISE_TAB_NOTIFICATION, WPARAM(0), LPARAM(0));
-                }
-            }
-        }
+        // Any editor backend (this only worked with the RichEdit editor).
+        let label = with_active_tab(|t| t.tab_label.clone()).unwrap_or_default();
+        let total = TABS.with(|c| c.borrow().len());
+        announce_for_screen_reader(format!("{label}, tab {} of {total}", new_index + 1));
     }
 }
 
@@ -4718,6 +4925,10 @@ const WM_APP_RAISE_TAB_NOTIFICATION: u32 = 0x8004;
 /// key, lParam = 1 when Shift was held. Runs the move outside Qt's event
 /// handling.
 const WM_APP_BROWSE_KEY: u32 = 0x8090;
+/// Qt editor: a space/Enter/Tab was just typed - apply autocorrect.
+const WM_APP_AUTOCORRECT: u32 = 0x8091;
+/// Qt editor: Shift+Tab - outdent.
+const WM_APP_SHIFT_TAB: u32 = 0x8092;
 thread_local! {
     static PENDING_TAB_NOTIFICATION: RefCell<Option<(isize, String)>> = const { RefCell::new(None) };
 }
@@ -8435,6 +8646,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 run_browse_navigation(wparam.0 as u16, lparam.0 != 0);
                 LRESULT(0)
             }
+            WM_APP_AUTOCORRECT => {
+                with_active_editor(autocorrect_after_trigger);
+                LRESULT(0)
+            }
+            WM_APP_SHIFT_TAB => {
+                // Same outdent as the RichEdit editor: only a collapsed caret
+                // right after a real tab character.
+                with_active_editor(|editor| {
+                    use crate::editor_backend::SelectionRange;
+                    let sel = editor.selection();
+                    if sel.start == sel.end && sel.start > 0
+                        && editor.text_range(SelectionRange { start: sel.start - 1, end: sel.start }) == "\t"
+                    {
+                        editor.replace_range(SelectionRange { start: sel.start - 1, end: sel.start }, "");
+                    }
+                });
+                LRESULT(0)
+            }
             WM_APP_RAISE_TAB_NOTIFICATION => {
                 // See `WM_APP_RAISE_TAB_NOTIFICATION`'s own doc comment -
                 // deferred so it's queued after the focus-changed event
@@ -8697,6 +8926,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // install_qt_pump_timer() from run_app; this is the drain
             // callback.
             windows::Win32::UI::WindowsAndMessaging::WM_TIMER
+                if wparam.0 == LIVE_SPELL_TIMER_ID =>
+            {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), LIVE_SPELL_TIMER_ID);
+                run_live_spell_pass();
+                LRESULT(0)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMER
                 if wparam.0 == AUTOSAVE_TIMER_ID =>
             {
                 autosave_tick(hwnd);
@@ -8755,6 +8991,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             t.editor().mark_dirty();
                         }
                     });
+                    schedule_live_spell_pass();
                 }
                 update_status_bar();
                 update_window_title();
@@ -8948,5 +9185,22 @@ mod percent_decode_tests {
         assert_eq!(percent_decode_path("a%zzb"), "a%zzb");
         assert_eq!(percent_decode_path("café%2Fx"), "café/x");
         assert_eq!(percent_decode_path("%C3%A9"), "é");
+    }
+}
+
+#[cfg(test)]
+mod live_spell_tests {
+    use super::misspelled_ranges;
+
+    #[test]
+    fn marks_unknown_words_in_utf16_offsets_and_skips_acronyms_digits_and_single_letters() {
+        let known = |w: &str| ["the", "cat", "sat", "don't", "a"].contains(&w.to_lowercase().as_str());
+        let text = "The cat sat, teh NASA 3rd x don't \u{1F600} dgo";
+        let ranges = misspelled_ranges(text, &known, 100);
+        let words: Vec<String> = ranges.iter().map(|&(a, b)| {
+            let u: Vec<u16> = text.encode_utf16().collect();
+            String::from_utf16_lossy(&u[a as usize..b as usize])
+        }).collect();
+        assert_eq!(words, vec!["teh", "dgo"], "NASA (acronym), 3rd (digit), x (single letter) skipped; emoji counted as 2 UTF-16 units");
     }
 }

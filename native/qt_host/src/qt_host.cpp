@@ -1529,6 +1529,28 @@ int SmqhEditor::getElements(int* starts, int* kinds, int* groups, int capacity) 
     return n;
 }
 
+void SmqhEditor::setMarks(const int* starts, const int* ends, int count)
+{
+    if (!m_edit) return;
+    // Extra selections are drawn over the text without touching the
+    // document, its undo stack or its accessibility tree.
+    QList<QTextEdit::ExtraSelection> marks;
+    QTextDocument* doc = m_edit->document();
+    const int len = doc ? doc->characterCount() : 0;
+    for (int i = 0; i < count; ++i) {
+        const int a = starts[i], b = ends[i];
+        if (a < 0 || b <= a || b > len) continue;
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = QTextCursor(doc);
+        sel.cursor.setPosition(a);
+        sel.cursor.setPosition(b, QTextCursor::KeepAnchor);
+        sel.format.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline);
+        sel.format.setUnderlineColor(Qt::red);
+        marks.append(sel);
+    }
+    m_edit->setExtraSelections(marks);
+}
+
 int SmqhEditor::getStructuredHtml(wchar_t* buffer, int capacity) const
 {
     if (!m_edit || !m_edit->document()) return 0;

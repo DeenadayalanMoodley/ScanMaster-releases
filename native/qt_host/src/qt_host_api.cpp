@@ -73,6 +73,12 @@ SMQH_API void SMQH_CALL smqh_editor_set_key_filter(
     if (editor) reinterpret_cast<SmqhEditor*>(editor)->setKeyFilter(cb, user_data);
 }
 
+SMQH_API void SMQH_CALL smqh_editor_set_marks(
+    smqh_editor_t* editor, const int32_t* starts, const int32_t* ends, int32_t count)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->setMarks(starts, ends, count);
+}
+
 SMQH_API void SMQH_CALL smqh_editor_announce(
     smqh_editor_t* editor, const wchar_t* text, int32_t assertive)
 {

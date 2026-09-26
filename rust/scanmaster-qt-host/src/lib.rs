@@ -76,6 +76,7 @@ pub struct LoadImage<'a> {
 type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
 type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
+type FnSetMarks = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, i32);
 type FnGetElements = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32, i32) -> i32;
 type FnSetGeom = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> c_int;
 type FnSetCb = unsafe extern "system" fn(*mut SmqhEditor, EventCallback, *mut c_void) -> c_int;
@@ -151,6 +152,7 @@ struct RawFns {
     get_structured_html: FnGetPlain,
     announce: FnAnnounce,
     set_key_filter: FnSetKeyFilter,
+    set_marks: FnSetMarks,
     get_elements: FnGetElements,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
@@ -281,6 +283,7 @@ impl QtHost {
         let get_structured_html = sym!(FnGetPlain, "smqh_editor_get_structured_html");
         let announce = sym!(FnAnnounce, "smqh_editor_announce");
         let set_key_filter = sym!(FnSetKeyFilter, "smqh_editor_set_key_filter");
+        let set_marks = sym!(FnSetMarks, "smqh_editor_set_marks");
         let get_elements = sym!(FnGetElements, "smqh_editor_get_elements");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
@@ -365,6 +368,7 @@ impl QtHost {
                 get_structured_html,
                 announce,
                 set_key_filter,
+                set_marks,
                 get_elements,
                 set_geom,
                 set_cb,
@@ -597,6 +601,14 @@ impl Editor {
     /// `user_data` must stay valid for the editor's lifetime.
     pub unsafe fn set_key_filter(&self, cb: KeyFilter, user_data: *mut c_void) {
         (self.host.fns.set_key_filter)(self.raw, cb, user_data);
+    }
+
+    /// Spelling marks: red wavy underlines over each `(start, end)` range
+    /// (drawn only; the document is not changed). Empty clears them.
+    pub fn set_marks(&self, ranges: &[(i32, i32)]) {
+        let starts: Vec<i32> = ranges.iter().map(|r| r.0).collect();
+        let ends: Vec<i32> = ranges.iter().map(|r| r.1).collect();
+        unsafe { (self.host.fns.set_marks)(self.raw, starts.as_ptr(), ends.as_ptr(), ranges.len() as i32) };
     }
 
     /// Screen-reader announcement (a UIA notification). `assertive`

@@ -79,6 +79,11 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_structured_html(
 
 // Screen-reader announcement (a UIA notification). assertive != 0
 // interrupts current speech.
+// Spelling marks: red wavy underlines over [starts[i], ends[i]) (drawn only;
+// the document is not changed). count 0 clears them.
+SMQH_API void SMQH_CALL smqh_editor_set_marks(
+    smqh_editor_t* editor, const int32_t* starts, const int32_t* ends, int32_t count);
+
 SMQH_API void SMQH_CALL smqh_editor_announce(
     smqh_editor_t* editor, const wchar_t* text, int32_t assertive);
 

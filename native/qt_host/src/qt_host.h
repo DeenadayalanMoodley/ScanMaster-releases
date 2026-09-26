@@ -40,6 +40,8 @@ public:
     void announce(const wchar_t* text, bool assertive);
     // Lists, tables and images: (start position, kind, group) triples.
     int getElements(int* starts, int* kinds, int* groups, int capacity) const;
+    // Spelling marks: red wavy underlines as extra selections (not part of the document).
+    void setMarks(const int* starts, const int* ends, int count);
 
     // Background document load: a worker thread builds a detached QTextDocument
     // (chunk by chunk, reporting percent); the UI thread swaps it in on finish.

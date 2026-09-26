@@ -172,6 +172,7 @@ impl EditorBackend for QtEditorRef {
     fn structured_html(&self) -> Option<String> { self.0.structured_html() }
     fn announce(&self, text: &str) -> bool { self.0.announce(text) }
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { self.0.elements() }
+    fn set_spell_marks(&self, ranges: &[(i32, i32)]) -> bool { self.0.set_spell_marks(ranges) }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
@@ -841,6 +842,10 @@ pub trait EditorBackend {
     // `ElementKind` - for browse-mode navigation by element, or None when
     // the backend can't report them (navigation then falls back to pages).
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { None }
+
+    // Draws spelling marks over these ranges, or returns false when the
+    // backend checks spelling itself (RichEdit's TSF squiggles).
+    fn set_spell_marks(&self, _ranges: &[(i32, i32)]) -> bool { false }
     // Set the alt text on the image at `position` (no-op if there is
     // no image there). Returns true if an image was found and updated.
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
@@ -1353,6 +1358,10 @@ impl EditorBackend for QtEditor {
     }
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> {
         Some(self.inner.elements())
+    }
+    fn set_spell_marks(&self, ranges: &[(i32, i32)]) -> bool {
+        self.inner.set_marks(ranges);
+        true
     }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)
