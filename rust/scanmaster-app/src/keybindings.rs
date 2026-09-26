@@ -43,6 +43,22 @@ const VK_NAMES: &[(&str, u16)] = &[
     ("OemQuestion", VK_OEM_2.0), ("OemSemicolon", VK_OEM_1.0), ("OemQuotes", VK_OEM_7.0),
     ("OemOpenBrackets", VK_OEM_4.0), ("OemCloseBrackets", VK_OEM_6.0),
     ("OemPipe", VK_OEM_5.0), ("OemTilde", VK_OEM_3.0), ("OemBackslash", VK_OEM_102.0),
+    ("NumPad0", VK_NUMPAD0.0), ("NumPad1", VK_NUMPAD1.0), ("NumPad2", VK_NUMPAD2.0), ("NumPad3", VK_NUMPAD3.0),
+    ("NumPad4", VK_NUMPAD4.0), ("NumPad5", VK_NUMPAD5.0), ("NumPad6", VK_NUMPAD6.0), ("NumPad7", VK_NUMPAD7.0),
+    ("NumPad8", VK_NUMPAD8.0), ("NumPad9", VK_NUMPAD9.0),
+    ("Add", VK_ADD.0), ("Subtract", VK_SUBTRACT.0), ("Multiply", VK_MULTIPLY.0), ("Divide", VK_DIVIDE.0),
+    ("Decimal", VK_DECIMAL.0), ("Pause", VK_PAUSE.0), ("Scroll", VK_SCROLL.0), ("Apps", VK_APPS.0),
+];
+
+/// How a key reads in menus and the Keyboard Manager: the character it
+/// types or its usual short name ("Ctrl+=" rather than "Ctrl+OemPlus").
+const DISPLAY_NAMES: &[(&str, &str)] = &[
+    ("OemPlus", "="), ("OemMinus", "-"), ("OemComma", ","), ("OemPeriod", "."), ("OemQuestion", "/"),
+    ("OemSemicolon", ";"), ("OemQuotes", "'"), ("OemOpenBrackets", "["), ("OemCloseBrackets", "]"),
+    ("OemPipe", "\\"), ("OemTilde", "`"), ("OemBackslash", "\\ (102)"),
+    ("PageUp", "PgUp"), ("PageDown", "PgDn"), ("Return", "Enter"), ("Back", "Backspace"), ("Escape", "Esc"),
+    ("Delete", "Del"), ("Insert", "Ins"), ("Add", "Num +"), ("Subtract", "Num -"), ("Multiply", "Num *"),
+    ("Divide", "Num /"), ("Decimal", "Num ."), ("Scroll", "Scroll Lock"), ("Apps", "Menu key"),
 ];
 
 /// Letters A-Z are handled programmatically (VK code == ASCII code), not
@@ -54,14 +70,36 @@ fn name_to_vk(name: &str) -> Option<u16> {
             return Some(c.to_ascii_uppercase() as u16);
         }
     }
-    VK_NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, vk)| *vk)
+    if let Some(vk) = VK_NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, vk)| *vk) {
+        return Some(vk);
+    }
+    // Any other key is stored by its code ("Key0xE2"), so it still works.
+    name.strip_prefix("Key0x").and_then(|hex| u16::from_str_radix(hex, 16).ok()).filter(|vk| *vk > 0 && *vk < 0xFF)
 }
 
 fn vk_to_name(vk: u16) -> Option<String> {
     if (b'A' as u16..=b'Z' as u16).contains(&vk) {
         return Some((vk as u8 as char).to_string());
     }
-    VK_NAMES.iter().find(|(_, v)| *v == vk).map(|(n, _)| n.to_string())
+    VK_NAMES.iter().find(|(_, v)| *v == vk).map(|(n, _)| n.to_string()).or_else(|| (vk > 0 && vk < 0xFF).then(|| format!("Key0x{vk:02X}")))
+}
+
+/// The chord as people read it: `"Ctrl+OemPlus"` -> `"Ctrl+="`,
+/// `"Ctrl+Alt+D1"` -> `"Ctrl+Alt+1"`, `"Ctrl+PageDown"` -> `"Ctrl+PgDn"`.
+pub(crate) fn display_chord(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| {
+            if let Some(d) = part.strip_prefix('D').filter(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit()) {
+                return d.to_string();
+            }
+            if let Some(n) = part.strip_prefix("NumPad").filter(|d| d.len() == 1) {
+                return format!("Num {n}");
+            }
+            DISPLAY_NAMES.iter().find(|(n, _)| *n == part).map_or_else(|| part.to_string(), |(_, d)| (*d).to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Parses a `"Ctrl+Shift+K"`-style chord (as stored by `keyboard_manager.rs`
@@ -125,6 +163,19 @@ mod tests {
             let formatted = format_chord(ctrl, shift, alt, vk).unwrap_or_else(|| panic!("{chord} failed to reformat"));
             assert_eq!(formatted, chord, "round-trip mismatch for {chord}");
         }
+    }
+
+    #[test]
+    fn unnamed_keys_round_trip_by_code_and_display_is_readable() {
+        let chord = format_chord(true, false, false, 0xE2).unwrap();
+        assert_eq!(parse_chord(&chord), Some((true, false, false, 0xE2)));
+        assert_eq!(display_chord("Ctrl+OemPlus"), "Ctrl+=");
+        assert_eq!(display_chord("Ctrl+Alt+D1"), "Ctrl+Alt+1");
+        assert_eq!(display_chord("Ctrl+Shift+OemTilde"), "Ctrl+Shift+`");
+        assert_eq!(display_chord("Alt+PageDown"), "Alt+PgDn");
+        assert_eq!(display_chord("Ctrl+Add"), "Ctrl+Num +");
+        assert_eq!(display_chord("F12"), "F12");
+        assert_eq!(display_chord("Ctrl+D"), "Ctrl+D");
     }
 
     #[test]

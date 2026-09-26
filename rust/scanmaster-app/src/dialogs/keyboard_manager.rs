@@ -56,7 +56,7 @@ pub(crate) const KM_ID_CLOSE_BTN: i32 = 2;
 
 /// (feature name, default chord, description, category) — direct port of
 /// C#'s `Input/FeatureRegistry.cs` `FeatureRegistry.All`.
-const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
+pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     // File
     ("file.new", "Ctrl+N", "New document", "File"),
     ("file.open", "Ctrl+O", "Open document", "File"),
@@ -81,7 +81,7 @@ const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("edit.goto_page", "Ctrl+G", "Go to page", "Edit"),
     ("tools.word_count", "", "Word count", "Tools"),
     // View
-    ("view.zoom_in", "Ctrl+OemPlus", "Zoom in", "View"),
+    ("view.zoom_in", "Ctrl+Add", "Zoom in", "View"),
     ("view.zoom_out", "Ctrl+OemMinus", "Zoom out", "View"),
     ("view.zoom_reset", "Ctrl+D0", "Reset zoom", "View"),
     ("view.next_document", "Ctrl+Tab", "Next document tab", "View"),
@@ -94,7 +94,7 @@ const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("insert.page_break", "Ctrl+Return", "Insert page break", "Insert"),
     ("insert.image", "", "Insert image", "Insert"),
     ("insert.table", "", "Insert table", "Insert"),
-    ("insert.datetime", "", "Insert date/time", "Insert"),
+    ("insert.datetime", "Alt+Shift+D", "Insert date/time", "Insert"),
     ("insert.bookmark", "", "Insert bookmark", "Insert"),
     ("insert.next_bookmark", "", "Next bookmark", "Insert"),
     ("insert.prev_bookmark", "", "Previous bookmark", "Insert"),
@@ -138,30 +138,31 @@ const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("speech.read_sentence", "", "Read sentence", "Speech"),
     ("speech.read_paragraph", "", "Read paragraph", "Speech"),
     ("speech.read_page", "", "Read page", "Speech"),
-    ("speech.prev_word", "", "Previous word", "Speech"),
-    ("speech.next_word", "", "Next word", "Speech"),
-    ("speech.prev_line", "", "Previous line", "Speech"),
-    ("speech.next_line", "", "Next line", "Speech"),
-    ("speech.prev_sentence", "", "Previous sentence", "Speech"),
-    ("speech.next_sentence", "", "Next sentence", "Speech"),
-    ("speech.prev_paragraph", "", "Previous paragraph", "Speech"),
-    ("speech.next_paragraph", "", "Next paragraph", "Speech"),
-    ("speech.rate_up", "", "Increase rate", "Speech"),
-    ("speech.rate_down", "", "Decrease rate", "Speech"),
+    ("speech.prev_word", "Ctrl+Alt+Left", "Previous word", "Speech"),
+    ("speech.next_word", "Ctrl+Alt+Right", "Next word", "Speech"),
+    ("speech.prev_line", "Alt+Up", "Previous line", "Speech"),
+    ("speech.next_line", "Alt+Down", "Next line", "Speech"),
+    ("speech.prev_sentence", "Alt+Shift+Left", "Previous sentence", "Speech"),
+    ("speech.next_sentence", "Alt+Shift+Right", "Next sentence", "Speech"),
+    ("speech.prev_paragraph", "Alt+Shift+Up", "Previous paragraph", "Speech"),
+    ("speech.next_paragraph", "Alt+Shift+Down", "Next paragraph", "Speech"),
+    ("speech.rate_up", "Ctrl+OemCloseBrackets", "Increase rate", "Speech"),
+    ("speech.rate_down", "Ctrl+OemOpenBrackets", "Decrease rate", "Speech"),
     ("speech.rate_reset", "", "Reset rate", "Speech"),
-    ("speech.volume_up", "", "Increase volume", "Speech"),
-    ("speech.volume_down", "", "Decrease volume", "Speech"),
+    ("speech.volume_up", "Ctrl+Shift+OemCloseBrackets", "Increase volume", "Speech"),
+    ("speech.volume_down", "Ctrl+Shift+OemOpenBrackets", "Decrease volume", "Speech"),
     ("speech.volume_reset", "", "Reset volume", "Speech"),
     ("speech.settings", "", "Speech settings", "Speech"),
     // Scan
-    ("scan.scan", "Ctrl+Shift+G", "Scan document", "Scan"),
-    ("scan.camera", "", "Camera capture", "Scan"),
+    ("scan.scan", "Ctrl+Shift+Q", "Scan document", "Scan"),
+    ("scan.camera", "Ctrl+Shift+C", "Camera capture", "Scan"),
     ("scan.ocr_page", "Ctrl+Shift+O", "OCR current page", "Scan"),
     ("scan.ocr_all", "", "OCR all pages", "Scan"),
     // Tools
     ("tools.spell_check", "F7", "Spell check", "Tools"),
     ("tools.grammar", "", "Grammar check", "Tools"),
     ("tools.dictionary", "Ctrl+Shift+D", "Dictionary lookup", "Tools"),
+    ("tools.thesaurus", "", "Thesaurus", "Tools"),
     ("format.describe_image", "", "Describe image with AI", "Format"),
     ("tools.autocorrect", "", "Autocorrect settings", "Tools"),
     ("tools.autocorrect_add", "Ctrl+Space", "Add autocorrect entry for word at caret", "Tools"),
@@ -170,7 +171,7 @@ const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.preferences", "", "Preferences", "Tools"),
     ("tools.sort_lines", "", "Sort lines", "Tools"),
     // Review
-    ("review.comment_insert", "", "Insert comment", "Review"),
+    ("review.comment_insert", "Ctrl+Alt+M", "Insert comment", "Review"),
     ("review.comment_next", "", "Next comment", "Review"),
     ("review.comment_prev", "", "Previous comment", "Review"),
     ("review.comment_list", "", "Comment list", "Review"),
@@ -263,6 +264,21 @@ const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("navigate.heading_6_prev", "Alt+Shift+D6", "Previous heading 6", "Pages"),
     ("navigate.toggle_browse_mode", "Ctrl+Shift+OemTilde", "Toggle browse mode", "View"),
     ("review.heading_lint", "", "Check heading structure", "Review"),
+    ("speech.rate_set", "", "Set absolute rate", "Speech"),
+    ("speech.volume_set", "", "Set absolute volume", "Speech"),
+    ("speech.pitch_set", "", "Set absolute pitch", "Speech"),
+    ("speech.sapi_voice", "", "SAPI tag: voice", "Speech"),
+    ("speech.sapi_rate", "", "SAPI tag: rate", "Speech"),
+    ("speech.sapi_volume", "", "SAPI tag: volume", "Speech"),
+    ("speech.sapi_pitch", "", "SAPI tag: pitch", "Speech"),
+    ("speech.sapi_silence", "", "SAPI tag: silence", "Speech"),
+    ("speech.sapi_emphasis", "", "SAPI tag: emphasis", "Speech"),
+    ("speech.sapi_spell", "", "SAPI tag: spell out", "Speech"),
+    ("speech.sapi_rate_abs", "", "SAPI tag: rate (absolute)", "Speech"),
+    ("speech.sapi_pitch_abs", "", "SAPI tag: pitch (absolute)", "Speech"),
+    ("speech.sapi_volume_rel", "", "SAPI tag: volume (relative)", "Speech"),
+    ("speech.find_next_quoted", "Alt+Q", "Find next quoted text (SAPI tags)", "Speech"),
+    ("speech.find_prev_quoted", "Alt+Shift+Q", "Find previous quoted text (SAPI tags)", "Speech"),
 ];
 
 /// Category display order, matching the real menu bar left-to-right —
@@ -294,17 +310,24 @@ pub(crate) fn effective_chord(profile_id: i64, feature: &str) -> String {
 
 /// Which other feature (if any) already owns `chord` under `profile_id`,
 /// excluding `exclude_feature` itself. Mirrors C#'s `ConflictsWith`.
+/// (Keys are compared, not spellings; a feature whose binding was cleared
+/// doesn't hold its default key any more.)
 fn conflicts_with(profile_id: i64, chord: &str, exclude_feature: &str) -> Option<String> {
-    if chord.is_empty() { return None; }
+    let wanted = crate::keybindings::parse_chord(chord)?;
+    let overrides = crate::preferences_db_for_dialogs().and_then(|db| db.get_keyboard_bindings(profile_id).ok()).unwrap_or_default();
     for (name, default, ..) in FEATURE_REGISTRY {
         if name.eq_ignore_ascii_case(exclude_feature) { continue; }
-        let effective = effective_chord(profile_id, name);
-        let effective = if effective.is_empty() { (*default).to_string() } else { effective };
-        if effective.eq_ignore_ascii_case(chord) {
+        let effective = overrides.iter().find(|(f, _)| f.eq_ignore_ascii_case(name)).map_or(*default, |(_, c)| c.as_str());
+        if crate::keybindings::parse_chord(effective) == Some(wanted) {
             return Some((*name).to_string());
         }
     }
     None
+}
+
+/// How a chord is shown: readable key names, or "none".
+fn shown(chord: &str) -> String {
+    if chord.is_empty() { "none".to_string() } else { crate::keybindings::display_chord(chord) }
 }
 
 thread_local! {
@@ -348,6 +371,18 @@ mod registry_tests {
                 crate::keybindings::parse_chord(default).is_some(),
                 "default chord {default:?} for {name} does not parse - it can never become a live shortcut"
             );
+        }
+    }
+
+    #[test]
+    fn no_two_features_share_a_default_key() {
+        let mut seen: Vec<((bool, bool, bool, u16), &str)> = Vec::new();
+        for (name, default, ..) in FEATURE_REGISTRY {
+            let Some(key) = crate::keybindings::parse_chord(default) else { continue };
+            if let Some((_, other)) = seen.iter().find(|(k, _)| *k == key) {
+                panic!("{name} and {other} both default to {default}");
+            }
+            seen.push((key, name));
         }
     }
 
@@ -550,9 +585,9 @@ fn populate_features(hwnd: HWND) {
 
             for (idx, (name, default, desc, fcat)) in FEATURE_REGISTRY.iter().enumerate() {
                 if *fcat != cat { continue; }
+                let _ = default;
                 let chord = effective_chord(profile_id, name);
-                let chord = if chord.is_empty() { (*default).to_string() } else { chord };
-                let display = if chord.is_empty() { desc.to_string() } else { format!("{desc}  ({chord})") };
+                let display = if chord.is_empty() { desc.to_string() } else { format!("{desc}  ({})", shown(&chord)) };
                 let mut fname = framework::to_wide(&display);
                 let fitem = TVINSERTSTRUCTW {
                     hParent: HTREEITEM(parent as isize),
@@ -584,11 +619,10 @@ fn populate_features(hwnd: HWND) {
 /// Update a single leaf item's display text after its binding changes,
 /// without rebuilding the whole tree (mirrors C#'s `RefreshTreeItem`).
 fn refresh_selected_tree_item(hwnd: HWND, feature: &str) {
-    let Some((_, default, desc, _)) = find_feature(feature) else { return };
+    let Some((_, _, desc, _)) = find_feature(feature) else { return };
     let profile_id = active_profile_id();
     let chord = effective_chord(profile_id, feature);
-    let chord = if chord.is_empty() { (*default).to_string() } else { chord };
-    let display = if chord.is_empty() { desc.to_string() } else { format!("{desc}  ({chord})") };
+    let display = if chord.is_empty() { desc.to_string() } else { format!("{desc}  ({})", shown(&chord)) };
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
         use windows::Win32::UI::Controls::{TVM_GETNEXTITEM, TVGN_CARET, TVITEMW, TVIF_TEXT};
@@ -622,7 +656,7 @@ fn on_feature_selected(hwnd: HWND, feature_idx: usize) {
     set_text(hwnd, KM_ID_FEATURE_LABEL, desc);
     let profile_id = active_profile_id();
     let chord = effective_chord(profile_id, name);
-    set_text(hwnd, KM_ID_BINDING_BOX, &chord);
+    set_text(hwnd, KM_ID_BINDING_BOX, &shown(&chord));
     set_text(hwnd, KM_ID_CONFLICT_LABEL, "");
     set_enabled(hwnd, KM_ID_ADD_BTN, true);
     set_enabled(hwnd, KM_ID_RESET_BTN, true);
@@ -740,26 +774,86 @@ fn do_delete_profile(hwnd: HWND) {
     crate::rebuild_live_accelerators();
 }
 
+fn ask(hwnd: HWND, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONQUESTION, IDYES};
+    let text = framework::to_wide(text);
+    let title = framework::to_wide("Keyboard Manager");
+    unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+/// Sets the captured key for the selected feature. A key can only do one
+/// thing: if another feature has it, it moves here (after asking) and the
+/// other feature is left without a shortcut. An Alt+letter that opens a
+/// menu is also confirmed, since the shortcut would replace that.
 fn do_add_keystroke(hwnd: HWND) {
     let Some(feature) = SELECTED_FEATURE.with(|c| c.borrow().clone()) else { return; };
     let Some(chord) = super::key_capture::capture_chord(hwnd) else { return; };
     let profile_id = active_profile_id();
+    let this = find_feature(&feature).map_or(feature.clone(), |(_, _, d, _)| d.to_string());
+    let key = shown(&chord);
 
-    match conflicts_with(profile_id, &chord, &feature) {
-        Some(conflict) => {
-            let label = find_feature(&conflict).map(|(_, _, d, _)| d.to_string()).unwrap_or(conflict);
-            set_text(hwnd, KM_ID_CONFLICT_LABEL, &format!("Conflicts with: {label}"));
+    let conflict = conflicts_with(profile_id, &chord, &feature);
+    if let Some(other) = &conflict {
+        let other_desc = find_feature(other).map_or(other.clone(), |(_, _, d, _)| d.to_string());
+        if !ask(hwnd, &format!("{key} is already the shortcut for {other_desc}.\n\nUse it for {this} instead? {other_desc} will have no shortcut.")) {
+            set_text(hwnd, KM_ID_CONFLICT_LABEL, "Not changed.");
+            return;
         }
-        None => set_text(hwnd, KM_ID_CONFLICT_LABEL, ""),
+    }
+    if let Some((false, _, true, vk)) = crate::keybindings::parse_chord(&chord) {
+        if let Some(menu) = crate::menu_bar_mnemonic(vk) {
+            if !ask(hwnd, &format!("{key} opens the {menu} menu. Use it for {this} instead? The {menu} menu can still be reached with Alt or F10.")) {
+                set_text(hwnd, KM_ID_CONFLICT_LABEL, "Not changed.");
+                return;
+            }
+        }
     }
 
     if let Some(db) = crate::preferences_db_for_dialogs() {
+        if let Some(other) = &conflict {
+            let _ = db.set_keyboard_binding(profile_id, other, "");
+        }
         let _ = db.set_keyboard_binding(profile_id, &feature, &chord);
     }
-    set_text(hwnd, KM_ID_BINDING_BOX, &chord);
+    // Tree first: reselecting an item resets the details below it.
+    if conflict.is_some() {
+        repopulate_keeping_selection(hwnd, &feature);
+    } else {
+        refresh_selected_tree_item(hwnd, &feature);
+    }
+    set_text(hwnd, KM_ID_BINDING_BOX, &key);
+    set_text(hwnd, KM_ID_CONFLICT_LABEL, &match &conflict {
+        Some(other) => format!("{this} is now {key}; {} has no shortcut.", find_feature(other).map_or(other.clone(), |(_, _, d, _)| d.to_string())),
+        None => format!("{this} is now {key}."),
+    });
     set_enabled(hwnd, KM_ID_CLEAR_BTN, true);
-    refresh_selected_tree_item(hwnd, &feature);
     crate::rebuild_live_accelerators();
+}
+
+/// Rebuilds the tree (several items changed) and reselects `feature`.
+fn repopulate_keeping_selection(hwnd: HWND, feature: &str) {
+    populate_features(hwnd);
+    let Some(index) = FEATURE_REGISTRY.iter().position(|(n, ..)| n.eq_ignore_ascii_case(feature)) else { return };
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW};
+        use windows::Win32::UI::Controls::{TVM_GETNEXTITEM, TVM_GETITEMW, TVM_SELECTITEM, TVGN_ROOT, TVGN_CHILD, TVGN_NEXT, TVGN_CARET, TVITEMW, TVIF_PARAM, HTREEITEM};
+        let Ok(tree) = GetDlgItem(Some(hwnd), KM_ID_FEATURE_TREE) else { return };
+        let next = |item: isize, how: u32| SendMessageW(tree, TVM_GETNEXTITEM, Some(WPARAM(how as usize)), Some(LPARAM(item))).0;
+        let mut category = next(0, TVGN_ROOT);
+        while category != 0 {
+            let mut child = next(category, TVGN_CHILD);
+            while child != 0 {
+                let mut item = TVITEMW { mask: TVIF_PARAM, hItem: HTREEITEM(child), ..Default::default() };
+                let _ = SendMessageW(tree, TVM_GETITEMW, Some(WPARAM(0)), Some(LPARAM(&mut item as *mut _ as isize)));
+                if item.lParam.0 as usize == index {
+                    let _ = SendMessageW(tree, TVM_SELECTITEM, Some(WPARAM(TVGN_CARET as usize)), Some(LPARAM(child)));
+                    return;
+                }
+                child = next(child, TVGN_NEXT);
+            }
+            category = next(category, TVGN_NEXT);
+        }
+    }
 }
 
 fn do_reset(hwnd: HWND) {
@@ -769,8 +863,11 @@ fn do_reset(hwnd: HWND) {
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.set_keyboard_binding(profile_id, &feature, &default);
     }
-    set_text(hwnd, KM_ID_BINDING_BOX, &default);
-    set_text(hwnd, KM_ID_CONFLICT_LABEL, "");
+    set_text(hwnd, KM_ID_BINDING_BOX, &shown(&default));
+    set_text(hwnd, KM_ID_CONFLICT_LABEL, &match conflicts_with(profile_id, &default, &feature) {
+        Some(other) => format!("Warning: {} also uses {}; change one of them.", find_feature(&other).map_or(other.clone(), |(_, _, d, _)| d.to_string()), shown(&default)),
+        None => String::new(),
+    });
     set_enabled(hwnd, KM_ID_CLEAR_BTN, !default.is_empty());
     refresh_selected_tree_item(hwnd, &feature);
     crate::rebuild_live_accelerators();
@@ -782,7 +879,7 @@ fn do_clear(hwnd: HWND) {
     if let Some(db) = crate::preferences_db_for_dialogs() {
         let _ = db.set_keyboard_binding(profile_id, &feature, "");
     }
-    set_text(hwnd, KM_ID_BINDING_BOX, "");
+    set_text(hwnd, KM_ID_BINDING_BOX, &shown(""));
     set_text(hwnd, KM_ID_CONFLICT_LABEL, "");
     set_enabled(hwnd, KM_ID_CLEAR_BTN, false);
     refresh_selected_tree_item(hwnd, &feature);
@@ -808,3 +905,4 @@ fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
         }
     }
 }
+

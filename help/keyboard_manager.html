@@ -22,15 +22,25 @@ The Keyboard Manager lets you reassign any shortcut and save named profiles
 (<kbd>Ctrl+Alt+K</kbd>).</p>
 
 <h2>Reassigning a Shortcut</h2>
+<p>Every command in Scan Master's menus is in the Keyboard Manager, and every shortcut shown in a menu is
+the one that works: menus show the current shortcut and change as soon as you change it.</p>
 <ol>
-  <li>Open the Keyboard Manager dialog.</li>
-  <li>In the feature tree on the left, expand a category and select a feature.</li>
-  <li>The current key chord is shown on the right.</li>
-  <li>Click <em>Press new key</em> and type the desired chord (e.g. <kbd>Ctrl+Shift+B</kbd>).</li>
-  <li>If the chord conflicts with another feature, the conflict is shown inline.</li>
-  <li>Click <em>Save</em> to apply. The new binding takes effect immediately.</li>
-  <li>Use <em>Reset to Default</em> to restore the original chord for a feature.</li>
+  <li>Open the Keyboard Manager (<kbd>Ctrl+Alt+K</kbd>).</li>
+  <li>In the <strong>Features</strong> tree, choose a command. Each one shows its shortcut in brackets, and
+      the <strong>Current binding</strong> box shows it too (or <em>none</em>).</li>
+  <li>Press <strong>Add Keystroke</strong>, then press the keys you want. A shortcut needs
+      <kbd>Ctrl</kbd> or <kbd>Alt</kbd> (with or without <kbd>Shift</kbd>), or can be a function key
+      (<kbd>F1</kbd>–<kbd>F12</kbd>) on its own; letters, digits, arrows, Space, Enter and Tab on their own
+      are refused because typing needs them. <kbd>Esc</kbd> cancels.</li>
+  <li>The shortcut works straight away. There is nothing to save.</li>
 </ol>
+<ul>
+  <li>A key can do only one thing. If another command already has it, you're asked whether to move it;
+      if you say yes, the other command is left without a shortcut.</li>
+  <li>An <kbd>Alt</kbd>+letter that opens a menu (such as <kbd>Alt+F</kbd> for File) can be used too, after
+      asking; the menu is then reached with <kbd>Alt</kbd> or <kbd>F10</kbd> and the arrow keys.</li>
+  <li><strong>Reset</strong> restores the command's original shortcut; <strong>Clear</strong> removes it.</li>
+</ul>
 
 <h2>Feature Categories</h2>
 <ul>
@@ -60,8 +70,8 @@ stored in the SQLite database and persist across sessions.</p>
 <ul>
   <li>If you use a screen reader that intercepts keys like <kbd>Insert</kbd> or numpad keys,
   create a "Screen Reader" profile with alternative chords for speech commands.</li>
-  <li>Chord conflicts are shown immediately — you do not need to save to see them.</li>
-  <li>All changes are saved to the database instantly when you click <em>Save</em>.</li>
+  <li>A key already in use is never silently shared: you're asked before it moves.</li>
+  <li>All changes are saved straight away.</li>
 </ul>
 
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">

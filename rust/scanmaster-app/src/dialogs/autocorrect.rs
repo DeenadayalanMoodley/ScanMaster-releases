@@ -38,6 +38,28 @@ pub(crate) fn show_autocorrect_dialog(hwnd_owner: HWND) {
     framework::focus_first_control(hwnd);
 }
 
+/// Tools > Add Autocorrect Entry for Word (Ctrl+Space): the dialog with
+/// `word` in "Replace" and the cursor in "With", ready to type the
+/// replacement and press Add / Update.
+pub(crate) fn show_autocorrect_dialog_for_word(hwnd_owner: HWND, word: &str) {
+    show_autocorrect_dialog(hwnd_owner);
+    let Some(hwnd) = DIALOG.with(|cell| *cell.borrow()) else { return };
+    set_text(hwnd, AC_ID_TRIGGER_BOX, word);
+    let existing = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_autocorrect_rules().ok())
+        .and_then(|rules| rules.into_iter().find(|(t, _)| t.eq_ignore_ascii_case(word)).map(|(_, r)| r));
+    set_text(hwnd, AC_ID_REPLACEMENT_BOX, existing.as_deref().unwrap_or(""));
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        let target = if word.is_empty() { AC_ID_TRIGGER_BOX } else { AC_ID_REPLACEMENT_BOX };
+        if let Ok(edit) = GetDlgItem(Some(hwnd), target) {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(edit));
+            // Select what's there, so typing replaces it.
+            let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(edit, 0x00B1 /* EM_SETSEL */, Some(windows::Win32::Foundation::WPARAM(0)), Some(windows::Win32::Foundation::LPARAM(-1)));
+        }
+    }
+}
+
 pub(crate) fn route_autocorrect_is_dialog_message(msg: &MSG) -> bool {
     DIALOG.with(|cell| {
         cell.borrow().map(|hwnd| unsafe { IsDialogMessageW(hwnd, msg).as_bool() }).unwrap_or(false)

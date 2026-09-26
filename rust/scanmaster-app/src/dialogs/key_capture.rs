@@ -10,13 +10,13 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, GetSysColorBrush};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyNameTextW, EnableWindow, SetFocus, VK_CONTROL, VK_SHIFT, VK_MENU,
+    GetFocus, GetKeyState, EnableWindow, SetFocus, VK_CONTROL, VK_SHIFT, VK_MENU,
     VK_LWIN, VK_RWIN, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     RegisterClassW, ShowWindow, TranslateMessage, CW_USEDEFAULT, IDC_ARROW, LoadCursorW, MSG,
-    SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE, WM_KEYDOWN, WS_CAPTION, WS_EX_DLGMODALFRAME,
+    SW_SHOW, WINDOW_STYLE, WNDCLASSW, WM_CLOSE, WM_KEYDOWN, WM_SYSCHAR, WM_SYSKEYDOWN, WS_CAPTION, WS_EX_DLGMODALFRAME,
     WS_POPUPWINDOW, WS_SYSMENU, WS_CHILD, WS_VISIBLE,
 };
 
@@ -25,7 +25,10 @@ use super::framework;
 thread_local! {
     static RESULT: RefCell<Option<String>> = const { RefCell::new(None) };
     static DONE: Cell<bool> = const { Cell::new(false) };
+    static LABEL: Cell<Option<HWND>> = const { Cell::new(None) };
 }
+
+const PROMPT: &str = "Press the shortcut: Ctrl or Alt with a key, or a function key. Esc cancels.";
 
 /// Show the capture window modally and block until a chord is pressed or
 /// the window is closed. Mirrors `show_input_dialog`'s own nested
@@ -50,24 +53,27 @@ pub(crate) fn capture_chord(hwnd_owner: HWND) -> Option<String> {
         let _ = RegisterClassW(&wc);
     }
 
-    let title_w = framework::to_wide("Add Keystroke");
+    // The prompt is in the title too, so a screen reader says it on opening.
+    let title_w = framework::to_wide(&format!("Add Keystroke - {PROMPT}"));
+    let previous_focus = unsafe { GetFocus() };
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
             WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-            CW_USEDEFAULT, CW_USEDEFAULT, 360, 120,
+            CW_USEDEFAULT, CW_USEDEFAULT, 460, 130,
             Some(hwnd_owner), None, Some(instance), None,
         ).expect("CreateWindowExW(key capture) failed")
     };
     let static_class = framework::to_wide("STATIC");
     unsafe {
-        let _ = CreateWindowExW(
+        let label = CreateWindowExW(
             Default::default(), PCWSTR(static_class.as_ptr()),
-            PCWSTR(framework::to_wide("Press a key combination…\n(Esc to cancel)").as_ptr()),
-            WS_CHILD | WS_VISIBLE, 12, 10, 336, 60,
+            PCWSTR(framework::to_wide(PROMPT).as_ptr()),
+            WS_CHILD | WS_VISIBLE, 12, 10, 430, 70,
             Some(hwnd), None, Some(instance), None,
-        );
+        ).ok();
+        LABEL.with(|c| c.set(label));
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetFocus(Some(hwnd));
         let _ = EnableWindow(hwnd_owner, false);
@@ -79,7 +85,9 @@ pub(crate) fn capture_chord(hwnd_owner: HWND) -> Option<String> {
             if DONE.with(|c| c.get()) { break; }
         }
         let _ = EnableWindow(hwnd_owner, true);
-        let _ = SetFocus(Some(hwnd_owner));
+        // Back to the control that opened this (the Add Keystroke button),
+        // not the dialog window itself.
+        let _ = SetFocus(Some(if previous_focus.0.is_null() { hwnd_owner } else { previous_focus }));
         let _ = DestroyWindow(hwnd);
     }
 
@@ -96,73 +104,77 @@ unsafe extern "system" fn capture_wndproc(
             DONE.with(|c| c.set(true));
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        // Alt combinations (and F10) arrive as WM_SYSKEYDOWN; this used to
+        // listen for WM_KEYDOWN only, so no Alt shortcut could be set.
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u16;
             if vk == VK_ESCAPE.0 {
                 DONE.with(|c| c.set(true));
                 return LRESULT(0);
             }
-            if let Some(chord) = build_chord(vk, lparam.0 as u32) {
-                RESULT.with(|c| *c.borrow_mut() = Some(chord));
-                DONE.with(|c| c.set(true));
+            match build_chord(vk) {
+                Some(Ok(chord)) => {
+                    RESULT.with(|c| *c.borrow_mut() = Some(chord));
+                    DONE.with(|c| c.set(true));
+                }
+                Some(Err(why)) => {
+                    // Keep waiting, and say why.
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
+                    if let Some(label) = LABEL.with(Cell::get) {
+                        framework::set_control_text(label, &format!("{why} {PROMPT}"));
+                    }
+                    framework::set_control_text(hwnd, &format!("Add Keystroke - {why}"));
+                }
+                None => {}
             }
             LRESULT(0)
         }
+        // No menu beep or menu activation for Alt+key.
+        WM_SYSCHAR => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-/// Build a `"Ctrl+Shift+K"`-style chord from a `WM_KEYDOWN` virtual key and
-/// its lParam (for `GetKeyNameTextW`'s scan code). Returns `None` for a
-/// pure modifier press (Ctrl/Shift/Alt/Win alone) — mirrors C#'s
-/// `KeyboardManager.BuildChord`, which keeps waiting in that case.
-fn build_chord(vk: u16, lparam: u32) -> Option<String> {
+/// The chord for a key press: `None` for a modifier alone (keep waiting),
+/// `Err` for a key that would stop typing working if it became a shortcut
+/// (a letter, digit, Space, Enter, Tab, an arrow... without Ctrl or Alt).
+fn build_chord(vk: u16) -> Option<Result<String, String>> {
     if matches!(
         windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
         VK_CONTROL | VK_SHIFT | VK_MENU | VK_LWIN | VK_RWIN
-    ) {
+    ) || (0xA0..=0xA5).contains(&vk)
+    {
         return None;
     }
-    // Windows also reports left/right-specific VKs (0xA0-0xA5) via
-    // GetKeyState even though WM_KEYDOWN's wParam is the generic VK -
-    // check those too so e.g. a bare RightShift press is still filtered.
-    if (0xA0..=0xA5).contains(&vk) {
-        return None;
-    }
-
     let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+    Some(chord_for(ctrl, shift, alt, vk))
+}
 
-    // Real bug fixed: this used to build the key-name part from
-    // `GetKeyNameTextW`, which returns OS/keyboard-layout-localized text
-    // ("Page Up", "1" for the digit vs the registry's own "PageUp"/"D1")
-    // - a captured chord could never match `keybindings::parse_chord`'s
-    // naming convention, so a custom binding would silently fail to ever
-    // become a real live shortcut even though it displayed and saved fine.
-    // `keybindings::format_chord` uses the SAME canonical table
-    // `parse_chord` reads, so anything captured here is guaranteed
-    // round-trippable. Only truly exotic keys with no canonical name (rare)
-    // fall back to the old `GetKeyNameTextW` text, which still displays
-    // sensibly even though it won't parse into a live accelerator.
-    if let Some(chord) = crate::keybindings::format_chord(ctrl, shift, alt, vk) {
-        return Some(chord);
+/// Same as `build_chord` for given modifier states (testable).
+pub(crate) fn chord_for(ctrl: bool, shift: bool, alt: bool, vk: u16) -> Result<String, String> {
+    // F1-F24, Pause, Scroll Lock and the Menu key are free to use alone.
+    let standalone = (0x70..=0x87).contains(&vk) || matches!(vk, 0x13 | 0x91 | 0x5D);
+    if !ctrl && !alt && !standalone {
+        return Err("That key is needed for typing or moving around.".to_string());
     }
+    crate::keybindings::format_chord(ctrl, shift, alt, vk).ok_or_else(|| "That key can't be used.".to_string())
+}
 
-    let mut parts = Vec::new();
-    if ctrl { parts.push("Ctrl".to_string()); }
-    if shift { parts.push("Shift".to_string()); }
-    if alt { parts.push("Alt".to_string()); }
-    let scan_code = ((lparam >> 16) & 0xFF) as u32;
-    let extended = (lparam >> 24) & 1;
-    let key_name_lparam = (scan_code << 16) | (extended << 24);
-    let mut buf = [0u16; 64];
-    let len = unsafe { GetKeyNameTextW(key_name_lparam as i32, &mut buf) };
-    let name = if len > 0 {
-        String::from_utf16_lossy(&buf[..len as usize])
-    } else {
-        format!("VK{vk:#04X}")
-    };
-    parts.push(name);
-    Some(parts.join("+"))
+#[cfg(test)]
+mod tests {
+    use super::chord_for;
+
+    #[test]
+    fn typing_keys_are_refused_and_everything_captured_parses_back() {
+        assert!(chord_for(false, false, false, b'A' as u16).is_err());
+        assert!(chord_for(false, true, false, b'A' as u16).is_err());
+        assert!(chord_for(false, false, false, 0x28).is_err()); // Down
+        assert_eq!(chord_for(false, false, false, 0x71).unwrap(), "F2");
+        for (ctrl, shift, alt, vk) in [(true, false, false, b'K' as u16), (false, true, true, 0x51), (true, false, false, 0x6B), (false, false, true, 0xE2), (true, true, true, 0xDB)] {
+            let chord = chord_for(ctrl, shift, alt, vk).unwrap();
+            assert_eq!(crate::keybindings::parse_chord(&chord), Some((ctrl, shift, alt, vk)), "{chord}");
+        }
+    }
 }

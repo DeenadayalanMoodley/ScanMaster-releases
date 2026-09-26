@@ -306,6 +306,7 @@ const ID_TOOLS_SCANNER_DIAGNOSTICS: usize = 1510;
 const ID_TOOLS_PLUGIN_MANAGER: usize = 1511;
 const ID_TOOLS_KEYBOARD_MANAGER: usize = 1512;
 const ID_TOOLS_PREFERENCES: usize = 1513;
+const ID_TOOLS_AUTOCORRECT_ADD: usize = 1514;
 
 // Speech menu. No TTS integration exists in this spike yet at all (Phase 5
 // territory) - every item here is a structural placeholder, none are real.
@@ -758,6 +759,27 @@ fn word_before(editor: &dyn crate::editor_backend::EditorBackend, trigger_pos: i
     let before = &context[..word_start_byte + core_start_byte];
     let start = read_start + utf16_len(before);
     Some((core.to_string(), start, start + utf16_len(core), context[..word_start_byte].to_string()))
+}
+
+/// The selected text, or else the word the caret is in or just after
+/// (for Tools > Add Autocorrect Entry).
+fn word_at_caret(editor: &dyn crate::editor_backend::EditorBackend) -> Option<String> {
+    use crate::editor_backend::SelectionRange;
+    let sel = editor.selection();
+    if sel.start != sel.end {
+        let text = editor.text_range(SelectionRange { start: sel.start.min(sel.end), end: sel.start.max(sel.end) });
+        let text = text.trim();
+        return (!text.is_empty()).then(|| text.to_string());
+    }
+    let from = (sel.start - 60).max(0);
+    let before = editor.text_range(SelectionRange { start: from, end: sel.start });
+    let after = editor.text_range(SelectionRange { start: sel.start, end: sel.start + 60 });
+    let is_word = |c: char| c.is_alphanumeric() || c == '\'' || c == '\u{2019}';
+    let left: String = before.chars().rev().take_while(|c| is_word(*c)).collect::<Vec<_>>().into_iter().rev().collect();
+    let right: String = after.chars().take_while(|c| is_word(*c)).collect();
+    let word = format!("{left}{right}");
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    (!word.is_empty()).then(|| word.to_string())
 }
 
 /// Autocorrect + sentence capitalisation for the word just finished by a
@@ -2155,6 +2177,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(tools_menu, ID_TOOLS_WORD_COUNT, "&Word Count…");
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_AUTOCORRECT, "&Autocorrect…");
+        append_str(tools_menu, ID_TOOLS_AUTOCORRECT_ADD, "Add Autocorrect &Entry for Word…");
         append_str(tools_menu, ID_TOOLS_AI_ASSISTANT, "A&I Assistant…");
         append_sep(tools_menu);
         append_str(tools_menu, ID_TOOLS_SORT_LINES, "S&ort Lines…");
@@ -2343,105 +2366,12 @@ unsafe fn CreatePopupMenu_checked() -> windows::Win32::UI::WindowsAndMessaging::
     unsafe { windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu().expect("CreatePopupMenu failed") }
 }
 
-/// One accelerator definition: which modifiers, which virtual key, which
-/// `WM_COMMAND` id. Single source of truth for BOTH `build_accelerators`'s
-/// real Win32 `ACCEL` table (used when a native control - toolbar, dialog,
-/// or the top-level window itself - has focus, where `TranslateAcceleratorW`
-/// genuinely works) AND `accelerator_command_for` (used by
-/// `editor_bridge.rs`'s `AcceleratorKeyPressed` handler when focus is inside
-/// WebView2's own content - see that function's doc comment for why a
-/// SEPARATE lookup is required there, not just the same ACCEL table).
-struct AccelSpec {
-    ctrl: bool,
-    shift: bool,
-    alt: bool,
-    key: u16,
-    cmd: usize,
-}
-
-fn accelerator_specs() -> Vec<AccelSpec> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F6, VK_F7, VK_NEXT, VK_OEM_3, VK_PRIOR, VK_TAB, VK_UP};
-    let a = |ctrl: bool, shift: bool, alt: bool, key: u16, cmd: usize| AccelSpec { ctrl, shift, alt, key, cmd };
-    let mut specs = vec![
-        // Pane cycling - no menu entry, keyboard-only (matches the C# app's
-        // MainWindow.xaml.cs CyclePane).
-        a(false, false, false, VK_F6.0, ID_VIEW_CYCLE_PANE_NEXT),
-        a(false, true, false, VK_F6.0, ID_VIEW_CYCLE_PANE_PREV),
-        // F7 → Spell Check dialog (matches the C# InputGestureText on
-        // the Tools > Spelling… menu item).
-        a(false, false, false, VK_F7.0, ID_TOOLS_SPELLING),
-        a(true, false, false, b'Z' as u16, ID_EDIT_UNDO),
-        a(true, false, false, b'Y' as u16, ID_EDIT_REDO),
-        a(true, false, false, b'X' as u16, ID_EDIT_CUT),
-        a(true, false, false, b'C' as u16, ID_EDIT_COPY),
-        a(true, false, false, b'V' as u16, ID_EDIT_PASTE),
-        a(true, true, false, b'V' as u16, ID_EDIT_PASTE_PLAIN),
-        a(true, false, false, b'A' as u16, ID_EDIT_SELECT_ALL),
-        a(true, false, false, b'F' as u16, ID_EDIT_FIND),
-        a(true, false, false, b'H' as u16, ID_EDIT_REPLACE),
-        a(true, false, false, b'G' as u16, ID_EDIT_GOTO_PAGE),
-        a(true, false, false, b'N' as u16, ID_FILE_NEW),
-        a(true, false, false, b'O' as u16, ID_FILE_OPEN),
-        a(true, false, false, b'W' as u16, ID_FILE_CLOSE_TAB),
-        // Multi-tab switching - real bug found here: the View menu items
-        // already carried "Ctrl+Tab"/"Ctrl+Shift+Tab" as display hint text
-        // and their handlers were already real, but the actual key binding
-        // was never added to this accelerator table, so the keys silently
-        // did nothing (Tab/Shift+Tab just fell through to normal
-        // dialog/control focus-navigation handling instead).
-        a(true, false, false, VK_TAB.0, ID_VIEW_NEXT_DOCUMENT),
-        a(true, true, false, VK_TAB.0, ID_VIEW_PREV_DOCUMENT),
-        a(true, false, false, b'S' as u16, ID_FILE_SAVE),
-        a(true, false, false, b'P' as u16, ID_FILE_PRINT),
-        // Pages menu.
-        a(true, false, false, VK_NEXT.0, ID_PAGES_NEXT),
-        a(true, false, false, VK_PRIOR.0, ID_PAGES_PREV),
-        a(false, false, true, VK_PRIOR.0, ID_PAGES_FIRST),
-        a(false, false, true, VK_NEXT.0, ID_PAGES_LAST),
-        a(true, false, false, b'M' as u16, ID_PAGES_SET_MARKER),
-        a(true, true, false, VK_UP.0, ID_PAGES_MOVE_UP),
-        a(true, true, false, VK_DOWN.0, ID_PAGES_MOVE_DOWN),
-        // Scan menu.
-        a(true, true, false, b'Q' as u16, ID_SCAN_DOCUMENT),
-        a(true, true, false, b'C' as u16, ID_SCAN_CAMERA),
-        // Review menu.
-        a(true, false, true, b'M' as u16, ID_REVIEW_INSERT_COMMENT),
-        // View > Browse Mode toggle - the menu's own "Ctrl+Shift+`" label
-        // was cosmetic only until now; this is the real binding.
-        a(true, true, false, VK_OEM_3.0, ID_VIEW_BROWSE_MODE),
-    ];
-    for (i, id) in [
-        ID_PAGES_HEADING1_NEXT, ID_PAGES_HEADING2_NEXT, ID_PAGES_HEADING3_NEXT,
-        ID_PAGES_HEADING4_NEXT, ID_PAGES_HEADING5_NEXT, ID_PAGES_HEADING6_NEXT,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        specs.push(a(false, false, true, b'1' as u16 + i as u16, id));
-    }
-    for (i, id) in [
-        ID_PAGES_HEADING1_PREV, ID_PAGES_HEADING2_PREV, ID_PAGES_HEADING3_PREV,
-        ID_PAGES_HEADING4_PREV, ID_PAGES_HEADING5_PREV, ID_PAGES_HEADING6_PREV,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        specs.push(a(false, true, true, b'1' as u16 + i as u16, id));
-    }
-    specs
-}
-
 /// Maps every `dialogs::keyboard_manager::FEATURE_REGISTRY` feature name
 /// that has a real, dispatchable `WM_COMMAND` id in this build to that id -
-/// the missing piece that let `build_accelerators` turn the Keyboard
-/// Manager's live (default-or-saved-override) bindings into real shortcuts
-/// instead of a completely separate, hardcoded `accelerator_specs()` list
-/// the dialog had no influence over at all. A feature with no entry here
-/// either has no Rust-side command yet (`file.export_as`,
-/// `view.read_status_bar`, `scan.ocr_page`, `scan.ocr_all`) or is wired
-/// through a different mechanism already (`tools.autocorrect_add`'s
-/// Ctrl+Space, Browse Mode's in-mode H/T/L/Q/G letters) - both real,
-/// pre-existing scope boundaries, not oversights introduced here.
+/// the only source of keyboard shortcuts: `build_accelerators` turns the
+/// Keyboard Manager's live (default-or-saved-override) bindings into the
+/// accelerator table, and tests check that every menu command and every
+/// registry feature is here, so every command can be given a key.
 const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.new", ID_FILE_NEW), ("file.open", ID_FILE_OPEN), ("file.save", ID_FILE_SAVE),
     ("file.save_as", ID_FILE_SAVE_AS), ("file.export_as", ID_FILE_EXPORT_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
@@ -2549,6 +2479,15 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("review.comment_insert", ID_REVIEW_INSERT_COMMENT), ("review.comment_next", ID_REVIEW_NEXT_COMMENT),
     ("review.comment_prev", ID_REVIEW_PREV_COMMENT), ("review.comment_list", ID_REVIEW_MANAGE_COMMENTS),
     ("review.heading_lint", ID_REVIEW_CHECK_HEADING_STRUCTURE),
+    ("tools.thesaurus", ID_TOOLS_THESAURUS), ("tools.autocorrect_add", ID_TOOLS_AUTOCORRECT_ADD),
+    ("speech.rate_set", ID_SPEECH_RATE_SET), ("speech.volume_set", ID_SPEECH_VOLUME_SET),
+    ("speech.pitch_set", ID_SPEECH_PITCH_SET), ("speech.sapi_voice", ID_SPEECH_SAPI_VOICE),
+    ("speech.sapi_rate", ID_SPEECH_SAPI_RATE), ("speech.sapi_volume", ID_SPEECH_SAPI_VOLUME),
+    ("speech.sapi_pitch", ID_SPEECH_SAPI_PITCH), ("speech.sapi_silence", ID_SPEECH_SAPI_SILENCE),
+    ("speech.sapi_emphasis", ID_SPEECH_SAPI_EMPHASIS), ("speech.sapi_spell", ID_SPEECH_SAPI_SPELL),
+    ("speech.sapi_rate_abs", ID_SPEECH_SAPI_RATE_ABS), ("speech.sapi_pitch_abs", ID_SPEECH_SAPI_PITCH_ABS),
+    ("speech.sapi_volume_rel", ID_SPEECH_SAPI_VOLUME_REL),
+    ("speech.find_next_quoted", ID_SPEECH_FIND_NEXT_QUOTED), ("speech.find_prev_quoted", ID_SPEECH_FIND_PREV_QUOTED),
 
     ("help.manual", ID_HELP_USER_MANUAL), ("help.keyboard", ID_HELP_KEYBOARD_SHORTCUTS),
     ("help.release_notes", ID_HELP_RELEASE_NOTES), ("help.check_for_updates", ID_HELP_CHECK_UPDATES),
@@ -2576,6 +2515,9 @@ thread_local! {
     /// every iteration instead of closing over a single table forever.
     static LIVE_HACCEL: std::cell::Cell<Option<windows::Win32::UI::WindowsAndMessaging::HACCEL>> =
         const { std::cell::Cell::new(None) };
+    /// The same bindings as `LIVE_HACCEL`, as (ctrl, shift, alt, vk, command),
+    /// for keys that reach the editor without passing `TranslateAcceleratorW`.
+    static LIVE_BINDINGS: std::cell::RefCell<Vec<(bool, bool, bool, u16, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Recreates the accelerator table from the Keyboard Manager's current
@@ -2590,6 +2532,88 @@ pub(crate) fn rebuild_live_accelerators() {
             unsafe { let _ = DestroyAcceleratorTable(old); }
         }
     });
+    if let Some(hwnd) = main_window() {
+        apply_menu_shortcut_labels(hwnd);
+    }
+}
+
+/// Rewrites the shortcut shown after each menu command (the text after the
+/// tab) from the live bindings, so the menus always tell the truth about
+/// the keys - they used to be fixed text, some naming keys that did
+/// nothing and none following a change in the Keyboard Manager.
+fn apply_menu_shortcut_labels(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenu, GetMenuItemCount, GetMenuItemInfoW, SetMenuItemInfoW, HMENU, MENUITEMINFOW, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MIIM_SUBMENU, MFT_SEPARATOR};
+    let profile_id = dialogs::keyboard_manager::active_profile_id();
+    let overrides = preferences_db_for_dialogs().and_then(|db| db.get_keyboard_bindings(profile_id).ok()).unwrap_or_default();
+    let chord_for = |cmd: usize| -> Option<String> {
+        let (feature, _) = FEATURE_COMMAND_MAP.iter().find(|(_, c)| *c == cmd)?;
+        let default = dialogs::keyboard_manager::FEATURE_REGISTRY.iter().find(|(n, ..)| n == feature).map_or("", |(_, d, ..)| *d);
+        Some(overrides.iter().find(|(f, _)| f.eq_ignore_ascii_case(feature)).map_or(default, |(_, c)| c.as_str()).to_string())
+    };
+    fn walk(menu: HMENU, chord_for: &dyn Fn(usize) -> Option<String>) {
+        unsafe {
+            for i in 0..GetMenuItemCount(Some(menu)).max(0) {
+                let mut buf = [0u16; 256];
+                let mut info = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_FTYPE,
+                    dwTypeData: windows::core::PWSTR(buf.as_mut_ptr()),
+                    cch: 255,
+                    ..Default::default()
+                };
+                if GetMenuItemInfoW(menu, i as u32, true, &mut info).is_err() || info.fType.0 & MFT_SEPARATOR.0 != 0 {
+                    continue;
+                }
+                if !info.hSubMenu.0.is_null() {
+                    walk(info.hSubMenu, chord_for);
+                    continue;
+                }
+                let Some(chord) = chord_for(info.wID as usize) else { continue };
+                let text = String::from_utf16_lossy(&buf[..info.cch as usize]);
+                let label = text.split('\t').next().unwrap_or("");
+                let new_text = if chord.is_empty() { label.to_string() } else { format!("{label}\t{}", keybindings::display_chord(&chord)) };
+                if new_text != text {
+                    let mut wide = to_wide(&new_text);
+                    let set = MENUITEMINFOW {
+                        cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                        fMask: MIIM_STRING,
+                        dwTypeData: windows::core::PWSTR(wide.as_mut_ptr()),
+                        ..Default::default()
+                    };
+                    let _ = SetMenuItemInfoW(menu, i as u32, true, &set);
+                }
+            }
+        }
+    }
+    let menu = unsafe { GetMenu(hwnd) };
+    if !menu.0.is_null() {
+        walk(menu, &chord_for);
+    }
+}
+
+/// The name of the top-level menu Alt+`vk` opens (its underlined letter),
+/// if any - so the Keyboard Manager can say a shortcut would replace it.
+pub(crate) fn menu_bar_mnemonic(vk: u16) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenu, GetMenuItemCount, GetMenuStringW, MF_BYPOSITION};
+    let letter = char::from_u32(vk as u32)?.to_ascii_lowercase();
+    if !letter.is_ascii_alphanumeric() {
+        return None;
+    }
+    let menu = unsafe { GetMenu(main_window()?) };
+    if menu.0.is_null() {
+        return None;
+    }
+    for i in 0..unsafe { GetMenuItemCount(Some(menu)) }.max(0) {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetMenuStringW(menu, i as u32, Some(&mut buf), MF_BYPOSITION) };
+        let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        if let Some(pos) = text.find('&') {
+            if text[pos + 1..].chars().next().map(|c| c.to_ascii_lowercase()) == Some(letter) {
+                return Some(text.replace('&', ""));
+            }
+        }
+    }
+    None
 }
 
 fn live_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
@@ -2631,21 +2655,24 @@ fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
     };
 
     let profile_id = dialogs::keyboard_manager::active_profile_id();
+    let overrides = preferences_db_for_dialogs().and_then(|db| db.get_keyboard_bindings(profile_id).ok()).unwrap_or_default();
     let mut accels: Vec<ACCEL> = Vec::new();
-    let mut covered_cmds = std::collections::HashSet::new();
+    let mut live = Vec::new();
 
     for &(feature, cmd) in FEATURE_COMMAND_MAP {
-        covered_cmds.insert(cmd);
-        let chord = dialogs::keyboard_manager::effective_chord(profile_id, feature);
-        if let Some((ctrl, shift, alt, vk)) = keybindings::parse_chord(&chord) {
+        let default = dialogs::keyboard_manager::FEATURE_REGISTRY.iter().find(|(n, ..)| *n == feature).map_or("", |(_, d, ..)| *d);
+        let chord = overrides.iter().find(|(f, _)| f.eq_ignore_ascii_case(feature)).map_or(default, |(_, c)| c.as_str());
+        if let Some((ctrl, shift, alt, vk)) = keybindings::parse_chord(chord) {
+            // One command per key: the first feature holding a key keeps it.
+            if live.iter().any(|&(c, s, a, v, _)| (c, s, a, v) == (ctrl, shift, alt, vk)) {
+                scanmaster_core::logging::log_warn("Keyboard", &format!("{chord} is bound twice; {feature} ignored"));
+                continue;
+            }
             accels.push(ACCEL { fVirt: ACCEL_VIRT_FLAGS(flags_for(ctrl, shift, alt)), key: vk, cmd: cmd as u16 });
+            live.push((ctrl, shift, alt, vk, cmd));
         }
     }
-
-    for s in accelerator_specs() {
-        if covered_cmds.contains(&s.cmd) { continue; }
-        accels.push(ACCEL { fVirt: ACCEL_VIRT_FLAGS(flags_for(s.ctrl, s.shift, s.alt)), key: s.key, cmd: s.cmd as u16 });
-    }
+    LIVE_BINDINGS.with(|c| *c.borrow_mut() = live);
 
     unsafe { CreateAcceleratorTableW(&accels).expect("CreateAcceleratorTableW failed") }
 }
@@ -2668,7 +2695,9 @@ fn build_accelerators() -> windows::Win32::UI::WindowsAndMessaging::HACCEL {
 /// `handle_command` immediately - no synthesized message, no dependency on
 /// which pipeline a given message happens to flow through.
 pub(crate) fn accelerator_command_for(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<usize> {
-    accelerator_specs().into_iter().find(|s| s.key as u32 == vk && s.ctrl == ctrl && s.shift == shift && s.alt == alt).map(|s| s.cmd)
+    LIVE_BINDINGS.with(|c| {
+        c.borrow().iter().find(|&&(c, s, a, v, _)| v as u32 == vk && c == ctrl && s == shift && a == alt).map(|&(.., cmd)| cmd)
+    })
 }
 
 /// Folder containing the existing, unmodified ProseMirror web assets that the
@@ -2946,6 +2975,21 @@ extern "system" fn qt_browse_key_filter(
     modifiers: i32,
     _user: *mut std::ffi::c_void,
 ) -> i32 {
+    // A shortcut key Qt's own event processing took from the queue never
+    // met `TranslateAcceleratorW`, so the shortcut would silently do
+    // nothing (at random, depending on which loop got the key): run it
+    // from here instead. (A key the host loop translated never reaches Qt.)
+    if modifiers & 8 == 0 {
+        if let Some(cmd) = accelerator_command_for(vk as u32, modifiers & 2 != 0, modifiers & 1 != 0, modifiers & 4 != 0) {
+            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                    let _ = PostMessageW(Some(main_hwnd), windows::Win32::UI::WindowsAndMessaging::WM_COMMAND, WPARAM(cmd | (1 << 16)), LPARAM(0));
+                }
+                return 1;
+            }
+        }
+    }
     if modifiers & (2 | 4 | 8) != 0 {
         return 0;
     }
@@ -7591,6 +7635,10 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_PARAGRAPH_DIALOG => dialogs::paragraph::show_paragraph_dialog(hwnd),
         ID_TOOLS_GRAMMAR => dialogs::grammar::show_grammar_dialog(hwnd),
         ID_TOOLS_AUTOCORRECT => dialogs::autocorrect::show_autocorrect_dialog(hwnd),
+        ID_TOOLS_AUTOCORRECT_ADD => {
+            let word = with_active_editor(|editor| word_at_caret(editor)).flatten().unwrap_or_default();
+            dialogs::autocorrect::show_autocorrect_dialog_for_word(hwnd, &word);
+        }
         ID_TOOLS_AI_ASSISTANT => dialogs::ai_assistant::show_ai_assistant_dialog(hwnd),
         ID_TOOLS_PLUGIN_MANAGER => dialogs::plugin_manager::show_plugin_manager_dialog(hwnd),
         ID_TOOLS_PREFERENCES => dialogs::preferences::show_preferences_dialog(hwnd),
@@ -9828,6 +9876,7 @@ fn main() -> windows::core::Result<()> {
     };
 
     let haccel = build_accelerators();
+    apply_menu_shortcut_labels(hwnd);
 
     // No tokio runtime needed for the editor - RichEdit/TOM is synchronous
     // COM. tokio is still available for OCR/TTS subsystems but the main
@@ -9898,5 +9947,54 @@ mod reading_highlight_tests {
         // with a window that doesn't start at 0
         let (w2, _, _) = reading_ranges(&text[12..], 12, at("Three"));
         assert_eq!(slice(w2).as_deref(), Some("Three"));
+    }
+}
+
+#[cfg(test)]
+mod keyboard_coverage_tests {
+    /// Every command in the menus, as (id, "Menu > Item").
+    fn menu_commands() -> Vec<(usize, String)> {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        fn walk(menu: HMENU, path: &str, out: &mut Vec<(usize, String)>) {
+            unsafe {
+                for i in 0..GetMenuItemCount(Some(menu)) {
+                    let mut buf = [0u16; 256];
+                    let mut info = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_FTYPE, dwTypeData: windows::core::PWSTR(buf.as_mut_ptr()), cch: 255, ..Default::default() };
+                    let _ = GetMenuItemInfoW(menu, i as u32, true, &mut info);
+                    let label = String::from_utf16_lossy(&buf[..info.cch as usize]);
+                    if !info.hSubMenu.0.is_null() {
+                        walk(info.hSubMenu, &format!("{path} > {label}"), out);
+                    } else if info.fType.0 & MFT_SEPARATOR.0 == 0 {
+                        out.push((info.wID as usize, format!("{path} > {label}")));
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        walk(super::build_menu(), "", &mut items);
+        items
+    }
+
+    #[test]
+    fn every_menu_command_can_be_given_a_shortcut() {
+        let items = menu_commands();
+        assert!(items.len() > 150, "menu walk found only {} items", items.len());
+        let missing: Vec<&String> = items
+            .iter()
+            .filter(|(id, _)| !super::FEATURE_COMMAND_MAP.iter().any(|(_, c)| c == id))
+            .filter(|(id, _)| !(super::ID_FILE_RECENT_BASE..super::ID_FILE_RECENT_BASE + 50).contains(id) && *id != super::ID_FILE_RECENT_EMPTY)
+            .map(|(_, path)| path)
+            .collect();
+        assert!(missing.is_empty(), "menu commands missing from the Keyboard Manager: {missing:#?}");
+    }
+
+    #[test]
+    fn every_keyboard_manager_feature_runs_a_command() {
+        for (name, ..) in crate::dialogs::keyboard_manager::FEATURE_REGISTRY {
+            assert!(super::FEATURE_COMMAND_MAP.iter().any(|(f, _)| f == name), "{name} is listed but runs nothing");
+        }
+        for (feature, _) in super::FEATURE_COMMAND_MAP {
+            assert!(crate::dialogs::keyboard_manager::FEATURE_REGISTRY.iter().any(|(n, ..)| n == feature), "{feature} has a command but isn't listed");
+        }
     }
 }
