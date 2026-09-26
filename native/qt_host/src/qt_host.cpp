@@ -1566,6 +1566,31 @@ int SmqhEditor::getElements(int* starts, int* kinds, int* groups, int capacity) 
     return n;
 }
 
+void SmqhEditor::applyExtraSelections()
+{
+    if (!m_edit) return;
+    m_edit->setExtraSelections(m_highlightSel + m_spellSel);
+}
+
+void SmqhEditor::setHighlights(const int* starts, const int* ends, const int* colors, int count)
+{
+    if (!m_edit) return;
+    m_highlightSel.clear();
+    QTextDocument* doc = m_edit->document();
+    const int len = doc ? doc->characterCount() : 0;
+    for (int i = 0; i < count; ++i) {
+        const int a = starts[i], b = ends[i];
+        if (a < 0 || b <= a || b > len) continue;
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = QTextCursor(doc);
+        sel.cursor.setPosition(a);
+        sel.cursor.setPosition(b, QTextCursor::KeepAnchor);
+        sel.format.setBackground(QColor::fromRgb(QRgb(colors[i] & 0xFFFFFF)));
+        m_highlightSel.append(sel);
+    }
+    applyExtraSelections();
+}
+
 void SmqhEditor::setMarks(const int* starts, const int* ends, int count)
 {
     if (!m_edit) return;
@@ -1585,7 +1610,8 @@ void SmqhEditor::setMarks(const int* starts, const int* ends, int count)
         sel.format.setUnderlineColor(Qt::red);
         marks.append(sel);
     }
-    m_edit->setExtraSelections(marks);
+    m_spellSel = marks;
+    applyExtraSelections();
 }
 
 int SmqhEditor::getStructuredHtml(wchar_t* buffer, int capacity) const

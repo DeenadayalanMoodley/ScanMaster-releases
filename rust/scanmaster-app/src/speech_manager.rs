@@ -600,7 +600,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
     let mut loaded_neural: Option<LoadedNeural> = None;
     let mut wasapi_session: Option<crate::wasapi_output::WasapiSession> = None;
 
-    for (start, end) in split_into_paragraphs(&text) {
+    for (start, end) in split_for_synthesis(&text, &chunk_granularity()) {
         if cancel.load(Ordering::Relaxed) { break; }
         // Coarse pause: hold here between paragraphs while paused, same
         // `SPEECH_PAUSED` flag the SAPI5 path uses.
@@ -701,6 +701,60 @@ pub(crate) fn speak_multi_engine_with_tracking(
 /// `speak_multi_engine_with_tracking` reads at (synthesizing sentence-by-
 /// sentence would be prohibitively slow for the neural engines' real
 /// per-call model overhead).
+/// Preferences > Speech > "Chunk granularity": how neural engines split text
+/// for synthesis (smaller pieces start speaking sooner; larger ones pause
+/// less often). Stored as a name by this app and as the C# enum number
+/// (1 character .. 7 section, 4 sentence = default) by the C# version.
+fn chunk_granularity() -> String {
+    let raw = crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting("prefs.speech_chunk_granularity"))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    match raw.as_str() {
+        "1" => "character",
+        "2" => "word",
+        "3" => "line",
+        "5" => "paragraph",
+        "6" => "page",
+        "7" => "section",
+        "" | "4" => "sentence",
+        other => return other.to_string(),
+    }
+    .to_string()
+}
+
+/// Splits `text` into synthesis chunks (UTF-16 ranges) at `granularity`.
+fn split_for_synthesis(text: &str, granularity: &str) -> Vec<(i32, i32)> {
+    let split_at = |is_break: &dyn Fn(char) -> bool| -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        let (mut start, mut pos) = (0i32, 0i32);
+        for c in text.chars() {
+            pos += c.len_utf16() as i32;
+            if is_break(c) {
+                if pos - 1 > start {
+                    out.push((start, pos - 1));
+                }
+                start = pos;
+            }
+        }
+        if pos > start {
+            out.push((start, pos));
+        }
+        out
+    };
+    match granularity {
+        "sentence" => split_into_pause_chunks(text).into_iter().map(|(s, e, _)| (s, e)).collect(),
+        "line" => split_at(&|c| c == '\r' || c == '\n' || c == '\u{0B}'),
+        "page" => split_at(&|c| c == '\u{0C}'),
+        "word" | "character" => split_at(&char::is_whitespace),
+        _ => split_into_paragraphs(text), // paragraph, section
+    }
+    .into_iter()
+    .filter(|&(s, e)| e > s)
+    .collect()
+}
+
 fn split_into_paragraphs(text: &str) -> Vec<(i32, i32)> {
     let mut result = Vec::new();
     let mut current_start: Option<i32> = None;
@@ -1869,6 +1923,20 @@ mod voice_discovery_tests {
             "First sentence. Second sentence!",
             "Second paragraph. With two sentences.",
         ]);
+    }
+
+    #[test]
+    fn split_for_synthesis_follows_the_chosen_granularity() {
+        let text = "One two. Three!\rNext para.\u{0C}Page two";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let pieces = |g: &str| -> Vec<String> {
+            split_for_synthesis(text, g).iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect()
+        };
+        // The sentence splitter doesn't break at a page break (the voice ignores it).
+        assert_eq!(pieces("sentence"), vec!["One two.", "Three!", "Next para.\u{0C}Page two"]);
+        assert_eq!(pieces("line"), vec!["One two. Three!", "Next para.\u{0C}Page two"]);
+        assert_eq!(pieces("page"), vec!["One two. Three!\rNext para.", "Page two"]);
+        assert_eq!(pieces("word").len(), 7);
     }
 
     #[test]

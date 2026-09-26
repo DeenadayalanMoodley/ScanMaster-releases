@@ -78,6 +78,7 @@ type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
 type FnSetMarks = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, i32);
 type FnSetBlockLanguage = unsafe extern "system" fn(*mut SmqhEditor, *const u16);
+type FnSetHighlights = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, *const i32, i32);
 type FnGetElements = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32, *mut i32, i32) -> i32;
 type FnSetGeom = unsafe extern "system" fn(*mut SmqhEditor, i32, i32, i32, i32) -> c_int;
 type FnSetCb = unsafe extern "system" fn(*mut SmqhEditor, EventCallback, *mut c_void) -> c_int;
@@ -155,6 +156,7 @@ struct RawFns {
     set_key_filter: FnSetKeyFilter,
     set_marks: FnSetMarks,
     set_block_language: FnSetBlockLanguage,
+    set_highlights: FnSetHighlights,
     get_elements: FnGetElements,
     set_geom: FnSetGeom,
     set_cb: FnSetCb,
@@ -287,6 +289,7 @@ impl QtHost {
         let set_key_filter = sym!(FnSetKeyFilter, "smqh_editor_set_key_filter");
         let set_marks = sym!(FnSetMarks, "smqh_editor_set_marks");
         let set_block_language = sym!(FnSetBlockLanguage, "smqh_editor_set_block_language");
+        let set_highlights = sym!(FnSetHighlights, "smqh_editor_set_highlights");
         let get_elements = sym!(FnGetElements, "smqh_editor_get_elements");
         let set_geom = sym!(FnSetGeom, "smqh_editor_set_geometry");
         let set_cb = sym!(FnSetCb, "smqh_editor_set_event_callback");
@@ -373,6 +376,7 @@ impl QtHost {
                 set_key_filter,
                 set_marks,
                 set_block_language,
+                set_highlights,
                 get_elements,
                 set_geom,
                 set_cb,
@@ -612,6 +616,15 @@ impl Editor {
     pub fn set_block_language(&self, tag: &str) {
         let wide: Vec<u16> = tag.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe { (self.host.fns.set_block_language)(self.raw, wide.as_ptr()) };
+    }
+
+    /// Reading highlights: background colour `0xRRGGBB` over each
+    /// `(start, end, colour)` (drawn only). Empty clears them.
+    pub fn set_highlights(&self, ranges: &[(i32, i32, i32)]) {
+        let starts: Vec<i32> = ranges.iter().map(|r| r.0).collect();
+        let ends: Vec<i32> = ranges.iter().map(|r| r.1).collect();
+        let colors: Vec<i32> = ranges.iter().map(|r| r.2).collect();
+        unsafe { (self.host.fns.set_highlights)(self.raw, starts.as_ptr(), ends.as_ptr(), colors.as_ptr(), ranges.len() as i32) };
     }
 
     /// Spelling marks: red wavy underlines over each `(start, end)` range

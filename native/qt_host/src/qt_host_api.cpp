@@ -84,6 +84,12 @@ SMQH_API void SMQH_CALL smqh_editor_set_block_language(smqh_editor_t* editor, co
     if (editor) reinterpret_cast<SmqhEditor*>(editor)->setBlockLanguage(tag);
 }
 
+SMQH_API void SMQH_CALL smqh_editor_set_highlights(
+    smqh_editor_t* editor, const int32_t* starts, const int32_t* ends, const int32_t* colors, int32_t count)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->setHighlights(starts, ends, colors, count);
+}
+
 SMQH_API void SMQH_CALL smqh_editor_announce(
     smqh_editor_t* editor, const wchar_t* text, int32_t assertive)
 {

@@ -848,6 +848,84 @@ pub(crate) fn reload_speech_track_insertion() {
         db.get_setting_bool("prefs.speech_track_insertion", true),
         std::sync::atomic::Ordering::Relaxed,
     );
+    // Preferences > Speech > Highlighting and "Read on caret move" - saved
+    // but never used until now; refreshed together with this setting.
+    let colour = |key: &str, default: &str| -> i32 {
+        let v = db.get_setting(key).unwrap_or_else(|| default.to_string());
+        i32::from_str_radix(v.trim().trim_start_matches('#'), 16).unwrap_or(0xFFFF00) & 0xFFFFFF
+    };
+    let hl = |on: &str, on_default: bool, key: &str, default: &str| db.get_setting_bool(on, on_default).then(|| colour(key, default));
+    let settings = SpeechHighlight {
+        word: hl("prefs.speech_highlight_word", true, "prefs.speech_highlight_word_colour", "#FFFF00"),
+        sentence: hl("prefs.speech_highlight_sentence", false, "prefs.speech_highlight_sentence_colour", "#FFF0A0"),
+        paragraph: hl("prefs.speech_highlight_paragraph", false, "prefs.speech_highlight_paragraph_colour", "#E8F4FF"),
+    };
+    SPEECH_HIGHLIGHT.with(|c| c.set(settings));
+    READ_ON_MOVE.store(db.get_setting_bool("prefs.speech_read_on_move", false), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Background colours (0xRRGGBB) for the reading highlights, `None` = off.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SpeechHighlight {
+    word: Option<i32>,
+    sentence: Option<i32>,
+    paragraph: Option<i32>,
+}
+
+thread_local! {
+    static SPEECH_HIGHLIGHT: std::cell::Cell<SpeechHighlight> = const { std::cell::Cell::new(SpeechHighlight { word: None, sentence: None, paragraph: None }) };
+    /// (tab, document length) at the last caret poll - a caret move with the
+    /// length unchanged is navigation, not typing (read on caret move).
+    static LAST_DOC_LEN: std::cell::Cell<(usize, i32)> = const { std::cell::Cell::new((usize::MAX, -1)) };
+}
+static READ_ON_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The word, sentence and paragraph around UTF-16 offset `pos` in `window`
+/// (which starts at document offset `base`): document ranges, or `None`.
+fn reading_ranges(window: &str, base: i32, pos: i32) -> (Option<(i32, i32)>, Option<(i32, i32)>, Option<(i32, i32)>) {
+    let units: Vec<u16> = window.encode_utf16().collect();
+    let rel = (pos - base).clamp(0, units.len() as i32) as usize;
+    let is_space = |u: u16| char::from_u32(u as u32).is_some_and(char::is_whitespace);
+    let is_para_break = |u: u16| u == 0x0D || u == 0x0A || u == 0x2029 || u == 0x0C;
+    let is_sentence_end = |u: u16| u == b'.' as u16 || u == b'!' as u16 || u == b'?' as u16;
+    // paragraph
+    let mut ps = rel;
+    while ps > 0 && !is_para_break(units[ps - 1]) { ps -= 1; }
+    let mut pe = rel;
+    while pe < units.len() && !is_para_break(units[pe]) { pe += 1; }
+    // word
+    let mut we = rel;
+    while we < units.len() && !is_space(units[we]) { we += 1; }
+    // sentence: back to the previous sentence end (or paragraph start), forward past the next one
+    let mut ss = rel;
+    while ss > ps && !(is_sentence_end(units[ss - 1]) && (ss >= units.len() || is_space(units[ss]))) { ss -= 1; }
+    while ss < rel && is_space(units[ss]) { ss += 1; }
+    let mut se = rel;
+    while se < pe && !is_sentence_end(units[se]) { se += 1; }
+    if se < pe { se += 1; }
+    let r = |a: usize, b: usize| (b > a).then(|| (base + a as i32, base + b as i32));
+    (r(rel, we), r(ss, se), r(ps, pe))
+}
+
+/// Draws the reading highlights for reading position `pos`.
+fn update_reading_highlights(pos: i32) {
+    let hl = SPEECH_HIGHLIGHT.with(std::cell::Cell::get);
+    if hl == SpeechHighlight::default() {
+        return;
+    }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        let base = (pos - 4000).max(0);
+        let end = (pos + 4000).min(editor.document_length());
+        let window = editor.text_range(SelectionRange { start: base, end });
+        let (word, sentence, paragraph) = reading_ranges(&window, base, pos);
+        let mut ranges = Vec::new();
+        // Widest first, so the word shows on top of its sentence/paragraph.
+        if let (Some(c), Some(r)) = (hl.paragraph, paragraph) { ranges.push((r.0, r.1, c)); }
+        if let (Some(c), Some(r)) = (hl.sentence, sentence) { ranges.push((r.0, r.1, c)); }
+        if let (Some(c), Some(r)) = (hl.word, word) { ranges.push((r.0, r.1, c)); }
+        editor.set_reading_highlights(&ranges);
+    });
 }
 
 /// Applies the `prefs.spell_as_you_type` preference to the live editor's
@@ -5610,9 +5688,42 @@ fn poll_qt_caret_change() {
     }
     let idx = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
     let Some(sel) = with_active_editor(|e| e.selection()) else { return };
-    if LAST_QT_CARET.with(|c| c.get()) != (idx, sel.start, sel.end) {
+    let previous = LAST_QT_CARET.with(|c| c.get());
+    if previous != (idx, sel.start, sel.end) {
+        read_on_caret_move(idx, previous, sel);
         update_status_bar();
     }
+}
+
+/// Preferences > Speech > "Read on caret move": after the user moves the
+/// caret (text unchanged, so not typing; not while reading aloud), speak the
+/// new line when the line changed, the character for a one-step move, else
+/// the word - with ScanMaster's own voice, like a talking editor.
+#[cfg(feature = "qt-editor")]
+fn read_on_caret_move(idx: usize, previous: (usize, i32, i32), sel: crate::editor_backend::SelectionRange) {
+    use crate::editor_backend::SelectionRange;
+    use speech_manager::{NavDirection, SpeakUnit};
+    let len = with_active_editor(|e| e.document_length()).unwrap_or(-1);
+    let (last_tab, last_len) = LAST_DOC_LEN.with(|c| c.replace((idx, len)));
+    if !READ_ON_MOVE.load(std::sync::atomic::Ordering::Relaxed)
+        || SPEECH_READING.with(|c| c.get())
+        || last_tab != idx
+        || previous.0 != idx
+        || last_len != len
+        || sel.start != sel.end
+    {
+        return;
+    }
+    let (from, to) = (previous.1.min(sel.start), previous.1.max(sel.start));
+    let between = with_active_editor(|e| e.text_range(SelectionRange { start: from, end: to.min(from + 5000) })).unwrap_or_default();
+    let unit = if between.contains(['\r', '\n', '\u{2029}', '\u{0C}']) {
+        SpeakUnit::Line
+    } else if to - from == 1 {
+        SpeakUnit::Char
+    } else {
+        SpeakUnit::Word
+    };
+    speech_nav(unit, NavDirection::Current);
 }
 
 fn update_status_bar() {
@@ -8725,11 +8836,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             editor.set_selection(SelectionRange { start: pos, end: pos });
                         });
                     }
+                    update_reading_highlights(pos);
                 }
                 LRESULT(0)
             }
             WM_APP_SPEECH_DONE => {
                 SPEECH_READING.with(|c| c.set(false));
+                with_active_editor(|editor| editor.set_reading_highlights(&[]));
                 *SPEECH_CANCEL.lock().unwrap() = None;
                 update_status_bar();
                 LRESULT(0)
@@ -9203,5 +9316,24 @@ mod live_spell_tests {
             String::from_utf16_lossy(&u[a as usize..b as usize])
         }).collect();
         assert_eq!(words, vec!["teh", "dgo"], "NASA (acronym), 3rd (digit), x (single letter) skipped; emoji counted as 2 UTF-16 units");
+    }
+}
+
+#[cfg(test)]
+mod reading_highlight_tests {
+    use super::reading_ranges;
+
+    #[test]
+    fn finds_the_word_sentence_and_paragraph_around_the_reading_position() {
+        let text = "First para.\rOne two. Three four five. Six.\rLast";
+        let at = |needle: &str| text.find(needle).unwrap() as i32; // ASCII: bytes == UTF-16 units
+        let slice = |r: Option<(i32, i32)>| r.map(|(a, b)| text[a as usize..b as usize].to_string());
+        let (w, s, p) = reading_ranges(text, 0, at("four"));
+        assert_eq!(slice(w).as_deref(), Some("four"));
+        assert_eq!(slice(s).as_deref(), Some("Three four five."));
+        assert_eq!(slice(p).as_deref(), Some("One two. Three four five. Six."));
+        // with a window that doesn't start at 0
+        let (w2, _, _) = reading_ranges(&text[12..], 12, at("Three"));
+        assert_eq!(slice(w2).as_deref(), Some("Three"));
     }
 }

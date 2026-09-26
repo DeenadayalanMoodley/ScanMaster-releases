@@ -88,6 +88,11 @@ SMQH_API void SMQH_CALL smqh_editor_set_marks(
 // touches; saved as lang="..." by the structured export. Empty clears it.
 SMQH_API void SMQH_CALL smqh_editor_set_block_language(smqh_editor_t* editor, const wchar_t* tag);
 
+// Reading highlights: background colours (0xRRGGBB) over [starts[i], ends[i])
+// (drawn only, below the spelling marks). count 0 clears them.
+SMQH_API void SMQH_CALL smqh_editor_set_highlights(
+    smqh_editor_t* editor, const int32_t* starts, const int32_t* ends, const int32_t* colors, int32_t count);
+
 SMQH_API void SMQH_CALL smqh_editor_announce(
     smqh_editor_t* editor, const wchar_t* text, int32_t assertive);
 

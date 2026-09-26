@@ -173,6 +173,7 @@ impl EditorBackend for QtEditorRef {
     fn announce(&self, text: &str) -> bool { self.0.announce(text) }
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { self.0.elements() }
     fn set_spell_marks(&self, ranges: &[(i32, i32)]) -> bool { self.0.set_spell_marks(ranges) }
+    fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) { self.0.set_reading_highlights(ranges) }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
@@ -862,6 +863,9 @@ pub trait EditorBackend {
     // Draws spelling marks over these ranges, or returns false when the
     // backend checks spelling itself (RichEdit's TSF squiggles).
     fn set_spell_marks(&self, _ranges: &[(i32, i32)]) -> bool { false }
+
+    // Reading highlights `(start, end, 0xRRGGBB)`, drawn only; empty clears.
+    fn set_reading_highlights(&self, _ranges: &[(i32, i32, i32)]) {}
     // Set the alt text on the image at `position` (no-op if there is
     // no image there). Returns true if an image was found and updated.
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
@@ -1381,6 +1385,9 @@ impl EditorBackend for QtEditor {
     }
     fn set_selection_language(&self, lcid: i32) {
         self.inner.set_block_language(&lcid_to_tag(lcid));
+    }
+    fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) {
+        self.inner.set_highlights(ranges);
     }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)

@@ -42,6 +42,8 @@ public:
     int getElements(int* starts, int* kinds, int* groups, int capacity) const;
     // Spelling marks: red wavy underlines as extra selections (not part of the document).
     void setMarks(const int* starts, const int* ends, int count);
+    // Reading highlights: background colours (0xRRGGBB) over ranges, drawn under the spelling marks.
+    void setHighlights(const int* starts, const int* ends, const int* colors, int count);
     // Language tag (e.g. "fr-FR") of the paragraphs the selection touches; empty clears it.
     void setBlockLanguage(const wchar_t* tag);
 
@@ -165,6 +167,10 @@ private:
     QWindow* m_qwindow = nullptr;
     smqh_event_cb_t m_cb = nullptr;
     smqh_key_cb_t m_keyCb = nullptr;
+    // Extra-selection layers: reading highlights, then spelling marks.
+    QList<QTextEdit::ExtraSelection> m_highlightSel;
+    QList<QTextEdit::ExtraSelection> m_spellSel;
+    void applyExtraSelections();
     void* m_keyUser = nullptr;
     void* m_cb_user = nullptr;
     smqh_wm_getobject_cb_t m_uia_cb = nullptr;
