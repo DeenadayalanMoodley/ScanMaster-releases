@@ -514,8 +514,16 @@ fn build_html_chunks(
     let mut has_content = false;
 
     for (i, page) in doc.pages.iter().enumerate() {
-        if i > 0 {
-            out.push_str("<div class=\"pagebreak\"></div>\n");
+        // Each document page starts a new PDF page. The layout engine
+        // ignores CSS `break-before`, so a page boundary ends the chunk:
+        // every chunk is its own render call, which starts on a new page.
+        if i > 0 && has_content {
+            out.push_str("</body></html>\n");
+            chunks.push((std::mem::take(&mut out), std::mem::take(&mut images)));
+            push_html_head(&mut out);
+            blocks_in_chunk = 0;
+            runs_in_chunk = 0;
+            has_content = false;
         }
         for block in &page.blocks {
             append_block(&mut out, block, doc, &mut images);
@@ -828,6 +836,43 @@ mod tests {
         let bytes = export_pdf(&sample_doc()).expect("export should succeed");
         assert!(bytes.len() > 100);
         assert_eq!(&bytes[0..5], b"%PDF-");
+    }
+
+    #[test]
+    fn every_document_page_starts_a_new_pdf_page() {
+        let page = |t: &str| crate::Page {
+            blocks: vec![crate::Block { runs: vec![crate::Run { text: t.to_string(), ..Default::default() }], ..Default::default() }],
+            ..Default::default()
+        };
+        let doc = crate::Document { pages: vec![page("Alpha page"), page("Beta page"), page("Gamma page")], ..Default::default() };
+        let bytes = export_pdf(&doc).expect("export should succeed");
+        let imported = import_pdf(&bytes, "x").expect("import should succeed");
+        let texts: Vec<String> = imported
+            .pages
+            .iter()
+            .map(|p| p.blocks.iter().flat_map(|b| &b.runs).map(|r| r.text.as_str()).collect::<String>())
+            .collect();
+        assert_eq!(texts.len(), 3, "one PDF page per document page, got {texts:?}");
+        for (t, want) in texts.iter().zip(["Alpha", "Beta", "Gamma"]) {
+            assert!(t.contains(want), "{texts:?}");
+        }
+    }
+
+    /// Timing check for one-render-per-page: `cargo test --release -p
+    /// scanmaster-core export_many_pages_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn export_many_pages_timing() {
+        let page = |n: usize| crate::Page {
+            blocks: (0..10)
+                .map(|b| crate::Block { runs: vec![crate::Run { text: format!("Page {n} paragraph {b} with some ordinary words in it."), ..Default::default() }], ..Default::default() })
+                .collect(),
+            ..Default::default()
+        };
+        let doc = crate::Document { pages: (0..400).map(page).collect(), ..Default::default() };
+        let t = std::time::Instant::now();
+        let bytes = export_pdf(&doc).expect("export");
+        println!("400 pages x 10 blocks: {:?}, {} bytes", t.elapsed(), bytes.len());
     }
 
     #[test]
