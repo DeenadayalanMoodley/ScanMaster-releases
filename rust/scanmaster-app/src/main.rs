@@ -139,6 +139,7 @@ const ID_FILE_SPLIT_CONVERT: usize = 1016;
 const ID_FILE_PAGE_SETUP: usize = 1017;
 const ID_FILE_PRINT_PREVIEW: usize = 1018;
 const ID_FILE_PRINT: usize = 1019;
+const ID_FILE_EXPORT_AS: usize = 1020;
 /// Up to 20 Recent Files menu entries, one ID per slot, matching the
 /// C# `MainWindow`'s own `_recentFiles.Count > 20` cap.
 const ID_FILE_RECENT_BASE: usize = 1960;
@@ -214,6 +215,7 @@ const ID_VIEW_PREV_DOCUMENT: usize = 1221;
 // View menu item). See `cycle_pane`.
 const ID_VIEW_CYCLE_PANE_NEXT: usize = 1222;
 const ID_VIEW_CYCLE_PANE_PREV: usize = 1223;
+const ID_VIEW_READ_STATUS_BAR: usize = 1224;
 
 // Insert menu. Only Page Break is real (an unambiguous, dialog-free action
 // with a direct 1:1 EditorBridge method - `MainWindow.xaml`'s own item has
@@ -1975,6 +1977,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_SAVE, "&Save\tCtrl+S");
         append_str(file_menu, ID_FILE_SAVE_AS, "Save &As…\tF12");
+        append_str(file_menu, ID_FILE_EXPORT_AS, "E&xport As…");
         append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_sep(file_menu);
@@ -2023,6 +2026,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(toolbars_menu, ID_VIEW_FMT_TOOLBAR, "&Formatting Toolbar");
         append_popup(view_menu, toolbars_menu, "&Toolbars");
         append_str(view_menu, ID_VIEW_STATUS_BAR, "Status &Bar");
+        append_str(view_menu, ID_VIEW_READ_STATUS_BAR, "&Read Status Bar");
         append_str(view_menu, ID_VIEW_PAGE_SIDEBAR, "&Page Sidebar");
         append_sep(view_menu);
         append_str(view_menu, ID_VIEW_CONTINUOUS, "&Continuous");
@@ -2438,7 +2442,7 @@ fn accelerator_specs() -> Vec<AccelSpec> {
 /// pre-existing scope boundaries, not oversights introduced here.
 const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.new", ID_FILE_NEW), ("file.open", ID_FILE_OPEN), ("file.save", ID_FILE_SAVE),
-    ("file.save_as", ID_FILE_SAVE_AS), ("file.close_tab", ID_FILE_CLOSE_TAB),
+    ("file.save_as", ID_FILE_SAVE_AS), ("file.export_as", ID_FILE_EXPORT_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
     ("file.batch_document_convert", ID_FILE_BATCH_CONVERT),
@@ -4742,6 +4746,48 @@ fn do_file_save(hwnd: HWND) {
     match existing {
         Some(path) => save_document_to(hwnd, path),
         None => do_file_save_as(hwnd),
+    }
+}
+
+/// File > Export As: writes a copy in any format without changing which
+/// file the tab is saved to or its unsaved-changes state (C# ExportAs).
+fn do_file_export_as(hwnd: HWND) {
+    let initial = with_active_tab(|t| t.file_path.clone()).flatten().map(|p| p.with_extension("docx"));
+    let Some(path) = show_smdx_file_dialog(hwnd, true, initial.as_deref()) else { return };
+    let metadata_source = with_active_tab(|t| t.document.clone()).flatten().unwrap_or_default();
+    let Some((mut doc, image_data)) = with_active_editor(|editor| editor.extract_document()) else { return };
+    doc.image_data = image_data;
+    merge_document_metadata(&mut doc, &metadata_source);
+    let format = file_format_for(&path);
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
+    announce_for_screen_reader(format!("Exporting {name}..."));
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = encode_document_bytes(&doc, format)
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| format!("failed to write {}: {e}", path.display())));
+        *PENDING_EXPORT_DONE.lock().unwrap() = Some(result.map(|()| name));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_EXPORT_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// Export As finished on its worker thread: `Ok(file name)` or the error.
+static PENDING_EXPORT_DONE: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+const WM_APP_EXPORT_DONE: u32 = 0x800E;
+
+/// View > Read Status Bar: speaks the status line with ScanMaster's voice
+/// (C# ReadStatusBar).
+fn read_status_bar_aloud() {
+    let page_part = with_active_editor(|editor| page_manager::page_status_string(editor));
+    let speech_part = speech_manager::speech_status_string();
+    let text = match page_part {
+        Some(page) => format!("{page}. {speech_part}"),
+        None => speech_part,
+    };
+    let text = if text.trim().is_empty() { "Status bar empty".to_string() } else { text };
+    if !speak_text_via_main(&text) {
+        announce_for_screen_reader(text);
     }
 }
 
@@ -7724,6 +7770,8 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SCAN_AND_RECOGNIZE => {
             dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
         }
+        ID_FILE_EXPORT_AS => do_file_export_as(hwnd),
+        ID_VIEW_READ_STATUS_BAR => read_status_bar_aloud(),
         ID_SCAN_OCR_PAGE => {
             if !ocr_page_images(hwnd, false) {
                 do_ocr_only(hwnd);
@@ -9193,6 +9241,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             &activity,
                         );
                     }
+                }
+                LRESULT(0)
+            }
+            WM_APP_EXPORT_DONE => {
+                match PENDING_EXPORT_DONE.lock().unwrap().take() {
+                    Some(Ok(name)) => announce_for_screen_reader(format!("Exported {name}.")),
+                    Some(Err(e)) => { let _ = show_message_box(hwnd, &format!("Export failed:\n{e}"), "Export As"); }
+                    None => {}
                 }
                 LRESULT(0)
             }
