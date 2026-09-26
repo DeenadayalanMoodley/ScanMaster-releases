@@ -4054,6 +4054,11 @@ static QUIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// Marks the app as quitting and guarantees the message loop wakes up to notice:
 /// a thread timer (no window) keeps sending WM_TIMER every 100 ms until the loop
 /// exits, so a message lost to Qt's pump can't strand it.
+/// The main ScanMaster window, for dialogs that need to act on it.
+pub(crate) fn main_window() -> Option<HWND> {
+    MAIN_HWND.with(|c| *c.borrow())
+}
+
 fn request_quit() {
     QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
     unsafe {
@@ -9473,6 +9478,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // Exit, extended in multi-tab Stage 3 to check every open tab.
             WM_CLOSE => {
                 if confirm_discard_all_tabs(hwnd) {
+                    let _ = DestroyWindow(hwnd);
+                    request_quit();
+                }
+                LRESULT(0)
+            }
+            // Windows shutting down / logging off, or an installer's
+            // Restart Manager asking ScanMaster to close so it can replace
+            // its files. These went unanswered, so an update's setup found
+            // the files still in use. Offer to save, then close.
+            WM_QUERYENDSESSION => LRESULT(confirm_discard_all_tabs(hwnd) as isize),
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
                     let _ = DestroyWindow(hwnd);
                     request_quit();
                 }

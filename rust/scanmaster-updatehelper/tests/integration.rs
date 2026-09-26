@@ -31,6 +31,13 @@ fn build_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
     writer.finish().unwrap();
 }
 
+fn exited_pid() -> u32 {
+    let mut child = Command::new("cmd.exe").args(["/C", "exit", "0"]).spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
 #[test]
 fn real_updatehelper_swaps_the_app_and_restarts_it() {
     let root = unique_temp_dir("full_flow");
@@ -55,7 +62,9 @@ fn real_updatehelper_swaps_the_app_and_restarts_it() {
         "sourceZip": zip_path.to_string_lossy(),
         "targetRoot": root.to_string_lossy(),
         "restartExe": restart_exe.to_string_lossy(),
-        "pid": std::process::id(),
+        // A process that has already exited (the helper waits for the
+        // given one - ScanMaster - to exit before touching its files).
+        "pid": exited_pid(),
         "version": "2.99.0",
     });
     std::fs::write(&manifest_path, manifest_json.to_string()).unwrap();
@@ -81,4 +90,38 @@ fn real_updatehelper_swaps_the_app_and_restarts_it() {
 fn real_updatehelper_exits_nonzero_with_no_manifest_argument() {
     let status = Command::new(updatehelper_exe()).status().expect("real updatehelper process should spawn");
     assert!(!status.success());
+}
+
+/// Installed mode: once ScanMaster has exited, the helper starts the
+/// downloaded setup (here the fixture, which writes the marker) instead of
+/// swapping files, and leaves the install folder alone.
+#[test]
+fn real_updatehelper_runs_the_installer_in_installed_mode() {
+    let root = unique_temp_dir("installer_mode");
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::write(root.join("app").join("scanmaster-app.exe"), b"OLD").unwrap();
+    let marker = root.join("installer_ran.marker");
+    let fake_setup = PathBuf::from(env!("CARGO_BIN_EXE_fake-restart-target"));
+
+    let manifest_path = root.join("manifest.json");
+    let manifest_json = serde_json::json!({
+        "sourceZip": fake_setup.to_string_lossy(),
+        "targetRoot": root.to_string_lossy(),
+        "restartExe": root.join("ScanMaster.exe").to_string_lossy(),
+        "pid": exited_pid(),
+        "version": "v2.99.0",
+        "installer": fake_setup.to_string_lossy(),
+        "installerArgs": ["/SILENT", "/RESTARTAPP=1"],
+    });
+    std::fs::write(&manifest_path, manifest_json.to_string()).unwrap();
+
+    let status = Command::new(updatehelper_exe()).arg(&manifest_path).env("SCANMASTER_TEST_MARKER", &marker).status().expect("spawn");
+    assert!(status.success());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !marker.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(marker.exists(), "the installer should have been started");
+    assert_eq!(std::fs::read(root.join("app").join("scanmaster-app.exe")).unwrap(), b"OLD", "installed mode must not swap files itself");
+    let _ = std::fs::remove_dir_all(&root);
 }

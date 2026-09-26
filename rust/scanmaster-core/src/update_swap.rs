@@ -19,6 +19,10 @@ pub struct Manifest {
     pub restart_exe: PathBuf,
     pub pid: u32,
     pub version: String,
+    /// Installed (not portable) mode: once ScanMaster has exited, run this
+    /// setup program with `installer_args` instead of swapping files.
+    pub installer: Option<PathBuf>,
+    pub installer_args: Vec<String>,
 }
 
 /// Direct port of `Program.ReadManifest`'s JSON shape - `{ sourceZip,
@@ -34,6 +38,12 @@ pub fn parse_manifest(json: &str) -> Result<Manifest, String> {
         restart_exe: PathBuf::from(get_str("restartExe")?),
         pid: root.get("pid").and_then(|v| v.as_u64()).ok_or("manifest.pid")? as u32,
         version: root.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        installer: root.get("installer").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(PathBuf::from),
+        installer_args: root
+            .get("installerArgs")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -49,6 +59,8 @@ pub fn manifest_to_json(m: &Manifest) -> String {
         "restartExe": path_to_json_string(&m.restart_exe),
         "pid": m.pid,
         "version": m.version,
+        "installer": m.installer.as_deref().map(path_to_json_string).unwrap_or_default(),
+        "installerArgs": m.installer_args,
     })
     .to_string()
 }
@@ -114,7 +126,7 @@ mod tests {
 
     #[test]
     fn manifest_to_json_then_parse_manifest_round_trips() {
-        let original = Manifest { source_zip: PathBuf::from(r"C:\Update\ScanMaster-portable-2.16.0.zip"), target_root: PathBuf::from(r"C:\ScanMaster"), restart_exe: PathBuf::from(r"C:\ScanMaster\ScanMaster.exe"), pid: 54321, version: "2.16.0".to_string() };
+        let original = Manifest { source_zip: PathBuf::from(r"C:\Update\ScanMaster-portable-2.16.0.zip"), target_root: PathBuf::from(r"C:\ScanMaster"), restart_exe: PathBuf::from(r"C:\ScanMaster\ScanMaster.exe"), pid: 54321, version: "2.16.0".to_string(), installer: None, installer_args: Vec::new() };
         let json = manifest_to_json(&original);
         let parsed = parse_manifest(&json).unwrap();
         assert_eq!(parsed, original);
@@ -122,7 +134,7 @@ mod tests {
 
     #[test]
     fn manifest_to_json_produces_the_exact_field_names_the_c_sharp_original_used() {
-        let m = Manifest { source_zip: PathBuf::from("a.zip"), target_root: PathBuf::from("root"), restart_exe: PathBuf::from("restart.exe"), pid: 1, version: "1.0".to_string() };
+        let m = Manifest { source_zip: PathBuf::from("a.zip"), target_root: PathBuf::from("root"), restart_exe: PathBuf::from("restart.exe"), pid: 1, version: "1.0".to_string(), installer: None, installer_args: Vec::new() };
         let json = manifest_to_json(&m);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(value.get("sourceZip").is_some());
@@ -130,6 +142,14 @@ mod tests {
         assert!(value.get("restartExe").is_some());
         assert!(value.get("pid").is_some());
         assert!(value.get("version").is_some());
+    }
+
+    #[test]
+    fn manifest_installer_and_args_round_trip_and_default_to_none() {
+        let m = Manifest { source_zip: PathBuf::from("a.zip"), target_root: PathBuf::from("root"), restart_exe: PathBuf::from("r.exe"), pid: 1, version: "1".to_string(), installer: Some(PathBuf::from(r"C:\Temp\Setup.exe")), installer_args: vec!["/SILENT".to_string(), "/RESTARTAPP=1".to_string()] };
+        assert_eq!(parse_manifest(&manifest_to_json(&m)).unwrap(), m);
+        let old = parse_manifest(r#"{"sourceZip":"a","targetRoot":"b","restartExe":"c","pid":1}"#).unwrap();
+        assert_eq!((old.installer, old.installer_args.len()), (None, 0), "manifests from older versions have no installer");
     }
 
     #[test]

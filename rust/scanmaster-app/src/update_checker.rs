@@ -25,6 +25,13 @@ use std::time::Duration;
 /// real against the live API, not a hypothetical.
 pub const RELEASES_API: &str = "https://api.github.com/repos/DeenadayalanMoodley/ScanMaster-releases/releases?per_page=30";
 
+/// The releases feed; `SCANMASTER_UPDATE_FEED` points it elsewhere (a
+/// local test server) so the whole update path can be tried without
+/// publishing a release.
+fn releases_url() -> String {
+    std::env::var("SCANMASTER_UPDATE_FEED").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| RELEASES_API.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SimpleVersion {
     pub major: i64,
@@ -110,7 +117,7 @@ pub fn check_result(current_version: &SimpleVersion, user_agent: &str, allow_pre
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into();
 
     let response = agent
-        .get(RELEASES_API)
+        .get(releases_url())
         .header("User-Agent", user_agent)
         .header("Accept", "application/vnd.github+json")
         .call();

@@ -52,11 +52,34 @@ fn run_installed(info: &UpdateInstallInfo, user_agent: &str, progress: &mut impl
     let dest = std::env::temp_dir().join(format!("ScanMaster-Setup-{}.exe", info.version));
     download_with_progress(installer_url, &dest, user_agent, progress)?;
 
-    // /SILENT (not /VERYSILENT) so the user still sees progress; the
-    // app-close/restart flags handle the running instance for us -
-    // fire-and-forget, matching the C# original's UseShellExecute=true
-    // Process.Start with no Wait().
-    Command::new(&dest).arg("/SILENT").arg("/CLOSEAPPLICATIONS").arg("/RESTARTAPPLICATIONS").spawn().map_err(|e| format!("failed to launch installer: {e}"))?;
+    // /SILENT (not /VERYSILENT) so the user still sees progress;
+    // /RESTARTAPP=1 makes the installer start ScanMaster again when done.
+    let args: Vec<String> = ["/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART", "/RESTARTAPP=1"].iter().map(|a| a.to_string()).collect();
+
+    // Setup can't replace files ScanMaster has open, and the app used to
+    // stay open while it ran. The update helper waits for ScanMaster to
+    // exit (the caller closes it next) and then starts setup.
+    let home = std::env::current_exe().ok().and_then(|p| p.parent().and_then(|app| app.parent()).map(Path::to_path_buf));
+    let helper = home.as_ref().map(|h| h.join("ScanMaster.UpdateHelper.exe")).filter(|h| h.is_file());
+    let Some(helper) = helper else {
+        // No helper (unusual): start setup directly; it asks Windows to close ScanMaster.
+        Command::new(&dest).args(&args).spawn().map_err(|e| format!("failed to launch installer: {e}"))?;
+        return Ok(true);
+    };
+    let manifest = Manifest {
+        source_zip: dest.clone(),
+        target_root: home.clone().unwrap_or_default(),
+        restart_exe: home.unwrap_or_default().join("ScanMaster.exe"),
+        pid: std::process::id(),
+        version: info.version.clone(),
+        installer: Some(dest.clone()),
+        installer_args: args,
+    };
+    let manifest_path = std::env::temp_dir().join(format!("ScanMaster-update-{}.json", info.version));
+    std::fs::write(&manifest_path, update_swap::manifest_to_json(&manifest)).map_err(|e| format!("failed to write update manifest: {e}"))?;
+    let temp_helper = std::env::temp_dir().join(format!("ScanMaster.UpdateHelper.{}.exe", info.version));
+    std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper: {e}"))?;
+    Command::new(&temp_helper).arg(&manifest_path).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
     Ok(true)
 }
 
@@ -70,7 +93,7 @@ fn run_portable(info: &UpdateInstallInfo, home_dir: &Path, user_agent: &str, pro
 
     download_with_progress(zip_url, &zip_path, user_agent, progress)?;
 
-    let manifest = Manifest { source_zip: zip_path, target_root: home_dir.to_path_buf(), restart_exe: home_dir.join("ScanMaster.exe"), pid: std::process::id(), version: info.version.clone() };
+    let manifest = Manifest { source_zip: zip_path, target_root: home_dir.to_path_buf(), restart_exe: home_dir.join("ScanMaster.exe"), pid: std::process::id(), version: info.version.clone(), installer: None, installer_args: Vec::new() };
     let manifest_path = staging.join("manifest.json");
     std::fs::write(&manifest_path, update_swap::manifest_to_json(&manifest)).map_err(|e| format!("failed to write manifest: {e}"))?;
 

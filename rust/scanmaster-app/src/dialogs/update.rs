@@ -94,8 +94,11 @@ pub(crate) fn show_update_dialog(hwnd_owner: HWND, current: &crate::update_check
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
 
-    let versions = format!("Current version: v{}.{}.{}\nNew version: v{}.{}.{}",
-        current.major, current.minor, current.build, info.version.major, info.version.minor, info.version.build);
+    // Full version names, betas included: "v2.22.0" for both used to make
+    // every beta update look like the version already installed.
+    let _ = current;
+    let new_version = if info.tag_name.trim().is_empty() { format!("v{}", info.version.to_string_full()) } else { info.tag_name.clone() };
+    let versions = format!("Current version: v{}\r\nNew version: {new_version}", env!("CARGO_PKG_VERSION"));
     set_text(hwnd, UPD_ID_VERSIONS, &versions);
     set_text(hwnd, UPD_ID_NOTES, &render_notes(&info.notes));
     set_text(hwnd, UPD_ID_STATUS, "");
@@ -339,8 +342,25 @@ fn on_finished(hwnd: HWND, outcome: InstallOutcome) {
     INSTALL_RUNNING.with(|c| c.set(false));
     match outcome {
         InstallOutcome::Success => {
-            set_text(hwnd, UPD_ID_STATUS, "Update downloaded and installed. Please restart ScanMaster.");
+            // The update is applied once ScanMaster has exited (files in use
+            // can't be replaced), and ScanMaster is started again after it.
+            // It used to just say "please restart" and stay open, so the
+            // update never went in.
             set_progress_pos(hwnd, 100);
+            set_text(hwnd, UPD_ID_STATUS, "Update downloaded. ScanMaster will now close to install it, and start again when it's done.");
+            framework::hide_dialog(hwnd);
+            if let Some(main) = crate::main_window() {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW, WM_CLOSE};
+                    // Asks to save any unsaved documents first.
+                    SendMessageW(main, WM_CLOSE, None, None);
+                    if IsWindow(Some(main)).as_bool() {
+                        crate::announce_for_screen_reader(
+                            "The update is ready. It will be installed when you close ScanMaster.".to_string(),
+                        );
+                    }
+                }
+            }
         }
         InstallOutcome::Failed(e) => {
             set_text(hwnd, UPD_ID_STATUS, &format!("Update failed: {e}"));

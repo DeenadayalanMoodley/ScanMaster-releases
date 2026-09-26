@@ -17,6 +17,10 @@
 //! pattern used for the AddonManager download progress earlier this
 //! session.
 
+// No console window: progress goes to the %TEMP% log, problems to a
+// message box the user (and their screen reader) actually gets.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 use scanmaster_core::update_swap::{self, Manifest};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,7 +35,7 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: scanmaster-updatehelper <manifest.json>\n\nThis helper is launched automatically by ScanMaster's auto-updater and is not intended to be run by hand.");
+        log("No manifest argument: this helper is started by ScanMaster's updater, not by hand.");
         std::process::exit(2);
     }
 
@@ -42,31 +46,59 @@ fn main() {
         }
         Err(e) => {
             log(&format!("ReadManifest FAILED: {e}"));
-            eprintln!("Could not read the update manifest:\n\n{e}\n\nLog: {}", log_path.display());
+            message_box(&format!("ScanMaster could not start the update: the update instructions could not be read.\n\n{e}\n\nLog: {}", log_path.display()));
             std::process::exit(1);
         }
     };
 
-    println!("Waiting for ScanMaster to close...");
-    log("Waiting for parent to exit.");
-    wait_for_process_exit(manifest.pid, std::time::Duration::from_secs(10));
-    log("Parent exited (or wait elapsed).");
+    // ScanMaster closes itself once the download is done, but the user
+    // may first be asked to save their work - so wait as long as it takes
+    // (it used to be 10 seconds, after which the swap ran against files
+    // still in use, failed and rolled back).
+    log("Waiting for ScanMaster to exit.");
+    wait_for_process_exit(manifest.pid, std::time::Duration::from_secs(24 * 60 * 60));
+    log("ScanMaster exited.");
+
+    if let Some(installer) = &manifest.installer {
+        // Installed mode: run the downloaded setup now that nothing holds
+        // ScanMaster's files open. It restarts ScanMaster when it finishes.
+        log(&format!("Starting installer {} {:?}", installer.display(), manifest.installer_args));
+        match std::process::Command::new(installer).args(&manifest.installer_args).spawn() {
+            Ok(_) => log("Installer started."),
+            Err(e) => {
+                log(&format!("Installer launch FAILED: {e}"));
+                message_box(&format!("The ScanMaster update was downloaded but its installer could not be started:\n\n{e}\n\nYou can run it yourself: {}", installer.display()));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     let mut report = |msg: &str| println!("{msg}");
     match do_swap(&manifest, &mut log, &mut report) {
         Ok(()) => {
-            println!("Update complete. Restarting ScanMaster...");
             log("DoSwap returned OK.");
             if let Err(e) = restart_app(&manifest.restart_exe) {
                 log(&format!("Restart FAILED: {e}"));
-                eprintln!("Update applied, but ScanMaster could not be restarted automatically:\n\n{e}\n\nOpen ScanMaster from your Start menu or the install folder.");
+                message_box(&format!("ScanMaster was updated, but could not be restarted automatically:\n\n{e}\n\nOpen ScanMaster from your Start menu or the install folder."));
             }
         }
         Err(e) => {
             log(&format!("Update FAILED: {e}"));
-            eprintln!("Update failed: {e}\n\nYour previous installation is intact. Diagnostic log: {}", log_path.display());
+            message_box(&format!("The ScanMaster update failed: {e}\n\nYour previous installation is intact. Diagnostic log: {}", log_path.display()));
+            let _ = restart_app(&manifest.restart_exe);
             std::process::exit(1);
         }
+    }
+}
+
+fn message_box(text: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
+    let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "ScanMaster Update".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 
@@ -245,7 +277,20 @@ fn extract_zip_preserving_user_data(source_zip: &Path, target_root: &Path, own_e
             dest.clone()
         };
 
-        let mut out = std::fs::File::create(&write_target).map_err(|e| format!("failed to write {}: {e}", write_target.display()))?;
+        // The launcher (ScanMaster.exe at the root) exits a moment after
+        // the app, so its file can still be locked briefly.
+        let mut attempt = 0;
+        let mut out = loop {
+            match std::fs::File::create(&write_target) {
+                Ok(f) => break f,
+                Err(e) if attempt < 10 => {
+                    attempt += 1;
+                    let _ = e;
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                Err(e) => return Err(format!("failed to write {}: {e}", write_target.display())),
+            }
+        };
         std::io::copy(&mut entry, &mut out).map_err(|e| format!("failed to extract {}: {e}", write_target.display()))?;
     }
     Ok(())
@@ -337,7 +382,7 @@ mod tests {
             ],
         );
 
-        let manifest = Manifest { source_zip: zip_path, target_root: root.clone(), restart_exe: root.join("app").join("scanmaster-app.exe"), pid: std::process::id(), version: "2.99.0".to_string() };
+        let manifest = Manifest { source_zip: zip_path, target_root: root.clone(), restart_exe: root.join("app").join("scanmaster-app.exe"), pid: std::process::id(), version: "2.99.0".to_string(), installer: None, installer_args: Vec::new() };
 
         let mut log_lines = Vec::new();
         let mut report_lines = Vec::new();
@@ -365,7 +410,7 @@ mod tests {
         let bad_zip = root.join("corrupt.zip");
         std::fs::write(&bad_zip, b"this is not a real zip file at all").unwrap();
 
-        let manifest = Manifest { source_zip: bad_zip, target_root: root.clone(), restart_exe: root.join("app").join("scanmaster-app.exe"), pid: std::process::id(), version: "2.99.0".to_string() };
+        let manifest = Manifest { source_zip: bad_zip, target_root: root.clone(), restart_exe: root.join("app").join("scanmaster-app.exe"), pid: std::process::id(), version: "2.99.0".to_string(), installer: None, installer_args: Vec::new() };
 
         let result = do_swap(&manifest, &mut |_| {}, &mut |_| {});
         assert!(result.is_err(), "a corrupt zip must be reported as a real failure");

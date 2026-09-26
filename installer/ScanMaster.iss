@@ -288,6 +288,19 @@ begin
   Result := PortableMode;
 end;
 
+// True when an in-app update started this setup: ScanMaster passes
+// /RESTARTAPP=1 (older versions passed /RESTARTAPPLICATIONS, which does
+// nothing for an app that isn't registered with Restart Manager).
+function RestartAfterUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := ExpandConstant('{param:RESTARTAPP|0}') = '1';
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/RESTARTAPPLICATIONS') = 0 then
+      Result := True;
+end;
+
 procedure InitializeWizard;
 begin
   // Place the Installation Mode page BEFORE the directory page (wpSelectDir)
@@ -632,4 +645,6 @@ Root: HKCR; Subkey: "ScanMaster.LegacyDocument\shell\open\command"; ValueType: s
 ; ===================================================================
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; After an in-app update (silent), start ScanMaster again as the user.
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifnotsilent; Check: RestartAfterUpdate
 
