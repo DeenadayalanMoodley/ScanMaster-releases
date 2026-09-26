@@ -105,6 +105,10 @@ static PENDING_TEST: Mutex<Option<String>> = Mutex::new(None);
 static PENDING_PAGES: Mutex<Vec<ScannedPage>> = Mutex::new(Vec::new());
 static SCAN_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static WORKER_RUNNING: Mutex<bool> = Mutex::new(false);
+/// Preferences > Scanning > "Scan in background": the dialog closes while
+/// the scan runs and the result is announced.
+static SCANNING_IN_BACKGROUND: AtomicBool = AtomicBool::new(false);
+static LAST_STATUS: Mutex<String> = Mutex::new(String::new());
 /// OCR engine + language for the running "Scan + OCR" job (`None` = Scan
 /// Only). Read by the worker thread, so a real static, not thread_local.
 static SCAN_OCR: Mutex<Option<(scanner::OcrEngine, String)>> = Mutex::new(None);
@@ -609,6 +613,11 @@ fn start_scan(hwnd: HWND) {
     let hwnd_raw = hwnd.0 as usize;
     set_status(hwnd, "Scanning...");
     set_busy(hwnd, true);
+    if crate::preferences_db_for_dialogs().is_some_and(|db| db.get_setting_bool("prefs.scan_background", false)) {
+        SCANNING_IN_BACKGROUND.store(true, Ordering::SeqCst);
+        framework::hide_dialog(hwnd);
+        crate::announce_for_screen_reader("Scanning in the background.".to_string());
+    }
 
     std::thread::spawn(move || {
         run_scan_job(hwnd_raw, job, &cancel);
@@ -809,6 +818,10 @@ fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: 
 fn on_scan_done(hwnd: HWND) {
     set_busy(hwnd, false);
     *SCAN_CANCEL.lock().unwrap() = None;
+    if SCANNING_IN_BACKGROUND.swap(false, Ordering::SeqCst) {
+        let status = LAST_STATUS.lock().unwrap().clone();
+        crate::announce_for_screen_reader(if status.is_empty() { "Scan finished.".to_string() } else { status });
+    }
 }
 
 fn set_preview(hwnd: HWND, image_bytes: &[u8]) {
@@ -966,6 +979,7 @@ fn get_edit_text(hwnd: HWND, id: i32) -> String {
 }
 
 fn set_status(hwnd: HWND, text: &str) {
+    *LAST_STATUS.lock().unwrap() = text.to_string();
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
         if let Ok(child) = GetDlgItem(Some(hwnd), SCAN_ID_STATUS) {

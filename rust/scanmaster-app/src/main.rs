@@ -2977,7 +2977,7 @@ fn run_browse_navigation(vk: u16, shift: bool) {
 /// Screen-reader announcement on the active editor, whichever backend it is:
 /// the RichEdit editor's own UIA provider (via `WM_APP_RAISE_TAB_NOTIFICATION`),
 /// or the Qt editor's accessibility announcement.
-fn announce_for_screen_reader(text: String) {
+pub(crate) fn announce_for_screen_reader(text: String) {
     if let Some(bridge) = active_bridge() {
         announce_text(&bridge, text);
         return;
@@ -7549,7 +7549,14 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // hardcode `InsertPosition::After` regardless of the "Insert"
         // default a user saved on Preferences > Scanning.
         ID_SCAN_DOCUMENT => {
-            dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, saved_scan_insert_position());
+            // The general command opens with Preferences > Scanning's
+            // saved operation (it was always Scan + OCR).
+            let operation = match preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.scan_operation")).as_deref() {
+                Some("scan") => scanner::ScanOperation::Scan,
+                Some("ocr") => scanner::ScanOperation::Ocr,
+                _ => scanner::ScanOperation::ScanOcr,
+            };
+            dialogs::scan::show_scan_dialog(hwnd, operation, saved_scan_insert_position());
         }
         ID_SCAN_ONLY => {
             dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::Scan, saved_scan_insert_position());
