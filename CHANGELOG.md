@@ -100,6 +100,63 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.8] - 2026-09-26
+
+### New
+
+- **New text editor (Qt).** The editing area is now built on Qt instead of the Windows RichEdit
+  control, with its own accessibility support tuned for NVDA: reading by line, word and character,
+  blank lines, and the status bar. Large documents load in the background with a percentage shown,
+  so the window stays usable.
+- **Docling: offline PDF import that keeps the structure.** Install "Docling document layout" from
+  Tools > Plugin Manager (285 MB). The PDF Import dialog then offers "Docling (local, keeps headings
+  and tables)", and Auto uses it too. Text PDFs and scans come in with headings, bulleted and
+  numbered lists, real tables, code examples and pictures with captions, in reading order, with
+  running page headers and page numbers removed. Nothing is sent over the internet. Scans are read
+  with Tesseract, so all installed Tesseract languages work.
+- **PowerPoint and Excel files open** (with the Docling add-on): each slide or worksheet becomes a
+  page, with slide titles and sheet names as headings.
+- **Cloud OCR engines in PDF Import:** Mistral OCR, Mathpix and Datalab. The whole PDF is sent
+  in one request (large books in parts) and comes back as a structured document; Mathpix returns
+  a Word document. Mistral's model can be chosen, with a Refresh button that lists the models
+  your account can use.
+- **Save as a web page with images:** choose "Web Page with Images (*.zip)" in Save As to get
+  `index.html` plus an `images` folder. Opening that ZIP brings the pictures back. Plain `.html`
+  saves now keep their pictures inside the file.
+
+### Fixed
+
+- **Browse mode** (View > Browse Mode, Ctrl+Shift+`) works with the new editor: H, T, L, Q, G and
+  1-6 move to the next heading, table, list, quote, picture or heading level (Shift goes back) and
+  are announced, instead of typing the letter into the document. T, L and G now move to the next
+  table, list or picture rather than the next page containing one.
+- **Saving keeps formatting:** bold, italic, underline, strikethrough, super/subscript, lists,
+  tables, alignment and named styles are now saved from the editor; before, a save kept only the
+  text and heading levels.
+- **Named styles** (Caption, Quote, your own styles) are kept when a document is reopened.
+- **Heading sizes:** the built-in heading styles were ten times too large when applied, in the
+  Styles dialog, and in Word/HTML exports (Heading 1 came out at 240 pt). Documents saved with the
+  old sizes are corrected when opened.
+- **Numbered lists** are exported as one list, so numbering no longer restarts at 1 on every item.
+- **Tables** from HTML, Markdown, EPUB and cloud OCR imports are no longer dropped.
+- **Cloud OCR rate limits:** a large book no longer fails part-way with "rate limited": parts stay
+  within the account's pages-per-minute limit and ScanMaster waits between them, and if a later
+  part still fails, the pages already read are kept. Blank pages from a failed OCR are now reported
+  instead of silently imported.
+- Several Preferences settings that did nothing now work: the Scanning tab, autocorrect, autosave,
+  the bundled LanguageTool grammar engine and the keyboard profile.
+- Speech: fixed a crash in line/sentence/paragraph navigation and a count mismatch in SAPI tags.
+- Preferences > AI "Refresh models" no longer freezes the app; CHM import no longer pins a CPU core.
+
+### Known issues
+
+- Docling sets heading levels from section numbers ("2.1"); in books without numbered sections
+  every heading comes out at the same level.
+- The RichEdit editor is still available for one release: set the environment variable
+  `SCANMASTER_EDITOR=richedit` before starting ScanMaster if the new editor causes problems.
+
+---
+
 ## [2.21.6] - 2026-07-27
 
 ### Added
