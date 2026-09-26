@@ -963,7 +963,8 @@ fn decode_named_entity(name: &str) -> Option<char> {
 }
 
 fn decode_entities(s: &str) -> String {
-    let re = Regex::new(r"&(#x?[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);").expect("valid regex");
+    static RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"&(#x?[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);").expect("valid regex"));
+    let re: &Regex = &RE_RE_CACHE;
     re.replace_all(s, |caps: &Captures| {
         let body = &caps[1];
         if let Some(hex) = body.strip_prefix('#').and_then(|b| b.strip_prefix(['x', 'X'])) {
@@ -998,11 +999,12 @@ fn decode_entities(s: &str) -> String {
 /// extraction (`\x01level\x02text\x03`) preserves heading level through the
 /// tag-stripping pass exactly as the C# version does.
 fn extract_blocks_by_regex(html: &str) -> Vec<Block> {
-    let script_style_head_re =
-        Regex::new(r"(?is)<(?:script|style|head)\b[^>]*>[\s\S]*?</(?:script|style|head)>").expect("valid regex");
+    static SCRIPT_STYLE_HEAD_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?is)<(?:script|style|head)\b[^>]*>[\s\S]*?</(?:script|style|head)>").expect("valid regex"));
+    let script_style_head_re: &Regex = &SCRIPT_STYLE_HEAD_RE_RE_CACHE;
     let mut html = script_style_head_re.replace_all(html, "").into_owned();
 
-    let any_tag_re = Regex::new(r"<[^>]+>").expect("valid regex");
+    static ANY_TAG_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"<[^>]+>").expect("valid regex"));
+    let any_tag_re: &Regex = &ANY_TAG_RE_RE_CACHE;
     // Rust's `regex` crate deliberately has no backreference support (it
     // guarantees linear-time matching, unlike .NET's `Regex` which the C#
     // original's single `<(h[1-6])\b[^>]*>([\s\S]*?)</\1>` pattern relies
@@ -1021,14 +1023,15 @@ fn extract_blocks_by_regex(html: &str) -> Vec<Block> {
             .into_owned();
     }
 
-    let block_end_re =
-        Regex::new(r"(?is)</(?:p|div|li|td|th|dt|dd|blockquote|pre|tr)\b[^>]*>|<br\s*/?>").expect("valid regex");
+    static BLOCK_END_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?is)</(?:p|div|li|td|th|dt|dd|blockquote|pre|tr)\b[^>]*>|<br\s*/?>").expect("valid regex"));
+    let block_end_re: &Regex = &BLOCK_END_RE_RE_CACHE;
     html = block_end_re.replace_all(&html, "\n").into_owned();
 
     html = any_tag_re.replace_all(&html, " ").into_owned();
     html = decode_entities(&html);
 
-    let whitespace_re = Regex::new(r"\s+").expect("valid regex");
+    static WHITESPACE_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\s+").expect("valid regex"));
+    let whitespace_re: &Regex = &WHITESPACE_RE_RE_CACHE;
     let mut blocks = Vec::new();
     for line in html.split('\n') {
         let text = whitespace_re.replace_all(line, " ").trim().to_string();
@@ -1075,13 +1078,16 @@ fn normalize_html(html: &str) -> String {
         }
     }
 
-    let xml_decl_re = Regex::new(r"(?is)<\?xml[^?]*\?>").expect("valid regex");
+    static XML_DECL_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?is)<\?xml[^?]*\?>").expect("valid regex"));
+    let xml_decl_re: &Regex = &XML_DECL_RE_RE_CACHE;
     s = xml_decl_re.replace_all(&s, "").into_owned();
 
-    let ie_re = Regex::new(r"(?is)<!--\[if[^\]]*\]>[\s\S]*?<!\[endif\]-->").expect("valid regex");
+    static IE_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?is)<!--\[if[^\]]*\]>[\s\S]*?<!\[endif\]-->").expect("valid regex"));
+    let ie_re: &Regex = &IE_RE_RE_CACHE;
     s = ie_re.replace_all(&s, "").into_owned();
 
-    let named_re = Regex::new(r"&([A-Za-z][A-Za-z0-9]*);").expect("valid regex");
+    static NAMED_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"&([A-Za-z][A-Za-z0-9]*);").expect("valid regex"));
+    let named_re: &Regex = &NAMED_RE_RE_CACHE;
     s = named_re
         .replace_all(&s, |caps: &Captures| {
             let name = &caps[1];
@@ -1095,10 +1101,8 @@ fn normalize_html(html: &str) -> String {
         })
         .into_owned();
 
-    let void_re = Regex::new(
-        r"(?is)<(area|base|basefont|br|col|frame|hr|img|input|isindex|link|meta|param|embed|source|track|wbr)(\b[^>]*)>",
-    )
-    .expect("valid regex");
+    static VOID_RE_RE_CACHE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?is)<(area|base|basefont|br|col|frame|hr|img|input|isindex|link|meta|param|embed|source|track|wbr)(\b[^>]*)>").expect("valid regex"));
+    let void_re: &Regex = &VOID_RE_RE_CACHE;
     s = void_re
         .replace_all(&s, |caps: &Captures| {
             let attrs = &caps[2];

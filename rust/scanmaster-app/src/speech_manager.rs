@@ -84,6 +84,23 @@ pub(crate) fn ensure_voice_for_speaking() -> Option<Sapi5Voice> {
 /// is checked every poll; Stop (`do_speech_stop`) sets it AND calls
 /// `voice.stop()` directly for an immediate audio cutoff, not just a
 /// "notice it next iteration" flag.
+/// When the current Read All / Read from Cursor was requested, for the
+/// "time to first audio" steps in the log.
+static READ_T0: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+static FIRST_AUDIO_LOGGED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn mark_read_start() {
+    *READ_T0.lock().unwrap() = Some(std::time::Instant::now());
+    FIRST_AUDIO_LOGGED.store(false, Ordering::Relaxed);
+}
+
+pub(crate) fn mark_read_step(step: &str) {
+    if let Some(t0) = *READ_T0.lock().unwrap() {
+        println!("[scanmaster-app] Speech timing: {step} at {} ms", t0.elapsed().as_millis());
+    }
+}
+
 pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: i32, hwnd_raw: usize, cancel: Arc<AtomicBool>) {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
@@ -98,6 +115,7 @@ pub(crate) fn speak_with_tracking(voice: Sapi5Voice, text: String, base_offset: 
     // comment for why (user-reported follow-up: these pauses only applied
     // on this plain path; any document with a per-element override at all
     // took the OTHER path and lost sentence/paragraph pauses entirely).
+    mark_read_step("thread running");
     let (pause_sentence, pause_paragraph) = read_pause_prefs();
     speak_chunked_with_pauses(&voice, &text, base_offset, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
     crate::post_speech_done(hwnd_raw);
@@ -135,7 +153,29 @@ fn speak_chunked_with_pauses(
     pause_paragraph_ms: i32,
 ) -> bool {
     if pause_sentence_ms == 0 && pause_paragraph_ms == 0 {
-        return speak_one_segment(voice, text, base_offset, hwnd_raw, cancel);
+        // Real bug fixed (user-reported: Read All / Read from Cursor silent
+        // on a 784-page EPUB with the Andrew natural voice, fine on a short
+        // document): the whole document went to SAPI in ONE Speak call, and
+        // a voice adapter can sit silent on megabytes of input. The text is
+        // now handed over in the pieces chosen in Speech Settings > Chunk
+        // granularity (sentence, line, paragraph, page...), and any piece
+        // still very large is split at sentences so reading starts at once.
+        mark_read_step("speech thread started");
+        let granularity = chunk_granularity();
+        let chunks = synthesis_chunks(text, &granularity);
+        mark_read_step("text split");
+        println!(
+            "[scanmaster-app] Speech: SAPI reading in {} {granularity} chunk(s), first {} characters",
+            chunks.len(),
+            chunks.first().map_or(0, |(s, e)| e - s)
+        );
+        for (start, end) in chunks {
+            let chunk = utf16_slice(text, start, end);
+            if speak_one_segment(voice, &chunk, base_offset + start, hwnd_raw, cancel) {
+                return true;
+            }
+        }
+        return false;
     }
     for (start, end, ends_paragraph) in split_into_pause_chunks(text) {
         let chunk = utf16_slice(text, start, end);
@@ -202,7 +242,10 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
     // regardless of pause state.
     let mut ever_started_speaking = false;
     let mut startup_grace_polls = 0u32;
-    const MAX_STARTUP_GRACE_POLLS: u32 = 20; // ~2s at 100ms/poll
+    // Online neural voices (e.g. the Natural Voice SAPI adapter's Edge
+    // voices) can take several seconds before the first audio; 2 s made the
+    // loop give up and lose track of a reading that was about to start.
+    const MAX_STARTUP_GRACE_POLLS: u32 = 150; // ~15s at 100ms/poll
     let mut last_reported_pos: i32 = -1;
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -211,6 +254,9 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
         }
         match voice.get_status() {
             Ok(status) if status.is_speaking => {
+                if !ever_started_speaking && !FIRST_AUDIO_LOGGED.swap(true, Ordering::Relaxed) {
+                    mark_read_step("SAPI started speaking");
+                }
                 ever_started_speaking = true;
                 let pos = base_offset + status.word_char_pos as i32;
                 if pos != last_reported_pos {
@@ -235,7 +281,7 @@ fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw:
                 return false;
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        pump_messages_for(Duration::from_millis(100));
     }
 }
 
@@ -292,6 +338,30 @@ fn wait_for_silence(voice: &Sapi5Voice, timeout_ms: u32) -> bool {
 /// pause-after-sentence/paragraph) so a long configured pause doesn't
 /// make Stop wait the whole pause out. Returns `true` if `cancel` was
 /// observed during the sleep.
+/// Waits `wait` while processing this thread's window messages. The
+/// reading thread is a COM single-threaded apartment: a SAPI voice (e.g.
+/// an online "natural voice" adapter) can deliver work back to it as
+/// messages, and a thread that only sleeps holds that up - speech was
+/// reported as running for seconds with no sound coming out.
+fn pump_messages_for(wait: Duration) {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
+    }
+}
+
 fn cancellable_sleep(ms: i32, cancel: &AtomicBool) -> bool {
     const STEP_MS: u64 = 50;
     let mut waited = 0i64;
@@ -385,6 +455,19 @@ pub(crate) fn build_styled_blocks(
     db: &crate::preferences_db::PreferencesDb,
 ) -> Vec<StyledTextBlock> {
     let mut blocks = Vec::new();
+    // The profile's element styles, loaded once (this used to query the
+    // database once per paragraph - 11,550 queries and about 3 s before a
+    // big book started reading). Only ones that change something count.
+    let styles: std::collections::HashMap<String, crate::preferences_db::ElementSpeechStyle> = db
+        .get_element_speech_styles(profile_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !e.voice_id.is_empty() || e.rate != 0 || e.pause_before_ms != 0 || e.pause_after_ms != 0)
+        .map(|e| (e.element.clone(), e))
+        .collect();
+    if styles.is_empty() {
+        return blocks;
+    }
     // Real gap closed here (user-reported: "let's do the custom styles
     // now"): a paragraph actually formatted as a custom style used to
     // always read back as "Normal" here, so per-element speech overrides
@@ -400,7 +483,7 @@ pub(crate) fn build_styled_blocks(
         if rel_end <= rel_start {
             continue;
         }
-        let Ok(Some(elem)) = db.get_element_speech_style(profile_id, &style_name) else { continue };
+        let Some(elem) = styles.get(&style_name) else { continue };
         let voice_id = if elem.voice_id.is_empty() { None } else { Some(elem.voice_id.clone()) };
         let rate = if elem.rate != 0 { Some(elem.rate) } else { None };
         // Real gap closed here: a style with ONLY a pause configured (no
@@ -753,6 +836,60 @@ fn split_for_synthesis(text: &str, granularity: &str) -> Vec<(i32, i32)> {
     .into_iter()
     .filter(|&(s, e)| e > s)
     .collect()
+}
+
+/// The chunks for `granularity`, with any chunk over `MAX_CHUNK` UTF-16
+/// units (a "page" or "section" in a book without page breaks) split
+/// further by `reading_chunks`.
+fn synthesis_chunks(text: &str, granularity: &str) -> Vec<(i32, i32)> {
+    const MAX_CHUNK: i32 = 5000;
+    let mut out = Vec::new();
+    for (start, end) in split_for_synthesis(text, granularity) {
+        if end - start <= MAX_CHUNK {
+            out.push((start, end));
+            continue;
+        }
+        let piece = utf16_slice(text, start, end);
+        out.extend(reading_chunks(&piece).into_iter().map(|(s, e)| (start + s, start + e)));
+    }
+    out
+}
+
+/// UTF-16 ranges to hand SAPI one at a time: whole sentences, grouped up
+/// to a paragraph end or about `MAX` units, whichever comes first (a
+/// sentence longer than that is its own chunk). Together they cover the
+/// text, so reading positions stay exact.
+fn reading_chunks(text: &str) -> Vec<(i32, i32)> {
+    const MAX: i32 = 2000;
+    let mut out: Vec<(i32, i32)> = Vec::new();
+    let mut current: Option<(i32, i32)> = None;
+    for (start, end, ends_paragraph) in split_into_pause_chunks(text) {
+        current = match current {
+            Some((s, e)) if end - s <= MAX => Some((s, end.max(e))),
+            Some(done) => {
+                out.push(done);
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+        // End at a paragraph once there's a reasonable amount: every SAPI
+        // call has a start-up delay (network for online voices), so a call
+        // per short heading would add pauses.
+        const MIN: i32 = 400;
+        if ends_paragraph && current.is_some_and(|(s, e)| e - s >= MIN) {
+            out.extend(current.take());
+        }
+    }
+    out.extend(current);
+    // Close any gap between chunks (whitespace the sentence splitter left
+    // out) by extending each chunk to the next one's start.
+    for i in 0..out.len().saturating_sub(1) {
+        out[i].1 = out[i + 1].0;
+    }
+    if out.is_empty() && !text.is_empty() {
+        out.push((0, text.encode_utf16().count() as i32));
+    }
+    out
 }
 
 fn split_into_paragraphs(text: &str) -> Vec<(i32, i32)> {
@@ -1937,6 +2074,37 @@ mod voice_discovery_tests {
         assert_eq!(pieces("line"), vec!["One two. Three!", "Next para.\u{0C}Page two"]);
         assert_eq!(pieces("page"), vec!["One two. Three!\rNext para.", "Page two"]);
         assert_eq!(pieces("word").len(), 7);
+    }
+
+    #[test]
+    fn reading_chunks_cover_a_big_text_in_bounded_pieces() {
+        let para = "This is one sentence of a long book. ".repeat(20);
+        let text = format!("Title\r{}\r{}\rEnd.", para, para).repeat(50);
+        let units = text.encode_utf16().count() as i32;
+        let chunks = reading_chunks(&text);
+        assert!(chunks.len() > 10, "a big text is split, got {}", chunks.len());
+        assert_eq!(chunks.first().unwrap().0, 0);
+        assert_eq!(chunks.last().unwrap().1, units, "the chunks cover the whole text");
+        for w in chunks.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "no gaps or overlaps");
+        }
+        assert!(chunks.iter().all(|(s, e)| e - s <= 2000 + 800), "chunks stay bounded");
+        assert_eq!(reading_chunks("Short."), vec![(0, 6)]);
+    }
+
+    #[test]
+    fn synthesis_chunks_follow_the_granularity_and_cap_huge_pieces() {
+        let text = "One two. Three!\rNext para.";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let pieces = |g: &str| -> Vec<String> {
+            synthesis_chunks(text, g).iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect()
+        };
+        assert_eq!(pieces("sentence"), vec!["One two.", "Three!", "Next para."]);
+        assert_eq!(pieces("paragraph").len(), 2);
+        // A "page" with no page breaks in a big book is capped, not one call.
+        let book = "A sentence of the book. ".repeat(2000);
+        let chunks = synthesis_chunks(&book, "page");
+        assert!(chunks.len() > 5 && chunks.iter().all(|(s, e)| e - s <= 2800), "{}", chunks.len());
     }
 
     #[test]

@@ -89,6 +89,9 @@ pub(crate) const PREF_ID_SCAN_MAX_ADF: i32 = 4482;
 // Speech page (4490 block)
 pub(crate) const PREF_ID_SPEECH_ENGINE: i32 = 4491;
 pub(crate) const PREF_ID_SPEECH_CHUNK: i32 = 4492;
+/// Chunk granularity combo order -> (stored tag, name); the tags are the
+/// ones Speech Settings and the C# app use (sentence = 4).
+const CHUNK_TAGS: [(i32, &str); 7] = [(4, "sentence"), (1, "character"), (2, "word"), (3, "line"), (5, "paragraph"), (6, "page"), (7, "section")];
 pub(crate) const PREF_ID_SPEECH_VOICE: i32 = 4493;
 pub(crate) const PREF_ID_SPEECH_RATE: i32 = 4494;
 pub(crate) const PREF_ID_SPEECH_VOLUME: i32 = 4495;
@@ -553,7 +556,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     populate_combo(spk_eng, &["SAPI5", "WinRT", "Piper", "Kokoro", "Supertonic"]);
     framework::control(hwnd, instance, &static_class, "Chunk &granularity:", 0, x, y+60, 100, 18, 4736);
     let spk_chunk = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+110, y+58, 150, 200, PREF_ID_SPEECH_CHUNK);
-    populate_combo(spk_chunk, &["Sentence", "Character", "Word", "Line", "Paragraph", "Page"]);
+    populate_combo(spk_chunk, &["Sentence", "Character", "Word", "Line", "Paragraph", "Page", "Section"]);
     framework::control(hwnd, instance, &static_class, "&Voice:", 0, x, y+90, 60, 18, 4737);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+70, y+88, 250, 200, PREF_ID_SPEECH_VOICE);
@@ -805,7 +808,14 @@ fn load_all_settings(hwnd: HWND) {
     set_text(hwnd, PREF_ID_SCAN_MAX_ADF, &db.get_setting_int("prefs.scan_max_adf_pages", 50).to_string());
     // Speech
     set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_ENGINE, &db.get_setting("prefs.speech_engine").unwrap_or_else(|| "sapi5".to_string()));
-    set_combo_sel_by_text(hwnd, PREF_ID_SPEECH_CHUNK, &db.get_setting("prefs.speech_chunk_granularity").unwrap_or_else(|| "sentence".to_string()));
+    // Stored as Speech Settings (and the C# app) store it - the numeric tag
+    // - but older builds saved the name, so both are understood.
+    let chunk = db.get_setting("prefs.speech_chunk_granularity").unwrap_or_default().trim().to_lowercase();
+    let chunk_index = CHUNK_TAGS
+        .iter()
+        .position(|(tag, name)| chunk == tag.to_string() || chunk == *name)
+        .unwrap_or(0);
+    set_combo_sel(hwnd, PREF_ID_SPEECH_CHUNK, chunk_index);
     populate_voice_combo(hwnd);
     set_voice_combo_sel_by_id(hwnd, &db.get_setting("prefs.speech_voice").unwrap_or_default());
     set_text(hwnd, PREF_ID_SPEECH_RATE, &db.get_setting_int("prefs.speech_rate", 0).to_string());
@@ -910,7 +920,7 @@ fn save_all_settings(hwnd: HWND) {
     if let Ok(v) = get_text(hwnd, PREF_ID_SCAN_MAX_ADF).parse::<i32>() { let _ = db.set_setting_int("prefs.scan_max_adf_pages", v); }
     // Speech
     let _ = db.set_setting("prefs.speech_engine", &get_combo_text(hwnd, PREF_ID_SPEECH_ENGINE).to_lowercase());
-    let _ = db.set_setting("prefs.speech_chunk_granularity", &get_combo_text(hwnd, PREF_ID_SPEECH_CHUNK).to_lowercase());
+    let _ = db.set_setting_int("prefs.speech_chunk_granularity", CHUNK_TAGS.get(get_combo_sel(hwnd, PREF_ID_SPEECH_CHUNK)).map_or(4, |t| t.0));
     if let Some(voice_id) = selected_voice_id(hwnd) {
         let _ = db.set_setting("prefs.speech_voice", &voice_id);
         crate::apply_saved_speech_voice_to_live_instance(&voice_id);

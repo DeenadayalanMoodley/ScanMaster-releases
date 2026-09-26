@@ -1479,7 +1479,11 @@ fn load_settings(hwnd: HWND) {
                 let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(label, PCWSTR(wide.as_ptr()));
             }
         }
-        let granularity = db.get_setting_int("prefs.speech_chunk_granularity", 4);
+        // Older builds' Preferences saved the name instead of the tag.
+        let granularity = match db.get_setting("prefs.speech_chunk_granularity").unwrap_or_default().trim().to_lowercase().as_str() {
+            "character" => 1, "word" => 2, "line" => 3, "paragraph" => 5, "page" => 6, "section" => 7,
+            other => other.parse().unwrap_or(4),
+        };
         select_chunk_granularity(hwnd, granularity);
     }
 }

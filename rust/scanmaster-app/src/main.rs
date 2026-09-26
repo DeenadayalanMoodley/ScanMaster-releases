@@ -5798,12 +5798,14 @@ pub(crate) fn apply_speech_voice_rate_volume(voice_id: Option<&str>, rate: i32, 
 /// asked: "Should we not... make play a play/pause toggle?" - yes, this
 /// is exactly what C# already does).
 fn do_speech_read_all() {
+    speech_manager::mark_read_start();
     if SPEECH_READING.with(|c| c.get()) {
         speech_manager::pause_resume_speech();
         update_speech_status_bar();
         return;
     }
     if !ensure_sapi_voice() { return; }
+    speech_manager::mark_read_step("SAPI voice ready");
     with_active_editor(|editor| {
         editor.set_selection(crate::editor_backend::SelectionRange { start: 0, end: 0 });
         start_speech_from_cursor(editor, "Read All");
@@ -5814,6 +5816,7 @@ fn do_speech_read_all() {
 /// `SpeakSelection()` - idle starts reading from wherever the caret
 /// already is (no caret move), speaking/paused pause/resume in place.
 fn do_speech_read_from_cursor() {
+    speech_manager::mark_read_start();
     if SPEECH_READING.with(|c| c.get()) {
         speech_manager::pause_resume_speech();
         update_speech_status_bar();
@@ -5831,6 +5834,7 @@ fn start_speech_from_cursor(backend: &dyn crate::editor_backend::EditorBackend, 
     let end = backend.selection().end;
     let len = backend.document_length();
     let text = backend.text_range(SelectionRange { start: end, end: len });
+    speech_manager::mark_read_step(&format!("text fetched ({} characters)", len - end));
     if text.trim().is_empty() {
         println!("[scanmaster-app] Speech > {label}: nothing to read");
         return;
@@ -5894,9 +5898,11 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
         return;
     }
 
+    speech_manager::mark_read_step("engine checked");
     let Some(voice) = SAPI_VOICE.with(|cell| cell.borrow().clone()) else { return };
     SPEECH_READING.with(|c| c.set(true));
     let cancel = install_speech_cancel_flag();
+    speech_manager::mark_read_step("previous speech stopped");
 
     // Real bug fixed here (user-reported: after opening a very large EPUB,
     // F2/Read From Cursor did nothing at all - not slow, seemingly dead):
@@ -5925,6 +5931,7 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
         if blocks.is_empty() { None } else { Some((profile, blocks)) }
     });
 
+    speech_manager::mark_read_step("element styles checked");
     match styled {
         Some((profile, blocks)) => {
             let default_voice_id = if profile.voice.is_empty() { None } else { Some(profile.voice.clone()) };
@@ -6049,6 +6056,14 @@ fn read_on_caret_move(idx: usize, previous: (usize, i32, i32), sel: crate::edito
 }
 
 fn update_status_bar() {
+    let t0 = std::time::Instant::now();
+    update_status_bar_inner();
+    if t0.elapsed().as_millis() > 100 {
+        println!("[scanmaster-app] SLOW update_status_bar {} ms", t0.elapsed().as_millis());
+    }
+}
+
+fn update_status_bar_inner() {
     note_qt_caret();
     // Piggybacks on this function's own established "refresh after
     // anything that could have changed" cadence - see
@@ -9317,13 +9332,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     // to follow Read All/Read From Cursor regardless of
                     // this checkbox. Default true keeps existing behavior
                     // unchanged for anyone who never touched the setting.
+                    let t0 = std::time::Instant::now();
                     if SPEECH_TRACK_INSERTION.load(std::sync::atomic::Ordering::Relaxed) {
                         with_active_editor(|editor| {
                             use crate::editor_backend::SelectionRange;
                             editor.set_selection(SelectionRange { start: pos, end: pos });
                         });
                     }
+                    let t1 = t0.elapsed().as_millis();
                     update_reading_highlights(pos);
+                    let t2 = t0.elapsed().as_millis();
+                    if t2 > 100 {
+                        println!("[scanmaster-app] SLOW speech caret {pos}: set_selection {t1} ms, highlights {} ms", t2 - t1);
+                    }
                 }
                 LRESULT(0)
             }
