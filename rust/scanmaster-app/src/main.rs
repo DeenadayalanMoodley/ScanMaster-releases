@@ -5114,7 +5114,15 @@ fn ensure_sapi_voice() -> bool {
                     // changes the selection while a voice instance already
                     // exists).
                     if let Some(id) = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")) {
-                        let _ = v.set_voice_by_id(&id);
+                        if !id.is_empty() && v.set_voice_by_id(&id).is_err() {
+                            // Say so rather than silently reading with SAPI's
+                            // default voice (looks like the setting was ignored).
+                            let name = id.rsplit('\\').next().unwrap_or(&id).to_string();
+                            scanmaster_core::logging::log_warn("Speech", &format!("saved SAPI voice not found: {id}"));
+                            announce_for_screen_reader(format!(
+                                "The voice {name} is not available on this computer, so the default voice is used. Choose a voice in Speech Settings."
+                            ));
+                        }
                     }
                     *cell.borrow_mut() = Some(v);
                     true
@@ -5250,6 +5258,21 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
         .and_then(|db| db.get_setting("prefs.speech_engine"))
         .unwrap_or_else(|| "sapi5".to_string())
         .to_lowercase();
+    if engine != "sapi5" && !speech_manager::engine_is_ready(&engine) {
+        // Say so rather than silently reading with SAPI 5 (user report: Read
+        // All "did not pick up the configured speech synthesizer").
+        scanmaster_core::logging::log_warn("Speech", &format!("engine {engine} not ready; reading with SAPI 5"));
+        let name = match engine.as_str() {
+            "winrt" => "Windows OneCore voices are",
+            "piper" => "Piper is",
+            "kokoro" => "Kokoro is",
+            "supertonic" => "Supertonic is",
+            _ => "The chosen speech engine is",
+        };
+        announce_for_screen_reader(format!(
+            "{name} not installed or has no voice here, so SAPI 5 is reading instead. Install it from Tools, Plugin Manager."
+        ));
+    }
     if engine != "sapi5" && speech_manager::engine_is_ready(&engine) {
         SPEECH_READING.with(|c| c.set(true));
         let cancel = install_speech_cancel_flag();
