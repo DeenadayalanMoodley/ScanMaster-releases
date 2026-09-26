@@ -5487,8 +5487,9 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     if engine != "sapi5" && speech_manager::engine_is_ready(&engine) {
         SPEECH_READING.with(|c| c.set(true));
         let cancel = install_speech_cancel_flag();
+        let output = speech_manager::live_speech_output();
         std::thread::spawn(move || {
-            speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel);
+            speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel, output);
         });
         return;
     }

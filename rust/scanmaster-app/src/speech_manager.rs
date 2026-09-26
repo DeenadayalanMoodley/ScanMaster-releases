@@ -519,12 +519,31 @@ pub(crate) fn speak_styled_with_tracking(
 /// paragraph boundary instead of doing nothing at all). Stop IS real and
 /// immediate even mid-paragraph, via `play_wav_bytes_cancellable`'s new
 /// WASAPI cancellation.
+/// The audio output for live neural reading: the live reading volume
+/// (Speech > Volume), and the active speech profile's voice effects and
+/// output device/pan - the same settings audio export applies. Built on the
+/// UI thread (the volume lives in a UI-thread cell) and handed to the
+/// reading thread. Neural engines used to play through a default
+/// `WasapiOutput::new()`, ignoring all of these.
+pub(crate) fn live_speech_output() -> crate::wasapi_output::WasapiOutput {
+    let mut out = crate::wasapi_output::WasapiOutput::new();
+    let volume = SPEECH_VOLUME.with(|c| c.get()).clamp(0, 100);
+    out.set_volume(volume as u32);
+    if let Some(profile) = crate::preferences_db_for_dialogs().and_then(|db| db.get_active_speech_profile().ok().flatten()) {
+        out.set_output_device(profile.output_device_id.clone().filter(|d| !d.is_empty()));
+        out.set_pan(profile.pan);
+        out.set_effects(Some(profile.effects.clone()));
+    }
+    out
+}
+
 pub(crate) fn speak_multi_engine_with_tracking(
     engine: String,
     text: String,
     base_offset: i32,
     hwnd_raw: usize,
     cancel: Arc<AtomicBool>,
+    output: crate::wasapi_output::WasapiOutput,
 ) {
     // Real bug fixed here (found while fixing the pause bug below): this
     // function makes WASAPI COM calls (`WasapiOutput`/`WasapiSession`, both
@@ -606,7 +625,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
                     .map_err(|e| format!("{e:?}"));
                 match wav_bytes {
                     Ok(bytes) => {
-                        if let Err(e) = play_wav_bytes_cancellable(&bytes, &cancel) {
+                        if let Err(e) = play_wav_bytes_cancellable(&bytes, &cancel, &output) {
                             scanmaster_core::logging::log_error("Speech", &format!("{engine} playback failed: {e}"));
                             break;
                         }
@@ -636,7 +655,7 @@ pub(crate) fn speak_multi_engine_with_tracking(
                 match synth_result {
                     Ok((pcm, sample_rate)) => {
                         if wasapi_session.is_none() {
-                            match crate::wasapi_output::WasapiSession::open(&crate::wasapi_output::WasapiOutput::new()) {
+                            match crate::wasapi_output::WasapiSession::open(&output) {
                                 Ok(s) => wasapi_session = Some(s),
                                 Err(e) => {
                                     scanmaster_core::logging::log_error("Speech", &format!("WASAPI session open failed: {e}"));
@@ -1203,7 +1222,7 @@ fn pcm_to_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
 
 /// Play WAV bytes through WASAPI output.
 fn play_wav_bytes(wav_bytes: &[u8]) -> Result<(), String> {
-    play_wav_bytes_cancellable(wav_bytes, &AtomicBool::new(false))
+    play_wav_bytes_cancellable(wav_bytes, &AtomicBool::new(false), &crate::wasapi_output::WasapiOutput::new())
 }
 
 /// Real gap closed here (user-reported: Stop didn't stop speech read
@@ -1213,7 +1232,7 @@ fn play_wav_bytes(wav_bytes: &[u8]) -> Result<(), String> {
 /// by `speak_multi_engine_with_tracking` for real reading; the plain
 /// `play_wav_bytes` (Test Voice, which has no cancel flag of its own)
 /// passes a permanently-false flag, same behavior as before.
-fn play_wav_bytes_cancellable(wav_bytes: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+fn play_wav_bytes_cancellable(wav_bytes: &[u8], cancel: &AtomicBool, output: &crate::wasapi_output::WasapiOutput) -> Result<(), String> {
     // Parse the WAV header to extract PCM samples and sample rate
     if wav_bytes.len() < 44 {
         return Err("WAV data too short".into());
@@ -1267,7 +1286,6 @@ fn play_wav_bytes_cancellable(wav_bytes: &[u8], cancel: &AtomicBool) -> Result<(
     };
 
     // Play through WASAPI
-    let output = crate::wasapi_output::WasapiOutput::new();
     output.play_blocking_cancellable(&samples, sample_rate, cancel)
         .map_err(|e| format!("WASAPI playback failed: {e}"))?;
 
