@@ -1307,7 +1307,12 @@ impl EditorBackend for QtEditor {
     }
     fn document_length(&self) -> i32 { self.inner.document_length() }
     fn text_range(&self, range: SelectionRange) -> String {
-        self.inner.text_range(range.start, range.end)
+        // The shim returns "\r\n" per paragraph break, but a break is ONE
+        // Qt position - so every caller that maps this text back to
+        // positions (pages, find, go to line, autocorrect, spelling, word
+        // at caret...) drifted by one per paragraph. One "\r" per break,
+        // as RichEdit gives, keeps text units == positions.
+        self.inner.text_range(range.start, range.end).replace("\r\n", "\r")
     }
     fn insert_at_caret(&self, text: &str) { self.inner.insert_at_caret(text); }
     fn replace_range(&self, range: SelectionRange, text: &str) {

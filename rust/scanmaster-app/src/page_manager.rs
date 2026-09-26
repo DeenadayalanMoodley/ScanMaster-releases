@@ -34,6 +34,34 @@ pub(crate) fn page_count(editor: &dyn EditorBackend) -> i32 {
     (offsets.len() as i32).max(1) - 1
 }
 
+/// The range of page `index`'s own content: after its leading page break
+/// and before the next one, without the paragraph separators around a
+/// break (in the Qt editor a break is a paragraph of its own, so the text
+/// reads `...end\u{2029}\u{0C}\u{2029}start...`). `None` if out of range.
+pub(crate) fn page_content_range(editor: &dyn EditorBackend, index: usize) -> Option<SelectionRange> {
+    let offsets = editor.page_boundary_offsets();
+    if index + 1 >= offsets.len() {
+        return None;
+    }
+    let len = editor.document_length();
+    let units: Vec<u16> = editor.text_range(SelectionRange { start: 0, end: len }).encode_utf16().collect();
+    Some(content_range_in(&units, &offsets, index))
+}
+
+fn content_range_in(units: &[u16], offsets: &[i32], index: usize) -> SelectionRange {
+    let is_sep = |i: i32| units.get(i as usize).is_some_and(|&u| u == 0x0D || u == 0x0A || u == 0x2029 || u == 0x0B);
+    let mut start = offsets[index];
+    if index > 0 && is_sep(start) {
+        start += 1;
+    }
+    let last = index + 2 >= offsets.len();
+    let mut end = if last { offsets[index + 1] } else { offsets[index + 1] - 1 };
+    if !last && end > start && is_sep(end - 1) {
+        end -= 1;
+    }
+    SelectionRange { start, end: end.max(start) }
+}
+
 /// Get the current page index (0-based) based on the caret position.
 pub(crate) fn current_page_index(editor: &dyn EditorBackend) -> i32 {
     let caret = editor.selection().start;
@@ -238,6 +266,22 @@ mod element_nav_tests {
         assert_eq!(pick_group(&groups, 60, false), Some(50));
         assert_eq!(pick_group(&groups, 85, false), Some(50), "inside the last group: the one before it");
         assert_eq!(pick_group(&groups, 10, false), None);
+    }
+
+    #[test]
+    fn page_content_range_leaves_the_break_paragraph_alone() {
+        // "one" SEP FF SEP "two" SEP FF SEP "three" - offsets as page_boundary_offsets gives them
+        let text = "one\u{2029}\u{0C}\u{2029}two\u{2029}\u{0C}\u{2029}three";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let offsets = [0, 5, 11, units.len() as i32];
+        let slice = |i| { let r = super::content_range_in(&units, &offsets, i); String::from_utf16_lossy(&units[r.start as usize..r.end as usize]) };
+        assert_eq!(slice(0), "one");
+        assert_eq!(slice(1), "two");
+        assert_eq!(slice(2), "three");
+        // bare breaks (RichEdit style) work too
+        let plain: Vec<u16> = "a\u{0C}b".encode_utf16().collect();
+        assert_eq!(super::content_range_in(&plain, &[0, 2, 3], 0), super::SelectionRange { start: 0, end: 1 });
+        assert_eq!(super::content_range_in(&plain, &[0, 2, 3], 1), super::SelectionRange { start: 2, end: 3 });
     }
 }
 

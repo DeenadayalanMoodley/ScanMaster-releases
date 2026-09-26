@@ -541,6 +541,15 @@ fn start_scan(hwnd: HWND) {
     if *WORKER_RUNNING.lock().unwrap() {
         return;
     }
+    // "OCR Only" scans nothing: like C# it recognises the document's
+    // existing pages (Scan > Recognize Pages), so no scanner is needed.
+    if get_combo_sel(hwnd, SCAN_ID_OPERATION_COMBO) == 2 {
+        if let Some(owner) = OWNER_HWND.with(|cell| *cell.borrow()) {
+            framework::hide_dialog(hwnd);
+            unsafe { let _ = PostMessageW(Some(owner), WM_COMMAND, WPARAM(crate::ID_SCAN_RECOGNIZE_ONLY), LPARAM(0)); }
+        }
+        return;
+    }
     if DEVICES.lock().unwrap().is_empty() {
         set_status(hwnd, "No scanner found. Connect a scanner and try Refresh.");
         return;
@@ -768,7 +777,6 @@ fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: 
         editor.set_selection(SelectionRange { start: 0, end: 0 });
         return 0;
     }
-    let offsets = editor.page_boundary_offsets();
     let count = page_manager::page_count(editor).max(1);
     let cur = page_manager::current_page_index(editor);
     let target = match position {
@@ -778,18 +786,20 @@ fn insert_scanned_page(editor: &dyn crate::editor_backend::EditorBackend, page: 
         InsertPosition::End => count,
     }
     .clamp(0, count);
+    // A page break is a paragraph of its own (what the editors load and
+    // save as one).
+    const BREAK: &str = "\r\u{000C}\r";
     if target == 0 {
         // New first page: content, then a break before the old first page.
         editor.set_selection(SelectionRange { start: 0, end: 0 });
         put_content();
-        editor.insert_page_break_at_caret();
+        editor.insert_at_caret(BREAK);
     } else {
-        // Every later page starts with its own break, so a break followed
-        // by the content lands just before page `target`'s break (or at
-        // the end).
-        let at = if target >= count { editor.document_length() } else { offsets.get(target as usize).copied().unwrap_or(len) };
+        // After the end of page target-1's content: a break, then the
+        // content, which becomes page `target`.
+        let at = page_manager::page_content_range(editor, target as usize - 1).map_or(len, |r| r.end);
         editor.set_selection(SelectionRange { start: at, end: at });
-        editor.insert_page_break_at_caret();
+        editor.insert_at_caret(BREAK);
         put_content();
     }
     page_manager::go_to_page(editor, target);

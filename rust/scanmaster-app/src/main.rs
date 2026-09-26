@@ -407,13 +407,15 @@ const ID_PAGES_REORDER: usize = 1823;
 const ID_SCAN_DOCUMENT: usize = 1900;
 const ID_SCAN_ONLY: usize = 1901;
 const ID_SCAN_AND_RECOGNIZE: usize = 1902;
-const ID_SCAN_RECOGNIZE_ONLY: usize = 1903;
+pub(crate) const ID_SCAN_RECOGNIZE_ONLY: usize = 1903;
 const ID_SCAN_BEFORE: usize = 1904;
 const ID_SCAN_AFTER: usize = 1905;
 const ID_SCAN_AT_BEGIN: usize = 1906;
 const ID_SCAN_AT_END: usize = 1907;
 const ID_SCAN_CAMERA: usize = 1908;
 const ID_SCAN_OCR_LANGUAGE_MANAGER: usize = 1909;
+const ID_SCAN_OCR_PAGE: usize = 1910;
+const ID_SCAN_OCR_ALL: usize = 1911;
 
 // Review menu. All placeholders - comments/heading-lint are real subsystems
 // (`ScanMaster.Core.Accessibility.HeadingStructureLinter` on the C# side)
@@ -2242,6 +2244,8 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(scan_menu, ID_SCAN_ONLY, "Scan &Only…");
         append_str(scan_menu, ID_SCAN_AND_RECOGNIZE, "Scan and &Recognize…");
         append_str(scan_menu, ID_SCAN_RECOGNIZE_ONLY, "Recogni&ze Pages…");
+        append_str(scan_menu, ID_SCAN_OCR_PAGE, "OCR &Current Page\tCtrl+Shift+O");
+        append_str(scan_menu, ID_SCAN_OCR_ALL, "OCR A&ll Pages");
         append_sep(scan_menu);
         append_str(scan_menu, ID_SCAN_BEFORE, "Scan &Before Current Page");
         append_str(scan_menu, ID_SCAN_AFTER, "Scan &After Current Page");
@@ -2474,7 +2478,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
 
     ("scan.scan", ID_SCAN_DOCUMENT), ("scan.camera", ID_SCAN_CAMERA),
     ("scan.scan_only", ID_SCAN_ONLY), ("scan.scan_and_recognize", ID_SCAN_AND_RECOGNIZE),
-    ("scan.recognize", ID_SCAN_RECOGNIZE_ONLY), ("scan.before", ID_SCAN_BEFORE),
+    ("scan.recognize", ID_SCAN_RECOGNIZE_ONLY), ("scan.ocr_page", ID_SCAN_OCR_PAGE), ("scan.ocr_all", ID_SCAN_OCR_ALL), ("scan.before", ID_SCAN_BEFORE),
     ("scan.after", ID_SCAN_AFTER), ("scan.at_begin", ID_SCAN_AT_BEGIN),
     ("scan.at_end", ID_SCAN_AT_END), ("scan.ocr_languages", ID_SCAN_OCR_LANGUAGE_MANAGER),
 
@@ -5108,6 +5112,94 @@ static PENDING_SAVE_DONE: std::sync::Mutex<Option<(scanmaster_core::Document, st
 /// so none of them can freeze the UI regardless of document size.
 const WM_APP_SAVE_DONE: u32 = 0x800C;
 
+/// Page OCR (Scan > OCR Current Page / All Pages) finished on its worker
+/// thread; results are in `PENDING_PAGE_OCR`.
+const WM_APP_PAGE_OCR_DONE: u32 = 0x800D;
+
+/// (tab index, [(page index, text)], failures) from the page-OCR worker.
+static PENDING_PAGE_OCR: std::sync::Mutex<Option<(usize, Vec<(usize, String)>, Vec<String>)>> = std::sync::Mutex::new(None);
+static PAGE_OCR_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Recognises the scanned image of the current page (or of every page)
+/// and replaces that page's text with the result, on a worker thread.
+/// Uses Preferences > OCR's engine and language. Returns false when no
+/// such page has a scan image (the caller then falls back).
+pub(crate) fn ocr_page_images(hwnd: HWND, all: bool) -> bool {
+    let Some(doc) = with_active_tab(|t| t.document.clone()).flatten() else { return false };
+    let current = with_active_editor(|e| page_manager::current_page_index(e) as usize).unwrap_or(0);
+    let jobs: Vec<(usize, Vec<u8>)> = doc
+        .pages
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| all || *i == current)
+        .filter_map(|(i, p)| Some((i, doc.image_data.get(p.image_path.as_ref()?)?.clone())))
+        .collect();
+    if jobs.is_empty() {
+        return false;
+    }
+    if PAGE_OCR_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        announce_for_screen_reader("OCR is already running.".to_string());
+        return true;
+    }
+    let (engine, lang) = preferences_db_for_dialogs()
+        .map(|db| {
+            (
+                scanner::OcrEngine::from_str(&db.get_setting("prefs.ocr_engine").unwrap_or_else(|| "windows".to_string())),
+                db.get_setting("prefs.ocr_lang").unwrap_or_else(|| "en".to_string()),
+            )
+        })
+        .unwrap_or((scanner::OcrEngine::Windows, "en".to_string()));
+    let keys = scanner::CloudOcrKeys::load();
+    let tab = ACTIVE_TAB_INDEX.with(std::cell::Cell::get);
+    let total = jobs.len();
+    announce_for_screen_reader(if total == 1 { "Recognising the page...".to_string() } else { format!("Recognising {total} pages...") });
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let mut done = Vec::new();
+        let mut failures = Vec::new();
+        for (index, bytes) in jobs {
+            match scanner::recognize_image(engine, &bytes, &lang, &keys) {
+                Ok(text) => done.push((index, text)),
+                Err(e) => failures.push(format!("page {}: {e}", index + 1)),
+            }
+        }
+        *PENDING_PAGE_OCR.lock().unwrap() = Some((tab, done, failures));
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+            let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_PAGE_OCR_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+    true
+}
+
+/// Replaces each recognised page's text (last page first, so earlier
+/// page offsets stay valid).
+fn apply_page_ocr_results(hwnd: HWND) {
+    PAGE_OCR_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    let Some((tab, mut done, failures)) = PENDING_PAGE_OCR.lock().unwrap().take() else { return };
+    if tab != ACTIVE_TAB_INDEX.with(std::cell::Cell::get) {
+        announce_for_screen_reader("OCR finished, but its document is no longer the active tab; nothing was changed.".to_string());
+        return;
+    }
+    done.sort_by(|a, b| b.0.cmp(&a.0));
+    let replaced = done.len();
+    with_active_editor(|editor| {
+        for (index, text) in &done {
+            let Some(range) = page_manager::page_content_range(editor, *index) else { continue };
+            let text = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\r\n");
+            editor.replace_range(range, text.trim_matches(['\r', '\n']));
+        }
+    });
+    let mut message = if replaced == 1 { "Recognised 1 page.".to_string() } else { format!("Recognised {replaced} pages.") };
+    if !failures.is_empty() {
+        message.push_str(&format!(" {} failed: {}", failures.len(), failures.join("; ")));
+        let _ = show_message_box(hwnd, &message, "OCR");
+    } else {
+        announce_for_screen_reader(message);
+    }
+    update_status_bar();
+}
+
 /// A large document being built on the Qt shim's worker thread. While it runs the
 /// frame is disabled (so nothing can edit, save or close the still-empty editor)
 /// and a progress dialog shows the percentage; the UI thread stays free to repaint
@@ -7465,9 +7557,22 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_SCAN_AND_RECOGNIZE => {
             dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::After);
         }
+        ID_SCAN_OCR_PAGE => {
+            if !ocr_page_images(hwnd, false) {
+                do_ocr_only(hwnd);
+            }
+        }
+        ID_SCAN_OCR_ALL => {
+            if !ocr_page_images(hwnd, true) {
+                let _ = show_message_box(hwnd, "No page in this document has a scanned image to recognise.", "OCR All Pages");
+            }
+        }
         ID_SCAN_RECOGNIZE_ONLY => {
-            // OCR only — run OCR on the current page image
-            do_ocr_only(hwnd);
+            // Like C#'s OcrAllPages: re-recognise every scanned page;
+            // without page scans, the image at the caret.
+            if !ocr_page_images(hwnd, true) {
+                do_ocr_only(hwnd);
+            }
         }
         ID_SCAN_BEFORE => {
             dialogs::scan::show_scan_dialog(hwnd, scanner::ScanOperation::ScanOcr, scanner::InsertPosition::Before);
@@ -8828,6 +8933,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         );
                     }
                 }
+                LRESULT(0)
+            }
+            WM_APP_PAGE_OCR_DONE => {
+                apply_page_ocr_results(hwnd);
                 LRESULT(0)
             }
             WM_APP_INSERT_TEXT => {

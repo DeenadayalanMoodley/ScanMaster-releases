@@ -255,6 +255,45 @@ impl OcrEngine {
     }
 }
 
+/// Saved cloud OCR credentials, read on the UI thread (the settings store
+/// belongs to it) and handed to an OCR worker thread.
+#[derive(Clone, Default)]
+pub struct CloudOcrKeys {
+    pub mistral_key: String,
+    pub mistral_model: String,
+    pub mathpix_app_id: String,
+    pub mathpix_app_key: String,
+    pub datalab_key: String,
+}
+
+impl CloudOcrKeys {
+    pub fn load() -> Self {
+        let get = |k: &str| crate::preferences_db_for_dialogs().and_then(|db| db.get_setting(k)).unwrap_or_default().trim().to_string();
+        CloudOcrKeys {
+            mistral_key: get("prefs.ocr_mistral_key"),
+            mistral_model: crate::ocr_cloud::normalize_mistral_ocr_model(&get("prefs.ocr_mistral_model")),
+            mathpix_app_id: get("prefs.ocr_mathpix_app_id"),
+            mathpix_app_key: get("prefs.ocr_mathpix_app_key"),
+            datalab_key: get("prefs.ocr_datalab_key"),
+        }
+    }
+}
+
+/// Recognises one image with `engine` (blocking - call off the UI thread).
+/// Cloud engines use `keys`; engines with no single-image API (Doctly,
+/// Tensorlake) fall back to Windows OCR.
+pub fn recognize_image(engine: OcrEngine, bytes: &[u8], lang: &str, keys: &CloudOcrKeys) -> Result<String, String> {
+    let result = match engine {
+        OcrEngine::Tesseract => crate::ocr_tesseract::recognize(bytes, lang),
+        OcrEngine::Paddle => crate::ocr_paddle::recognize(bytes, lang),
+        OcrEngine::MistralOcr => crate::ocr_cloud::mistral_ocr(bytes, &keys.mistral_key, &keys.mistral_model),
+        OcrEngine::Mathpix => crate::ocr_cloud::mathpix_ocr(bytes, &keys.mathpix_app_id, &keys.mathpix_app_key),
+        OcrEngine::Datalab => crate::ocr_cloud::datalab_ocr(bytes, &keys.datalab_key),
+        _ => crate::ocr_windows::recognize_blocking(bytes, lang),
+    };
+    result.map(|r| r.text)
+}
+
 // ============================================================================
 // WIA constants
 // ============================================================================
