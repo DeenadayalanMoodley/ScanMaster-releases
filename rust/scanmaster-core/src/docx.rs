@@ -16,9 +16,10 @@
 //! the real `"w:val"`/`"w:type"`/... key, not `"val"`/`"type"`.
 //!
 //! Deliberately matching, not exceeding, the C# original's own scope:
-//! - No image embedding in either direction (`DocxExporter.cs`'s Image case
-//!   only emits a `"[Image: alt]"` text fallback; `DocxImporter.cs`'s
-//!   `ConvertRun` never looks at `w:drawing` at all).
+//! - Images are read on import (`w:drawing` / VML `w:pict`, resolved through
+//!   `word/_rels/document.xml.rels`, with their alt text and size) but not
+//!   embedded on export (`DocxExporter.cs`'s Image case only emits a
+//!   `"[Image: alt]"` text fallback).
 //! - Footnotes/endnotes export only - `DocxImporter.cs` never opens
 //!   `FootnotesPart`/`EndnotesPart` or handles `w:footnoteReference` on
 //!   import, so this port doesn't either.
@@ -148,6 +149,11 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     let core_bytes = read_zip_entry(&mut zip, "docProps/core.xml");
 
     let document_root = crate::xmltree::parse(&document_bytes)?;
+    let rels = read_zip_entry(&mut zip, "word/_rels/document.xml.rels")
+        .and_then(|b| crate::xmltree::parse(&b).ok())
+        .map(|root| image_relationships(&root))
+        .unwrap_or_default();
+    let mut image_data: HashMap<String, Vec<u8>> = HashMap::new();
     let body = document_root
         .child("body")
         .ok_or(DocxError::Invalid("word/document.xml has no <w:body>"))?;
@@ -171,6 +177,24 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
                 }
                 if let Some(block) = convert_paragraph(child) {
                     blocks.extend(split_block_at_line_breaks(block));
+                }
+                // Pictures in the paragraph (e.g. figures in a Mathpix or
+                // Word document) follow its text as image blocks.
+                for pic in paragraph_images(child) {
+                    let Some(target) = rels.get(&pic.rel_id) else { continue };
+                    let key = format!("images/docx_{}", target.rsplit('/').next().unwrap_or(target));
+                    if !image_data.contains_key(&key) {
+                        let Some(bytes) = read_zip_entry(&mut zip, target) else { continue };
+                        image_data.insert(key.clone(), bytes);
+                    }
+                    blocks.push(Block {
+                        block_kind: BlockType::Image,
+                        image_path: Some(key),
+                        image_alt: pic.alt,
+                        image_width: pic.size.map(|s| s.0),
+                        image_height: pic.size.map(|s| s.1),
+                        ..Default::default()
+                    });
                 }
                 if paragraph_has_page_break(child) {
                     flush(&mut pages, &mut blocks);
@@ -206,8 +230,81 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
         metadata: DocumentMetadata { title, author, subject, keywords, ..Default::default() },
         styles: merged_styles,
         pages,
+        image_data,
         ..Default::default()
     })
+}
+
+/// Image relationship ids -> zip paths (`rId5` -> `word/media/image1.png`)
+/// from `word/_rels/document.xml.rels`; external (linked) images skipped.
+fn image_relationships(rels_root: &XmlNode) -> HashMap<String, String> {
+    rels_root
+        .children_named("Relationship")
+        .filter(|r| r.attr("Type").is_some_and(|t| t.ends_with("/image")) && r.attr("TargetMode") != Some("External"))
+        .filter_map(|r| {
+            let target = r.attr("Target")?;
+            let path = match target.strip_prefix('/') {
+                Some(abs) => abs.to_string(),
+                None => format!("word/{target}"),
+            };
+            Some((r.attr("Id")?.to_string(), path))
+        })
+        .collect()
+}
+
+struct DocxPicture {
+    rel_id: String,
+    alt: Option<String>,
+    /// Pixels (96 dpi) from the drawing's extent.
+    size: Option<(i32, i32)>,
+}
+
+/// Every picture in a paragraph, in order: DrawingML (`w:drawing` ->
+/// `a:blip r:embed`, alt text from `wp:docPr` descr/title, size from
+/// `wp:extent`) and legacy VML (`w:pict` -> `v:imagedata r:id`).
+fn paragraph_images(p: &XmlNode) -> Vec<DocxPicture> {
+    fn find<'a>(n: &'a XmlNode, name: &str, out: &mut Vec<&'a XmlNode>) {
+        if n.name == name {
+            out.push(n);
+        }
+        for c in &n.children {
+            find(c, name, out);
+        }
+    }
+    let mut drawings = Vec::new();
+    find(p, "drawing", &mut drawings);
+    let mut out = Vec::new();
+    for d in drawings {
+        let mut blips = Vec::new();
+        find(d, "blip", &mut blips);
+        let Some(rel_id) = blips.iter().find_map(|b| b.attr("r:embed")) else { continue };
+        let mut doc_pr = Vec::new();
+        find(d, "docPr", &mut doc_pr);
+        let alt = doc_pr
+            .first()
+            .and_then(|pr| pr.attr("descr").filter(|a| !a.trim().is_empty()).or(pr.attr("title").filter(|a| !a.trim().is_empty())))
+            .map(|a| a.trim().to_string());
+        let mut extents = Vec::new();
+        find(d, "extent", &mut extents);
+        const EMU_PER_PX: i64 = 9525;
+        let size = extents.first().and_then(|e| {
+            let cx: i64 = e.attr("cx")?.parse().ok()?;
+            let cy: i64 = e.attr("cy")?.parse().ok()?;
+            (cx > 0 && cy > 0).then(|| ((cx / EMU_PER_PX) as i32, (cy / EMU_PER_PX) as i32))
+        });
+        out.push(DocxPicture { rel_id: rel_id.to_string(), alt, size });
+    }
+    let mut picts = Vec::new();
+    find(p, "pict", &mut picts);
+    for pict in picts {
+        let mut data = Vec::new();
+        find(pict, "imagedata", &mut data);
+        if let Some(rel_id) = data.first().and_then(|d| d.attr("r:id")) {
+            let alt = data.first().and_then(|d| d.attr("o:title")).filter(|a| !a.trim().is_empty()).map(str::to_string);
+            out.push(DocxPicture { rel_id: rel_id.to_string(), alt, size: None });
+        }
+    }
+    out
 }
 
 /// Splits a paragraph at in-paragraph line breaks ('\n' in its runs) into
@@ -1069,6 +1166,58 @@ mod tests {
             zip.finish().unwrap();
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn pictures_are_imported_with_alt_text_and_size() {
+        let body = r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p>
+<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="1143000" cy="762000"/><wp:docPr id="1" name="Picture 1" descr="A red rectangle"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rId7"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:imagedata r:id="rId8" o:title="Old picture"/></v:shape></w:pict></w:r></w:p>
+<w:p><w:r><w:t>After</w:t></w:r></w:p>"#;
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+        );
+        let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="/word/media/old.png"/><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="http://example.com/x.png" TargetMode="External"/></Relationships>"#;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", opts).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.start_file("word/_rels/document.xml.rels", opts).unwrap();
+            zip.write_all(rels.as_bytes()).unwrap();
+            zip.start_file("word/media/image1.png", opts).unwrap();
+            zip.write_all(b"PNG-ONE").unwrap();
+            zip.start_file("word/media/old.png", opts).unwrap();
+            zip.write_all(b"PNG-OLD").unwrap();
+            zip.finish().unwrap();
+        }
+        let doc = read_docx(&buf.into_inner(), "t").unwrap();
+        let blocks = &doc.pages[0].blocks;
+        let kinds: Vec<_> = blocks.iter().map(|b| b.block_kind.clone()).collect();
+        assert_eq!(kinds, vec![BlockType::Paragraph, BlockType::Image, BlockType::Image, BlockType::Paragraph]);
+        let img = &blocks[1];
+        assert_eq!(img.image_alt.as_deref(), Some("A red rectangle"));
+        assert_eq!((img.image_width, img.image_height), (Some(120), Some(80)));
+        assert_eq!(doc.image_data.get(img.image_path.as_deref().unwrap()).map(Vec::as_slice), Some(&b"PNG-ONE"[..]));
+        let old = &blocks[2];
+        assert_eq!(old.image_alt.as_deref(), Some("Old picture"));
+        assert_eq!(doc.image_data.get(old.image_path.as_deref().unwrap()).map(Vec::as_slice), Some(&b"PNG-OLD"[..]));
+    }
+
+    /// A real Word file: `SM_DOCX=path cargo test ... real_docx_pictures -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_docx_pictures() {
+        let path = std::env::var("SM_DOCX").expect("SM_DOCX");
+        let doc = read_docx(&std::fs::read(path).unwrap(), "t").unwrap();
+        for b in doc.pages.iter().flat_map(|p| &p.blocks) {
+            match b.block_kind {
+                BlockType::Image => println!("IMAGE {:?} alt={:?} {:?}x{:?} bytes={}", b.image_path, b.image_alt, b.image_width, b.image_height,
+                    b.image_path.as_ref().and_then(|k| doc.image_data.get(k)).map_or(0, Vec::len)),
+                _ => println!("TEXT {}", b.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+            }
+        }
     }
 
     #[test]
