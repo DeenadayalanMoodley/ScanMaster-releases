@@ -123,6 +123,32 @@ pub unsafe fn set_voice_by_id_raw(voice: &ISpVoice, token_id: &str) -> Result<()
 /// window-message or callback dispatch target; `GetStatus` gives the same
 /// real, live word-offset data with a fraction of the plumbing - see
 /// `speech_manager::speak_with_tracking`).
+/// The waveOut device number (what SAPI's audio output takes) of the
+/// Windows audio endpoint `endpoint_id`, found by asking each waveOut
+/// device for its endpoint ID (DRV_QUERYFUNCTIONINSTANCEID).
+pub fn waveout_index_for_endpoint(endpoint_id: &str) -> Option<u32> {
+    use windows::Win32::Media::Audio::{waveOutGetNumDevs, waveOutMessage, HWAVEOUT};
+    const DRV_QUERYFUNCTIONINSTANCEID: u32 = 0x0800 + 17;
+    const DRV_QUERYFUNCTIONINSTANCEIDSIZE: u32 = 0x0800 + 18;
+    let wanted = endpoint_id.trim();
+    for index in 0..unsafe { waveOutGetNumDevs() } {
+        let device = Some(HWAVEOUT(index as usize as *mut _));
+        let mut size: u32 = 0;
+        if unsafe { waveOutMessage(device, DRV_QUERYFUNCTIONINSTANCEIDSIZE, &mut size as *mut u32 as usize, 0) } != 0 || size < 2 {
+            continue;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        if unsafe { waveOutMessage(device, DRV_QUERYFUNCTIONINSTANCEID, buf.as_mut_ptr() as usize, size as usize) } != 0 {
+            continue;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case(wanted) {
+            return Some(index);
+        }
+    }
+    None
+}
+
 #[derive(Clone)]
 pub struct Sapi5Voice {
     voice: ISpVoice,
@@ -164,6 +190,21 @@ impl Sapi5Voice {
     /// 0..100 - direct equivalent of `Sapi5Engine.SetVolume(percent)`.
     pub fn set_volume(&self, percent: u32) -> Result<()> {
         unsafe { self.voice.SetVolume(percent.min(100) as u16) }
+    }
+
+    /// Sends this voice's audio to the output device with Windows endpoint
+    /// ID `endpoint_id` (as listed by `wasapi_output::enumerate_devices`),
+    /// or to the default device for `None` or a device that isn't there.
+    pub fn set_output_device(&self, endpoint_id: Option<&str>) -> Result<()> {
+        use windows::Win32::Media::Speech::{ISpMMSysAudio, SpMMAudioOut};
+        match endpoint_id.and_then(waveout_index_for_endpoint) {
+            Some(index) => unsafe {
+                let audio: ISpMMSysAudio = CoCreateInstance(&SpMMAudioOut, None, CLSCTX_ALL)?;
+                audio.SetDeviceId(index)?;
+                self.voice.SetOutput(&audio, true)
+            },
+            None => unsafe { self.voice.SetOutput(None::<&windows::core::IUnknown>, true) },
+        }
     }
 
     /// Speaks synchronously (blocks the calling thread until finished) -
@@ -280,5 +321,19 @@ mod tests {
         };
         voice.set_voice_by_id(&v.id).expect("selecting by the real token ID must succeed");
         assert!(voice.set_voice_by_id(&v.name).is_err(), "selecting by display name must fail - this was the actual bug");
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    /// Every output device maps to a waveOut number:
+    /// `cargo test --release live_output_devices_map -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_output_devices_map_to_waveout() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        for d in crate::wasapi_output::enumerate_devices().unwrap() {
+            println!("{} -> waveOut {:?} id={}", d.name, super::waveout_index_for_endpoint(&d.id), d.id);
+        }
     }
 }

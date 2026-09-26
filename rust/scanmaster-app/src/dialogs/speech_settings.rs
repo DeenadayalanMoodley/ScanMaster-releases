@@ -93,6 +93,7 @@ pub(crate) const SS_ID_ELEM_PAUSE_AFTER: i32 = 4234;
 /// of the whole profile's - held in `CURRENT_ELEM_EFFECTS` until Save
 /// Element Style persists it.
 pub(crate) const SS_ID_ELEM_EFFECTS_BTN: i32 = 4238;
+pub(crate) const SS_ID_OUTPUT_COMBO: i32 = 4239;
 
 const PRON_SCOPES: [&str; 3] = ["global", "engine:SAPI5", "language:en-US"];
 
@@ -343,6 +344,15 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         366, 244, 200, 200, SS_ID_CHUNK_COMBO);
     populate_chunk_combo(chunk_combo);
     voice_group.push(chunk_combo);
+
+    // Output device - the same setting as Preferences > Speech (stored in
+    // the profile).
+    voice_group.push(framework::control(hwnd, instance, &static_class, "Output &device:", 0, 366, 276, 100, 18, 0));
+    let output_combo = framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
+        366, 296, 300, 200, SS_ID_OUTPUT_COMBO);
+    super::output_device::fill(output_combo, None);
+    voice_group.push(output_combo);
 
     // ── Pronunciation tab ────────────────────────────────────────────
     pron_group.push(framework::control(hwnd, instance, &static_class, "&Scope:", 0, 24, 40, 60, 18, 0));
@@ -1145,6 +1155,12 @@ fn apply_profile(hwnd: HWND, p: &crate::preferences_db::SpeechProfile) {
     CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = p.effects);
     slider_set(hwnd, SS_ID_RATE_SLIDER, p.rate.clamp(-10, 10), SS_ID_RATE_LABEL);
     slider_set(hwnd, SS_ID_VOLUME_SLIDER, p.volume.clamp(0, 100), SS_ID_VOLUME_LABEL);
+    if let Ok(combo) = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_OUTPUT_COMBO) } {
+        super::output_device::fill(combo, p.output_device_id.as_deref());
+    }
+    if p.is_active {
+        crate::apply_speech_output_device(p.output_device_id.as_deref());
+    }
     if !p.voice.is_empty() {
         select_voice_in_tree(hwnd, &p.engine, &p.voice);
         set_control_text(hwnd, SS_ID_SELECTED_LABEL, &p.voice);
@@ -1341,8 +1357,8 @@ fn save_current_profile(hwnd: HWND) {
         rate: slider_get(hwnd, SS_ID_RATE_SLIDER),
         volume: slider_get(hwnd, SS_ID_VOLUME_SLIDER),
         is_active: true,
-        output_device_id: None,
-        pan: 0.0,
+        output_device_id: selected_output_device(hwnd),
+        pan: saved_pan(hwnd),
         effects: CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow()),
     };
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
@@ -1372,6 +1388,21 @@ fn sync_legacy_prefs_to_profile(db: &crate::preferences_db::PreferencesDb, p: &c
     crate::apply_speech_voice_rate_volume(if p.voice.is_empty() { None } else { Some(&p.voice) }, p.rate, p.volume);
 }
 
+fn selected_output_device(hwnd: HWND) -> Option<String> {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), SS_ID_OUTPUT_COMBO) }.ok().and_then(super::output_device::selected)
+}
+
+/// The pan of the profile being edited (there's no pan control here; saving
+/// used to reset it to centre).
+fn saved_pan(hwnd: HWND) -> f32 {
+    let _ = hwnd;
+    let id = CURRENT_PROFILE_ID.with(|c| c.get());
+    crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_speech_profiles().ok())
+        .and_then(|ps| ps.into_iter().find(|p| Some(p.id) == id))
+        .map_or(0.0, |p| p.pan)
+}
+
 fn persist_active_profile_from_ui(hwnd: HWND) {
     let Some(id) = selected_profile_id(hwnd) else { return };
     let name = get_text(hwnd, SS_ID_PROFILE_NAME_BOX);
@@ -1385,13 +1416,14 @@ fn persist_active_profile_from_ui(hwnd: HWND) {
         rate: slider_get(hwnd, SS_ID_RATE_SLIDER),
         volume: slider_get(hwnd, SS_ID_VOLUME_SLIDER),
         is_active: true,
-        output_device_id: None,
-        pan: 0.0,
+        output_device_id: selected_output_device(hwnd),
+        pan: saved_pan(hwnd),
         effects: CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow()),
     };
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     let _ = db.upsert_speech_profile(&updated);
     sync_legacy_prefs_to_profile(&db, &updated);
+    crate::apply_speech_output_device(updated.output_device_id.as_deref());
     CURRENT_PROFILE_ID.with(|c| c.set(Some(id)));
 }
 

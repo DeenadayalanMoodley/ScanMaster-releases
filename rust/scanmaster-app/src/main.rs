@@ -5698,6 +5698,26 @@ pub(crate) fn post_pdf_import_done_with_warning(
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_PDF_IMPORT_DONE, WPARAM(0), LPARAM(0));
     }
 }
+/// The speech output device of the active profile (None = system default).
+pub(crate) fn active_speech_output_device() -> Option<String> {
+    preferences_db_for_dialogs()
+        .and_then(|db| db.get_active_speech_profile().ok().flatten())
+        .and_then(|p| p.output_device_id)
+        .filter(|d| !d.is_empty())
+}
+
+/// Sends speech to `device` (None = system default): SAPI's voice at once;
+/// the other engines read the active profile each time they play.
+pub(crate) fn apply_speech_output_device(device: Option<&str>) {
+    SAPI_VOICE.with(|cell| {
+        if let Some(voice) = cell.borrow().as_ref() {
+            if let Err(e) = voice.set_output_device(device) {
+                scanmaster_core::logging::log_warn("Speech", &format!("could not select the output device: {e:?}"));
+            }
+        }
+    });
+}
+
 fn ensure_sapi_voice() -> bool {
     SAPI_VOICE.with(|cell| {
         if cell.borrow().is_none() {
@@ -5726,6 +5746,10 @@ fn ensure_sapi_voice() -> bool {
                                 "The voice {name} is not available on this computer, so the default voice is used. Choose a voice in Speech Settings."
                             ));
                         }
+                    }
+                    // The output device chosen in Preferences / Speech Settings.
+                    if let Err(e) = v.set_output_device(active_speech_output_device().as_deref()) {
+                        scanmaster_core::logging::log_warn("Speech", &format!("could not select the output device: {e:?}"));
                     }
                     *cell.borrow_mut() = Some(v);
                     true

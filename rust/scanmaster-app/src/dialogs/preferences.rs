@@ -89,6 +89,7 @@ pub(crate) const PREF_ID_SCAN_MAX_ADF: i32 = 4482;
 // Speech page (4490 block)
 pub(crate) const PREF_ID_SPEECH_ENGINE: i32 = 4491;
 pub(crate) const PREF_ID_SPEECH_CHUNK: i32 = 4492;
+pub(crate) const PREF_ID_SPEECH_OUTPUT: i32 = 4908;
 /// Chunk granularity combo order -> (stored tag, name); the tags are the
 /// ones Speech Settings and the C# app use (sentence = 4).
 const CHUNK_TAGS: [(i32, &str); 7] = [(4, "sentence"), (1, "character"), (2, "word"), (3, "line"), (5, "paragraph"), (6, "page"), (7, "section")];
@@ -221,7 +222,7 @@ const PAGE_IDS: &[&[i32]] = &[
       4732, PREF_ID_SCAN_OCR_LANG, PREF_ID_SCAN_BACKGROUND, PREF_ID_SCAN_PREVIEW, 4733, PREF_ID_SCAN_MAX_ADF],
     // Speech
     &[4734, 4735, PREF_ID_SPEECH_ENGINE, 4736, PREF_ID_SPEECH_CHUNK, 4737, PREF_ID_SPEECH_VOICE, 4738, PREF_ID_SPEECH_RATE,
-      4739, PREF_ID_SPEECH_VOLUME, PREF_ID_SPEECH_READ_ON_MOVE,
+      4739, PREF_ID_SPEECH_VOLUME, 4907, PREF_ID_SPEECH_OUTPUT, PREF_ID_SPEECH_READ_ON_MOVE,
       4901, PREF_ID_SPEECH_PAUSE_SENTENCE, 4902, 4903, PREF_ID_SPEECH_PAUSE_PARAGRAPH, 4904,
       4900,
       PREF_ID_SPEECH_HL_WORD, PREF_ID_SPEECH_HL_WORD_COLOUR,
@@ -564,6 +565,10 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+110, y+118, 40, 22, PREF_ID_SPEECH_RATE);
     framework::control(hwnd, instance, &static_class, "&Volume (0-100):", 0, x, y+150, 100, 18, 4739);
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
+    // Where speech plays (stored in the active speech profile, so Speech
+    // Settings shows the same choice).
+    framework::control(hwnd, instance, &static_class, "Output &device:", 0, x+170, y+150, 85, 18, 4907);
+    framework::control(hwnd, instance, &combobox_class, "", combo_style, x+260, y+148, 230, 200, PREF_ID_SPEECH_OUTPUT);
     framework::control(hwnd, instance, &button_class, "&Read on caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
 
     // Real gap closed here - see `PREF_ID_SPEECH_PAUSE_SENTENCE`'s own
@@ -820,6 +825,12 @@ fn load_all_settings(hwnd: HWND) {
     set_voice_combo_sel_by_id(hwnd, &db.get_setting("prefs.speech_voice").unwrap_or_default());
     set_text(hwnd, PREF_ID_SPEECH_RATE, &db.get_setting_int("prefs.speech_rate", 0).to_string());
     set_text(hwnd, PREF_ID_SPEECH_VOLUME, &db.get_setting_int("prefs.speech_volume", 100).to_string());
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_SPEECH_OUTPUT) {
+            super::output_device::fill(combo, crate::active_speech_output_device().as_deref());
+        }
+    }
     set_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE, db.get_setting_bool("prefs.speech_read_on_move", false));
     set_text(hwnd, PREF_ID_SPEECH_PAUSE_SENTENCE, &db.get_setting_int("prefs.speech_pause_sentence", 0).to_string());
     set_text(hwnd, PREF_ID_SPEECH_PAUSE_PARAGRAPH, &db.get_setting_int("prefs.speech_pause_paragraph", 0).to_string());
@@ -927,6 +938,19 @@ fn save_all_settings(hwnd: HWND) {
     }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_RATE).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_rate", v); }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_VOLUME).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_volume", v); }
+    let output = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        GetDlgItem(Some(hwnd), PREF_ID_SPEECH_OUTPUT).ok().map(super::output_device::selected)
+    };
+    if let Some(output) = output {
+        if let Ok(Some(mut profile)) = db.get_active_speech_profile() {
+            if profile.output_device_id != output {
+                profile.output_device_id = output.clone();
+                let _ = db.upsert_speech_profile(&profile);
+            }
+        }
+        crate::apply_speech_output_device(output.as_deref());
+    }
     let _ = db.set_setting_bool("prefs.speech_read_on_move", get_check(hwnd, PREF_ID_SPEECH_READ_ON_MOVE));
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_PAUSE_SENTENCE).trim().parse::<i32>() { let _ = db.set_setting_int("prefs.speech_pause_sentence", v.max(0)); }
     if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_PAUSE_PARAGRAPH).trim().parse::<i32>() { let _ = db.set_setting_int("prefs.speech_pause_paragraph", v.max(0)); }

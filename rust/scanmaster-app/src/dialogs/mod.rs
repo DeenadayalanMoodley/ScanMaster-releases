@@ -40,6 +40,7 @@ pub mod language_packs;
 pub mod keyboard_manager;
 pub mod manage_bookmarks;
 pub mod ocr_language_manager;
+pub mod output_device;
 pub mod paragraph;
 pub mod pdf_import;
 pub mod pdf_progress;
