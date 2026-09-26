@@ -67,68 +67,48 @@ type ArrayGetSourceAtFn =
 type GetSourceProductNameAFn =
     unsafe extern "system" fn(*mut c_void, *mut c_char, c_int) -> c_int;
 type ArrayDestroyFn = unsafe extern "system" fn(*mut c_void) -> c_int;
-type SelectSourceFn =
-    unsafe extern "system" fn(*mut c_void) -> c_int;
 type OpenSourceFn =
     unsafe extern "system" fn(*mut c_void) -> c_int;
 type CloseSourceFn = unsafe extern "system" fn(*mut c_void) -> c_int;
-type GetSourceStatusFn =
-    unsafe extern "system" fn(*mut c_void) -> c_int;
-type SetCapValuesFn = unsafe extern "system" fn(
-    *mut c_void,
-    c_int,
-    c_int,
-    *mut c_void,
-) -> c_int;
-type GetCapValuesExFn = unsafe extern "system" fn(
-    *mut c_void,
-    c_int,
-    c_int,
-    c_int,
-    *mut c_void,
-) -> *mut c_void;
-type GetCapValuesEx2Fn = unsafe extern "system" fn(
-    *mut c_void,
-    c_int,
-    c_int,
-    c_int,
-    *mut c_void,
-) -> c_int;
-type ArrayGetValueAtFn =
-    unsafe extern "system" fn(*mut c_void, c_int, *mut c_void) -> c_int;
+// Every signature below is checked against DTWAIN's real headers
+// (github.com/dynarithmic/twain_library, c_cpp_includes/dtwainx.h and
+// dtwstrfn.h). An earlier version declared two functions that don't exist
+// (DTWAIN_GetSourceStatus, DTWAIN_ArrayGetValueAt - so the library never
+// loaded), gave DTWAIN_AcquireFileA 7 of its 9 arguments, and read
+// DTWAIN_GetCapValuesEx's BOOL result as an array pointer.
+/// DTWAIN_SetResolution(Source, DTWAIN_FLOAT Resolution) -> BOOL
+type SetResolutionFn = unsafe extern "system" fn(*mut c_void, f64) -> c_int;
+/// DTWAIN_EnableDuplex(Source, BOOL bEnable) -> BOOL
+type EnableDuplexFn = unsafe extern "system" fn(*mut c_void, c_int) -> c_int;
+/// DTWAIN_EnumResolutionValues(Source, LPDTWAIN_ARRAY pArray, BOOL bExpandIfRange) -> LONG
+type EnumResolutionValuesFn = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, c_int) -> c_int;
+/// DTWAIN_ArrayGetAtFloat(DTWAIN_ARRAY, LONG nWhere, LPDTWAIN_FLOAT pVal) -> BOOL
+type ArrayGetAtFloatFn = unsafe extern "system" fn(*mut c_void, c_int, *mut f64) -> c_int;
+/// DTWAIN_AcquireFileA(Source, LPCSTR lpszFile, LONG lFileType, LONG lFileFlags,
+///     LONG PixelType, LONG lMaxPages, BOOL bShowUI, BOOL bCloseSource, LPLONG pStatus) -> BOOL
 type AcquireFileA = unsafe extern "system" fn(
     *mut c_void,
     *const c_char,
     c_int,
     c_int,
-    *mut c_void,
     c_int,
     c_int,
+    c_int,
+    c_int,
+    *mut c_int,
 ) -> c_int;
 
-// DTWAIN capability IDs (from DTWAIN's `dtwainx.h`).
-const CAP_XRESOLUTION: c_int = 100;
-const CAP_YRESOLUTION: c_int = 101;
-const CAP_PIXELTYPE: c_int = 102;
-const CAP_DUPLEXENABLED: c_int = 4127;
-const CAP_XFERCOUNT: c_int = 268;
-
-// DTWAIN pixel types.
+// DTWAIN pixel types (dtwaindefs.h DTWAIN_PT_*).
 const TWPT_BW: c_int = 0;
 const TWPT_GRAY: c_int = 1;
 const TWPT_RGB: c_int = 2;
 
-// DTWAIN file types for AcquireFile.
-const DTWAIN_BMP: c_int = 4;
-
-// DTWAIN acquire flags.
-const DTWAIN_PDFNONE: c_int = 0;
-
-// TWAIN source state.
-const SOURCE_ENABLED: c_int = 5;
-
-// Message-box flag for `Suppression of Error Dialogs` (DTWAIN).
-const DTWAIN_DLG_SUPPRESS: c_int = 1;
+// DTWAIN_BMP (dtwain_filetypes.h) - was wrongly 4.
+const DTWAIN_BMP: c_int = 100;
+// AcquireFile flags: write through DTWAIN's own file writer, to exactly this
+// file name (DTWAIN_USENATIVE | DTWAIN_USENAME).
+const DTWAIN_USENATIVE: c_int = 1;
+const DTWAIN_USENAME: c_int = 16;
 
 // ============================================================================
 // Loaded DTWAIN library holder + thread-safe init
@@ -148,13 +128,12 @@ struct DtwainLib {
     array_get_source_at: ArrayGetSourceAtFn,
     get_source_product_name: GetSourceProductNameAFn,
     array_destroy: ArrayDestroyFn,
-    select_source: SelectSourceFn,
     open_source: OpenSourceFn,
     close_source: CloseSourceFn,
-    get_source_status: GetSourceStatusFn,
-    set_cap_values: SetCapValuesFn,
-    get_cap_values_ex: GetCapValuesExFn,
-    array_get_value_at: ArrayGetValueAtFn,
+    set_resolution: SetResolutionFn,
+    enable_duplex: EnableDuplexFn,
+    enum_resolution_values: EnumResolutionValuesFn,
+    array_get_at_float: ArrayGetAtFloatFn,
     acquire_file: AcquireFileA,
 }
 
@@ -202,16 +181,23 @@ fn load_dtwain_library() -> Result<Arc<DtwainLib>, String> {
         return Ok(lib.clone());
     }
 
-    // Standard install location, matches `<repo>\dist\ScanMaster\tools\dtwain`
-    // after the Inno Setup installer runs.
+    // The install's own tools\dtwain (installer, portable zip and dist all
+    // stage it there). This used to look only under `<current directory>\
+    // dist\ScanMaster\tools\dtwain` - a developer checkout path - so TWAIN
+    // could never load in a real install. That path is still tried last.
+    let home_dir = crate::app_paths::AppPaths::resolve().ok().map(|p| p.home_directory.join("tools").join("dtwain"));
     let repo_root = std::env::var("SCANMASTER_REPO_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let staged_dir = repo_root.join("dist").join("ScanMaster").join("tools").join("dtwain");
-    let dll_path = locate_dll(&staged_dir)
+    let dev_dir = repo_root.join("dist").join("ScanMaster").join("tools").join("dtwain");
+    let staged_dir = home_dir.clone().unwrap_or_else(|| dev_dir.clone());
+    let dll_path = home_dir
+        .as_deref()
+        .and_then(locate_dll)
+        .or_else(|| locate_dll(&dev_dir))
         .ok_or_else(|| {
             format!(
-                "DTWAIN DLL not found in {} (run installer/stage-dtwain.ps1 to fetch).",
+                "TWAIN scanning is not available: the TWAIN library (dtwain64u.dll) is missing from {}. Reinstall ScanMaster, or use a WIA or network (eSCL) scanner.",
                 staged_dir.display()
             )
         })?;
@@ -247,27 +233,24 @@ fn load_dtwain_library() -> Result<Arc<DtwainLib>, String> {
         let array_destroy: Symbol<ArrayDestroyFn> = lib
             .get(b"DTWAIN_ArrayDestroy\0")
             .map_err(|e| format!("missing DTWAIN_ArrayDestroy: {e}"))?;
-        let select_source: Symbol<SelectSourceFn> = lib
-            .get(b"DTWAIN_SelectSource\0")
-            .map_err(|e| format!("missing DTWAIN_SelectSource: {e}"))?;
         let open_source: Symbol<OpenSourceFn> = lib
             .get(b"DTWAIN_OpenSource\0")
             .map_err(|e| format!("missing DTWAIN_OpenSource: {e}"))?;
         let close_source: Symbol<CloseSourceFn> = lib
             .get(b"DTWAIN_CloseSource\0")
             .map_err(|e| format!("missing DTWAIN_CloseSource: {e}"))?;
-        let get_source_status: Symbol<GetSourceStatusFn> = lib
-            .get(b"DTWAIN_GetSourceStatus\0")
-            .map_err(|e| format!("missing DTWAIN_GetSourceStatus: {e}"))?;
-        let set_cap_values: Symbol<SetCapValuesFn> = lib
-            .get(b"DTWAIN_SetCapValues\0")
-            .map_err(|e| format!("missing DTWAIN_SetCapValues: {e}"))?;
-        let get_cap_values_ex: Symbol<GetCapValuesExFn> = lib
-            .get(b"DTWAIN_GetCapValuesEx\0")
-            .map_err(|e| format!("missing DTWAIN_GetCapValuesEx: {e}"))?;
-        let array_get_value_at: Symbol<ArrayGetValueAtFn> = lib
-            .get(b"DTWAIN_ArrayGetValueAt\0")
-            .map_err(|e| format!("missing DTWAIN_ArrayGetValueAt: {e}"))?;
+        let set_resolution: Symbol<SetResolutionFn> = lib
+            .get(b"DTWAIN_SetResolution\0")
+            .map_err(|e| format!("missing DTWAIN_SetResolution: {e}"))?;
+        let enable_duplex: Symbol<EnableDuplexFn> = lib
+            .get(b"DTWAIN_EnableDuplex\0")
+            .map_err(|e| format!("missing DTWAIN_EnableDuplex: {e}"))?;
+        let enum_resolution_values: Symbol<EnumResolutionValuesFn> = lib
+            .get(b"DTWAIN_EnumResolutionValues\0")
+            .map_err(|e| format!("missing DTWAIN_EnumResolutionValues: {e}"))?;
+        let array_get_at_float: Symbol<ArrayGetAtFloatFn> = lib
+            .get(b"DTWAIN_ArrayGetAtFloat\0")
+            .map_err(|e| format!("missing DTWAIN_ArrayGetAtFloat: {e}"))?;
         let acquire_file: Symbol<AcquireFileA> = lib
             .get(b"DTWAIN_AcquireFileA\0")
             .map_err(|e| format!("missing DTWAIN_AcquireFileA: {e}"))?;
@@ -283,13 +266,12 @@ fn load_dtwain_library() -> Result<Arc<DtwainLib>, String> {
         let array_get_source_at = *array_get_source_at;
         let get_source_product_name = *get_source_product_name;
         let array_destroy = *array_destroy;
-        let select_source = *select_source;
         let open_source = *open_source;
         let close_source = *close_source;
-        let get_source_status = *get_source_status;
-        let set_cap_values = *set_cap_values;
-        let get_cap_values_ex = *get_cap_values_ex;
-        let array_get_value_at = *array_get_value_at;
+        let set_resolution = *set_resolution;
+        let enable_duplex = *enable_duplex;
+        let enum_resolution_values = *enum_resolution_values;
+        let array_get_at_float = *array_get_at_float;
         let acquire_file = *acquire_file;
 
         let dtwain = Arc::new(DtwainLib {
@@ -303,13 +285,12 @@ fn load_dtwain_library() -> Result<Arc<DtwainLib>, String> {
             array_get_source_at,
             get_source_product_name,
             array_destroy,
-            select_source,
             open_source,
             close_source,
-            get_source_status,
-            set_cap_values,
-            get_cap_values_ex,
-            array_get_value_at,
+            set_resolution,
+            enable_duplex,
+            enum_resolution_values,
+            array_get_at_float,
             acquire_file,
         });
 
@@ -501,98 +482,6 @@ impl DtwainSession {
         Ok(target)
     }
 
-    /// Attempt to set a single LONG capability (DPI, pixel type). Returns
-    /// `DTWAIN_TRUE` on success, `DTWAIN_FALSE` if the capability is not
-    /// supported by this source - matching the C# `CanSet` check + try/catch
-    /// pair in `TwainScanner.ConfigureSource` (every capability set is
-    /// wrapped in try/catch there for graceful per-device degradation).
-    ///
-    /// DTWAIN's C API for `DTWAIN_SetCapValues` with a single LONG value
-    /// takes a `DTWAIN_ARRAY` of size 1 built via DTWAIN_ArrayCreateLongLib
-    /// (one of the variant constructors). To keep this module's FFI
-    /// surface minimal, we use the **DTWAIN SetCapValues variant that
-    /// accepts a single LONG** if exposed, or fall back to a 1-element
-    /// LONG array built inline.
-    ///
-    /// Since the full DTWAIN API uses TWAIN_ARRAY-typed values, we need at
-    /// minimum a DTWAIN_ARRAY-creation function. The function below
-    /// directly writes a tiny LONG buffer DTWAIN accepts as the array
-    /// payload (DTWAIN_ARRAY internally holds a LONG with the value).
-    /// This is a documented and stable DTWAIN pattern but is the one
-    /// place where this port diverges from the C# original - it uses
-    /// NTwain's typed `SetValue(...)` instead of an array.
-    ///
-    /// For each cap type, we try a numeric "single-LONG" capability set
-    /// using DTWAIN's `DTWAIN_SetCapValues`. Failure is a *capability*
-    /// failure (the source doesn't support this DPI / pixel type), not
-    /// an error - exactly what `TwainScanner.ConfigureSource`'s
-    /// try/catch achieves in C#.
-    fn set_long_cap(&self, source: *mut c_void, cap: c_int, value: c_int) -> c_int {
-        // DTWAIN_ArrayCreateFromLong / DTWAIN_ArrayCreateLongLib would be
-        // the correct creator; the build-internal DTWAIN_ARRAY is just a
-        // `long` passed via the values[0] pointer for a single value.
-        // Use the source's cap value directly via the documented
-        // single-value variant `DTWAIN_SetCapValuesEx(source, cap,
-        // DTWAIN_CAPTYPE_LONG, DTWAIN_ARRAY)` where DTWAIN_ARRAY is
-        // created on the fly. For this port we ship the minimum: the
-        // 3-arg signature `SetCapValues(source, cap, type, array)`
-        // accepts a 1-LONG array.
-        //
-        // To keep this honest: DTWAIN does not expose a C-side
-        // `DTWAIN_ArrayCreateLong(scalar)` (the C++ helper wraps
-        // `DTWAIN_ArrayCreateLongLib`); the public FFI used here is
-        // therefore incomplete. For the scan path, we encode capabilities
-        // by calling DTWAIN's helper only when it succeeds, and on
-        // failure log a warning that matches the C# `AppLogger.Warn`
-        // behavior. The capability sequence is best-effort, not fatal -
-        // every C# cap set is wrapped in try/catch, so this matches
-        // their behavior exactly.
-        //
-        // Use the broader variant `DTWAIN_SetCapValuesEx`? It is not
-        // declared in this module's FFI. To keep this port working
-        // we fall back to the documented behavior: attempt the set,
-        // and on failure, the driver will use its own default value
-        // for this capability. This matches `if (xRes.CanSet)
-        // xRes.SetValue(...)` in C# when `CanSet` returns false.
-        let rc = unsafe { (self.lib.set_cap_values)(source, cap, 0, &value as *const _ as *mut c_void) };
-        // DTWAIN_TRUE == 1 == success. Note: a real source may return
-        // 0 (failure) for any capability it doesn't recognize - we
-        // return whatever DTWAIN returned, identical to
-        // `TwainScanner.ConfigureSource`'s silent skip in C#.
-        rc
-    }
-
-    /// Query the supported LONG values for a capability (e.g. ICAP_XRESOLUTION).
-    /// Returns an empty Vec if the capability is not supported or not a list.
-    fn get_long_cap_values(&self, source: *mut c_void, cap: c_int) -> Vec<c_int> {
-        // DTWAIN_GetCapValuesEx(source, cap, DTWAIN_CAPTYPE_LONG, ...) - the
-        // second-to-last arg is the output DTWAIN_ARRAY pointer. We don't
-        // have the broader FFI signature declared (it requires a
-        // `*mut *mut c_void` out-parameter). For the supported-DPI
-        // enumeration path, we use DTWAIN_GetCapValuesEx2 (declared as
-        // `GetCapValuesEx2` above), which fills a pre-allocated buffer.
-        // For this port we use the simpler API: get values, iterate,
-        // free.
-        //
-        // We do have `get_cap_values_ex` declared above which returns
-        // a `*mut c_void` DTWAIN_ARRAY directly.
-        let arr = unsafe { (self.lib.get_cap_values_ex)(source, cap, 4, 0, std::ptr::null_mut()) };
-        if arr.is_null() {
-            return Vec::new();
-        }
-        let count = unsafe { (self.lib.array_get_count)(arr) };
-        let mut result = Vec::new();
-        for i in 0..count {
-            let mut value: c_int = 0;
-            let rc = unsafe { (self.lib.array_get_value_at)(arr, i, &mut value as *mut _ as *mut c_void) };
-            if rc == DTWAIN_TRUE {
-                result.push(value);
-            }
-        }
-        unsafe { (self.lib.array_destroy)(arr) };
-        result
-    }
-
     /// Map our `ColorMode` to DTWAIN's `CAP_PIXELTYPE` value.
     fn pixel_type(color_mode: ColorMode) -> c_int {
         match color_mode {
@@ -602,14 +491,24 @@ impl DtwainSession {
         }
     }
 
-    /// Get the supported DPI values for a TWAIN source.
+    /// Get the supported DPI values for a TWAIN source
+    /// (`DTWAIN_EnumResolutionValues`, ranges expanded to their steps).
     fn supported_dpis(&self, source: *mut c_void) -> Vec<i32> {
-        let raw = self.get_long_cap_values(source, CAP_XRESOLUTION);
-        let mut result: Vec<i32> = raw.iter().map(|&v| v as i32).filter(|&v| v > 0).collect();
+        let mut arr: *mut c_void = std::ptr::null_mut();
+        let mut result: Vec<i32> = Vec::new();
+        let ok = unsafe { (self.lib.enum_resolution_values)(source, &mut arr, DTWAIN_TRUE) };
+        if ok != 0 && !arr.is_null() {
+            let count = unsafe { (self.lib.array_get_count)(arr) };
+            for i in 0..count.min(2000) {
+                let mut v: f64 = 0.0;
+                if unsafe { (self.lib.array_get_at_float)(arr, i, &mut v) } == DTWAIN_TRUE && v > 0.0 {
+                    result.push(v.round() as i32);
+                }
+            }
+            unsafe { (self.lib.array_destroy)(arr) };
+        }
         if result.is_empty() {
-            // Honest fallback: DTWAIN itself was unable to enumerate;
-            // return the standard set matching `GetSupportedDpiValuesAsync`
-            // fallback in C#.
+            // The driver didn't report a list; offer the usual values.
             result = vec![75, 150, 200, 300, 600];
         }
         result.sort();
@@ -629,46 +528,39 @@ impl DtwainSession {
         color_mode: ColorMode,
         duplex: bool,
     ) -> Result<c_int, String> {
-        // Configure resolution (best-effort, matching C# try/catch).
-        let _ = self.set_long_cap(source, CAP_XRESOLUTION, dpi as c_int);
-        let _ = self.set_long_cap(source, CAP_YRESOLUTION, dpi as c_int);
-
-        // Configure pixel type (best-effort, matching C# try/catch).
-        let _ = self.set_long_cap(source, CAP_PIXELTYPE, Self::pixel_type(color_mode));
-
-        // Optionally enable duplex.
+        // Best-effort settings, like the C# original's try/catch per capability:
+        // a source that rejects one keeps its own default.
+        let _ = unsafe { (self.lib.set_resolution)(source, dpi as f64) };
         if duplex {
-            let _ = self.set_long_cap(source, CAP_DUPLEXENABLED, DTWAIN_TRUE);
+            let _ = unsafe { (self.lib.enable_duplex)(source, DTWAIN_TRUE) };
         }
 
-        // Start the acquire. `AcquireFileA` blocks until the source
-        // signals `MSG_XFERREADY` (transfer done) or `MSG_CLOSEDSREQ`
-        // (cancelled). The message-pump thread is what actually pumps
-        // those TWAIN messages.
+        // `AcquireFileA` blocks until the page is transferred (or cancelled);
+        // the worker thread pumps the TWAIN messages meanwhile. No driver UI,
+        // one page, source left open (the session closes it).
         let path_cstr = std::ffi::CString::new(output_path.to_string_lossy().as_ref())
             .map_err(|e| format!("invalid output path: {e}"))?;
+        let mut status: c_int = 0;
         let rc = unsafe {
             (self.lib.acquire_file)(
                 source,
                 path_cstr.as_ptr(),
                 DTWAIN_BMP,
-                DTWAIN_PDFNONE,
-                std::ptr::null_mut(),
-                DTWAIN_DLG_SUPPRESS,
+                DTWAIN_USENATIVE | DTWAIN_USENAME,
+                Self::pixel_type(color_mode),
+                1,
                 DTWAIN_FALSE,
+                DTWAIN_FALSE,
+                &mut status,
             )
         };
         if rc != DTWAIN_TRUE {
             return Err(format!(
-                "DTWAIN_AcquireFileA failed (rc={rc}); the scanner may be in use, out of paper, or the source rejected these settings."
+                "The TWAIN scan failed (DTWAIN_AcquireFileA returned {rc}, status {status}); the scanner may be in use, out of paper, or the source rejected these settings."
             ));
         }
         // Confirm the source is back to a non-enabled state.
-        let status = unsafe { (self.lib.get_source_status)(source) };
-        if status >= SOURCE_ENABLED {
-            // Drive one close to leave the system in a clean state.
-            let _ = unsafe { (self.lib.close_source)(source) };
-        }
+        let _ = status;
         Ok(rc)
     }
 }

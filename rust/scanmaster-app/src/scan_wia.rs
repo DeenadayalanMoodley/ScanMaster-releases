@@ -212,10 +212,13 @@ mod wia_props {
 }
 
 /// WIA data type values (IPA_DATATYPE)
+/// (WIA_DATA_* in wiadef.h: 0 threshold, 1 dither, 2 grayscale, 3 color.
+/// This used to say 0/1/2, so "grayscale" asked for dithering and "color"
+/// for grayscale.)
 pub mod wia_data_type {
     pub const BW: i32 = 0;
-    pub const GRAYSCALE: i32 = 1;
-    pub const COLOR: i32 = 2;
+    pub const GRAYSCALE: i32 = 2;
+    pub const COLOR: i32 = 3;
 }
 
 /// Result of a WIA scan transfer - raw image bytes
@@ -225,33 +228,44 @@ pub struct WiaTransferResult {
     pub height: i32,
 }
 
-/// Set a WIA item property by ID using IDispatch's PropertySet method.
-/// This is how the C# code sets DPI, brightness, contrast, etc.
+/// Sets a WIA item property by its ID, the way WIA's automation layer
+/// works: find the `Property` in `Item.Properties` whose `PropertyID`
+/// matches, then assign its `Value` (DISPATCH_PROPERTYPUT with the
+/// DISPID_PROPERTYPUT named argument). This used to invoke the property ID
+/// as if it were a method on the item, which always failed - so every scan
+/// stopped at "Set IPS_X_RES failed" before reaching the transfer.
 fn set_prop_by_id(item: &IDispatch, prop_id: i32, value: i32) -> windows::core::Result<()> {
-    // WIA uses IDispatch::Invoke with DISPATCH_PROPERTYPUT for property setters.
-    // The property ID goes in the first element of rgdispidNamedArgs, value in rgvarg.
-    let mut prop_id_variant = VARIANT::from(prop_id);
-    let mut value_variant = VARIANT::from(value);
-    let params = DISPPARAMS {
-        rgvarg: &mut value_variant as *mut VARIANT,
-        rgdispidNamedArgs: &mut prop_id_variant as *mut VARIANT as *mut i32,
-        cArgs: 1,
-        cNamedArgs: 1,
-    };
-    let mut result = VARIANT::default();
-    unsafe {
-        item.Invoke(
-            prop_id.into(),
-            &GUID::zeroed(),
-            LOCALE_USER_DEFAULT,
-            DISPATCH_FLAGS(0x4), // DISPATCH_PROPERTYPUT
-            &params,
-            Some(&mut result),
-            None,
-            None,
-        )?;
+    let props = get_prop_dispatch(item, "Properties")?;
+    let count = get_prop_i32(&props, "Count")?;
+    for i in 1..=count {
+        let Ok(prop) = get_item_dispatch(&props, i) else { continue };
+        if get_prop_i32(&prop, "PropertyID").ok() != Some(prop_id) {
+            continue;
+        }
+        let value_id = dispid_for(&prop, "Value")?;
+        let mut value_variant = VARIANT::from(value);
+        let mut named: i32 = -3; // DISPID_PROPERTYPUT
+        let params = DISPPARAMS {
+            rgvarg: &mut value_variant,
+            rgdispidNamedArgs: &mut named,
+            cArgs: 1,
+            cNamedArgs: 1,
+        };
+        unsafe {
+            prop.Invoke(
+                value_id,
+                &GUID::zeroed(),
+                LOCALE_USER_DEFAULT,
+                DISPATCH_FLAGS(0x4), // DISPATCH_PROPERTYPUT
+                &params,
+                None,
+                None,
+                None,
+            )?;
+        }
+        return Ok(());
     }
-    Ok(())
+    Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))
 }
 
 /// Connect to a WIA scanner device by device_id and return the root item.
@@ -319,34 +333,32 @@ fn find_transfer_item(item: &IDispatch) -> Result<IDispatch, String> {
     Err("No scan item found".to_string())
 }
 
-/// Transfer an image from a WIA item using the WIA transfer pattern.
-/// Port of Wia2Scanner.Transfer() which calls item.Transfer(FORMAT_PNG).
-/// Returns raw PNG/BMP bytes.
-///
-/// Note: WIA Transfer via IDispatch automation is complex - the C# code uses
-/// `dynamic` which handles all COM marshaling transparently. In Rust, we need
-/// to handle the raw COM interfaces properly. For now, this returns an error
-/// indicating the limitation.
-fn wia_transfer(_item: &IDispatch) -> Result<Vec<u8>, String> {
-    // The WIA Transfer() method returns an IStream* when called from native COM,
-    // but the automation layer (used by C#/VBScript) returns a managed MemoryStream.
-    // Getting the raw IStream pointer and reading from it requires complex COM
-    // interop that depends on specific windows-rs API patterns.
-    //
-    // For actual scanning, consider using the eSCL protocol instead (HTTP-based),
-    // or implement WIA scanning using the native WIA API via a helper process.
-    Err("WIA Transfer requires COM interop complexity - use eSCL or implement via helper process".to_string())
-}
+/// WIA automation format GUID for PNG (wiaFormatPNG).
+const WIA_FORMAT_PNG: &str = "{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}";
 
-/// Try to read bytes from a VARIANT that might be a stream or dispatch.
-fn read_variant_as_bytes(_variant: &VARIANT) -> Result<Vec<u8>, String> {
-    // Simplified - the actual implementation requires complex COM interop
-    Err("WIA Transfer requires COM interop complexity".to_string())
-}
+/// Scans one page: `Item.Transfer(wiaFormatPNG)` returns a WIA `ImageFile`,
+/// which `SaveFile` writes to a temp file that is then read back and
+/// deleted. (Reading `ImageFile.FileData` would avoid the temp file but
+/// needs SAFEARRAY unpacking; the file route is simple and is what the WIA
+/// automation samples use.) Port of Wia2Scanner.Transfer().
+fn wia_transfer(item: &IDispatch) -> Result<Vec<u8>, String> {
+    let transfer_id = dispid_for(item, "Transfer").map_err(|e| format!("WIA item has no Transfer method: {e}"))?;
+    let mut args = [VARIANT::from(BSTR::from(WIA_FORMAT_PNG))];
+    let image = invoke(item, transfer_id, DISPATCH_METHOD, &mut args)
+        .map_err(|e| format!("The scanner did not return a page (WIA Transfer failed: {e})"))?;
+    let image = IDispatch::try_from(&image).map_err(|e| format!("WIA Transfer returned no image: {e}"))?;
 
-/// Try to read bytes from an IDispatch that might be a stream.
-fn try_read_from_dispatch(_dispatch: &IDispatch) -> Result<Vec<u8>, String> {
-    Err("IDispatch stream reading not implemented".to_string())
+    let path = std::env::temp_dir().join(format!(
+        "scanmaster_wia_{}_{}.png",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    ));
+    let save_id = dispid_for(&image, "SaveFile").map_err(|e| format!("WIA image has no SaveFile method: {e}"))?;
+    let mut save_args = [VARIANT::from(BSTR::from(path.to_string_lossy().as_ref()))];
+    invoke(&image, save_id, DISPATCH_METHOD, &mut save_args).map_err(|e| format!("Saving the scanned page failed: {e}"))?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Reading the scanned page failed: {e}"));
+    let _ = std::fs::remove_file(&path);
+    bytes
 }
 
 /// Perform a complete WIA scan: connect, set properties, transfer image.
@@ -365,17 +377,20 @@ pub fn scan_page(
     // Find the scan item
     let item = find_scan_item(&root)?;
 
-    // Set scan properties
-    set_prop_by_id(&item, wia_props::IPS_X_RES, dpi)
-        .map_err(|e| format!("Set IPS_X_RES failed: {e}"))?;
-    set_prop_by_id(&item, wia_props::IPS_Y_RES, dpi)
-        .map_err(|e| format!("Set IPS_Y_RES failed: {e}"))?;
-    set_prop_by_id(&item, wia_props::IPS_BRIGHTNESS, brightness)
-        .map_err(|e| format!("Set IPS_BRIGHTNESS failed: {e}"))?;
-    set_prop_by_id(&item, wia_props::IPS_CONTRAST, contrast)
-        .map_err(|e| format!("Set IPS_CONTRAST failed: {e}"))?;
-    set_prop_by_id(&item, wia_props::IPA_DATATYPE, color_mode)
-        .map_err(|e| format!("Set IPA_DATATYPE failed: {e}"))?;
+    // Scan settings, best-effort like the C# original's per-property
+    // try/catch: a scanner that rejects one (unsupported DPI, a brightness
+    // outside its range) keeps its own default and the scan still runs.
+    for (name, id, value) in [
+        ("resolution", wia_props::IPS_X_RES, dpi),
+        ("resolution", wia_props::IPS_Y_RES, dpi),
+        ("colour mode", wia_props::IPA_DATATYPE, color_mode),
+        ("brightness", wia_props::IPS_BRIGHTNESS, brightness),
+        ("contrast", wia_props::IPS_CONTRAST, contrast),
+    ] {
+        if let Err(e) = set_prop_by_id(&item, id, value) {
+            scanmaster_core::logging::log_warn("Scan", &format!("WIA: could not set {name} ({id}) to {value}: {e}"));
+        }
+    }
 
     // Transfer the image
     let image_bytes = wia_transfer(&item)?;

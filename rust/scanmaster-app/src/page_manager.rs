@@ -193,7 +193,7 @@ pub(crate) fn navigate_by_element(editor: &dyn EditorBackend, kind: scanmaster_c
         let elements = editor.elements()?;
         let mut out: Vec<(i32, i32)> = Vec::new();
         let mut current: Option<i32> = None;
-        for (start, k, group) in elements.into_iter().filter(|e| e.1 == want) {
+        for (start, _, group) in elements.into_iter().filter(|e| e.1 == want) {
             if current == Some(group) {
                 if let Some(last) = out.last_mut() {
                     last.1 = start;

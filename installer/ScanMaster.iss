@@ -413,6 +413,10 @@ Source: "{#DistDir}\ScanMaster.UpdateHelper.exe"; DestDir: "{app}"; Components: 
 ; it present before a Plugin Manager download can even run.
 Source: "{#DistDir}\app\*"; DestDir: "{app}\app"; Components: core; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "speech\supertonic\onnx\*,speech\supertonic\voice_styles\*,*.log"
 
+; --- TWAIN scanning (DTWAIN, Apache-2.0) ---
+; The Rust app loads tools\dtwain\dtwain64u.dll for TWAIN scanners.
+Source: "{#DistDir}\tools\dtwain\dtwain64u.dll"; DestDir: "{app}\tools\dtwain"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
+
 ; --- Help files ---
 Source: "{#DistDir}\help\*"; DestDir: "{app}\help"; Components: core\help; Flags: ignoreversion recursesubdirs createallsubdirs
 

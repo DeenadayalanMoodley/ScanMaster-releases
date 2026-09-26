@@ -214,6 +214,26 @@ if ((Test-Path $ExistingCSharpTools) -and -not (Test-Path $ToolsDir)) {
     }
 }
 
+# TWAIN scanning needs dtwain64u.dll in tools\dtwain. It was never copied
+# (the tools\ block above only runs when tools\ doesn't exist yet, and its
+# list didn't include dtwain), so released Rust builds couldn't use TWAIN
+# scanners. Staged every build from wherever installer\stage-dtwain.ps1 put it.
+$DtwainDll = Join-Path $ToolsDir "dtwain\dtwain64u.dll"
+if (-not (Test-Path $DtwainDll)) {
+    $dtwainSrc = @(
+        (Join-Path $RepoRoot "dist\ScanMaster\tools\dtwain\dtwain64u.dll"),
+        (Join-Path $RepoRoot "tools\dtwain\dtwain64u.dll"),
+        (Join-Path $RepoRoot "tools-src\dtwain\dtwain64u.dll")
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($dtwainSrc) {
+        New-Item -ItemType Directory -Force (Split-Path $DtwainDll) | Out-Null
+        Copy-Item $dtwainSrc $DtwainDll -Force
+        Write-Host "  Staged tools\dtwain\dtwain64u.dll (TWAIN scanning)"
+    } else {
+        Write-Warning "dtwain64u.dll not found - TWAIN scanning will be unavailable. Run installer\stage-dtwain.ps1 first."
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 4b. Stage the Qt6 editor shim + Qt runtime alongside the app exe.
 #     As of v2.22 the Qt backend is the default at runtime, so the

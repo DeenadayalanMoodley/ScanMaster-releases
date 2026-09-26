@@ -440,6 +440,12 @@ fn do_scan_local(hwnd: HWND) {
         }
 
         log_line(hwnd_raw, "Enumerating TWAIN...".to_string());
+        // `get_devices` swallows errors; say why TWAIN found nothing.
+        match crate::scan_twain::enumerate_sources() {
+            Err(e) => log_line(hwnd_raw, format!("  TWAIN not available: {e}")),
+            Ok(sources) if sources.is_empty() => log_line(hwnd_raw, "  TWAIN library loaded; no TWAIN scanner drivers installed.".to_string()),
+            Ok(_) => {}
+        }
         for boxed in scanner::get_devices(scanner::ScannerProtocol::Twain) {
             let name = boxed.name().to_string();
             let protocol = boxed.protocol_name().to_string();

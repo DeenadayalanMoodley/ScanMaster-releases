@@ -77,10 +77,11 @@ impl Default for ScanOptions {
 impl ScanOptions {
     /// Returns WIA IPA_DATATYPE value: 0=BW, 1=Gray, 2=Color
     pub fn wia_data_type(&self) -> i32 {
+        // WIA_DATA_* values (see `scan_wia::wia_data_type`).
         match self.color_mode {
-            ColorMode::Color => 2,
-            ColorMode::Grayscale => 1,
-            ColorMode::Bw => 0,
+            ColorMode::Color => crate::scan_wia::wia_data_type::COLOR,
+            ColorMode::Grayscale => crate::scan_wia::wia_data_type::GRAYSCALE,
+            ColorMode::Bw => crate::scan_wia::wia_data_type::BW,
         }
     }
 }
@@ -610,5 +611,40 @@ impl ScannerDevice for TwainScanner {
             image_bytes,
             ocr_text: String::new(), // OCR done separately if needed
         })
+    }
+}
+
+#[cfg(test)]
+mod live_scan_tests {
+    use super::*;
+
+    /// Scans one real page from the first WIA device. Needs a scanner, so it
+    /// only runs on request: `cargo test --release live_wia_scan -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_wia_scan() {
+        crate::scan_wia::ensure_com_initialized();
+        let devices = get_devices(ScannerProtocol::WiaDefault);
+        let dev = devices.first().expect("no WIA scanner found");
+        println!("scanning with {}", dev.name());
+        let options = ScanOptions { dpi: 150, color_mode: ColorMode::Grayscale, ..Default::default() };
+        let page = dev.scan_page(&options).expect("WIA scan failed");
+        println!("got {} bytes, PNG header: {:?}", page.image_bytes.len(), &page.image_bytes[..8.min(page.image_bytes.len())]);
+        assert!(page.image_bytes.starts_with(&[0x89, b'P', b'N', b'G']), "expected a PNG image");
+        std::fs::write(std::env::temp_dir().join("scanmaster_live_wia.png"), &page.image_bytes).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod live_escl_tests {
+    use super::*;
+
+    /// Lists eSCL scanners and their URLs (no scan). Run on request.
+    #[test]
+    #[ignore]
+    fn live_escl_list() {
+        for d in get_devices(ScannerProtocol::Escl) {
+            println!("eSCL device: {} -> {:?}", d.name(), d.test_connection());
+        }
     }
 }
