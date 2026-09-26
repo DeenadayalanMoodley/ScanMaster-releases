@@ -33,7 +33,9 @@ turns that picture into text you can edit and have read aloud.</p>
           on Scan), or Timed (a page every few seconds until you press Cancel).</li>
       <li><strong>Operation</strong>: Scan + OCR (text), Scan Only (the page as a picture), or OCR Only
           (read the pages already in your document).</li>
-      <li><strong>OCR engine</strong> and <strong>language</strong> for Scan + OCR.</li>
+      <li><strong>OCR engine</strong> and <strong>language</strong> for Scan + OCR — Windows OCR, Tesseract,
+          PaddleOCR, or a cloud engine (Mistral OCR, Mathpix, Datalab: each page is sent to that
+          service, using the key from <strong>Preferences &rsaquo; Cloud OCR</strong>).</li>
       <li><strong>Insert</strong>: where each scanned page goes — after or before the current page, or at the
           beginning or end. Every scanned page becomes a page of its own, and its picture is kept with it
           (see it with <strong>View &rsaquo; Image Only</strong> or <strong>Both</strong>).</li>
@@ -41,8 +43,9 @@ turns that picture into text you can edit and have read aloud.</p>
   </li>
   <li>Click <strong>Scan</strong>. The page is scanned, read by OCR, and added to your document as text.</li>
 </ol>
-<div class="tip">For several pages from a flatbed, choose <strong>Manual</strong> and click
-<strong>Scan</strong> once for each sheet. To keep working while a scan runs, turn on
+<div class="tip">For several pages from a flatbed, choose <strong>Manual</strong>: after each sheet the
+button becomes <strong>Scan Next Page</strong>; load the next sheet and choose it again, and
+<strong>Close</strong> when you're done. To keep working while a scan runs, turn on
 <strong>Scan in background</strong> in <strong>Tools &rsaquo; Preferences &rsaquo; Scanning</strong>: the
 Scan dialog closes, and Scan Master tells you when the scan has finished.</div>
 
