@@ -493,10 +493,16 @@ impl ScannerDevice for WiaScanner {
     }
 
     fn get_supported_dpi(&self) -> Result<Vec<i32>, String> {
-        // TODO: Query WIA device capabilities via COM
-        // Should read WIA_IPS_XRES property and parse its range/list
-        // For now, return fallback values
-        Ok(wia_consts::FALLBACK_DPI.to_vec())
+        // The scanner's own list/range (WIA_IPS_XRES); the usual values if
+        // it can't be asked (busy, offline, a driver without the property).
+        scan_wia::ensure_com_initialized();
+        match scan_wia::supported_dpi(&self.prog_id, &self.device_id) {
+            Ok(dpis) => Ok(dpis),
+            Err(e) => {
+                scanmaster_core::logging::log_warn("Scan", &format!("WIA resolution query failed, using defaults: {e}"));
+                Ok(wia_consts::FALLBACK_DPI.to_vec())
+            }
+        }
     }
 
     fn scan_page(&self, options: &ScanOptions) -> Result<ScannedPage, String> {
@@ -671,6 +677,26 @@ mod live_scan_tests {
         println!("got {} bytes, PNG header: {:?}", page.image_bytes.len(), &page.image_bytes[..8.min(page.image_bytes.len())]);
         assert!(page.image_bytes.starts_with(&[0x89, b'P', b'N', b'G']), "expected a PNG image");
         std::fs::write(std::env::temp_dir().join("scanmaster_live_wia.png"), &page.image_bytes).unwrap();
+    }
+
+    /// The first WIA scanner's resolutions: `cargo test --release live_wia_dpi -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_wia_dpi() {
+        crate::scan_wia::ensure_com_initialized();
+        let devices = get_devices(ScannerProtocol::WiaDefault);
+        let dev = devices.first().expect("no WIA scanner found");
+        println!("{}: {:?}", dev.name(), dev.get_supported_dpi());
+    }
+
+    #[test]
+    fn wia_resolution_range_offers_the_usual_values_on_it() {
+        use crate::scan_wia::dpis_in_range;
+        assert_eq!(dpis_in_range(75, 600, 1), vec![75, 100, 150, 200, 240, 300, 400, 600]);
+        assert_eq!(dpis_in_range(100, 1200, 100), vec![100, 200, 300, 400, 600, 1200]);
+        assert_eq!(dpis_in_range(150, 600, 150), vec![150, 300, 600]);
+        assert_eq!(dpis_in_range(50, 90, 20), vec![50, 90], "no usual value on the range: its ends");
+        assert_eq!(dpis_in_range(300, 300, 0), vec![300]);
     }
 }
 

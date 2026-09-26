@@ -511,23 +511,9 @@ fn do_probe_cameras(hwnd: HWND) {
             Ok(devices) => {
                 log_line(hwnd_raw, format!("Found {} camera device(s).", devices.len()));
                 for dev in devices {
-                    log_line(hwnd_raw, format!("  Camera {}: (mode query not implemented in this build)", dev.name));
-                    CAMERAS.lock().unwrap().push(CameraRow {
-                        name: dev.name,
-                        device_id: dev.id,
-                        // Real, deliberate simplification vs C#, flagged
-                        // not hidden: C# probes each camera's real
-                        // supported resolutions/frame rates via a second
-                        // MediaCapture::InitializeAsync +
-                        // GetAvailableMediaStreamProperties call.
-                        // camera_capture.rs's own doc comment already
-                        // cuts the equivalent live-preview path for the
-                        // same screen-reader-first reasoning - this
-                        // dialog carries that same cut forward rather
-                        // than half-building a sighted-only capability
-                        // list no non-visual UI consumes.
-                        modes: "(not queried - see doc comment)".to_string(),
-                    });
+                    let modes = crate::camera_capture::camera_modes_blocking(&dev.id).unwrap_or_else(|e| e);
+                    log_line(hwnd_raw, format!("  Camera {}: {modes}", dev.name));
+                    CAMERAS.lock().unwrap().push(CameraRow { name: dev.name, device_id: dev.id, modes });
                 }
             }
             Err(e) => log_line(hwnd_raw, format!("Camera enumeration failed: {e}")),

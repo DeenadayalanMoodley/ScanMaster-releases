@@ -93,3 +93,63 @@ pub(crate) fn capture_photo_blocking(device_id: &str) -> Result<Vec<u8>, String>
         .map_err(|e| format!("failed to start camera-capture runtime: {e}"))?;
     rt.block_on(capture_photo(device_id))
 }
+
+/// A camera's video modes ("1280x720 @ 30fps MJPG", up to 8 distinct),
+/// port of the C# Scanner Diagnostics camera probe: initialises the camera
+/// and lists `VideoDeviceController.GetAvailableMediaStreamProperties`.
+async fn camera_modes(device_id: &str) -> Result<String, String> {
+    use windows::core::Interface;
+    use windows::Media::Capture::MediaStreamType;
+    use windows::Media::MediaProperties::VideoEncodingProperties;
+    let wrap = |e: windows::core::Error| e.message();
+    let capture = MediaCapture::new().map_err(wrap)?;
+    let settings = MediaCaptureInitializationSettings::new().map_err(wrap)?;
+    settings.SetVideoDeviceId(&HSTRING::from(device_id)).map_err(wrap)?;
+    settings.SetStreamingCaptureMode(StreamingCaptureMode::Video).map_err(wrap)?;
+    capture
+        .InitializeWithSettingsAsync(&settings)
+        .map_err(wrap)?
+        .await
+        .map_err(|e| format!("(busy or not allowed) {}", e.message()))?;
+    let props = capture
+        .VideoDeviceController()
+        .map_err(wrap)?
+        .GetAvailableMediaStreamProperties(MediaStreamType::VideoRecord)
+        .map_err(wrap)?;
+    let mut modes: Vec<String> = Vec::new();
+    for p in &props {
+        let Ok(video) = p.cast::<VideoEncodingProperties>() else { continue };
+        let (w, h) = (video.Width().unwrap_or(0), video.Height().unwrap_or(0));
+        let fps = video.FrameRate().ok().map_or(0, |r| r.Numerator().unwrap_or(0) / r.Denominator().unwrap_or(1).max(1));
+        let sub = video.Subtype().map(|s| s.to_string()).unwrap_or_default();
+        let mode = format!("{w}x{h} @ {fps}fps {sub}");
+        if !modes.contains(&mode) {
+            modes.push(mode);
+        }
+        if modes.len() == 8 {
+            break;
+        }
+    }
+    let _ = capture.Close();
+    Ok(if modes.is_empty() { "(no video modes reported)".to_string() } else { modes.join(", ") })
+}
+
+pub(crate) fn camera_modes_blocking(device_id: &str) -> Result<String, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| format!("failed to start camera runtime: {e}"))?;
+    rt.block_on(camera_modes(device_id))
+}
+
+#[cfg(test)]
+mod live_tests {
+    /// Lists cameras and their modes: `cargo test --release live_camera_modes -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_camera_modes() {
+        for cam in super::enumerate_cameras_blocking().expect("enumerate") {
+            println!("{}: {:?}", cam.name, super::camera_modes_blocking(&cam.id));
+        }
+        println!("done");
+    }
+}

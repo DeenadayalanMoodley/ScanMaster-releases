@@ -402,6 +402,70 @@ pub fn scan_page(
     })
 }
 
+/// The resolutions the scanner offers, from its scan item's horizontal
+/// resolution property (WIA_IPS_XRES): WIA describes it as a list of
+/// values or as a min/max/step range. A range is offered as the usual
+/// resolutions that fall on it.
+pub fn supported_dpi(prog_id: &str, device_id: &str) -> Result<Vec<i32>, String> {
+    let root = wia_connect(prog_id, device_id)?;
+    let item = find_scan_item(&root)?;
+    let prop = find_property(&item, wia_props::IPS_X_RES).map_err(|e| format!("no resolution property: {e}"))?;
+    // WiaSubType: 1 range, 2 list.
+    let sub_type = get_prop_i32(&prop, "SubType").unwrap_or(0);
+    let mut dpis = match sub_type {
+        2 => {
+            let values = get_prop_dispatch(&prop, "SubTypeValues").map_err(|e| format!("SubTypeValues: {e}"))?;
+            let count = get_prop_i32(&values, "Count").unwrap_or(0);
+            (1..=count)
+                .filter_map(|i| {
+                    let mut args = [VARIANT::from(i)];
+                    let v = invoke(&values, DISPID_VALUE, DISPATCH_METHOD | DISPATCH_PROPERTYGET, &mut args).ok()?;
+                    i32::try_from(&v).ok()
+                })
+                .collect::<Vec<i32>>()
+        }
+        1 => {
+            let min = get_prop_i32(&prop, "SubTypeMin").map_err(|e| format!("SubTypeMin: {e}"))?;
+            let max = get_prop_i32(&prop, "SubTypeMax").map_err(|e| format!("SubTypeMax: {e}"))?;
+            let step = get_prop_i32(&prop, "SubTypeStep").unwrap_or(1);
+            dpis_in_range(min, max, step)
+        }
+        _ => vec![get_prop_i32(&prop, "Value").map_err(|e| format!("resolution value: {e}"))?],
+    };
+    dpis.retain(|d| *d > 0);
+    dpis.sort_unstable();
+    dpis.dedup();
+    if dpis.is_empty() {
+        return Err("the scanner reported no resolutions".to_string());
+    }
+    Ok(dpis)
+}
+
+/// The usual scanning resolutions that lie on a WIA min/max/step range
+/// (plus the range's ends when none do).
+pub(crate) fn dpis_in_range(min: i32, max: i32, step: i32) -> Vec<i32> {
+    const COMMON: [i32; 10] = [75, 100, 150, 200, 240, 300, 400, 600, 1200, 2400];
+    let on_range = |d: i32| d >= min && d <= max && (step <= 1 || (d - min) % step == 0);
+    let mut out: Vec<i32> = COMMON.into_iter().filter(|d| on_range(*d)).collect();
+    if out.is_empty() && min > 0 && max >= min {
+        out = if min == max { vec![min] } else { vec![min, max] };
+    }
+    out
+}
+
+/// A scan item property by its WIA property ID.
+fn find_property(item: &IDispatch, prop_id: i32) -> windows::core::Result<IDispatch> {
+    let props = get_prop_dispatch(item, "Properties")?;
+    let count = get_prop_i32(&props, "Count")?;
+    for i in 1..=count {
+        let Ok(prop) = get_item_dispatch(&props, i) else { continue };
+        if get_prop_i32(&prop, "PropertyID").ok() == Some(prop_id) {
+            return Ok(prop);
+        }
+    }
+    Err(windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))
+}
+
 /// Test connection to a WIA device - tries to connect and get device info.
 pub fn test_connection(prog_id: &str, device_id: &str) -> Result<(bool, String), String> {
     match wia_connect(prog_id, device_id) {
