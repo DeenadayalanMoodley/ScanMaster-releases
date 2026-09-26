@@ -26,6 +26,7 @@
 // `wait_for_async_operation`/`mpsc::recv()` calls.
 
 mod addon_manager;
+mod dark_mode;
 mod ai_providers;
 mod audio_export_runner;
 mod editor_backend;
@@ -8531,7 +8532,17 @@ pub(crate) fn apply_theme() {
             SendMessageW(list, 0x1026, None, Some(LPARAM(lv_bk)));
             SendMessageW(list, 0x1024, None, Some(LPARAM(if dark { 0xF0F0F0 } else { 0xFF00_0000u32 as i32 as isize })));
         }
-        let _ = InvalidateRect(Some(main), None, true);
+        dark_mode::set_dark(main, dark);
+        for bar in [TOOLBAR.with(|c| *c.borrow()), FMT_TOOLBAR.with(|c| *c.borrow())].into_iter().flatten() {
+            // CCS_NODIVIDER in dark: the divider is a light etched line.
+            use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE};
+            const CCS_NODIVIDER: isize = 0x40;
+            let style = GetWindowLongPtrW(bar, GWL_STYLE);
+            let _ = SetWindowLongPtrW(bar, GWL_STYLE, if dark { style | CCS_NODIVIDER } else { style & !CCS_NODIVIDER });
+            let _ = InvalidateRect(Some(bar), None, true);
+        }
+        let _ = windows::Win32::Graphics::Gdi::RedrawWindow(Some(main), None, None,
+            windows::Win32::Graphics::Gdi::RDW_INVALIDATE | windows::Win32::Graphics::Gdi::RDW_FRAME | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN | windows::Win32::Graphics::Gdi::RDW_ERASE);
     }
 }
 
@@ -9138,6 +9149,9 @@ fn forward_to_original_richedit_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(result) = dark_mode::handle_frame_message(hwnd, msg, wparam, lparam) {
+        return result;
+    }
     unsafe {
         match msg {
             WM_COMMAND => {
@@ -9415,6 +9429,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_NOTIFY => {
+                // Toolbar colours in the dark theme.
+                let hdr = &*(lparam.0 as *const windows::Win32::UI::Controls::NMHDR);
+                const NM_CUSTOMDRAW: u32 = (-12i32) as u32;
+                let from_toolbar = [TOOLBAR.with(|c| *c.borrow()), FMT_TOOLBAR.with(|c| *c.borrow())].contains(&Some(hdr.hwndFrom));
+                if hdr.code == NM_CUSTOMDRAW && from_toolbar {
+                    if let Some(result) = dark_mode::toolbar_custom_draw(lparam) {
+                        return result;
+                    }
+                }
                 handle_outline_notify(lparam);
                 handle_styles_pane_notify(lparam);
                 handle_tab_strip_notify(hwnd, lparam);
@@ -9487,8 +9510,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // Restart Manager asking ScanMaster to close so it can replace
             // its files. These went unanswered, so an update's setup found
             // the files still in use. Offer to save, then close.
-            WM_QUERYENDSESSION => LRESULT(confirm_discard_all_tabs(hwnd) as isize),
-            WM_ENDSESSION => {
+            // Fully qualified: a bare name that isn't imported is a catch-all
+            // binding in a match, which swallowed every later message.
+            windows::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION => LRESULT(confirm_discard_all_tabs(hwnd) as isize),
+            windows::Win32::UI::WindowsAndMessaging::WM_ENDSESSION => {
                 if wparam.0 != 0 {
                     let _ = DestroyWindow(hwnd);
                     request_quit();

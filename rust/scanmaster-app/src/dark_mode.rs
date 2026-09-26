@@ -1,0 +1,206 @@
+//! Dark theme for the parts of the main window Windows won't darken by
+//! itself: popup menus (via uxtheme's app dark mode), the menu bar (painted
+//! here from the menu bar's own draw messages), the toolbars (custom-draw
+//! colours) and the window background. Painting only - menus, toolbar
+//! buttons and their accessible names are untouched.
+//!
+//! The status bar and tab strip keep the system colours: darkening their
+//! text needs owner-drawing, and an owner-drawn status bar loses the text
+//! screen readers read from it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::core::{PCSTR, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetWindowDC, ReleaseDC, SetBkMode, SetTextColor, DT_CENTER,
+    DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, NMTBCUSTOMDRAW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, DrawMenuBar, GetClientRect, GetMenuBarInfo, GetMenuStringW, GetWindowRect, HMENU, MENUBARINFO,
+    MF_BYPOSITION, OBJID_MENU, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT,
+};
+
+static DARK: AtomicBool = AtomicBool::new(false);
+
+const BG: u32 = 0x00202020;
+const BG_HOT: u32 = 0x003C3C3C;
+const BG_SELECTED: u32 = 0x00505050;
+const FG: u32 = 0x00F0F0F0;
+const FG_DISABLED: u32 = 0x00808080;
+
+const WM_UAHDRAWMENU: u32 = 0x0091;
+const WM_UAHDRAWMENUITEM: u32 = 0x0092;
+
+#[repr(C)]
+struct UahMenu {
+    hmenu: HMENU,
+    hdc: HDC,
+    flags: u32,
+}
+
+#[repr(C)]
+struct UahMenuItem {
+    position: i32,
+    // UAHMENUITEMMETRICS (a union of SIZE[2] / SIZE[4]) and
+    // UAHMENUPOPUPMETRICS (DWORD[4] + a bitfield DWORD).
+    metrics: [SIZE; 4],
+    popup_metrics: [u32; 5],
+}
+
+#[repr(C)]
+struct UahDrawMenuItem {
+    dis: DRAWITEMSTRUCT,
+    um: UahMenu,
+    umi: UahMenuItem,
+}
+
+pub(crate) fn is_dark() -> bool {
+    DARK.load(Ordering::Relaxed)
+}
+
+/// Switches the dark frame on or off for the main window `main`.
+pub(crate) fn set_dark(main: HWND, dark: bool) {
+    if DARK.swap(dark, Ordering::Relaxed) == dark && !dark {
+        return; // light and staying light: leave Windows' defaults alone
+    }
+    unsafe {
+        // uxtheme ordinals (undocumented, stable since Windows 10 1903):
+        // 135 SetPreferredAppMode(ForceDark 2 / ForceLight 3),
+        // 133 AllowDarkModeForWindow, 136 FlushMenuThemes.
+        let name: Vec<u16> = "uxtheme.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        if let Ok(ux) = LoadLibraryW(PCWSTR(name.as_ptr())) {
+            if let Some(f) = GetProcAddress(ux, PCSTR(135 as *const u8)) {
+                let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+                set_mode(if dark { 2 } else { 3 });
+            }
+            if let Some(f) = GetProcAddress(ux, PCSTR(133 as *const u8)) {
+                let allow: extern "system" fn(HWND, i32) -> i32 = std::mem::transmute(f);
+                allow(main, dark as i32);
+            }
+            if let Some(f) = GetProcAddress(ux, PCSTR(136 as *const u8)) {
+                let flush: extern "system" fn() = std::mem::transmute(f);
+                flush();
+            }
+        }
+        let _ = DrawMenuBar(main);
+    }
+}
+
+fn fill(hdc: HDC, rc: &RECT, colour: u32) {
+    unsafe {
+        let brush = CreateSolidBrush(COLORREF(colour));
+        FillRect(hdc, rc, brush);
+        let _ = DeleteObject(brush.into());
+    }
+}
+
+/// The menu bar's rectangle in window coordinates.
+fn menu_bar_rect(hwnd: HWND) -> Option<RECT> {
+    unsafe {
+        let mut info = MENUBARINFO { cbSize: std::mem::size_of::<MENUBARINFO>() as u32, ..Default::default() };
+        GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mut info).ok()?;
+        let mut window = RECT::default();
+        GetWindowRect(hwnd, &mut window).ok()?;
+        let mut rc = info.rcBar;
+        rc.left -= window.left;
+        rc.right -= window.left;
+        rc.top -= window.top;
+        rc.bottom -= window.top;
+        Some(rc)
+    }
+}
+
+/// Handles the main window's paint-related messages while dark; `None`
+/// means "not handled, carry on as usual".
+pub(crate) fn handle_frame_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if !is_dark() {
+        return None;
+    }
+    unsafe {
+        match msg {
+            WM_UAHDRAWMENU => {
+                let um = &*(lparam.0 as *const UahMenu);
+                if let Some(rc) = menu_bar_rect(hwnd) {
+                    fill(um.hdc, &rc, BG);
+                }
+                Some(LRESULT(1))
+            }
+            WM_UAHDRAWMENUITEM => {
+                let item = &*(lparam.0 as *const UahDrawMenuItem);
+                let state = item.dis.itemState.0;
+                const ODS_SELECTED: u32 = 0x1;
+                const ODS_GRAYED: u32 = 0x2;
+                const ODS_DISABLED: u32 = 0x4;
+                const ODS_HOTLIGHT: u32 = 0x40;
+                const ODS_INACTIVE: u32 = 0x80;
+                const ODS_NOACCEL: u32 = 0x100;
+                let bg = if state & ODS_SELECTED != 0 { BG_SELECTED } else if state & ODS_HOTLIGHT != 0 { BG_HOT } else { BG };
+                let fg = if state & (ODS_GRAYED | ODS_DISABLED | ODS_INACTIVE) != 0 { FG_DISABLED } else { FG };
+                fill(item.um.hdc, &item.dis.rcItem, bg);
+                let mut buf = [0u16; 256];
+                let len = GetMenuStringW(item.um.hmenu, item.umi.position as u32, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+                let mut rc = item.dis.rcItem;
+                SetBkMode(item.um.hdc, TRANSPARENT);
+                SetTextColor(item.um.hdc, COLORREF(fg));
+                let mut flags = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
+                if state & ODS_NOACCEL != 0 {
+                    flags |= DT_HIDEPREFIX;
+                }
+                DrawTextW(item.um.hdc, &mut buf[..len], &mut rc, flags);
+                Some(LRESULT(1))
+            }
+            WM_NCPAINT | WM_NCACTIVATE => {
+                // The system draws a light line under the menu bar; paint
+                // over it after the default frame painting.
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                if let Some(bar) = menu_bar_rect(hwnd) {
+                    let line = RECT { left: bar.left, top: bar.bottom, right: bar.right, bottom: bar.bottom + 1 };
+                    let hdc = GetWindowDC(Some(hwnd));
+                    fill(hdc, &line, BG);
+                    ReleaseDC(Some(hwnd), hdc);
+                }
+                Some(result)
+            }
+            WM_ERASEBKGND => {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                fill(HDC(wparam.0 as *mut _), &rc, BG);
+                Some(LRESULT(1))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `NM_CUSTOMDRAW` from one of the toolbars: dark background, light text.
+pub(crate) fn toolbar_custom_draw(lparam: LPARAM) -> Option<LRESULT> {
+    if !is_dark() {
+        return None;
+    }
+    const CDDS_PREPAINT: u32 = 0x1;
+    const CDDS_ITEMPREPAINT: u32 = 0x10001;
+    const CDRF_NOTIFYITEMDRAW: isize = 0x20;
+    const TBCDRF_USECDCOLORS: isize = 0x0080_0000;
+    const TBCDRF_HILITEHOTTRACK: isize = 0x0002_0000;
+    unsafe {
+        let cd = &mut *(lparam.0 as *mut NMTBCUSTOMDRAW);
+        match cd.nmcd.dwDrawStage.0 {
+            CDDS_PREPAINT => {
+                fill(cd.nmcd.hdc, &cd.nmcd.rc, BG);
+                Some(LRESULT(CDRF_NOTIFYITEMDRAW))
+            }
+            CDDS_ITEMPREPAINT => {
+                cd.clrText = COLORREF(FG);
+                cd.clrTextHighlight = COLORREF(FG);
+                cd.clrBtnFace = COLORREF(BG);
+                cd.clrBtnHighlight = COLORREF(BG_SELECTED);
+                cd.clrHighlightHotTrack = COLORREF(BG_HOT);
+                Some(LRESULT(TBCDRF_USECDCOLORS | TBCDRF_HILITEHOTTRACK))
+            }
+            _ => None,
+        }
+    }
+}
