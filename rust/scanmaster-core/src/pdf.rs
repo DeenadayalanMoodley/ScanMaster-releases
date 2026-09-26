@@ -470,8 +470,15 @@ pub fn export_pdf(doc: &Document) -> Result<Vec<u8>, String> {
     pdf.metadata.info.subject = doc.metadata.subject.clone();
     pdf.metadata.info.creator = "ScanMaster".to_string();
 
+    // printpdf's own save leaves every stream uncompressed (its
+    // `doc.compress()` call is commented out), ~25 KB per page of plain
+    // text. Build the document, compress its streams, then write it.
     let mut save_warnings = Vec::new();
-    Ok(pdf.save(&PdfSaveOptions::default(), &mut save_warnings))
+    let mut lo = pdf.to_lopdf_document(&PdfSaveOptions::default(), &mut save_warnings);
+    lo.compress();
+    let mut out = Vec::new();
+    lo.save_to(&mut out).map_err(|e| format!("failed to write the PDF: {e}"))?;
+    Ok(out)
 }
 
 fn push_html_head(out: &mut String) {
@@ -873,6 +880,9 @@ mod tests {
         let t = std::time::Instant::now();
         let bytes = export_pdf(&doc).expect("export");
         println!("400 pages x 10 blocks: {:?}, {} bytes", t.elapsed(), bytes.len());
+        if let Ok(out) = std::env::var("SM_PDF_OUT") {
+            std::fs::write(out, &bytes).unwrap();
+        }
     }
 
     #[test]
