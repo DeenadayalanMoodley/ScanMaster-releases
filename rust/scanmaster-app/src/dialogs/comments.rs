@@ -39,6 +39,7 @@ pub(crate) fn show_comments_dialog(hwnd_owner: HWND) {
     refresh_list(hwnd);
     set_text(hwnd, CM_ID_TEXT_BOX, "");
     set_buttons_enabled(hwnd, false);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -148,9 +149,8 @@ fn set_buttons_enabled(hwnd: HWND, enabled: bool) {
     for id in [CM_ID_GOTO_BTN, CM_ID_UPDATE_BTN, CM_ID_RESOLVE_BTN, CM_ID_DELETE_BTN] {
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-            use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
             if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-                let _ = EnableWindow(child, enabled);
+                super::framework::enable_control(child, enabled);
             }
         }
     }

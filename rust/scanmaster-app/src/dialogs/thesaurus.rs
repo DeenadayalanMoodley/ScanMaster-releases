@@ -49,6 +49,7 @@ pub(crate) fn show_thesaurus_dialog(hwnd_owner: HWND) {
             do_lookup(hwnd);
         }
     }
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }

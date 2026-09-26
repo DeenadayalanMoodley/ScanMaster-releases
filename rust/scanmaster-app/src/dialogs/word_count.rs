@@ -48,6 +48,7 @@ pub(crate) fn show_word_count_dialog(hwnd_owner: HWND) {
         set_counts(hwnd, pages, words, chars_no_spaces, chars_with_spaces, paragraphs);
     });
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);
@@ -108,12 +109,16 @@ fn register_word_count_class(instance: windows::Win32::Foundation::HINSTANCE) {
 
 fn create_word_count_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) {
     let static_class = framework::to_wide("STATIC");
+    let edit_class = framework::to_wide("EDIT");
     let button_class = framework::to_wide("BUTTON");
 
+    // Each count is a read-only box named by its caption, so the dialog
+    // opens on the first count and Tab reads them one by one (as plain
+    // text they were skipped, and focus landed on Close).
     let labels = ["Pages:", "Words:", "Characters (no spaces):", "Characters (with spaces):", "Paragraphs:"];
     for (i, label) in labels.iter().enumerate() {
-        framework::control(hwnd, instance, &static_class, label, 0, 12, 10 + i as i32 * 28, 160, 20, 0);
-        framework::control(hwnd, instance, &static_class, "", 0, 180, 10 + i as i32 * 28, 88, 20, 3401 + i as i32);
+        framework::control(hwnd, instance, &static_class, label, 0, 12, 12 + i as i32 * 28, 160, 20, 0);
+        framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE | 0x0800 /* ES_READONLY */, 180, 10 + i as i32 * 28, 100, 22, 3401 + i as i32);
     }
     framework::control(hwnd, instance, &button_class, "Cl&ose", framework::PUSHBUTTON_STYLE, 168, 158, 100, 24, WC_ID_CLOSE_BTN);
 }

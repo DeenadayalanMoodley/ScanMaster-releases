@@ -274,6 +274,7 @@ pub(crate) fn show_find_replace_dialog(hwnd_owner: HWND, focus_replace: bool) {
     let hwnd = DIALOG.with(|cell| cell.get_or_create());
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     let target = CONTROLS.with(|cell| {

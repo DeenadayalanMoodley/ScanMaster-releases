@@ -39,6 +39,7 @@ pub(crate) fn show_hyperlink_dialog(hwnd_owner: HWND) {
             set_text(hwnd, HL_ID_TEXT_BOX, &text);
         }
     }
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }

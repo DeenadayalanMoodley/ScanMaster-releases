@@ -45,6 +45,7 @@ pub(crate) fn show_borders_shading_dialog(hwnd_owner: HWND) {
     set_checked(hwnd, BS_ID_BOTTOM, true);
     set_checked(hwnd, BS_ID_LEFT, true);
     set_checked(hwnd, BS_ID_RIGHT, true);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -103,7 +104,7 @@ fn create_bs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     // Real bug found via a live screenshot: all three labels below were
     // 80px, too narrow for "Border _style:"/"_width:"/"_colour:" - each
     // rendered as just "Border", making the three combos indistinguishable.
-    framework::control(hwnd, instance, &static_class, "Border _style:", 0, 12, 10, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Border &style:", 0, 12, 10, 120, 18, 0);
     let style_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
         12, 30, 200, 200, BS_ID_STYLE_COMBO);
@@ -111,7 +112,7 @@ fn create_bs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     select_combo(style_combo, 0);
 
     // Border width
-    framework::control(hwnd, instance, &static_class, "Border _width:", 0, 12, 60, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Border &width:", 0, 12, 60, 120, 18, 0);
     let width_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003,
         12, 80, 200, 200, BS_ID_WIDTH_COMBO);
@@ -119,7 +120,7 @@ fn create_bs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     select_combo(width_combo, 0);
 
     // Border colour
-    framework::control(hwnd, instance, &static_class, "Border _colour:", 0, 12, 110, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Border &colour:", 0, 12, 110, 120, 18, 0);
     let colour_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003,
         12, 130, 200, 200, BS_ID_COLOUR_COMBO);
@@ -133,7 +134,7 @@ fn create_bs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     framework::control(hwnd, instance, &button_class, "&Right", framework::CHECKBOX_STYLE, 240, 102, 80, 20, BS_ID_RIGHT);
 
     // Shading
-    framework::control(hwnd, instance, &static_class, "_Fill colour:", 0, 12, 170, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Fill colour:", 0, 12, 170, 80, 18, 0);
     let shading_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003,
         12, 190, 200, 200, BS_ID_SHADING_COMBO);

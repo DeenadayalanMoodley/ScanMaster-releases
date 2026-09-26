@@ -173,6 +173,7 @@ pub(crate) fn show_speech_settings_dialog(hwnd_owner: HWND) {
     // matches C#'s own load order (`LoadProfiles` runs, then `ApplyProfile`
     // inside it overwrites the sliders again).
     load_profiles(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     // Real gap closed here (user-reported): C#'s dialog explicitly focuses
     // `VoiceTree` on load (`OnLoaded`'s `Dispatcher.BeginInvoke(() =>
@@ -347,7 +348,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     // Output device - the same setting as Preferences > Speech (stored in
     // the profile).
-    voice_group.push(framework::control(hwnd, instance, &static_class, "Output &device:", 0, 366, 276, 100, 18, 0));
+    voice_group.push(framework::control(hwnd, instance, &static_class, "O&utput device:", 0, 366, 276, 100, 18, 0));
     let output_combo = framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
         366, 296, 300, 200, SS_ID_OUTPUT_COMBO);
@@ -377,7 +378,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
 
     pron_group.push(framework::control(hwnd, instance, &button_class, "&Add…", framework::PUSHBUTTON_STYLE, 24, 396, 90, 24, SS_ID_PRON_ADD_BTN));
     pron_group.push(framework::control(hwnd, instance, &button_class, "&Edit…", framework::PUSHBUTTON_STYLE, 122, 396, 90, 24, SS_ID_PRON_EDIT_BTN));
-    pron_group.push(framework::control(hwnd, instance, &button_class, "&Delete", framework::PUSHBUTTON_STYLE, 220, 396, 90, 24, SS_ID_PRON_DELETE_BTN));
+    pron_group.push(framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 220, 396, 90, 24, SS_ID_PRON_DELETE_BTN));
 
     // ── Document Elements tab ─────────────────────────────────────────
     // Real port of the C# dialog's per-style speech overrides - was a
@@ -440,7 +441,7 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         24, 210, 630, 176, SS_ID_ELEM_LIST));
 
-    elem_group.push(framework::control(hwnd, instance, &button_class, "Sa&ve Element Style", framework::PUSHBUTTON_STYLE, 24, 396, 140, 24, SS_ID_ELEM_SAVE_BTN));
+    elem_group.push(framework::control(hwnd, instance, &button_class, "&Save Element Style", framework::PUSHBUTTON_STYLE, 24, 396, 140, 24, SS_ID_ELEM_SAVE_BTN));
     elem_group.push(framework::control(hwnd, instance, &button_class, "&Reset to Default", framework::PUSHBUTTON_STYLE, 172, 396, 130, 24, SS_ID_ELEM_RESET_BTN));
     elem_group.push(framework::control(hwnd, instance, &button_class, "Delete St&yle", framework::PUSHBUTTON_STYLE, 310, 396, 110, 24, SS_ID_ELEM_DELETE_BTN));
     elem_group.push(framework::control(hwnd, instance, &button_class, "Element &Effects…", framework::PUSHBUTTON_STYLE, 430, 396, 130, 24, SS_ID_ELEM_EFFECTS_BTN));
@@ -467,22 +468,22 @@ fn create_speech_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     // buttons added on their own row so the four operations (New/
     // Rename/Save/Delete) are each unambiguous, rather than overloading
     // "Save" to mean three different things depending on what's typed.
-    framework::control(hwnd, instance, &static_class, "&Profile:", 0, 12, 466, 50, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Profi&le:", 0, 12, 466, 50, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
         66, 464, 220, 200, SS_ID_PROFILE_COMBO);
     framework::control(hwnd, instance, &static_class, "&Name:", 0, 296, 466, 44, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 344, 464, 324, 22, SS_ID_PROFILE_NAME_BOX);
 
-    framework::control(hwnd, instance, &button_class, "&New Profile", framework::PUSHBUTTON_STYLE, 12, 494, 108, 24, SS_ID_PROFILE_NEW_BTN);
-    framework::control(hwnd, instance, &button_class, "&Rename Profile", framework::PUSHBUTTON_STYLE, 124, 494, 130, 24, SS_ID_PROFILE_RENAME_BTN);
-    framework::control(hwnd, instance, &button_class, "&Save Profile", framework::PUSHBUTTON_STYLE, 258, 494, 108, 24, SS_ID_PROFILE_SAVE_BTN);
+    framework::control(hwnd, instance, &button_class, "Ne&w Profile", framework::PUSHBUTTON_STYLE, 12, 494, 108, 24, SS_ID_PROFILE_NEW_BTN);
+    framework::control(hwnd, instance, &button_class, "Rename Pr&ofile", framework::PUSHBUTTON_STYLE, 124, 494, 130, 24, SS_ID_PROFILE_RENAME_BTN);
+    framework::control(hwnd, instance, &button_class, "Save Prof&ile", framework::PUSHBUTTON_STYLE, 258, 494, 108, 24, SS_ID_PROFILE_SAVE_BTN);
     framework::control(hwnd, instance, &button_class, "&Delete Profile", framework::PUSHBUTTON_STYLE, 370, 494, 120, 24, SS_ID_PROFILE_DELETE_BTN);
-    framework::control(hwnd, instance, &button_class, "Voice &Effects…", framework::PUSHBUTTON_STYLE, 500, 494, 120, 24, SS_ID_PROFILE_EFFECTS_BTN);
+    framework::control(hwnd, instance, &button_class, "Voice effe&cts…", framework::PUSHBUTTON_STYLE, 500, 494, 120, 24, SS_ID_PROFILE_EFFECTS_BTN);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 500, 530, 100, 24, SS_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 590, 530, 90, 24, SS_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 608, 530, 90, 24, SS_ID_CLOSE_BTN);
 }
 
 fn populate_tab_strip(tab: HWND) {

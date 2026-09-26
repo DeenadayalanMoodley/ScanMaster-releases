@@ -970,6 +970,12 @@ pub(crate) fn reload_live_spell_check() {
     with_active_editor(|editor| editor.set_live_spell_check(enabled));
     LIVE_SPELL_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
     LIVE_SPELL_CHECKER.with(|c| *c.borrow_mut() = None); // language may have changed
+    // Build the spelling dictionary in the background now (it takes about
+    // half a minute), so Spelling and live spelling don't wait for it later.
+    if let Ok(paths) = app_paths_for_dialogs() {
+        let lang = db.get_setting("prefs.spell_lang").unwrap_or_else(|| "en".to_string());
+        spell_checker::preload(&lang, &spell_checker::SpellChecker::default_dictionary_root(&paths.home_directory));
+    }
     if enabled {
         schedule_live_spell_pass();
     } else {
@@ -1055,12 +1061,18 @@ fn run_live_spell_pass() {
             let lang = preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.spell_lang")).unwrap_or_else(|| "en".to_string());
             if let Ok(paths) = app_paths_for_dialogs() {
                 let root = spell_checker::SpellChecker::default_dictionary_root(&paths.home_directory);
-                *c.borrow_mut() = Some(spell_checker::SpellChecker::new(&lang, &root));
+                // Built in the background (about half a minute); until then
+                // this pass is skipped and a later one picks it up.
+                *c.borrow_mut() = spell_checker::SpellChecker::try_new(&lang, &root);
             }
         }
         c.borrow().as_ref().is_some_and(|sc| sc.available())
     });
     if !ready {
+        // Dictionary still loading in the background: try again shortly.
+        if LIVE_SPELL_CHECKER.with(|c| c.borrow().is_none()) {
+            schedule_live_spell_pass();
+        }
         return;
     }
     with_active_editor(|editor| {
@@ -2115,7 +2127,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(insert_menu, ID_INSERT_ENDNOTE, "E&ndnote");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HEADER_FOOTER, "Header &and Footer");
-        append_str(insert_menu, ID_INSERT_DATETIME, "&Date and Time…\tAlt+Shift+D");
+        append_str(insert_menu, ID_INSERT_DATETIME, "&Date and Time\tAlt+Shift+D");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_TOC, "Table of &Contents");
         append_sep(insert_menu);
@@ -2257,8 +2269,8 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(sapi_menu, ID_SPEECH_SAPI_VOLUME, "V&olume…");
         append_str(sapi_menu, ID_SPEECH_SAPI_PITCH, "&Pitch…");
         append_str(sapi_menu, ID_SPEECH_SAPI_SILENCE, "&Silence…");
-        append_str(sapi_menu, ID_SPEECH_SAPI_EMPHASIS, "&Emphasis…");
-        append_str(sapi_menu, ID_SPEECH_SAPI_SPELL, "Spell &Out…");
+        append_str(sapi_menu, ID_SPEECH_SAPI_EMPHASIS, "&Emphasis");
+        append_str(sapi_menu, ID_SPEECH_SAPI_SPELL, "Spell &Out");
         append_sep(sapi_menu);
         append_str(sapi_menu, ID_SPEECH_SAPI_RATE_ABS, "Rate (&Absolute)…");
         append_str(sapi_menu, ID_SPEECH_SAPI_PITCH_ABS, "Pitch (Absolu&te)…");
@@ -6328,6 +6340,9 @@ pub(crate) fn show_input_dialog(hwnd_owner: HWND, prompt: &str, title: &str, def
             290, 70, 80, 24,
             Some(hwnd_dlg), Some(HMENU(2 as *mut _)), Some(instance), None,
         ).expect("cancel");
+        // Fit the controls (the fixed size clipped the prompt and the box)
+        // and centre over the app.
+        dialogs::framework::place_dialog(hwnd_dlg);
     }
 
     // Modal message loop

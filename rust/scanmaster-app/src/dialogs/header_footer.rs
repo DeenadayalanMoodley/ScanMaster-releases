@@ -60,6 +60,7 @@ pub(crate) fn show_header_footer_dialog(hwnd_owner: HWND, header_text: &str, foo
     framework::set_control_text(get(hwnd, HF_ID_FOOTER_EDIT), footer_text);
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);

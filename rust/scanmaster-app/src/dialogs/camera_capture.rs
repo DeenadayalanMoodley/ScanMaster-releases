@@ -47,6 +47,7 @@ pub(crate) fn show_camera_capture_dialog(hwnd_owner: HWND) {
         .unwrap_or(false);
     set_checked(hwnd, CC_ID_OCR_CHECK, default_ocr);
     refresh_cameras(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -235,7 +236,15 @@ unsafe extern "system" fn wndproc(
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
                 CC_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
-                CC_ID_REFRESH_BTN => refresh_cameras(hwnd),
+                CC_ID_REFRESH_BTN => {
+                    refresh_cameras(hwnd);
+                    // Focus the refreshed list; if it's empty, say so.
+                    if CAMERAS.with(|c| c.borrow().is_empty()) {
+                        let _ = crate::show_message_box(hwnd, "No cameras found. Connect a camera and press Refresh.", "Camera Capture");
+                    } else {
+                        framework::focus_control(hwnd, CC_ID_CAMERA_COMBO);
+                    }
+                }
                 CC_ID_CAPTURE_BTN => do_capture(hwnd),
                 CC_ID_INSERT_BTN => do_insert(hwnd),
                 _ => {}
@@ -257,13 +266,7 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 fn set_checked(hwnd: HWND, id: i32, on: bool) {

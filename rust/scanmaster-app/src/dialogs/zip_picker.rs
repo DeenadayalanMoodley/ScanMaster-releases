@@ -63,6 +63,7 @@ pub(crate) fn show_zip_picker_dialog(hwnd_owner: HWND, zip_path: &std::path::Pat
     populate_list(hwnd, entries);
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);

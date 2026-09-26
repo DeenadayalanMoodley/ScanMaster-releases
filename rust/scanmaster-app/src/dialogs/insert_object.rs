@@ -72,6 +72,7 @@ pub(crate) fn show_insert_object_dialog(hwnd_owner: HWND) -> Option<InsertObject
     populate_specials(hwnd);
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);

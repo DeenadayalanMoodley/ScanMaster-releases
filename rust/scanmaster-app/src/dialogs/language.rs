@@ -87,6 +87,7 @@ pub(crate) fn show_language_dialog(hwnd_owner: HWND) {
     }
     set_text(hwnd, LG_ID_FILTER, "");
     populate_list(hwnd, "");
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -145,10 +146,12 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "&Filter:", 0, 12, 10, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 76, 8, 320, 22, LG_ID_FILTER);
 
+    // Label just before the list: a screen reader names the list from it.
+    framework::control(hwnd, instance, &static_class, "&Languages:", 0, 12, 38, 200, 18, 0);
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000 /* WS_VSCROLL */,
-        12, 38, 384, 280, LG_ID_LIST);
+        12, 58, 384, 260, LG_ID_LIST);
 
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 216, 326, 85, 26, LG_ID_OK_BTN);
     framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 311, 326, 85, 26, LG_ID_CLOSE_BTN);

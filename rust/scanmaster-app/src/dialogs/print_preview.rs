@@ -122,6 +122,7 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
 
     let hwnd = ensure_dialog();
     render_pages(hwnd, source_hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -184,7 +185,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "", 0x0001 /* SS_CENTER */, 12, 540, 440, 18, ID_PAGE_LABEL);
     framework::control(hwnd, instance, &static_class, "", 0, 12, 562, 440, 18, ID_STATUS);
 
-    framework::control(hwnd, instance, &button_class, "&Previous", framework::PUSHBUTTON_STYLE, 12, 590, 90, 26, ID_PREV_BTN);
+    framework::control(hwnd, instance, &button_class, "Pre&vious", framework::PUSHBUTTON_STYLE, 12, 590, 90, 26, ID_PREV_BTN);
     framework::control(hwnd, instance, &button_class, "&Next", framework::PUSHBUTTON_STYLE, 108, 590, 90, 26, ID_NEXT_BTN);
     framework::control(hwnd, instance, &button_class, "&Print...", framework::PUSHBUTTON_STYLE, 254, 590, 90, 26, ID_PRINT_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 362, 590, 90, 26, ID_CLOSE_BTN);
@@ -297,11 +298,5 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }

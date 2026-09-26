@@ -71,6 +71,7 @@ const BA_WM_STATUS_UPDATE: u32 = 0x8012;
 pub(crate) fn show_batch_audio_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -126,7 +127,7 @@ fn create_ba_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     let button_class = framework::to_wide("BUTTON");
     let listbox_class = framework::to_wide("LISTBOX");
 
-    framework::control(hwnd, instance, &static_class, "&Books to convert:", 0, 12, 10, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Boo&ks to convert:", 0, 12, 10, 200, 18, 0);
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 /* LBS_NOTIFY */ | 0x0008 /* LBS_MULTIPLESEL */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
@@ -135,7 +136,7 @@ fn create_ba_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     framework::control(hwnd, instance, &button_class, "&Add Files…", framework::PUSHBUTTON_STYLE, 12, 258, 100, 24, BA_ID_ADD_FILES_BTN);
     framework::control(hwnd, instance, &button_class, "Add &Folder…", framework::PUSHBUTTON_STYLE, 118, 258, 100, 24, BA_ID_ADD_FOLDER_BTN);
     framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 224, 258, 90, 24, BA_ID_REMOVE_BTN);
-    framework::control(hwnd, instance, &button_class, "Remove &All", framework::PUSHBUTTON_STYLE, 320, 258, 90, 24, BA_ID_REMOVE_ALL_BTN);
+    framework::control(hwnd, instance, &button_class, "Remove A&ll", framework::PUSHBUTTON_STYLE, 320, 258, 90, 24, BA_ID_REMOVE_ALL_BTN);
 
     framework::control(hwnd, instance, &static_class, "&Output folder:", 0, 12, 296, 100, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 12, 316, 440, 22, BA_ID_OUTPUT_BOX);
@@ -441,6 +442,7 @@ fn on_conversion_done(hwnd: HWND) {
     CANCEL_FLAG.with(|c| *c.borrow_mut() = None);
     set_enabled(hwnd, BA_ID_CONVERT_BTN, true);
     set_text(hwnd, BA_ID_STATUS, "Done. See the summary dialog for results.");
+    framework::focus_control(hwnd, BA_ID_CONVERT_BTN);
 }
 
 fn get_text(hwnd: HWND, id: i32) -> String {
@@ -464,13 +466,7 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 /// Multi-select "Add books" file picker. Correctly parses

@@ -155,6 +155,7 @@ pub(crate) fn show_audio_export_dialog(hwnd_owner: HWND) -> Option<AudioExportCh
     set_text(hwnd, AE_ID_PAGES_PER_FILE_BOX, "20");
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);
@@ -227,7 +228,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let combo_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */
         | windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL.0;
 
-    framework::control(hwnd, instance, &static_class, "Speech &Profile:", 0, 12, 12, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Speech prof&ile:", 0, 12, 12, 120, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 10, 260, 200, AE_ID_PROFILE_COMBO);
 
     framework::control(hwnd, instance, &static_class, "&Format:", 0, 12, 44, 100, 18, 0);
@@ -239,7 +240,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "&Heading level (for split by heading):", 0, 12, 108, 260, 18, 0);
     framework::control(hwnd, instance, &edit_class, "1", framework::EDIT_STYLE, 280, 106, 60, 22, AE_ID_HEADING_LEVEL_BOX);
 
-    framework::control(hwnd, instance, &static_class, "&Pages per file (for split by page count):", 0, 12, 136, 260, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Pa&ges per file (for split by page count):", 0, 12, 136, 260, 18, 0);
     framework::control(hwnd, instance, &edit_class, "20", framework::EDIT_STYLE, 280, 134, 60, 22, AE_ID_PAGES_PER_FILE_BOX);
 
     framework::control(hwnd, instance, &static_class, "&Engine:", 0, 12, 170, 100, 18, 0);
@@ -541,13 +542,7 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 fn is_checked(hwnd: HWND, id: i32) -> bool {

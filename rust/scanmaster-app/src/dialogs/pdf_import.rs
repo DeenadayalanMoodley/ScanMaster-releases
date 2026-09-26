@@ -117,6 +117,7 @@ pub(crate) fn show_pdf_import_dialog(hwnd_owner: HWND, path: PathBuf) {
     PDF_PATH.with(|c| *c.borrow_mut() = Some(path.clone()));
     let hwnd = ensure_dialog();
     populate_info(hwnd, &path);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -186,7 +187,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     // method combo's real default (set by `populate_info`, which needs the
     // actual PDF's content) is known - see that function's own call.
 
-    framework::control(hwnd, instance, &static_class, "&DPI:", 0, 240, 86, 40, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Resolution (DPI):", 0, 240, 86, 40, 18, 0);
     let dpi_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 280, 84, 80, 200, PDF_ID_DPI_COMBO);
     for dpi in DPIS {
         add_combo_item(dpi_combo, &dpi.to_string());

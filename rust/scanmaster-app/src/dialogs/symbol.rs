@@ -34,6 +34,7 @@ thread_local! {
 pub(crate) fn show_symbol_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -105,13 +106,15 @@ fn create_symbol_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     // ever painted. Also fixed two mislabeled LBS_NOTIFY occurrences
     // (real value 0x0001; 0x0080 is LBS_USETABSTOPS, 0x0002 is LBS_SORT -
     // neither wanted here, this list should stay in Unicode order).
+    // Label just before the list: a screen reader names the list from it.
+    framework::control(hwnd, instance, &static_class, "&Symbols:", 0, 12, 36, 200, 18, 0);
     let symbol_list = framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0
             | 0x0001 /* LBS_NOTIFY */
             | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0
             | 0x200000 /* WS_VSCROLL */
             | 0x0200 /* LBS_MULTICOLUMN */,
-        12, 34, 476, 340, SYM_ID_SYMBOL_LIST);
+        12, 56, 476, 318, SYM_ID_SYMBOL_LIST);
     populate_symbols(symbol_list, 0);
 
     // Char info

@@ -41,6 +41,7 @@ thread_local! {
 pub(crate) fn show_paragraph_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -104,9 +105,9 @@ fn create_paragraph_controls(hwnd: HWND, instance: windows::Win32::Foundation::H
 
     // Indent group
     framework::control(hwnd, instance, &button_class, "Indentation (twips)", 0x0007, 12, 100, 336, 100, 0);
-    framework::control(hwnd, instance, &static_class, "&Left:", 0, 24, 122, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "L&eft:", 0, 24, 122, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 90, 120, 80, 22, PARA_ID_LEFT);
-    framework::control(hwnd, instance, &static_class, "&Right:", 0, 180, 122, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Ri&ght:", 0, 180, 122, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 246, 120, 80, 22, PARA_ID_RIGHT);
     framework::control(hwnd, instance, &static_class, "&First line:", 0, 24, 152, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 90, 150, 80, 22, PARA_ID_FIRST);
@@ -115,9 +116,9 @@ fn create_paragraph_controls(hwnd: HWND, instance: windows::Win32::Foundation::H
     framework::control(hwnd, instance, &button_class, "Spacing (twips)", 0x0007, 12, 210, 336, 100, 0);
     framework::control(hwnd, instance, &static_class, "&Before:", 0, 24, 232, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 90, 230, 80, 22, PARA_ID_BEFORE);
-    framework::control(hwnd, instance, &static_class, "A&fter:", 0, 180, 232, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Af&ter:", 0, 180, 232, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 246, 230, 80, 22, PARA_ID_AFTER);
-    framework::control(hwnd, instance, &static_class, "&Line spacing:", 0, 24, 262, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Line &spacing:", 0, 24, 262, 80, 18, 0);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, 110, 260, 80, 22, PARA_ID_LINE);
 
     // OK + Cancel

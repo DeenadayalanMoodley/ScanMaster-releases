@@ -39,6 +39,7 @@ pub(crate) fn show_release_notes_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     load_changelog(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -107,26 +108,14 @@ fn create_rn_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 }
 
 fn load_changelog(hwnd: HWND) {
-    // Find the CHANGELOG.md — try the help directory first (the C# version
-    // uses `ChangelogFetcher.GetBestAvailable`), then the app root.
-    let candidates = [
-        PathBuf::from("help").join("CHANGELOG.md"),
-        PathBuf::from("CHANGELOG.md"),
-        PathBuf::from("../CHANGELOG.md"),
-        PathBuf::from("../../CHANGELOG.md"),
-    ];
-
-    for path in &candidates {
-        if let Ok(md) = std::fs::read_to_string(path) {
-            set_text(hwnd, RN_ID_NOTES_BOX, &md);
-            let label = format!("Bundled ({})", path.display());
-            set_text(hwnd, RN_ID_SOURCE_LABEL, &label);
-            return;
-        }
-    }
-
-    set_text(hwnd, RN_ID_SOURCE_LABEL, "CHANGELOG.md not found.");
-    set_text(hwnd, RN_ID_NOTES_BOX, "The bundled CHANGELOG.md could not be located. Click \"Refresh from GitHub\" to download the latest copy.");
+    // Built into the program: it used to be looked for relative to the
+    // current folder ("help/CHANGELOG.md", "../CHANGELOG.md"...), which is
+    // never the app's folder, so the dialog only ever said it couldn't be
+    // found.
+    const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
+    // An edit box needs CR LF to break lines.
+    set_text(hwnd, RN_ID_NOTES_BOX, &CHANGELOG.replace("\r\n", "\n").replace('\n', "\r\n"));
+    set_text(hwnd, RN_ID_SOURCE_LABEL, "Release notes for this version.");
 }
 
 unsafe extern "system" fn rn_wndproc(
@@ -149,14 +138,18 @@ unsafe extern "system" fn rn_wndproc(
                     let user_agent = "ScanMaster-Rust";
                     if let Some(_path) = crate::changelog_fetcher::fetch(&cache_dir, user_agent) {
                         if let Ok(md) = std::fs::read_to_string(&_path) {
-                            set_text(hwnd, RN_ID_NOTES_BOX, &md);
+                            // An edit box needs CR LF to break lines.
+                            set_text(hwnd, RN_ID_NOTES_BOX, &md.replace("\r\n", "\n").replace('\n', "\r\n"));
                             set_text(hwnd, RN_ID_SOURCE_LABEL, "Latest fetched from GitHub.");
                         } else {
                             load_changelog(hwnd);
                         }
+                        framework::focus_control(hwnd, RN_ID_NOTES_BOX);
                     } else {
                         set_text(hwnd, RN_ID_SOURCE_LABEL, "Could not reach GitHub — showing bundled copy.");
                         load_changelog(hwnd);
+                        framework::focus_control(hwnd, RN_ID_NOTES_BOX);
+                        let _ = crate::show_message_box(hwnd, "Could not reach GitHub, so the release notes that came with this version are shown.", "Release Notes");
                     }
                 }
                 _ => {}

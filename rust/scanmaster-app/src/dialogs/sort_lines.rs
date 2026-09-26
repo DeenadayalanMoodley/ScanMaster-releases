@@ -41,6 +41,7 @@ pub(crate) fn show_sort_lines_dialog(hwnd_owner: HWND) {
     set_checked(hwnd, SL_ID_ASC, true);
     set_checked(hwnd, SL_ID_DESC, false);
     set_checked(hwnd, SL_ID_CASE_CHECK, false);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }

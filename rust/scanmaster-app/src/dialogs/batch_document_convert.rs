@@ -104,6 +104,7 @@ pub(crate) fn show_batch_document_convert_dialog(hwnd_owner: HWND) {
     set_text(hwnd, ID_STATUS, "Add documents, choose an output folder and format, then Convert.");
     set_enabled(hwnd, ID_CONVERT_BTN, false);
 
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -169,7 +170,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     framework::control(hwnd, instance, &button_class, "&Add Files...", framework::PUSHBUTTON_STYLE, 522, 30, 106, 24, ID_ADD_FILES_BTN);
     framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 522, 60, 106, 24, ID_REMOVE_BTN);
-    framework::control(hwnd, instance, &button_class, "Remove &All", framework::PUSHBUTTON_STYLE, 522, 90, 106, 24, ID_REMOVE_ALL_BTN);
+    framework::control(hwnd, instance, &button_class, "Remove A&ll", framework::PUSHBUTTON_STYLE, 522, 90, 106, 24, ID_REMOVE_ALL_BTN);
 
     // Output folder
     framework::control(hwnd, instance, &static_class, "Output &folder:", 0, 12, 300, 100, 18, 0);
@@ -435,8 +436,11 @@ fn on_batch_done(hwnd: HWND) {
     set_enabled(hwnd, ID_ADD_FILES_BTN, true);
     set_enabled(hwnd, ID_REMOVE_BTN, true);
     set_enabled(hwnd, ID_REMOVE_ALL_BTN, true);
+    framework::focus_control(hwnd, ID_CONVERT_BTN);
     if let Some(summary) = PENDING_DONE.lock().unwrap().take() {
         set_text(hwnd, ID_STATUS, &summary);
+        // The status line isn't read out when it changes.
+        let _ = crate::show_message_box(hwnd, &summary, "Batch Document Convert");
     }
 }
 
@@ -507,11 +511,5 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }

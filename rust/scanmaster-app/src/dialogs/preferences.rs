@@ -224,9 +224,9 @@ const PAGE_IDS: &[&[i32]] = &[
       4739, PREF_ID_SPEECH_VOLUME, 4907, PREF_ID_SPEECH_OUTPUT, PREF_ID_SPEECH_READ_ON_MOVE,
       4901, PREF_ID_SPEECH_PAUSE_SENTENCE, 4902, 4903, PREF_ID_SPEECH_PAUSE_PARAGRAPH, 4904,
       4900,
-      PREF_ID_SPEECH_HL_WORD, PREF_ID_SPEECH_HL_WORD_COLOUR,
-      PREF_ID_SPEECH_HL_SENTENCE, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
-      PREF_ID_SPEECH_HL_PARAGRAPH, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
+      PREF_ID_SPEECH_HL_WORD, 4910, PREF_ID_SPEECH_HL_WORD_COLOUR,
+      PREF_ID_SPEECH_HL_SENTENCE, 4911, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
+      PREF_ID_SPEECH_HL_PARAGRAPH, 4912, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
       PREF_ID_SPEECH_TRACK_INSERTION],
     // Effect Presets
     super::effect_presets_page::PAGE_IDS,
@@ -237,7 +237,7 @@ const PAGE_IDS: &[&[i32]] = &[
     // AI
     &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, PREF_ID_AI_API_KEY, 4750, PREF_ID_AI_MODEL,
       PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
-      4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, PREF_ID_AI_PROMPT_TEXT],
+      4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT],
     // Advanced
     &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL],
 ];
@@ -338,6 +338,7 @@ pub(crate) fn show_preferences_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     load_all_settings(hwnd);
     show_page(hwnd, 0);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -424,9 +425,11 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     // just never told the dialog anything had changed, so `show_page`
     // simply never ran and the General page stayed on screen regardless
     // of what was actually selected.
+    // Label first: a screen reader names the list from the text before it.
+    framework::control(hwnd, instance, &static_class, "Categories:", 0, 12, 8, 160, 18, 4300);
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
-        12, 12, 160, 500, PREF_ID_CATEGORY_LIST);
+        12, 28, 160, 484, PREF_ID_CATEGORY_LIST);
     populate_categories(hwnd);
 
     // ── General page ──
@@ -451,8 +454,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "&Icons", radio_style, x+12, y+120, 60, 20, PREF_ID_TB_ICONS);
     framework::control(hwnd, instance, &button_class, "&Text", radio_style, x+80, y+120, 60, 20, PREF_ID_TB_TEXT);
     framework::control(hwnd, instance, &button_class, "&Both", radio_style, x+148, y+120, 60, 20, PREF_ID_TB_BOTH);
-    framework::control(hwnd, instance, &button_class, "Show &status bar", framework::CHECKBOX_STYLE, x, y+180, 120, 20, PREF_ID_SHOW_STATUSBAR);
-    framework::control(hwnd, instance, &button_class, "Show page image &sidebar", framework::CHECKBOX_STYLE, x, y+204, 220, 20, PREF_ID_SHOW_SIDEBAR);
+    framework::control(hwnd, instance, &button_class, "Show st&atus bar", framework::CHECKBOX_STYLE, x, y+180, 120, 20, PREF_ID_SHOW_STATUSBAR);
+    framework::control(hwnd, instance, &button_class, "Show page ima&ge sidebar", framework::CHECKBOX_STYLE, x, y+204, 220, 20, PREF_ID_SHOW_SIDEBAR);
 
     // ── Languages page ──
     let y = 24i32;
@@ -493,7 +496,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     // same hardcoded 10-code list regardless of engine, see
     // `language_packs::installed_codes_for_engine`'s own doc comment.
     framework::control(hwnd, instance, &combobox_class, "", combo_style, x+90, y+58, 150, 200, PREF_ID_OCR_LANG_COMBO);
-    framework::control(hwnd, instance, &button_class, "Manage &Language Packs...", framework::PUSHBUTTON_STYLE, x, y+96, 200, 24, PREF_ID_MANAGE_LANGUAGE_PACKS);
+    framework::control(hwnd, instance, &button_class, "Manage language &packs...", framework::PUSHBUTTON_STYLE, x, y+96, 200, 24, PREF_ID_MANAGE_LANGUAGE_PACKS);
 
     // ── Cloud OCR page ──
     let y = 24i32;
@@ -534,7 +537,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "&Insert:", 0, x+180, y+120, 50, 18, 4729);
     let scan_ins = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+230, y+118, 100, 200, PREF_ID_SCAN_INSERT);
     populate_combo(scan_ins, &["After", "Before", "Begin", "End"]);
-    framework::control(hwnd, instance, &static_class, "&Destination:", 0, x, y+150, 70, 18, 4730);
+    framework::control(hwnd, instance, &static_class, "Des&tination:", 0, x, y+150, 70, 18, 4730);
     let scan_dest = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+80, y+148, 100, 200, PREF_ID_SCAN_DEST);
     populate_combo(scan_dest, &["Current doc", "New doc"]);
     framework::control(hwnd, instance, &static_class, "OCR engine:", 0, x+190, y+150, 70, 18, 4731);
@@ -544,8 +547,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     // Real content installed by `load_all_settings`/`repopulate_ocr_lang_combo`.
     framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+178, 60, 200, PREF_ID_SCAN_OCR_LANG);
     framework::control(hwnd, instance, &button_class, "&Background scan", framework::CHECKBOX_STYLE, x, y+210, 120, 20, PREF_ID_SCAN_BACKGROUND);
-    framework::control(hwnd, instance, &button_class, "Show &preview", framework::CHECKBOX_STYLE, x+130, y+210, 100, 20, PREF_ID_SCAN_PREVIEW);
-    framework::control(hwnd, instance, &static_class, "Max A&DF pages:", 0, x, y+240, 80, 18, 4733);
+    framework::control(hwnd, instance, &button_class, "Show pre&view", framework::CHECKBOX_STYLE, x+130, y+210, 100, 20, PREF_ID_SCAN_PREVIEW);
+    framework::control(hwnd, instance, &static_class, "Max ADF pa&ges:", 0, x, y+240, 80, 18, 4733);
     framework::control(hwnd, instance, &edit_class, "50", framework::EDIT_STYLE, x+90, y+238, 40, 22, PREF_ID_SCAN_MAX_ADF);
 
     // ── Speech page ──
@@ -562,13 +565,13 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002, x+70, y+88, 250, 200, PREF_ID_SPEECH_VOICE);
     framework::control(hwnd, instance, &static_class, "&Rate (-10 to +10):", 0, x, y+120, 100, 18, 4738);
     framework::control(hwnd, instance, &edit_class, "0", framework::EDIT_STYLE, x+110, y+118, 40, 22, PREF_ID_SPEECH_RATE);
-    framework::control(hwnd, instance, &static_class, "&Volume (0-100):", 0, x, y+150, 100, 18, 4739);
+    framework::control(hwnd, instance, &static_class, "V&olume (0-100):", 0, x, y+150, 100, 18, 4739);
     framework::control(hwnd, instance, &edit_class, "100", framework::EDIT_STYLE, x+110, y+148, 40, 22, PREF_ID_SPEECH_VOLUME);
     // Where speech plays (stored in the active speech profile, so Speech
     // Settings shows the same choice).
     framework::control(hwnd, instance, &static_class, "Output &device:", 0, x+170, y+150, 85, 18, 4907);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, x+260, y+148, 230, 200, PREF_ID_SPEECH_OUTPUT);
-    framework::control(hwnd, instance, &button_class, "&Read on caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
+    framework::control(hwnd, instance, &button_class, "Read on &caret move", framework::CHECKBOX_STYLE, x, y+180, 150, 20, PREF_ID_SPEECH_READ_ON_MOVE);
 
     // Real gap closed here - see `PREF_ID_SPEECH_PAUSE_SENTENCE`'s own
     // doc comment. Actually wired into playback (`speech_manager::
@@ -584,11 +587,14 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     // gap: this whole group was previously absent from the Rust page).
     framework::control(hwnd, instance, &static_class, "Highlighting", 0, x, y+270, 200, 18, 4900);
     framework::control(hwnd, instance, &button_class, "Highlight &word", framework::CHECKBOX_STYLE, x, y+296, 130, 20, PREF_ID_SPEECH_HL_WORD);
-    framework::control(hwnd, instance, &edit_class, "#FFFF00", framework::EDIT_STYLE, x+140, y+294, 70, 22, PREF_ID_SPEECH_HL_WORD_COLOUR);
-    framework::control(hwnd, instance, &button_class, "Highlight &sentence", framework::CHECKBOX_STYLE, x, y+320, 130, 20, PREF_ID_SPEECH_HL_SENTENCE);
-    framework::control(hwnd, instance, &edit_class, "#FFF0A0", framework::EDIT_STYLE, x+140, y+318, 70, 22, PREF_ID_SPEECH_HL_SENTENCE_COLOUR);
+    framework::control(hwnd, instance, &static_class, "Word colour:", 0, x+140, y+296, 100, 18, 4910);
+    framework::control(hwnd, instance, &edit_class, "#FFFF00", framework::EDIT_STYLE, x+245, y+294, 70, 22, PREF_ID_SPEECH_HL_WORD_COLOUR);
+    framework::control(hwnd, instance, &button_class, "Highlight sente&nce", framework::CHECKBOX_STYLE, x, y+320, 130, 20, PREF_ID_SPEECH_HL_SENTENCE);
+    framework::control(hwnd, instance, &static_class, "Sentence colour:", 0, x+140, y+320, 100, 18, 4911);
+    framework::control(hwnd, instance, &edit_class, "#FFF0A0", framework::EDIT_STYLE, x+245, y+318, 70, 22, PREF_ID_SPEECH_HL_SENTENCE_COLOUR);
     framework::control(hwnd, instance, &button_class, "Highlight &paragraph", framework::CHECKBOX_STYLE, x, y+344, 130, 20, PREF_ID_SPEECH_HL_PARAGRAPH);
-    framework::control(hwnd, instance, &edit_class, "#E8F4FF", framework::EDIT_STYLE, x+140, y+342, 70, 22, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR);
+    framework::control(hwnd, instance, &static_class, "Paragraph colour:", 0, x+140, y+344, 100, 18, 4912);
+    framework::control(hwnd, instance, &edit_class, "#E8F4FF", framework::EDIT_STYLE, x+245, y+342, 70, 22, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR);
     framework::control(hwnd, instance, &button_class, "&Track insertion pointer with speech", framework::CHECKBOX_STYLE, x, y+368, 260, 20, PREF_ID_SPEECH_TRACK_INSERTION);
 
     // ── Effect Presets page ──
@@ -606,7 +612,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "Autocorrect", 0, x, y, 200, 18, 4746);
     framework::control(hwnd, instance, &button_class, "&Enable autocorrect", framework::CHECKBOX_STYLE, x, y+30, 150, 20, PREF_ID_AC_ENABLED);
     framework::control(hwnd, instance, &button_class, "Correct on &space", framework::CHECKBOX_STYLE, x, y+54, 150, 20, PREF_ID_AC_ON_SPACE);
-    framework::control(hwnd, instance, &button_class, "Capitalize &sentences", framework::CHECKBOX_STYLE, x, y+78, 150, 20, PREF_ID_AC_SENTENCE_CASE);
+    framework::control(hwnd, instance, &button_class, "Capitalize se&ntences", framework::CHECKBOX_STYLE, x, y+78, 150, 20, PREF_ID_AC_SENTENCE_CASE);
 
     // ── AI page ──
     let y = 24i32;
@@ -622,8 +628,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &button_class, "&Refresh models", framework::PUSHBUTTON_STYLE, x+280, y+118, 100, 22, PREF_ID_AI_REFRESH);
     framework::control(hwnd, instance, &static_class, "Ollama &host:", 0, x, y+150, 70, 18, 4751);
     framework::control(hwnd, instance, &edit_class, "http://localhost:11434", framework::EDIT_STYLE, x+80, y+148, 200, 22, PREF_ID_AI_OLLAMA_HOST);
-    framework::control(hwnd, instance, &button_class, "&Proofread OCR by default", framework::CHECKBOX_STYLE, x, y+180, 180, 20, PREF_ID_AI_PROOFREAD);
-    framework::control(hwnd, instance, &button_class, "&Preserve layout by default", framework::CHECKBOX_STYLE, x, y+204, 180, 20, PREF_ID_AI_LAYOUT);
+    framework::control(hwnd, instance, &button_class, "Proofread &OCR by default", framework::CHECKBOX_STYLE, x, y+180, 180, 20, PREF_ID_AI_PROOFREAD);
+    framework::control(hwnd, instance, &button_class, "Preserve &layout by default", framework::CHECKBOX_STYLE, x, y+204, 180, 20, PREF_ID_AI_LAYOUT);
     framework::control(hwnd, instance, &button_class, "&Describe images by default", framework::CHECKBOX_STYLE, x, y+228, 180, 20, PREF_ID_AI_DESCRIBE);
     // The instructions sent to the AI for each job (were only changeable
     // by editing the settings database).
@@ -631,7 +637,8 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let prompt_kind = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+100, y+258, 150, 200, PREF_ID_AI_PROMPT_KIND);
     populate_combo(prompt_kind, &ai_prompts().map(|p| p.0));
     framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+258, 110, 22, PREF_ID_AI_PROMPT_RESET);
-    framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+288, 440, 130, PREF_ID_AI_PROMPT_TEXT);
+    framework::control(hwnd, instance, &static_class, "Prompt te&xt:", 0, x, y+288, 200, 18, 4913);
+    framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+308, 440, 110, PREF_ID_AI_PROMPT_TEXT);
 
     // ── Advanced page ──
     let y = 24i32;
@@ -1086,11 +1093,7 @@ unsafe extern "system" fn preferences_wndproc(
                     if crate::ai_providers::get(&provider_key).is_some() {
                         AI_REFRESH_RUNNING.with(|c| c.set(true));
                         AI_REFRESH_TYPED_MODEL.with(|c| *c.borrow_mut() = model.clone());
-                        unsafe {
-                            if let Ok(btn) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PREF_ID_AI_REFRESH) {
-                                let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, false);
-                            }
-                        }
+                        set_enabled(hwnd, PREF_ID_AI_REFRESH, false);
                         set_text(hwnd, PREF_ID_AI_MODEL, "Loading models…");
                         let hwnd_raw = hwnd.0 as usize;
                         let cfg = scanmaster_core::ai::AiProviderConfig { api_key: if api_key.is_empty() { None } else { Some(api_key) }, base_url, model };
@@ -1120,6 +1123,7 @@ unsafe extern "system" fn preferences_wndproc(
         PREF_WM_MISTRAL_MODELS_LOADED => {
             MISTRAL_REFRESH_RUNNING.with(|c| c.set(false));
             set_enabled(hwnd, PREF_ID_MISTRAL_REFRESH, true);
+            framework::focus_control(hwnd, PREF_ID_MISTRAL_MODEL);
             match PENDING_MISTRAL_MODELS.lock().unwrap().take() {
                 Some(Ok(models)) => {
                     let current = crate::ocr_cloud::normalize_mistral_ocr_model(&get_text(hwnd, PREF_ID_MISTRAL_MODEL));
@@ -1145,11 +1149,10 @@ unsafe extern "system" fn preferences_wndproc(
         }
         PREF_WM_AI_MODELS_LOADED => {
             AI_REFRESH_RUNNING.with(|c| c.set(false));
-            unsafe {
-                if let Ok(btn) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PREF_ID_AI_REFRESH) {
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, true);
-                }
-            }
+            set_enabled(hwnd, PREF_ID_AI_REFRESH, true);
+            // Focus goes to the model list (the result), before the message
+            // box, which gives focus back to whatever had it when it opened.
+            framework::focus_control(hwnd, PREF_ID_AI_MODEL);
             let model = AI_REFRESH_TYPED_MODEL.with(|c| c.borrow().clone());
             match PENDING_AI_MODELS.lock().unwrap().take() {
                 Some(Ok(models)) => {
@@ -1336,11 +1339,7 @@ fn set_combo_sel_by_code(hwnd: HWND, id: i32, code: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), id) {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 /// Populates and selects the Keyboard page's Profile combo - mirrors

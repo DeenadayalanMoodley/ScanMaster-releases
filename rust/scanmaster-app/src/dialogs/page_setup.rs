@@ -181,6 +181,7 @@ pub(crate) fn show_page_setup_dialog(hwnd_owner: HWND, current: PageSetupResult)
     create_controls(hwnd, instance, &current);
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = EnableWindow(hwnd_owner, false);
     }
@@ -259,8 +260,8 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE, 
         let _ = SendMessageW(units_combo, CB_SETCURSEL, Some(WPARAM(current.unit.index())), Some(LPARAM(0)));
     }
 
-    framework::control(hwnd, instance, &button_class, "&Portrait", framework::RADIO_STYLE, 12, 70, 90, 20, ID_PORTRAIT_RADIO);
-    framework::control(hwnd, instance, &button_class, "&Landscape", framework::RADIO_STYLE, 110, 70, 90, 20, ID_LANDSCAPE_RADIO);
+    framework::control(hwnd, instance, &button_class, "P&ortrait", framework::RADIO_STYLE, 12, 70, 90, 20, ID_PORTRAIT_RADIO);
+    framework::control(hwnd, instance, &button_class, "Lan&dscape", framework::RADIO_STYLE, 110, 70, 90, 20, ID_LANDSCAPE_RADIO);
     framework::set_checked(unsafe { GetDlgItem(Some(hwnd), if current.landscape { ID_LANDSCAPE_RADIO } else { ID_PORTRAIT_RADIO }).unwrap() }, true);
 
     framework::control(hwnd, instance, &static_class, &margins_label(current.unit), 0, 12, 102, 200, 18, ID_MARGINS_LABEL);

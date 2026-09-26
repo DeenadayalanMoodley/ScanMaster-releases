@@ -71,6 +71,7 @@ pub(crate) fn show_ocr_language_manager_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     set_text(hwnd, OL_ID_PATH_LABEL, &tessdata_dir().display().to_string());
     refresh_languages(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -331,11 +332,5 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }

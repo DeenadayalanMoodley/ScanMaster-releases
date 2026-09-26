@@ -64,6 +64,7 @@ pub(crate) fn show_help_dialog(hwnd_owner: HWND) {
     load_all_topics();
     set_text(hwnd, HELP_ID_SEARCH_BOX, "");
     populate_tree(hwnd, None);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }

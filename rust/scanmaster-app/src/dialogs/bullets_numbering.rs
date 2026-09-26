@@ -45,6 +45,7 @@ pub(crate) fn show_bullets_numbering_dialog(hwnd_owner: HWND) {
     set_checked(hwnd, BN_ID_NONE, true);
     set_checked(hwnd, BN_ID_DISC, true);
     set_checked(hwnd, BN_ID_ARABIC, true);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -111,21 +112,21 @@ fn create_bn_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
 
     // List type group
     framework::control(hwnd, instance, &button_class, "List type", framework::GROUPBOX_STYLE, 12, 10, 300, 100, 0);
-    framework::control(hwnd, instance, &button_class, "_None (remove list)", radio_style, 24, 30, 200, 20, BN_ID_NONE);
-    framework::control(hwnd, instance, &button_class, "_Bullet list", radio_style, 24, 54, 200, 20, BN_ID_BULLET);
-    framework::control(hwnd, instance, &button_class, "Nu_mbered list", radio_style, 24, 78, 200, 20, BN_ID_ORDERED);
+    framework::control(hwnd, instance, &button_class, "&None (remove list)", radio_style, 24, 30, 200, 20, BN_ID_NONE);
+    framework::control(hwnd, instance, &button_class, "&Bullet list", radio_style, 24, 54, 200, 20, BN_ID_BULLET);
+    framework::control(hwnd, instance, &button_class, "Nu&mbered list", radio_style, 24, 78, 200, 20, BN_ID_ORDERED);
 
     // Bullet style group
     framework::control(hwnd, instance, &button_class, "Bullet style", framework::GROUPBOX_STYLE, 12, 120, 300, 50, 0);
-    framework::control(hwnd, instance, &button_class, "\u{25CF} _Disc", radio_style, 24, 138, 80, 20, BN_ID_DISC);
-    framework::control(hwnd, instance, &button_class, "\u{25CB} Ci_rcle", radio_style, 110, 138, 80, 20, BN_ID_CIRCLE);
-    framework::control(hwnd, instance, &button_class, "\u{25A0} _Square", radio_style, 196, 138, 80, 20, BN_ID_SQUARE);
+    framework::control(hwnd, instance, &button_class, "\u{25CF} &Disc", radio_style, 24, 138, 80, 20, BN_ID_DISC);
+    framework::control(hwnd, instance, &button_class, "\u{25CB} Ci&rcle", radio_style, 110, 138, 80, 20, BN_ID_CIRCLE);
+    framework::control(hwnd, instance, &button_class, "\u{25A0} &Square", radio_style, 196, 138, 80, 20, BN_ID_SQUARE);
 
     // Number style group
     framework::control(hwnd, instance, &button_class, "Number style", framework::GROUPBOX_STYLE, 12, 178, 300, 50, 0);
-    framework::control(hwnd, instance, &button_class, "_Arabic (1, 2, 3)", radio_style, 24, 196, 120, 20, BN_ID_ARABIC);
-    framework::control(hwnd, instance, &button_class, "_Lowercase (a, b, c)", radio_style, 150, 196, 150, 20, BN_ID_LC_LETTER);
-    framework::control(hwnd, instance, &button_class, "_Uppercase (A, B, C)", radio_style, 24, 216, 150, 20, BN_ID_UC_LETTER);
+    framework::control(hwnd, instance, &button_class, "&Arabic (1, 2, 3)", radio_style, 24, 196, 120, 20, BN_ID_ARABIC);
+    framework::control(hwnd, instance, &button_class, "&Lowercase (a, b, c)", radio_style, 150, 196, 150, 20, BN_ID_LC_LETTER);
+    framework::control(hwnd, instance, &button_class, "&Uppercase (A, B, C)", radio_style, 24, 216, 150, 20, BN_ID_UC_LETTER);
 
     // OK + Cancel
     framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 160, 236, 70, 24, BN_ID_OK_BTN);

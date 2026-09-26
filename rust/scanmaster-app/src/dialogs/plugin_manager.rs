@@ -92,6 +92,7 @@ pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     populate_addons(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -300,6 +301,7 @@ fn do_install(hwnd: HWND) {
     if sel < 0 { return; }
     let catalog = scanmaster_core::addon_catalog::all();
     let Some(addon) = catalog.get(sel as usize).cloned() else { return };
+    LAST_SELECTED.with(|c| c.set(sel));
 
     let app_base = addon_app_base();
     let user_agent = "ScanMaster-Rust";
@@ -358,6 +360,33 @@ fn on_finished(hwnd: HWND, outcome: InstallOutcome) {
             set_progress_pos(hwnd, 0);
         }
     }
+    report_and_refocus(hwnd);
+}
+
+/// After an install or remove: back to the add-on list (same add-on
+/// selected) and the outcome said aloud (the detail text isn't read out
+/// when it changes).
+fn report_and_refocus(hwnd: HWND) {
+    let outcome = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PM_ID_DETAIL).map(framework::get_control_text).unwrap_or_default()
+    };
+    let sel = LAST_SELECTED.with(Cell::get);
+    unsafe {
+        if let Ok(list) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PM_ID_ADDON_LIST) {
+            if sel >= 0 && windows::Win32::UI::WindowsAndMessaging::SendMessageW(list, 0x0188 /* LB_GETCURSEL */, None, None).0 < 0 {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(list, 0x0186 /* LB_SETCURSEL */, Some(WPARAM(sel as usize)), None);
+            }
+        }
+    }
+    framework::focus_control(hwnd, PM_ID_ADDON_LIST);
+    if !outcome.is_empty() {
+        let _ = crate::show_message_box(hwnd, &outcome, "Plugin Manager");
+    }
+}
+
+thread_local! {
+    /// The add-on list row an install/remove was started from.
+    static LAST_SELECTED: Cell<i32> = const { Cell::new(-1) };
 }
 
 /// Remove the selected addon.
@@ -369,6 +398,7 @@ fn do_remove(hwnd: HWND) {
     let Some(addon) = catalog.get(sel as usize) else { return };
 
     let app_base = addon_app_base();
+    LAST_SELECTED.with(|c| c.set(sel));
     let result = crate::addon_manager::remove(&app_base, addon);
     match result {
         Ok(()) => {
@@ -379,6 +409,7 @@ fn do_remove(hwnd: HWND) {
             set_text(hwnd, PM_ID_DETAIL, &format!("Remove failed: {e}"));
         }
     }
+    report_and_refocus(hwnd);
 }
 
 fn get_list_sel(hwnd: HWND, id: i32) -> i32 {
@@ -422,11 +453,5 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }

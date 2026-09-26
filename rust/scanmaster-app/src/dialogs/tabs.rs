@@ -42,6 +42,7 @@ pub(crate) fn show_tabs_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     refresh_list(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -98,10 +99,10 @@ fn create_tabs_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     let listbox_class = framework::to_wide("LISTBOX");
 
     // Tab stop position
-    framework::control(hwnd, instance, &static_class, "Tab stop _position (inches):", 0, 12, 10, 200, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Tab stop &position (inches):", 0, 12, 10, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 12, 30, 240, 22, TAB_ID_POS_BOX);
     framework::control(hwnd, instance, &button_class, "&Set", framework::PUSHBUTTON_STYLE, 260, 30, 60, 22, TAB_ID_SET_BTN);
-    framework::control(hwnd, instance, &button_class, "C&lear", framework::PUSHBUTTON_STYLE, 326, 30, 60, 22, TAB_ID_CLEAR_BTN);
+    framework::control(hwnd, instance, &button_class, "Cl&ear", framework::PUSHBUTTON_STYLE, 326, 30, 60, 22, TAB_ID_CLEAR_BTN);
 
     // Alignment group
     framework::control(hwnd, instance, &button_class, "Alignment", framework::GROUPBOX_STYLE, 12, 60, 374, 50, 0);

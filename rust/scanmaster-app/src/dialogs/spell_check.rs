@@ -128,6 +128,10 @@ struct SpellCheckState {
     /// surfaced miss; `None` between dialog open and the first miss.
     search_from: i32,
     current_match: Option<(i32, i32)>,
+    /// Where the check started (the cursor); after reaching the end it
+    /// continues from the top up to here, as in Word.
+    started_at: i32,
+    wrapped: bool,
 }
 
 thread_local! {
@@ -136,6 +140,43 @@ thread_local! {
     static STATE: RefCell<Option<SpellCheckState>> = const { RefCell::new(None) };
 
     static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
+    /// A language chosen while its dictionary was still loading.
+    static PENDING_LANG: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Timer that retries while a dictionary loads in the background.
+const DICTIONARY_TIMER: usize = 0x5350;
+
+/// Dictionary timer tick: carry on once the dictionary is ready.
+fn on_dictionary_timer(hwnd: HWND) {
+    let pending_lang = PENDING_LANG.with(|c| c.borrow().clone());
+    let paths = crate::app_paths_for_dialogs().ok();
+    let dict_root = paths.as_ref().map(|p| SpellChecker::default_dictionary_root(&p.home_directory)).unwrap_or_else(|| PathBuf::from("tools").join("dictionaries"));
+    let lang = pending_lang.clone().or_else(|| crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.spell_lang"))).unwrap_or_else(|| DEFAULT_SPELL_LANG.to_string());
+    if SpellChecker::try_new(&lang, &dict_root).is_none() && STATE.with(|c| c.borrow().is_none()) {
+        // Still loading - unless the chosen language has no dictionary at all
+        // (then initialise_session falls back to an installed one).
+        let installed = enumerate_languages(&dict_root).iter().any(|c| c.tag == lang);
+        if installed {
+            return;
+        }
+    }
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), DICTIONARY_TIMER);
+    }
+    if let Some(tag) = pending_lang {
+        PENDING_LANG.with(|c| *c.borrow_mut() = None);
+        if SpellChecker::try_new(&tag, &dict_root).is_some() {
+            on_lang_changed(tag);
+        }
+    } else {
+        initialise_session(hwnd);
+        if let Some(t) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+            unsafe {
+                let _ = SetFocus(Some(t));
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +207,7 @@ pub(crate) fn show_spell_check_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     initialise_session(hwnd);
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     // Move keyboard focus to the "Not in dictionary" box so the user
@@ -377,7 +419,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         framework::PUSHBUTTON_STYLE, 490, 64, 130, 26, SC_ID_PRONOUNCE_BTN,
     );
     let spell_out_btn = framework::control(
-        hwnd, instance, &button_class, "Spell &out",
+        hwnd, instance, &button_class, "Sp&ell out",
         framework::PUSHBUTTON_STYLE, 490, 94, 130, 26, SC_ID_SPELL_OUT_BTN,
     );
     let speak_context_btn = framework::control(
@@ -403,7 +445,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         framework::PUSHBUTTON_STYLE, 490, 224, 130, 26, SC_ID_CHANGE_BTN_ACTION,
     );
     let change_all_btn = framework::control(
-        hwnd, instance, &button_class, "Change &all",
+        hwnd, instance, &button_class, "C&hange all",
         framework::PUSHBUTTON_STYLE, 490, 254, 130, 26, SC_ID_CHANGE_ALL_BTN,
     );
     let add_btn = framework::control(
@@ -426,7 +468,7 @@ fn create_spell_check_controls(hwnd: HWND, instance: windows::Win32::Foundation:
         0x0010 /* SS_ETCHEDHORZ */, 490, 356, 130, 2, 0,
     );
     let close_btn = framework::control(
-        hwnd, instance, &button_class, "Cl&ose",
+        hwnd, instance, &button_class, "Close",
         framework::PUSHBUTTON_STYLE, 490, 384, 130, 26, SC_ID_CLOSE_BTN,
     );
     let _ = close_btn;
@@ -483,13 +525,11 @@ fn initialise_session(hwnd: HWND) {
         .unwrap_or_else(|| DEFAULT_SPELL_LANG.to_string());
 
     let choices = enumerate_languages(&dict_root);
-    let selected_tag = if choices.iter().any(|c| c.tag == pref_lang) {
-        pref_lang.clone()
-    } else if !choices.is_empty() {
-        choices[0].tag.clone()
-    } else {
-        pref_lang.clone()
-    };
+    let tags: Vec<String> = choices.iter().map(|c| c.tag.clone()).collect();
+    let selected_tag = crate::spell_checker::best_installed(&pref_lang, &tags)
+        .or_else(|| crate::spell_checker::best_installed(DEFAULT_SPELL_LANG, &tags))
+        .or_else(|| tags.first().cloned())
+        .unwrap_or_else(|| pref_lang.clone());
 
     let lang_combo = CONTROLS.with(|cell| {
         cell.borrow().as_ref().map(|c| c.lang_combo)
@@ -510,7 +550,20 @@ fn initialise_session(hwnd: HWND) {
         });
     }
 
-    let checker = SpellChecker::new(&selected_tag, &dict_root);
+    // The dictionary is built in the background (about half a minute the
+    // first time); until it's ready the dialog says so and a timer retries.
+    let Some(checker) = SpellChecker::try_new(&selected_tag, &dict_root) else {
+        STATE.with(|cell| *cell.borrow_mut() = None);
+        set_status("Loading the dictionary. This takes about half a minute the first time; checking starts by itself.");
+        if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+            framework::set_control_text(c, "(loading the dictionary)");
+        }
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), DICTIONARY_TIMER, 500, None);
+        }
+        return;
+    };
+    let start = crate::with_active_editor(|editor| word_start_before(editor, editor.selection().start)).unwrap_or(0);
     STATE.with(|cell| {
         *cell.borrow_mut() = Some(SpellCheckState {
             checker,
@@ -518,8 +571,10 @@ fn initialise_session(hwnd: HWND) {
             change_all: HashMap::new(),
             undo: Vec::new(),
             initial_populating: false,
-            search_from: 0,
+            search_from: start,
             current_match: None,
+            started_at: start,
+            wrapped: start == 0,
         });
     });
 
@@ -672,6 +727,10 @@ unsafe extern "system" fn spell_check_wndproc(
             dispatch_command(hwnd, id, code, lparam);
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == DICTIONARY_TIMER => {
+            on_dictionary_timer(hwnd);
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -805,11 +864,11 @@ fn do_change(change_all: bool) {
             }
             s.undo.push(UndoEntry {
                 start,
-                replaced_length: replacement.chars().count() as i32,
+                replaced_length: replacement.encode_utf16().count() as i32,
                 original_text: original,
                 change_all_key: key,
             });
-            s.search_from = start + replacement.chars().count() as i32;
+            s.search_from = start + replacement.encode_utf16().count() as i32;
             s.current_match = None;
         }
     });
@@ -854,7 +913,7 @@ fn refresh_undo_enabled() {
     let has_entries = STATE.with(|cell| {
         cell.borrow().as_ref().map(|s| !s.undo.is_empty()).unwrap_or(false)
     });
-    unsafe { let _ = EnableWindow(undo_btn, has_entries); }
+    super::framework::enable_control(undo_btn, has_entries);
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +975,20 @@ fn find_next() {
     }
 }
 
+/// Start of the word the caret is in (so a check from the cursor doesn't
+/// start half-way through a word).
+fn word_start_before(editor: &dyn crate::editor_backend::EditorBackend, pos: i32) -> i32 {
+    use crate::editor_backend::SelectionRange;
+    let from = (pos - 64).max(0);
+    let before = editor.text_range(SelectionRange { start: from, end: pos });
+    let tail: usize = before.chars().rev().take_while(|c| c.is_alphabetic() || *c == '\'').map(char::len_utf16).sum();
+    pos - tail as i32
+}
+
+/// How much text is read from the editor at a time: reading the whole book
+/// for every word (as this used to) froze the app for seconds per step.
+const WINDOW_UNITS: i32 = 20_000;
+
 fn find_next_inner(editor: &dyn crate::editor_backend::EditorBackend) {
     use crate::editor_backend::SelectionRange;
     let checker_available = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.available())).unwrap_or(false);
@@ -925,95 +998,166 @@ fn find_next_inner(editor: &dyn crate::editor_backend::EditorBackend) {
         clear_suggestions();
         return;
     }
+    let ignored_snap = STATE.with(|c| c.borrow().as_ref().map(|s| s.ignored.clone())).unwrap_or_default();
+    let ignored_lower: HashSet<String> = ignored_snap.iter().map(|w| w.to_lowercase()).collect();
 
-    // Re-fetch and re-split on every outer pass — see the doc comment at
-    // the top of the file. After a ChangeAll auto-replace, restart from
-    // the (now-advanced) search_from.
     loop {
         let len = editor.document_length();
-        let full_text = editor.text_range(SelectionRange { start: 0, end: len });
-        let words = split_words(&full_text);
-        let mut auto_replaced = false;
-        let search_from = STATE.with(|c| c.borrow().as_ref().map(|s| s.search_from)).unwrap_or(0);
-        let ignored_snap = STATE.with(|c| c.borrow().as_ref().map(|s| s.ignored.clone())).unwrap_or_default();
+        let (pos, limit) = STATE.with(|c| {
+            c.borrow().as_ref().map_or((0, len), |s| (s.search_from, if s.wrapped { if s.started_at > 0 { s.started_at } else { len } } else { len }))
+        });
+        if pos >= limit {
+            // Reached the end: continue from the top once, up to where we began.
+            let wrap = STATE.with(|c| {
+                c.borrow_mut().as_mut().is_some_and(|s| {
+                    if s.wrapped || s.started_at == 0 {
+                        false
+                    } else {
+                        s.wrapped = true;
+                        s.search_from = 0;
+                        true
+                    }
+                })
+            });
+            if wrap {
+                continue;
+            }
+            finish_check();
+            return;
+        }
+        let end = (pos + WINDOW_UNITS).min(limit);
+        let text = editor.text_range(SelectionRange { start: pos, end });
+        // Don't split a word at the window's end: stop at the last non-letter.
+        let words = split_words_utf16(&text);
+        let cut = if end < limit {
+            words.last().map_or(end, |(_, start, len)| if start + len >= end - pos { pos + start } else { end })
+        } else {
+            end
+        };
         let change_all_snap = STATE.with(|c| c.borrow().as_ref().map(|s| s.change_all.clone())).unwrap_or_default();
 
-        for (word, offset) in &words {
-            if *offset < search_from {
-                continue;
+        for (word, start, units) in &words {
+            let offset = pos + start;
+            if offset >= cut {
+                break;
             }
-            if word.is_empty() {
-                continue;
-            }
-            let clean: String = word
-                .trim_matches(|c: char| !c.is_alphabetic())
-                .to_string();
-            if clean.len() < 2 {
-                continue;
-            }
-            if ignored_snap.iter().any(|w| w.eq_ignore_ascii_case(&clean)) {
+            let clean: String = word.trim_matches(|c: char| !c.is_alphabetic()).to_string();
+            // Words in capitals (acronyms, headings) are skipped, as in Word
+            // and live spelling.
+            let all_caps = clean.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
+            if clean.chars().count() < 2 || all_caps || ignored_lower.contains(&clean.to_lowercase()) {
                 continue;
             }
             if let Some(auto) = change_all_snap.get(&clean) {
-                editor.replace_range(
-                    SelectionRange { start: *offset, end: offset + word.chars().count() as i32 },
-                    auto,
-                );
+                editor.replace_range(SelectionRange { start: offset, end: offset + units }, auto);
                 STATE.with(|cell| {
                     if let Some(s) = cell.borrow_mut().as_mut() {
-                        s.search_from = offset + auto.chars().count() as i32;
+                        let delta = auto.encode_utf16().count() as i32 - units;
+                        s.search_from = offset + auto.encode_utf16().count() as i32;
+                        if !s.wrapped || s.started_at > offset {
+                            s.started_at += if s.started_at > offset { delta } else { 0 };
+                        }
                     }
                 });
-                auto_replaced = true;
-                break;
+                // Text changed: read again from after the replacement.
+                return find_next_inner(editor);
             }
-
             let is_correct = STATE.with(|c| c.borrow().as_ref().map(|s| s.checker.check(&clean))).unwrap_or(true);
             if !is_correct {
-                let match_start = *offset;
-                let match_end = offset + word.chars().count() as i32;
-                STATE.with(|cell| {
-                    if let Some(s) = cell.borrow_mut().as_mut() {
-                        s.current_match = Some((match_start, match_end));
-                        s.search_from = match_end;
-                    }
-                });
-                editor.set_selection(SelectionRange { start: match_start, end: match_end });
-
-                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
-                    framework::set_control_text(c, &clean);
-                }
-                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.change_to_box)) {
-                    framework::set_control_text(c, &clean);
-                }
-                if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.context_box)) {
-                    framework::set_control_text(c, &extract_paragraph_text(&full_text, match_start));
-                }
-                populate_suggestions(&clean);
-                set_status(&format!("Misspelled: '{clean}'"));
-
-                let target = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box));
-                if let Some(t) = target {
-                    unsafe {
-                        let _ = SetFocus(Some(t));
-                    }
-                }
+                show_miss(editor, &clean, offset, offset + units);
                 return;
             }
         }
+        STATE.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.search_from = cut.max(pos + 1);
+            }
+        });
+    }
+}
 
-        if !auto_replaced {
-            set_status("Spelling check complete.");
-            if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
-                framework::set_control_text(c, "");
-            }
-            if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.context_box)) {
-                framework::set_control_text(c, "");
-            }
-            clear_suggestions();
-            return;
+/// Words of `text` as (word, start, length), positions in UTF-16 units
+/// (the editor's unit; byte offsets put the selection in the wrong place
+/// after any curly quote or accented letter).
+fn split_words_utf16(text: &str) -> Vec<(String, i32, i32)> {
+    let mut out = Vec::new();
+    let mut unit = 0i32;
+    let mut current: Option<(String, i32)> = None;
+    for c in text.chars() {
+        let is_word = c.is_alphabetic() || (c == '\'' && current.is_some());
+        if is_word {
+            current.get_or_insert_with(|| (String::new(), unit)).0.push(c);
+        } else if let Some((w, start)) = current.take() {
+            let len = w.encode_utf16().count() as i32;
+            out.push((w, start, len));
         }
-        // auto_replaced == true -> loop, restart scan from new search_from
+        unit += c.len_utf16() as i32;
+    }
+    if let Some((w, start)) = current {
+        let len = w.encode_utf16().count() as i32;
+        out.push((w, start, len));
+    }
+    out
+}
+
+/// Shows a misspelling: selects it, fills the boxes and focuses them.
+fn show_miss(editor: &dyn crate::editor_backend::EditorBackend, clean: &str, match_start: i32, match_end: i32) {
+    use crate::editor_backend::SelectionRange;
+    STATE.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.current_match = Some((match_start, match_end));
+            s.search_from = match_end;
+        }
+    });
+    editor.set_selection(SelectionRange { start: match_start, end: match_end });
+    if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+        framework::set_control_text(c, clean);
+    }
+    if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.change_to_box)) {
+        framework::set_control_text(c, clean);
+    }
+    if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.context_box)) {
+        // The paragraph around the word, from a window of text around it.
+        let from = (match_start - 2000).max(0);
+        let around = editor.text_range(SelectionRange { start: from, end: match_end + 2000 });
+        let mut units = 0i32;
+        let byte_pos = around.char_indices().find(|(_, ch)| { let here = units; units += ch.len_utf16() as i32; here >= match_start - from }).map_or(around.len(), |(b, _)| b);
+        framework::set_control_text(c, &extract_paragraph_text(&around, byte_pos as i32));
+    }
+    populate_suggestions(clean);
+    set_status(&format!("Misspelled: '{clean}'"));
+    if let Some(t) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+        unsafe {
+            let _ = SetFocus(Some(t));
+        }
+    }
+}
+
+/// No more misspellings: clear the boxes and say so (a status line change
+/// isn't read out).
+fn finish_check() {
+    set_status("Spelling check complete.");
+    if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.unknown_box)) {
+        framework::set_control_text(c, "");
+    }
+    if let Some(c) = CONTROLS.with(|c| c.borrow().as_ref().map(|x| x.context_box)) {
+        framework::set_control_text(c, "");
+    }
+    clear_suggestions();
+    if let Some(dialog) = DIALOG.with(|c| *c.borrow()) {
+        let _ = crate::show_message_box(dialog, "The spelling check is complete.", "Spelling");
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::split_words_utf16;
+
+    #[test]
+    fn word_positions_are_in_utf16_units() {
+        let words = split_words_utf16("\u{201C}Hello\u{201D} caf\u{E9} teh \u{1F600}wrd don't");
+        let got: Vec<(&str, i32, i32)> = words.iter().map(|(w, s, l)| (w.as_str(), *s, *l)).collect();
+        assert_eq!(got, vec![("Hello", 1, 5), ("caf\u{E9}", 8, 4), ("teh", 13, 3), ("wrd", 19, 3), ("don't", 23, 5)]);
     }
 }
 
@@ -1063,7 +1207,16 @@ fn on_lang_changed(tag: String) {
         .as_ref()
         .map(|p| SpellChecker::default_dictionary_root(&p.home_directory))
         .unwrap_or_else(|| PathBuf::from("tools").join("dictionaries"));
-    let new_checker = SpellChecker::new(&tag, &dict_root);
+    let Some(new_checker) = SpellChecker::try_new(&tag, &dict_root) else {
+        set_status(&format!("Loading the dictionary for {tag}; checking restarts when it's ready."));
+        PENDING_LANG.with(|c| *c.borrow_mut() = Some(tag));
+        if let Some(dialog) = DIALOG.with(|c| *c.borrow()) {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(dialog), DICTIONARY_TIMER, 500, None);
+            }
+        }
+        return;
+    };
     STATE.with(|cell| {
         if let Some(s) = cell.borrow_mut().as_mut() {
             if s.initial_populating {
@@ -1076,6 +1229,8 @@ fn on_lang_changed(tag: String) {
             s.ignored.clear();
             s.change_all.clear();
             s.search_from = 0;
+            s.started_at = 0;
+            s.wrapped = true;
             s.current_match = None;
             set_status(&format!("Language changed to {tag}. Restarting check..."));
         }
@@ -1093,7 +1248,7 @@ fn on_lang_changed(tag: String) {
 // Implementation lives in `spell_check_logic.rs` so the logic test
 // (`examples/spell_check_dialog_logic_test.rs`) can pull it in
 // without dragging the whole Win32 dialog module behind it.
-use super::spell_check_logic::{extract_paragraph_text, split_words};
+use super::spell_check_logic::extract_paragraph_text;
 
 // ---------------------------------------------------------------------------
 // EnableWindow wrapper (lives in `windows::Win32::UI::Input::KeyboardAndMouse`

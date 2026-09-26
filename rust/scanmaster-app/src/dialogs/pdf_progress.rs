@@ -112,6 +112,7 @@ static PENDING_STATUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(
 pub(crate) fn show_pdf_progress_dialog(hwnd_owner: HWND, title: &str, filename: &str, phase: &str, total: u32) -> Arc<AtomicBool> {
     let (hwnd, cancel_flag) = setup_progress_dialog(hwnd_owner, title, filename, phase, total);
     unsafe {
+        super::framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(
             windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PROG_ID_CANCEL_BTN).ok(),
@@ -379,6 +380,7 @@ unsafe extern "system" fn wndproc(
             // (still-hidden) window, and showing it now would flash a
             // completed/stale dialog for no reason.
             if IMPORT_RUNNING.with(Cell::get) {
+                framework::place_dialog(hwnd);
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(
                     windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), PROG_ID_CANCEL_BTN).ok(),
@@ -607,11 +609,5 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }

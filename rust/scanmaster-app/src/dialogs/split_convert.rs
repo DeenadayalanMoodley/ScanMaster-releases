@@ -134,6 +134,7 @@ pub(crate) fn show_split_convert_dialog(hwnd_owner: HWND, doc: Document, source_
     set_text(hwnd, ID_STATUS, "Choose a split mode and click Preview.");
     set_enabled(hwnd, ID_RUN_BTN, false);
 
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -193,7 +194,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     // Split mode
     // Real bug found via a live screenshot: "Split &mode:", "Pa&ges per
-    // file:", "&Words per file:", "Output for&mat:", and "Output
+    // file:", "&Words per file:", "Outp&ut format:", and "Output
     // &folder:" were all too narrow for their own text, clipping to
     // "Split", "Pages per", "Words per", and "Output" (twice). Widened
     // all five and repositioned their neighboring controls to avoid
@@ -212,7 +213,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     populate_combo(level_combo, &["1", "2", "3", "4", "5", "6"]);
     set_combo_sel(hwnd, ID_HEADING_LEVEL_COMBO, 0);
 
-    framework::control(hwnd, instance, &static_class, "&Break type:", 0, 12, 42, 70, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Brea&k type:", 0, 12, 42, 70, 18, 0);
     framework::control(hwnd, instance, &edit_class, "section", edit_style, 90, 40, 100, 20, ID_BREAK_TYPE_EDIT);
 
     framework::control(hwnd, instance, &static_class, "Rege&x pattern:", 0, 200, 42, 90, 18, 0);
@@ -225,7 +226,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &edit_class, "5000", edit_style, 284, 68, 60, 20, ID_WORD_INTERVAL_EDIT);
 
     // Output format
-    framework::control(hwnd, instance, &static_class, "Output for&mat:", 0, 356, 70, 100, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Outp&ut format:", 0, 356, 70, 100, 18, 0);
     let format_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 460, 68, 168, 200, ID_FORMAT_COMBO);
     populate_combo(format_combo, &FORMATS.iter().map(|(_, label)| *label).collect::<Vec<_>>());
     set_combo_sel(hwnd, ID_FORMAT_COMBO, 0);
@@ -451,6 +452,9 @@ fn on_split_done(hwnd: HWND) {
         // in the string, a screen reader reading the control will still
         // get all of it).
         set_text(hwnd, ID_STATUS, &summary);
+        framework::focus_control(hwnd, ID_RUN_BTN);
+        // The status line isn't read out when it changes.
+        let _ = crate::show_message_box(hwnd, &summary, "Split and Convert");
     }
 }
 
@@ -544,13 +548,7 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 /// Strips characters Windows filenames can't contain and clamps length -

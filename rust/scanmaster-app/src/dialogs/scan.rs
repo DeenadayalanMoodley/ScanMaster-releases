@@ -142,6 +142,7 @@ pub(crate) fn show_scan_dialog(hwnd_owner: HWND, operation: ScanOperation, inser
     });
     set_control_text(hwnd, SCAN_ID_SCAN_BTN, "&Scan");
     start_refresh_devices(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
     None
@@ -220,13 +221,13 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     populate_combo(op_combo, &["Scan Only", "Scan + OCR", "OCR Only"]);
 
     // DPI
-    framework::control(hwnd, instance, &static_class, "&DPI:", 0, 250, 40, 30, 18, 0);
+    framework::control(hwnd, instance, &static_class, "D&PI:", 0, 250, 40, 30, 18, 0);
     let dpi_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 282, 38, 80, 200, SCAN_ID_DPI_COMBO);
     populate_combo(dpi_combo, &["75", "100", "150", "200", "300", "400", "600", "800", "1200"]);
     set_combo_sel(hwnd, SCAN_ID_DPI_COMBO, 4); // 300 - real fallback until a real device query replaces it
 
     // Color mode
-    framework::control(hwnd, instance, &static_class, "&Color:", 0, 12, 70, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Colo&ur:", 0, 12, 70, 60, 18, 0);
     let color_combo = framework::control(hwnd, instance, &combobox_class, "", combo_style, 76, 68, 100, 200, SCAN_ID_COLOR_COMBO);
     populate_combo(color_combo, &["Color", "Grayscale", "Black & White"]);
     set_combo_sel(hwnd, SCAN_ID_COLOR_COMBO, 1); // Grayscale
@@ -242,10 +243,10 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     set_combo_sel(hwnd, SCAN_ID_MODE_COMBO, 0); // Single
 
     // Timed seconds
-    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 378, 70, 110, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Countdown (s):", 0, 330, 132, 100, 18, 0);
     framework::control(hwnd, instance, &edit_class, "5",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0,
-        492, 68, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
+        434, 130, 40, 20, SCAN_ID_TIMED_SECONDS_EDIT);
 
     // OCR engine
     // Real layout bug fixed: both OCR labels were too narrow for their own
@@ -275,15 +276,15 @@ fn create_scan_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
 
     // New document checkbox
     // Real layout bug fixed: 100px was too narrow for the checkbox glyph +
-    // "New &document" text, clipping to "New docume" - found via a real
+    // "Ne&w document" text, clipping to "New docume" - found via a real
     // screenshot of the live dialog.
-    framework::control(hwnd, instance, &button_class, "New &document", framework::CHECKBOX_STYLE, 180, 130, 140, 20, SCAN_ID_NEW_DOC_CHECK);
+    framework::control(hwnd, instance, &button_class, "Ne&w document", framework::CHECKBOX_STYLE, 180, 130, 140, 20, SCAN_ID_NEW_DOC_CHECK);
 
     // Status
     framework::control(hwnd, instance, &static_class, "", 0, 12, 160, 456, 36, SCAN_ID_STATUS);
 
     // Preview (post-scan)
-    framework::control(hwnd, instance, &static_class, "Pre&view:", 0, 480, 40, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Preview:", 0, 480, 40, 60, 18, 0);
     // Real bug found and fixed while building Print Preview
     // (dialogs::print_preview): `SS_BITMAP` is `0x000E`, not `0x0002`
     // (which is actually `SS_RIGHT`) - the wrong value here meant this
@@ -438,13 +439,24 @@ fn on_devices_done(hwnd: HWND) {
         }
     }
 
+    let user_refresh = USER_REFRESH.swap(false, Ordering::SeqCst);
     if entries.is_empty() {
         set_status(hwnd, "No devices found. Check connections and try Refresh.");
+        if user_refresh {
+            let _ = crate::show_message_box(hwnd, "No scanners found. Check the scanner is on and connected, then press Refresh.", "Scan");
+        }
     } else {
         set_status(hwnd, &format!("Found {} device(s).", entries.len()));
+        if user_refresh {
+            framework::focus_control(hwnd, SCAN_ID_DEVICE_COMBO);
+        }
         start_dpi_query(hwnd);
     }
 }
+
+/// Set when Refresh is pressed (not for the search when the dialog opens),
+/// so the finished search moves focus to the device list.
+static USER_REFRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Real fix: the DPI combo used to be a static hardcoded list, never
 /// actually asked the device what it supports. `ScannerDevice::
@@ -525,8 +537,11 @@ fn start_test_connection(hwnd: HWND) {
 
 fn on_test_done(hwnd: HWND) {
     set_busy(hwnd, false);
+    framework::focus_control(hwnd, SCAN_ID_TEST_BTN);
     if let Some(msg) = PENDING_TEST.lock().unwrap().take() {
         set_status(hwnd, &msg);
+        // The status line isn't read out; the result must be heard.
+        let _ = crate::show_message_box(hwnd, &msg, "Test Connection");
     }
 }
 
@@ -830,6 +845,15 @@ fn on_scan_done(hwnd: HWND) {
     if SCANNING_IN_BACKGROUND.swap(false, Ordering::SeqCst) {
         let status = LAST_STATUS.lock().unwrap().clone();
         crate::announce_for_screen_reader(if status.is_empty() { "Scan finished.".to_string() } else { status });
+        return;
+    }
+    // Back on the Scan button (its name says "Scan Next Page" when that's
+    // next); a failure is shown, since the status line isn't read out.
+    framework::focus_control(hwnd, SCAN_ID_SCAN_BTN);
+    let status = LAST_STATUS.lock().unwrap().clone();
+    let lower = status.to_ascii_lowercase();
+    if lower.contains("fail") || lower.contains("error") || lower.contains("could not") || lower.contains("cancel") {
+        let _ = crate::show_message_box(hwnd, &status, "Scan");
     }
 }
 
@@ -892,12 +916,7 @@ fn select_lang_code(hwnd: HWND, code: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-        if let Ok(child) = GetDlgItem(Some(hwnd), id) {
-            let _ = EnableWindow(child, enabled);
-        }
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 unsafe extern "system" fn scan_wndproc(
@@ -919,7 +938,10 @@ unsafe extern "system" fn scan_wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 SCAN_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
-                SCAN_ID_REFRESH_BTN => start_refresh_devices(hwnd),
+                SCAN_ID_REFRESH_BTN => {
+                    USER_REFRESH.store(true, Ordering::SeqCst);
+                    start_refresh_devices(hwnd);
+                }
                 SCAN_ID_DRIVER_COMBO if code == 1 /* CBN_SELCHANGE */ => start_refresh_devices(hwnd),
                 SCAN_ID_DEVICE_COMBO if code == 1 => start_dpi_query(hwnd),
                 SCAN_ID_OCR_ENGINE_COMBO if code == 1 => repopulate_lang_combo_from_current_engine(hwnd),

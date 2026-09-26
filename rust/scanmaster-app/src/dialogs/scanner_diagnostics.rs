@@ -122,6 +122,7 @@ pub(crate) fn show_scanner_diagnostics_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     update_backend_status(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -189,7 +190,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
 
     framework::control(hwnd, instance, &button_class, "Scan &Local", framework::PUSHBUTTON_STYLE, 12, 290, 100, 26, SD_ID_LOCAL_BTN);
     framework::control(hwnd, instance, &button_class, "Browse &mDNS", framework::PUSHBUTTON_STYLE, 118, 290, 110, 26, SD_ID_MDNS_BTN);
-    framework::control(hwnd, instance, &button_class, "&Subnet Sweep", framework::PUSHBUTTON_STYLE, 234, 290, 110, 26, SD_ID_SUBNET_BTN);
+    framework::control(hwnd, instance, &button_class, "Su&bnet Sweep", framework::PUSHBUTTON_STYLE, 234, 290, 110, 26, SD_ID_SUBNET_BTN);
     framework::control(hwnd, instance, &button_class, "Probe &Cameras", framework::PUSHBUTTON_STYLE, 350, 290, 120, 26, SD_ID_CAMERA_BTN);
     let cancel_btn = framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 476, 290, 90, 26, SD_ID_CANCEL_BTN);
     unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(cancel_btn, false); }
@@ -202,9 +203,9 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     let log_style = framework::EDIT_STYLE | 0x0004 /* ES_MULTILINE */ | 0x0800 /* ES_READONLY */ | WS_VSCROLL.0;
     framework::control(hwnd, instance, &edit_class, "", log_style, 12, 458, 780, 220, SD_ID_LOG_EDIT);
 
-    framework::control(hwnd, instance, &button_class, "Copy &Log", framework::PUSHBUTTON_STYLE, 12, 686, 90, 26, SD_ID_COPY_LOG_BTN);
+    framework::control(hwnd, instance, &button_class, "Cop&y Log", framework::PUSHBUTTON_STYLE, 12, 686, 90, 26, SD_ID_COPY_LOG_BTN);
     framework::control(hwnd, instance, &button_class, "Save L&og", framework::PUSHBUTTON_STYLE, 108, 686, 90, 26, SD_ID_SAVE_LOG_BTN);
-    framework::control(hwnd, instance, &button_class, "C&lear Log", framework::PUSHBUTTON_STYLE, 204, 686, 90, 26, SD_ID_CLEAR_LOG_BTN);
+    framework::control(hwnd, instance, &button_class, "Cl&ear Log", framework::PUSHBUTTON_STYLE, 204, 686, 90, 26, SD_ID_CLEAR_LOG_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 712, 686, 80, 26, SD_ID_CLOSE_BTN);
 }
 
@@ -750,9 +751,5 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        let child = get(hwnd, id);
-        let _ = EnableWindow(child, enabled);
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }

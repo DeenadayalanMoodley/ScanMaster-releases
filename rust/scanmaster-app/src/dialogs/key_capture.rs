@@ -74,6 +74,7 @@ pub(crate) fn capture_chord(hwnd_owner: HWND) -> Option<String> {
             Some(hwnd), None, Some(instance), None,
         ).ok();
         LABEL.with(|c| c.set(label));
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetFocus(Some(hwnd));
         let _ = EnableWindow(hwnd_owner, false);

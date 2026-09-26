@@ -47,6 +47,13 @@ pub(crate) const AI_ID_FIX_GRAMMAR_BTN: i32 = 4010;
 pub(crate) const AI_ID_EXPAND_BTN: i32 = 4011;
 pub(crate) const AI_ID_CLOSE_BTN: i32 = 2;
 
+/// Posted to the dialog when a request finishes (result in `AI_RESULT`).
+const AI_WM_DONE: u32 = 0x8090;
+
+/// The finished request: (provider name, reply or error).
+static AI_RESULT: std::sync::Mutex<Option<(String, Result<String, String>)>> = std::sync::Mutex::new(None);
+static AI_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
@@ -64,6 +71,7 @@ pub(crate) fn show_ai_assistant_dialog(hwnd_owner: HWND) {
     // label from whenever the dialog was first opened, not the current
     // setting.
     update_provider_info(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     // Real gap closed here (user-reported: "it should be the prompt
     // field first" - matching C#'s own explicit `PromptBox.Focus()` on
@@ -135,7 +143,7 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     framework::control(hwnd, instance, &static_class, "", 0, 12, 10, 516, 18, AI_ID_PROVIDER_INFO);
 
     // Quick action buttons
-    framework::control(hwnd, instance, &button_class, "&Summarise", framework::PUSHBUTTON_STYLE, 12, 34, 80, 22, AI_ID_SUMMARISE_BTN);
+    framework::control(hwnd, instance, &button_class, "Su&mmarise", framework::PUSHBUTTON_STYLE, 12, 34, 80, 22, AI_ID_SUMMARISE_BTN);
     framework::control(hwnd, instance, &button_class, "Simplif&y", framework::PUSHBUTTON_STYLE, 98, 34, 80, 22, AI_ID_SIMPLIFY_BTN);
     framework::control(hwnd, instance, &button_class, "&Formalise", framework::PUSHBUTTON_STYLE, 184, 34, 80, 22, AI_ID_FORMALISE_BTN);
     framework::control(hwnd, instance, &button_class, "Fix &Grammar", framework::PUSHBUTTON_STYLE, 270, 34, 90, 22, AI_ID_FIX_GRAMMAR_BTN);
@@ -168,16 +176,19 @@ fn create_ai_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANC
     // edge (12 + 516 = 528) - Clear then Send, matching the C# DockPanel's
     // visual result (both docked right, Send added second so it lands
     // rightmost).
-    framework::control(hwnd, instance, &button_class, "Cl&ear", framework::PUSHBUTTON_STYLE, 378, 62, 70, 22, AI_ID_CLEAR_BTN);
-    framework::control(hwnd, instance, &button_class, "&Send", framework::PUSHBUTTON_STYLE, 458, 62, 70, 22, AI_ID_SEND_BTN);
     // Real bug found via a live screenshot of the Help dialog (same
     // underlying cause here): `EDIT_STYLE` carries ES_AUTOHSCROLL, which
     // suppresses a multiline box's automatic word-wrap - `MULTILINE_STYLE`
     // is built without it so long lines actually wrap.
+    // Created straight after its label (screen readers name a box from the
+    // text just before it in tab order; with Clear/Send in between it was
+    // announced unnamed), then Clear and Send.
     let prompt_box = framework::control(hwnd, instance, &edit_class, "",
         framework::MULTILINE_STYLE,
         12, 90, 516, 100, AI_ID_PROMPT_BOX);
     framework::disable_tab_capture(prompt_box);
+    framework::control(hwnd, instance, &button_class, "C&lear", framework::PUSHBUTTON_STYLE, 378, 62, 70, 22, AI_ID_CLEAR_BTN);
+    framework::control(hwnd, instance, &button_class, "&Send", framework::PUSHBUTTON_STYLE, 458, 62, 70, 22, AI_ID_SEND_BTN);
 
     // Response
     framework::control(hwnd, instance, &static_class, "Response:", 0, 12, 224, 60, 18, 0);
@@ -237,6 +248,7 @@ unsafe extern "system" fn ai_wndproc(
             }
             windows::Win32::Foundation::LRESULT(0)
         }
+        AI_WM_DONE => { on_send_done(hwnd); windows::Win32::Foundation::LRESULT(0) }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -314,16 +326,46 @@ fn do_send(hwnd: HWND) {
         max_tokens: 2048,
     };
 
-    match provider.complete(&req, &cfg) {
+    // The request runs on a worker thread: it used to run here on the UI
+    // thread, freezing the whole app (and hiding this status) until the
+    // reply came.
+    if AI_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        set_status(hwnd, "Still waiting for the previous answer.");
+        return;
+    }
+    let name = provider.display_name().to_string();
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = match crate::ai_providers::get(&provider_key) {
+            Some(provider) => provider.complete(&req, &cfg).map_err(|e| e.to_string()),
+            None => Err(format!("Provider '{provider_key}' not recognised.")),
+        };
+        *AI_RESULT.lock().unwrap() = Some((name, result));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(hwnd_raw as *mut _)), AI_WM_DONE,
+                windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    });
+}
+
+/// Shows a finished request and puts focus on the answer (or the error),
+/// so a screen reader reads it next.
+fn on_send_done(hwnd: HWND) {
+    AI_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    let Some((name, result)) = AI_RESULT.lock().unwrap().take() else { return };
+    match result {
         Ok(reply) => {
-            let normalised = normalise_line_endings(&reply);
-            set_text(hwnd, AI_ID_RESPONSE_BOX, &normalised);
-            set_status(hwnd, &format!("Response received from {}.", provider.display_name()));
+            set_text(hwnd, AI_ID_RESPONSE_BOX, &normalise_line_endings(&reply));
+            set_status(hwnd, &format!("Response received from {name}."));
         }
         Err(e) => {
+            set_text(hwnd, AI_ID_RESPONSE_BOX, &format!("Error from {name}: {e}"));
             set_status(hwnd, &format!("Error: {e}"));
         }
     }
+    framework::focus_control(hwnd, AI_ID_RESPONSE_BOX);
 }
 
 /// Normalise line endings to Windows \r\n and collapse consecutive breaks,

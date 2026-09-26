@@ -69,6 +69,7 @@ pub(crate) fn show_font_dialog(hwnd_owner: HWND) {
             }
         });
     });
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -169,9 +170,9 @@ fn create_font_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTA
     // Widened from 100px - a live screenshot showed "Strikethrough" (13
     // chars, the longest label in this checkbox column) rendering with
     // its final character visibly clipped against the checkbox's right edge.
-    let strike_check = framework::control(hwnd, instance, &button_class, "&Strikethrough", framework::CHECKBOX_STYLE, 290, 102, 120, 20, FONT_ID_STRIKE);
+    let strike_check = framework::control(hwnd, instance, &button_class, "Stri&kethrough", framework::CHECKBOX_STYLE, 290, 102, 120, 20, FONT_ID_STRIKE);
     let super_check = framework::control(hwnd, instance, &button_class, "Su&perscript", framework::CHECKBOX_STYLE, 290, 126, 100, 20, FONT_ID_SUPER);
-    let sub_check = framework::control(hwnd, instance, &button_class, "Su&bscript", framework::CHECKBOX_STYLE, 290, 150, 100, 20, FONT_ID_SUB);
+    let sub_check = framework::control(hwnd, instance, &button_class, "Subscrip&t", framework::CHECKBOX_STYLE, 290, 150, 100, 20, FONT_ID_SUB);
 
     // Color
     framework::control(hwnd, instance, &static_class, "Color:", 0, 12, 240, 60, 18, 0);

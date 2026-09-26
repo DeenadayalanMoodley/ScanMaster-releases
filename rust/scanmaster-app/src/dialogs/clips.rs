@@ -47,6 +47,7 @@ pub(crate) fn show_clips_dialog(hwnd_owner: HWND) {
     let hwnd = ensure_dialog();
     init_store();
     refresh_list(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -141,14 +142,14 @@ fn create_clips_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINST
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, 66, 268, 480, 22, CL_ID_NAME_BOX);
 
     // Content
-    framework::control(hwnd, instance, &static_class, "&Content:", 0, 12, 300, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Con&tent:", 0, 12, 300, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
         framework::MULTILINE_STYLE,
         12, 320, 534, 120, CL_ID_CONTENT_BOX);
 
     // Buttons
-    framework::control(hwnd, instance, &button_class, "&New", framework::PUSHBUTTON_STYLE, 12, 450, 70, 24, CL_ID_NEW_BTN);
-    framework::control(hwnd, instance, &button_class, "&Save", framework::PUSHBUTTON_STYLE, 90, 450, 70, 24, CL_ID_SAVE_BTN);
+    framework::control(hwnd, instance, &button_class, "Ne&w", framework::PUSHBUTTON_STYLE, 12, 450, 70, 24, CL_ID_NEW_BTN);
+    framework::control(hwnd, instance, &button_class, "Sa&ve", framework::PUSHBUTTON_STYLE, 90, 450, 70, 24, CL_ID_SAVE_BTN);
     framework::control(hwnd, instance, &button_class, "&Delete", framework::PUSHBUTTON_STYLE, 168, 450, 70, 24, CL_ID_DELETE_BTN);
     framework::control(hwnd, instance, &button_class, "&Insert", framework::PUSHBUTTON_STYLE, 246, 450, 70, 24, CL_ID_INSERT_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 446, 450, 100, 24, CL_ID_CLOSE_BTN);

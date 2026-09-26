@@ -110,12 +110,133 @@ pub(crate) fn set_checked(hwnd: HWND, on: bool) {
 /// besides `find_replace.rs` (the one `LazyDialog` caller, which sets
 /// focus explicitly itself) ever actually did.
 pub(crate) fn focus_first_control(hwnd: HWND) {
+    place_dialog(hwnd);
     unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
         use windows::Win32::UI::WindowsAndMessaging::GetNextDlgTabItem;
         if let Ok(first) = GetNextDlgTabItem(hwnd, None, false) {
             let _ = SetFocus(Some(first));
         }
+    }
+}
+
+const FOCUS_SUBCLASS_ID: usize = 0x464F_4353; // "FOCS"
+
+/// Makes the dialog give focus back to the control that had it whenever it
+/// becomes active again - after a message box or another dialog it opened
+/// closes, or on Alt+Tab back. Real dialogs (DefDlgProc) do this; these
+/// dialogs are plain windows, whose default handling puts focus on the
+/// window itself, so the screen reader said just the title and Tab
+/// started over (e.g. after "Loaded N models", focus was no longer on the
+/// model list). Installed by `place_dialog`; safe to call repeatedly.
+pub(crate) fn remember_focus(hwnd: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(focus_subclass_proc), FOCUS_SUBCLASS_ID, 0);
+    }
+}
+
+unsafe extern "system" fn focus_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::{HANDLE, LRESULT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, IsChild, IsWindowVisible, RemovePropW, SetPropW, WM_ACTIVATE, WM_NCDESTROY, WM_SETFOCUS};
+    let prop = windows::core::w!("ScanMasterSavedFocus");
+    let saved = || -> Option<HWND> {
+        let h = HWND(unsafe { GetPropW(hwnd, prop) }.0);
+        (!h.0.is_null() && unsafe { IsChild(hwnd, h).as_bool() && IsWindowVisible(h).as_bool() && IsWindowEnabled(h).as_bool() }).then_some(h)
+    };
+    match msg {
+        WM_ACTIVATE if wparam.0 & 0xFFFF == 0 /* WA_INACTIVE */ => {
+            let focus = unsafe { GetFocus() };
+            if !focus.0.is_null() && unsafe { IsChild(hwnd, focus).as_bool() } {
+                let _ = unsafe { SetPropW(hwnd, prop, Some(HANDLE(focus.0))) };
+            }
+        }
+        WM_ACTIVATE => {
+            let result = unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) };
+            if let Some(child) = saved() {
+                let _ = unsafe { SetFocus(Some(child)) };
+                return LRESULT(0);
+            }
+            return result;
+        }
+        WM_SETFOCUS => {
+            if let Some(child) = saved() {
+                let _ = unsafe { SetFocus(Some(child)) };
+                return LRESULT(0);
+            }
+        }
+        WM_NCDESTROY => {
+            let _ = unsafe { RemovePropW(hwnd, prop) };
+            let _ = unsafe { windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd, Some(focus_subclass_proc), FOCUS_SUBCLASS_ID) };
+        }
+        _ => {}
+    }
+    unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Makes a dialog fully visible when it's shown: grows the window until its
+/// client area holds every control with a margin (the fixed sizes chosen in
+/// code left bottom rows clipped - e.g. Preferences' OK/Cancel - because the
+/// title bar and borders take different room on different systems), then
+/// centres it over its owner and keeps it inside the screen's work area.
+/// Dialogs used to open at the screen's top-left corner (CW_USEDEFAULT means
+/// 0,0 for a popup window). Called by `focus_first_control`.
+pub(crate) fn place_dialog(hwnd: HWND) {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetClientRect, GetWindow, GetWindowRect, SetWindowPos, GW_CHILD, GW_HWNDNEXT, GW_OWNER, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    const MARGIN: i32 = 12;
+    remember_focus(hwnd);
+    unsafe {
+        // Bottom-right of the furthest control, in client coordinates.
+        let (mut need_w, mut need_h) = (0, 0);
+        let mut child = GetWindow(hwnd, GW_CHILD).ok();
+        while let Some(c) = child {
+            let mut r = RECT::default();
+            if GetWindowRect(c, &mut r).is_ok() {
+                let mut pts = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+                MapWindowPoints(None, Some(hwnd), &mut pts);
+                let mut class = [0u16; 32];
+                let n = GetClassNameW(c, &mut class);
+                // A combo box's height includes its closed drop-down list.
+                let bottom = if String::from_utf16_lossy(&class[..n.max(0) as usize]).eq_ignore_ascii_case("ComboBox") { pts[0].y + 24 } else { pts[1].y };
+                need_w = need_w.max(pts[1].x);
+                need_h = need_h.max(bottom);
+            }
+            child = GetWindow(c, GW_HWNDNEXT).ok();
+        }
+        let mut client = RECT::default();
+        let mut window = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() || GetWindowRect(hwnd, &mut window).is_err() {
+            return;
+        }
+        let grow_w = (need_w + MARGIN - client.right).max(0);
+        let grow_h = (need_h + MARGIN - client.bottom).max(0);
+        let width = window.right - window.left + grow_w;
+        let height = window.bottom - window.top + grow_h;
+
+        // Centre over the owner (or keep the current place), within the work area.
+        let owner = GetWindow(hwnd, GW_OWNER).ok();
+        let anchor = owner.unwrap_or(hwnd);
+        let mut orect = RECT::default();
+        let _ = GetWindowRect(anchor, &mut orect);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let work = if GetMonitorInfoW(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { mi.rcWork } else { orect };
+        let mut x = if owner.is_some() { orect.left + (orect.right - orect.left - width) / 2 } else { window.left };
+        let mut y = if owner.is_some() { orect.top + (orect.bottom - orect.top - height) / 2 } else { window.top };
+        // Keep the title bar and the top-left on screen even if the dialog is bigger than the screen.
+        x = x.min(work.right - width).max(work.left);
+        y = y.min(work.bottom - height).max(work.top);
+        let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -387,11 +508,55 @@ pub(crate) const RADIO_STYLE: u32 = WS_TABSTOP.0 | 0x0009; // BS_AUTORADIOBUTTON
 /// port of the pattern the plan calls out in `dialogs::framework`.
 pub(crate) fn enable_disable(parent: HWND, ids: &[i32], enabled: bool) {
     for &id in ids {
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
-            use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-            if let Ok(child) = GetDlgItem(Some(parent), id) {
-                let _ = EnableWindow(child, enabled);
+        set_enabled(parent, id, enabled);
+    }
+}
+
+/// Enables or disables the control `id` of `parent` (see `enable_control`).
+pub(crate) fn set_enabled(parent: HWND, id: i32, enabled: bool) {
+    unsafe {
+        if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(parent), id) {
+            enable_control(child, enabled);
+        }
+    }
+}
+
+/// Enables or disables a control. Disabling the control that has keyboard
+/// focus (typically the button just pressed, e.g. Refresh while it works)
+/// first moves focus to the next control in tab order: Windows otherwise
+/// leaves focus on nothing, so the screen reader goes silent, Tab does
+/// nothing, and a message box shown afterwards "restores" focus to
+/// nowhere. Every dialog disables through here.
+pub(crate) fn enable_control(child: HWND, enabled: bool) {
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetNextDlgTabItem, IsChild, GA_ROOT};
+        if !enabled {
+            let focus = GetFocus();
+            if !focus.0.is_null() && (focus == child || IsChild(child, focus).as_bool()) {
+                let root = GetAncestor(child, GA_ROOT);
+                if let Ok(next) = GetNextDlgTabItem(root, Some(child), false) {
+                    if next != child {
+                        let _ = SetFocus(Some(next));
+                    }
+                }
+            }
+        }
+        let _ = EnableWindow(child, enabled);
+    }
+}
+
+/// Puts keyboard focus on control `id` of `dialog` (e.g. the list that a
+/// Refresh just filled), selecting an edit box's text so typing replaces it.
+pub(crate) fn focus_control(dialog: HWND, id: i32) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, WM_NEXTDLGCTL};
+        if let Ok(child) = GetDlgItem(Some(dialog), id) {
+            // WM_NEXTDLGCTL (not a bare SetFocus) keeps the dialog's default
+            // button and edit-text selection behaving as for Tab.
+            let _ = SendMessageW(dialog, WM_NEXTDLGCTL, Some(windows::Win32::Foundation::WPARAM(child.0 as usize)), Some(windows::Win32::Foundation::LPARAM(1)));
+            if windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() != child {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(child));
             }
         }
     }

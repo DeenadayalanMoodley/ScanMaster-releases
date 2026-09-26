@@ -102,6 +102,7 @@ pub(crate) fn show_language_packs_dialog(hwnd_owner: HWND) {
     refresh_windows(hwnd);
     refresh_paddle(hwnd);
     start_tesseract_fetch(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -325,6 +326,9 @@ fn on_catalog_done(hwnd: HWND, result: Result<Vec<String>, String>) {
     }
     set_enabled(hwnd, LP_ID_TESS_DOWNLOAD_CHECKED_BTN, true);
     set_enabled(hwnd, LP_ID_TESS_DOWNLOAD_ALL_BTN, true);
+    if let Some(id) = FOCUS_AFTER.with(|c| c.take()) {
+        framework::focus_control(hwnd, id);
+    }
 }
 
 /// Which packs to queue for download from a given ListView - checked
@@ -342,11 +346,19 @@ fn checked_or_all(list: HWND, packs: &[LanguagePack], only_checked: bool) -> Vec
 
 enum Engine { Tesseract, Paddle }
 
+thread_local! {
+    /// The list to focus when the task the user just started finishes
+    /// (not set for the fetch that runs when the dialog opens).
+    static FOCUS_AFTER: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
 fn start_download_queue(hwnd: HWND, engine: Engine, items: Vec<LanguagePack>) {
     if items.is_empty() {
         set_status(hwnd, "No available languages to download.");
+        let _ = crate::show_message_box(hwnd, "Nothing to download: check the languages you want first, or they're all installed.", "Language Packs");
         return;
     }
+    FOCUS_AFTER.with(|c| c.set(Some(match engine { Engine::Tesseract => LP_ID_TESS_LIST, Engine::Paddle => LP_ID_PADDLE_LIST })));
     if DOWNLOAD_RUNNING.with(Cell::get) {
         return;
     }
@@ -473,6 +485,12 @@ unsafe extern "system" fn wndproc(
                     lv_populate(list, &packs);
                     TESS_PACKS.with(|c| *c.borrow_mut() = packs);
                 }
+                // Back to the list the download was started from, and say
+                // how it went (the status line isn't read out).
+                if let Some(id) = FOCUS_AFTER.with(|c| c.take()) {
+                    framework::focus_control(hwnd, id);
+                }
+                let _ = crate::show_message_box(hwnd, &summary, "Language Packs");
             }
             LRESULT(0)
         }
@@ -480,9 +498,15 @@ unsafe extern "system" fn wndproc(
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
                 LP_ID_CLOSE_BTN if !DOWNLOAD_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
-                LP_ID_WIN_REFRESH_BTN => refresh_windows(hwnd),
+                LP_ID_WIN_REFRESH_BTN => {
+                    refresh_windows(hwnd);
+                    framework::focus_control(hwnd, LP_ID_WIN_LIST);
+                }
                 LP_ID_WIN_SETTINGS_BTN => do_open_windows_settings(hwnd),
-                LP_ID_TESS_REFRESH_BTN => start_tesseract_fetch(hwnd),
+                LP_ID_TESS_REFRESH_BTN => {
+                    FOCUS_AFTER.with(|c| c.set(Some(LP_ID_TESS_LIST)));
+                    start_tesseract_fetch(hwnd);
+                }
                 LP_ID_TESS_DOWNLOAD_CHECKED_BTN => {
                     let list = get(hwnd, LP_ID_TESS_LIST);
                     let packs = TESS_PACKS.with(|c| c.borrow().clone());
@@ -529,11 +553,7 @@ fn set_status(hwnd: HWND, text: &str) {
 }
 
 fn set_enabled(hwnd: HWND, id: i32, enabled: bool) {
-    unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-        let child = get(hwnd, id);
-        let _ = EnableWindow(child, enabled);
-    }
+    super::framework::set_enabled(hwnd, id, enabled);
 }
 
 fn set_progress_pos(hwnd: HWND, pos: u32) {

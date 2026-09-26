@@ -14,11 +14,40 @@
 // speech/scanning/OCR modules.
 #![allow(dead_code)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Built dictionaries, shared by the Spelling dialog, live spelling and
+/// Docling. Building one takes zspell about half a minute (it expands every
+/// affix), which used to happen - on the UI thread - every time Spelling
+/// opened and on the first live-spelling pass. `None` = no dictionary
+/// installed for that language.
+type Key = (String, PathBuf);
+static DICTIONARIES: Mutex<Option<HashMap<Key, Option<Arc<zspell::Dictionary>>>>> = Mutex::new(None);
+static LOADING: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
+
+fn build_dictionary(lang: &str, dict_dir: &Path) -> Option<zspell::Dictionary> {
+    let (aff_path, dic_path) = resolve_files(dict_dir, lang)?;
+    let aff = std::fs::read_to_string(&aff_path).ok()?;
+    let dic = std::fs::read_to_string(&dic_path).ok()?;
+    // Malformed dictionary - degrade gracefully, matching the C#
+    // original's try/catch around `WordList.CreateFromFiles`.
+    zspell::builder().config_str(&aff).dict_str(&dic).build().ok()
+}
+
+fn cached(key: &Key) -> Option<Option<Arc<zspell::Dictionary>>> {
+    DICTIONARIES.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned())
+}
+
+fn store(key: Key, dict: Option<zspell::Dictionary>) -> Option<Arc<zspell::Dictionary>> {
+    let dict = dict.map(Arc::new);
+    DICTIONARIES.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, dict.clone());
+    dict
+}
 
 pub struct SpellChecker {
-    dictionary: Option<zspell::Dictionary>,
+    dictionary: Option<Arc<zspell::Dictionary>>,
     lang: String,
     /// Words added via `add_word` during this session - `zspell::Dictionary`
     /// has no post-build mutation API (unlike `WeCantSpell.Hunspell`'s
@@ -32,15 +61,28 @@ impl SpellChecker {
     /// defaults to `AppPaths.HomeDirectory/tools/dictionaries` - kept as an
     /// explicit parameter here, same separation this session's other
     /// modules already use).
+    /// Blocks until the dictionary is built (instant once it's cached).
+    /// UI code uses `try_new` instead.
     pub fn new(lang: &str, dict_dir: &Path) -> Self {
-        let dictionary = resolve_files(dict_dir, lang).and_then(|(aff_path, dic_path)| {
-            let aff = std::fs::read_to_string(&aff_path).ok()?;
-            let dic = std::fs::read_to_string(&dic_path).ok()?;
-            // Malformed dictionary - degrade gracefully, matching the C#
-            // original's try/catch around `WordList.CreateFromFiles`.
-            zspell::builder().config_str(&aff).dict_str(&dic).build().ok()
-        });
+        let key = (lang.to_string(), dict_dir.to_path_buf());
+        let dictionary = match cached(&key) {
+            Some(d) => d,
+            None => store(key, build_dictionary(lang, dict_dir)),
+        };
         Self { dictionary, lang: lang.to_string(), session_words: HashSet::new() }
+    }
+
+    /// The checker if its dictionary is ready; otherwise starts building it
+    /// in the background (see `preload`) and returns `None` - ask again later.
+    pub fn try_new(lang: &str, dict_dir: &Path) -> Option<Self> {
+        let key = (lang.to_string(), dict_dir.to_path_buf());
+        match cached(&key) {
+            Some(dictionary) => Some(Self { dictionary, lang: lang.to_string(), session_words: HashSet::new() }),
+            None => {
+                preload(lang, dict_dir);
+                None
+            }
+        }
     }
 
     pub fn available(&self) -> bool {
@@ -60,7 +102,27 @@ impl SpellChecker {
         }
         match &self.dictionary {
             None => true,
-            Some(dict) => dict.check_word(word),
+            Some(dict) => {
+                if dict.check_word(word) {
+                    return true;
+                }
+                // Like Hunspell: a capitalised word ("Advanced" at the start
+                // of a sentence) or an all-capitals one is right if its
+                // lower-case form is; zspell only accepts the listed form.
+                let mut chars = word.chars();
+                let first_upper = chars.next().is_some_and(char::is_uppercase);
+                if first_upper && (chars.clone().all(|c| !c.is_uppercase()) || word.chars().all(|c| !c.is_lowercase())) {
+                    let lower = word.to_lowercase();
+                    if dict.check_word(&lower) {
+                        return true;
+                    }
+                    // All capitals: also try the capitalised form ("PARIS" -> "Paris").
+                    let mut l = lower.chars();
+                    let capitalised: String = l.next().map(|f| f.to_uppercase().collect::<String>() + l.as_str()).unwrap_or_default();
+                    return dict.check_word(&capitalised);
+                }
+                false
+            }
         }
     }
 
@@ -79,6 +141,24 @@ impl SpellChecker {
     pub fn default_dictionary_root(home_dir: &Path) -> PathBuf {
         home_dir.join("tools").join("dictionaries")
     }
+}
+
+/// Builds the dictionary for `lang` on a background thread (once), so it's
+/// ready when Spelling or live spelling needs it.
+pub fn preload(lang: &str, dict_dir: &Path) {
+    let key = (lang.to_string(), dict_dir.to_path_buf());
+    if cached(&key).is_some() || !LOADING.lock().unwrap().get_or_insert_with(HashSet::new).insert(key.clone()) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("spell-dictionary".into()).spawn(move || {
+        let started = std::time::Instant::now();
+        let dict = build_dictionary(&key.0, &key.1);
+        scanmaster_core::logging::log_info("Spelling", &format!("dictionary '{}' ready in {:.1}s (found: {})", key.0, started.elapsed().as_secs_f32(), dict.is_some()));
+        if let Some(loading) = LOADING.lock().unwrap().as_mut() {
+            loading.remove(&key);
+        }
+        store(key, dict);
+    });
 }
 
 /// Finds a `<folder>/<stem>.aff` + `.dic` pair for the language tag,
@@ -117,6 +197,39 @@ fn resolve_files(dict_dir: &Path, lang: &str) -> Option<(PathBuf, PathBuf)> {
 /// Direct port of `CandidateNames` - when a base-subtag request ("en") has
 /// no bare folder, picks the first installed regional variant ("en-US",
 /// "en-GB", ...) so the default `prefs.spell_lang="en"` works.
+/// How good a regional dictionary `tag` is for a bare language `base`
+/// (lower is better): the language's home region first ("de" -> de-DE,
+/// "fr" -> fr-FR), US then British English for "en", then the rest.
+fn region_rank(base: &str, tag: &str) -> u8 {
+    let region = tag.split(['-', '_']).nth(1).unwrap_or("").to_ascii_uppercase();
+    let base_upper = base.to_ascii_uppercase();
+    if region == base_upper {
+        0
+    } else if base.eq_ignore_ascii_case("en") && region == "US" {
+        1
+    } else if base.eq_ignore_ascii_case("en") && region == "GB" {
+        2
+    } else {
+        3
+    }
+}
+
+/// The installed dictionary (from `tags`) to use for the saved language
+/// `wanted`: the same tag, else the best regional form of its language
+/// ("en" -> en-US), else None. The Spelling dialog used to take the first
+/// folder alphabetically - Czech - when "en" had no folder of its own.
+pub fn best_installed(wanted: &str, tags: &[String]) -> Option<String> {
+    let norm = |t: &str| t.replace('_', "-").to_ascii_lowercase();
+    if let Some(t) = tags.iter().find(|t| norm(t) == norm(wanted)) {
+        return Some(t.clone());
+    }
+    let base = wanted.split(['-', '_']).next().unwrap_or(wanted);
+    tags.iter()
+        .filter(|t| norm(t).split('-').next() == Some(&base.to_ascii_lowercase()))
+        .min_by_key(|t| (region_rank(base, t), (*t).clone()))
+        .cloned()
+}
+
 fn candidate_names(dict_dir: &Path, lang: &str) -> Vec<String> {
     let mut out = Vec::new();
     if lang.trim().is_empty() {
@@ -138,7 +251,7 @@ fn candidate_names(dict_dir: &Path, lang: &str) -> Vec<String> {
     if let Ok(entries) = std::fs::read_dir(dict_dir) {
         let prefixes = [format!("{base_tag}-"), format!("{base_tag}_")];
         let mut dirs: Vec<String> = entries.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
-        dirs.sort();
+        dirs.sort_by_key(|d| (region_rank(base_tag, d), d.clone()));
         for name in dirs {
             if prefixes.iter().any(|p| name.to_lowercase().starts_with(&p.to_lowercase())) {
                 out.push(name);
@@ -151,6 +264,15 @@ fn candidate_names(dict_dir: &Path, lang: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_language_picks_its_home_or_usual_region() {
+        let tags: Vec<String> = ["cs-CZ", "de-AT", "de-DE", "en-AU", "en-GB", "en-US", "fr-FR"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(best_installed("en", &tags).as_deref(), Some("en-US"));
+        assert_eq!(best_installed("en_GB", &tags).as_deref(), Some("en-GB"));
+        assert_eq!(best_installed("de", &tags).as_deref(), Some("de-DE"));
+        assert_eq!(best_installed("it", &tags), None);
+    }
 
     #[test]
     fn candidate_names_yields_hyphen_underscore_and_base_tag_forms() {
@@ -174,12 +296,12 @@ mod tests {
 
         let names = candidate_names(&dir, "en");
         // Bare "en" folder wasn't created, but real installed regional
-        // variants should be offered as fallback candidates, in sorted order.
+        // variants are offered as fallbacks, the usual one (US) first.
         assert!(names.iter().any(|n| n == "en-GB"));
         assert!(names.iter().any(|n| n == "en-US"));
         let gb_pos = names.iter().position(|n| n == "en-GB").unwrap();
         let us_pos = names.iter().position(|n| n == "en-US").unwrap();
-        assert!(gb_pos < us_pos);
+        assert!(us_pos < gb_pos);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -248,5 +370,26 @@ mod tests {
         checker.add_word("scanmaster");
         assert!(checker.check("ScanMaster")); // case-insensitive, matching WeCantSpell's own behavior
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod live_dictionary_tests {
+    use super::*;
+
+    /// Needs the real dictionaries in dist: `cargo test -- --ignored live_dictionary`
+    #[test]
+    #[ignore]
+    fn live_dictionary_accepts_common_words() {
+        let root = Path::new(r"D:\Projects\ScanMaster\dist\ScanMaster-rust\tools\dictionaries");
+        for lang in ["en", "en-US", "en-GB"] {
+            let started = std::time::Instant::now();
+            let (aff, dic) = resolve_files(root, lang).expect("resolve");
+            let sc = SpellChecker::new(lang, root);
+            println!("{lang}: {} / {} built in {:.1}s", aff.display(), dic.display(), started.elapsed().as_secs_f32());
+            for w in ["of", "the", "and", "Advanced", "Division", "programming", "colour", "color", "teh"] {
+                println!("   {w}: {}", sc.check(w));
+            }
+        }
     }
 }

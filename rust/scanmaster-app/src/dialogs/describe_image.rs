@@ -28,6 +28,11 @@ pub(crate) const DI_ID_APPLY_BTN: i32 = 5104;
 pub(crate) const DI_ID_STATUS: i32 = 5105;
 pub(crate) const DI_ID_CLOSE_BTN: i32 = 2;
 
+/// Posted when a description request finishes (result in `DI_RESULT`).
+const DI_WM_DONE: u32 = 0x8091;
+static DI_RESULT: std::sync::Mutex<Option<(String, Result<String, String>)>> = std::sync::Mutex::new(None);
+static DI_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 thread_local! {
     static DIALOG: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
     static OWNER_HWND: std::cell::RefCell<Option<HWND>> = const { std::cell::RefCell::new(None) };
@@ -45,6 +50,7 @@ pub(crate) fn show_describe_image_dialog(hwnd_owner: HWND) {
             set_status(hwnd, "Image found. Click Describe to generate alt text.");
         }
     });
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -137,6 +143,7 @@ unsafe extern "system" fn di_wndproc(
             }
             windows::Win32::Foundation::LRESULT(0)
         }
+        DI_WM_DONE => { on_describe_done(hwnd); windows::Win32::Foundation::LRESULT(0) }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -209,20 +216,44 @@ fn do_describe(hwnd: HWND) {
     set_status(hwnd, &format!("Waiting for {} ({})...", provider.display_name(), cfg.model));
     set_text(hwnd, DI_ID_RESULT_BOX, "");
 
-    // Synchronous call, blocking the UI thread while it runs - same
-    // documented tradeoff `ai_assistant.rs`'s `do_send` already accepted
-    // (a background thread + PostMessageW would be the real production
-    // fix, flagged there and here alike, not attempted in this pass).
-    match provider.complete_with_images(&req, &[image.bytes.clone()], &cfg) {
-        Ok(reply) => {
-            let description = reply.trim().to_string();
+    // On a worker thread, so the app stays responsive while it waits.
+    if DI_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        set_status(hwnd, "Still waiting for the previous description.");
+        return;
+    }
+    let name = provider.display_name().to_string();
+    let hwnd_raw = hwnd.0 as usize;
+    let bytes = image.bytes.clone();
+    std::thread::spawn(move || {
+        let result = match crate::ai_providers::get(&provider_key) {
+            Some(provider) => provider.complete_with_images(&req, &[bytes], &cfg).map(|r| r.trim().to_string()).map_err(|e| e.to_string()),
+            None => Err(format!("Provider '{provider_key}' not recognised.")),
+        };
+        *DI_RESULT.lock().unwrap() = Some((name, result));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(hwnd_raw as *mut _)), DI_WM_DONE,
+                windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    });
+}
+
+/// Shows the description (or the error) and puts focus on it.
+fn on_describe_done(hwnd: HWND) {
+    DI_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    let Some((name, result)) = DI_RESULT.lock().unwrap().take() else { return };
+    match result {
+        Ok(description) => {
             set_text(hwnd, DI_ID_RESULT_BOX, &description);
-            set_status(hwnd, &format!("Description received from {}. Click Apply to use it as alt text.", provider.display_name()));
+            set_status(hwnd, &format!("Description received from {name}. Press Apply to use it as alt text."));
         }
         Err(e) => {
+            set_text(hwnd, DI_ID_RESULT_BOX, &format!("Error from {name}: {e}"));
             set_status(hwnd, &format!("Error: {e}"));
         }
     }
+    framework::focus_control(hwnd, DI_ID_RESULT_BOX);
 }
 
 fn do_apply(hwnd: HWND) {

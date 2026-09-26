@@ -124,6 +124,7 @@ pub(crate) fn show_sapi_slider_dialog(hwnd_owner: HWND, kind: &SapiSliderKind) -
     create_controls(hwnd, instance, kind);
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = EnableWindow(hwnd_owner, false);
     }

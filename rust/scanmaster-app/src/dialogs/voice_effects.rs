@@ -63,6 +63,7 @@ pub(crate) fn show_voice_effects_dialog(hwnd_owner: HWND, current: &VoiceEffectS
     fill_combos(hwnd, current);
 
     unsafe {
+        framework::place_dialog(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
     framework::focus_first_control(hwnd);

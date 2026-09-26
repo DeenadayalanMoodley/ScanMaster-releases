@@ -60,6 +60,7 @@ pub(crate) fn show_styles_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     populate_styles(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -124,43 +125,43 @@ fn create_styles_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
         12, 30, 160, 380, ST_ID_STYLE_LIST);
-    framework::control(hwnd, instance, &button_class, "_New", framework::PUSHBUTTON_STYLE, 12, 418, 50, 24, ST_ID_NEW_BTN);
-    framework::control(hwnd, instance, &button_class, "_Delete", framework::PUSHBUTTON_STYLE, 68, 418, 50, 24, ST_ID_DELETE_BTN);
+    framework::control(hwnd, instance, &button_class, "&New", framework::PUSHBUTTON_STYLE, 12, 418, 50, 24, ST_ID_NEW_BTN);
+    framework::control(hwnd, instance, &button_class, "&Delete", framework::PUSHBUTTON_STYLE, 68, 418, 50, 24, ST_ID_DELETE_BTN);
 
     // Style editor (right)
     let x = 184;
-    framework::control(hwnd, instance, &static_class, "Style _name:", 0, x, 10, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Style na&me:", 0, x, 10, 80, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x, 30, 200, 22, ST_ID_NAME_BOX);
 
-    framework::control(hwnd, instance, &static_class, "_Based on:", 0, x, 60, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Bas&ed on:", 0, x, 60, 80, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
         x, 80, 200, 200, ST_ID_BASED_ON_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "_Font:", 0, x, 110, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Font:", 0, x, 110, 80, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002 /* CBS_DROPDOWN */,
         x, 130, 200, 200, ST_ID_FONT_COMBO);
 
-    framework::control(hwnd, instance, &static_class, "_Size (pt):", 0, x, 160, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Si&ze (pt):", 0, x, 160, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x, 180, 60, 22, ST_ID_SIZE_BOX);
-    framework::control(hwnd, instance, &static_class, "_Colour:", 0, x + 80, 160, 60, 18, 0);
+    framework::control(hwnd, instance, &static_class, "&Colour:", 0, x + 80, 160, 60, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x + 80, 180, 80, 22, ST_ID_COLOUR_BOX);
 
     framework::control(hwnd, instance, &button_class, "&Bold", framework::CHECKBOX_STYLE, x, 210, 60, 20, ST_ID_BOLD);
     framework::control(hwnd, instance, &button_class, "&Italic", framework::CHECKBOX_STYLE, x + 70, 210, 60, 20, ST_ID_ITALIC);
     framework::control(hwnd, instance, &button_class, "&Underline", framework::CHECKBOX_STYLE, x + 140, 210, 80, 20, ST_ID_UNDERLINE);
 
-    framework::control(hwnd, instance, &static_class, "_Alignment:", 0, x, 240, 80, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Ali&gnment:", 0, x, 240, 80, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003,
         x, 260, 200, 200, ST_ID_ALIGN_COMBO);
     populate_combo(get_dlg(hwnd, ST_ID_ALIGN_COMBO), &["(inherited)", "Left", "Center", "Right", "Justify"]);
 
-    framework::control(hwnd, instance, &static_class, "Space _before (twips):", 0, x, 290, 120, 18, 0);
+    framework::control(hwnd, instance, &static_class, "Space bef&ore (twips):", 0, x, 290, 125, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x, 310, 80, 22, ST_ID_SPACE_BEFORE_BOX);
-    framework::control(hwnd, instance, &static_class, "Space _after (twips):", 0, x + 100, 290, 120, 18, 0);
-    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x + 100, 310, 80, 22, ST_ID_SPACE_AFTER_BOX);
+    framework::control(hwnd, instance, &static_class, "Space af&ter (twips):", 0, x + 130, 290, 125, 18, 0);
+    framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x + 130, 310, 80, 22, ST_ID_SPACE_AFTER_BOX);
 
     // Preview
     framework::control(hwnd, instance, &button_class, "Preview", framework::GROUPBOX_STYLE, x, 340, 340, 60, 0);

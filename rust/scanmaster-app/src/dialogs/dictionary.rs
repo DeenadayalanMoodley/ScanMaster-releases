@@ -48,6 +48,12 @@ pub(crate) const DICT_ID_CLOSE_BTN: i32 = 2;
 
 const CBN_SELCHANGE: u16 = 1;
 
+/// Posted when the AI thesaurus fallback finishes (result in `DICT_AI_RESULT`).
+const DICT_WM_AI_DONE: u32 = 0x8092;
+/// (word looked up, results so far, had synonyms, had antonyms, AI reply).
+#[allow(clippy::type_complexity)]
+static DICT_AI_RESULT: std::sync::Mutex<Option<(String, Vec<String>, bool, bool, Result<String, String>)>> = std::sync::Mutex::new(None);
+
 thread_local! {
     static DIALOG: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static OWNER_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
@@ -77,6 +83,7 @@ pub(crate) fn show_dictionary_dialog(hwnd_owner: HWND) {
     // whole application closes (which happens for free: HISTORY is a
     // thread_local, gone the moment the process exits).
     update_nav_buttons(hwnd);
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
@@ -245,6 +252,7 @@ unsafe extern "system" fn dict_wndproc(
             }
             LRESULT(0)
         }
+        DICT_WM_AI_DONE => { on_ai_thesaurus_done(hwnd); LRESULT(0) }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -410,12 +418,33 @@ fn try_ai_thesaurus_fallback(hwnd: HWND, word: &str, mut results: Vec<String>, h
         max_tokens: 512,
     };
 
-    let reply = match provider.complete(&req, &cfg) {
-        Ok(r) => r,
-        Err(_) => {
-            set_status(hwnd, "AI thesaurus fallback returned no results.");
-            return;
+    // On a worker thread (it used to block the whole app while waiting);
+    // `on_ai_thesaurus_done` merges the reply if the word is still current.
+    let hwnd_raw = hwnd.0 as usize;
+    let word = word.to_string();
+    std::thread::spawn(move || {
+        let reply = match crate::ai_providers::get(&provider_key) {
+            Some(provider) => provider.complete(&req, &cfg).map_err(|e| e.to_string()),
+            None => Err("provider not recognised".to_string()),
+        };
+        *DICT_AI_RESULT.lock().unwrap() = Some((word, results, had_synonyms, had_antonyms, reply));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(HWND(hwnd_raw as *mut _)), DICT_WM_AI_DONE,
+                windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0),
+            );
         }
+    });
+}
+
+fn on_ai_thesaurus_done(hwnd: HWND) {
+    let Some((word, mut results, had_synonyms, had_antonyms, reply)) = DICT_AI_RESULT.lock().unwrap().take() else { return };
+    if !get_text(hwnd, DICT_ID_WORD_BOX).trim().eq_ignore_ascii_case(word.trim()) {
+        return; // another word has been looked up since
+    }
+    let Ok(reply) = reply else {
+        set_status(hwnd, "AI thesaurus fallback returned no results.");
+        return;
     };
 
     let Some((ai_synonyms, ai_antonyms)) = parse_ai_thesaurus_reply(&reply) else {
@@ -444,6 +473,7 @@ fn try_ai_thesaurus_fallback(hwnd: HWND, word: &str, mut results: Vec<String>, h
     if added_any {
         populate_list(hwnd, DICT_ID_RESULTS_LIST, &results);
         set_status(hwnd, "AI thesaurus results added.");
+        framework::focus_control(hwnd, DICT_ID_RESULTS_LIST);
     } else {
         set_status(hwnd, "AI thesaurus fallback returned no results.");
     }
@@ -526,10 +556,10 @@ fn update_nav_buttons(hwnd: HWND) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
         if let Ok(btn) = GetDlgItem(Some(hwnd), DICT_ID_BACK_BTN) {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, back_enabled);
+            super::framework::enable_control(btn, back_enabled);
         }
         if let Ok(btn) = GetDlgItem(Some(hwnd), DICT_ID_FORWARD_BTN) {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(btn, forward_enabled);
+            super::framework::enable_control(btn, forward_enabled);
         }
     }
 }

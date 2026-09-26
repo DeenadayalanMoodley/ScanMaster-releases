@@ -103,8 +103,11 @@ thread_local! {
 pub(crate) fn show_grammar_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
+    // Start on Check, not on the server address box.
+    framework::focus_control(hwnd, GRAM_ID_CHECK_BTN);
 }
 
 pub(crate) fn route_grammar_is_dialog_message(msg: &MSG) -> bool {
@@ -200,7 +203,7 @@ fn create_grammar_controls(hwnd: HWND, instance: windows::Win32::Foundation::HIN
 
     framework::control(hwnd, instance, &static_class, "", 0, 12, 350, 534, 18, GRAM_ID_STATUS);
     framework::control(hwnd, instance, &button_class, "&Apply Fix", framework::PUSHBUTTON_STYLE, 12, 380, 100, 24, GRAM_ID_APPLY_BTN);
-    framework::control(hwnd, instance, &button_class, "Apply &All", framework::PUSHBUTTON_STYLE, 120, 380, 100, 24, GRAM_ID_APPLY_ALL_BTN);
+    framework::control(hwnd, instance, &button_class, "Apply A&ll", framework::PUSHBUTTON_STYLE, 120, 380, 100, 24, GRAM_ID_APPLY_ALL_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 446, 380, 100, 24, GRAM_ID_CLOSE_BTN);
 }
 
@@ -305,6 +308,21 @@ fn on_check_done(hwnd: HWND) {
         set_status(hwnd, "No grammar issues found.");
     } else {
         set_status(hwnd, &format!("Found {count} issue(s)."));
+    }
+    // Focus the issues (first one selected) so they're read next; with none,
+    // say so (a status line change isn't read out) and stay on Check.
+    if count > 0 {
+        unsafe {
+            if let Ok(list) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(hwnd), GRAM_ID_ISSUE_LIST) {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(list, 0x0186 /* LB_SETCURSEL */, Some(WPARAM(0)), Some(LPARAM(0)));
+            }
+        }
+        on_issue_selected(hwnd);
+        framework::focus_control(hwnd, GRAM_ID_ISSUE_LIST);
+    } else {
+        framework::focus_control(hwnd, GRAM_ID_CHECK_BTN);
+        let message = if note.is_empty() { "No grammar issues found.".to_string() } else { note };
+        let _ = crate::show_message_box(hwnd, &message, "Grammar");
     }
 }
 

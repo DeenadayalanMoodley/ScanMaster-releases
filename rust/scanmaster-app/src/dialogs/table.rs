@@ -50,6 +50,7 @@ pub(crate) fn show_table_dialog(hwnd_owner: HWND) -> Option<(i32, i32)> {
     let hwnd = ensure_dialog();
     set_text(hwnd, TBL_ID_ROWS_BOX, "3");
     set_text(hwnd, TBL_ID_COLS_BOX, "3");
+    framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 
