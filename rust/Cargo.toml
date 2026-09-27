@@ -17,6 +17,6 @@ members = [
 # giving the update checker special-case logic to treat the two as
 # separate tracks) keeps exactly one, always-correct comparison.
 [workspace.package]
-version = "2.22.0-beta.12"
+version = "2.22.0-beta.13"
 edition = "2021"
 rust-version = "1.75"

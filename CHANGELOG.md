@@ -100,6 +100,32 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.13] - 2026-09-27
+
+### New
+
+- **File > Upload to AI.** Send a file to an AI provider and get it back as a structured document you can
+  read and edit: real headings, lists, tables, quotes and image descriptions, opened as a new untitled tab.
+  - Works with every AI provider (OpenAI, Anthropic Claude, Google Gemini, Mistral AI, OpenRouter, Ollama,
+    Ollama Cloud, HuggingFace) and with the document services from PDF import (Mistral OCR, Mathpix,
+    Datalab, Docling).
+  - Choose the file (Browse…), the provider and the model; the prompt is saved for next time.
+  - PDFs, pictures and any document ScanMaster opens can be uploaded. PDFs go to Claude, OpenAI, Gemini and
+    OpenRouter as documents and to the others as page pictures; long files are sent in parts, and parts
+    already converted are kept if a later one fails.
+  - "Also open the structured JSON" opens the JSON the document was built from in a second tab.
+  - Uploads run in the background with a progress window; Cancel stops at once.
+- **Each provider's models are listed as soon as you choose it** (the last list shows at once, then the
+  current one loads); models that can't read files (embeddings, speech, image generation) are left out.
+
+### Fixed
+
+- **Local Ollama:** requests now ask for a context window big enough for the text, images and reply
+  (Ollama's small default rejected page images), and local models get up to 30 minutes per request instead
+  of 2. This also helps the AI Assistant and Describe Image with Ollama.
+
+---
+
 ## [2.22.0-beta.12] - 2026-09-27
 
 ### New
