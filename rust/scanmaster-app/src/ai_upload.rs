@@ -213,7 +213,11 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
                 (chunks.into_iter().map(|c| Part::Document(c.bytes)).collect::<Vec<_>>(), true)
             } else {
                 // No document input: send the pages as pictures, a few at a time.
-                let chunks = scanmaster_core::pdf::split_pdf_by_size(&bytes, 50 * 1024 * 1024, IMAGE_PAGES_PER_PART)?;
+                // Local models get one page at a time (a smaller context and
+                // less memory on this machine).
+                let local = provider_key == scanmaster_core::ai::provider_keys::OLLAMA || provider_key == scanmaster_core::ai::provider_keys::OLLAMA_CLOUD;
+                let per_part = if local { 1 } else { IMAGE_PAGES_PER_PART };
+                let chunks = scanmaster_core::pdf::split_pdf_by_size(&bytes, 50 * 1024 * 1024, per_part)?;
                 let mut parts = Vec::new();
                 for (i, chunk) in chunks.iter().enumerate() {
                     if cancel.load(Ordering::Relaxed) {

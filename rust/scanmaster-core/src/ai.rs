@@ -244,9 +244,22 @@ pub fn build_ollama_chat_body(req: &AiCompletionRequest, model: &str, images: Op
         "model": model,
         "stream": false,
         "messages": [{ "role": "system", "content": req.system_prompt }, user_msg],
-        "options": { "temperature": req.temperature, "num_predict": req.max_tokens },
+        "options": { "temperature": req.temperature, "num_predict": req.max_tokens, "num_ctx": ollama_context_size(req, images.map_or(0, <[Vec<u8>]>::len)) },
     })
     .to_string()
+}
+
+/// The context window to ask Ollama for. Its default (4,096 tokens) is too
+/// small for a page image plus instructions plus the reply - seen live:
+/// "request (8415 tokens) exceeds the available context size (4096
+/// tokens)" for two page images - so it's sized to the request: about 3
+/// characters per token of text, about 4,000 tokens per page image, plus
+/// the reply, rounded up to a multiple of 2,048.
+pub fn ollama_context_size(req: &AiCompletionRequest, images: usize) -> i64 {
+    let text_tokens = ((req.system_prompt.len() + req.user_prompt.len()) / 3) as i64;
+    let needed = text_tokens + images as i64 * 4000 + req.max_tokens.max(512) + 512;
+    let rounded = (needed + 2047) / 2048 * 2048;
+    rounded.clamp(4096, 131_072)
 }
 
 /// Direct port of `OllamaProvider.PostChatAsync` (native shape only).
@@ -506,6 +519,18 @@ pub fn build_gemini_document_body(req: &AiCompletionRequest, bytes: &[u8], mime:
 #[cfg(test)]
 mod document_body_tests {
     use super::*;
+
+    #[test]
+    fn ollama_context_fits_images_text_and_reply() {
+        let req = AiCompletionRequest { system_prompt: "x".repeat(1900), user_prompt: "y".repeat(200), temperature: 0.1, max_tokens: 8192 };
+        let ctx = ollama_context_size(&req, 2);
+        assert!(ctx >= 8415 + 8192, "{ctx}");
+        assert_eq!(ctx % 2048, 0);
+        let small = AiCompletionRequest { max_tokens: 100, ..req.clone() };
+        assert_eq!(ollama_context_size(&AiCompletionRequest { system_prompt: String::new(), user_prompt: "hi".into(), ..small }, 0), 4096);
+        let body: Value = serde_json::from_str(&build_ollama_chat_body(&req, "m", Some(&[vec![1u8], vec![2u8]]))).unwrap();
+        assert_eq!(body["options"]["num_ctx"].as_i64(), Some(ctx));
+    }
 
     #[test]
     fn document_bodies_carry_the_file_and_both_prompts() {

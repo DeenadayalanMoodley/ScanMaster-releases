@@ -22,6 +22,14 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).http_status_as_error(false).build().into()
 }
 
+/// Local models (Ollama on this computer) can take many minutes for a long
+/// reply - a page image turned into a structured document took well over
+/// the 120 s cloud timeout on a real machine - so they get 30 minutes.
+/// Cancel in the progress window still returns at once.
+fn local_agent() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(1800))).http_status_as_error(false).build().into()
+}
+
 fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> String {
     let mut body = String::new();
     let _ = std::io::Read::read_to_string(&mut response.body_mut().as_reader(), &mut body);
@@ -395,7 +403,7 @@ impl AiProvider for OllamaProvider {
     fn complete(&self, req: &AiCompletionRequest, cfg: &AiProviderConfig) -> Result<String, String> {
         let url = resolve_ollama_base(cfg, OLLAMA_LOCAL_DEFAULT) + "/api/chat";
         let json = ai::build_ollama_chat_body(req, &cfg.model, None);
-        let mut response = agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Ollama chat request failed: {e}"))?;
+        let mut response = local_agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Ollama chat request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);
         if !(200..300).contains(&status) {
@@ -407,7 +415,7 @@ impl AiProvider for OllamaProvider {
     fn complete_with_images(&self, req: &AiCompletionRequest, images: &[Vec<u8>], cfg: &AiProviderConfig) -> Result<String, String> {
         let url = resolve_ollama_base(cfg, OLLAMA_LOCAL_DEFAULT) + "/api/chat";
         let json = ai::build_ollama_chat_body(req, &cfg.model, Some(images));
-        let mut response = agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Ollama chat request failed: {e}"))?;
+        let mut response = local_agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Ollama chat request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);
         if !(200..300).contains(&status) {

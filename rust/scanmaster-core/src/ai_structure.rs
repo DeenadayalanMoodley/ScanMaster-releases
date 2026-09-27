@@ -136,7 +136,11 @@ pub fn to_document(title: &str, blocks: &[Value], image_bytes: Option<&[u8]>) ->
                 }
             }
             _ => {
-                if !text.trim().is_empty() {
+                if looks_like_markdown(&text) {
+                    // Models often put a list or table inside a paragraph as
+                    // Markdown lines ("- item"); make those real structure.
+                    html.push_str(&markdown_html(&text));
+                } else if !text.trim().is_empty() {
                     for para in text.split("\n\n") {
                         html.push_str(&format!("<p>{}</p>\n", inline(para.trim()).replace('\n', "<br>")));
                     }
@@ -164,6 +168,27 @@ pub fn to_document(title: &str, blocks: &[Value], image_bytes: Option<&[u8]>) ->
 pub fn markdown_fallback(reply: &str, title: &str) -> Document {
     let md = reply.trim().trim_start_matches("```markdown").trim_start_matches("```").trim_end_matches("```");
     crate::markdown::import_markdown(md, title)
+}
+
+/// True when text has Markdown block syntax on its own lines: list items,
+/// numbered items, headings or table rows.
+fn looks_like_markdown(text: &str) -> bool {
+    text.lines().count() > 1
+        && text.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("# ") || t.starts_with("## ") || t.starts_with('|')
+                || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit()))
+        })
+}
+
+fn markdown_html(text: &str) -> String {
+    use pulldown_cmark::{html, Options, Parser};
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    let mut out = String::new();
+    html::push_html(&mut out, Parser::new_ext(text, options));
+    out
 }
 
 fn block_text(block: &Value) -> String {
@@ -370,6 +395,16 @@ mod tests {
         assert!(s.contains(r#""ordered":true"#) && s.contains("b1"), "{s}");
         let again = to_document("R", json["blocks"].as_array().unwrap(), None);
         assert_eq!(kinds(&again), kinds(&doc));
+    }
+
+    #[test]
+    fn markdown_lists_inside_a_paragraph_become_real_lists() {
+        let (_, blocks) = parse_reply(r#"{"blocks":[{"type":"paragraph","text":"New capabilities:\n- CAP_ONE Does one\n- CAP_TWO Does two"}]}"#).unwrap();
+        let doc = to_document("T", &blocks, None);
+        let k = kinds(&doc);
+        assert_eq!(k.iter().filter(|b| **b == BlockType::List).count(), 2, "{k:?}");
+        let (_, plain) = parse_reply(r#"{"blocks":[{"type":"paragraph","text":"Just a line\nand another - with a dash"}]}"#).unwrap();
+        assert!(!kinds(&to_document("T", &plain, None)).contains(&BlockType::List));
     }
 
     #[test]
