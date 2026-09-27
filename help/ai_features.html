@@ -106,8 +106,11 @@ lists, tables and image descriptions, ready to read, edit and save.</p>
   <li><strong>Provider</strong> — any AI provider (OpenAI, Anthropic Claude, Google Gemini, Mistral AI,
       OpenRouter, Ollama, Ollama Cloud, HuggingFace), or a document service as in PDF import (Mistral OCR,
       Mathpix, Datalab, Docling). Keys come from Tools &rsaquo; Preferences &rsaquo; AI and Cloud OCR.</li>
-  <li><strong>Model</strong> — type one, or press <strong>Refresh models</strong> to list the provider's
-      models. The model is remembered for each provider.</li>
+  <li><strong>Model</strong> — when you choose a provider, its models are listed by themselves (the last
+      list shows at once, then the provider's current list loads in the background); pick the one the file
+      should go to, or type a name. Models that can't read files (embeddings, speech, image generation)
+      aren't listed. <strong>Refresh models</strong> reloads the list. The model is remembered for each
+      provider. Mistral OCR lists its OCR models too.</li>
   <li><strong>Prompt</strong> — what you want done; it is saved for next time. <strong>Default prompt</strong>
       restores the standard one (convert the whole file, describe every image).</li>
   <li><strong>Also open the structured JSON</strong> — opens a second tab with the JSON representation the

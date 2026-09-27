@@ -121,6 +121,40 @@ fn ai_config(provider: &str, model: &str) -> scanmaster_core::ai::AiProviderConf
     scanmaster_core::ai::AiProviderConfig { api_key: setting(&format!("prefs.ai_api_key_{provider}")), base_url, model: model.to_string() }
 }
 
+/// The models a target offers for reading files, fetched from the provider.
+/// Models that can't read a file (embeddings, speech, image generation,
+/// moderation) are left out.
+pub(crate) fn list_models(target: &Target) -> Result<Vec<String>, String> {
+    let mut models = match target {
+        Target::Ai { provider, .. } => {
+            let p = crate::ai_providers::get(provider).ok_or("Unknown AI provider.")?;
+            let cfg = ai_config(provider, "");
+            if p.requires_api_key() && cfg.api_key.is_none() {
+                return Err(format!("no {} API key yet; add it in Tools > Preferences > AI", p.display_name()));
+            }
+            p.list_models(&cfg)?
+        }
+        Target::MistralOcr => crate::ocr_cloud::list_mistral_ocr_models(&crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mistral_key"))?,
+        _ => return Ok(Vec::new()),
+    };
+    models.retain(|m| is_file_model(m));
+    models.dedup();
+    Ok(models)
+}
+
+/// False for models that only embed, speak, transcribe, draw or moderate.
+pub(crate) fn is_file_model(name: &str) -> bool {
+    const SKIP: &[&str] = &["embed", "tts", "whisper", "transcribe", "dall-e", "gpt-image", "moderation", "realtime", "audio", "speech", "rerank", "imagen", "veo", "text-to-image"];
+    let n = name.to_ascii_lowercase();
+    !SKIP.iter().any(|s| n.contains(s))
+}
+
+/// The Mistral OCR model chosen in this dialog, else the Cloud OCR setting.
+fn mistral_ocr_model() -> String {
+    let chosen = crate::preferences_db_for_dialogs().and_then(|d| d.get_setting("prefs.ai_upload_model.service:mistral_ocr")).filter(|m| !m.trim().is_empty());
+    crate::ocr_cloud::normalize_mistral_ocr_model(&chosen.unwrap_or_else(|| crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mistral_model")))
+}
+
 /// Checks the provider can be used, before anything is sent.
 pub(crate) fn check_ready(target: &Target) -> Result<(), String> {
     match target {
@@ -357,10 +391,7 @@ fn run_service(job: &UploadJob, target: &Target, progress: &dyn Fn(u32, u32), st
     let document = match file_kind(&job.path) {
         FileKind::Pdf => {
             let call = match target {
-                Target::MistralOcr => crate::ocr_cloud::CloudDocumentCall::Mistral {
-                    api_key: cloud_ocr_setting("prefs.ocr_mistral_key"),
-                    model: crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
-                },
+                Target::MistralOcr => crate::ocr_cloud::CloudDocumentCall::Mistral { api_key: cloud_ocr_setting("prefs.ocr_mistral_key"), model: mistral_ocr_model() },
                 Target::Mathpix => crate::ocr_cloud::CloudDocumentCall::Mathpix {
                     app_id: cloud_ocr_setting("prefs.ocr_mathpix_app_id"),
                     app_key: cloud_ocr_setting("prefs.ocr_mathpix_app_key"),
@@ -395,12 +426,7 @@ fn run_service(job: &UploadJob, target: &Target, progress: &dyn Fn(u32, u32), st
         FileKind::Image => {
             let image = image_for_upload(&bytes)?;
             let text = match target {
-                Target::MistralOcr => crate::ocr_cloud::mistral_ocr(
-                    &image,
-                    &cloud_ocr_setting("prefs.ocr_mistral_key"),
-                    &crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
-                )?
-                .text,
+                Target::MistralOcr => crate::ocr_cloud::mistral_ocr(&image, &cloud_ocr_setting("prefs.ocr_mistral_key"), &mistral_ocr_model())?.text,
                 Target::Mathpix => crate::ocr_cloud::mathpix_ocr(&image, &cloud_ocr_setting("prefs.ocr_mathpix_app_id"), &cloud_ocr_setting("prefs.ocr_mathpix_app_key"))?.text,
                 Target::Datalab => crate::ocr_cloud::datalab_ocr(&image, &cloud_ocr_setting("prefs.ocr_datalab_key"))?.text,
                 _ => return Err("Docling reads PDF, PowerPoint and Excel files; for a picture choose an AI provider or another service.".into()),
@@ -443,6 +469,16 @@ mod tests {
         let parts = split_text(&huge, 1000);
         assert!(parts.iter().all(|p| p.len() <= 2000));
         assert_eq!(parts.join(" ").split_whitespace().count(), 10_000);
+    }
+
+    #[test]
+    fn models_that_cannot_read_files_are_left_out() {
+        for keep in ["gpt-4o", "claude-sonnet-4-5", "gemini-2.5-pro", "llava:13b", "mistral-ocr-latest", "pixtral-large-latest"] {
+            assert!(is_file_model(keep), "{keep}");
+        }
+        for skip in ["text-embedding-3-large", "tts-1", "whisper-1", "dall-e-3", "gpt-image-1", "omni-moderation-latest", "gpt-4o-realtime-preview", "nomic-embed-text"] {
+            assert!(!is_file_model(skip), "{skip}");
+        }
     }
 
     #[test]

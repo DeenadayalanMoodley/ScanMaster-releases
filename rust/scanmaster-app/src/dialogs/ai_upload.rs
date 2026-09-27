@@ -44,7 +44,14 @@ thread_local! {
     static TARGETS: RefCell<Vec<(String, Target)>> = const { RefCell::new(Vec::new()) };
     static REFRESHING: Cell<bool> = const { Cell::new(false) };
 }
-static PENDING_MODELS: std::sync::Mutex<Option<Result<Vec<String>, String>>> = std::sync::Mutex::new(None);
+/// A finished model listing: (target key, pressed Refresh?, models or error).
+#[allow(clippy::type_complexity)]
+static PENDING_MODELS: std::sync::Mutex<Option<(String, bool, Result<Vec<String>, String>)>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// Targets whose models were fetched in this session (fetched once each).
+    static FETCHED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+}
 
 pub(crate) fn show_ai_upload_dialog(owner: HWND) {
     OWNER.with(|c| c.set(Some(owner)));
@@ -195,25 +202,66 @@ fn to_crlf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
-/// Shows the chosen provider's saved model; models don't apply to the
-/// document services.
+/// Whether a target has models to choose from: every AI provider, and
+/// Mistral OCR (its OCR models).
+fn has_models(target: &Target) -> bool {
+    matches!(target, Target::Ai { .. } | Target::MistralOcr)
+}
+
+/// The model saved for a target, else the one set in Preferences.
+fn saved_model(key: &str) -> Option<String> {
+    setting(&model_key(key)).or_else(|| match key {
+        "service:mistral_ocr" => setting("prefs.ocr_mistral_model"),
+        _ => (setting("prefs.ai_provider").as_deref() == Some(key)).then(|| setting("prefs.ai_model")).flatten(),
+    })
+}
+
+/// The last list fetched for a target, kept so it shows at once (and offline).
+fn cached_models(key: &str) -> Vec<String> {
+    setting(&format!("prefs.ai_upload_models.{key}")).map(|s| s.lines().map(str::to_string).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+}
+
+/// Fills the model list, keeping `keep` (the saved or typed model) chosen.
+fn fill_models(hwnd: HWND, models: &[String], keep: &str) {
+    let combo = item(hwnd, ID_MODEL);
+    unsafe {
+        let _ = SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for m in models {
+            let w = framework::to_wide(m);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+        }
+        let keep = if keep.trim().is_empty() { models.first().map_or("", String::as_str) } else { keep };
+        match models.iter().position(|m| m == keep) {
+            Some(i) => {
+                let _ = SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(i)), None);
+            }
+            None => set_text(hwnd, ID_MODEL, keep),
+        }
+    }
+}
+
+/// Shows the chosen provider's models - the saved list at once, then the
+/// provider's current list, fetched in the background - with its saved
+/// model chosen. Document services other than Mistral OCR have no models.
 fn on_provider_changed(hwnd: HWND) {
     let Some(target) = selected_target(hwnd) else { return };
-    let is_ai = matches!(target, Target::Ai { .. });
+    let with_models = has_models(&target);
     for id in [ID_MODEL, ID_REFRESH] {
-        framework::set_enabled(hwnd, id, is_ai);
+        framework::set_enabled(hwnd, id, with_models);
     }
-    let model_combo = item(hwnd, ID_MODEL);
-    unsafe {
-        let _ = SendMessageW(model_combo, CB_RESETCONTENT, None, None);
-    }
-    if let Target::Ai { provider, .. } = &target {
-        let saved = setting(&model_key(provider)).or_else(|| (setting("prefs.ai_provider").as_deref() == Some(provider.as_str())).then(|| setting("prefs.ai_model")).flatten());
-        set_text(hwnd, ID_MODEL, saved.as_deref().unwrap_or(""));
-        set_text(hwnd, ID_STATUS, if saved.is_some() { "" } else { "Type a model, or press Refresh models to list them." });
-    } else {
+    let key = ai_upload::target_key(&target);
+    if !with_models {
+        fill_models(hwnd, &[], "");
         set_text(hwnd, ID_MODEL, "");
-        set_text(hwnd, ID_STATUS, "Document services use their settings in Tools > Preferences > Cloud OCR.");
+        set_text(hwnd, ID_STATUS, "This service has no models to choose; its settings are in Tools > Preferences > Cloud OCR.");
+        return;
+    }
+    let saved = saved_model(&key).unwrap_or_default();
+    let cached = cached_models(&key);
+    fill_models(hwnd, &cached, &saved);
+    set_text(hwnd, ID_STATUS, if cached.is_empty() { "Loading the models…" } else { "" });
+    if !FETCHED.with(|f| f.borrow().contains(&key)) {
+        start_model_fetch(hwnd, &target, false);
     }
 }
 
@@ -245,26 +293,30 @@ fn do_browse(hwnd: HWND) {
 }
 
 fn do_refresh_models(hwnd: HWND) {
-    let Some(Target::Ai { provider, .. }) = selected_target(hwnd) else { return };
+    let Some(target) = selected_target(hwnd) else { return };
+    if has_models(&target) {
+        start_model_fetch(hwnd, &target, true);
+    }
+}
+
+/// Lists the target's models in the background. `pressed` = the Refresh
+/// button (then the result is announced and focused; the automatic fetch
+/// on choosing a provider stays quiet).
+fn start_model_fetch(hwnd: HWND, target: &Target, pressed: bool) {
+    let key = ai_upload::target_key(target);
     if REFRESHING.with(|r| r.replace(true)) {
         return;
     }
-    framework::set_enabled(hwnd, ID_REFRESH, false);
-    set_text(hwnd, ID_STATUS, "Loading models…");
-    let cfg_provider = provider.clone();
+    FETCHED.with(|f| f.borrow_mut().insert(key.clone()));
+    if pressed {
+        framework::set_enabled(hwnd, ID_REFRESH, false);
+        set_text(hwnd, ID_STATUS, "Loading the models…");
+    }
+    let target = target.clone();
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
-        let result = match crate::ai_providers::get(&cfg_provider) {
-            Some(p) => {
-                let db = crate::preferences_db_for_dialogs();
-                let setting = |k: &str| db.as_ref().and_then(|d| d.get_setting(k)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                let base_url = (cfg_provider == scanmaster_core::ai::provider_keys::OLLAMA).then(|| setting("prefs.ai_ollama_host").unwrap_or_else(|| "http://localhost:11434".into()));
-                let cfg = scanmaster_core::ai::AiProviderConfig { api_key: setting(&format!("prefs.ai_api_key_{cfg_provider}")), base_url, model: String::new() };
-                p.list_models(&cfg)
-            }
-            None => Err("Unknown provider.".into()),
-        };
-        *PENDING_MODELS.lock().unwrap() = Some(result);
+        let result = ai_upload::list_models(&target);
+        *PENDING_MODELS.lock().unwrap() = Some((key, pressed, result));
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_MODELS_LOADED, WPARAM(0), LPARAM(0));
         }
@@ -274,27 +326,40 @@ fn do_refresh_models(hwnd: HWND) {
 fn on_models_loaded(hwnd: HWND) {
     REFRESHING.with(|r| r.set(false));
     framework::set_enabled(hwnd, ID_REFRESH, true);
-    let Some(result) = PENDING_MODELS.lock().unwrap().take() else { return };
-    // Focus the list first: the message box gives focus back to it.
-    framework::focus_control(hwnd, ID_MODEL);
+    let Some((key, pressed, result)) = PENDING_MODELS.lock().unwrap().take() else { return };
+    if let Ok(models) = &result {
+        save_setting(&format!("prefs.ai_upload_models.{key}"), &models.join("\n"));
+    }
+    // The provider was changed while this was loading: fetch the new one's.
+    let current = selected_target(hwnd);
+    if current.as_ref().map(ai_upload::target_key).as_deref() != Some(key.as_str()) {
+        if let Some(t) = current.filter(has_models) {
+            if !FETCHED.with(|f| f.borrow().contains(&ai_upload::target_key(&t))) {
+                start_model_fetch(hwnd, &t, false);
+            }
+        }
+        return;
+    }
+    if pressed {
+        // Focus the list first: the message box gives focus back to it.
+        framework::focus_control(hwnd, ID_MODEL);
+    }
     match result {
         Ok(models) => {
-            let combo = item(hwnd, ID_MODEL);
             let typed = text(hwnd, ID_MODEL);
-            unsafe {
-                let _ = SendMessageW(combo, CB_RESETCONTENT, None, None);
-                for m in &models {
-                    let w = framework::to_wide(m);
-                    let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
-                }
+            let keep = if typed.trim().is_empty() { saved_model(&key).unwrap_or_default() } else { typed };
+            fill_models(hwnd, &models, &keep);
+            let message = if models.is_empty() { "The provider listed no models; type a model name.".to_string() } else { format!("{} models available.", models.len()) };
+            set_text(hwnd, ID_STATUS, &message);
+            if pressed {
+                let _ = crate::show_message_box(hwnd, &message, WINDOW_TITLE);
             }
-            set_text(hwnd, ID_MODEL, if typed.trim().is_empty() { models.first().map_or("", String::as_str) } else { &typed });
-            set_text(hwnd, ID_STATUS, &format!("{} models.", models.len()));
-            let _ = crate::show_message_box(hwnd, &format!("Loaded {} models.", models.len()), WINDOW_TITLE);
         }
         Err(e) => {
-            set_text(hwnd, ID_STATUS, &format!("Error: {e}"));
-            let _ = crate::show_message_box(hwnd, &format!("Could not list the models: {e}"), WINDOW_TITLE);
+            set_text(hwnd, ID_STATUS, &format!("Could not list the models ({e}). Type a model name, or check the key and press Refresh models."));
+            if pressed {
+                let _ = crate::show_message_box(hwnd, &format!("Could not list the models: {e}"), WINDOW_TITLE);
+            }
         }
     }
 }
@@ -319,8 +384,10 @@ fn do_upload(hwnd: HWND) {
     // Remember everything for next time.
     let key = ai_upload::target_key(&target);
     save_setting("prefs.ai_upload_provider", &key);
-    if let Target::Ai { model, .. } = &target {
-        save_setting(&model_key(&key), model.trim());
+    match &target {
+        Target::Ai { model, .. } => save_setting(&model_key(&key), model.trim()),
+        Target::MistralOcr => save_setting(&model_key(&key), text(hwnd, ID_MODEL).trim()),
+        _ => {}
     }
     save_setting("prefs.ai_upload_prompt", &prompt);
     save_setting("prefs.ai_upload_open_json", if open_json { "true" } else { "false" });
