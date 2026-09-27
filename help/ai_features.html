@@ -97,6 +97,32 @@ OCR</strong> section of <a href="preferences.html">Preferences Reference</a> and
 <a href="scanning_ocr.html">Scanning and OCR</a> for the full list of engines, including
 purpose-built cloud OCR services (Mistral OCR, Mathpix, Datalab) and the free, offline Docling add-on.</p>
 
+<h2>Upload a file to AI (File &rsaquo; Upload to AI…)</h2>
+<p>Sends a file to an AI provider and opens the result as a new, untitled document with real headings,
+lists, tables and image descriptions, ready to read, edit and save.</p>
+<ol>
+  <li><strong>File</strong> — type the path or press <strong>Browse…</strong>. PDFs, pictures and any document
+      ScanMaster opens (Word, EPUB, HTML, text, Markdown, …) can be uploaded.</li>
+  <li><strong>Provider</strong> — any AI provider (OpenAI, Anthropic Claude, Google Gemini, Mistral AI,
+      OpenRouter, Ollama, Ollama Cloud, HuggingFace), or a document service as in PDF import (Mistral OCR,
+      Mathpix, Datalab, Docling). Keys come from Tools &rsaquo; Preferences &rsaquo; AI and Cloud OCR.</li>
+  <li><strong>Model</strong> — type one, or press <strong>Refresh models</strong> to list the provider's
+      models. The model is remembered for each provider.</li>
+  <li><strong>Prompt</strong> — what you want done; it is saved for next time. <strong>Default prompt</strong>
+      restores the standard one (convert the whole file, describe every image).</li>
+  <li><strong>Also open the structured JSON</strong> — opens a second tab with the JSON representation the
+      document was built from (title, then headings, paragraphs, lists, tables, quotes, code, image
+      descriptions and page breaks).</li>
+  <li>Press <strong>Upload</strong>. A progress window shows each part; <strong>Cancel</strong> stops at once.</li>
+</ol>
+<ul>
+  <li>PDFs go to Claude, OpenAI, Gemini and OpenRouter as documents; other providers get the pages as
+      pictures (use a vision model). Long files are sent in parts; if a later part fails, the parts already
+      converted are kept and you're told.</li>
+  <li>Other documents are sent as their text (as Markdown, so their structure goes too).</li>
+  <li>The result is never tied to the uploaded file: use Save As to keep it.</li>
+</ul>
+
 <h2>Privacy notes</h2>
 <ul>
   <li>Nothing is sent anywhere unless <strong>Enable AI features</strong> is turned on and you

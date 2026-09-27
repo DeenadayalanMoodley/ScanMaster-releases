@@ -49,6 +49,16 @@ pub trait AiProvider {
     fn complete_with_images(&self, _req: &AiCompletionRequest, _images: &[Vec<u8>], _cfg: &AiProviderConfig) -> Result<String, String> {
         Err(format!("{} does not support vision input.", self.display_name()))
     }
+
+    /// Whether whole PDF files can be sent as documents (File > Upload to
+    /// AI); other providers get the pages as images.
+    fn supports_documents(&self) -> bool {
+        false
+    }
+
+    fn complete_with_document(&self, _req: &AiCompletionRequest, _bytes: &[u8], _mime: &str, _filename: &str, _cfg: &AiProviderConfig) -> Result<String, String> {
+        Err(format!("{} does not accept documents.", self.display_name()))
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -160,6 +170,19 @@ impl AiProvider for OpenAiCompatible {
     fn complete_with_images(&self, req: &AiCompletionRequest, images: &[Vec<u8>], cfg: &AiProviderConfig) -> Result<String, String> {
         self.post_chat(ai::build_openai_chat_body(req, &cfg.model, Some(images)), cfg)
     }
+
+    // OpenAI and OpenRouter take PDFs as `file` parts; Mistral's and
+    // HuggingFace's chat endpoints don't, so they get page images.
+    fn supports_documents(&self) -> bool {
+        self.key == provider_keys::OPENAI || self.key == provider_keys::OPENROUTER
+    }
+
+    fn complete_with_document(&self, req: &AiCompletionRequest, bytes: &[u8], mime: &str, filename: &str, cfg: &AiProviderConfig) -> Result<String, String> {
+        if !self.supports_documents() {
+            return Err(format!("{} does not accept documents.", self.display_name));
+        }
+        self.post_chat(ai::build_openai_document_body(req, &cfg.model, bytes, mime, filename), cfg)
+    }
 }
 
 fn combine(base_url: &str, path: &str) -> String {
@@ -235,6 +258,14 @@ impl AiProvider for AnthropicProvider {
     fn complete_with_images(&self, req: &AiCompletionRequest, images: &[Vec<u8>], cfg: &AiProviderConfig) -> Result<String, String> {
         self.post_messages(ai::build_anthropic_vision_body(req, images, &cfg.model), cfg)
     }
+
+    fn supports_documents(&self) -> bool {
+        true
+    }
+
+    fn complete_with_document(&self, req: &AiCompletionRequest, bytes: &[u8], mime: &str, _filename: &str, cfg: &AiProviderConfig) -> Result<String, String> {
+        self.post_messages(ai::build_anthropic_document_body(req, &cfg.model, bytes, mime), cfg)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -294,6 +325,14 @@ impl AiProvider for GeminiProvider {
 
     fn complete_with_images(&self, req: &AiCompletionRequest, images: &[Vec<u8>], cfg: &AiProviderConfig) -> Result<String, String> {
         self.post(ai::build_gemini_body(req, Some(images)), cfg)
+    }
+
+    fn supports_documents(&self) -> bool {
+        true
+    }
+
+    fn complete_with_document(&self, req: &AiCompletionRequest, bytes: &[u8], mime: &str, _filename: &str, cfg: &AiProviderConfig) -> Result<String, String> {
+        self.post(ai::build_gemini_document_body(req, bytes, mime), cfg)
     }
 }
 

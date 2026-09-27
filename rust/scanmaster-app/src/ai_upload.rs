@@ -1,0 +1,455 @@
+//! File > Upload to AI: sends a file to an AI provider (or a document
+//! service) and turns what comes back into a structured document - real
+//! headings, lists, tables - in the structured JSON format of
+//! `scanmaster_core::ai_structure`.
+//!
+//! How a file is sent depends on the file and the provider:
+//! - PDF: as a document to providers that accept one (Claude, OpenAI,
+//!   Gemini, OpenRouter), otherwise as page images; large PDFs go in parts.
+//! - Pictures: as an image (vision).
+//! - Anything ScanMaster can open (Word, EPUB, HTML, text...): its text, as
+//!   Markdown so the existing structure is kept, in parts if it's long.
+//! - Document services (Mistral OCR, Mathpix, Datalab, Docling) use their
+//!   own conversion, as in PDF import.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use scanmaster_core::ai_structure;
+use scanmaster_core::Document;
+
+/// Where the file goes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Target {
+    /// A chat model: provider key (`scanmaster_core::ai::provider_keys`) and model.
+    Ai { provider: String, model: String },
+    MistralOcr,
+    Mathpix,
+    Datalab,
+    Docling,
+}
+
+/// The providers offered, in order: (label, target template, settings key).
+pub(crate) fn targets() -> Vec<(String, Target)> {
+    let mut out: Vec<(String, Target)> = crate::ai_providers::all()
+        .into_iter()
+        .map(|p| (p.display_name().to_string(), Target::Ai { provider: p.key().to_string(), model: String::new() }))
+        .collect();
+    out.push(("Mistral OCR (document service)".into(), Target::MistralOcr));
+    out.push(("Mathpix (document service)".into(), Target::Mathpix));
+    out.push(("Datalab (document service)".into(), Target::Datalab));
+    out.push(("Docling (local, document service)".into(), Target::Docling));
+    out
+}
+
+/// A stable name for a target, used to remember the choice.
+pub(crate) fn target_key(target: &Target) -> String {
+    match target {
+        Target::Ai { provider, .. } => provider.clone(),
+        Target::MistralOcr => "service:mistral_ocr".into(),
+        Target::Mathpix => "service:mathpix".into(),
+        Target::Datalab => "service:datalab".into(),
+        Target::Docling => "service:docling".into(),
+    }
+}
+
+/// What the dialog hands over. `text` is the file's content as Markdown for
+/// formats that are neither PDF nor a picture (read on the UI thread, where
+/// every importer can run).
+pub(crate) struct UploadJob {
+    pub path: PathBuf,
+    pub target: Target,
+    pub prompt: String,
+    pub text: Option<String>,
+}
+
+pub(crate) struct UploadResult {
+    pub document: Document,
+    /// The structured JSON representation of the result.
+    pub json: String,
+    /// Set when only part of a long file came back.
+    pub warning: Option<String>,
+}
+
+/// Default instructions (the Prompt box; the JSON format itself is always
+/// added as the system prompt).
+pub(crate) const DEFAULT_PROMPT: &str = "Convert this file into the structured JSON document format. Keep all of its text, headings, lists and tables, and describe every image.";
+
+/// Pages sent per request: a model can only write so much per reply.
+const PDF_PAGES_PER_PART: u32 = 6;
+const IMAGE_PAGES_PER_PART: u32 = 3;
+const TEXT_CHARS_PER_PART: usize = 12_000;
+/// Output limit per reply (fits Claude, GPT-4o, Gemini and most others).
+const MAX_OUTPUT_TOKENS: i64 = 8192;
+
+pub(crate) enum FileKind {
+    Pdf,
+    Image,
+    Other,
+}
+
+pub(crate) fn file_kind(path: &Path) -> FileKind {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "pdf" => FileKind::Pdf,
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "webp" => FileKind::Image,
+        _ => FileKind::Other,
+    }
+}
+
+fn title_of(path: &Path) -> String {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string()
+}
+
+/// Runs the upload. `progress(done, total)` counts parts; `status` describes
+/// the current step. Returns early (with what's done so far) when `cancel`
+/// is set between parts.
+pub(crate) fn run(job: &UploadJob, progress: &dyn Fn(u32, u32), status: &dyn Fn(&str), cancel: &AtomicBool) -> Result<UploadResult, String> {
+    match &job.target {
+        Target::Ai { provider, model } => run_ai(job, provider, model, progress, status, cancel),
+        service => run_service(job, service, progress, status, cancel),
+    }
+}
+
+fn ai_config(provider: &str, model: &str) -> scanmaster_core::ai::AiProviderConfig {
+    let db = crate::preferences_db_for_dialogs();
+    let setting = |k: &str| db.as_ref().and_then(|d| d.get_setting(k)).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let base_url = if provider == scanmaster_core::ai::provider_keys::OLLAMA {
+        setting("prefs.ai_ollama_host").or_else(|| Some("http://localhost:11434".to_string()))
+    } else {
+        None
+    };
+    scanmaster_core::ai::AiProviderConfig { api_key: setting(&format!("prefs.ai_api_key_{provider}")), base_url, model: model.to_string() }
+}
+
+/// Checks the provider can be used, before anything is sent.
+pub(crate) fn check_ready(target: &Target) -> Result<(), String> {
+    match target {
+        Target::Ai { provider, model } => {
+            let p = crate::ai_providers::get(provider).ok_or("Unknown AI provider.")?;
+            if model.trim().is_empty() {
+                return Err("Choose or type a model (Refresh models lists the ones available).".into());
+            }
+            let cfg = ai_config(provider, model);
+            if p.requires_api_key() && cfg.api_key.is_none() {
+                return Err(format!("{} needs an API key: add it in Tools > Preferences > AI.", p.display_name()));
+            }
+            Ok(())
+        }
+        Target::MistralOcr if crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mistral_key").is_empty() => {
+            Err("Mistral OCR needs an API key: add it in Tools > Preferences > Cloud OCR.".into())
+        }
+        Target::Mathpix
+            if crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mathpix_app_id").is_empty()
+                || crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_mathpix_app_key").is_empty() =>
+        {
+            Err("Mathpix needs an app ID and key: add them in Tools > Preferences > Cloud OCR.".into())
+        }
+        Target::Datalab if crate::dialogs::pdf_import::cloud_ocr_setting("prefs.ocr_datalab_key").is_empty() => {
+            Err("Datalab needs an API key: add it in Tools > Preferences > Cloud OCR.".into())
+        }
+        Target::Docling if !crate::ocr_docling::is_available() => Err("Docling is not installed: add it from Tools > Plugin Manager.".into()),
+        _ => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AI chat providers
+// ---------------------------------------------------------------------------
+
+/// One piece of the file to send.
+enum Part {
+    Document(Vec<u8>),
+    Images(Vec<Vec<u8>>),
+    Text(String),
+}
+
+fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u32, u32), status: &dyn Fn(&str), cancel: &AtomicBool) -> Result<UploadResult, String> {
+    let provider = crate::ai_providers::get(provider_key).ok_or("Unknown AI provider.")?;
+    let cfg = ai_config(provider_key, model);
+    let title = title_of(&job.path);
+    let filename = job.path.file_name().and_then(|n| n.to_str()).unwrap_or("document").to_string();
+    let mut single_image: Option<Vec<u8>> = None;
+
+    status("Preparing the file");
+    let (parts, paged) = match file_kind(&job.path) {
+        FileKind::Pdf => {
+            let bytes = std::fs::read(&job.path).map_err(|e| format!("Could not read the file: {e}"))?;
+            if provider.supports_documents() {
+                let chunks = scanmaster_core::pdf::split_pdf_by_size(&bytes, 25 * 1024 * 1024, PDF_PAGES_PER_PART)?;
+                (chunks.into_iter().map(|c| Part::Document(c.bytes)).collect::<Vec<_>>(), true)
+            } else {
+                // No document input: send the pages as pictures, a few at a time.
+                let chunks = scanmaster_core::pdf::split_pdf_by_size(&bytes, 50 * 1024 * 1024, IMAGE_PAGES_PER_PART)?;
+                let mut parts = Vec::new();
+                for (i, chunk) in chunks.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Cancelled.".into());
+                    }
+                    status(&format!("Rendering pages (part {} of {})", i + 1, chunks.len()));
+                    parts.push(Part::Images(crate::pdf_render::render_all_blocking(&chunk.bytes, 150)?));
+                }
+                (parts, true)
+            }
+        }
+        FileKind::Image => {
+            let bytes = std::fs::read(&job.path).map_err(|e| format!("Could not read the file: {e}"))?;
+            let png_or_jpeg = image_for_upload(&bytes)?;
+            single_image = Some(png_or_jpeg.clone());
+            (vec![Part::Images(vec![png_or_jpeg])], false)
+        }
+        FileKind::Other => {
+            let text = job.text.clone().ok_or("This kind of file can't be read. Open it in ScanMaster first to check it works.")?;
+            (split_text(&text, TEXT_CHARS_PER_PART).into_iter().map(Part::Text).collect(), false)
+        }
+    };
+    if parts.is_empty() {
+        return Err("The file is empty.".into());
+    }
+
+    let total = parts.len() as u32;
+    let mut documents: Vec<Document> = Vec::new();
+    let mut all_blocks: Vec<serde_json::Value> = Vec::new();
+    let mut doc_title = String::new();
+    let mut warning = None;
+    for (i, part) in parts.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled.".into());
+        }
+        progress(i as u32, total);
+        status(&if total > 1 { format!("Waiting for {} (part {} of {total})", provider.display_name(), i + 1) } else { format!("Waiting for {}", provider.display_name()) });
+        let mut user_prompt = job.prompt.trim().to_string();
+        if user_prompt.is_empty() {
+            user_prompt = DEFAULT_PROMPT.to_string();
+        }
+        if paged {
+            user_prompt.push_str("\n\nPut a page_break block between the pages.");
+        }
+        if total > 1 {
+            user_prompt.push_str(&format!("\n\nThis is part {} of {total} of the file; convert just this part.", i + 1));
+        }
+        if let Part::Text(text) = part {
+            user_prompt.push_str("\n\nThe file (as Markdown):\n\n");
+            user_prompt.push_str(text);
+        }
+        let req = scanmaster_core::ai::AiCompletionRequest {
+            system_prompt: ai_structure::SYSTEM_PROMPT.to_string(),
+            user_prompt,
+            temperature: 0.1,
+            max_tokens: MAX_OUTPUT_TOKENS,
+        };
+        let reply = match part {
+            Part::Document(bytes) => provider.complete_with_document(&req, bytes, "application/pdf", &filename, &cfg),
+            Part::Images(images) => provider.complete_with_images(&req, images, &cfg),
+            Part::Text(_) => provider.complete(&req, &cfg),
+        };
+        let reply = match reply {
+            Ok(r) => r,
+            Err(e) if i > 0 => {
+                // Keep the parts already converted (and paid for).
+                warning = Some(format!("Only {i} of {total} parts were converted; part {} failed: {e}", i + 1));
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        if i > 0 && paged {
+            all_blocks.push(serde_json::json!({"type": "page_break"}));
+        }
+        match ai_structure::parse_reply(&reply) {
+            Some((t, blocks)) => {
+                if doc_title.is_empty() {
+                    doc_title = t;
+                }
+                let image = if i == 0 { single_image.as_deref() } else { None };
+                documents.push(ai_structure::to_document(&title, &blocks, image));
+                all_blocks.extend(blocks);
+            }
+            None => {
+                // No JSON: take the reply as Markdown rather than losing it.
+                let doc = ai_structure::markdown_fallback(&reply, &title);
+                if let Some(serde_json::Value::Array(b)) = ai_structure::document_to_json(&doc).get("blocks") {
+                    all_blocks.extend(b.iter().cloned());
+                }
+                documents.push(doc);
+            }
+        }
+    }
+    progress(total, total);
+    let title = if doc_title.trim().is_empty() { title } else { doc_title };
+    let mut document = join_documents(documents, &title);
+    if document.pages.iter().all(|p| p.blocks.is_empty()) {
+        return Err(format!("{} returned nothing usable.", provider.display_name()));
+    }
+    document.metadata.title = title.clone();
+    let json = serde_json::to_string_pretty(&serde_json::json!({"title": title, "blocks": all_blocks})).unwrap_or_default();
+    Ok(UploadResult { document, json, warning })
+}
+
+/// Pictures go as PNG or JPEG (the formats every provider takes).
+fn image_for_upload(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let is_png = bytes.starts_with(b"\x89PNG");
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8]);
+    if is_png || is_jpeg {
+        return Ok(bytes.to_vec());
+    }
+    let img = image::load_from_memory(bytes).map_err(|e| format!("The picture could not be read: {e}"))?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| format!("The picture could not be converted: {e}"))?;
+    Ok(out.into_inner())
+}
+
+/// Splits text into parts of about `max` characters at paragraph breaks.
+fn split_text(text: &str, max: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for para in text.split("\n\n") {
+        if !current.is_empty() && current.len() + para.len() + 2 > max {
+            parts.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+        }
+        current.push_str(para);
+        // A single paragraph longer than a part is cut at a line break or space.
+        while current.len() > max * 2 {
+            let cut = current[..max].rfind(['\n', ' ']).filter(|&c| c > max / 2).unwrap_or_else(|| {
+                let mut c = max;
+                while !current.is_char_boundary(c) {
+                    c -= 1;
+                }
+                c
+            });
+            parts.push(current[..cut].to_string());
+            current = current[cut..].trim_start().to_string();
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// One document from several parts' documents: pages in order, renumbered.
+fn join_documents(documents: Vec<Document>, title: &str) -> Document {
+    let mut out = Document::default();
+    out.metadata.title = title.to_string();
+    for doc in documents {
+        out.image_data.extend(doc.image_data);
+        for mut page in doc.pages {
+            page.number = out.pages.len() as i32 + 1;
+            out.pages.push(page);
+        }
+    }
+    if out.pages.is_empty() {
+        out.pages.push(scanmaster_core::dom::Page { number: 1, ..Default::default() });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Document services
+// ---------------------------------------------------------------------------
+
+fn run_service(job: &UploadJob, target: &Target, progress: &dyn Fn(u32, u32), status: &dyn Fn(&str), cancel: &AtomicBool) -> Result<UploadResult, String> {
+    use crate::dialogs::pdf_import::{build_document_from_markdown_pages, cloud_ocr_setting, promote_visual_headings};
+    let title = title_of(&job.path);
+    let bytes = std::fs::read(&job.path).map_err(|e| format!("Could not read the file: {e}"))?;
+    status("Sending the file");
+    let document = match file_kind(&job.path) {
+        FileKind::Pdf => {
+            let call = match target {
+                Target::MistralOcr => crate::ocr_cloud::CloudDocumentCall::Mistral {
+                    api_key: cloud_ocr_setting("prefs.ocr_mistral_key"),
+                    model: crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
+                },
+                Target::Mathpix => crate::ocr_cloud::CloudDocumentCall::Mathpix {
+                    app_id: cloud_ocr_setting("prefs.ocr_mathpix_app_id"),
+                    app_key: cloud_ocr_setting("prefs.ocr_mathpix_app_key"),
+                },
+                Target::Datalab => crate::ocr_cloud::CloudDocumentCall::Datalab { api_key: cloud_ocr_setting("prefs.ocr_datalab_key") },
+                Target::Docling => crate::ocr_cloud::CloudDocumentCall::Docling {
+                    lang: crate::preferences_db_for_dialogs().and_then(|d| d.get_setting("prefs.ocr_lang")).unwrap_or_else(|| "eng".into()),
+                    title: title.clone(),
+                    cancel: None,
+                },
+                Target::Ai { .. } => unreachable!(),
+            };
+            let (result, warning) = call.run(&bytes, progress)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
+            let doc = match result {
+                crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => build_document_from_markdown_pages(pages, &title),
+                crate::ocr_cloud::CloudDocumentResult::Structured(doc) => doc,
+                crate::ocr_cloud::CloudDocumentResult::Pages(texts) => {
+                    let docs = texts.iter().map(|t| scanmaster_core::text::import_text(t, &title)).collect();
+                    join_documents(docs, &title)
+                }
+                crate::ocr_cloud::CloudDocumentResult::Docx(docx) => {
+                    let mut doc = scanmaster_core::docx::read_docx(&docx, &title).map_err(|e| format!("The returned Word document could not be read: {e}"))?;
+                    promote_visual_headings(&mut doc);
+                    doc
+                }
+            };
+            return finish_service(doc, warning, &title);
+        }
+        FileKind::Image => {
+            let image = image_for_upload(&bytes)?;
+            let text = match target {
+                Target::MistralOcr => crate::ocr_cloud::mistral_ocr(
+                    &image,
+                    &cloud_ocr_setting("prefs.ocr_mistral_key"),
+                    &crate::ocr_cloud::normalize_mistral_ocr_model(&cloud_ocr_setting("prefs.ocr_mistral_model")),
+                )?
+                .text,
+                Target::Mathpix => crate::ocr_cloud::mathpix_ocr(&image, &cloud_ocr_setting("prefs.ocr_mathpix_app_id"), &cloud_ocr_setting("prefs.ocr_mathpix_app_key"))?.text,
+                Target::Datalab => crate::ocr_cloud::datalab_ocr(&image, &cloud_ocr_setting("prefs.ocr_datalab_key"))?.text,
+                _ => return Err("Docling reads PDF, PowerPoint and Excel files; for a picture choose an AI provider or another service.".into()),
+            };
+            // These services return Markdown.
+            scanmaster_core::markdown::import_markdown(&text, &title)
+        }
+        FileKind::Other => {
+            let ext = job.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if *target == Target::Docling && crate::ocr_docling::OFFICE_EXTENSIONS.contains(&ext.as_str()) {
+                crate::ocr_docling::convert_office_file(&job.path, &title)?
+            } else {
+                return Err("Document services read PDFs and pictures (Docling also PowerPoint and Excel). For other files choose an AI provider.".into());
+            }
+        }
+    };
+    finish_service(document, None, &title)
+}
+
+fn finish_service(mut document: Document, warning: Option<String>, title: &str) -> Result<UploadResult, String> {
+    if document.metadata.title.trim().is_empty() {
+        document.metadata.title = title.to_string();
+    }
+    let json = serde_json::to_string_pretty(&ai_structure::document_to_json(&document)).unwrap_or_default();
+    Ok(UploadResult { document, json, warning })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_text_is_split_at_paragraphs_and_nothing_is_lost() {
+        let text = (0..200).map(|i| format!("Paragraph {i} with some words in it.")).collect::<Vec<_>>().join("\n\n");
+        let parts = split_text(&text, 1000);
+        assert!(parts.len() > 5);
+        assert!(parts.iter().all(|p| p.len() <= 1100), "{:?}", parts.iter().map(String::len).collect::<Vec<_>>());
+        assert_eq!(parts.join("\n\n"), text);
+        let huge = "word ".repeat(10_000);
+        let parts = split_text(&huge, 1000);
+        assert!(parts.iter().all(|p| p.len() <= 2000));
+        assert_eq!(parts.join(" ").split_whitespace().count(), 10_000);
+    }
+
+    #[test]
+    fn every_ai_provider_and_service_is_offered_once() {
+        let t = targets();
+        assert_eq!(t.len(), 12);
+        let keys: std::collections::HashSet<String> = t.iter().map(|(_, t)| target_key(t)).collect();
+        assert_eq!(keys.len(), 12);
+    }
+}

@@ -247,6 +247,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.plugin_manager", "", "Plugin Manager", "Tools"),
     ("file.batch_document_convert", "", "Batch document convert", "File"),
     ("file.split_and_convert", "", "Split and convert", "File"),
+    ("file.upload_to_ai", "", "Upload to AI", "File"),
     ("help.quick_start", "", "Quick start guide", "Help"),
     ("speech.next_page", "", "Read next page (speech)", "Speech"),
     ("speech.prev_page", "", "Read previous page (speech)", "Speech"),

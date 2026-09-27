@@ -690,7 +690,7 @@ fn do_import(hwnd: HWND) {
 /// description instead of the meaningless file-name alt text. References to
 /// images that weren't returned are removed rather than left as broken
 /// images.
-fn build_document_from_markdown_pages(pages: Vec<crate::ocr_cloud::MarkdownPage>, fallback_title: &str) -> scanmaster_core::Document {
+pub(crate) fn build_document_from_markdown_pages(pages: Vec<crate::ocr_cloud::MarkdownPage>, fallback_title: &str) -> scanmaster_core::Document {
     let image_ref = regex::Regex::new(r"!\[[^\]]*\]\(([^)\s]*)\)").expect("static regex is valid");
     let mut image_data = std::collections::HashMap::new();
     let mut out_pages = Vec::with_capacity(pages.len());
@@ -735,7 +735,7 @@ fn build_document_from_markdown_pages(pages: Vec<crate::ocr_cloud::MarkdownPage>
 /// size count as the 12pt default), capped at 12pt so a document that is
 /// nothing but a heading still gets one. Only used for OCR-service DOCX
 /// output, never for Word files the user opens themselves.
-fn promote_visual_headings(doc: &mut scanmaster_core::Document) {
+pub(crate) fn promote_visual_headings(doc: &mut scanmaster_core::Document) {
     use scanmaster_core::dom::BlockType;
     const DEFAULT_HALF_POINTS: i32 = 24;
     let size_of = |r: &scanmaster_core::dom::Run| r.font_size.unwrap_or(DEFAULT_HALF_POINTS);
@@ -1001,7 +1001,7 @@ fn engine_is_available(method: Method) -> bool {
     }
 }
 
-fn cloud_ocr_setting(key: &str) -> String {
+pub(crate) fn cloud_ocr_setting(key: &str) -> String {
     crate::preferences_db_for_dialogs()
         .and_then(|db| db.get_setting(key))
         .unwrap_or_default()

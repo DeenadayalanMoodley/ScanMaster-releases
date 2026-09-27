@@ -464,3 +464,62 @@ mod tests {
         assert_eq!(images[0].as_str().unwrap(), base64_encode_std(&[1, 2, 3]));
     }
 }
+
+// ---------------------------------------------------------------------
+// Whole documents (PDF) sent as files - File > Upload to AI
+// ---------------------------------------------------------------------
+
+/// OpenAI / OpenRouter chat body with a file part (`file_data` data URL).
+pub fn build_openai_document_body(req: &AiCompletionRequest, model: &str, bytes: &[u8], mime: &str, filename: &str) -> String {
+    let content = json!([
+        { "type": "file", "file": { "filename": filename, "file_data": format!("data:{mime};base64,{}", base64_encode_std(bytes)) } },
+        { "type": "text", "text": req.user_prompt },
+    ]);
+    json!({
+        "model": model,
+        "messages": [{ "role": "system", "content": req.system_prompt }, { "role": "user", "content": content }],
+        "temperature": req.temperature,
+        "max_tokens": req.max_tokens,
+    })
+    .to_string()
+}
+
+/// Anthropic Messages body with a base64 `document` block.
+pub fn build_anthropic_document_body(req: &AiCompletionRequest, model: &str, bytes: &[u8], mime: &str) -> String {
+    let content = json!([
+        { "type": "document", "source": { "type": "base64", "media_type": mime, "data": base64_encode_std(bytes) } },
+        { "type": "text", "text": req.user_prompt },
+    ]);
+    json!({ "model": model, "max_tokens": req.max_tokens, "temperature": req.temperature, "system": req.system_prompt, "messages": [{ "role": "user", "content": content }] }).to_string()
+}
+
+/// Gemini body with the document as `inlineData`.
+pub fn build_gemini_document_body(req: &AiCompletionRequest, bytes: &[u8], mime: &str) -> String {
+    json!({
+        "contents": [{ "role": "user", "parts": [{ "inlineData": { "mimeType": mime, "data": base64_encode_std(bytes) } }, { "text": req.user_prompt }] }],
+        "systemInstruction": { "parts": [{ "text": req.system_prompt }] },
+        "generationConfig": { "temperature": req.temperature, "maxOutputTokens": req.max_tokens },
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod document_body_tests {
+    use super::*;
+
+    #[test]
+    fn document_bodies_carry_the_file_and_both_prompts() {
+        let req = AiCompletionRequest { system_prompt: "SYS".into(), user_prompt: "USER".into(), temperature: 0.1, max_tokens: 100 };
+        let pdf = b"%PDF-1.4 test";
+        let b64 = base64_encode_std(pdf);
+        for body in [
+            build_openai_document_body(&req, "m", pdf, "application/pdf", "a.pdf"),
+            build_anthropic_document_body(&req, "m", pdf, "application/pdf"),
+            build_gemini_document_body(&req, pdf, "application/pdf"),
+        ] {
+            let v: Value = serde_json::from_str(&body).unwrap();
+            let s = v.to_string();
+            assert!(s.contains(&b64) && s.contains("SYS") && s.contains("USER") && s.contains("application/pdf"), "{s}");
+        }
+    }
+}

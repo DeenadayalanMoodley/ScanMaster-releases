@@ -27,6 +27,7 @@
 
 mod addon_manager;
 mod dark_mode;
+mod ai_upload;
 mod effect_presets;
 mod ai_providers;
 mod audio_export_runner;
@@ -142,6 +143,7 @@ const ID_FILE_PAGE_SETUP: usize = 1017;
 const ID_FILE_PRINT_PREVIEW: usize = 1018;
 const ID_FILE_PRINT: usize = 1019;
 const ID_FILE_EXPORT_AS: usize = 1020;
+const ID_FILE_UPLOAD_AI: usize = 1021;
 /// Up to 20 Recent Files menu entries, one ID per slot, matching the
 /// C# `MainWindow`'s own `_recentFiles.Count > 20` cap.
 const ID_FILE_RECENT_BASE: usize = 1960;
@@ -2016,6 +2018,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(file_menu, ID_FILE_EXPORT_AS, "E&xport As…");
         append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
+        append_str(file_menu, ID_FILE_UPLOAD_AI, "Upload &to AI…");
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_PAGE_SETUP, "Page Set&up");
         append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view");
@@ -2389,7 +2392,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.save_as", ID_FILE_SAVE_AS), ("file.export_as", ID_FILE_EXPORT_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
-    ("file.batch_document_convert", ID_FILE_BATCH_CONVERT),
+    ("file.batch_document_convert", ID_FILE_BATCH_CONVERT), ("file.upload_to_ai", ID_FILE_UPLOAD_AI),
     ("file.split_and_convert", ID_FILE_SPLIT_CONVERT),
 
     ("edit.undo", ID_EDIT_UNDO), ("edit.redo", ID_EDIT_REDO), ("edit.cut", ID_EDIT_CUT),
@@ -2940,7 +2943,8 @@ fn run_app(
                 || dialogs::heading_lint::route_heading_lint_is_dialog_message(&msg)
                 || dialogs::update::route_update_is_dialog_message(&msg)
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
-                || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg);
+                || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg)
+                || dialogs::ai_upload::route_ai_upload_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 // Qt's window doesn't hand Alt (menu-bar activation) or
                 // Alt+letter mnemonics up to the frame the way RichEdit's
@@ -5309,6 +5313,21 @@ static PENDING_PDF_IMPORT: std::sync::Mutex<Option<(scanmaster_core::Document, s
 /// RICHEDIT50W child window, so it must run on the UI thread, not the
 /// background import thread.
 const WM_APP_PDF_IMPORT_DONE: u32 = 0x8005;
+/// Documents made in the background (File > Upload to AI) to open as new,
+/// untitled tabs - never tied to the source file, so Save can't overwrite
+/// it. Queued in `PENDING_NEW_DOCUMENTS`.
+const WM_APP_NEW_DOCUMENTS: u32 = 0x800F;
+#[allow(clippy::type_complexity)]
+static PENDING_NEW_DOCUMENTS: std::sync::Mutex<Option<(Vec<(scanmaster_core::Document, String)>, Option<String>)>> = std::sync::Mutex::new(None);
+
+/// Opens `documents` (document, tab name) as new untitled tabs, from any thread.
+pub(crate) fn post_new_documents(hwnd_raw: usize, documents: Vec<(scanmaster_core::Document, String)>, warning: Option<String>) {
+    *PENDING_NEW_DOCUMENTS.lock().unwrap() = Some((documents, warning));
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_NEW_DOCUMENTS, WPARAM(0), LPARAM(0));
+    }
+}
 /// Custom window message posted once `do_check_updates`'s background
 /// network check finishes - the real `dialogs::update` dialog (or a
 /// simple `MessageBoxW` for the up-to-date/failed cases) must be created
@@ -7825,6 +7844,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FILE_CLOSE_TAB => {
             do_close_tab(hwnd);
         }
+        ID_FILE_UPLOAD_AI => dialogs::ai_upload::show_ai_upload_dialog(hwnd),
         ID_FILE_BATCH_CONVERT => {
             do_batch_convert(hwnd);
         }
@@ -9488,6 +9508,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     refresh_active_tab_strip_label();
                     with_active_editor(|editor| editor.mark_clean());
                     add_recent_file(hwnd, &path);
+                }
+                LRESULT(0)
+            }
+            WM_APP_NEW_DOCUMENTS => {
+                if let Some((documents, warning)) = PENDING_NEW_DOCUMENTS.lock().unwrap().take() {
+                    // The first (the converted document) ends up active.
+                    for (doc, label) in documents.into_iter().rev() {
+                        open_new_tab(hwnd, Some(doc.clone()), None, label);
+                        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+                        CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
+                    }
+                    if let Some(warning) = warning {
+                        let _ = show_message_box(hwnd, &warning, "Upload to AI");
+                    }
                 }
                 LRESULT(0)
             }

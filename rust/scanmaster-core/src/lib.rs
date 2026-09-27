@@ -14,6 +14,7 @@ pub mod audio_export;
 pub mod addon_catalog;
 pub mod addon_models;
 pub mod ai;
+pub mod ai_structure;
 pub mod app_paths;
 pub mod audio_resample;
 pub mod download_verify;
