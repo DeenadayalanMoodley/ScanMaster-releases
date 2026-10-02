@@ -395,6 +395,11 @@ impl SapiRenderer {
 
     /// Mono samples at `SAPI_RENDER_RATE` and, per word, (sample index,
     /// UTF-16 character position in `text`).
+    /// Changes the rate for the next `render` (-10..10).
+    pub fn set_rate(&self, rate: i32) -> Result<()> {
+        unsafe { self.voice.SetRate(rate.clamp(-10, 10)) }
+    }
+
     pub fn render(&self, text: &str) -> Result<(Vec<f32>, Vec<(usize, u32)>)> {
         use windows::Win32::Foundation::HGLOBAL;
         use windows::Win32::Media::Audio::WAVEFORMATEX;

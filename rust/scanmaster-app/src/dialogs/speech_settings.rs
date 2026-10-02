@@ -1600,6 +1600,7 @@ unsafe extern "system" fn speech_wndproc(
                                 let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
                                 let _ = voice.set_rate(rate);
                                 let _ = voice.set_volume(volume as u32);
+                                let _ = voice.set_output_device(crate::active_speech_output_device().as_deref());
                                 let text = "This is a test of the selected voice.";
                                 std::thread::spawn(move || {
                                     unsafe {

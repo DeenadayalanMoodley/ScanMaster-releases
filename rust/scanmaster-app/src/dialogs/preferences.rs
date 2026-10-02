@@ -939,8 +939,12 @@ fn save_all_settings(hwnd: HWND) {
         let _ = db.set_setting("prefs.speech_voice", &voice_id);
         crate::apply_saved_speech_voice_to_live_instance(&voice_id);
     }
-    if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_RATE).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_rate", v); }
-    if let Ok(v) = get_text(hwnd, PREF_ID_SPEECH_VOLUME).parse::<i32>() { let _ = db.set_setting_int("prefs.speech_volume", v); }
+    // Applied at once (they used to be saved but only used after a restart),
+    // and kept in the active speech profile too.
+    let rate = get_text(hwnd, PREF_ID_SPEECH_RATE).trim().parse::<i32>().map(|v| v.clamp(-10, 10)).unwrap_or_else(|_| crate::speech_manager::SPEECH_RATE.get());
+    let volume = get_text(hwnd, PREF_ID_SPEECH_VOLUME).trim().parse::<i32>().map(|v| v.clamp(0, 100)).unwrap_or_else(|_| crate::speech_manager::SPEECH_VOLUME.get());
+    crate::speech_manager::set_rate(rate);
+    crate::speech_manager::set_volume(volume);
     let output = unsafe {
         use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
         GetDlgItem(Some(hwnd), PREF_ID_SPEECH_OUTPUT).ok().map(super::output_device::selected)

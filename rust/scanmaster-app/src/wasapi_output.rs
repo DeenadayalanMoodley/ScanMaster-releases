@@ -103,12 +103,17 @@ impl WasapiOutput {
         unsafe {
             if let Some(id) = &self.requested_device_id {
                 let hstr = windows::core::HSTRING::from(id.as_str());
+                // GetDevice also finds an unplugged or disabled device, and
+                // sound sent there is never heard: only an active one counts.
                 if let Ok(dev) = enumerator.GetDevice(&hstr) {
-                    return Ok(dev);
+                    if dev.GetState().is_ok_and(|state| state == DEVICE_STATE_ACTIVE) {
+                        return Ok(dev);
+                    }
                 }
                 // Configured device not found/not active - fall back to the
                 // system default rather than failing the whole playback,
                 // matching AudioOutputManager.ResolveDevice's own behavior.
+                scanmaster_core::logging::log_warn("Audio", "the chosen output device is not connected; using the system default");
             }
             enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)
         }
@@ -283,6 +288,11 @@ impl WasapiSession {
     /// before returning, so the next chunk's samples can be queued
     /// immediately behind this chunk's tail once available. Returns
     /// `Ok(true)` if cancelled mid-chunk.
+    /// Changes the volume (0..100) for chunks played from now on.
+    pub fn set_volume(&mut self, volume_percent: u32) {
+        self.volume = (volume_percent.min(100) as f32) / 100.0;
+    }
+
     pub fn play_chunk_cancellable(
         &self,
         samples: &[f32],

@@ -33,9 +33,32 @@ use crate::sapi5::Sapi5Voice;
 // `_speechState`, `_continuousReading`)
 // -----------------------------------------------------------------------
 
+/// A speech level shared by the UI thread (which changes it) and the
+/// reading threads (which read it for every chunk, so Speech > Rate and
+/// Volume take effect while a document is being read, not only on the next
+/// Read All). Keeps the `.with(|c| c.get())` shape of the thread-local
+/// cells it replaced.
+pub(crate) struct SharedLevel(std::sync::atomic::AtomicI32);
+
+impl SharedLevel {
+    const fn new(value: i32) -> Self {
+        Self(std::sync::atomic::AtomicI32::new(value))
+    }
+    pub(crate) fn get(&self) -> i32 {
+        self.0.load(Ordering::Relaxed)
+    }
+    pub(crate) fn set(&self, value: i32) {
+        self.0.store(value, Ordering::Relaxed);
+    }
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&Self) -> R) -> R {
+        f(self)
+    }
+}
+
+pub(crate) static SPEECH_RATE: SharedLevel = SharedLevel::new(0);
+pub(crate) static SPEECH_VOLUME: SharedLevel = SharedLevel::new(100);
+
 thread_local! {
-    pub(crate) static SPEECH_RATE: Cell<i32> = const { Cell::new(0) };
-    pub(crate) static SPEECH_VOLUME: Cell<i32> = const { Cell::new(100) };
     pub(crate) static SPEECH_PITCH: Cell<i32> = const { Cell::new(0) };
 }
 
@@ -787,7 +810,10 @@ pub(crate) fn speak_multi_engine_with_tracking(
                 }
             }
         }
-        let player = session.as_ref().unwrap();
+        // Speech > Volume while reading: applied from the next chunk.
+        let player = session.as_mut().unwrap();
+        player.set_volume(SPEECH_VOLUME.get().clamp(0, 100) as u32);
+        let player = &*player;
         if !any_played {
             mark_read_step("first audio queued");
             any_played = true;
@@ -870,12 +896,16 @@ fn render_chunks(
     let voice_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")).filter(|v| !v.is_empty());
     let home_dir = crate::app_paths_for_dialogs().map(|p| p.home_directory.to_string_lossy().into_owned()).unwrap_or_default();
     let mut sapi: Option<crate::sapi5::SapiRenderer> = None;
+    let mut sapi_rate = rate;
     let mut neural: Option<LoadedNeural> = None;
     let mut pending_pause = 0i32;
     for (i, &(start, end)) in chunks.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        // Speech > Rate while reading: picked up from the next chunk
+        // rendered (playback runs a couple of chunks behind).
+        let rate = SPEECH_RATE.get();
         let piece = utf16_slice(text, start, end);
         if piece.trim().is_empty() {
             pending_pause = pending_pause.max(pauses[i]);
@@ -892,7 +922,12 @@ fn render_chunks(
                         }
                     }
                 }
-                sapi.as_ref().unwrap().render(&piece).map(|(pcm, words)| (pcm, crate::sapi5::SAPI_RENDER_RATE, words)).map_err(|e| format!("SAPI rendering failed: {e}"))
+                let renderer = sapi.as_ref().unwrap();
+                if rate != sapi_rate {
+                    let _ = renderer.set_rate(rate);
+                    sapi_rate = rate;
+                }
+                renderer.render(&piece).map(|(pcm, words)| (pcm, crate::sapi5::SAPI_RENDER_RATE, words)).map_err(|e| format!("SAPI rendering failed: {e}"))
             }
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
@@ -1180,11 +1215,13 @@ fn speak_async_winrt(text: &str) {
     let voice_name = crate::preferences_db_for_dialogs()
         .and_then(|db| db.get_setting("prefs.speech_voice"));
     let text = text.to_string();
+    // The reading volume, output device and effects, as for Read All.
+    let output = live_speech_output();
     std::thread::spawn(move || {
         match crate::winrt_tts::synthesize_to_wav_blocking(&text, voice_name.as_deref(), speaking_rate) {
             Ok(wav_bytes) => {
                 // Play the WAV bytes through WASAPI
-                if let Err(e) = play_wav_bytes(&wav_bytes) {
+                if let Err(e) = play_wav_bytes_cancellable(&wav_bytes, &AtomicBool::new(false), &output) {
                     eprintln!("[speech] WinRT playback failed: {e}, falling back to SAPI5");
                     speak_async_sapi5(&text);
                 }
@@ -1201,7 +1238,9 @@ fn speak_async_winrt(text: &str) {
 /// then play through WASAPI.
 fn speak_async_neural(text: &str, engine: NeuralEngine) {
     let rate = SPEECH_RATE.with(|c| c.get());
-    let _volume = SPEECH_VOLUME.with(|c| c.get());
+    // The reading volume, output device and effects, as for Read All (this
+    // used to play at full volume on the default device).
+    let output = live_speech_output();
     let text = text.to_string();
     // Real port of the same `prefs.speech_voice` lookup `speak_async_winrt`
     // already does - previously only Kokoro's synthesis path existed, and
@@ -1234,7 +1273,7 @@ fn speak_async_neural(text: &str, engine: NeuralEngine) {
 
         // Convert PCM f32 samples to WAV bytes
         let wav_bytes = pcm_to_wav(&pcm, sample_rate);
-        if let Err(e) = play_wav_bytes(&wav_bytes) {
+        if let Err(e) = play_wav_bytes_cancellable(&wav_bytes, &AtomicBool::new(false), &output) {
             eprintln!("[speech] {:?} playback failed: {e}, falling back to SAPI5", engine);
             speak_async_sapi5(&text);
         }
@@ -1614,18 +1653,12 @@ fn pcm_to_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     wav
 }
 
-/// Play WAV bytes through WASAPI output.
-fn play_wav_bytes(wav_bytes: &[u8]) -> Result<(), String> {
-    play_wav_bytes_cancellable(wav_bytes, &AtomicBool::new(false), &crate::wasapi_output::WasapiOutput::new())
-}
-
 /// Real gap closed here (user-reported: Stop didn't stop speech read
 /// through any non-SAPI5 engine at all - `WasapiOutput::play_blocking`
 /// had no cancellation of its own, so once a chunk started playing
 /// nothing could interrupt it short of the whole chunk finishing). Used
-/// by `speak_multi_engine_with_tracking` for real reading; the plain
-/// `play_wav_bytes` (Test Voice, which has no cancel flag of its own)
-/// passes a permanently-false flag, same behavior as before.
+/// by `speak_multi_engine_with_tracking` for real reading; Test Voice
+/// (which has no cancel flag of its own) passes a permanently-false flag.
 fn play_wav_bytes_cancellable(wav_bytes: &[u8], cancel: &AtomicBool, output: &crate::wasapi_output::WasapiOutput) -> Result<(), String> {
     // Parse the WAV header to extract PCM samples and sample rate
     if wav_bytes.len() < 44 {
@@ -1990,15 +2023,33 @@ fn apply_volume_to_voice(volume: i32) {
     });
 }
 
-fn save_rate_pref(rate: i32) {
-    if let Some(db) = crate::preferences_db_for_dialogs() {
-        let _ = db.set_setting_int("prefs.speech_rate", rate);
-    }
+fn save_rate_pref(_rate: i32) {
+    persist_reading_levels();
 }
 
-fn save_volume_pref(volume: i32) {
-    if let Some(db) = crate::preferences_db_for_dialogs() {
-        let _ = db.set_setting_int("prefs.speech_volume", volume);
+fn save_volume_pref(_volume: i32) {
+    persist_reading_levels();
+}
+
+/// Saves the current reading rate and volume everywhere they are kept: the
+/// plain preferences (loaded at startup, shown in Preferences > Speech) and
+/// the active speech profile. The profile is what Speech Settings shows and
+/// applies when it opens, so a rate or volume changed from the Speech menu
+/// or Preferences used to be put back to the profile's old values the next
+/// time Speech Settings was opened.
+pub(crate) fn persist_reading_levels() {
+    let rate = SPEECH_RATE.get().clamp(-10, 10);
+    let volume = SPEECH_VOLUME.get().clamp(0, 100);
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    let _ = db.set_setting_int("prefs.speech_rate", rate);
+    let _ = db.set_setting_int("prefs.speech_sapi_rate", rate);
+    let _ = db.set_setting_int("prefs.speech_volume", volume);
+    if let Ok(Some(mut profile)) = db.get_active_speech_profile() {
+        if profile.rate != rate || profile.volume != volume {
+            profile.rate = rate;
+            profile.volume = volume;
+            let _ = db.upsert_speech_profile(&profile);
+        }
     }
 }
 
