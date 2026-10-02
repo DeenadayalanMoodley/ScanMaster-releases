@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-app"
-version = "2.22.0-beta.12"
+version = "2.22.0-beta.13"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-core"
-version = "2.22.0-beta.12"
+version = "2.22.0-beta.13"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex",
@@ -3217,14 +3217,14 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-launcher"
-version = "2.22.0-beta.12"
+version = "2.22.0-beta.13"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "scanmaster-qt-host"
-version = "2.22.0-beta.12"
+version = "2.22.0-beta.13"
 dependencies = [
  "anyhow",
  "libloading",
@@ -3235,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "scanmaster-updatehelper"
-version = "2.22.0-beta.12"
+version = "2.22.0-beta.13"
 dependencies = [
  "scanmaster-core",
  "serde_json",
