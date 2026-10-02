@@ -47,7 +47,51 @@ pub enum OcrEngineChoice {
     Docling { lang: String },
 }
 
+/// Loads the graphics driver before `Windows.Data.Pdf.dll`, once per process.
+///
+/// Windows.Data.Pdf keeps its Direct2D device in a static that is destroyed
+/// when its DLL detaches at process exit. Windows detaches DLLs in reverse
+/// order of initialisation, so a GPU driver first loaded by the render
+/// (atidxx64.dll here) was already shut down by then, and releasing the
+/// device's buffers jumped into it: an access violation on every exit after
+/// a PDF had been rendered (the app and the test runner alike). Creating a
+/// hardware D3D11 device first, and keeping it, initialises the driver
+/// earlier, so it detaches after Windows.Data.Pdf. Loaded through
+/// GetProcAddress so the windows crate needs no Direct3D features.
+fn load_graphics_driver_first() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        use windows::core::{s, w};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        type CreateDevice = unsafe extern "system" fn(
+            adapter: *mut std::ffi::c_void,
+            driver_type: i32,
+            software: *mut std::ffi::c_void,
+            flags: u32,
+            levels: *const i32,
+            level_count: u32,
+            sdk_version: u32,
+            device: *mut *mut std::ffi::c_void,
+            level: *mut i32,
+            context: *mut *mut std::ffi::c_void,
+        ) -> i32;
+        let Ok(d3d11) = LoadLibraryW(w!("d3d11.dll")) else { return };
+        let Some(create) = GetProcAddress(d3d11, s!("D3D11CreateDevice")) else { return };
+        let create: CreateDevice = std::mem::transmute(create);
+        const HARDWARE: i32 = 1;
+        const BGRA_SUPPORT: u32 = 0x20;
+        let mut device = std::ptr::null_mut();
+        let mut context = std::ptr::null_mut();
+        let hr = create(std::ptr::null_mut(), HARDWARE, std::ptr::null_mut(), BGRA_SUPPORT, std::ptr::null(), 0, 7, &mut device, std::ptr::null_mut(), &mut context);
+        // Deliberately never released: the driver must stay loaded until exit.
+        if hr < 0 {
+            scanmaster_core::logging::log_warn("PdfRender", &format!("no hardware Direct3D device (0x{hr:08X}); PDF rendering continues without it"));
+        }
+    });
+}
+
 async fn open_pdf(bytes: &[u8]) -> Result<PdfDocument, String> {
+    load_graphics_driver_first();
     let wrap = |e: windows::core::Error| e.message();
 
     // Windows.Data.Pdf reads lazily from the stream on every RenderToStreamAsync
