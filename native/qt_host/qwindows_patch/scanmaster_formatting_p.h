@@ -132,4 +132,41 @@ inline HRESULT rangeAttribute(QAccessibleInterface *accessible, int start, int e
     return result->bstrVal ? S_OK : E_OUTOFMEMORY;
 }
 
+// Each image in a QTextEdit is one U+FFFC (object replacement) character,
+// and Qt's text provider exposes no embedded-object children, so NVDA read
+// the placeholder itself ("question mark") instead of "graphic". Replace
+// each one with what NVDA says for an image elsewhere: "graphic, <alt
+// text>", or "graphic" when the image has none. `text` is the range text
+// starting at document offset `start`.
+inline QString labelEmbeddedObjects(QAccessibleInterface *accessible, int start, const QString &text)
+{
+    const QChar placeholder(0xFFFC);
+    if (!text.contains(placeholder))
+        return text;
+    QTextDocument *doc = nullptr;
+    if (accessible) {
+        if (QTextEdit *edit = qobject_cast<QTextEdit *>(accessible->object()))
+            doc = edit->document();
+    }
+    QString out;
+    out.reserve(text.size() + 16);
+    for (int i = 0; i < text.size(); ++i) {
+        if (text.at(i) != placeholder) {
+            out += text.at(i);
+            continue;
+        }
+        QString alt;
+        if (doc) {
+            QTextCursor cursor(doc);
+            cursor.setPosition(qMax(0, start + i));
+            cursor.setPosition(qMax(0, start + i) + 1, QTextCursor::KeepAnchor);
+            const QTextCharFormat cf = cursor.charFormat();
+            if (cf.isImageFormat())
+                alt = cf.property(QTextFormat::ImageAltText).toString().simplified();
+        }
+        out += alt.isEmpty() ? QStringLiteral("graphic") : QStringLiteral("graphic, ") + alt;
+    }
+    return out;
+}
+
 } // namespace ScanMasterUia

@@ -23,6 +23,9 @@ The additions:
    place it reaches NVDA reliably (character injection at the
    document level is normalised back to \\n by Qt during storage,
    verified live).
+5. In GetText, replace each image's U+FFFC placeholder with "graphic,
+   <alt text>" (or "graphic"), so NVDA announces images instead of
+   reading the placeholder character as "question mark".
 """
 
 import argparse
@@ -93,6 +96,9 @@ def patch(source: Path) -> None:
         "        rangeText.truncate(maxLength);\n"
         "    // ScanMaster patch: normalise LF to CR for NVDA.\n"
         "    rangeText.replace(QChar(u'\\n'), QChar(u'\\r'));\n"
+        "    // ScanMaster patch: say \"graphic\" (and the alt text) for each\n"
+        "    // image instead of its U+FFFC placeholder.\n"
+        "    rangeText = ScanMasterUia::labelEmbeddedObjects(accessible, m_startOffset, rangeText);\n"
         "    *pRetVal = QBStr(rangeText).release();\n",
     )
 
