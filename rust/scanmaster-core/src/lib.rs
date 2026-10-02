@@ -19,6 +19,7 @@ pub mod app_paths;
 pub mod audio_resample;
 pub mod download_verify;
 pub mod html;
+pub mod image_classes;
 pub mod kokoro;
 pub mod lang_tags;
 pub mod logging;

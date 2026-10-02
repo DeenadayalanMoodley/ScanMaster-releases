@@ -176,6 +176,7 @@ impl EditorBackend for QtEditorRef {
     fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) { self.0.set_reading_highlights(ranges) }
     fn set_selection_direction(&self, rtl: bool) { self.0.set_selection_direction(rtl) }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
+    fn insert_html_after_paragraph(&self, html: &str) -> bool { self.0.insert_html_after_paragraph(html) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
     fn set_left_indent_twips(&self, twips: i32) { self.0.set_left_indent_twips(twips) }
@@ -886,6 +887,13 @@ pub trait EditorBackend {
     // no image there). Returns true if an image was found and updated.
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool;
 
+    /// Inserts formatted HTML (headings, lists, tables) as new paragraphs
+    /// after the paragraph holding the caret - e.g. an image's long
+    /// description. Returns false if the editor can't (RichEdit).
+    fn insert_html_after_paragraph(&self, _html: &str) -> bool {
+        false
+    }
+
     // ---- paragraph named style (empty string = clear) ----
     fn set_paragraph_style_name(&self, name: &str);
 
@@ -1415,6 +1423,10 @@ impl EditorBackend for QtEditor {
     }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)
+    }
+    fn insert_html_after_paragraph(&self, html: &str) -> bool {
+        self.inner.insert_html_after_block(html);
+        true
     }
     fn set_paragraph_style_name(&self, name: &str) { self.inner.set_paragraph_style_name(name); }
     fn set_list_type(&self, list_type: i32)      { self.inner.set_list_type(list_type); }

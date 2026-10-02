@@ -227,6 +227,14 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_at_caret(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html_after_block(
+    smqh_editor_t* editor, const wchar_t* html)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->insertHtmlAfterBlock(html);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_replace_range(
     smqh_editor_t* editor, int32_t start, int32_t end, const wchar_t* text)
 {

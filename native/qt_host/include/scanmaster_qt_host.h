@@ -215,6 +215,9 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_at_caret(
     smqh_editor_t* editor, const wchar_t* text);
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_replace_range(
     smqh_editor_t* editor, int32_t start, int32_t end, const wchar_t* text);
+// Inserts HTML as new paragraphs after the paragraph holding the cursor.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_html_after_block(
+    smqh_editor_t* editor, const wchar_t* html);
 
 // Per-selection character formatting.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_bold(smqh_editor_t* editor, int32_t on);

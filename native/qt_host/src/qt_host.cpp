@@ -652,6 +652,35 @@ void SmqhEditor::insertAtCaret(const wchar_t* text)
     m_edit->setTextCursor(c);
 }
 
+// Inserts formatted HTML (headings, lists, tables...) as new paragraphs after
+// the paragraph holding the cursor - used for an image's long description.
+// Parsed into its own document first (as the chunked loader does) so headings
+// keep their heading format, with a sacrificial first paragraph that absorbs
+// the format loss of the block the fragment merges into. The cursor ends after
+// the inserted text. One undo step.
+void SmqhEditor::insertHtmlAfterBlock(const wchar_t* html)
+{
+    if (!m_edit) return;
+    QString source = QString::fromWCharArray(html ? html : L"");
+    QTextDocument part;
+    part.setHtml(QStringLiteral("<p>x</p>") + source);
+    QTextCursor c = m_edit->textCursor();
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::EndOfBlock);
+    c.insertBlock(QTextBlockFormat(), QTextCharFormat());
+    const int ePos = c.position();
+    c.insertFragment(QTextDocumentFragment(&part));
+    QTextDocument* doc = m_edit->document();
+    if (doc->characterAt(ePos) == QLatin1Char('x')) {
+        QTextCursor d(doc);
+        d.setPosition(ePos);
+        d.setPosition(ePos + 2 <= doc->characterCount() ? ePos + 2 : ePos + 1, QTextCursor::KeepAnchor); // the 'x' and its paragraph break
+        d.removeSelectedText();
+    }
+    c.endEditBlock();
+    m_edit->setTextCursor(c);
+}
+
 void SmqhEditor::replaceRange(int start, int end, const wchar_t* text)
 {
     if (!m_edit) return;

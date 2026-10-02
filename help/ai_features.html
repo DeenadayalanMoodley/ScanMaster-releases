@@ -72,17 +72,37 @@ OCR text is used exactly as recognised — proofreading never blocks or fails yo
 simply has nothing to add.</div>
 
 <h2>Describe an image with AI</h2>
+<p>Describes the image at the cursor with a prompt made for its type of graphic: a bar chart is
+described with its axes and a table of its values, an equation is read out in words, a map with its area
+and legend, a flow chart step by step, and so on for 137 types in 15 groups (charts, equations,
+illustrations, maps, mathematical visualisations, medical imagery, microscopy, musical notation,
+photographs, plots, relational diagrams, tables, technical illustrations, text as image, timelines).</p>
 <ol>
-  <li>Place the cursor on or select an image in your document.</li>
-  <li>Choose <strong>Format &rsaquo; Describe Image with AI…</strong>.</li>
-  <li>A vision-capable model looks at the image and writes a concise, one- or two-sentence
-      description, then updates the image's alt text — the description a screen reader announces
-      when it reaches that image.</li>
+  <li>Put the cursor on the image and choose <strong>Format &rsaquo; Describe Image with AI…</strong>.</li>
+  <li><strong>Image type</strong> — <em>Detect automatically</em> (the model first works out the type,
+      using each type's definition), or pick the type yourself, for example <em>Chart &gt; Bar chart</em>
+      or <em>Map &gt; Choropleth map</em>.</li>
+  <li><strong>Kind of description</strong>:
+    <ul>
+      <li><em>Short alt text</em> — two or three plain sentences, set as the image's alt text (what a screen
+          reader says on the image).</li>
+      <li><em>Long description</em> — a full, structured description with headings, tables and lists
+          (for example the chart's data as a table), added as text right after the image under
+          "Image description". Its headings are placed below your document's own headings so they
+          don't disturb its outline. An image without alt text gets "Described in the text after the
+          image."</li>
+    </ul></li>
+  <li>Optionally add your own instructions in <strong>Additional prompt</strong>, then press
+      <strong>Describe</strong>. The result can be edited before you press <strong>Apply as Alt Text</strong>
+      or <strong>Insert After Image</strong>. When the type was detected, the result box says which type.</li>
 </ol>
+<p>The types and their prompts come from a built-in list. To change them, copy it to
+<code>image_descriptions.json</code> in ScanMaster's data folder (for an installed copy,
+<code>%LOCALAPPDATA%\ScanMaster</code>) and edit it; ScanMaster uses that file instead.</p>
 <p>Not every model can see images. On the AI tab in Preferences, pick a vision-capable model —
-for example <code>gpt-4o</code>, <code>claude-3.5-sonnet</code>, or <code>gemini-1.5-pro</code>
-on their respective providers; <code>llava</code> or <code>qwen2-vl</code> on a local Ollama; or
-<code>deepseek-ai/DeepSeek-OCR</code> on HuggingFace Inference.</p>
+for example <code>gpt-4o</code>, a Claude model, or a Gemini model on their providers; <code>qwen2.5vl</code>
+or <code>llama3.2-vision</code> on a local Ollama. Local models are slower; automatic detection sends the
+whole list of types, so picking the type yourself is quicker there.</p>
 
 <h2>AI-assisted Dictionary and Thesaurus</h2>
 <p>Scan Master's Dictionary Lookup (<kbd>Ctrl+Shift+D</kbd>) uses an offline WordNet database

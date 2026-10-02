@@ -208,6 +208,18 @@ fn append_table_row(out: &mut String, cells: &[Vec<Block>]) {
     out.push('\n');
 }
 
+/// Markdown as HTML (tables, strikethrough and footnotes enabled), for
+/// putting Markdown into the editor as real structure.
+pub fn markdown_to_html(md: &str) -> String {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    let mut out = String::new();
+    html::push_html(&mut out, Parser::new_ext(md, options));
+    out
+}
+
 pub fn import_markdown(md: &str, title: &str) -> Document {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);

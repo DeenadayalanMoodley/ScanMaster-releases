@@ -172,6 +172,7 @@ struct RawFns {
     set_sel: FnSetSel,
     doc_len: FnDocLen,
     insert_caret: FnInsertCaret,
+    insert_html_after_block: FnInsertCaret,
     replace_range: FnReplaceRange,
     set_bold: FnBoolFmt,
     set_italic: FnBoolFmt,
@@ -308,6 +309,7 @@ impl QtHost {
         let set_sel = sym!(FnSetSel, "smqh_editor_set_selection");
         let doc_len = sym!(FnDocLen, "smqh_editor_document_length");
         let insert_caret = sym!(FnInsertCaret, "smqh_editor_insert_at_caret");
+        let insert_html_after_block = sym!(FnInsertCaret, "smqh_editor_insert_html_after_block");
         let replace_range = sym!(FnReplaceRange, "smqh_editor_replace_range");
         let set_bold = sym!(FnBoolFmt, "smqh_editor_set_bold");
         let set_italic = sym!(FnBoolFmt, "smqh_editor_set_italic");
@@ -395,7 +397,7 @@ impl QtHost {
                 install_uia_filter,
                 get_text_range,
                 get_sel, set_sel, doc_len,
-                insert_caret, replace_range,
+                insert_caret, insert_html_after_block, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
                 set_super, set_sub, set_strike, get_ss_strike,
@@ -742,6 +744,14 @@ impl Editor {
         let mut u: Vec<u16> = text.encode_utf16().collect();
         u.push(0);
         unsafe { (self.host.fns.insert_caret)(self.raw, u.as_ptr()); }
+    }
+
+    /// Inserts HTML (headings, lists, tables) as new paragraphs after the
+    /// paragraph holding the cursor.
+    pub fn insert_html_after_block(&self, html: &str) {
+        let mut u: Vec<u16> = html.encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.insert_html_after_block)(self.raw, u.as_ptr()); }
     }
 
     pub fn replace_range(&self, start: i32, end: i32, text: &str) {
