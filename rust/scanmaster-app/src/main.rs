@@ -28,6 +28,7 @@
 mod addon_manager;
 mod dark_mode;
 mod ai_upload;
+mod ai_describe;
 mod effect_presets;
 mod ai_providers;
 mod audio_export_runner;
@@ -144,6 +145,7 @@ const ID_FILE_PRINT_PREVIEW: usize = 1018;
 const ID_FILE_PRINT: usize = 1019;
 const ID_FILE_EXPORT_AS: usize = 1020;
 const ID_FILE_UPLOAD_AI: usize = 1021;
+const ID_FILE_PROPERTIES: usize = 1022;
 /// Up to 20 Recent Files menu entries, one ID per slot, matching the
 /// C# `MainWindow`'s own `_recentFiles.Count > 20` cap.
 const ID_FILE_RECENT_BASE: usize = 1960;
@@ -2019,6 +2021,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(file_menu, ID_FILE_BATCH_CONVERT, "&Batch Document Convert");
         append_str(file_menu, ID_FILE_SPLIT_CONVERT, "Sp&lit and Convert");
         append_str(file_menu, ID_FILE_UPLOAD_AI, "Upload &to AI…");
+        append_str(file_menu, ID_FILE_PROPERTIES, "Document Propert&ies…");
         append_sep(file_menu);
         append_str(file_menu, ID_FILE_PAGE_SETUP, "Page Set&up");
         append_str(file_menu, ID_FILE_PRINT_PREVIEW, "Print Pre&view");
@@ -2392,7 +2395,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("file.save_as", ID_FILE_SAVE_AS), ("file.export_as", ID_FILE_EXPORT_AS), ("view.read_status_bar", ID_VIEW_READ_STATUS_BAR), ("file.close_tab", ID_FILE_CLOSE_TAB),
     ("file.print", ID_FILE_PRINT), ("file.print_preview", ID_FILE_PRINT_PREVIEW),
     ("file.page_setup", ID_FILE_PAGE_SETUP), ("file.exit", ID_FILE_EXIT),
-    ("file.batch_document_convert", ID_FILE_BATCH_CONVERT), ("file.upload_to_ai", ID_FILE_UPLOAD_AI),
+    ("file.batch_document_convert", ID_FILE_BATCH_CONVERT), ("file.upload_to_ai", ID_FILE_UPLOAD_AI), ("file.properties", ID_FILE_PROPERTIES),
     ("file.split_and_convert", ID_FILE_SPLIT_CONVERT),
 
     ("edit.undo", ID_EDIT_UNDO), ("edit.redo", ID_EDIT_REDO), ("edit.cut", ID_EDIT_CUT),
@@ -2944,7 +2947,8 @@ fn run_app(
                 || dialogs::update::route_update_is_dialog_message(&msg)
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg)
-                || dialogs::ai_upload::route_ai_upload_is_dialog_message(&msg);
+                || dialogs::ai_upload::route_ai_upload_is_dialog_message(&msg)
+                || dialogs::document_properties::route_document_properties_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 // Qt's window doesn't hand Alt (menu-bar activation) or
                 // Alt+letter mnemonics up to the frame the way RichEdit's
@@ -7845,6 +7849,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
             do_close_tab(hwnd);
         }
         ID_FILE_UPLOAD_AI => dialogs::ai_upload::show_ai_upload_dialog(hwnd),
+        ID_FILE_PROPERTIES => dialogs::document_properties::show_document_properties_dialog(hwnd),
         ID_FILE_BATCH_CONVERT => {
             do_batch_convert(hwnd);
         }

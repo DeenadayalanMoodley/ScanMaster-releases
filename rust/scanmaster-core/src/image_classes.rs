@@ -39,6 +39,17 @@ pub struct ImageDescriptions {
     pub default_image_description: DefaultDescription,
     #[serde(default)]
     pub image_classes: Vec<ImageClass>,
+    /// Cataloguing prompts: title, authors, subject, publisher, isbn,
+    /// publication_date, keywords, language (keys end in `_prompt`).
+    #[serde(default)]
+    pub metadata_prompts: std::collections::BTreeMap<String, String>,
+    /// Page-to-Markdown prompt that also marks each figure's position, so
+    /// figures can be cut out of the page picture.
+    #[serde(default)]
+    pub pdf_claude_conversion_prompt: String,
+    /// Plain PDF-to-Markdown prompt.
+    #[serde(default)]
+    pub pdf_gemini_conversion_prompt: String,
 }
 
 /// One entry of the flattened tree: its path ("Chart > Bar chart") and the class.
@@ -77,6 +88,12 @@ impl ImageDescriptions {
         let mut out = Vec::new();
         walk(&self.image_classes, "", 0, &mut out);
         out
+    }
+
+    /// The cataloguing prompt for `field` ("title", "authors", "subject",
+    /// "publisher", "isbn", "publication_date", "keywords", "language").
+    pub fn metadata_prompt(&self, field: &str) -> Option<&str> {
+        self.metadata_prompts.get(&format!("{field}_prompt")).map(String::as_str).filter(|p| !p.trim().is_empty())
     }
 
     /// The class with this path ("Chart > Bar chart") or, failing that, name.
@@ -179,6 +196,16 @@ mod tests {
         assert!(long.contains("markdown table"));
         let unknown = d.description_prompt(None, Length::Short, "");
         assert!(unknown.starts_with("Write concise alt text"));
+    }
+
+    #[test]
+    fn metadata_and_conversion_prompts_load() {
+        let d = ImageDescriptions::builtin();
+        for f in ["title", "authors", "subject", "publisher", "isbn", "publication_date", "keywords", "language"] {
+            assert!(d.metadata_prompt(f).is_some(), "{f}");
+        }
+        assert!(d.pdf_claude_conversion_prompt.contains("bbox_px"));
+        assert!(!d.pdf_gemini_conversion_prompt.is_empty());
     }
 
     #[test]

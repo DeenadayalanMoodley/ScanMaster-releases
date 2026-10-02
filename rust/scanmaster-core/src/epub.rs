@@ -256,6 +256,22 @@ fn build_opf(doc: &Document, chapters: &[String]) -> String {
     out.push_str(&format!("  <dc:title>{}</dc:title>\n", esc(&doc.metadata.title)));
     out.push_str(&format!("  <dc:creator>{}</dc:creator>\n", esc(&doc.metadata.author)));
     out.push_str(&format!("  <dc:language>{}</dc:language>\n", esc(&doc.metadata.lang)));
+    let m = &doc.metadata;
+    if !m.subject.trim().is_empty() {
+        out.push_str(&format!("  <dc:description>{}</dc:description>\n", esc(m.subject.trim())));
+    }
+    for keyword in m.keywords.split([';', ',']).map(str::trim).filter(|k| !k.is_empty()) {
+        out.push_str(&format!("  <dc:subject>{}</dc:subject>\n", esc(keyword)));
+    }
+    if !m.publisher.trim().is_empty() {
+        out.push_str(&format!("  <dc:publisher>{}</dc:publisher>\n", esc(m.publisher.trim())));
+    }
+    if !m.publication_date.trim().is_empty() {
+        out.push_str(&format!("  <dc:date>{}</dc:date>\n", esc(m.publication_date.trim())));
+    }
+    if !m.isbn.trim().is_empty() {
+        out.push_str(&format!("  <dc:identifier id=\"isbn\">urn:isbn:{}</dc:identifier>\n", esc(m.isbn.trim())));
+    }
     out.push_str(&format!("  <meta property=\"dcterms:modified\">{}</meta>\n", now_utc_iso()));
     out.push_str("</metadata>\n");
     out.push_str("<manifest>\n");
@@ -475,7 +491,16 @@ pub fn read_epub(bytes: &[u8], fallback_title: &str) -> Result<Document, EpubErr
     let toc = extract_toc(&mut zip, &id_to_item, &opf_dir, &spine_page_map);
 
     Ok(Document {
-        metadata: DocumentMetadata { title, author, ..Default::default() },
+        metadata: {
+            let meta = opf_root.child("metadata");
+            let text = |name: &str| meta.and_then(|m| m.child(name)).map(|t| t.text.trim().to_string()).unwrap_or_default();
+            let keywords = meta.map(|m| m.children_named("subject").map(|c| c.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ")).unwrap_or_default();
+            let isbn = meta
+                .map(|m| m.children_named("identifier").map(|c| c.text.trim()).find(|t| t.to_ascii_lowercase().contains("isbn")).unwrap_or(""))
+                .map(|t| t.trim_start_matches("urn:isbn:").trim_start_matches("urn:ISBN:").to_string())
+                .unwrap_or_default();
+            DocumentMetadata { title, author, subject: text("description"), keywords, publisher: text("publisher"), publication_date: text("date"), isbn, ..Default::default() }
+        },
         pages,
         image_data,
         table_of_contents: if toc.is_empty() { None } else { Some(toc) },
@@ -658,7 +683,16 @@ mod tests {
 
     fn sample_doc() -> Document {
         Document {
-            metadata: DocumentMetadata { title: "My Book".to_string(), author: "An Author".to_string(), ..Default::default() },
+            metadata: DocumentMetadata {
+                title: "My Book".to_string(),
+                author: "An Author".to_string(),
+                subject: "A short summary.".to_string(),
+                keywords: "alpha; beta".to_string(),
+                publisher: "Sams".to_string(),
+                isbn: "0-672-30168-7".to_string(),
+                publication_date: "01/01/1992".to_string(),
+                ..Default::default()
+            },
             pages: vec![
                 Page {
                     blocks: vec![
@@ -721,6 +755,11 @@ mod tests {
 
         assert_eq!(round_tripped.metadata.title, "My Book");
         assert_eq!(round_tripped.metadata.author, "An Author");
+        assert_eq!(round_tripped.metadata.subject, "A short summary.");
+        assert_eq!(round_tripped.metadata.keywords, "alpha; beta");
+        assert_eq!(round_tripped.metadata.publisher, "Sams");
+        assert_eq!(round_tripped.metadata.isbn, "0-672-30168-7");
+        assert_eq!(round_tripped.metadata.publication_date, "01/01/1992");
         assert_eq!(round_tripped.pages.len(), 2);
 
         let page1 = &round_tripped.pages[0].blocks;

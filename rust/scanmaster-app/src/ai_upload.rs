@@ -61,7 +61,33 @@ pub(crate) struct UploadJob {
     pub target: Target,
     pub prompt: String,
     pub text: Option<String>,
+    pub format: OutputFormat,
+    /// After converting, describe every figure with the prompt for its type.
+    pub describe_figures: bool,
 }
+
+/// What the model is asked to return (AI providers only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputFormat {
+    /// The structured JSON format (`ai_structure`).
+    Structured,
+    /// Markdown, with each figure cut out of the page picture and kept
+    /// (the conversion prompt that marks each figure's position).
+    MarkdownWithFigures,
+    /// Plain Markdown.
+    Markdown,
+}
+
+pub(crate) const FORMATS: [(OutputFormat, &str); 3] = [
+    (OutputFormat::Structured, "Structured document (JSON)"),
+    (OutputFormat::MarkdownWithFigures, "Markdown, keeping figures (pages sent as pictures)"),
+    (OutputFormat::Markdown, "Markdown (simple)"),
+];
+
+/// Page pictures for figure cutting are rendered at this resolution: small
+/// enough that providers don't shrink them (Claude scales pictures over about
+/// 1,568 pixels), so the positions the model reports match the picture.
+const FIGURE_DPI: u32 = 120;
 
 pub(crate) struct UploadResult {
     pub document: Document,
@@ -106,7 +132,19 @@ fn title_of(path: &Path) -> String {
 pub(crate) fn run(job: &UploadJob, progress: &dyn Fn(u32, u32), status: &dyn Fn(&str), cancel: &AtomicBool) -> Result<UploadResult, String> {
     match &job.target {
         Target::Ai { provider, model } => run_ai(job, provider, model, progress, status, cancel),
-        service => run_service(job, service, progress, status, cancel),
+        service => {
+            let mut result = run_service(job, service, progress, status, cancel)?;
+            // Document services make no descriptions of their own: use the AI
+            // set in Preferences > AI.
+            if job.describe_figures && !result.document.image_data.is_empty() && !cancel.load(Ordering::Relaxed) {
+                let report = |done: usize, total: usize| status(&format!("Describing figures ({done} of {total})"));
+                match crate::ai_describe::configured().and_then(|c| crate::ai_describe::describe_document_figures(&c, &mut result.document, &report)) {
+                    Ok(_) => result.json = serde_json::to_string_pretty(&ai_structure::document_to_json(&result.document)).unwrap_or_default(),
+                    Err(e) => result.warning = Some(format!("The figures could not be described: {e}")),
+                }
+            }
+            Ok(result)
+        }
     }
 }
 
@@ -203,9 +241,35 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
     let title = title_of(&job.path);
     let filename = job.path.file_name().and_then(|n| n.to_str()).unwrap_or("document").to_string();
     let mut single_image: Option<Vec<u8>> = None;
+    let descriptions = crate::ai_describe::descriptions();
+    // Figures can only be cut out of page pictures (PDFs and pictures).
+    let format = match (job.format, file_kind(&job.path)) {
+        (OutputFormat::MarkdownWithFigures, FileKind::Other) => OutputFormat::Markdown,
+        (f, _) => f,
+    };
+    // The page picture behind each part, for cutting figures out.
+    let mut page_pictures: Vec<Option<Vec<u8>>> = Vec::new();
 
     status("Preparing the file");
     let (parts, paged) = match file_kind(&job.path) {
+        FileKind::Pdf if format == OutputFormat::MarkdownWithFigures => {
+            if !provider.supports_vision() {
+                return Err(format!("{} can't read pictures; keeping figures needs a vision model.", provider.display_name()));
+            }
+            let bytes = std::fs::read(&job.path).map_err(|e| format!("Could not read the file: {e}"))?;
+            let chunks = scanmaster_core::pdf::split_pdf_by_size(&bytes, 50 * 1024 * 1024, 1)?;
+            let mut parts = Vec::new();
+            for (i, chunk) in chunks.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled.".into());
+                }
+                status(&format!("Rendering page {} of {}", i + 1, chunks.len()));
+                let page = crate::pdf_render::render_all_blocking(&chunk.bytes, FIGURE_DPI)?.into_iter().next().ok_or("A page could not be rendered.")?;
+                page_pictures.push(Some(page.clone()));
+                parts.push(Part::Images(vec![page]));
+            }
+            (parts, true)
+        }
         FileKind::Pdf => {
             let bytes = std::fs::read(&job.path).map_err(|e| format!("Could not read the file: {e}"))?;
             if provider.supports_documents() {
@@ -233,6 +297,7 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
             let bytes = std::fs::read(&job.path).map_err(|e| format!("Could not read the file: {e}"))?;
             let png_or_jpeg = image_for_upload(&bytes)?;
             single_image = Some(png_or_jpeg.clone());
+            page_pictures.push(Some(png_or_jpeg.clone()));
             (vec![Part::Images(vec![png_or_jpeg])], false)
         }
         FileKind::Other => {
@@ -256,10 +321,13 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
         progress(i as u32, total);
         status(&if total > 1 { format!("Waiting for {} (part {} of {total})", provider.display_name(), i + 1) } else { format!("Waiting for {}", provider.display_name()) });
         let mut user_prompt = job.prompt.trim().to_string();
-        if user_prompt.is_empty() {
-            user_prompt = DEFAULT_PROMPT.to_string();
+        if user_prompt.is_empty() || (format != OutputFormat::Structured && user_prompt == DEFAULT_PROMPT) {
+            user_prompt = match format {
+                OutputFormat::Structured => DEFAULT_PROMPT.to_string(),
+                _ => "Convert this to Markdown, following the instructions.".to_string(),
+            };
         }
-        if paged {
+        if paged && format == OutputFormat::Structured {
             user_prompt.push_str("\n\nPut a page_break block between the pages.");
         }
         if total > 1 {
@@ -269,8 +337,16 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
             user_prompt.push_str("\n\nThe file (as Markdown):\n\n");
             user_prompt.push_str(text);
         }
+        let system_prompt = match format {
+            OutputFormat::Structured => ai_structure::SYSTEM_PROMPT.to_string(),
+            OutputFormat::MarkdownWithFigures if !descriptions.pdf_claude_conversion_prompt.trim().is_empty() => descriptions.pdf_claude_conversion_prompt.clone(),
+            _ => {
+                let p = descriptions.pdf_gemini_conversion_prompt.trim();
+                format!("{}\nReply with the Markdown only.", if p.is_empty() { "Convert this document to Markdown." } else { p })
+            }
+        };
         let req = scanmaster_core::ai::AiCompletionRequest {
-            system_prompt: ai_structure::SYSTEM_PROMPT.to_string(),
+            system_prompt,
             user_prompt,
             temperature: 0.1,
             max_tokens: MAX_OUTPUT_TOKENS,
@@ -291,6 +367,18 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
         };
         if i > 0 && paged {
             all_blocks.push(serde_json::json!({"type": "page_break"}));
+        }
+        if format != OutputFormat::Structured {
+            let picture = page_pictures.get(i).cloned().flatten();
+            let doc = match (format, picture) {
+                (OutputFormat::MarkdownWithFigures, Some(page)) => figures_markdown_to_document(&reply, &page, &title, i),
+                _ => ai_structure::markdown_fallback(&reply, &title),
+            };
+            if let Some(serde_json::Value::Array(b)) = ai_structure::document_to_json(&doc).get("blocks") {
+                all_blocks.extend(b.iter().cloned());
+            }
+            documents.push(doc);
+            continue;
         }
         match ai_structure::parse_reply(&reply) {
             Some((t, blocks)) => {
@@ -318,8 +406,76 @@ fn run_ai(job: &UploadJob, provider_key: &str, model: &str, progress: &dyn Fn(u3
         return Err(format!("{} returned nothing usable.", provider.display_name()));
     }
     document.metadata.title = title.clone();
-    let json = serde_json::to_string_pretty(&serde_json::json!({"title": title, "blocks": all_blocks})).unwrap_or_default();
+    if job.describe_figures && !document.image_data.is_empty() && !cancel.load(Ordering::Relaxed) {
+        let c = crate::ai_describe::Configured::for_provider(provider_key, model)?;
+        let report = |done: usize, total: usize| status(&format!("Describing figures ({done} of {total})"));
+        match crate::ai_describe::describe_document_figures(&c, &mut document, &report) {
+            Ok(_) => {}
+            Err(e) => warning = Some(format!("The figures could not be described: {e}")),
+        }
+    }
+    let json = if job.describe_figures || format != OutputFormat::Structured {
+        // Built from the finished document so it includes the descriptions.
+        serde_json::to_string_pretty(&ai_structure::document_to_json(&document)).unwrap_or_default()
+    } else {
+        serde_json::to_string_pretty(&serde_json::json!({"title": title, "blocks": all_blocks})).unwrap_or_default()
+    };
     Ok(UploadResult { document, json, warning })
+}
+
+/// A page converted with the figure-marking prompt: each
+/// `<!-- image: id=..., description=..., bbox_px: x=, y=, w=, h= -->` note
+/// is used to cut the figure out of `page_png`, and the `![...](images/....jpg)`
+/// that follows becomes that picture, with the description as its alt text.
+/// Figures without a usable position become an "Image: description" line.
+pub(crate) fn figures_markdown_to_document(reply: &str, page_png: &[u8], title: &str, page_index: usize) -> Document {
+    static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?s)<!--\s*image:\s*id=([^,\n]+?),\s*description=(.*?)\s*bbox_px:\s*x=(\d+),\s*y=(\d+),\s*w=(\d+),\s*h=(\d+).*?-->").expect("valid")
+    });
+    static ANY_NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").expect("valid"));
+    static IMAGE_REF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[([^\]]*)\]\(([^)\s]*)\)").expect("valid"));
+    let markdown = reply.trim().trim_start_matches("```markdown").trim_start_matches("```").trim_end_matches("```");
+    let page = image::load_from_memory(page_png).ok();
+    // id -> (description, cropped picture)
+    let mut figures: std::collections::HashMap<String, (String, Option<Vec<u8>>)> = std::collections::HashMap::new();
+    for caps in NOTE.captures_iter(markdown) {
+        let id = caps[1].trim().to_string();
+        let description = caps[2].trim().trim_end_matches(',').trim().to_string();
+        let num = |i: usize| caps[i].parse::<u32>().unwrap_or(0);
+        let crop = page.as_ref().and_then(|img| {
+            let (pw, ph) = (img.width(), img.height());
+            let (x, y) = (num(3).min(pw.saturating_sub(1)), num(4).min(ph.saturating_sub(1)));
+            let (w, h) = (num(5).min(pw - x), num(6).min(ph - y));
+            if w < 8 || h < 8 {
+                return None;
+            }
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.crop_imm(x, y, w, h).write_to(&mut out, image::ImageFormat::Png).ok()?;
+            Some(out.into_inner())
+        });
+        figures.insert(id, (description, crop));
+    }
+    let without_notes = ANY_NOTE.replace_all(markdown, "");
+    let mut pictures: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    let with_images = IMAGE_REF.replace_all(&without_notes, |caps: &regex::Captures| {
+        let alt = caps[1].trim();
+        let src = &caps[2];
+        let id = src.rsplit('/').next().unwrap_or(src).trim_end_matches(".jpg").trim_end_matches(".png").trim_end_matches(".jpeg");
+        match figures.get(id) {
+            Some((description, Some(bytes))) => {
+                let key = format!("images/upload_p{:04}_{id}.png", page_index + 1);
+                pictures.insert(key.clone(), bytes.clone());
+                let alt = if description.is_empty() { alt } else { description.as_str() };
+                format!("![{}]({key})", alt.replace(['[', ']'], ""))
+            }
+            Some((description, None)) if !description.is_empty() => format!("*Image: {description}*"),
+            _ if !alt.is_empty() => format!("*Image: {alt}*"),
+            _ => String::new(),
+        }
+    });
+    let mut doc = scanmaster_core::markdown::import_markdown(&with_images, title);
+    scanmaster_core::html::resolve_html_images(&mut doc, &|src| pictures.get(src).cloned());
+    doc
 }
 
 /// Pictures go as PNG or JPEG (the formats every provider takes).
@@ -483,6 +639,30 @@ mod tests {
         for skip in ["text-embedding-3-large", "tts-1", "whisper-1", "dall-e-3", "gpt-image-1", "omni-moderation-latest", "gpt-4o-realtime-preview", "nomic-embed-text"] {
             assert!(!is_file_model(skip), "{skip}");
         }
+    }
+
+    #[test]
+    fn figures_are_cut_out_of_the_page_and_described() {
+        // A 200x100 page with a 40x30 red block at (50, 20).
+        let mut img = image::RgbImage::from_pixel(200, 100, image::Rgb([255, 255, 255]));
+        for x in 50..90 {
+            for y in 20..50 {
+                img.put_pixel(x, y, image::Rgb([255, 0, 0]));
+            }
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let reply = "# Results\n\nSome text.\n\n<!-- image: id=fig_1, description=A red square marking the result\n     bbox_px: x=50, y=20, w=40, h=30\n     note: coordinates are pixels from top-left of the source page image -->\n![A red square](images/fig_1.jpg)\n\n*Figure 1: the result*\n\n![Lost](images/missing.jpg)";
+        let doc = figures_markdown_to_document(reply, &png.into_inner(), "T", 0);
+        let blocks: Vec<_> = doc.pages.iter().flat_map(|p| p.blocks.iter()).collect();
+        let image = blocks.iter().find(|b| b.block_kind == scanmaster_core::dom::BlockType::Image).expect("an image block");
+        assert_eq!(image.image_alt.as_deref(), Some("A red square marking the result"));
+        let bytes = &doc.image_data[image.image_path.as_ref().unwrap()];
+        let cropped = image::load_from_memory(bytes).unwrap();
+        assert_eq!((cropped.width(), cropped.height()), (40, 30));
+        let text: String = blocks.iter().flat_map(|b| b.runs.iter()).map(|r| r.text.as_str()).collect();
+        assert!(text.contains("Image: Lost") && !text.contains("bbox"), "{text}");
+        assert_eq!(blocks[0].block_kind, scanmaster_core::dom::BlockType::Heading);
     }
 
     #[test]

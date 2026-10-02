@@ -7,7 +7,6 @@
 //! read-only multiline EDIT control.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};

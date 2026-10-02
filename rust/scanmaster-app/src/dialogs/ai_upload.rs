@@ -33,6 +33,8 @@ const ID_PROMPT: i32 = 7006;
 const ID_DEFAULT_PROMPT: i32 = 7007;
 const ID_OPEN_JSON: i32 = 7008;
 const ID_STATUS: i32 = 7009;
+const ID_FORMAT: i32 = 7010;
+const ID_DESCRIBE_FIGURES: i32 = 7011;
 const ID_UPLOAD: i32 = 1;
 const ID_CANCEL: i32 = 2;
 
@@ -125,14 +127,23 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "&Model:", 0, 12, 82, 80, 18, 0);
     framework::control(hwnd, instance, &combo_class, "", tab | 0x0002 | 0x0020_0000, 96, 80, 330, 300, ID_MODEL);
     framework::control(hwnd, instance, &button_class, "Refresh mo&dels", framework::PUSHBUTTON_STYLE, 434, 79, 100, 24, ID_REFRESH);
-    framework::control(hwnd, instance, &static_class, "&Prompt (saved for next time):", 0, 12, 116, 300, 18, 0);
-    let prompt = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, 12, 136, 522, 150, ID_PROMPT);
+    framework::control(hwnd, instance, &static_class, "Re&sult:", 0, 12, 116, 80, 18, 0);
+    let format = framework::control(hwnd, instance, &combo_class, "", tab | 0x0003, 96, 114, 438, 200, ID_FORMAT);
+    for (_, label) in ai_upload::FORMATS {
+        let w = framework::to_wide(label);
+        unsafe {
+            let _ = SendMessageW(format, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+        }
+    }
+    framework::control(hwnd, instance, &static_class, "&Prompt (saved for next time):", 0, 12, 150, 300, 18, 0);
+    let prompt = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, 12, 170, 522, 140, ID_PROMPT);
     framework::disable_tab_capture(prompt);
-    framework::control(hwnd, instance, &button_class, "D&efault prompt", framework::PUSHBUTTON_STYLE, 12, 294, 120, 24, ID_DEFAULT_PROMPT);
-    framework::control(hwnd, instance, &button_class, "Also open the structured &JSON", framework::CHECKBOX_STYLE, 150, 296, 260, 20, ID_OPEN_JSON);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 328, 522, 36, ID_STATUS);
-    framework::control(hwnd, instance, &button_class, "&Upload", framework::DEFAULT_PUSHBUTTON_STYLE, 344, 372, 90, 26, ID_UPLOAD);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 444, 372, 90, 26, ID_CANCEL);
+    framework::control(hwnd, instance, &button_class, "D&efault prompt", framework::PUSHBUTTON_STYLE, 12, 318, 120, 24, ID_DEFAULT_PROMPT);
+    framework::control(hwnd, instance, &button_class, "Also open the structured &JSON", framework::CHECKBOX_STYLE, 150, 320, 260, 20, ID_OPEN_JSON);
+    framework::control(hwnd, instance, &button_class, "Describe &figures by type", framework::CHECKBOX_STYLE, 150, 344, 260, 20, ID_DESCRIBE_FIGURES);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 374, 522, 36, ID_STATUS);
+    framework::control(hwnd, instance, &button_class, "&Upload", framework::DEFAULT_PUSHBUTTON_STYLE, 344, 418, 90, 26, ID_UPLOAD);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 444, 418, 90, 26, ID_CANCEL);
 }
 
 fn item(hwnd: HWND, id: i32) -> HWND {
@@ -193,6 +204,11 @@ fn load_settings(hwnd: HWND) {
     on_provider_changed(hwnd);
     set_text(hwnd, ID_PROMPT, &to_crlf(&setting("prefs.ai_upload_prompt").unwrap_or_else(|| ai_upload::DEFAULT_PROMPT.to_string())));
     framework::set_checked(item(hwnd, ID_OPEN_JSON), setting("prefs.ai_upload_open_json").as_deref() == Some("true"));
+    framework::set_checked(item(hwnd, ID_DESCRIBE_FIGURES), setting("prefs.ai_upload_describe_figures").as_deref() == Some("true"));
+    let format_index = setting("prefs.ai_upload_format").and_then(|f| f.parse::<usize>().ok()).filter(|i| *i < ai_upload::FORMATS.len()).unwrap_or(0);
+    unsafe {
+        let _ = SendMessageW(item(hwnd, ID_FORMAT), CB_SETCURSEL, Some(WPARAM(format_index)), None);
+    }
     if text(hwnd, ID_FILE).trim().is_empty() {
         set_text(hwnd, ID_STATUS, "Choose a file: PDF, a picture, or any document ScanMaster opens.");
     }
@@ -246,6 +262,7 @@ fn fill_models(hwnd: HWND, models: &[String], keep: &str) {
 fn on_provider_changed(hwnd: HWND) {
     let Some(target) = selected_target(hwnd) else { return };
     let with_models = has_models(&target);
+    framework::set_enabled(hwnd, ID_FORMAT, matches!(target, Target::Ai { .. }));
     for id in [ID_MODEL, ID_REFRESH] {
         framework::set_enabled(hwnd, id, with_models);
     }
@@ -381,6 +398,9 @@ fn do_upload(hwnd: HWND) {
     }
     let prompt = text(hwnd, ID_PROMPT).replace("\r\n", "\n");
     let open_json = framework::is_checked(item(hwnd, ID_OPEN_JSON));
+    let describe_figures = framework::is_checked(item(hwnd, ID_DESCRIBE_FIGURES));
+    let format_index = unsafe { SendMessageW(item(hwnd, ID_FORMAT), CB_GETCURSEL, None, None).0 }.max(0) as usize;
+    let format = ai_upload::FORMATS.get(format_index).map_or(ai_upload::OutputFormat::Structured, |f| f.0);
     // Remember everything for next time.
     let key = ai_upload::target_key(&target);
     save_setting("prefs.ai_upload_provider", &key);
@@ -391,6 +411,8 @@ fn do_upload(hwnd: HWND) {
     }
     save_setting("prefs.ai_upload_prompt", &prompt);
     save_setting("prefs.ai_upload_open_json", if open_json { "true" } else { "false" });
+    save_setting("prefs.ai_upload_describe_figures", if describe_figures { "true" } else { "false" });
+    save_setting("prefs.ai_upload_format", &format_index.to_string());
 
     // Formats other than PDF and pictures go as their text; read here, on
     // the UI thread, where every importer works.
@@ -409,7 +431,7 @@ fn do_upload(hwnd: HWND) {
     super::pdf_progress::allow_cancel_immediately();
     let progress_raw = super::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
     let owner_raw = owner.0 as usize;
-    let job = ai_upload::UploadJob { path, target, prompt, text: file_text };
+    let job = ai_upload::UploadJob { path, target, prompt, text: file_text, format, describe_figures };
     std::thread::spawn(move || {
         let cancelled = cancel.clone();
         let is_cancelled = move || cancelled.load(std::sync::atomic::Ordering::Relaxed);

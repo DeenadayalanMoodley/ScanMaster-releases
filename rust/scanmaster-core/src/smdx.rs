@@ -160,6 +160,9 @@ fn write_metadata<W: std::io::Write>(
             write_text_el(w, "lang", &m.lang)?;
             write_text_el(w, "created-at", &m.created_at)?;
             write_text_el(w, "modified-at", &m.modified_at)?;
+            write_text_el(w, "publisher", &m.publisher)?;
+            write_text_el(w, "isbn", &m.isbn)?;
+            write_text_el(w, "publication-date", &m.publication_date)?;
             Ok(())
         })?;
     Ok(())
@@ -528,6 +531,9 @@ fn parse_metadata(e: &XmlNode) -> DocumentMetadata {
         lang: e.child("lang").map(|c| c.text.clone()).unwrap_or_else(|| "en".to_string()),
         created_at: e.child("created-at").map(|c| c.text.clone()).unwrap_or_default(),
         modified_at: e.child("modified-at").map(|c| c.text.clone()).unwrap_or_default(),
+        publisher: e.child("publisher").map(|c| c.text.clone()).unwrap_or_default(),
+        isbn: e.child("isbn").map(|c| c.text.clone()).unwrap_or_default(),
+        publication_date: e.child("publication-date").map(|c| c.text.clone()).unwrap_or_default(),
     }
 }
 

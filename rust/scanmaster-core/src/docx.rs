@@ -1138,6 +1138,15 @@ fn build_core_props_xml(m: &DocumentMetadata) -> std::io::Result<Vec<u8>> {
         .write_inner_content(|w| {
             w.create_element("dc:title").write_text_content(BytesText::new(&m.title))?;
             w.create_element("dc:creator").write_text_content(BytesText::new(&m.author))?;
+            if !m.subject.trim().is_empty() {
+                w.create_element("dc:subject").write_text_content(BytesText::new(m.subject.trim()))?;
+            }
+            if !m.keywords.trim().is_empty() {
+                w.create_element("cp:keywords").write_text_content(BytesText::new(m.keywords.trim()))?;
+            }
+            if !m.lang.trim().is_empty() {
+                w.create_element("dc:language").write_text_content(BytesText::new(m.lang.trim()))?;
+            }
             Ok(())
         })?;
 

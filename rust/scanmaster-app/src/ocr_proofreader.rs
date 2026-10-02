@@ -110,10 +110,17 @@ pub(crate) fn proofread_page(
 
     // ── Image description ───────────────────────────────────────────────
     let mut image_alt = None;
-    if opt.describe_images && provider.supports_vision() && !page_image.is_empty() {
-        let alt_prompt = db.get_setting("prefs.ai_image_alt_prompt")
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_IMAGE_ALT_PROMPT.to_string());
+    let custom_alt_prompt = db.get_setting("prefs.ai_image_alt_prompt").filter(|p| !p.trim().is_empty());
+    if opt.describe_images && provider.supports_vision() && !page_image.is_empty() && custom_alt_prompt.is_none() {
+        // The prompt for the picture's type (detected first) - see `ai_describe`.
+        match crate::ai_describe::configured().and_then(|c| {
+            crate::ai_describe::describe(&c, &crate::ai_describe::descriptions(), page_image, None, scanmaster_core::image_classes::Length::Short, "")
+        }) {
+            Ok((_, alt)) => image_alt = Some(alt),
+            Err(e) => println!("[scanmaster-app] AI vision call failed: {e}"),
+        }
+    } else if opt.describe_images && provider.supports_vision() && !page_image.is_empty() {
+        let alt_prompt = custom_alt_prompt.unwrap_or_else(|| DEFAULT_IMAGE_ALT_PROMPT.to_string());
         let req = scanmaster_core::ai::AiCompletionRequest {
             system_prompt: alt_prompt,
             user_prompt: "Describe this figure.".to_string(),

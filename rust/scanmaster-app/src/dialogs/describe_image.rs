@@ -57,17 +57,8 @@ thread_local! {
     static RESULT_LENGTH: std::cell::Cell<Length> = const { std::cell::Cell::new(Length::Short) };
 }
 
-/// The types and prompts: `image_descriptions.json` in the data folder if
-/// there is one (so they can be edited), else the built-in set.
 pub(crate) fn image_descriptions() -> ImageDescriptions {
-    let custom = crate::app_paths_for_dialogs().ok().map(|p| p.user_data_directory.join("image_descriptions.json"));
-    if let Some(path) = custom.filter(|p| p.is_file()) {
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| ImageDescriptions::parse(&s)) {
-            Ok(d) => return d,
-            Err(e) => scanmaster_core::logging::log_warn("Describe", &format!("{}: {e}; using the built-in types", path.display())),
-        }
-    }
-    ImageDescriptions::builtin()
+    crate::ai_describe::descriptions()
 }
 
 pub(crate) fn show_describe_image_dialog(hwnd_owner: HWND) {
@@ -212,29 +203,11 @@ fn fail(hwnd: HWND, message: &str) {
 fn do_describe(hwnd: HWND) {
     let image = crate::with_active_editor(|editor| editor.image_at(editor.selection().start)).flatten();
     let Some(image) = image else { return fail(hwnd, "There's no image at the caret. Put the cursor on an image first.") };
-    let Some(db) = crate::preferences_db_for_dialogs() else { return fail(hwnd, "Preferences are not available.") };
-    if !db.get_setting_bool("prefs.ai_enabled", false) {
-        return fail(hwnd, "AI is turned off. Turn it on in Tools > Preferences > AI.");
-    }
-    let provider_key = db.get_setting("prefs.ai_provider").unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
-    let Some(provider) = crate::ai_providers::get(&provider_key) else {
-        return fail(hwnd, &format!("Provider '{provider_key}' isn't recognised. Choose one in Tools > Preferences > AI."));
+    let configured = match crate::ai_describe::configured() {
+        Ok(c) if !c.vision => return fail(hwnd, &format!("{} can't read images. Choose a vision-capable provider in Tools > Preferences > AI.", c.provider_name)),
+        Ok(c) => c,
+        Err(e) => return fail(hwnd, &e),
     };
-    if !provider.supports_vision() {
-        return fail(hwnd, &format!("{} can't read images. Choose a vision-capable provider in Tools > Preferences > AI.", provider.display_name()));
-    }
-    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
-    if model.is_empty() {
-        return fail(hwnd, "No model is chosen. Open Tools > Preferences > AI and choose one (Refresh models lists them).");
-    }
-    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}"));
-    if provider.requires_api_key() && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
-        return fail(hwnd, &format!("{} needs an API key: add it in Tools > Preferences > AI.", provider.display_name()));
-    }
-    let base_url = (provider_key == scanmaster_core::ai::provider_keys::OLLAMA)
-        .then(|| db.get_setting("prefs.ai_ollama_host").unwrap_or_else(|| "http://localhost:11434".to_string()));
-    let cfg = scanmaster_core::ai::AiProviderConfig { api_key: api_key.map(|s| s.trim().to_string()), base_url, model };
-
     let type_index = combo_sel(hwnd, DI_ID_TYPE).max(0) as usize;
     let chosen_type = TYPE_PATHS.with(|t| t.borrow().get(type_index).cloned()).unwrap_or_default();
     let length = chosen_length(hwnd);
@@ -247,35 +220,20 @@ fn do_describe(hwnd: HWND) {
     }
     set_status(
         hwnd,
-        &format!("{} ({}) is {}…", provider.display_name(), cfg.model, if chosen_type.is_empty() { "working out the type, then describing" } else { "describing" }),
+        &format!("{} ({}) is {}…", configured.provider_name, configured.cfg.model, if chosen_type.is_empty() { "working out the type, then describing" } else { "describing" }),
     );
     set_text(hwnd, DI_ID_RESULT_BOX, "");
-    let name = provider.display_name().to_string();
     let hwnd_raw = hwnd.0 as usize;
     let bytes = image.bytes.clone();
     std::thread::spawn(move || {
         let descriptions = image_descriptions();
-        let ask = |system: &str, user: String, max_tokens: i64| -> Result<String, String> {
-            let p = crate::ai_providers::get(&provider_key).ok_or("Provider not recognised.")?;
-            let req = scanmaster_core::ai::AiCompletionRequest { system_prompt: system.to_string(), user_prompt: user, temperature: 0.2, max_tokens };
-            p.complete_with_images(&req, std::slice::from_ref(&bytes), &cfg).map(|r| r.trim().to_string()).map_err(|e| e.to_string())
+        let typed = (!chosen_type.is_empty()).then_some(chosen_type.as_str());
+        let result = crate::ai_describe::describe(&configured, &descriptions, &bytes, typed, length, &extra);
+        let (detected, result) = match result {
+            Ok((detected, text)) => (detected, Ok(text)),
+            Err(e) => (None, Err(e)),
         };
-        let mut detected = None;
-        let result = (|| {
-            let class_path = if chosen_type.is_empty() {
-                let reply = ask("You classify images for an accessibility tool.", descriptions.classification_prompt(), 60)?;
-                let found = descriptions.parse_classification(&reply).map(|e| e.path);
-                detected = Some(found.clone().unwrap_or_else(|| "not recognised (general description)".to_string()));
-                found
-            } else {
-                Some(chosen_type.clone())
-            };
-            let entry = class_path.as_deref().and_then(|p| descriptions.find(p));
-            let prompt = descriptions.description_prompt(entry.as_ref().map(|e| e.class), length, &extra);
-            let system = "You describe images in documents for blind and low-vision readers, accurately and without guessing beyond what is shown.";
-            ask(system, prompt, if length == Length::Long { 4096 } else { 600 })
-        })();
-        *DI_RESULT.lock().unwrap() = Some(Outcome { provider: name, detected, length, result });
+        *DI_RESULT.lock().unwrap() = Some(Outcome { provider: configured.provider_name.clone(), detected, length, result });
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), DI_WM_DONE, WPARAM(0), LPARAM(0));
         }

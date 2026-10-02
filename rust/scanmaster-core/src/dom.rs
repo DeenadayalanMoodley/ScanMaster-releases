@@ -410,6 +410,10 @@ pub struct DocumentMetadata {
     pub lang: String,
     pub created_at: String,
     pub modified_at: String,
+    pub publisher: String,
+    pub isbn: String,
+    /// As written (e.g. "15/03/2021"); not parsed.
+    pub publication_date: String,
 }
 
 impl Default for DocumentMetadata {
@@ -423,6 +427,9 @@ impl Default for DocumentMetadata {
             lang: "en".to_string(),
             created_at: String::new(),
             modified_at: String::new(),
+            publisher: String::new(),
+            isbn: String::new(),
+            publication_date: String::new(),
         }
     }
 }

@@ -564,8 +564,38 @@ fn do_import(hwnd: HWND) {
                         let pages: Vec<(Option<Vec<u8>>, String)> = page_texts.into_iter().map(|t| (None, t)).collect();
                         Ok(build_document_from_mixed_pages(pages, &fallback_title, &ai_opts, &lang))
                     }
-                    crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => Ok(build_document_from_markdown_pages(pages, &fallback_title)),
-                    crate::ocr_cloud::CloudDocumentResult::Structured(doc) => Ok(doc),
+                    crate::ocr_cloud::CloudDocumentResult::Markdown(pages) => {
+                        let mut doc = build_document_from_markdown_pages(pages, &fallback_title);
+                        // The figures the service cut out of the pages get real
+                        // descriptions (for their type) instead of "Image on page N".
+                        if ai_opts.describe_images && !doc.image_data.is_empty() && !is_cancelled() {
+                            let status_flag = cancel_for_thread.clone();
+                            let report = move |done: usize, total: usize| {
+                                if !status_flag.load(std::sync::atomic::Ordering::Relaxed) && total > 0 {
+                                    super::pdf_progress::report_status(progress_hwnd_raw, &format!("Describing figures ({done} of {total})"));
+                                }
+                            };
+                            if let Err(e) = crate::ai_describe::configured().and_then(|c| crate::ai_describe::describe_document_figures(&c, &mut doc, &report)) {
+                                warning = Some(format!("The figures could not be described: {e}"));
+                            }
+                        }
+                        Ok(doc)
+                    }
+                    crate::ocr_cloud::CloudDocumentResult::Structured(mut doc) => {
+                        // Docling's figures get descriptions for their type too.
+                        if ai_opts.describe_images && !doc.image_data.is_empty() && !is_cancelled() {
+                            let status_flag = cancel_for_thread.clone();
+                            let report = move |done: usize, total: usize| {
+                                if !status_flag.load(std::sync::atomic::Ordering::Relaxed) && total > 0 {
+                                    super::pdf_progress::report_status(progress_hwnd_raw, &format!("Describing figures ({done} of {total})"));
+                                }
+                            };
+                            if let Err(e) = crate::ai_describe::configured().and_then(|c| crate::ai_describe::describe_document_figures(&c, &mut doc, &report)) {
+                                warning = Some(format!("The figures could not be described: {e}"));
+                            }
+                        }
+                        Ok(doc)
+                    }
                     crate::ocr_cloud::CloudDocumentResult::Docx(docx) => scanmaster_core::docx::read_docx(&docx, &fallback_title)
                         .map(|mut doc| {
                             promote_visual_headings(&mut doc);

@@ -60,7 +60,10 @@ images and reflow the page into real headings, lists, and tables instead of plai
       real formatting rather than a wall of text.</li>
   <li><strong>Describe embedded images</strong> — generates alt text for each page's image using
       a vision-capable model, the same feature used by <strong>Format &rsaquo; Describe Image
-      with AI…</strong> (see below).</li>
+      with AI…</strong> (see below): the model first works out the type of graphic (bar chart, map,
+      photograph, …) and then describes it with that type's prompt. With a cloud OCR service or
+      Docling, every figure the service finds is described this way too. If you wrote your own
+      image prompt in Preferences, that prompt is used instead.</li>
 </ul>
 <p>These three checkboxes appear directly in the <strong>Import PDF</strong> dialog (see
 <a href="scanning_ocr.html">Scanning and OCR</a>) and default to whatever you set on the AI tab
@@ -133,6 +136,19 @@ lists, tables and image descriptions, ready to read, edit and save.</p>
       provider. Mistral OCR lists its OCR models too.</li>
   <li><strong>Prompt</strong> — what you want done; it is saved for next time. <strong>Default prompt</strong>
       restores the standard one (convert the whole file, describe every image).</li>
+  <li><strong>Result</strong> (AI providers only):
+    <ul>
+      <li><em>Structured document (JSON)</em> — the AI returns the document as structured data
+          (the standard choice).</li>
+      <li><em>Markdown, keeping figures (pages sent as pictures)</em> — each page goes as a picture and the
+          AI marks where every figure is; ScanMaster cuts the figures out of the page and keeps them as real
+          images in the document, with the AI's description as their alt text. Use a vision model.</li>
+      <li><em>Markdown (simple)</em> — plain Markdown conversion; figures become text descriptions only.</li>
+    </ul></li>
+  <li><strong>Describe figures by type</strong> — after the conversion, every image in the result is described
+      again with the prompt for its type of graphic (see <em>Describe an image with AI</em> above), using
+      the provider and model you chose; for a document service, the AI set in Preferences. Takes one extra
+      request per image.</li>
   <li><strong>Also open the structured JSON</strong> — opens a second tab with the JSON representation the
       document was built from (title, then headings, paragraphs, lists, tables, quotes, code, image
       descriptions and page breaks).</li>
@@ -148,6 +164,17 @@ lists, tables and image descriptions, ready to read, edit and save.</p>
       pictures choose a vision model (for example qwen2.5vl or llama3.2-vision).</li>
   <li>The result is never tied to the uploaded file: use Save As to keep it.</li>
 </ul>
+
+<h2>Document properties (File &rsaquo; Document Properties…)</h2>
+<p>Shows the document's catalogue details: <strong>Title</strong>, <strong>Authors</strong>,
+<strong>Subject (summary)</strong>, <strong>Keywords</strong>, <strong>Publisher</strong>,
+<strong>ISBN</strong>, <strong>Publication date</strong> and <strong>Language</strong>. They are saved with
+the document, and EPUB and Word files you save carry them as well (e-book readers and libraries show them).</p>
+<p><strong>Fill with AI</strong> sends the start of the document (about the first 15,000 characters,
+where the title page and copyright page usually are) to the AI set in Preferences and fills in
+each field. With <strong>Only fill empty fields</strong> checked (the default), fields you have already
+filled are left alone (a title that is only the file name counts as empty). A field the AI can't find in the text is left empty rather than guessed. Check
+the results, then press <strong>OK</strong> to keep them or <strong>Cancel</strong> to discard them.</p>
 
 <h2>Privacy notes</h2>
 <ul>
