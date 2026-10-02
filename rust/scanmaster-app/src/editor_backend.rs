@@ -172,6 +172,7 @@ impl EditorBackend for QtEditorRef {
     fn structured_html(&self) -> Option<String> { self.0.structured_html() }
     fn announce(&self, text: &str) -> bool { self.0.announce(text) }
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { self.0.elements() }
+    fn context_menu_point(&self) -> Option<(i32, i32)> { self.0.context_menu_point() }
     fn set_spell_marks(&self, ranges: &[(i32, i32)]) -> bool { self.0.set_spell_marks(ranges) }
     fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) { self.0.set_reading_highlights(ranges) }
     fn set_selection_direction(&self, rtl: bool) { self.0.set_selection_direction(rtl) }
@@ -873,6 +874,10 @@ pub trait EditorBackend {
     // the backend can't report them (navigation then falls back to pages).
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> { None }
 
+    // Where the editor last asked for its context menu (physical screen
+    // pixels), or None when it shows its own.
+    fn context_menu_point(&self) -> Option<(i32, i32)> { None }
+
     // Draws spelling marks over these ranges, or returns false when the
     // backend checks spelling itself (RichEdit's TSF squiggles).
     fn set_spell_marks(&self, _ranges: &[(i32, i32)]) -> bool { false }
@@ -1407,6 +1412,9 @@ impl EditorBackend for QtEditor {
     }
     fn elements(&self) -> Option<Vec<(i32, i32, i32)>> {
         Some(self.inner.elements())
+    }
+    fn context_menu_point(&self) -> Option<(i32, i32)> {
+        Some(self.inner.context_menu_point())
     }
     fn set_spell_marks(&self, ranges: &[(i32, i32)]) -> bool {
         self.inner.set_marks(ranges);

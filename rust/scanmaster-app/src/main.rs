@@ -272,6 +272,7 @@ const ID_FORMAT_BORDERS_SHADING: usize = 1411;
 const ID_FORMAT_TABS: usize = 1412;
 const ID_FORMAT_LANGUAGE: usize = 1413;
 const ID_FORMAT_DESCRIBE_IMAGE: usize = 1414;
+const ID_FORMAT_DESCRIBE_ALL_IMAGES: usize = 1429;
 const ID_FORMAT_CASE_UPPER: usize = 1415;
 const ID_FORMAT_CASE_LOWER: usize = 1416;
 const ID_FORMAT_CASE_TITLE: usize = 1417;
@@ -2163,6 +2164,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(format_menu, ID_FORMAT_TABS, "&Tabs…");
         append_str(format_menu, ID_FORMAT_LANGUAGE, "Lan&guage…");
         append_str(format_menu, ID_FORMAT_DESCRIBE_IMAGE, "Describe &Image with AI…");
+        append_str(format_menu, ID_FORMAT_DESCRIBE_ALL_IMAGES, "Describe All I&mages with AI…");
         append_sep(format_menu);
         let case_menu = CreatePopupMenu_checked();
         append_str(case_menu, ID_FORMAT_CASE_UPPER, "&UPPERCASE");
@@ -2450,7 +2452,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("format.apply_style", ID_FORMAT_STYLES_APPLY), ("format.bullets", ID_FORMAT_BULLETS_NUMBERING),
     ("format.text_color", ID_FORMAT_TEXT_COLOR), ("format.highlight", ID_FORMAT_HIGHLIGHT),
     ("format.borders", ID_FORMAT_BORDERS_SHADING), ("format.tabs", ID_FORMAT_TABS),
-    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE),
+    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE), ("format.describe_all_images", ID_FORMAT_DESCRIBE_ALL_IMAGES),
     ("format.case.upper", ID_FORMAT_CASE_UPPER), ("format.case.lower", ID_FORMAT_CASE_LOWER),
     ("format.case.title", ID_FORMAT_CASE_TITLE), ("format.case.sentence", ID_FORMAT_CASE_SENTENCE),
     ("format.case.toggle", ID_FORMAT_CASE_TOGGLE),
@@ -2560,7 +2562,15 @@ pub(crate) fn rebuild_live_accelerators() {
 /// the keys - they used to be fixed text, some naming keys that did
 /// nothing and none following a change in the Keyboard Manager.
 fn apply_menu_shortcut_labels(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{GetMenu, GetMenuItemCount, GetMenuItemInfoW, SetMenuItemInfoW, HMENU, MENUITEMINFOW, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MIIM_SUBMENU, MFT_SEPARATOR};
+    let menu = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd) };
+    if !menu.0.is_null() {
+        label_menu_shortcuts(menu);
+    }
+}
+
+/// Writes the live shortcut after each command of `menu` and its submenus.
+fn label_menu_shortcuts(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemInfoW, SetMenuItemInfoW, HMENU, MENUITEMINFOW, MIIM_FTYPE, MIIM_ID, MIIM_STRING, MIIM_SUBMENU, MFT_SEPARATOR};
     let profile_id = dialogs::keyboard_manager::active_profile_id();
     let overrides = preferences_db_for_dialogs().and_then(|db| db.get_keyboard_bindings(profile_id).ok()).unwrap_or_default();
     let chord_for = |cmd: usize| -> Option<String> {
@@ -2603,9 +2613,70 @@ fn apply_menu_shortcut_labels(hwnd: HWND) {
             }
         }
     }
-    let menu = unsafe { GetMenu(hwnd) };
-    if !menu.0.is_null() {
-        walk(menu, &chord_for);
+    walk(menu, &chord_for);
+}
+
+/// The editor's context menu (right-click, the Applications key or
+/// Shift+F10): the Qt editor reports the request and where, and this shows
+/// ScanMaster's commands there - editing, describing images, dictionary and
+/// styles. The chosen command runs exactly as from the main menus.
+fn show_editor_context_menu(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyMenu, EnableMenuItem, PostMessageW, TrackPopupMenu, MF_BYCOMMAND, MF_GRAYED, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND,
+    };
+    let Some((x, y)) = with_active_editor(|e| e.context_menu_point()).flatten() else { return };
+    let (has_image, has_selection) = with_active_editor(|e| {
+        let s = e.selection();
+        (e.image_at(s.start).is_some(), s.end > s.start)
+    })
+    .unwrap_or((false, false));
+    unsafe {
+        let menu = CreatePopupMenu_checked();
+        append_str(menu, ID_EDIT_UNDO, "&Undo");
+        append_str(menu, ID_EDIT_REDO, "Re&do");
+        append_sep(menu);
+        append_str(menu, ID_EDIT_CUT, "Cu&t");
+        append_str(menu, ID_EDIT_COPY, "&Copy");
+        append_str(menu, ID_EDIT_PASTE, "&Paste");
+        append_str(menu, ID_EDIT_PASTE_PLAIN, "Paste Pl&ain Text");
+        append_sep(menu);
+        append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
+        append_sep(menu);
+        append_str(menu, ID_FORMAT_DESCRIBE_IMAGE, "Describe &Image with AI…");
+        append_str(menu, ID_FORMAT_DESCRIBE_ALL_IMAGES, "Describe All I&mages with AI…");
+        append_sep(menu);
+        append_str(menu, ID_TOOLS_DICTIONARY, "Dicti&onary Lookup…");
+        append_str(menu, ID_TOOLS_THESAURUS, "T&hesaurus…");
+        append_str(menu, ID_TOOLS_AUTOCORRECT, "AutoCorr&ect Options…");
+        append_str(menu, ID_TOOLS_AUTOCORRECT_ADD, "Add &Selection to AutoCorrect…");
+        append_sep(menu);
+        let styles = CreatePopupMenu_checked();
+        append_str(styles, ID_FORMAT_STYLES_APPLY, "&Apply Style…");
+        append_sep(styles);
+        append_str(styles, ID_FORMAT_STYLE_NORMAL, "N&ormal");
+        append_str(styles, ID_FORMAT_STYLE_H1, "Heading &1");
+        append_str(styles, ID_FORMAT_STYLE_H2, "Heading &2");
+        append_str(styles, ID_FORMAT_STYLE_H3, "Heading &3");
+        append_str(styles, ID_FORMAT_STYLE_H4, "Heading &4");
+        append_str(styles, ID_FORMAT_STYLE_H5, "Heading &5");
+        append_str(styles, ID_FORMAT_STYLE_H6, "Heading &6");
+        append_popup(menu, styles, "St&yles");
+        if !has_image {
+            let _ = EnableMenuItem(menu, ID_FORMAT_DESCRIBE_IMAGE as u32, MF_BYCOMMAND | MF_GRAYED);
+        }
+        if !has_selection {
+            let _ = EnableMenuItem(menu, ID_EDIT_CUT as u32, MF_BYCOMMAND | MF_GRAYED);
+            let _ = EnableMenuItem(menu, ID_EDIT_COPY as u32, MF_BYCOMMAND | MF_GRAYED);
+        }
+        label_menu_shortcuts(menu);
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, hwnd, None);
+        let _ = DestroyMenu(menu);
+        if chosen.0 != 0 {
+            let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(chosen.0 as usize), LPARAM(0));
+        } else {
+            // Dismissed: keyboard focus back in the editor.
+            with_active_editor(|e| e.focus());
+        }
     }
 }
 
@@ -2948,7 +3019,8 @@ fn run_app(
                 || dialogs::language_packs::route_language_packs_is_dialog_message(&msg)
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg)
                 || dialogs::ai_upload::route_ai_upload_is_dialog_message(&msg)
-                || dialogs::document_properties::route_document_properties_is_dialog_message(&msg);
+                || dialogs::document_properties::route_document_properties_is_dialog_message(&msg)
+                || dialogs::describe_all_images::route_describe_all_images_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 // Qt's window doesn't hand Alt (menu-bar activation) or
                 // Alt+letter mnemonics up to the frame the way RichEdit's
@@ -7701,6 +7773,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_STYLES_APPLY => dialogs::styles::show_styles_dialog(hwnd),
         ID_FORMAT_STYLES_DIALOG => dialogs::styles::show_styles_dialog(hwnd),
         ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
+        ID_FORMAT_DESCRIBE_ALL_IMAGES => dialogs::describe_all_images::show_describe_all_images_dialog(hwnd),
 
         // Page navigation — direct port of C# GoToPage/NextPage/PrevPage/etc.
         ID_PAGES_NEXT => { { crate::with_active_editor(|e| { page_manager::go_to_page_relative(e, page_manager::PageDirection::Next); }); } }
@@ -9760,6 +9833,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_APP_QT_EDITOR_EVENT => {
                 let kind = wparam.0;
                 QT_EVENT_PENDING.fetch_and(!(1u32 << (kind as u32)), std::sync::atomic::Ordering::AcqRel);
+                if kind == scanmaster_qt_host::EventKind::ContextMenu as usize {
+                    show_editor_context_menu(hwnd);
+                    return LRESULT(0);
+                }
                 // Text changes flip the dirty flag - mirror
                 // RichEditBridge's own EN_CHANGE bookkeeping.
                 if kind == 1 {

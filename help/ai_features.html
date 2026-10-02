@@ -81,7 +81,9 @@ and legend, a flow chart step by step, and so on for 137 types in 15 groups (cha
 illustrations, maps, mathematical visualisations, medical imagery, microscopy, musical notation,
 photographs, plots, relational diagrams, tables, technical illustrations, text as image, timelines).</p>
 <ol>
-  <li>Put the cursor on the image and choose <strong>Format &rsaquo; Describe Image with AI…</strong>.</li>
+  <li>Put the cursor on the image and choose <strong>Format &rsaquo; Describe Image with AI…</strong>, or
+      right-click the image (or press the Applications key or <kbd>Shift+F10</kbd> with the cursor on it) and
+      choose <strong>Describe Image with AI</strong>. Right-clicking an image puts the cursor on it first.</li>
   <li><strong>Image type</strong> — <em>Detect automatically</em> (the model first works out the type,
       using each type's definition), or pick the type yourself, for example <em>Chart &gt; Bar chart</em>
       or <em>Map &gt; Choropleth map</em>.</li>
@@ -106,6 +108,23 @@ photographs, plots, relational diagrams, tables, technical illustrations, text a
 for example <code>gpt-4o</code>, a Claude model, or a Gemini model on their providers; <code>qwen2.5vl</code>
 or <code>llama3.2-vision</code> on a local Ollama. Local models are slower; automatic detection sends the
 whole list of types, so picking the type yourself is quicker there.</p>
+
+<h2>Describe all images in a document</h2>
+<p><strong>Format &rsaquo; Describe All Images with AI…</strong> (also on the editor's right-click menu) describes
+every image in the open document the same way, whatever the document came from — a Word file, an EPUB, a web
+page, pictures you pasted or inserted — not only scans and PDF imports.</p>
+<ol>
+  <li><strong>Kind of description</strong>: <em>Short alt text</em> is set on each image; <em>Long
+      description</em> is added after each image, as with Describe Image.</li>
+  <li><strong>Only images without alt text</strong> (checked at first) skips images that already have alt
+      text; clear it to describe every image again.</li>
+  <li>Optionally add your own instructions in <strong>Additional prompt</strong>, then press
+      <strong>Describe All</strong>.</li>
+</ol>
+<p>The type of each image is detected first, then it is described with that type's prompt. Each description
+is put in as soon as it arrives, and the status line counts them. <strong>Stop</strong> (or Escape) stops
+after the image being described and keeps the ones already done; a message says how many were described.
+You can keep working in the document meanwhile. With a local model this takes a few minutes per image.</p>
 
 <h2>AI-assisted Dictionary and Thesaurus</h2>
 <p>Scan Master's Dictionary Lookup (<kbd>Ctrl+Shift+D</kbd>) uses an offline WordNet database

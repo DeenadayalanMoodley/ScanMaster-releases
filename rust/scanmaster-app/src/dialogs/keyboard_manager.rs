@@ -164,6 +164,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("tools.dictionary", "Ctrl+Shift+D", "Dictionary lookup", "Tools"),
     ("tools.thesaurus", "", "Thesaurus", "Tools"),
     ("format.describe_image", "", "Describe image with AI", "Format"),
+    ("format.describe_all_images", "", "Describe all images with AI", "Format"),
     ("tools.autocorrect", "", "Autocorrect settings", "Tools"),
     ("tools.autocorrect_add", "Ctrl+Space", "Add autocorrect entry for word at caret", "Tools"),
     ("tools.keyboard_manager", "Ctrl+Alt+K", "Keyboard manager", "Tools"),

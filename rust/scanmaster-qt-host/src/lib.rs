@@ -31,6 +31,9 @@ pub enum EventKind {
     SelectionChanged = 2,
     FocusIn = 3,
     FocusOut = 4,
+    /// Right-click, the Applications key or Shift+F10: show the host's
+    /// context menu at `QtEditor::context_menu_point`.
+    ContextMenu = 5,
 }
 
 /// Opaque handle from the C ABI - callers keep it as *mut.
@@ -45,6 +48,7 @@ pub type EventCallback = extern "system" fn(*mut SmqhEditor, EventKind, *mut c_v
 pub type KeyFilter = extern "system" fn(*mut SmqhEditor, i32, i32, *mut c_void) -> i32;
 
 type FnInit = unsafe extern "system" fn() -> c_int;
+type FnContextPoint = unsafe extern "system" fn(*mut SmqhEditor, *mut i32, *mut i32);
 type FnPump = unsafe extern "system" fn();
 type FnSetWheelLines = unsafe extern "system" fn(i32);
 type FnSetColorScheme = unsafe extern "system" fn(i32);
@@ -173,6 +177,7 @@ struct RawFns {
     doc_len: FnDocLen,
     insert_caret: FnInsertCaret,
     insert_html_after_block: FnInsertCaret,
+    context_menu_point: FnContextPoint,
     replace_range: FnReplaceRange,
     set_bold: FnBoolFmt,
     set_italic: FnBoolFmt,
@@ -310,6 +315,7 @@ impl QtHost {
         let doc_len = sym!(FnDocLen, "smqh_editor_document_length");
         let insert_caret = sym!(FnInsertCaret, "smqh_editor_insert_at_caret");
         let insert_html_after_block = sym!(FnInsertCaret, "smqh_editor_insert_html_after_block");
+        let context_menu_point = sym!(FnContextPoint, "smqh_editor_get_context_menu_point");
         let replace_range = sym!(FnReplaceRange, "smqh_editor_replace_range");
         let set_bold = sym!(FnBoolFmt, "smqh_editor_set_bold");
         let set_italic = sym!(FnBoolFmt, "smqh_editor_set_italic");
@@ -397,7 +403,7 @@ impl QtHost {
                 install_uia_filter,
                 get_text_range,
                 get_sel, set_sel, doc_len,
-                insert_caret, insert_html_after_block, replace_range,
+                insert_caret, insert_html_after_block, context_menu_point, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
                 set_super, set_sub, set_strike, get_ss_strike,
@@ -752,6 +758,13 @@ impl Editor {
         let mut u: Vec<u16> = html.encode_utf16().collect();
         u.push(0);
         unsafe { (self.host.fns.insert_html_after_block)(self.raw, u.as_ptr()); }
+    }
+
+    /// Where the last context menu was asked for (physical screen pixels).
+    pub fn context_menu_point(&self) -> (i32, i32) {
+        let (mut x, mut y) = (0, 0);
+        unsafe { (self.host.fns.context_menu_point)(self.raw, &mut x, &mut y); }
+        (x, y)
     }
 
     pub fn replace_range(&self, start: i32, end: i32, text: &str) {

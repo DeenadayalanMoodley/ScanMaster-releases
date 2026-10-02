@@ -36,6 +36,10 @@ typedef enum {
     SMQH_EVT_SELECTION_CHANGED = 2,
     SMQH_EVT_FOCUS_IN = 3,
     SMQH_EVT_FOCUS_OUT = 4,
+    // The user asked for the context menu (right-click, the Applications
+    // key or Shift+F10). Qt's own menu is not shown; the host shows its
+    // menu at smqh_editor_get_context_menu_point.
+    SMQH_EVT_CONTEXT_MENU = 5,
 } smqh_event_kind_t;
 
 // One-time bootstrap. Idempotent. Creates the QApplication on first
@@ -116,6 +120,11 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_elements(
 // Move/resize the editor within its parent.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_geometry(
     smqh_editor_t* editor, int32_t x, int32_t y, int32_t width, int32_t height);
+
+// Where the last context menu was asked for, in physical screen pixels:
+// the mouse position for a right-click, the caret for the keyboard.
+SMQH_API void SMQH_CALL smqh_editor_get_context_menu_point(
+    smqh_editor_t* editor, int32_t* out_x, int32_t* out_y);
 
 // Register a callback for text/selection/focus changes. Callback runs
 // on the QApplication thread; marshal to your UI thread as needed.

@@ -216,6 +216,52 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
                      this, &SmqhEditor::onTextChanged);
     QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
                      this, &SmqhEditor::onSelectionChanged);
+
+    // ScanMaster's own context menu (Describe Image and so on) instead of
+    // Qt's: the host is told and shows a native menu.
+    m_edit->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(m_edit.data(), &QWidget::customContextMenuRequested,
+                     this, &SmqhEditor::onContextMenuRequested);
+}
+
+void SmqhEditor::onContextMenuRequested(const QPoint& viewportPos)
+{
+    if (!m_edit) return;
+    // A keyboard request (Applications key, Shift+F10) comes at the caret;
+    // a right-click elsewhere first moves the caret there, as in Word, so
+    // the menu acts on what was clicked (unless it was inside a selection).
+    const QRect caret = m_edit->cursorRect().adjusted(-4, -4, 4, 4);
+    if (!caret.contains(viewportPos)) {
+        const QTextCursor current = m_edit->textCursor();
+        const int clicked = m_edit->cursorForPosition(viewportPos).position();
+        const bool inSelection = current.hasSelection()
+            && clicked >= current.selectionStart() && clicked <= current.selectionEnd();
+        if (!inSelection) {
+            // An image is drawn to the right of its position: a click on its
+            // right half lands after it, so step back onto the image.
+            // (Checked on the character itself: at a paragraph start Qt's
+            // charFormat() reports the character AFTER the cursor.) The
+            // caret after an image sits at the image's right edge, so a
+            // click left of it was on the image.
+            QTextCursor c = m_edit->cursorForPosition(viewportPos);
+            const int p = c.position();
+            if (p > 0 && m_edit->document()->characterAt(p - 1) == QChar(QChar::ObjectReplacementCharacter)) {
+                QTextCursor before(m_edit->document());
+                before.setPosition(p - 1);
+                before.setPosition(p, QTextCursor::KeepAnchor);
+                if (before.charFormat().isImageFormat()
+                    && viewportPos.x() <= m_edit->cursorRect(c).left()) {
+                    c.setPosition(p - 1);
+                }
+            }
+            m_edit->setTextCursor(c);
+        }
+    }
+    const QPoint local = caret.contains(viewportPos) ? m_edit->cursorRect().bottomLeft() : viewportPos;
+    const QPoint global = m_edit->viewport()->mapToGlobal(local);
+    const qreal dpr = m_edit->devicePixelRatioF();
+    m_contextMenuPoint = QPoint(int(global.x() * dpr), int(global.y() * dpr));
+    emitEvent(SMQH_EVT_CONTEXT_MENU);
 }
 
 SmqhEditor::~SmqhEditor()

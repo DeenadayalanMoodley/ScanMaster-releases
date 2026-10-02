@@ -555,6 +555,15 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
     return SMQH_OK;
 }
 
+SMQH_API void SMQH_CALL smqh_editor_get_context_menu_point(
+    smqh_editor_t* editor, int32_t* out_x, int32_t* out_y)
+{
+    QPoint p;
+    if (editor) p = reinterpret_cast<SmqhEditor*>(editor)->contextMenuPoint();
+    if (out_x) *out_x = p.x();
+    if (out_y) *out_y = p.y();
+}
+
 SMQH_API void SMQH_CALL smqh_editor_destroy(smqh_editor_t* editor)
 {
     if (!editor) return;

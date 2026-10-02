@@ -307,7 +307,7 @@ fn do_apply(hwnd: HWND) {
 /// description" label, then the Markdown with its headings moved down to
 /// levels 5 and 6 so they sit under the document's own headings instead of
 /// breaking its outline.
-fn long_description_html(markdown: &str) -> String {
+pub(crate) fn long_description_html(markdown: &str) -> String {
     let levels: Vec<usize> = markdown.lines().filter_map(|l| {
         let t = l.trim_start();
         let n = t.chars().take_while(|c| *c == '#').count();

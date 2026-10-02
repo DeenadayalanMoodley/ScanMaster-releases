@@ -13,6 +13,7 @@
 #include <QString>
 #include <QTextDocument>
 #include <QTextOption>
+#include <QPoint>
 #include <QPointer>
 #include <QTextEdit>
 #include <QWindow>
@@ -151,6 +152,11 @@ private slots:
 
 private:
     void emitEvent(smqh_event_kind_t kind);
+public:
+    QPoint contextMenuPoint() const { return m_contextMenuPoint; }
+private:
+    void onContextMenuRequested(const QPoint& viewportPos);
+    QPoint m_contextMenuPoint;
     void loadWorker();
     void loadJoin();
 
