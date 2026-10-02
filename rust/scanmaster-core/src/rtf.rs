@@ -23,6 +23,10 @@ pub fn export_rtf(doc: &Document) -> String {
     let mut out = String::new();
 
     out.push_str(r"{\rtf1\ansi\ansicpg1252\deff0");
+    // The document language (\deflang), for spell checkers and screen readers.
+    if let Some(lcid) = crate::lang_tags::to_lcid(&doc.metadata.lang) {
+        out.push_str(&format!(r"\deflang{lcid}"));
+    }
 
     out.push_str(r"{\fonttbl");
     out.push_str(r"{\f0\froman\fcharset0 Times New Roman;}");
@@ -50,7 +54,7 @@ pub fn export_rtf(doc: &Document) -> String {
             out.push('\n');
         }
         for block in &page.blocks {
-            append_block(&mut out, block);
+            append_block(&mut out, block, crate::lang_tags::to_lcid(&doc.metadata.lang));
         }
     }
 
@@ -58,7 +62,23 @@ pub fn export_rtf(doc: &Document) -> String {
     out
 }
 
-fn append_block(out: &mut String, b: &Block) {
+fn append_block(out: &mut String, b: &Block, document_lcid: Option<u32>) {
+    let start = out.len();
+    append_block_body(out, b);
+    // Every paragraph says its language (\langN after its \pard): its own,
+    // else the document's. Relying on the group to end a foreign paragraph's
+    // language isn't enough - RichEdit carried it into the next paragraph.
+    if let Some(lcid) = b.lang.as_deref().and_then(crate::lang_tags::to_lcid).or(document_lcid) {
+        let mut from = start;
+        while let Some(at) = out[from..].find(r"\pard").map(|i| from + i + r"\pard".len()) {
+            let code = format!(r"\lang{lcid}");
+            out.insert_str(at, &code);
+            from = at + code.len();
+        }
+    }
+}
+
+fn append_block_body(out: &mut String, b: &Block) {
     match b.block_kind {
         BlockType::Heading => {
             let s_idx = b.level;
@@ -196,6 +216,40 @@ mod tests {
     use super::*;
     use crate::dom::{Document, Page};
 
+    fn bilingual_doc() -> crate::Document {
+        use crate::{Block, BlockType, Run};
+        let para = |text: &str, lang: Option<&str>| Block {
+            block_kind: BlockType::Paragraph,
+            style: "Normal".to_string(),
+            runs: vec![Run { text: text.to_string(), ..Default::default() }],
+            lang: lang.map(str::to_string),
+            ..Default::default()
+        };
+        crate::Document {
+            metadata: crate::DocumentMetadata { title: "Two languages".to_string(), lang: "en".to_string(), ..Default::default() },
+            pages: vec![crate::Page {
+                number: 1,
+                blocks: vec![para("Good morning.", None), para("Bonjour tout le monde.", Some("fr")), para("Goeie more.", Some("af"))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn block_langs(doc: &crate::Document) -> Vec<Option<String>> {
+        doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| !b.runs.is_empty()).map(|b| b.lang.clone()).collect()
+    }
+
+    #[test]
+    fn paragraph_languages_are_written_to_rtf() {
+        let rtf = export_rtf(&bilingual_doc());
+        assert!(rtf.contains(r"\deflang1033"), "{rtf}");
+        assert!(rtf.contains(r"\pard\lang1036\s0"), "{rtf}");
+        assert!(rtf.contains(r"\pard\lang1078\s0"), "{rtf}");
+        assert!(rtf.contains(r"\pard\lang1033\s0"), "{rtf}");
+        assert_eq!(rtf.matches(r"\lang").count(), 3);
+    }
+
     #[test]
     fn export_wraps_content_in_rtf_header_and_stylesheet() {
         let doc = Document { pages: vec![Page::default()], ..Default::default() };
@@ -221,7 +275,8 @@ mod tests {
             ..Default::default()
         };
         let rtf = export_rtf(&doc);
-        assert!(rtf.contains(r"\pard\s2"));
+        // (every paragraph states its language, the document's by default)
+        assert!(rtf.contains(r"\pard\lang1033\s2"), "{rtf}");
         assert!(rtf.contains(r"\b"));
         assert!(rtf.contains("Title"));
     }

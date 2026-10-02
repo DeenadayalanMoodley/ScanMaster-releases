@@ -104,7 +104,7 @@ pub fn write_epub(doc: &Document) -> Result<Vec<u8>, EpubError> {
         let mut chapter_files = Vec::with_capacity(doc.pages.len());
         for (i, page) in doc.pages.iter().enumerate() {
             let filename = format!("chapter{}.xhtml", i + 1);
-            let chapter_xml = build_chapter(page, &doc.metadata.title);
+            let chapter_xml = build_chapter(page, &doc.metadata.title, &doc.metadata.lang);
             zip.start_file(format!("OEBPS/{filename}"), deflated)?;
             zip.write_all(chapter_xml.as_bytes())?;
             chapter_files.push(filename);
@@ -142,11 +142,12 @@ pre { font-family: monospace; background: #f4f4f4; padding: 0.5em; }\n\
 table { border-collapse: collapse; width: 100%; }\n\
 td, th { border: 1px solid #ccc; padding: 0.25em; }\n";
 
-fn build_chapter(page: &Page, book_title: &str) -> String {
+fn build_chapter(page: &Page, book_title: &str, lang: &str) -> String {
+    let lang = if lang.trim().is_empty() { "en" } else { lang.trim() };
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<!DOCTYPE html>\n");
-    out.push_str("<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\">\n");
+    out.push_str(&format!("<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{0}\" lang=\"{0}\">\n", esc(lang)));
     out.push_str("<head><meta charset=\"UTF-8\"/>\n");
     out.push_str(&format!("<title>{} — Page {}</title>\n", esc(book_title), page.number));
     out.push_str("<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n");
@@ -158,27 +159,42 @@ fn build_chapter(page: &Page, book_title: &str) -> String {
     out
 }
 
+/// ` lang="xx" xml:lang="xx"` for a paragraph in another language (reading
+/// systems and screen readers switch voice on it), and ` dir` for
+/// right-to-left text; nothing for the defaults.
+fn lang_attrs(b: &Block) -> String {
+    let mut out = String::new();
+    if let Some(lang) = b.lang.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        out.push_str(&format!(" lang=\"{0}\" xml:lang=\"{0}\"", esc(lang)));
+    }
+    if let Some(dir @ ("rtl" | "ltr")) = b.direction.as_deref() {
+        out.push_str(&format!(" dir=\"{dir}\""));
+    }
+    out
+}
+
 fn append_block(out: &mut String, b: &Block) {
+    let la = lang_attrs(b);
     match b.block_kind {
         BlockType::Heading => {
             let htag = format!("h{}", b.level);
-            out.push_str(&format!("<{htag}>"));
+            out.push_str(&format!("<{htag}{la}>"));
             append_runs(out, &b.runs);
             out.push_str(&format!("</{htag}>\n"));
         }
         BlockType::Quote => {
-            out.push_str("<blockquote>");
+            out.push_str(&format!("<blockquote{la}>"));
             append_runs(out, &b.runs);
             out.push_str("</blockquote>\n");
         }
         BlockType::Code => {
-            out.push_str("<pre><code>");
+            out.push_str(&format!("<pre{la}><code>"));
             append_runs(out, &b.runs);
             out.push_str("</code></pre>\n");
         }
         // The <ul>/<ol> around consecutive items comes from `append_blocks`.
         BlockType::List => {
-            out.push_str("<li>");
+            out.push_str(&format!("<li{la}>"));
             append_runs(out, &b.runs);
             out.push_str("</li>\n");
         }
@@ -211,7 +227,7 @@ fn append_block(out: &mut String, b: &Block) {
                 "justify" => " style=\"text-align:justify\"",
                 _ => "",
             };
-            out.push_str(&format!("<p{align}>"));
+            out.push_str(&format!("<p{align}{la}>"));
             append_runs(out, &b.runs);
             out.push_str("</p>\n");
         }
@@ -680,6 +696,38 @@ fn norm_key(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bilingual_doc() -> crate::Document {
+        use crate::{Block, BlockType, Run};
+        let para = |text: &str, lang: Option<&str>| Block {
+            block_kind: BlockType::Paragraph,
+            style: "Normal".to_string(),
+            runs: vec![Run { text: text.to_string(), ..Default::default() }],
+            lang: lang.map(str::to_string),
+            ..Default::default()
+        };
+        crate::Document {
+            metadata: crate::DocumentMetadata { title: "Two languages".to_string(), lang: "en".to_string(), ..Default::default() },
+            pages: vec![crate::Page {
+                number: 1,
+                blocks: vec![para("Good morning.", None), para("Bonjour tout le monde.", Some("fr")), para("Goeie more.", Some("af"))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn block_langs(doc: &crate::Document) -> Vec<Option<String>> {
+        doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| !b.runs.is_empty()).map(|b| b.lang.clone()).collect()
+    }
+
+    #[test]
+    fn paragraph_languages_round_trip_through_epub() {
+        let bytes = write_epub(&bilingual_doc()).unwrap();
+        let back = read_epub(&bytes, "x").unwrap();
+        assert_eq!(back.metadata.lang, "en");
+        assert_eq!(block_langs(&back), vec![None, Some("fr".to_string()), Some("af".to_string())]);
+    }
 
     fn sample_doc() -> Document {
         Document {

@@ -721,7 +721,11 @@ fn alignment_of(el: &HtmlNode) -> String {
 
 /// Paragraph language from a `lang` attribute.
 fn lang_of(el: &HtmlNode) -> Option<String> {
-    attr_of(el, "lang").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string)
+    attr_of(el, "lang")
+        .or_else(|| attr_of(el, "xml:lang"))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
 }
 
 /// Paragraph direction from a `dir` attribute (`rtl`/`ltr`).

@@ -77,7 +77,30 @@ apply every style in your document, including any custom ones.</div>
   <li><strong>Format &rsaquo; Tabs…</strong> — set custom tab stops for the current paragraph.</li>
   <li><strong>Format &rsaquo; Language…</strong> — set the spoken/spell-check language for the
       selection, useful for documents that mix languages.</li>
+  <li><strong>Format &rsaquo; Detect Languages with AI…</strong> — let the AI find the languages for you
+      (see below).</li>
 </ul>
+
+<h2>Detect languages with AI</h2>
+<p>A screen reader switches to the right voice, and the spelling checker to the right dictionary, only when
+a passage in another language is marked with its language. <strong>Format &rsaquo; Detect Languages with
+AI…</strong> does the marking for you, using the AI set in Tools &rsaquo; Preferences &rsaquo; AI.</p>
+<ol>
+  <li><strong>Check</strong>: <em>The whole document</em>, or <em>The selected paragraphs</em> (chosen
+      at first when text is selected).</li>
+  <li><strong>Also set the document language</strong> (checked at first) makes the main language the
+      document's language — the one a screen reader starts in.</li>
+  <li>Press <strong>Detect</strong>. The AI works out the main language, then reads the paragraphs in
+      batches and finds every one written in another language; the status line counts them.</li>
+</ol>
+<p>Each paragraph in another language is marked with it, as Format &rsaquo; Language does, and marks that
+were wrong (on paragraphs in the main language) are removed. A message says what was found, for example
+"Document language set to English. 3 paragraph(s) marked as another language: French 1, Afrikaans 1,
+German 1." <strong>Stop</strong> keeps the marks found so far and removes none. Languages are marked per
+paragraph: a single foreign word inside an English sentence is left as it is.</p>
+<p>The marks are kept when you save as ScanMaster (.smdx), HTML, EPUB, Word (.docx) or RTF — the
+formats that can hold languages — and read back when such a file is opened. Plain text, Markdown and
+PDF files have no way to store them.</p>
 
 <h2>Symbols, equations, and objects</h2>
 <ul>

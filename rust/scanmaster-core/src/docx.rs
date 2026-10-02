@@ -226,13 +226,57 @@ pub fn read_docx(bytes: &[u8], fallback_title: &str) -> Result<Document, DocxErr
     let subject = core_root.as_ref().and_then(|c| c.child("subject")).map(|t| t.text.clone()).unwrap_or_default();
     let keywords = core_root.as_ref().and_then(|c| c.child("keywords")).map(|t| t.text.clone()).unwrap_or_default();
 
+    // The document language: core.xml, else the style defaults, else the
+    // language most paragraphs are in. Paragraphs in it then carry no
+    // language of their own - Word puts one on nearly every run.
+    let core_lang = core_root.as_ref().and_then(|c| c.child("language")).map(|t| t.text.trim().to_string()).filter(|l| !l.is_empty());
+    let default_lang = styles_bytes
+        .as_deref()
+        .and_then(|b| crate::xmltree::parse(b).ok())
+        .and_then(|root| {
+            root.child("docDefaults")
+                .and_then(|d| d.child("rPrDefault"))
+                .and_then(|d| d.child("rPr"))
+                .and_then(|r| r.child("lang"))
+                .and_then(|l| l.attr("w:val"))
+                .map(str::to_string)
+        });
+    let lang = core_lang.or(default_lang).or_else(|| most_common_block_lang(&pages)).unwrap_or_else(|| "en".to_string());
+    for page in &mut pages {
+        drop_block_lang_matching(&mut page.blocks, &lang);
+    }
+
     Ok(Document {
-        metadata: DocumentMetadata { title, author, subject, keywords, ..Default::default() },
+        metadata: DocumentMetadata { title, author, subject, keywords, lang, ..Default::default() },
         styles: merged_styles,
         pages,
         image_data,
         ..Default::default()
     })
+}
+
+fn most_common_block_lang(pages: &[Page]) -> Option<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for b in pages.iter().flat_map(|p| &p.blocks) {
+        if let Some(l) = &b.lang {
+            *counts.entry(l.clone()).or_default() += 1;
+        }
+    }
+    counts.into_iter().max_by_key(|(_, n)| *n).map(|(l, _)| l)
+}
+
+/// Clears paragraph (and table-cell paragraph) languages equal to `lang`.
+fn drop_block_lang_matching(blocks: &mut [Block], lang: &str) {
+    for b in blocks {
+        if b.lang.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(lang)) {
+            b.lang = None;
+        }
+        if let Some(rows) = &mut b.table_rows {
+            for cell in rows.iter_mut().flatten() {
+                drop_block_lang_matching(cell, lang);
+            }
+        }
+    }
 }
 
 /// Image relationship ids -> zip paths (`rId5` -> `word/media/image1.png`)
@@ -473,7 +517,7 @@ fn write_note_paragraph<W: std::io::Write>(
             Ok(())
         })?;
         for r in &note.runs {
-            write_run(w, r, &HashMap::new(), &HashMap::new())?;
+            write_run(w, r, None, &HashMap::new(), &HashMap::new())?;
         }
         Ok(())
     })?;
@@ -659,7 +703,7 @@ fn write_paragraph<W: std::io::Write>(
     writer.create_element("w:p").write_inner_content(|w| {
         write_paragraph_properties(w, block)?;
         for run in &block.runs {
-            write_run(w, run, footnote_ids, endnote_ids)?;
+            write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
         }
         Ok(())
     })?;
@@ -733,7 +777,7 @@ fn write_list_paragraph<W: std::io::Write>(
             Ok(())
         })?;
         for run in &block.runs {
-            write_run(w, run, footnote_ids, endnote_ids)?;
+            write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
         }
         Ok(())
     })?;
@@ -743,6 +787,7 @@ fn write_list_paragraph<W: std::io::Write>(
 fn write_run<W: std::io::Write>(
     writer: &mut Writer<W>,
     r: &Run,
+    paragraph_lang: Option<&str>,
     footnote_ids: &HashMap<String, i32>,
     endnote_ids: &HashMap<String, i32>,
 ) -> std::io::Result<()> {
@@ -771,8 +816,11 @@ fn write_run<W: std::io::Write>(
         }
     }
 
+    // The run's language, else its paragraph's (Word keeps language per run).
+    let lang = r.lang.as_deref().or(paragraph_lang).map(str::trim).filter(|l| !l.is_empty());
     writer.create_element("w:r").write_inner_content(|w| {
-        let has_rpr = r.char_style.is_some()
+        let has_rpr = lang.is_some()
+            || r.char_style.is_some()
             || r.bold
             || r.italic
             || r.underline
@@ -813,6 +861,9 @@ fn write_run<W: std::io::Write>(
                 }
                 if let Some(colour) = &r.colour {
                     w.create_element("w:color").with_attribute(("w:val", colour.trim_start_matches('#'))).write_empty()?;
+                }
+                if let Some(lang) = lang {
+                    w.create_element("w:lang").with_attribute(("w:val", lang)).write_empty()?;
                 }
                 Ok(())
             })?;
@@ -934,6 +985,22 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
     let ind = ppr.and_then(|pp| pp.child("ind"));
     let spacing = ppr.and_then(|pp| pp.child("spacing"));
 
+    // A paragraph whose runs all share one language is in that language
+    // (run languages then aren't repeated); a mixed one keeps them per run.
+    let text_runs = || runs.iter().filter(|r| !r.text.trim().is_empty());
+    let first_lang = text_runs().next().and_then(|r| r.lang.clone());
+    let mark_lang = ppr.and_then(|pp| pp.child("rPr")).and_then(|r| r.child("lang")).and_then(|l| l.attr("w:val")).map(str::to_string);
+    let lang = match first_lang {
+        Some(l) if text_runs().all(|r| r.lang.as_deref() == Some(l.as_str())) => Some(l),
+        None if text_runs().all(|r| r.lang.is_none()) => mark_lang,
+        _ => None,
+    };
+    if lang.is_some() {
+        for r in &mut runs {
+            r.lang = None;
+        }
+    }
+
     Some(Block {
         block_kind: kind,
         style,
@@ -945,6 +1012,7 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         space_before: parse_twips(spacing.and_then(|s| s.attr("w:before"))),
         space_after: parse_twips(spacing.and_then(|s| s.attr("w:after"))),
         runs,
+        lang,
         ..Default::default()
     })
 }
@@ -988,6 +1056,7 @@ fn convert_run(run_el: &XmlNode) -> Option<Run> {
         }
     });
     let char_style = rpr.and_then(|r| r.child("rStyle")).and_then(|s| s.attr("w:val")).map(str::to_string);
+    let lang = rpr.and_then(|r| r.child("lang")).and_then(|l| l.attr("w:val")).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
 
     Some(Run {
         text,
@@ -1001,6 +1070,7 @@ fn convert_run(run_el: &XmlNode) -> Option<Run> {
         font_face: face,
         font_size: size,
         colour: color,
+        lang,
         ..Default::default()
     })
 }
@@ -1157,6 +1227,38 @@ fn build_core_props_xml(m: &DocumentMetadata) -> std::io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::{Note, Page};
+
+    fn bilingual_doc() -> crate::Document {
+        use crate::{Block, BlockType, Run};
+        let para = |text: &str, lang: Option<&str>| Block {
+            block_kind: BlockType::Paragraph,
+            style: "Normal".to_string(),
+            runs: vec![Run { text: text.to_string(), ..Default::default() }],
+            lang: lang.map(str::to_string),
+            ..Default::default()
+        };
+        crate::Document {
+            metadata: crate::DocumentMetadata { title: "Two languages".to_string(), lang: "en".to_string(), ..Default::default() },
+            pages: vec![crate::Page {
+                number: 1,
+                blocks: vec![para("Good morning.", None), para("Bonjour tout le monde.", Some("fr")), para("Goeie more.", Some("af"))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn block_langs(doc: &crate::Document) -> Vec<Option<String>> {
+        doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| !b.runs.is_empty()).map(|b| b.lang.clone()).collect()
+    }
+
+    #[test]
+    fn paragraph_languages_round_trip_through_docx() {
+        let bytes = write_docx(&bilingual_doc()).unwrap();
+        let back = read_docx(&bytes, "x").unwrap();
+        assert_eq!(back.metadata.lang, "en");
+        assert_eq!(block_langs(&back), vec![None, Some("fr".to_string()), Some("af".to_string())]);
+    }
 
     fn page_text(page: &Page) -> String {
         page.blocks.iter().flat_map(|b| b.runs.iter()).map(|r| r.text.as_str()).collect::<Vec<_>>().join(" ")

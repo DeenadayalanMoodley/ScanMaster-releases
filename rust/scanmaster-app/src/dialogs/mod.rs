@@ -26,6 +26,7 @@ pub mod describe_image;
 pub mod dictionary;
 pub mod document_properties;
 pub mod describe_all_images;
+pub mod detect_language;
 pub mod effect_presets_page;
 pub mod find_replace;
 pub mod find_replace_constants;

@@ -273,6 +273,7 @@ const ID_FORMAT_TABS: usize = 1412;
 const ID_FORMAT_LANGUAGE: usize = 1413;
 const ID_FORMAT_DESCRIBE_IMAGE: usize = 1414;
 const ID_FORMAT_DESCRIBE_ALL_IMAGES: usize = 1429;
+const ID_FORMAT_DETECT_LANGUAGES: usize = 1430;
 const ID_FORMAT_CASE_UPPER: usize = 1415;
 const ID_FORMAT_CASE_LOWER: usize = 1416;
 const ID_FORMAT_CASE_TITLE: usize = 1417;
@@ -2163,6 +2164,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(format_menu);
         append_str(format_menu, ID_FORMAT_TABS, "&Tabs…");
         append_str(format_menu, ID_FORMAT_LANGUAGE, "Lan&guage…");
+        append_str(format_menu, ID_FORMAT_DETECT_LANGUAGES, "Detect Languages &with AI…");
         append_str(format_menu, ID_FORMAT_DESCRIBE_IMAGE, "Describe &Image with AI…");
         append_str(format_menu, ID_FORMAT_DESCRIBE_ALL_IMAGES, "Describe All I&mages with AI…");
         append_sep(format_menu);
@@ -2452,7 +2454,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("format.apply_style", ID_FORMAT_STYLES_APPLY), ("format.bullets", ID_FORMAT_BULLETS_NUMBERING),
     ("format.text_color", ID_FORMAT_TEXT_COLOR), ("format.highlight", ID_FORMAT_HIGHLIGHT),
     ("format.borders", ID_FORMAT_BORDERS_SHADING), ("format.tabs", ID_FORMAT_TABS),
-    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE), ("format.describe_all_images", ID_FORMAT_DESCRIBE_ALL_IMAGES),
+    ("format.language", ID_FORMAT_LANGUAGE), ("format.describe_image", ID_FORMAT_DESCRIBE_IMAGE), ("format.describe_all_images", ID_FORMAT_DESCRIBE_ALL_IMAGES), ("format.detect_languages", ID_FORMAT_DETECT_LANGUAGES),
     ("format.case.upper", ID_FORMAT_CASE_UPPER), ("format.case.lower", ID_FORMAT_CASE_LOWER),
     ("format.case.title", ID_FORMAT_CASE_TITLE), ("format.case.sentence", ID_FORMAT_CASE_SENTENCE),
     ("format.case.toggle", ID_FORMAT_CASE_TOGGLE),
@@ -3020,7 +3022,8 @@ fn run_app(
                 || dialogs::scanner_diagnostics::route_scanner_diagnostics_is_dialog_message(&msg)
                 || dialogs::ai_upload::route_ai_upload_is_dialog_message(&msg)
                 || dialogs::document_properties::route_document_properties_is_dialog_message(&msg)
-                || dialogs::describe_all_images::route_describe_all_images_is_dialog_message(&msg);
+                || dialogs::describe_all_images::route_describe_all_images_is_dialog_message(&msg)
+                || dialogs::detect_language::route_detect_language_is_dialog_message(&msg);
             if !handled_by_specific_dialog {
                 // Qt's window doesn't hand Alt (menu-bar activation) or
                 // Alt+letter mnemonics up to the frame the way RichEdit's
@@ -3701,19 +3704,62 @@ fn import_rtf_via_richedit(rtf_bytes: &[u8], title: &str) -> scanmaster_core::Do
         let doc = if copied <= 0 {
             empty_doc()
         } else {
-            let full_text = String::from_utf16_lossy(&buf[..copied as usize]);
-            let blocks: Vec<scanmaster_core::Block> = full_text
-                .split(['\r', '\n'])
-                .filter(|line| !line.is_empty())
-                .map(|line| scanmaster_core::Block {
-                    block_kind: scanmaster_core::BlockType::Paragraph,
-                    style: "Normal".to_string(),
-                    runs: vec![scanmaster_core::Run { text: line.to_string(), ..Default::default() }],
-                    ..Default::default()
-                })
-                .collect();
+            let units = &buf[..copied as usize];
+            // Each paragraph's language (RTF \langN), read back from the
+            // control: the whole paragraph's characters must agree.
+            let paragraph_lang = |start: usize, end: usize| -> Option<String> {
+                use windows::Win32::UI::Controls::RichEdit::{CHARFORMAT2W, CFM_LCID, CHARRANGE, EM_EXSETSEL, EM_GETCHARFORMAT, SCF_SELECTION};
+                let mut range = CHARRANGE { cpMin: start as i32, cpMax: end as i32 };
+                SendMessageW(hwnd, EM_EXSETSEL, Some(WPARAM(0)), Some(LPARAM(&mut range as *mut CHARRANGE as isize)));
+                let mut cf = CHARFORMAT2W::default();
+                cf.Base.cbSize = std::mem::size_of::<CHARFORMAT2W>() as u32;
+                cf.Base.dwMask = CFM_LCID;
+                SendMessageW(hwnd, EM_GETCHARFORMAT, Some(WPARAM(SCF_SELECTION as usize)), Some(LPARAM(&mut cf as *mut CHARFORMAT2W as isize)));
+                if cf.Base.dwMask & CFM_LCID != CFM_LCID || cf.lcid == 0 {
+                    return None;
+                }
+                Some(editor_backend::lcid_to_tag(cf.lcid as i32)).filter(|t| !t.is_empty())
+            };
+            let mut blocks: Vec<scanmaster_core::Block> = Vec::new();
+            let mut start = 0usize;
+            // WM_GETTEXT gives CR LF between paragraphs, but RichEdit counts a
+            // break as ONE position: the LFs so far are subtracted to turn
+            // text offsets into positions.
+            let mut newlines = 0usize;
+            for (i, &u) in units.iter().chain(std::iter::once(&(b'\r' as u16))).enumerate() {
+                if u != b'\r' as u16 && u != b'\n' as u16 {
+                    continue;
+                }
+                if i > start {
+                    blocks.push(scanmaster_core::Block {
+                        block_kind: scanmaster_core::BlockType::Paragraph,
+                        style: "Normal".to_string(),
+                        runs: vec![scanmaster_core::Run { text: String::from_utf16_lossy(&units[start..i]), ..Default::default() }],
+                        lang: paragraph_lang(start - newlines, i - newlines),
+                        ..Default::default()
+                    });
+                }
+                if u == b'\n' as u16 {
+                    newlines += 1;
+                }
+                start = i + 1;
+            }
+            // The document language is the one most paragraphs are in; they
+            // then carry none of their own.
+            let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+            for b in &blocks {
+                if let Some(l) = &b.lang {
+                    *counts.entry(l.clone()).or_default() += 1;
+                }
+            }
+            let lang = counts.into_iter().max_by_key(|(_, n)| *n).map(|(l, _)| l).unwrap_or_else(|| "en".to_string());
+            for b in &mut blocks {
+                if b.lang.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&lang)) {
+                    b.lang = None;
+                }
+            }
             scanmaster_core::Document {
-                metadata: scanmaster_core::DocumentMetadata { title: title.to_string(), ..Default::default() },
+                metadata: scanmaster_core::DocumentMetadata { title: title.to_string(), lang, ..Default::default() },
                 pages: vec![scanmaster_core::Page { number: 1, blocks, ..Default::default() }],
                 ..Default::default()
             }
@@ -6955,6 +7001,33 @@ mod new_blank_document_tests {
 mod rtf_table_import_tests {
     use super::*;
 
+    #[test]
+    fn paragraph_languages_survive_rtf_import() {
+        use scanmaster_core::{Block, BlockType, Run};
+        let para = |text: &str, lang: Option<&str>| Block {
+            block_kind: BlockType::Paragraph,
+            style: "Normal".to_string(),
+            runs: vec![Run { text: text.to_string(), ..Default::default() }],
+            lang: lang.map(str::to_string),
+            ..Default::default()
+        };
+        let doc = scanmaster_core::Document {
+            metadata: scanmaster_core::DocumentMetadata { lang: "en".to_string(), ..Default::default() },
+            pages: vec![scanmaster_core::Page {
+                number: 1,
+                blocks: vec![para("Good morning to you all.", None), para("Bonjour tout le monde.", Some("fr")), para("Another line here.", None), para("Guten Morgen.", Some("de"))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rtf = scanmaster_core::rtf::export_rtf(&doc);
+        let back = import_rtf_via_richedit(rtf.as_bytes(), "langs");
+        let langs: Vec<(String, Option<String>)> = back.pages.iter().flat_map(|p| &p.blocks).map(|b| (b.runs[0].text.clone(), b.lang.clone())).collect();
+        assert!(back.metadata.lang.starts_with("en"), "document language {:?}; paragraphs {langs:?}", back.metadata.lang);
+        assert_eq!(langs.iter().map(|(_, l)| l.as_deref().map(|t| t.split('-').next().unwrap().to_string())).collect::<Vec<_>>(),
+            vec![None, Some("fr".to_string()), None, Some("de".to_string())], "{langs:?}");
+    }
+
     /// Real bug (documented on `import_rtf_via_richedit`): content after a
     /// table in the source RTF was lost entirely. Attempted fix: the
     /// off-screen import control is now positioned far off-screen and
@@ -7774,6 +7847,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_STYLES_DIALOG => dialogs::styles::show_styles_dialog(hwnd),
         ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
         ID_FORMAT_DESCRIBE_ALL_IMAGES => dialogs::describe_all_images::show_describe_all_images_dialog(hwnd),
+        ID_FORMAT_DETECT_LANGUAGES => dialogs::detect_language::show_detect_language_dialog(hwnd),
 
         // Page navigation — direct port of C# GoToPage/NextPage/PrevPage/etc.
         ID_PAGES_NEXT => { { crate::with_active_editor(|e| { page_manager::go_to_page_relative(e, page_manager::PageDirection::Next); }); } }

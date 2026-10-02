@@ -219,6 +219,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("format.borders", "", "Borders and shading", "Format"),
     ("format.tabs", "", "Tabs", "Format"),
     ("format.language", "", "Language", "Format"),
+    ("format.detect_languages", "", "Detect languages with AI", "Format"),
     ("format.case.upper", "", "UPPERCASE", "Format"),
     ("format.case.lower", "", "lowercase", "Format"),
     ("format.case.title", "", "Title Case", "Format"),

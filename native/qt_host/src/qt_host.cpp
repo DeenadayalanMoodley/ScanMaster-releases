@@ -1262,8 +1262,12 @@ void SmqhEditor::setBlockLanguage(const wchar_t* tag)
         const QTextBlock last = m_edit->document()->findBlock(c.selectionEnd());
         for (; b.isValid(); b = b.next()) {
             QTextBlockFormat f = b.blockFormat();
-            f.clearProperty(QTextFormat::UserProperty + 1);
-            QTextCursor(b).setBlockFormat(f);
+            // Only paragraphs that have a language change (clearing a whole
+            // book used to touch every paragraph).
+            if (f.hasProperty(QTextFormat::UserProperty + 1)) {
+                f.clearProperty(QTextFormat::UserProperty + 1);
+                QTextCursor(b).setBlockFormat(f);
+            }
             if (b == last) break;
         }
         return;
