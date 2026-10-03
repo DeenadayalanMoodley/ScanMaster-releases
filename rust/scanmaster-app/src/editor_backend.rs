@@ -177,6 +177,8 @@ impl EditorBackend for QtEditorRef {
     fn set_reading_highlights(&self, ranges: &[(i32, i32, i32)]) { self.0.set_reading_highlights(ranges) }
     fn set_selection_direction(&self, rtl: bool) { self.0.set_selection_direction(rtl) }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool { self.0.set_image_alt_text_at(position, alt_text) }
+    // Was missing, so Format > Language did nothing on the Qt editor.
+    fn set_selection_language(&self, lcid: i32) { self.0.set_selection_language(lcid) }
     fn insert_html_after_paragraph(&self, html: &str) -> bool { self.0.insert_html_after_paragraph(html) }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }

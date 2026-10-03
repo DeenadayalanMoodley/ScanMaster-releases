@@ -201,7 +201,8 @@ fn clean_tag(reply: &str) -> Option<String> {
 
 /// "3=fr" lines from a batch reply: (paragraph number, tag).
 fn parse_foreign(reply: &str) -> Vec<(usize, String)> {
-    let re = regex::Regex::new(r"(?m)^\s*\[?(\d+)\]?\s*[=:\-]\s*([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)\b").unwrap();
+    // Answers come one per line or all on one line ("1=en, 2=fr").
+    let re = regex::Regex::new(r"(?:^|[\s,;|])\[?(\d+)\]?\s*[=:]\s*([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)\b").unwrap();
     re.captures_iter(reply).filter_map(|c| Some((c[1].parse().ok()?, clean_tag(&c[2])?))).collect()
 }
 
@@ -313,7 +314,7 @@ fn detect(c: &crate::ai_describe::Configured, texts: &[(usize, String)], progres
             numbered,
             batch.len() as i64 * 12 + 50,
         )?;
-        scanmaster_core::logging::log_info("DetectLanguage", &format!("batch of {} paragraph(s), reply: {}", batch.len(), reply.chars().take(600).collect::<String>().replace(['\r', '\n'], " | ")));
+        scanmaster_core::logging::log_debug("DetectLanguage", &format!("batch of {} paragraph(s), reply: {}", batch.len(), reply.chars().take(600).collect::<String>().replace(['\r', '\n'], " | ")));
         for (n, tag) in parse_foreign(&reply) {
             if let Some((index, _)) = n.checked_sub(1).and_then(|k| batch.get(k)) {
                 if !same_language(&tag, &main) {
@@ -373,7 +374,7 @@ fn apply(found: &Found) -> String {
             if found.complete && !ps.is_empty() {
                 let first = ps.first().and_then(locate).map(|r| r.0);
                 let last = ps.last().and_then(locate).map(|r| r.1);
-                scanmaster_core::logging::log_info("DetectLanguage", &format!("clearing old marks: first {first:?}, last {last:?}, {} paragraph(s)", ps.len()));
+                scanmaster_core::logging::log_debug("DetectLanguage", &format!("clearing old marks: first {first:?}, last {last:?}, {} paragraph(s)", ps.len()));
                 if let (Some(s), Some(e)) = (first, last) {
                     editor.set_selection(SelectionRange { start: s, end: e.max(s) });
                     editor.set_selection_language(0);
@@ -491,6 +492,11 @@ mod tests {
         assert_eq!(clean_tag("und"), None);
         assert_eq!(parse_foreign("2=fr\n[5] = af\n7: de-CH\nNONE"), vec![(2, "fr".to_string()), (5, "af".to_string()), (7, "de-CH".to_string())]);
         assert!(parse_foreign("NONE").is_empty());
+        // All on one line, as qwen2.5vl answered.
+        assert_eq!(
+            parse_foreign("1=en, 2=en, 3=fr, 4=en, 5=af, 6=de"),
+            vec![(1, "en".to_string()), (2, "en".to_string()), (3, "fr".to_string()), (4, "en".to_string()), (5, "af".to_string()), (6, "de".to_string())]
+        );
         assert!(same_language("en", "en-GB"));
         assert!(!same_language("en", "af"));
     }
