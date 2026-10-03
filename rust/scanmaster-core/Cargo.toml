@@ -17,6 +17,12 @@ pulldown-cmark = "0.12"
 printpdf = { version = "0.11.1", default-features = false, features = ["text_layout", "html", "images", "png", "jpeg"] }
 pdf-extract = "0.12.0"
 lopdf = "0.42.0"
+# Tagged (PDF/UA-1) PDF export: krilla writes the structure tree; rustybuzz
+# shapes text so lines can be measured and broken (krilla's own shaper is
+# private); image converts pictures krilla can't embed (BMP, TIFF) to PNG.
+krilla = "0.8.2"
+rustybuzz = "0.20.1"
+image = "0.25.6"
 sha2 = "0.10.9"
 base64 = "0.22"
 

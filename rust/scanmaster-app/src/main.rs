@@ -6888,6 +6888,40 @@ fn do_ocr_only(hwnd: HWND) {
 /// `save_document_to` uses for the live editor, without duplicating those
 /// match arms or reaching into `save_document_to`'s own live-tab/dirty-flag
 /// side effects, which don't apply to files that aren't open in any tab.
+/// Something the user should hear about after a save or export succeeded
+/// (set by the encoder on the worker thread, shown by the done handler).
+static ENCODE_NOTICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A tagged PDF (PDF/UA-1: headings, lists, tables, figures with alt text,
+/// languages, bookmarks). If tagging fails the file is still written, by the
+/// old untagged exporter, and the user is told why.
+fn encode_tagged_pdf(doc: &scanmaster_core::Document) -> Result<Vec<u8>, String> {
+    match scanmaster_core::tagged_pdf::export_tagged_pdf(doc) {
+        Ok((bytes, report)) => {
+            let mut notes = Vec::new();
+            if report.images_without_alt > 0 {
+                notes.push(format!(
+                    "{} image(s) have no alt text, so the PDF calls them \"Image without a description\". Format > Describe All Images with AI can describe them; then save again.",
+                    report.images_without_alt
+                ));
+            }
+            if report.images_skipped > 0 {
+                notes.push(format!("{} image(s) could not be read and were left out of the PDF.", report.images_skipped));
+            }
+            if !notes.is_empty() {
+                *ENCODE_NOTICE.lock().unwrap() = Some(format!("The tagged PDF was saved. {}", notes.join(" ")));
+            }
+            Ok(bytes)
+        }
+        Err(e) => {
+            scanmaster_core::logging::log_error("PdfExport", &format!("tagged PDF failed: {e}"));
+            let bytes = scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?;
+            *ENCODE_NOTICE.lock().unwrap() = Some(format!("The PDF was saved without tags (not accessible to screen readers), because the tagged PDF could not be made: {e}"));
+            Ok(bytes)
+        }
+    }
+}
+
 fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) -> Result<Vec<u8>, String> {
     Ok(match format {
         FileFormat::PlainText => scanmaster_core::text::export_text(doc).into_bytes(),
@@ -6902,7 +6936,7 @@ fn encode_document_bytes(doc: &scanmaster_core::Document, format: FileFormat) ->
         FileFormat::Smf => return Err("saving as legacy .smf is not supported (import-only format); use Save As".to_string()),
         FileFormat::Odt => pandoc::export_odt_via_pandoc(doc).map_err(|e| format!("failed to encode .odt: {e}"))?,
         FileFormat::Doc => return Err("doc export is not supported (import-only format)".to_string()),
-        FileFormat::Pdf => scanmaster_core::pdf::export_pdf(doc).map_err(|e| format!("failed to encode .pdf: {e}"))?,
+        FileFormat::Pdf => encode_tagged_pdf(doc)?,
         FileFormat::Smdx => scanmaster_core::smdx::write_smdx(doc).map_err(|e| format!("failed to encode .smdx: {e}"))?,
         // Saving to .zip writes a web page with its images (index.html + images/).
         FileFormat::Zip => scanmaster_core::html::export_html_zip(doc).map_err(|e| format!("failed to encode .zip: {e}"))?,
@@ -9556,7 +9590,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_APP_EXPORT_DONE => {
                 match PENDING_EXPORT_DONE.lock().unwrap().take() {
-                    Some(Ok(name)) => announce_for_screen_reader(format!("Exported {name}.")),
+                    Some(Ok(name)) => match ENCODE_NOTICE.lock().unwrap().take() {
+                        Some(notice) => { let _ = show_message_box(hwnd, &format!("Exported {name}.
+
+{notice}"), "Export As"); }
+                        None => announce_for_screen_reader(format!("Exported {name}.")),
+                    },
                     Some(Err(e)) => { let _ = show_message_box(hwnd, &format!("Export failed:\n{e}"), "Export As"); }
                     None => {}
                 }
@@ -9660,6 +9699,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     refresh_active_tab_strip_label();
                     with_active_editor(|editor| editor.mark_clean());
                     add_recent_file(hwnd, &path);
+                    if let Some(notice) = ENCODE_NOTICE.lock().unwrap().take() {
+                        let _ = show_message_box(hwnd, &notice, "Save");
+                    }
                 }
                 LRESULT(0)
             }

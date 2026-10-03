@@ -27,6 +27,7 @@ pub mod markdown;
 pub mod mobi;
 pub mod ocr;
 pub mod pdf;
+pub mod tagged_pdf;
 pub mod piper;
 pub mod rtf;
 pub mod smdx;

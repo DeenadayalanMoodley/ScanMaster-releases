@@ -93,6 +93,26 @@ installed the next time you close Scan Master.</p>
 <p><strong>File &rsaquo; Export As…</strong> saves a copy in another format (Word, EPUB, PDF, …) while
 the document you are working on stays as it is.</p>
 
+<h2>Accessible (tagged) PDF</h2>
+<p>Saving or exporting as PDF makes a <strong>tagged PDF that follows PDF/UA-1</strong>, the standard for
+accessible PDF. Besides the printed look, the file carries the document's structure, so a screen reader
+reads it as a document rather than as loose text:</p>
+<ul>
+  <li>headings with their levels (and as bookmarks, for jumping between sections);</li>
+  <li>paragraphs, quotes and code in reading order;</li>
+  <li>lists with their items and numbers or bullets;</li>
+  <li>tables, with the first row marked as column headers;</li>
+  <li>pictures as figures with their alt text;</li>
+  <li>the document language and every paragraph in another language
+      (see <a href="formatting.html">Detect languages with AI</a>);</li>
+  <li>the title, authors, subject and keywords from File &rsaquo; Document Properties.</li>
+</ul>
+<p>Page numbers are marked as page furniture, so they aren't read as part of the text. PDF/UA requires
+every picture to have alt text: a picture without one is called "Image without a description", and
+after saving you're told how many there were — <strong>Format &rsaquo; Describe All Images with
+AI…</strong> can describe them before you save again. The PDF uses one column with your page size and
+margins (File &rsaquo; Page Setup), and Windows' fonts, with fallback fonts for other scripts.</p>
+
 <footer>&copy; 2026 Deenadayalan Moodley. All rights reserved.</footer>
 </body>
 </html>
