@@ -46,8 +46,8 @@ unless noted.</p>
   <dt>Show page image sidebar</dt>
   <dd>Shows the scanned picture of the current page beside the text (the same as View &rsaquo; Both).</dd>
 </dl>
-<p>Beyond these, <strong>View &rsaquo; Accessibility Template</strong> switches the whole window's
-colours, fonts and spacing in one step.</p>
+<p>Beyond these, <strong>View &rsaquo; Accessibility Template</strong> changes the open document's font
+and colours in one step (see <a href="getting_started.html">Getting Started</a>).</p>
 
 <h2>Languages</h2>
 <dl>
@@ -58,28 +58,37 @@ colours, fonts and spacing in one step.</p>
   <dd>Left-to-right or right-to-left for new documents. Right-to-left paragraphs are kept when you save
   and open documents.</dd>
 </dl>
-<p>Tools &rsaquo; Language sets the language of the selected paragraphs. Spell-check language is on the
-<em>Spelling</em> tab and OCR language packs on the <em>OCR</em> tab.</p>
+<p>Format &rsaquo; Language sets the language of the selected paragraphs, and Format &rsaquo; Detect
+Languages with AI marks them for you. The spell-check language is on the <em>Spelling</em> page and OCR
+language packs on the <em>OCR</em> page.</p>
 
 <h2>Spelling</h2>
 <dl>
   <dt>Spell check language</dt>
   <dd>The Hunspell language used by the interactive spell checker (F7).</dd>
-  <dt>Ignore words in ALL CAPS</dt>
-  <dd>Skip spell checking for fully capitalised words.</dd>
-  <dt>Ignore words with numbers</dt>
-  <dd>Skip words that contain digits.</dd>
+  <dt>Check spelling as you type</dt>
+  <dd>Marks misspelt words in the editor while you type.</dd>
+</dl>
+<p>The spell checker (Tools &rsaquo; Spelling, F7) always skips words written in capitals.</p>
+
+<h2>Grammar</h2>
+<dl>
+  <dt>Enable grammar check</dt>
+  <dd>Turns on Tools &rsaquo; Grammar, which uses LanguageTool. Scan Master comes with LanguageTool and starts
+  it by itself.</dd>
+  <dt>LanguageTool host and port</dt>
+  <dd>Where LanguageTool runs: <code>localhost</code> and <code>8081</code> for the copy that comes with Scan
+  Master. Change them only to use a LanguageTool server of your own.</dd>
 </dl>
 
 <h2>OCR</h2>
 <dl>
   <dt>Default OCR engine</dt>
-  <dd>Windows OCR (built-in), Tesseract, PaddleOCR, one of the cloud engines
-  (Mistral OCR, Mathpix, Datalab), or
-  <strong>AI Vision (uses AI provider)</strong> — see below.
-  Applies to all new scans.</dd>
+  <dd>Windows OCR (built-in, the default), Tesseract, or PaddleOCR — used by OCR Current Page,
+  OCR All Pages and Recognize Pages. The cloud engines (Mistral OCR, Mathpix, Datalab) are chosen in the
+  Scan dialog and the Import PDF dialog.</dd>
   <dt>Default OCR language</dt>
-  <dd>The Tesseract language code (e.g. <code>eng</code>, <code>eng+afr</code>) used for new scans.</dd>
+  <dd>The language the engine reads; the list shows the languages installed for the chosen engine.</dd>
   <dt>Manage Language Packs…</dt>
   <dd>Opens the Language Packs dialog where you can download / remove Tesseract
   and PaddleOCR language data.</dd>
@@ -95,22 +104,64 @@ preferences database and sent only to the named provider's endpoint.</p>
   <dt>Mistral OCR — model</dt>
   <dd>Which Mistral OCR model to use (<code>mistral-ocr-latest</code> by default).
   <strong>Refresh</strong> fetches the models your account can use right now. Large PDFs are sent in
-  parts of up to 100 pages, and Scan Master waits between parts when Mistral's pages-per-minute
-  limit for your account would otherwise be exceeded.</dd>
+  parts of up to 100 pages (fewer when the Speed setting below allows fewer pages a minute), and
+  Scan Master waits between parts when Mistral's pages-per-minute limit for your account would
+  otherwise be exceeded.</dd>
   <dt>Mathpix — App ID + App Key</dt>
   <dd>Two-field credential from <a href="https://accounts.mathpix.com/">accounts.mathpix.com</a>.
   Excellent for math, tables, and structured documents.</dd>
   <dt>Datalab Marker — API key</dt>
   <dd>From <a href="https://www.datalab.to/">datalab.to</a>. Layout-aware OCR.</dd>
-  <dt>AI Vision OCR</dt>
-  <dd>Reuses the provider, model, and API key from the AI tab. Pick a
-  vision-capable model (e.g. <code>llava</code> or <code>qwen2-vl</code> on
-  Ollama; <code>gpt-4o</code>, <code>claude-3.5-sonnet</code>,
-  <code>gemini-1.5-pro</code>; or <code>deepseek-ai/DeepSeek-OCR</code> /
-  <code>stepfun-ai/GOT-OCR2_0</code> on HuggingFace Inference). Slower than
-  purpose-built OCR engines and loses precise layout, but handles
-  handwriting and unusual scripts well.</dd>
 </dl>
+<p>To have an AI model with vision read a scan or PDF instead (useful for handwriting), use
+<strong>File &rsaquo; Upload to AI…</strong> — see <a href="ai_features.html">AI Features</a>.</p>
+
+<h3 id="cloud-ocr-account">Account and limits</h3>
+<p>Choose Mistral, Mathpix or Datalab in the <strong>Account and limits for</strong> list.</p>
+<dl>
+  <dt>Check account</dt>
+  <dd>Asks the provider what it will tell an API key about your account, using the key as typed on
+  this page (no document is sent and nothing is charged). The answer appears in the box below the
+  buttons, followed by what that provider can and can't report and its prices.</dd>
+  <dt>Test connection</dt>
+  <dd>Sends one small real request and says whether the provider answered, how long it took and what
+  it said. On the AI page it asks the selected model to answer "OK", which costs a few tokens (choose
+  a model first). On the Cloud OCR page it sends a small picture of the words "ScanMaster connection
+  test 2468" and says whether they were read correctly; this counts as one page (about half a US cent
+  or less). Use it when a key works for Check account but imports or AI features still fail: the
+  answer shows the provider's own error, such as a used-up spending cap.</dd>
+  <dt>Buy credits</dt>
+  <dd>Opens the provider's billing page in your web browser, where you buy credits or change your plan.
+  Payment always happens on the provider's own site; Scan Master never sees your card details.</dd>
+  <dt>Price list</dt>
+  <dd>Opens the provider's current price list in your web browser.</dd>
+  <dt>Limit per minute</dt>
+  <dd>How many pages (Mistral) or requests (Mathpix and Datalab) the provider allows a minute. Scan Master fills this in by itself when the provider
+  reports it in a reply (for example, Mistral reports 125 OCR pages a minute on some accounts); for
+  providers that don't, you can type it in. Empty means the limit isn't known, and Scan Master sends
+  work as fast as the provider accepts it.</dd>
+  <dt>Speed</dt>
+  <dd>How much of that limit Scan Master may use, from 10% to 100%, in steps of 5 (arrow keys) or 10
+  (Page Up and Page Down). At 100% Scan Master uses the whole limit; at 50% of 125 pages a minute it
+  sends at most 63 pages in any minute, which leaves room for other programs using the same account.
+  The text beside the slider says what the setting works out to. Long imports wait when needed and
+  say so in the progress window; Cancel still stops at once.</dd>
+</dl>
+<p>What each provider reports (as of October 2026):</p>
+<ul>
+  <li><strong>OpenRouter</strong>: credits bought, used and left; this key's own spending cap and
+  what's left of it (when a cap is used up, OpenRouter refuses the key even if the account has
+  credits); spending today and this month; free-model requests left today; and the live price of the
+  selected model.</li>
+  <li><strong>Mathpix</strong>: this month's requests by type.</li>
+  <li><strong>HuggingFace</strong>: your plan, and whether use beyond the monthly credits is billed.</li>
+  <li><strong>Ollama</strong> (local): whether it's running and how many models are installed. It's free
+  and has no limits.</li>
+  <li><strong>Mistral, OpenAI, Anthropic, Gemini, Ollama Cloud and Datalab</strong>: these don't tell an
+  API key its balance or usage, so Check account confirms the key works; see the balance on the
+  billing page. Mistral, OpenAI and Anthropic report their per-minute limit in each reply, so it's
+  filled in after the first use.</li>
+</ul>
 
 <h2>Speech</h2>
 <dl>
@@ -127,8 +178,18 @@ preferences database and sent only to the named provider's endpoint.</p>
   <dt>Chunk granularity</dt>
   <dd>How much text is handed to the voice at a time when reading: sentence (the default), line,
   paragraph, page, section, word or character. The same setting as in Speech Settings.</dd>
-  <dt>Active speech profile</dt>
-  <dd>The named profile applied on launch. Edit profiles in Speech &rsaquo; Speech Settings.</dd>
+  <dt>Voice, Rate (−10 to +10), Volume (0–100)</dt>
+  <dd>The voice for the chosen engine, and how fast and loud it speaks. They are kept in the active speech
+  profile (made and switched in Speech &rsaquo; Speech Settings), and are the same values the Speech menu and
+  its shortcuts change.</dd>
+  <dt>Read on caret move</dt>
+  <dd>When you move the cursor, Scan Master's voice reads the new line, word or character.</dd>
+  <dt>Highlighting</dt>
+  <dd><em>Highlight word</em>, <em>sentence</em> and <em>paragraph</em> each mark the part being read aloud,
+  in the colour given beside it (as <code>#RRGGBB</code>).</dd>
+  <dt>Track insertion pointer with speech</dt>
+  <dd>Moves the cursor along with the reading, so that when you stop, you are where the reading
+  stopped.</dd>
   <dt>Pause after sentence (ms)</dt>
   <dd>Milliseconds of silence after each sentence while reading aloud (0 = none). With a sentence pause,
       text is sent to the voice a sentence at a time so the pause lands exactly at each sentence end.</dd>
@@ -184,8 +245,9 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
 
 <h2>Keyboard</h2>
 <dl>
-  <dt>Active keyboard profile</dt>
-  <dd>The named key-binding profile applied on launch. Edit profiles in Tools &rsaquo; Keyboard Manager.</dd>
+  <dt>Profile</dt>
+  <dd>The key-binding profile in use. Make, delete and edit profiles in Tools &rsaquo; Keyboard
+  Manager.</dd>
 </dl>
 
 <h2>Autocorrect</h2>
@@ -227,6 +289,42 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
   keeps following the built-in one when Scan Master is updated.</dd>
 </dl>
 
+<h3 id="ai-account">Account and limits</h3>
+<p>These controls work on the provider chosen in the <strong>Provider</strong> list at the top of the page.
+The box also shows the price of the model in the <strong>Model</strong> box, updated when you choose or type
+another model. OpenAI, Anthropic, Google and Mistral don't publish prices in a form programs can read,
+so Scan Master looks the model up in OpenRouter's public list, which charges the providers' own prices;
+for a name ending in <code>-latest</code> it gives the newest version's price. See <a href="#cloud-ocr-account">Cloud OCR account and limits</a> for what each provider reports.</p>
+<dl>
+  <dt>Check account</dt>
+  <dd>Asks the provider what it will tell an API key about your account, using the key as typed on
+  this page (no document is sent and nothing is charged). The answer appears in the box below the
+  buttons, followed by what that provider can and can't report and its prices.</dd>
+  <dt>Test connection</dt>
+  <dd>Sends one small real request and says whether the provider answered, how long it took and what
+  it said. On the AI page it asks the selected model to answer "OK", which costs a few tokens (choose
+  a model first). On the Cloud OCR page it sends a small picture of the words "ScanMaster connection
+  test 2468" and says whether they were read correctly; this counts as one page (about half a US cent
+  or less). Use it when a key works for Check account but imports or AI features still fail: the
+  answer shows the provider's own error, such as a used-up spending cap.</dd>
+  <dt>Buy credits</dt>
+  <dd>Opens the provider's billing page in your web browser, where you buy credits or change your plan.
+  Payment always happens on the provider's own site; Scan Master never sees your card details.</dd>
+  <dt>Price list</dt>
+  <dd>Opens the provider's current price list in your web browser.</dd>
+  <dt>Limit per minute</dt>
+  <dd>How many requests the provider allows a minute. Scan Master fills this in by itself when the provider
+  reports it in a reply (for example, Mistral reports 125 OCR pages a minute on some accounts); for
+  providers that don't, you can type it in. Empty means the limit isn't known, and Scan Master sends
+  work as fast as the provider accepts it.</dd>
+  <dt>Speed</dt>
+  <dd>How much of that limit Scan Master may use, from 10% to 100%, in steps of 5 (arrow keys) or 10
+  (Page Up and Page Down). At 100% Scan Master uses the whole limit; at 50% of 125 pages a minute it
+  sends at most 63 pages in any minute, which leaves room for other programs using the same account.
+  The text beside the slider says what the setting works out to. Long imports wait when needed and
+  say so in the progress window; Cancel still stops at once.</dd>
+</dl>
+
 <h2>Advanced</h2>
 <dl>
   <dt>Maximum recent files</dt>
@@ -236,7 +334,14 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
   <dt>Confirm overwrite</dt>
   <dd>Asks before Save As replaces an existing file.</dd>
   <dt>Log level</dt>
-  <dd>How much Scan Master writes to its log file, for troubleshooting.</dd>
+  <dd>How much Scan Master writes to its log file, for troubleshooting: None, Info, Debug, or Verbose (I/O).
+  The log file is <code>scanmaster.log</code> in Scan Master's data folder.</dd>
+  <dt>Show the debug output window</dt>
+  <dd>Opens a window, &ldquo;ScanMaster debug output&rdquo;, showing the diagnostic messages Scan Master
+  prints as it works — useful when reporting a problem. It's off at first, and Scan Master no longer opens a
+  terminal window when it starts. Clearing the box, or closing the window, hides it again (closing it never
+  closes Scan Master). The text can be read with the arrow keys and copied with <kbd>Ctrl+A</kbd>,
+  <kbd>Ctrl+C</kbd>.</dd>
 </dl>
 
 <footer style="margin-top:2em;padding-top:0.5em;border-top:1px solid #ccc;color:#666;font-size:0.85em;text-align:center;">

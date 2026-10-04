@@ -39,7 +39,32 @@ window using just the keyboard.</p>
   <tr><td>Pause / Resume</td><td><kbd>F3</kbd></td></tr>
   <tr><td>Open speech settings</td><td><em>none by default</em> — Speech menu (assign one in the Keyboard Manager)</td></tr>
 </table>
-<p>The Speech menu also has commands to read the current character, word, line, sentence, or paragraph.</p>
+<h3>Read piece by piece</h3>
+<p><strong>Speech &rsaquo; Navigate</strong> moves the cursor and reads, one piece at a time. For each of
+Character, Word, Line, Sentence, Paragraph and Page there are <em>Previous</em>, <em>Current</em> and
+<em>Next</em>:</p>
+<table>
+  <tr><th>Piece</th><th>Previous</th><th>Next</th></tr>
+  <tr><td>Character</td><td><kbd>Alt+Left</kbd></td><td><kbd>Alt+Right</kbd></td></tr>
+  <tr><td>Word</td><td><kbd>Ctrl+Alt+Left</kbd></td><td><kbd>Ctrl+Alt+Right</kbd></td></tr>
+  <tr><td>Line</td><td><kbd>Alt+Up</kbd></td><td><kbd>Alt+Down</kbd></td></tr>
+  <tr><td>Sentence</td><td><kbd>Alt+Shift+Left</kbd></td><td><kbd>Alt+Shift+Right</kbd></td></tr>
+  <tr><td>Paragraph</td><td><kbd>Alt+Shift+Up</kbd></td><td><kbd>Alt+Shift+Down</kbd></td></tr>
+  <tr><td>Page</td><td colspan="2">Speech menu only</td></tr>
+</table>
+<p><kbd>Ctrl+F6</kbd> reads the current word and <kbd>Ctrl+F7</kbd> the current line; the other
+<em>Current</em> commands are in the menu.</p>
+
+<h3>Rate, volume and pitch</h3>
+<p>The <strong>Speech &rsaquo; Rate</strong>, <strong>Volume</strong> and <strong>Pitch</strong> submenus each
+have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
+<table>
+  <tr><th>Setting</th><th>Increase</th><th>Decrease</th></tr>
+  <tr><td>Rate</td><td><kbd>Ctrl+]</kbd></td><td><kbd>Ctrl+[</kbd></td></tr>
+  <tr><td>Volume</td><td><kbd>Ctrl+Shift+]</kbd></td><td><kbd>Ctrl+Shift+[</kbd></td></tr>
+  <tr><td>Pitch</td><td><kbd>Ctrl+Alt+]</kbd></td><td><kbd>Ctrl+Alt+[</kbd></td></tr>
+</table>
+<p>The status bar shows the current values.</p>
 
 <h2>Choose a voice, speed, and volume</h2>
 <ol>
@@ -130,9 +155,12 @@ is missing, only WAV will work; ask whoever installed Scan Master to add it (it 
 <h2>Move around the window (F6)</h2>
 <ul>
   <li><kbd>F6</kbd> — move forward through the main areas; <kbd>Shift+F6</kbd> — move backward.</li>
-  <li>The order is Editor → Status bar → Standard toolbar → Formatting toolbar → back to the Editor.</li>
+  <li>The order is Standard toolbar → Formatting toolbar → Navigation panel → Editor → Page viewer →
+      Styles pane → Status bar, then back to the start. Areas that are hidden are skipped.</li>
   <li>In a toolbar, use <kbd>Left</kbd>/<kbd>Right</kbd> to move between buttons, <kbd>Enter</kbd> or
       <kbd>Space</kbd> to press one, and <kbd>Escape</kbd> to return to the editor.</li>
+  <li>In the page viewer, <kbd>Tab</kbd> moves between its buttons (First page, Previous page, Next page,
+      Last page, Go to page…, Two pages) and <kbd>Space</kbd> presses one.</li>
 </ul>
 
 <h2>Browse mode — jump between elements with one letter</h2>
@@ -154,10 +182,17 @@ find the next table or image.</p>
 while browse mode is on. Press <kbd>Ctrl+Shift+`</kbd> again to turn it off and resume editing.</p>
 
 <h2>SAPI tags — control how a passage is spoken</h2>
-<p>For fine control over one specific passage, <strong>Speech &rsaquo; SAPI Tags</strong> lets you
-insert markers that change voice, rate, pitch, add a pause, or add emphasis for the text that
-follows, without changing your overall speech settings. Each marker is invisible in the printed
-document but is honoured only by the SAPI 5 engine when reading aloud.</p>
+<p>For fine control over one passage, <strong>Speech &rsaquo; SAPI Tags</strong> puts SAPI 5 speech tags
+around the selected text (or at the cursor): <em>Voice…</em>, <em>Rate…</em>, <em>Volume…</em>,
+<em>Pitch…</em>, <em>Silence…</em> (a pause), <em>Emphasis</em>, <em>Spell Out</em> (letter by letter),
+<em>Rate (Absolute)…</em>, <em>Pitch (Absolute)…</em> and <em>Volume (Relative)…</em>. The ones with
+&ldquo;…&rdquo; ask for a value first.</p>
+<p>The tags are typed into the document as text in angle brackets, for example
+<code>&lt;rate absspeed="5"&gt;…&lt;/rate&gt;</code>. Windows SAPI 5 voices obey them and don't read
+them out; the other voices skip them. Because they are part of the text, they also appear when you print
+or export, so keep them for documents meant for listening. <strong>Find Next Quoted Text</strong>
+(<kbd>Alt+Q</kbd>) and <strong>Find Previous Quoted Text</strong> (<kbd>Alt+Shift+Q</kbd>) jump to the
+next or previous paragraph in the Quote style, and read it.</p>
 
 <h2>Works with your screen reader</h2>
 <p>Scan Master works with Narrator, NVDA, and JAWS. The editor reports headings, lets the screen reader

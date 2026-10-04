@@ -38,10 +38,10 @@ AutoCorrect. Most steps are: <em>select some text, then choose a command</em>.</
 <p>Headings make a document easy to navigate, especially with a screen reader.</p>
 <ol>
   <li>Put the cursor in the paragraph you want to change (no need to select the whole line).</li>
-  <li>Press <kbd>Ctrl+Alt+1</kbd> for Heading 1, <kbd>Ctrl+Alt+2</kbd> for Heading 2, and so on, or choose a style from <strong>Format &rsaquo; Style</strong>.</li>
+  <li>Press <kbd>Ctrl+Alt+1</kbd> for Heading 1, <kbd>Ctrl+Alt+2</kbd> for Heading 2, and so on, or choose a style from <strong>Format &rsaquo; Styles</strong>. <strong>Format &rsaquo; Styles &rsaquo; Apply Style…</strong> (<kbd>Ctrl+Shift+S</kbd>) lets you type or pick any style by name.</li>
   <li>To go back to ordinary text, apply the <strong>Normal</strong> style.</li>
 </ol>
-<div class="tip">Open the <strong>Styles</strong> pane (<strong>View &rsaquo; Styles</strong>) to see and
+<div class="tip">Open the <strong>Styles</strong> pane (<strong>View &rsaquo; Styles Pane</strong>, <kbd>Ctrl+Alt+Shift+S</kbd>) to see and
 apply every style in your document, including any custom ones.</div>
 
 <h2>Lists</h2>
@@ -53,16 +53,20 @@ apply every style in your document, including any custom ones.</div>
 <h2>Tables</h2>
 <ol>
   <li>Place the cursor where you want the table.</li>
-  <li>Choose <strong>Insert &rsaquo; Table</strong>, enter the number of rows and columns, and confirm.</li>
+  <li>Choose <strong>Insert &rsaquo; Table</strong>, enter the number of rows and columns, and confirm. An
+      empty table goes in at the cursor, as its own block (a paragraph the cursor is in the middle of is
+      split around it).</li>
   <li>Move between cells with <kbd>Tab</kbd> (next) and <kbd>Shift+Tab</kbd> (previous).</li>
 </ol>
 
 <h2>Footnotes and endnotes</h2>
 <ol>
   <li>Place the cursor where the note marker should appear.</li>
-  <li>Choose <strong>Insert &rsaquo; Footnote</strong> (<kbd>Ctrl+Alt+F</kbd>) or <strong>Insert &rsaquo; Endnote</strong> (<kbd>Ctrl+Alt+E</kbd>).</li>
-  <li>Type the note text and confirm. A small superscript number is added. Screen readers announce it as
-      &ldquo;Footnote 1: your note&rdquo;, and the notes are listed in the <strong>Notes</strong> pane below the editor.</li>
+  <li>Choose <strong>Insert &rsaquo; Footnote</strong> or <strong>Insert &rsaquo; Endnote</strong>.</li>
+  <li>Type the note's text and press <strong>OK</strong>. The note's number is put at the cursor as a small
+      superscript, and the note itself (&ldquo;1. your note&rdquo;) is added at the end of the document
+      under a <strong>Footnotes</strong> or <strong>Endnotes</strong> heading, which is made the first time.
+      Notes are numbered on from the ones already there, and the cursor stays where you were.</li>
 </ol>
 
 <h2>Colour, highlighting, and case</h2>
@@ -131,8 +135,9 @@ EPUB, HTML, RTF, text, Markdown, ScanMaster, PDF text, …).</p>
 
 <h2>Headers, footers, and a table of contents</h2>
 <ol>
-  <li><strong>Insert &rsaquo; Header and Footer…</strong> — add repeating text at the top or bottom
-      of every page, such as a title or page number.</li>
+  <li><strong>Insert &rsaquo; Header and Footer…</strong> — set the header and footer text of the page
+      you're on, such as a title or page number. Each page keeps its own. They are saved in Scan Master's
+      own format (.smdx), but aren't printed or exported to other formats yet.</li>
   <li><strong>Insert &rsaquo; Table of Contents…</strong> — build a table of contents from your
       document's headings. Re-run it after adding or renaming headings to refresh it.</li>
 </ol>
@@ -186,7 +191,7 @@ filled in for you. To turn AutoCorrect off, clear <strong>Enable autocorrect</st
   <li>Type what to look for (and, for replace, what to change it to).</li>
   <li>Use <strong>Find Next</strong>, <strong>Replace</strong>, or <strong>Replace All</strong>.</li>
 </ol>
-<p>For advanced searches, tick <em>Regular expressions</em> to use pattern matching (.NET style), where
+<p>For advanced searches, tick <em>Regular expressions</em> to use pattern matching, where
 <code>$1</code>, <code>$2</code> and so on insert captured pieces in the replacement.</p>
 
 <h2>Check your spelling, grammar, and word choice</h2>
@@ -213,8 +218,10 @@ again with a couple of keystrokes.</p>
 <ol>
   <li>Select the text, then choose <strong>Tools &rsaquo; Manage Clips…</strong> to save it as a
       named clip.</li>
-  <li>Open the same dialog any time to insert a saved clip back into your document, rename one,
-      or delete it.</li>
+  <li>Open the same dialog any time — or <strong>Tools &rsaquo; Insert Clip</strong> — to insert a saved
+      clip into your document (<strong>Insert</strong>), change one (<strong>Save</strong>), or delete it. The
+      <strong>Search</strong> box and <strong>Category</strong> list narrow a long list down. Clips are stored
+      encrypted on your computer.</li>
 </ol>
 
 <p><strong>Next:</strong> <a href="scanning_ocr.html">Scanning and OCR</a>.</p>

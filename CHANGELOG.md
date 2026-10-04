@@ -100,6 +100,48 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.16] - 2026-10-05
+
+### New
+
+- **Account and limits** on the Cloud OCR and AI pages of Preferences, for each provider:
+  - **Check account** shows what the provider tells an API key: for OpenRouter, credits bought, used and
+    left, the key's own spending cap and what's left of it, and free-model requests left today; for Mathpix,
+    this month's usage; for HuggingFace, the plan. The others don't report a balance, so the check confirms
+    the key works.
+  - **Test connection** sends one small real request (a one-word question to the model, or a small test
+    picture to the OCR service) and shows how long the answer took and what came back, including the
+    provider's own error.
+  - **Buy credits** and **Price list** open the provider's billing and price pages in your browser.
+  - **Prices:** the price of the model chosen on the AI page, per million tokens in and out, looked up live
+    (for OpenAI, Anthropic, Google and Mistral models through OpenRouter's public list, which charges their
+    own prices); the OCR services' page prices.
+  - **Limit per minute and Speed:** the provider's pages or requests per minute (filled in by itself when
+    the provider reports it, for example Mistral's 125 OCR pages a minute) and a slider from 10% to 100% of
+    it. Imports and AI requests keep under the chosen share.
+- **Debug output window** (Preferences > Advanced > Show the debug output window): Scan Master no longer
+  opens a terminal window when it starts. Its diagnostic output goes to a window you show or hide with this
+  check box; closing that window just hides it.
+
+### Fixed
+
+- **Insert > Table** made a real table; it used to type "[Table: 3 rows x 4 cols]". Inserting any piece
+  that starts with a table (Insert > File too) no longer loses the table's first cell.
+- **Insert > Footnote and Endnote** ask for the note's text, put its number at the cursor, and add the
+  note under a Footnotes or Endnotes heading at the end, numbering on from the notes already there. They
+  used to insert a bare "1".
+- **F6** now also reaches the Formatting toolbar and the page viewer (View > Image Only, Both), and
+  **Tab** moves between the page viewer's buttons.
+- **AI prompt box** (Preferences > AI): Tab moves on to the next control instead of being trapped; Enter
+  still starts a new line.
+- **User manual** brought up to date throughout: screen layout and F6 order, settings location, Speech
+  menu commands (reading piece by piece, rate, volume and pitch, SAPI tags), Preferences pages (Spelling,
+  Grammar, OCR, Speech, Keyboard, Advanced), footnotes, tables, headers and footers, clips, accessibility
+  templates, Scanner Diagnostics, system requirements, and the removal of things that were only in the
+  older version.
+
+---
+
 ## [2.22.0-beta.15] - 2026-10-04
 
 ### New

@@ -103,18 +103,19 @@ for particular situations:</p>
 </ul>
 
 <h2>Choosing the OCR engine</h2>
-<p>You can pick which engine reads your scans in <strong>Tools &rsaquo; Preferences &rsaquo; OCR</strong>:</p>
+<p>You can pick which engine reads your scans in <strong>Tools &rsaquo; Preferences &rsaquo; OCR</strong>
+(and, for each scan, in the Scan dialog):</p>
 <ul>
-  <li><strong>Tesseract</strong> (default) — supports 100+ languages; manage language packs from
+  <li><strong>Windows OCR</strong> (default) — built into Windows; uses the languages installed in Windows.</li>
+  <li><strong>Tesseract</strong> — supports 100+ languages; manage language packs from
       <strong>Preferences &rsaquo; OCR &rsaquo; Manage Language Packs…</strong> or
       <strong>Scan &rsaquo; Manage OCR Languages…</strong>.</li>
-  <li><strong>Windows OCR</strong> — built into Windows; uses the languages installed in Windows.</li>
   <li><strong>PaddleOCR</strong> — optional; stronger on some Asian scripts and handwriting. Its models download the first time you use it.</li>
   <li><strong>Cloud OCR engines</strong> — Mistral OCR, Mathpix, and Datalab —
-      each needs its own API key, entered on the <strong>Cloud OCR</strong> tab in Preferences.</li>
-  <li><strong>AI Vision OCR</strong> — reuses your configured AI provider and a vision-capable model
-      to read a page. Slower and less precise on layout than the engines above, but handles messy
-      handwriting and unusual scripts well. See <a href="ai_features.html">AI Features</a>.</li>
+      each needs its own API key, entered on the <strong>Cloud OCR</strong> page in Preferences, and is
+      chosen in the Scan dialog or the Import PDF dialog.</li>
+  <li><strong>An AI model with vision</strong> — for handwriting or unusual scripts, send the scan or PDF
+      with <strong>File &rsaquo; Upload to AI…</strong>. See <a href="ai_features.html">AI Features</a>.</li>
 </ul>
 
 <h2>Batch converting many files</h2>
@@ -177,9 +178,23 @@ files can be opened, and then saved in any other format, but Scan Master cannot 
 PowerPoint or Excel. The same applies to <strong>Batch Document Convert</strong> and ZIP
 archives that contain these files.</p>
 
-<h2>OCR diagnostics and privacy</h2>
-<p>When OCR diagnostics are enabled for troubleshooting, debug artifacts are written in encrypted
-<code>.enc</code> files (for example, <code>ocr_debug.log.enc</code>) in the user data directory.</p>
+<h2>Cloud OCR speed and cost</h2>
+<p>Each cloud service limits how many pages (Mistral) or requests (Mathpix, Datalab) it takes a minute,
+and charges for each page. In <strong>Tools &rsaquo; Preferences &rsaquo; Cloud OCR</strong>, under
+<em>Account and limits</em>, you can check an account, test the connection, see the prices, open the
+provider's page to buy credits, and set how much of the limit Scan Master may use — see
+<a href="preferences.html#cloud-ocr-account">Preferences Reference</a>.</p>
+
+<h2>When the scanner isn't found</h2>
+<p><strong>Tools &rsaquo; Scanner Diagnostics…</strong> looks for scanners every way Scan Master knows:
+<strong>Scan Local</strong> (scanners connected to this computer, through WIA, TWAIN and network scanners
+Windows knows about), <strong>Browse mDNS</strong> (network scanners announcing themselves),
+<strong>Subnet Sweep</strong> (every address on your local network) and <strong>Probe Cameras</strong>.
+Each device found is listed with what it can do. Choose one and press <strong>Test Connection</strong>,
+<strong>Save</strong> to add a network scanner to the Scan dialog's list, <strong>Remove</strong>, or
+<strong>Copy URL</strong>. The log below records every step; <strong>Copy Log</strong> or
+<strong>Save Log</strong> to send it to whoever helps you. Long searches can be stopped with
+<strong>Cancel</strong>.</p>
 
 <p><strong>Next:</strong> <a href="page_management.html">Working with Pages</a>.</p>
 

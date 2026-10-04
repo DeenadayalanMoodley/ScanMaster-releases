@@ -25,7 +25,7 @@ provider <em>you</em> choose and configure.</p>
 <h2>Turn on AI features and choose a provider</h2>
 <ol>
   <li>Open <strong>Tools &rsaquo; Preferences…</strong> and go to the <strong>AI</strong> tab.</li>
-  <li>Tick <strong>Enable AI features</strong> — this is the master switch for every AI feature
+  <li>Tick <strong>Enable AI</strong> — this is the master switch for every AI feature
       in the app. It is off by default.</li>
   <li>Choose a <strong>Provider</strong>: OpenAI, Anthropic (Claude), Google Gemini, Mistral,
       OpenRouter, Ollama (a model running on your own PC), Ollama Cloud, or HuggingFace
@@ -132,12 +132,18 @@ first. When a word has no offline synonyms or antonyms, and AI features are turn
 your configured AI provider for a short list instead of coming back empty — the AI-sourced
 entries are clearly labelled as such in the results.</p>
 
-<h2>AI Vision OCR and Cloud OCR</h2>
-<p>Your AI provider, model, and API key can also be reused as an OCR engine in its own right —
-useful for handwriting or unusual scripts that trip up conventional OCR. See the <strong>Cloud
-OCR</strong> section of <a href="preferences.html">Preferences Reference</a> and
-<a href="scanning_ocr.html">Scanning and OCR</a> for the full list of engines, including
-purpose-built cloud OCR services (Mistral OCR, Mathpix, Datalab) and the free, offline Docling add-on.</p>
+<h2>Reading scans with AI, and cloud OCR</h2>
+<p>To have your AI model read a scan or PDF — useful for handwriting or unusual scripts that trip up
+conventional OCR — use <strong>File &rsaquo; Upload to AI…</strong> (below) with a vision-capable model.
+<a href="scanning_ocr.html">Scanning and OCR</a> lists the other engines, including purpose-built cloud
+OCR services (Mistral OCR, Mathpix, Datalab) and the free, offline Docling add-on.</p>
+
+<h2>Accounts, prices and speed</h2>
+<p>On the AI page of Preferences, under <em>Account and limits</em>, you can check what your provider
+reports about your account (for OpenRouter: credits left and the key's spending cap), test the connection
+with a one-word question, see the price of the chosen model, open the provider's page to buy credits, and
+set how much of its per-minute limit Scan Master may use. See
+<a href="preferences.html#ai-account">Preferences Reference</a>.</p>
 
 <h2>Upload a file to AI (File &rsaquo; Upload to AI…)</h2>
 <p>Sends a file to an AI provider and opens the result as a new, untitled document with real headings,
@@ -197,7 +203,7 @@ the results, then press <strong>OK</strong> to keep them or <strong>Cancel</stro
 
 <h2>Privacy notes</h2>
 <ul>
-  <li>Nothing is sent anywhere unless <strong>Enable AI features</strong> is turned on and you
+  <li>Nothing is sent anywhere unless <strong>Enable AI</strong> is turned on and you
       explicitly trigger an AI action (Assistant, proofread, describe image, dictionary
       fallback, or an AI-backed OCR engine).</li>
   <li>A local Ollama model keeps everything on your own PC — no data leaves the machine.</li>
