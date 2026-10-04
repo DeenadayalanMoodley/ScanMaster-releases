@@ -181,6 +181,155 @@ unsafe extern "system" fn focus_subclass_proc(
     unsafe { windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// The standard Windows dialog font (the message font, Segoe UI on current
+/// Windows), created once.
+fn dialog_font() -> windows::Win32::Graphics::Gdi::HFONT {
+    use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, HFONT};
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    static FONT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    HFONT(*FONT.get_or_init(|| unsafe {
+        let mut metrics = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
+        if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, Some(&mut metrics as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_err() {
+            return 0;
+        }
+        CreateFontIndirectW(&metrics.lfMessageFont).0 as isize
+    }) as *mut _)
+}
+
+/// Gives every control of a dialog the standard dialog font. Controls made
+/// with CreateWindowExW start in the old bold "System" font, which is wider
+/// than the layouts were sized for, so labels were cut off ("Operatio").
+/// Controls that already have a font keep it.
+pub(crate) fn apply_dialog_font(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, SendMessageW, WM_GETFONT, WM_SETFONT};
+    let font = dialog_font();
+    if font.0.is_null() {
+        return;
+    }
+    unsafe extern "system" fn set_font(child: HWND, font: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            if SendMessageW(child, WM_GETFONT, None, None).0 == 0 {
+                SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            }
+        }
+        true.into()
+    }
+    unsafe {
+        let _ = EnumChildWindows(Some(hwnd), Some(set_font), LPARAM(font.0 as isize));
+    }
+}
+
+/// Widens every one-line label, check box, radio button and push button
+/// whose text doesn't fit (measured in its own font), and moves the controls
+/// after it on the same row along, keeping their gap. Layouts are sized in
+/// fixed pixels and a few were just too tight ("Operatio" for "Operation").
+/// Controls are created row by row, label first, so the controls moved are
+/// that row's own (Preferences keeps all its pages in one place; another
+/// page's controls are never touched). Already-fitting controls are left
+/// alone, so running it on every show changes nothing more.
+pub(crate) fn fit_text_controls(hwnd: HWND) {
+    use windows::Win32::Foundation::{POINT, RECT, SIZE};
+    use windows::Win32::Graphics::Gdi::{GetDC, GetTextExtentPoint32W, MapWindowPoints, ReleaseDC, SelectObject, HFONT, HGDIOBJ};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, SendMessageW, SetWindowPos, GWL_STYLE, GW_CHILD, GW_HWNDNEXT,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_GETFONT,
+    };
+    struct Ctl {
+        hwnd: HWND,
+        rect: RECT,
+        /// Room the text needs beyond what it has (0 when it fits).
+        short: i32,
+    }
+    unsafe {
+        // The dialog's direct children in creation order, with their rects.
+        let mut ctls: Vec<Ctl> = Vec::new();
+        let mut child = GetWindow(hwnd, GW_CHILD).ok();
+        while let Some(c) = child {
+            let mut r = RECT::default();
+            if GetWindowRect(c, &mut r).is_ok() {
+                let mut pts = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+                MapWindowPoints(None, Some(hwnd), &mut pts);
+                let rect = RECT { left: pts[0].x, top: pts[0].y, right: pts[1].x, bottom: pts[1].y };
+                ctls.push(Ctl { hwnd: c, rect, short: 0 });
+            }
+            child = GetWindow(c, GW_HWNDNEXT).ok();
+        }
+        // How much room each text control lacks.
+        for ctl in &mut ctls {
+            let mut class = [0u16; 32];
+            let n = GetClassNameW(ctl.hwnd, &mut class);
+            let class = String::from_utf16_lossy(&class[..n.max(0) as usize]).to_ascii_lowercase();
+            let style = GetWindowLongW(ctl.hwnd, GWL_STYLE) as u32;
+            let width = ctl.rect.right - ctl.rect.left;
+            let height = ctl.rect.bottom - ctl.rect.top;
+            let padding = match class.as_str() {
+                // One-line text statics (left, centre, right, simple, no-wrap).
+                "static" if matches!(style & 0x1F, 0 | 1 | 2 | 11 | 12) && height <= 28 => 2,
+                "button" => match style & 0xF {
+                    2..=6 | 9 => 22, // check box / radio button
+                    0 | 1 => 14,     // push button
+                    _ => continue,   // group box and others
+                },
+                _ => continue,
+            };
+            let len = GetWindowTextLengthW(ctl.hwnd);
+            if len <= 0 {
+                continue;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let got = GetWindowTextW(ctl.hwnd, &mut buf);
+            // The text as drawn: "&&" is a literal "&", a single "&" marks the
+            // access key; a menu-style tab starts a shortcut hint.
+            let raw = String::from_utf16_lossy(&buf[..got.max(0) as usize]);
+            let text: String = raw.split('\t').next().unwrap_or("").replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&");
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let dc = GetDC(Some(ctl.hwnd));
+            let font = HFONT(SendMessageW(ctl.hwnd, WM_GETFONT, None, None).0 as *mut _);
+            let old = (!font.0.is_null()).then(|| SelectObject(dc, HGDIOBJ(font.0)));
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+            if let Some(old) = old {
+                SelectObject(dc, old);
+            }
+            ReleaseDC(Some(ctl.hwnd), dc);
+            ctl.short = (size.cx + padding - width).max(0);
+        }
+        // Widen, and move the same row's later controls along.
+        for i in 0..ctls.len() {
+            let short = ctls[i].short;
+            if short == 0 {
+                continue;
+            }
+            let old_right = ctls[i].rect.right;
+            ctls[i].rect.right += short;
+            let r = ctls[i].rect;
+            let _ = SetWindowPos(ctls[i].hwnd, None, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let mut reference_right = r.right;
+            let mut reference_old_right = old_right;
+            for j in i + 1..ctls.len() {
+                let s = ctls[j].rect;
+                // The next row (or another page's controls) starts: stop.
+                if s.top >= r.bottom || s.bottom <= r.top {
+                    break;
+                }
+                if s.left < reference_old_right - 4 {
+                    continue; // not to the right of it
+                }
+                let gap = (s.left - reference_old_right).max(4);
+                let shift = reference_right + gap - s.left;
+                if shift <= 0 {
+                    break;
+                }
+                reference_old_right = s.right;
+                ctls[j].rect.left += shift;
+                ctls[j].rect.right += shift;
+                reference_right = ctls[j].rect.right;
+                let _ = SetWindowPos(ctls[j].hwnd, None, ctls[j].rect.left, ctls[j].rect.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
 /// Makes a dialog fully visible when it's shown: grows the window until its
 /// client area holds every control with a margin (the fixed sizes chosen in
 /// code left bottom rows clipped - e.g. Preferences' OK/Cancel - because the
@@ -196,6 +345,8 @@ pub(crate) fn place_dialog(hwnd: HWND) {
     };
     const MARGIN: i32 = 12;
     remember_focus(hwnd);
+    apply_dialog_font(hwnd);
+    fit_text_controls(hwnd);
     unsafe {
         // Bottom-right of the furthest control, in client coordinates.
         let (mut need_w, mut need_h) = (0, 0);
@@ -579,4 +730,11 @@ pub(crate) fn ok_cancel_buttons(
     let ok_btn = control(parent, instance, &button_class, "OK", PUSHBUTTON_STYLE, x_ok, y, 100, 24, id_ok);
     let cancel_btn = control(parent, instance, &button_class, "Cancel", PUSHBUTTON_STYLE, x_cancel, y, 100, 24, id_cancel);
     (ok_btn, cancel_btn)
+}
+#[cfg(test)]
+mod dialog_font_tests {
+    #[test]
+    fn the_standard_dialog_font_is_created() {
+        assert!(!super::dialog_font().0.is_null(), "no dialog font");
+    }
 }

@@ -160,7 +160,7 @@ fn ensure_dialog() -> HWND {
                 WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
                 PCWSTR(class_w.as_ptr()), PCWSTR(title_w.as_ptr()),
                 WS_CAPTION | WS_SYSMENU | WS_POPUPWINDOW | WINDOW_STYLE(0),
-                CW_USEDEFAULT, CW_USEDEFAULT, 520, 480,
+                CW_USEDEFAULT, CW_USEDEFAULT, 520, 440,
                 OWNER_HWND.with(|c| c.borrow().clone()),
                 None, Some(instance), None,
             ).expect("CreateWindowExW(update) failed")
@@ -217,20 +217,20 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "Release notes:", 0, 12, 52, 200, 18, 0);
     framework::control(hwnd, instance, &edit_class, "",
         framework::MULTILINE_READONLY_STYLE,
-        12, 70, 480, 220, UPD_ID_NOTES);
+        12, 70, 480, 140, UPD_ID_NOTES);
 
     let radio_style = framework::RADIO_STYLE;
-    framework::control(hwnd, instance, &button_class, "Choice", framework::GROUPBOX_STYLE, 12, 296, 480, 90, 0);
-    framework::control(hwnd, instance, &button_class, "&Update now", radio_style, 24, 314, 200, 20, UPD_ID_UPDATE_NOW);
-    framework::control(hwnd, instance, &button_class, "&Remind me later", radio_style, 24, 336, 200, 20, UPD_ID_REMIND_LATER);
-    framework::control(hwnd, instance, &button_class, "&Ignore this version", radio_style, 24, 358, 200, 20, UPD_ID_IGNORE);
+    framework::control(hwnd, instance, &button_class, "Choice", framework::GROUPBOX_STYLE, 12, 216, 480, 90, 0);
+    framework::control(hwnd, instance, &button_class, "&Update now", radio_style, 24, 234, 200, 20, UPD_ID_UPDATE_NOW);
+    framework::control(hwnd, instance, &button_class, "&Remind me later", radio_style, 24, 256, 200, 20, UPD_ID_REMIND_LATER);
+    framework::control(hwnd, instance, &button_class, "&Ignore this version", radio_style, 24, 278, 200, 20, UPD_ID_IGNORE);
 
     framework::control(hwnd, instance, &progress_class_w, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0, 12, 394, 480, 20, UPD_ID_PROGRESS_BAR);
-    framework::control(hwnd, instance, &static_class, "", 0, 12, 418, 480, 18, UPD_ID_STATUS);
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0, 12, 314, 480, 20, UPD_ID_PROGRESS_BAR);
+    framework::control(hwnd, instance, &static_class, "", 0, 12, 338, 480, 18, UPD_ID_STATUS);
 
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 312, 442, 85, 26, UPD_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 404, 442, 85, 26, UPD_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 312, 362, 85, 26, UPD_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 404, 362, 85, 26, UPD_ID_CLOSE_BTN);
 }
 
 unsafe extern "system" fn wndproc(
