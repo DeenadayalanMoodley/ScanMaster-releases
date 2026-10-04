@@ -53,8 +53,37 @@ Scan dialog closes, and Scan Master tells you when the scan has finished.</div>
 <ol>
   <li>Choose <strong>Scan &rsaquo; Capture from Camera…</strong> (<kbd>Ctrl+Shift+C</kbd>).</li>
   <li>Pick your camera and aim it at the page.</li>
-  <li>Click <strong>Capture</strong>, then <strong>Insert</strong>. The image is read by OCR and added as a new page.</li>
+  <li>Click <strong>Capture</strong>, then <strong>Insert</strong>. The image is cleaned up (if you turned on any
+      page clean-up, see below) and read by OCR, and added as a new page.</li>
 </ol>
+
+<h2>Cleaning up scanned pages</h2>
+<p><strong>Tools &rsaquo; Preferences &rsaquo; Scanning</strong>, under <strong>Page clean-up</strong>, turns on
+corrections that are made to every scanned page and camera picture before OCR reads it. They help most
+with book scans and photos of pages. Each one:</p>
+<ul>
+  <li><strong>Split facing pages</strong> — a landscape scan of an open book becomes two pages, left and right,
+      each read on its own.</li>
+  <li><strong>Correct page orientation</strong> — a page lying sideways or upside down is turned upright
+      (using Tesseract's orientation detection).</li>
+  <li><strong>Deskew images</strong> — a page that went in slightly crooked is turned level.</li>
+  <li><strong>Straighten text lines</strong> — lines bent near a book's spine are straightened.</li>
+  <li><strong>Correct image resolution</strong> — pages are resampled to 300 dpi, the resolution OCR reads
+      best, when they were scanned well below or above it.</li>
+  <li><strong>Detect page edges</strong> — the scanner lid or table around the page is cropped away.</li>
+  <li><strong>Whiten background</strong> — grey or yellowed paper becomes white.</li>
+  <li><strong>Reduce ISO noise</strong> — speckles from a camera or a dirty scanner glass are smoothed out.</li>
+  <li><strong>Remove motion blur</strong> — a slightly blurred photo is sharpened.</li>
+  <li><strong>Correct trapezoid distortions</strong> — a page photographed at an angle is flattened into a
+      rectangle.</li>
+  <li><strong>Fix inverted colors</strong> — white text on a dark background becomes dark text on white.</li>
+  <li><strong>Convert to black and white</strong> — the page becomes pure black and white.</li>
+  <li><strong>Remove color marks</strong> — stamps, highlighter and coloured pen are removed, keeping the black
+      text (the page becomes greyscale).</li>
+</ul>
+<p>The corrections happen in this order: inverted colors, orientation, page edges, trapezoid, deskew, text
+lines, resolution, background, noise, blur, color marks, black and white. If a page can't be cleaned up,
+it is inserted as scanned and you're told why.</p>
 
 <h2>More ways to scan</h2>
 <p>The <strong>Scan</strong> menu has several shortcuts to the same underlying scan-and-OCR pipeline

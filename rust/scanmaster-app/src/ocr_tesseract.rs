@@ -107,6 +107,48 @@ pub fn recognize(image_bytes: &[u8], language: &str) -> Result<OcrResult, String
     result
 }
 
+/// How far to turn a page so its text reads upright (90, 180 or 270 degrees
+/// clockwise), from Tesseract's orientation detection (`--psm 0`, the
+/// bundled `osd` data); None when upright, unsure, or Tesseract/osd is
+/// missing.
+pub fn detect_rotation(image_bytes: &[u8]) -> Option<u32> {
+    let exe = find_tesseract();
+    let exe = if exe.exists() { exe } else { which_on_path("tesseract")? };
+    let tessdata_dir = find_tessdata(&exe);
+    if let Some(dir) = &tessdata_dir {
+        if !dir.join("osd.traineddata").exists() {
+            return None;
+        }
+    }
+    let tmp = std::env::temp_dir();
+    let stem = format!("sm_osd_{}", random_hex());
+    let input_path = tmp.join(format!("{stem}.png"));
+    let output_base = tmp.join(&stem);
+    let output_osd = tmp.join(format!("{stem}.osd"));
+    std::fs::write(&input_path, image_bytes).ok()?;
+    let mut args: Vec<std::ffi::OsString> =
+        vec![input_path.as_os_str().to_os_string(), output_base.as_os_str().to_os_string(), "--psm".into(), "0".into(), "-l".into(), "osd".into()];
+    if let Some(dir) = &tessdata_dir {
+        args.push("--tessdata-dir".into());
+        args.push(dir.as_os_str().to_os_string());
+    }
+    let ran = run_tesseract(&exe, &args);
+    let osd = std::fs::read_to_string(&output_osd).unwrap_or_default();
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&output_osd);
+    ran.ok()?;
+    parse_osd(&osd)
+}
+
+/// "Rotate: 90" with enough confidence (Tesseract's own scale; under ~2 is
+/// a guess, e.g. on a picture or a nearly empty page).
+fn parse_osd(osd: &str) -> Option<u32> {
+    let value = |key: &str| osd.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
+    let rotate: u32 = value("Rotate:")?.parse().ok()?;
+    let confidence: f32 = value("Orientation confidence:").and_then(|c| c.parse().ok()).unwrap_or(0.0);
+    (matches!(rotate, 90 | 180 | 270) && confidence >= 2.0).then_some(rotate)
+}
+
 // ---------------------------------------------------------------------------
 // TSV parsing
 // ---------------------------------------------------------------------------

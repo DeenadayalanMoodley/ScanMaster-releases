@@ -184,40 +184,57 @@ fn do_capture(hwnd: HWND) {
 }
 
 fn do_insert(hwnd: HWND) {
-    let Some(bytes) = CAPTURED.with(|c| c.borrow().clone()) else { return };
+    let Some(captured) = CAPTURED.with(|c| c.borrow().clone()) else { return };
 
-    let want_ocr = get_checked(hwnd, CC_ID_OCR_CHECK);
-    let mut ocr_text = String::new();
-    if want_ocr {
-        set_text(hwnd, CC_ID_STATUS, "Running OCR…");
-        let (engine, lang) = crate::preferences_db_for_dialogs()
-            .map(|db| {
-                let engine_str = db.get_setting("prefs.scan_ocr_engine").or_else(|| db.get_setting("prefs.ocr_engine")).unwrap_or_else(|| "windows".to_string());
-                let lang = db.get_setting("prefs.scan_ocr_lang").or_else(|| db.get_setting("prefs.ocr_lang")).unwrap_or_else(|| "en".to_string());
-                (crate::scanner::OcrEngine::from_str(&engine_str), lang)
-            })
-            .unwrap_or((crate::scanner::OcrEngine::Windows, "en".to_string()));
-        let result = match engine {
-            crate::scanner::OcrEngine::Windows => crate::ocr_windows::recognize_blocking(&bytes, &lang),
-            crate::scanner::OcrEngine::Tesseract => crate::ocr_tesseract::recognize(&bytes, &lang),
-            crate::scanner::OcrEngine::Paddle => crate::ocr_paddle::recognize(&bytes, &lang),
-            _ => crate::ocr_windows::recognize_blocking(&bytes, &lang),
-        };
-        match result {
-            Ok(r) => ocr_text = r.text,
+    // Preferences > Scanning clean-up (straighten, crop, flatten a page
+    // photographed at an angle, ...); a book spread can become two pages.
+    let processing = crate::image_processing::ScanProcessing::load();
+    let images = if processing.any() {
+        set_text(hwnd, CC_ID_STATUS, "Cleaning up the picture…");
+        match processing.process(&captured, None) {
+            Ok(images) => images,
             Err(e) => {
-                set_text(hwnd, CC_ID_STATUS, &format!("OCR failed: {e}"));
-                return;
+                set_text(hwnd, CC_ID_STATUS, &format!("Clean-up failed, inserting the picture as taken: {e}"));
+                vec![captured]
             }
         }
-    }
+    } else {
+        vec![captured]
+    };
 
-    crate::with_active_editor(|editor| {
-        editor.insert_image_at_caret(&bytes, None, None, None);
-        if !ocr_text.is_empty() {
-            editor.insert_at_caret(&format!("\r\n{ocr_text}\r\n"));
+    let want_ocr = get_checked(hwnd, CC_ID_OCR_CHECK);
+    let (engine, lang) = crate::preferences_db_for_dialogs()
+        .map(|db| {
+            let engine_str = db.get_setting("prefs.scan_ocr_engine").or_else(|| db.get_setting("prefs.ocr_engine")).unwrap_or_else(|| "windows".to_string());
+            let lang = db.get_setting("prefs.scan_ocr_lang").or_else(|| db.get_setting("prefs.ocr_lang")).unwrap_or_else(|| "en".to_string());
+            (crate::scanner::OcrEngine::from_str(&engine_str), lang)
+        })
+        .unwrap_or((crate::scanner::OcrEngine::Windows, "en".to_string()));
+    for bytes in images {
+        let mut ocr_text = String::new();
+        if want_ocr {
+            set_text(hwnd, CC_ID_STATUS, "Running OCR…");
+            let result = match engine {
+                crate::scanner::OcrEngine::Windows => crate::ocr_windows::recognize_blocking(&bytes, &lang),
+                crate::scanner::OcrEngine::Tesseract => crate::ocr_tesseract::recognize(&bytes, &lang),
+                crate::scanner::OcrEngine::Paddle => crate::ocr_paddle::recognize(&bytes, &lang),
+                _ => crate::ocr_windows::recognize_blocking(&bytes, &lang),
+            };
+            match result {
+                Ok(r) => ocr_text = r.text,
+                Err(e) => {
+                    set_text(hwnd, CC_ID_STATUS, &format!("OCR failed: {e}"));
+                    return;
+                }
+            }
         }
-    });
+        crate::with_active_editor(|editor| {
+            editor.insert_image_at_caret(&bytes, None, None, None);
+            if !ocr_text.is_empty() {
+                editor.insert_at_caret(&format!("\r\n{ocr_text}\r\n"));
+            }
+        });
+    }
 
     set_text(hwnd, CC_ID_STATUS, "Inserted into the document.");
     set_enabled(hwnd, CC_ID_INSERT_BTN, false);

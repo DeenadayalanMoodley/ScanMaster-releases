@@ -29,6 +29,7 @@ mod addon_manager;
 mod dark_mode;
 mod ai_upload;
 mod ai_describe;
+mod image_processing;
 mod effect_presets;
 mod ai_providers;
 mod audio_export_runner;

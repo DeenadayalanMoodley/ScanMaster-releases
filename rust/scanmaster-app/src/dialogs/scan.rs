@@ -112,6 +112,9 @@ static LAST_STATUS: Mutex<String> = Mutex::new(String::new());
 /// OCR engine + language for the running "Scan + OCR" job (`None` = Scan
 /// Only). Read by the worker thread, so a real static, not thread_local.
 static SCAN_OCR: Mutex<Option<(scanner::OcrEngine, String, scanner::CloudOcrKeys)>> = Mutex::new(None);
+/// The page clean-up chosen in Preferences > Scanning, and the scan's dpi,
+/// for the worker thread.
+static SCAN_PROCESSING: Mutex<Option<(crate::image_processing::ScanProcessing, u32)>> = Mutex::new(None);
 
 #[derive(Clone)]
 struct DeviceEntry {
@@ -625,6 +628,9 @@ fn start_scan(hwnd: HWND) {
         (engine, if lang.is_empty() { "en".to_string() } else { lang }, scanner::CloudOcrKeys::load())
     });
 
+    let processing = crate::image_processing::ScanProcessing::load();
+    *SCAN_PROCESSING.lock().unwrap() = processing.any().then_some((processing, dpi.max(0) as u32));
+
     let job = ScanJob { protocol, device_idx, dpi, color_mode, mode, max_adf_pages, timed_seconds };
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -725,7 +731,29 @@ fn report_status(hwnd_raw: usize, text: &str) {
     unsafe { let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), SCAN_WM_STATUS, WPARAM(0), LPARAM(0)); }
 }
 
-fn report_page(hwnd_raw: usize, mut page: ScannedPage) {
+fn report_page(hwnd_raw: usize, page: ScannedPage) {
+    // Preferences > Scanning clean-up first (deskew, crop, ...); a split
+    // book spread becomes two pages, each recognised on its own.
+    let processing = *SCAN_PROCESSING.lock().unwrap();
+    let pages = match processing {
+        Some((p, dpi)) if !page.image_bytes.is_empty() => {
+            report_status(hwnd_raw, "Cleaning up the page...");
+            match p.process(&page.image_bytes, (dpi > 0).then_some(dpi)) {
+                Ok(images) => images.into_iter().map(|bytes| ScannedPage { image_bytes: bytes, ocr_text: page.ocr_text.clone() }).collect(),
+                Err(e) => {
+                    report_status(hwnd_raw, &format!("Page clean-up failed, keeping the page as scanned: {e}"));
+                    vec![page]
+                }
+            }
+        }
+        _ => vec![page],
+    };
+    for page in pages {
+        report_one_page(hwnd_raw, page);
+    }
+}
+
+fn report_one_page(hwnd_raw: usize, mut page: ScannedPage) {
     // Runs on the worker thread, so OCR never blocks the UI.
     let ocr = SCAN_OCR.lock().unwrap().clone();
     if let Some((engine, lang, keys)) = ocr {
