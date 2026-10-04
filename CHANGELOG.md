@@ -100,6 +100,48 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.14] - 2026-10-04
+
+### New
+
+- **Accessible PDF.** Saving or exporting as PDF now makes a tagged PDF that follows PDF/UA-1, the
+  standard for accessible PDF: headings (also as bookmarks), paragraphs, lists, tables with header cells,
+  pictures with their alt text, the document language and every paragraph in another language, and the
+  title, authors, subject and keywords. Page numbers are marked so screen readers skip them. A picture
+  without alt text is called "Image without a description", and you're told how many there were.
+- **Insert > File** puts another document in at the cursor, with its headings, lists, tables, pictures and
+  language marks, to combine several files into one. One Undo removes it.
+- **Format > Detect Languages with AI** finds the document's main language and every paragraph written in
+  another one, and marks them, so screen readers switch voice and spelling uses the right dictionary.
+- **Language marks are saved in EPUB, Word and RTF** (and read back from Word, RTF and HTML), as well as
+  HTML, ScanMaster files and PDF.
+- **Describe images by type of graphic.** Describe Image with AI uses a prompt made for the kind of picture
+  — bar chart, map, equation, flow chart, photograph and 130 more — detected automatically or chosen, as
+  short alt text or a long description (with tables and lists) added after the image.
+- **Format > Describe All Images with AI** describes every picture in any document, not only scans.
+- **The editor's context menu** (right-click, Applications key or Shift+F10) now has Describe Image,
+  Describe All Images, Dictionary, Thesaurus, AutoCorrect and Styles as well as the editing commands.
+  Right-clicking a picture puts the cursor on it.
+- **File > Document Properties**: title, authors, subject, keywords, publisher, ISBN, publication date and
+  language, with "Fill with AI" reading them from the start of the document. Saved in EPUB, Word and
+  ScanMaster files.
+- **Upload to AI** can keep the figures of a PDF as real pictures ("Markdown, keeping figures") and
+  describe every figure by type. PDF import describes images by type too.
+
+### Fixed
+
+- **NVDA says "graphic"** (and the alt text) for pictures in the editor, instead of "question mark".
+- **Speech rate and volume** now change speech while a document is being read, Preferences applies them at
+  once, and Speech Settings no longer puts old values back.
+- **The default sound card** is used when the chosen one is unplugged or turned off.
+- **Format > Language** did nothing in the editor; it works now.
+- **Kokoro voices:** no more false "voice is not available" message, and reading starts at once after the
+  first time (the voice stays loaded; choosing it in Speech Settings starts loading it).
+- **Plugin Manager:** the button says Uninstall for an installed add-on and Install otherwise.
+- ScanMaster no longer crashes as it closes after a PDF has been imported.
+
+---
+
 ## [2.22.0-beta.13] - 2026-09-27
 
 ### New
