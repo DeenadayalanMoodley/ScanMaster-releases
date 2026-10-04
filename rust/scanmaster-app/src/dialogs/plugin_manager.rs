@@ -61,7 +61,6 @@ pub(crate) const WINDOW_TITLE: &str = "Plugin Manager";
 pub(crate) const PM_ID_ADDON_LIST: i32 = 4101;
 pub(crate) const PM_ID_DETAIL: i32 = 4102;
 pub(crate) const PM_ID_INSTALL_BTN: i32 = 4103;
-pub(crate) const PM_ID_REMOVE_BTN: i32 = 4104;
 pub(crate) const PM_ID_PROGRESS_BAR: i32 = 4105;
 pub(crate) const PM_ID_CANCEL_BTN: i32 = 4106;
 pub(crate) const PM_ID_CLOSE_BTN: i32 = 2;
@@ -92,6 +91,7 @@ pub(crate) fn show_plugin_manager_dialog(hwnd_owner: HWND) {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
     populate_addons(hwnd);
+    update_action_button(hwnd);
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
@@ -187,7 +187,6 @@ fn create_plugin_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(cancel_btn, false); }
 
     framework::control(hwnd, instance, &button_class, "&Install", framework::PUSHBUTTON_STYLE, 12, 430, 100, 24, PM_ID_INSTALL_BTN);
-    framework::control(hwnd, instance, &button_class, "&Remove", framework::PUSHBUTTON_STYLE, 120, 430, 100, 24, PM_ID_REMOVE_BTN);
     framework::control(hwnd, instance, &button_class, "Close", framework::PUSHBUTTON_STYLE, 508, 430, 100, 24, PM_ID_CLOSE_BTN);
 }
 
@@ -229,8 +228,14 @@ unsafe extern "system" fn plugin_wndproc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
             match id {
                 PM_ID_CLOSE_BTN if !INSTALL_RUNNING.with(Cell::get) => framework::hide_dialog(hwnd),
-                PM_ID_INSTALL_BTN => do_install(hwnd),
-                PM_ID_REMOVE_BTN => do_remove(hwnd),
+                // One button: Install, or Uninstall for an installed add-on.
+                PM_ID_INSTALL_BTN => {
+                    if selected_is_installed(hwnd) {
+                        do_remove(hwnd);
+                    } else {
+                        do_install(hwnd);
+                    }
+                }
                 // Real race fixed here: if the background install had
                 // already finished (e.g. a tiny/already-cached file) by the
                 // time this click was processed, writing "Cancelling..."
@@ -282,8 +287,28 @@ fn populate_addons(hwnd: HWND) {
     }
 }
 
+/// Whether the selected add-on is installed.
+fn selected_is_installed(hwnd: HWND) -> bool {
+    let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
+    let catalog = scanmaster_core::addon_catalog::all();
+    usize::try_from(sel).ok().and_then(|i| catalog.get(i)).is_some_and(|addon| {
+        crate::addon_manager::get_status(&addon_app_base(), addon) == scanmaster_core::addon_models::AddonStatus::Installed
+    })
+}
+
+/// The action button says what it will do for the selected add-on:
+/// Install, or Uninstall once it's installed (it used to stay "Install").
+fn update_action_button(hwnd: HWND) {
+    let installed = selected_is_installed(hwnd);
+    set_text(hwnd, PM_ID_INSTALL_BTN, if installed { "&Uninstall" } else { "&Install" });
+    if !INSTALL_RUNNING.with(Cell::get) {
+        set_enabled(hwnd, PM_ID_INSTALL_BTN, get_list_sel(hwnd, PM_ID_ADDON_LIST) >= 0);
+    }
+}
+
 /// Update the detail panel with the selected addon's description.
 fn update_detail(hwnd: HWND) {
+    update_action_button(hwnd);
     let sel = get_list_sel(hwnd, PM_ID_ADDON_LIST);
     if sel < 0 { return; }
     let catalog = scanmaster_core::addon_catalog::all();
@@ -311,7 +336,6 @@ fn do_install(hwnd: HWND) {
     INSTALL_RUNNING.with(|c| c.set(true));
     set_enabled(hwnd, PM_ID_CANCEL_BTN, true);
     set_enabled(hwnd, PM_ID_INSTALL_BTN, false);
-    set_enabled(hwnd, PM_ID_REMOVE_BTN, false);
     set_progress_pos(hwnd, 0);
     set_text(hwnd, PM_ID_DETAIL, &format!("Installing {}...", addon.display_name));
 
@@ -344,7 +368,6 @@ fn on_finished(hwnd: HWND, outcome: InstallOutcome) {
     INSTALL_RUNNING.with(|c| c.set(false));
     set_enabled(hwnd, PM_ID_CANCEL_BTN, false);
     set_enabled(hwnd, PM_ID_INSTALL_BTN, true);
-    set_enabled(hwnd, PM_ID_REMOVE_BTN, true);
     match outcome {
         InstallOutcome::Success(name) => {
             set_text(hwnd, PM_ID_DETAIL, &format!("{name} installed successfully."));
@@ -378,6 +401,7 @@ fn report_and_refocus(hwnd: HWND) {
             }
         }
     }
+    update_action_button(hwnd);
     framework::focus_control(hwnd, PM_ID_ADDON_LIST);
     if !outcome.is_empty() {
         let _ = crate::show_message_box(hwnd, &outcome, "Plugin Manager");

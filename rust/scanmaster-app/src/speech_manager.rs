@@ -943,7 +943,7 @@ fn render_chunks(
                         "kokoro" => NeuralEngine::Kokoro,
                         _ => NeuralEngine::Supertonic,
                     };
-                    match LoadedNeural::load(kind, &home_dir, voice_id.as_deref()) {
+                    match take_or_load_neural(kind, &home_dir, voice_id.as_deref()) {
                         Ok(l) => neural = Some(l),
                         Err(e) => {
                             let _ = tx.send(Err(format!("{engine} could not be loaded: {e}")));
@@ -969,7 +969,73 @@ fn render_chunks(
             break; // playback stopped
         }
     }
+    // Kept for the next reading (loading Kokoro takes seconds).
+    if let (Some(loaded), Some(kind)) = (neural, neural_kind(engine)) {
+        keep_neural(kind, &home_dir, voice_id.as_deref(), loaded);
+    }
     unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
+/// The neural voice engine from the last reading, kept loaded (one only) so
+/// the next Read All or Test starts at once: loading Kokoro's 325 MB model
+/// took seconds every time, so speech started "after a while". Keyed by
+/// engine, voice and data folder; a different voice replaces it.
+static NEURAL_CACHE: std::sync::Mutex<Option<(String, LoadedNeural)>> = std::sync::Mutex::new(None);
+/// Held while a neural engine loads, so a reading that starts during a
+/// background preload waits for it instead of loading a second copy.
+static NEURAL_LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn neural_kind(engine: &str) -> Option<NeuralEngine> {
+    match engine {
+        "piper" => Some(NeuralEngine::Piper),
+        "kokoro" => Some(NeuralEngine::Kokoro),
+        "supertonic" => Some(NeuralEngine::Supertonic),
+        _ => None,
+    }
+}
+
+fn neural_key(kind: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> String {
+    format!("{kind:?}|{}|{home_dir}", voice_id.unwrap_or(""))
+}
+
+/// The cached engine if it's this one, else a fresh load (the old one is
+/// dropped first, so two models are never in memory at once).
+pub(crate) fn take_or_load_neural(kind: NeuralEngine, home_dir: &str, voice_id: Option<&str>) -> Result<LoadedNeural, String> {
+    let _loading = NEURAL_LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    let key = neural_key(kind, home_dir, voice_id);
+    let cached = NEURAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match cached {
+        Some((k, loaded)) if k == key => Ok(loaded),
+        other => {
+            drop(other);
+            LoadedNeural::load(kind, home_dir, voice_id)
+        }
+    }
+}
+
+pub(crate) fn keep_neural(kind: NeuralEngine, home_dir: &str, voice_id: Option<&str>, loaded: LoadedNeural) {
+    *NEURAL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((neural_key(kind, home_dir, voice_id), loaded));
+}
+
+/// Loads a neural voice in the background as soon as it's chosen, so the
+/// first reading doesn't wait for it. Does nothing for SAPI 5 / WinRT or if
+/// it's already loaded.
+pub(crate) fn preload_neural_voice(engine: &str, voice_id: &str) {
+    let Some(kind) = neural_kind(&engine.to_lowercase()) else { return };
+    let Ok(paths) = crate::app_paths_for_dialogs() else { return };
+    let home_dir = paths.home_directory.to_string_lossy().into_owned();
+    let voice_id = voice_id.to_string();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let voice = (!voice_id.is_empty()).then_some(voice_id.as_str());
+        match take_or_load_neural(kind, &home_dir, voice) {
+            Ok(loaded) => keep_neural(kind, &home_dir, voice, loaded),
+            Err(e) => scanmaster_core::logging::log_warn("Speech", &format!("preloading {kind:?}: {e}")),
+        }
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    });
 }
 
 /// Drops the silence an engine puts before and after an utterance (keeping
@@ -1262,7 +1328,13 @@ fn speak_async_neural(text: &str, engine: NeuralEngine) {
 
         // Synthesize to PCM samples
         let home_dir = app_paths.home_directory.to_string_lossy().into_owned();
-        let (pcm, sample_rate) = match engine.synthesize(&text, &home_dir, rate, voice_id.as_deref()) {
+        // The kept engine when it's this voice (loading Kokoro takes seconds).
+        let synthesized = take_or_load_neural(engine, &home_dir, voice_id.as_deref()).and_then(|mut loaded| {
+            let result = loaded.synthesize(&text, rate);
+            keep_neural(engine, &home_dir, voice_id.as_deref(), loaded);
+            result
+        });
+        let (pcm, sample_rate) = match synthesized {
             Ok(result) => result,
             Err(e) => {
                 eprintln!("[speech] {:?} synthesis failed: {e}, falling back to SAPI5", engine);
@@ -1359,130 +1431,6 @@ impl NeuralEngine {
             "kokoro" => Some(NeuralEngine::Kokoro),
             "supertonic" => Some(NeuralEngine::Supertonic),
             _ => None,
-        }
-    }
-}
-
-impl NeuralEngine {
-    /// Synthesize text to PCM samples. Returns `(f32_samples, sample_rate)`.
-    ///
-    /// Real bug fixed here (user-reported: downloaded Kokoro, but it never
-    /// showed up in Speech Settings to pick a voice from - see
-    /// `dialogs::speech_settings::populate_voices`'s own doc comment for
-    /// that half of the fix). This half: even with a voice picked, Kokoro
-    /// (and, found by the same audit, Piper and Supertonic too) could
-    /// never actually have spoken at all. Every one of these three engines
-    /// looked for its model files under `home_dir/tools/<engine>/...` with
-    /// made-up filenames (`kokoro.onnx`/`voices.json`, a Piper voice
-    /// ("en_US-amy-low") that isn't even the one the base Piper add-on
-    /// installs) - none of which match where `scanmaster_core::
-    /// addon_catalog` (the actual on-demand-download descriptors, the
-    /// single source of truth for what Plugin Manager fetches and where)
-    /// puts them: `home_dir/speech/<engine>/...`, real pinned filenames
-    /// (`kokoro-v1.0.onnx`/`voices-v1.0.bin` for Kokoro,
-    /// `voices/en_US-lessac-high.onnx(.json)` for Piper's base bundled
-    /// voice). This mismatch meant these three engines could never
-    /// possibly have found a model on disk regardless of what was
-    /// downloaded - "Download via Plugin Manager" would fire even
-    /// immediately after a real, successful download. Fixed by pointing
-    /// each engine at its addon_catalog-real location. `voice_id` (new
-    /// parameter) is the real port of `speak_async_winrt`'s existing
-    /// `prefs.speech_voice` lookup, previously entirely missing here -
-    /// Kokoro always spoke with whichever voice was first in the pack file
-    /// regardless of what a user picked.
-    fn synthesize(&self, text: &str, home_dir: &str, sapi_rate: i32, voice_id: Option<&str>) -> Result<(Vec<f32>, u32), String> {
-        let speed = 1.0 + (sapi_rate as f32) * 0.1;
-        match self {
-            NeuralEngine::Piper => {
-                let speech_dir = std::path::Path::new(home_dir).join("speech");
-                let model_dir = speech_dir.join("piper");
-                let available = piper_voice_ids(&speech_dir);
-                let resolved_id = voice_id
-                    .filter(|id| available.iter().any(|a| a == id))
-                    .map(str::to_string)
-                    .or_else(|| available.iter().find(|a| a.as_str() == "en_US-lessac-high").cloned())
-                    .or_else(|| available.first().cloned());
-                let Some(resolved_id) = resolved_id else {
-                    return Err("Piper voice model not found. Download via Plugin Manager.".into());
-                };
-                let onnx = model_dir.join("voices").join(format!("{resolved_id}.onnx"));
-                let json = model_dir.join("voices").join(format!("{resolved_id}.onnx.json"));
-                let mut inference = crate::piper_inference::PiperInference::load(&onnx, &json)?;
-                let dll_path = model_dir.join("libespeak-ng.dll");
-                let data_root = model_dir.join("espeak-ng-data");
-                let sentences = crate::piper_espeak::phonemize(
-                    &dll_path,
-                    &data_root,
-                    &inference.config.espeak_voice,
-                    text,
-                )?;
-                // Piper's length_scale is a duration multiplier (bigger =
-                // slower), the inverse of the "speed" concept every other
-                // engine here uses (bigger = faster).
-                let length_scale_override = if speed > 0.0 { Some(1.0 / speed) } else { None };
-                let mut pcm = Vec::new();
-                for sentence in &sentences {
-                    pcm.extend(inference.synthesize(sentence, None, length_scale_override)?);
-                }
-                Ok((pcm, inference.sample_rate()))
-            }
-            NeuralEngine::Kokoro => {
-                let model_dir = std::path::Path::new(home_dir).join("speech").join("kokoro");
-                let model = model_dir.join("kokoro-v1.0.onnx");
-                let voices = model_dir.join("voices-v1.0.bin");
-                if !model.exists() {
-                    return Err("Kokoro model not found. Download via Plugin Manager.".into());
-                }
-                let mut inference = crate::kokoro_inference::KokoroInference::load(&model, &voices)?;
-                let resolved_voice_id = voice_id
-                    .filter(|id| inference.voice_ids().contains(id))
-                    .map(str::to_string)
-                    .unwrap_or_else(|| inference.voice_ids().first().copied().unwrap_or("af_heart").to_string());
-                // Real bug fixed here (user-reported: Kokoro voices
-                // "speak a foreign language" - genuinely unintelligible,
-                // not just accented): `KokoroInference::synthesize`'s
-                // first parameter is documented as already-phonemized IPA
-                // (see its own doc comment), but raw `text` was being
-                // passed straight through - this whole G2P step was
-                // simply never wired in. See `scanmaster_core::kokoro::
-                // load_bundled_g2p`'s own doc comment for the full story
-                // and why its lexicon data is embedded rather than
-                // downloaded.
-                let g2p = scanmaster_core::kokoro::load_bundled_g2p()?;
-                let phonemes = g2p.phonemize(text);
-                let pcm = inference.synthesize(&phonemes, &resolved_voice_id, speed)?;
-                Ok((pcm, 24000)) // Kokoro uses 24kHz
-            }
-            NeuralEngine::Supertonic => {
-                // Real bug fixed here (found while wiring real voice-style
-                // selection through): `SupertonicInference::load` reads
-                // `tts.json`/`unicode_indexer.json`/the 4 `.onnx` models
-                // directly out of whatever directory it's given, but
-                // `scanmaster_core::addon_catalog::build_supertonic`
-                // actually downloads them into an `onnx/` subfolder (to
-                // match `SupertonicEngine.cs`'s own `ModelsRoot/onnx`
-                // layout) - this was pointed at `speech/supertonic`
-                // itself, one level too high, so a real Supertonic
-                // download could never actually be found.
-                let speech_dir = std::path::Path::new(home_dir).join("speech");
-                let onnx_dir = speech_dir.join("supertonic").join("onnx");
-                if !onnx_dir.join("tts.json").exists() {
-                    return Err("Supertonic model not found. Download via Plugin Manager.".into());
-                }
-                let mut inference = crate::supertonic_inference::SupertonicInference::load(&onnx_dir)?;
-                let styles_dir = speech_dir.join("supertonic").join("voice_styles");
-                let available = supertonic_voice_ids(&speech_dir);
-                let resolved_id = voice_id
-                    .filter(|id| available.iter().any(|a| a == id))
-                    .map(str::to_string)
-                    .or_else(|| available.first().cloned());
-                let style_json = resolved_id
-                    .and_then(|id| std::fs::read_to_string(styles_dir.join(format!("{id}.json"))).ok())
-                    .unwrap_or_else(|| "{}".to_string());
-                let style = crate::supertonic_inference::SupertonicInference::load_style(&style_json)?;
-                let (pcm, _duration) = inference.synthesize(text, "en", &style, 8, speed, 0.3)?;
-                Ok((pcm, inference.sample_rate() as u32))
-            }
         }
     }
 }

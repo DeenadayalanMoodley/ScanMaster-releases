@@ -5934,7 +5934,15 @@ fn ensure_sapi_voice() -> bool {
                     // for the other half - applying it live if the dialog
                     // changes the selection while a voice instance already
                     // exists).
-                    if let Some(id) = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")) {
+                    // The saved voice is a SAPI 5 voice only when SAPI 5 is the
+                    // engine: a Kokoro/Piper/Supertonic voice ("af_sarah")
+                    // never matches a SAPI token, and used to bring up "The
+                    // voice ... is not available" although Kokoro then read
+                    // with it fine.
+                    let db = crate::preferences_db_for_dialogs();
+                    let engine = db.as_ref().and_then(|db| db.get_setting("prefs.speech_engine")).unwrap_or_default().to_lowercase();
+                    let sapi_voice = (engine.is_empty() || engine == "sapi5").then(|| db.as_ref().and_then(|db| db.get_setting("prefs.speech_voice"))).flatten();
+                    if let Some(id) = sapi_voice {
                         if !id.is_empty() && v.set_voice_by_id(&id).is_err() {
                             // Say so rather than silently reading with SAPI's
                             // default voice (looks like the setting was ignored).

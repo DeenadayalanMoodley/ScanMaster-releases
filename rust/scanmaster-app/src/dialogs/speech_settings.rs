@@ -1681,6 +1681,9 @@ unsafe extern "system" fn speech_wndproc(
                                     // Persist the REAL token ID, not display text.
                                     let _ = db.set_setting("prefs.speech_voice", &id);
                                 }
+                                // A neural voice starts loading now, so the
+                                // first reading doesn't wait for its model.
+                                crate::speech_manager::preload_neural_voice(&engine, &id);
                             }
                             // Apply immediately to the live speaking voice
                             // (if one already exists) so the change takes
