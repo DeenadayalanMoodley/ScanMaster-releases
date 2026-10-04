@@ -192,6 +192,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("view.text_only", "", "Text-only view", "View"),
     ("view.image_only", "", "Image-only view", "View"),
     ("view.both", "", "Text and image view", "View"),
+    ("view.two_pages", "", "Two pages side by side", "View"),
     ("view.navigation", "", "Toggle Navigation panel", "View"),
     ("view.template.default", "", "Default template", "View"),
     ("view.template.low_vision", "", "Low Vision template", "View"),

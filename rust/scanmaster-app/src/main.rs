@@ -30,6 +30,7 @@ mod dark_mode;
 mod ai_upload;
 mod ai_describe;
 mod image_processing;
+mod page_viewer;
 mod effect_presets;
 mod ai_providers;
 mod audio_export_runner;
@@ -213,6 +214,7 @@ const ID_VIEW_BROWSE_MODE: usize = 1214;
 const ID_VIEW_TEMPLATE_DEFAULT: usize = 1215;
 const ID_VIEW_TEMPLATE_LOW_VISION: usize = 1216;
 const ID_VIEW_TEMPLATE_DYSLEXIA: usize = 1217;
+const ID_VIEW_TWO_PAGES: usize = 1225;
 const ID_VIEW_TEMPLATE_HIGH_CONTRAST: usize = 1218;
 const ID_VIEW_TEMPLATE_SCREEN_READER: usize = 1219;
 const ID_VIEW_NEXT_DOCUMENT: usize = 1220;
@@ -544,6 +546,9 @@ thread_local! {
     /// editor column) - this matches that shape, not a lesser subset of it.
     static PAGE_IMAGE_PANEL: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static PAGE_VIEW_MODE: std::cell::Cell<PageViewMode> = const { std::cell::Cell::new(PageViewMode::TextOnly) };
+    /// View > Two Pages Side by Side: the page viewer shows the current
+    /// page and the next one.
+    static TWO_PAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The document last loaded into or extracted from the editor - the
     /// `metadata_source` `EditorBridge::extract_document` needs (page
     /// layout/styles/notes aren't carried by the ProseMirror doc tree
@@ -1619,24 +1624,21 @@ fn create_styles_pane(hwnd_parent: HWND, instance: windows::Win32::Foundation::H
 /// creation shape as `create_styles_pane` (starts hidden/zero-size,
 /// `toggle_*`-style functions elsewhere own showing/hiding it). Content
 /// is set via `STM_SETIMAGE`, not drawn here - see `refresh_page_image_panel`.
+/// The page-image viewer (View > Image Only / Both): navigation bar and
+/// page pictures, see `page_viewer`.
 fn create_page_image_panel(hwnd_parent: HWND, instance: windows::Win32::Foundation::HINSTANCE) -> HWND {
-    use windows::Win32::UI::WindowsAndMessaging::WS_EX_CLIENTEDGE;
-    const SS_BITMAP: u32 = 0x000E;
-    const SS_CENTERIMAGE: u32 = 0x0200;
-    unsafe {
-        let class_name = to_wide("STATIC");
-        CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            PCWSTR(class_name.as_ptr()),
-            None,
-            WS_CHILD | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(SS_BITMAP | SS_CENTERIMAGE),
-            0, 0, 0, 0,
-            Some(hwnd_parent),
-            None,
-            Some(instance),
-            None,
-        ).expect("CreateWindowExW(page image panel) failed")
-    }
+    page_viewer::create(
+        hwnd_parent,
+        instance,
+        page_viewer::Ids {
+            first: ID_PAGES_FIRST,
+            previous: ID_PAGES_PREV,
+            next: ID_PAGES_NEXT,
+            last: ID_PAGES_LAST,
+            go_to: ID_EDIT_GOTO_PAGE,
+            two_pages: ID_VIEW_TWO_PAGES,
+        },
+    )
 }
 
 /// Fills the styles pane from `scanmaster_core::builtin_styles::all()` - the
@@ -1697,6 +1699,17 @@ const STYLES_PANE_WIDTH: i32 = 180;
 /// `OUTLINE_WIDTH`. Docked just left of `STYLES_PANE` so the two never
 /// overlap on the rare occasion both happen to be visible at once.
 const PAGE_IMAGE_PANEL_WIDTH: i32 = 320;
+
+/// The page viewer's width: all of `available` in Image Only (the page
+/// used to sit in a 320-pixel strip with the rest empty), two fifths of it
+/// (at least 320) in Both, none in Text Only.
+fn page_image_panel_width(available: i32) -> i32 {
+    match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
+        PageViewMode::TextOnly => 0,
+        PageViewMode::ImageOnly => available.max(0),
+        PageViewMode::Both => (available * 2 / 5).max(PAGE_IMAGE_PANEL_WIDTH).min(available.max(0)),
+    }
+}
 
 /// Direct port of C#'s `DocumentView.ViewMode` enum (`Text`/`Image`/`Both`/
 /// `Continuous`) minus `Continuous` - the Rust editor is always continuous
@@ -1882,10 +1895,7 @@ fn reflow_layout(hwnd_parent: HWND) {
         }
     });
 
-    let page_image_width = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
-        PageViewMode::TextOnly => 0,
-        PageViewMode::ImageOnly | PageViewMode::Both => PAGE_IMAGE_PANEL_WIDTH,
-    };
+    let page_image_width = page_image_panel_width(client_rect.right - client_rect.left - outline_width - styles_pane_width);
     PAGE_IMAGE_PANEL.with(|cell| {
         if let Some(hwnd_image) = *cell.borrow() {
             unsafe {
@@ -1952,11 +1962,10 @@ fn compute_editor_rect(hwnd_frame: HWND) -> (i32, i32, i32, i32) {
     // same "present but zero-size, not ShowWindow-hidden" convention
     // `outline_width`/`styles_pane_width` already use - the editor
     // itself never needs to be truly hidden, just given no room to show.
-    let page_image_width = match PAGE_VIEW_MODE.with(std::cell::Cell::get) {
-        PageViewMode::TextOnly => 0,
-        PageViewMode::Both => PAGE_IMAGE_PANEL_WIDTH,
-        PageViewMode::ImageOnly => return (outline_width, content_top, 0, content_height),
-    };
+    if PAGE_VIEW_MODE.with(std::cell::Cell::get) == PageViewMode::ImageOnly {
+        return (outline_width, content_top, 0, content_height);
+    }
+    let page_image_width = page_image_panel_width(client_rect.right - client_rect.left - outline_width - styles_pane_width);
     let editor_width =
         (client_rect.right - client_rect.left - outline_width - styles_pane_width - page_image_width).max(0);
     (outline_width, content_top, editor_width, content_height)
@@ -2080,6 +2089,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(view_menu, ID_VIEW_TEXT_ONLY, "Te&xt Only");
         append_str(view_menu, ID_VIEW_IMAGE_ONLY, "&Image Only");
         append_str(view_menu, ID_VIEW_BOTH, "Bot&h");
+        append_str(view_menu, ID_VIEW_TWO_PAGES, "T&wo Pages Side by Side");
         // Real gap fixed (user-reported): these three were plain
         // MF_CHECKED checkmarks - functionally mutually-exclusive
         // already (only one ever got MF_CHECKED, in `set_page_view_mode`),
@@ -2427,7 +2437,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("view.toolbar.standard", ID_VIEW_STD_TOOLBAR), ("view.toolbar.formatting", ID_VIEW_FMT_TOOLBAR),
     ("view.status_bar", ID_VIEW_STATUS_BAR), ("view.sidebar", ID_VIEW_PAGE_SIDEBAR),
     ("view.continuous", ID_VIEW_CONTINUOUS), ("view.text_only", ID_VIEW_TEXT_ONLY),
-    ("view.image_only", ID_VIEW_IMAGE_ONLY), ("view.both", ID_VIEW_BOTH),
+    ("view.image_only", ID_VIEW_IMAGE_ONLY), ("view.both", ID_VIEW_BOTH), ("view.two_pages", ID_VIEW_TWO_PAGES),
     ("view.navigation", ID_VIEW_NAVIGATION),
     ("view.template.default", ID_VIEW_TEMPLATE_DEFAULT),
     ("view.template.low_vision", ID_VIEW_TEMPLATE_LOW_VISION),
@@ -8090,6 +8100,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_TEXT_ONLY => set_page_view_mode(hwnd, PageViewMode::TextOnly),
         ID_VIEW_IMAGE_ONLY => set_page_view_mode(hwnd, PageViewMode::ImageOnly),
         ID_VIEW_BOTH => set_page_view_mode(hwnd, PageViewMode::Both),
+        ID_VIEW_TWO_PAGES => toggle_two_pages(hwnd),
 
         // Browse mode toggle - real gap closed, direct port of C#
         // MainWindow.xaml.cs's ToggleBrowseMode. See BROWSE_MODE's own doc
@@ -8633,6 +8644,7 @@ fn apply_saved_view_settings(hwnd: HWND, bridge: Option<&Arc<richedit_bridge::Ri
         _ => PageViewMode::TextOnly,
     };
     set_page_view_mode(hwnd, saved_mode);
+    set_two_pages(hwnd, db.get_setting_bool("prefs.page_view_two_pages", false));
 
     apply_lines_per_scroll();
     apply_theme();
@@ -9034,35 +9046,58 @@ fn refresh_page_image_panel() {
     if PAGE_VIEW_MODE.with(std::cell::Cell::get) == PageViewMode::TextOnly {
         return; // hidden - nothing to refresh
     }
-    let image_bytes = (|| {
-        let page_index = with_active_editor(|e| page_manager::current_page_index(e))? as usize;
-        let doc = with_active_tab(|t| t.document.clone()).flatten()?;
-        let page = doc.pages.get(page_index)?;
-        let path = page.image_path.as_ref()?;
-        doc.image_data.get(path).cloned()
-    })();
+    let Some((index, count)) = with_active_editor(|e| (page_manager::current_page_index(e).max(0) as usize, page_manager::page_count(e).max(1) as usize)) else {
+        return;
+    };
+    let two = TWO_PAGES.with(std::cell::Cell::get) && index + 1 < count;
+    let shown: Vec<usize> = if two { vec![index, index + 1] } else { vec![index] };
+    // Picture keys name the image and the bytes' place in memory, so a page
+    // of another document (same image name) is never mistaken for it.
+    let pages: Vec<Option<String>> = with_active_tab(|t| {
+        let doc = t.document.as_ref();
+        shown
+            .iter()
+            .map(|&i| {
+                let doc = doc?;
+                let path = doc.pages.get(i)?.image_path.as_ref()?;
+                let bytes = doc.image_data.get(path)?;
+                Some(format!("{path}@{:p}:{}", bytes.as_ptr(), bytes.len()))
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    let showing = page_viewer::Showing { pages, first_number: index + 1, page_count: count };
+    page_viewer::show(panel, showing, |key| {
+        let path = key.rsplit_once('@').map_or(key, |(p, _)| p);
+        with_active_tab(|t| t.document.as_ref().and_then(|d| d.image_data.get(path).cloned())).flatten()
+    });
+}
 
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, STM_SETIMAGE, IMAGE_BITMAP};
-        use windows::Win32::Graphics::Gdi::HGDIOBJ;
-        let mut rect = RECT::default();
-        let _ = GetClientRect(panel, &mut rect);
-        let (w, h) = ((rect.right - rect.left).max(1), (rect.bottom - rect.top).max(1));
-
-        let new_bitmap = image_bytes.and_then(|bytes| richedit_bridge::create_bitmap_from_bytes(&bytes, Some(w), Some(h)));
-        let old = SendMessageW(
-            panel, STM_SETIMAGE,
-            Some(WPARAM(IMAGE_BITMAP.0 as usize)),
-            Some(LPARAM(new_bitmap.unwrap_or(0))),
-        );
-        // STM_SETIMAGE returns the previous bitmap handle - delete it so
-        // switching pages/documents repeatedly doesn't leak one GDI
-        // bitmap per switch (same cleanup `dialogs::scan`'s own
-        // `set_preview` already established for this exact message).
-        if old.0 != 0 {
-            let _ = windows::Win32::Graphics::Gdi::DeleteObject(HGDIOBJ(old.0 as *mut _));
-        }
+/// View > Two Pages Side by Side.
+fn toggle_two_pages(hwnd: HWND) {
+    let on = !TWO_PAGES.with(std::cell::Cell::get);
+    set_two_pages(hwnd, on);
+    if let Some(db) = preferences_db_for_dialogs() {
+        let _ = db.set_setting_bool("prefs.page_view_two_pages", on);
     }
+    announce_for_screen_reader(if on { "Two pages side by side." } else { "One page." }.to_string());
+}
+
+fn set_two_pages(hwnd: HWND, on: bool) {
+    TWO_PAGES.with(|c| c.set(on));
+    VIEW_MENU.with(|cell| {
+        if let Some(menu) = *cell.borrow() {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED};
+                let _ = CheckMenuItem(menu, ID_VIEW_TWO_PAGES as u32, (MF_BYCOMMAND | if on { MF_CHECKED } else { MF_UNCHECKED }).0);
+            }
+        }
+    });
+    if let Some(panel) = PAGE_IMAGE_PANEL.with(|c| *c.borrow()) {
+        page_viewer::set_two_pages_check(panel, on);
+    }
+    let _ = hwnd;
+    refresh_page_image_panel();
 }
 
 /// Associates a just-scanned page's raw image bytes with the page the
