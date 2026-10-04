@@ -67,6 +67,7 @@ struct RawImage {
     height: i32,
 }
 type FnLoadHtmlDoc = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const RawImage, i32) -> c_int;
+type FnInsertHtmlDoc = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const RawImage, i32);
 type FnLoadBegin = unsafe extern "system" fn(*mut SmqhEditor, *const *const u16, i32, *const RawImage, i32) -> c_int;
 type FnLoadPoll = unsafe extern "system" fn(*mut SmqhEditor, *mut i32) -> i32;
 type FnLoadFinish = unsafe extern "system" fn(*mut SmqhEditor) -> c_int;
@@ -178,6 +179,7 @@ struct RawFns {
     insert_caret: FnInsertCaret,
     insert_html_after_block: FnInsertCaret,
     context_menu_point: FnContextPoint,
+    insert_html_doc: FnInsertHtmlDoc,
     replace_range: FnReplaceRange,
     set_bold: FnBoolFmt,
     set_italic: FnBoolFmt,
@@ -316,6 +318,7 @@ impl QtHost {
         let insert_caret = sym!(FnInsertCaret, "smqh_editor_insert_at_caret");
         let insert_html_after_block = sym!(FnInsertCaret, "smqh_editor_insert_html_after_block");
         let context_menu_point = sym!(FnContextPoint, "smqh_editor_get_context_menu_point");
+        let insert_html_doc = sym!(FnInsertHtmlDoc, "smqh_editor_insert_html_document_at_caret");
         let replace_range = sym!(FnReplaceRange, "smqh_editor_replace_range");
         let set_bold = sym!(FnBoolFmt, "smqh_editor_set_bold");
         let set_italic = sym!(FnBoolFmt, "smqh_editor_set_italic");
@@ -403,7 +406,7 @@ impl QtHost {
                 install_uia_filter,
                 get_text_range,
                 get_sel, set_sel, doc_len,
-                insert_caret, insert_html_after_block, context_menu_point, replace_range,
+                insert_caret, insert_html_after_block, context_menu_point, insert_html_doc, replace_range,
                 set_bold, set_italic, set_underline, set_heading,
                 get_bilu,
                 set_super, set_sub, set_strike, get_ss_strike,
@@ -519,6 +522,26 @@ impl Editor {
     /// something to announce a heading level for.
     /// Replace the whole document, built offline and swapped in with one call.
     /// `U+FFFC` characters in `html` are replaced by `images`, in order.
+    /// Inserts a whole document (HTML and images as for `load_html_document`)
+    /// at the caret, as its own paragraphs; one undo step.
+    pub fn insert_html_document_at_caret(&self, html: &str, images: &[LoadImage<'_>]) {
+        let mut utf16: Vec<u16> = html.encode_utf16().collect();
+        utf16.push(0);
+        let alts: Vec<Option<Vec<u16>>> = images.iter().map(|i| i.alt.map(|a| a.encode_utf16().chain(std::iter::once(0)).collect())).collect();
+        let raw: Vec<RawImage> = images
+            .iter()
+            .zip(alts.iter())
+            .map(|(i, a)| RawImage {
+                bytes: i.bytes.as_ptr(),
+                byte_count: i.bytes.len() as i32,
+                alt: a.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                width: i.width,
+                height: i.height,
+            })
+            .collect();
+        unsafe { (self.host.fns.insert_html_doc)(self.raw, utf16.as_ptr(), raw.as_ptr(), raw.len() as i32) };
+    }
+
     pub fn load_html_document(&self, html: &str, images: &[LoadImage<'_>]) -> Result<(), QtHostError> {
         let mut utf16: Vec<u16> = html.encode_utf16().collect();
         utf16.push(0);

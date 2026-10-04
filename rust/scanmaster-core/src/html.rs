@@ -1141,11 +1141,19 @@ pub fn import_html(html: &str, title: &str) -> Document {
         None => extract_blocks_by_regex(&cleaned),
     };
 
-    Document {
-        metadata: DocumentMetadata { title: title.to_string(), ..Default::default() },
-        pages: vec![Page { number: 1, blocks, ..Default::default() }],
-        ..Default::default()
+    // The page's language (<html lang="fr">), else ScanMaster's default.
+    let mut metadata = DocumentMetadata { title: title.to_string(), ..Default::default() };
+    if let Some(lang) = page_language(html) {
+        metadata.lang = lang;
     }
+    Document { metadata, pages: vec![Page { number: 1, blocks, ..Default::default() }], ..Default::default() }
+}
+
+/// The `lang` (or `xml:lang`) of the `<html>` element.
+fn page_language(html: &str) -> Option<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"(?is)<html\b[^>]*?\b(?:xml:)?lang\s*=\s*["']([^"']+)["']"#).unwrap());
+    re.captures(html).map(|c| c[1].trim().to_string()).filter(|l| !l.is_empty())
 }
 
 #[cfg(test)]
@@ -1306,6 +1314,13 @@ mod tests {
         let mut back = import_html(&html, "Doc");
         resolve_html_images(&mut back, &|_| None);
         assert_eq!(image_bytes_in_order(&back), image_bytes_in_order(&doc));
+    }
+
+    #[test]
+    fn the_page_language_becomes_the_document_language() {
+        assert_eq!(import_html("<html lang=\"fr\"><body><p>Bonjour</p></body></html>", "x").metadata.lang, "fr");
+        assert_eq!(import_html("<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"de-DE\"><body><p>Hallo</p></body></html>", "x").metadata.lang, "de-DE");
+        assert_eq!(import_html("<p>no html element</p>", "x").metadata.lang, "en");
     }
 
     #[test]

@@ -244,6 +244,7 @@ const ID_INSERT_BOOKMARK_INSERT: usize = 1312;
 const ID_INSERT_BOOKMARK_NEXT: usize = 1313;
 const ID_INSERT_BOOKMARK_PREV: usize = 1314;
 const ID_INSERT_BOOKMARK_MANAGE: usize = 1315;
+const ID_INSERT_FILE: usize = 1316;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -2125,6 +2126,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(insert_menu, ID_INSERT_PAGE_BREAK, "&Page Break");
         append_str(insert_menu, ID_INSERT_IMAGE, "&Image…");
         append_str(insert_menu, ID_INSERT_TABLE, "&Table…");
+        append_str(insert_menu, ID_INSERT_FILE, "Fi&le…");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HYPERLINK, "&Hyperlink…\tCtrl+K");
         append_str(insert_menu, ID_INSERT_SYMBOL, "&Symbol…");
@@ -2432,7 +2434,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("view.template.high_contrast", ID_VIEW_TEMPLATE_HIGH_CONTRAST),
     ("view.template.screen_reader", ID_VIEW_TEMPLATE_SCREEN_READER),
 
-    ("insert.page_break", ID_INSERT_PAGE_BREAK), ("insert.image", ID_INSERT_IMAGE),
+    ("insert.page_break", ID_INSERT_PAGE_BREAK), ("insert.file", ID_INSERT_FILE), ("insert.image", ID_INSERT_IMAGE),
     ("insert.table", ID_INSERT_TABLE), ("insert.datetime", ID_INSERT_DATETIME),
     ("insert.bookmark", ID_INSERT_BOOKMARK_INSERT),
     ("insert.next_bookmark", ID_INSERT_BOOKMARK_NEXT),
@@ -4948,6 +4950,121 @@ fn do_file_save(hwnd: HWND) {
 
 /// File > Export As: writes a copy in any format without changing which
 /// file the tab is saved to or its unsaved-changes state (C# ExportAs).
+/// Insert > File: another document (any format File > Open reads) goes in
+/// at the caret with its formatting, pictures and languages, so files can be
+/// combined into one. Read on a worker thread; inserted on the UI thread.
+fn do_insert_file(hwnd: HWND) {
+    let Some(path) = show_smdx_file_dialog(hwnd, false, None) else { return };
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    // A picture goes in as an image.
+    if ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp"].contains(&ext.as_str()) {
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                with_active_editor(|e| {
+                    e.insert_image_at_caret(&bytes, None, None, None);
+                    e.mark_dirty();
+                });
+                announce_for_screen_reader(format!("Inserted the picture {name}."));
+            }
+            Err(e) => {
+                let _ = show_message_box(hwnd, &format!("{name} could not be read: {e}"), "Insert File");
+            }
+        }
+        return;
+    }
+    if file_format_for(&path) == FileFormat::Zip {
+        let _ = show_message_box(hwnd, "A ZIP file can't be inserted. Open it with File > Open instead.", "Insert File");
+        return;
+    }
+    announce_for_screen_reader(format!("Inserting {name}..."));
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let result = import_document_from_path(&path);
+        *PENDING_INSERT_FILE.lock().unwrap() = Some((result, name));
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_INSERT_FILE_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// Insert > File's document, read on its worker thread: (document or error, file name).
+#[allow(clippy::type_complexity)]
+static PENDING_INSERT_FILE: std::sync::Mutex<Option<(Result<scanmaster_core::Document, String>, String)>> = std::sync::Mutex::new(None);
+const WM_APP_INSERT_FILE_DONE: u32 = 0x80A0;
+
+/// Puts the document Insert > File read into the editor at the caret.
+fn finish_insert_file(hwnd: HWND) {
+    let Some((result, name)) = PENDING_INSERT_FILE.lock().unwrap().take() else { return };
+    let mut doc = match result {
+        Ok(doc) => doc,
+        Err(e) => {
+            let _ = show_message_box(hwnd, &format!("{name} could not be inserted: {e}"), "Insert File");
+            return;
+        }
+    };
+    // Its footnotes and endnotes, after its text (only their markers are in it).
+    if !doc.notes.is_empty() {
+        let mut blocks = vec![scanmaster_core::Block {
+            block_kind: scanmaster_core::BlockType::Heading,
+            level: 2,
+            style: "Heading 2".to_string(),
+            alignment: "left".to_string(),
+            runs: vec![scanmaster_core::Run { text: "Notes".to_string(), ..Default::default() }],
+            ..Default::default()
+        }];
+        for (n, note) in doc.notes.iter().enumerate() {
+            let mut runs = vec![scanmaster_core::Run { text: format!("{}. ", n + 1), ..Default::default() }];
+            runs.extend(note.runs.iter().cloned());
+            blocks.push(scanmaster_core::Block { block_kind: scanmaster_core::BlockType::Paragraph, style: "Normal".to_string(), alignment: "left".to_string(), runs, ..Default::default() });
+        }
+        if let Some(last) = doc.pages.last_mut() {
+            last.blocks.extend(blocks);
+        }
+    }
+    // A file in another language than this document: its paragraphs say so
+    // (in its own file that was the document language, so they had no mark).
+    let here = with_active_tab(|t| t.document.as_ref().map(|d| d.metadata.lang.clone())).flatten().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "en".to_string());
+    let theirs = doc.metadata.lang.trim().to_string();
+    let primary = |t: &str| t.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+    if !theirs.is_empty() && primary(&theirs) != primary(&here) {
+        fn mark(blocks: &mut [scanmaster_core::Block], lang: &str) {
+            for b in blocks {
+                if b.lang.as_deref().is_none_or(|l| l.trim().is_empty()) {
+                    b.lang = Some(lang.to_string());
+                }
+                if let Some(rows) = &mut b.table_rows {
+                    for cell in rows.iter_mut().flatten() {
+                        mark(cell, lang);
+                    }
+                }
+            }
+        }
+        for page in &mut doc.pages {
+            mark(&mut page.blocks, &theirs);
+        }
+    }
+    let paragraphs: usize = doc.pages.iter().map(|p| p.blocks.len()).sum();
+    if paragraphs == 0 {
+        let _ = show_message_box(hwnd, &format!("{name} has no text to insert (a scanned PDF needs File > Open, which can read it with OCR)."), "Insert File");
+        return;
+    }
+    let inserted = with_active_editor(|e| {
+        let ok = e.insert_document_at_caret(&doc.pages, Some(&doc.image_data));
+        if ok {
+            e.mark_dirty();
+        }
+        ok
+    })
+    .unwrap_or(false);
+    if inserted {
+        announce_for_screen_reader(format!("Inserted {name}: {paragraphs} paragraph(s)."));
+        update_status_bar();
+    } else {
+        let _ = show_message_box(hwnd, "This editor can't insert a file.", "Insert File");
+    }
+}
+
 fn do_file_export_as(hwnd: HWND) {
     let initial = with_active_tab(|t| t.file_path.clone()).flatten().map(|p| p.with_extension("docx"));
     let Some(path) = show_smdx_file_dialog(hwnd, true, initial.as_deref()) else { return };
@@ -7826,6 +7943,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_VIEW_CYCLE_PANE_NEXT => cycle_pane(hwnd, true),
         ID_VIEW_CYCLE_PANE_PREV => cycle_pane(hwnd, false),
 
+        ID_INSERT_FILE => do_insert_file(hwnd),
         ID_INSERT_PAGE_BREAK => {
             with_active_editor(|editor| editor.insert_page_break_at_caret());
         }
@@ -9594,6 +9712,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         );
                     }
                 }
+                LRESULT(0)
+            }
+            WM_APP_INSERT_FILE_DONE => {
+                finish_insert_file(hwnd);
                 LRESULT(0)
             }
             WM_APP_EXPORT_DONE => {

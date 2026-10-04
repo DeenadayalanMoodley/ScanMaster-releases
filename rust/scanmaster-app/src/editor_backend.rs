@@ -180,6 +180,9 @@ impl EditorBackend for QtEditorRef {
     // Was missing, so Format > Language did nothing on the Qt editor.
     fn set_selection_language(&self, lcid: i32) { self.0.set_selection_language(lcid) }
     fn insert_html_after_paragraph(&self, html: &str) -> bool { self.0.insert_html_after_paragraph(html) }
+    fn insert_document_at_caret(&self, pages: &[scanmaster_core::Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) -> bool {
+        self.0.insert_document_at_caret(pages, image_data)
+    }
     fn set_paragraph_style_name(&self, name: &str) { self.0.set_paragraph_style_name(name) }
     fn set_list_type(&self, list_type: i32) { self.0.set_list_type(list_type) }
     fn set_left_indent_twips(&self, twips: i32) { self.0.set_left_indent_twips(twips) }
@@ -897,6 +900,12 @@ pub trait EditorBackend {
     /// Inserts formatted HTML (headings, lists, tables) as new paragraphs
     /// after the paragraph holding the caret - e.g. an image's long
     /// description. Returns false if the editor can't (RichEdit).
+    /// Inserts another document's pages at the caret (Insert > File), with
+    /// their formatting and images; false when the editor can't.
+    fn insert_document_at_caret(&self, _pages: &[scanmaster_core::Page], _image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) -> bool {
+        false
+    }
+
     fn insert_html_after_paragraph(&self, _html: &str) -> bool {
         false
     }
@@ -1433,6 +1442,20 @@ impl EditorBackend for QtEditor {
     }
     fn set_image_alt_text_at(&self, position: i32, alt_text: &str) -> bool {
         self.inner.set_image_alt_text_at(position, alt_text)
+    }
+    fn insert_document_at_caret(&self, pages: &[scanmaster_core::Page], image_data: Option<&std::collections::HashMap<String, Vec<u8>>>) -> bool {
+        let (chunks, images) = build_html_chunks(pages, image_data, usize::MAX);
+        let imgs: Vec<scanmaster_qt_host::LoadImage<'_>> = images
+            .iter()
+            .map(|(block, bytes)| scanmaster_qt_host::LoadImage {
+                bytes,
+                alt: block.image_alt.as_deref(),
+                width: block.image_width.unwrap_or(0),
+                height: block.image_height.unwrap_or(0),
+            })
+            .collect();
+        self.inner.insert_html_document_at_caret(&chunks.concat(), &imgs);
+        true
     }
     fn insert_html_after_paragraph(&self, html: &str) -> bool {
         self.inner.insert_html_after_block(html);

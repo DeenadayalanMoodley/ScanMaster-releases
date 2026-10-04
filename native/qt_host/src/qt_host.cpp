@@ -727,6 +727,89 @@ void SmqhEditor::insertHtmlAfterBlock(const wchar_t* html)
     m_edit->setTextCursor(c);
 }
 
+void SmqhEditor::insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image_t* images, int image_count)
+{
+    if (!m_edit) return;
+    QTextDocument* doc = m_edit->document();
+    // Build the inserted document apart, as loadHtmlDocument does: its HTML
+    // (headings, lists, tables, styles, languages) with the images put in for
+    // the placeholder characters. A sacrificial "x" paragraph first keeps the
+    // first real paragraph's format when the fragment is inserted (Qt merges
+    // a fragment's first block into the block it's inserted at).
+    QString source = QString::fromWCharArray(html ? html : L"");
+    const int body = source.indexOf(QStringLiteral("<body"), 0, Qt::CaseInsensitive);
+    const int bodyEnd = body >= 0 ? source.indexOf(QLatin1Char('>'), body) : -1;
+    if (bodyEnd >= 0) source.insert(bodyEnd + 1, QStringLiteral("<p>x</p>"));
+    else source.prepend(QStringLiteral("<p>x</p>"));
+    QTextDocument part;
+    part.setDefaultFont(doc->defaultFont());
+    part.setHtml(source);
+    applyStyleTable(&part, readStyleTable(source));
+    if (images && image_count > 0) {
+        static int s_next_insert_id = 1;
+        const QString marker(QChar(0xFFFC));
+        QTextCursor found = part.find(marker, 0);
+        int idx = 0;
+        while (!found.isNull() && idx < image_count) {
+            const smqh_image_t& im = images[idx++];
+            QByteArray blob;
+            bool ok = false;
+            if (im.bytes && im.byte_count > 0) {
+                blob = QByteArray(reinterpret_cast<const char*>(im.bytes), im.byte_count);
+                QBuffer probe(&blob);
+                probe.open(QIODevice::ReadOnly);
+                ok = QImageReader(&probe).canRead();
+            }
+            if (!ok) {
+                found.removeSelectedText();
+            } else {
+                // The resource goes into the editor's document: the fragment
+                // only carries the image's name.
+                const QUrl url(QStringLiteral("smqh://image/I%1").arg(s_next_insert_id++));
+                doc->addResource(QTextDocument::ImageResource, url, QVariant::fromValue(blob));
+                part.addResource(QTextDocument::ImageResource, url, QVariant::fromValue(blob));
+                QTextImageFormat fmt;
+                fmt.setName(url.toString());
+                if (im.width > 0)  fmt.setWidth(im.width);
+                if (im.height > 0) fmt.setHeight(im.height);
+                if (im.alt_utf16) {
+                    const QString alt = QString::fromWCharArray(im.alt_utf16);
+                    if (!alt.isEmpty()) fmt.setProperty(QTextFormat::ImageAltText, alt);
+                }
+                found.insertImage(fmt);
+            }
+            found = part.find(marker, found.position());
+        }
+    }
+
+    QTextCursor c = m_edit->textCursor();
+    c.beginEditBlock();
+    if (c.hasSelection()) c.removeSelectedText();
+    // The file goes in as its own paragraphs at the caret: a paragraph the
+    // caret is in the middle of is split around it; in an empty paragraph it
+    // takes that paragraph's place.
+    if (c.block().length() > 1) {
+        if (!c.atBlockStart()) c.insertBlock();      // split; caret at the tail's start
+        c.insertBlock();                             // an empty paragraph before the tail
+        c.movePosition(QTextCursor::PreviousBlock);
+    }
+    const int ePos = c.position();
+    c.insertFragment(QTextDocumentFragment(&part));
+    const int endPos = c.position();
+    int removed = 0;
+    if (doc->characterAt(ePos) == QLatin1Char('x')) {
+        QTextCursor d(doc);
+        d.setPosition(ePos);
+        d.setPosition(ePos + 2 <= doc->characterCount() ? ePos + 2 : ePos + 1, QTextCursor::KeepAnchor); // the 'x' and its paragraph break
+        removed = d.selectionEnd() - d.selectionStart();
+        d.removeSelectedText();
+    }
+    c.endEditBlock();
+    // The caret ends after the inserted text.
+    c.setPosition(qBound(0, endPos - removed, doc->characterCount() - 1));
+    m_edit->setTextCursor(c);
+}
+
 void SmqhEditor::replaceRange(int start, int end, const wchar_t* text)
 {
     if (!m_edit) return;

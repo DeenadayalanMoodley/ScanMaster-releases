@@ -64,6 +64,7 @@ public:
     int getTextRange(int start, int end, wchar_t* buffer, int capacity) const;
     void insertAtCaret(const wchar_t* text);
     void insertHtmlAfterBlock(const wchar_t* html);
+    void insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image_t* images, int image_count);
     void replaceRange(int start, int end, const wchar_t* text);
 
     void setBold(bool on);

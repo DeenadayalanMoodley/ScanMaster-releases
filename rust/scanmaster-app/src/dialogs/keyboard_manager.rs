@@ -92,6 +92,7 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("view.read_status_bar", "", "Read status bar", "View"),
     // Insert
     ("insert.page_break", "Ctrl+Return", "Insert page break", "Insert"),
+    ("insert.file", "", "Insert file", "Insert"),
     ("insert.image", "", "Insert image", "Insert"),
     ("insert.table", "", "Insert table", "Insert"),
     ("insert.datetime", "Alt+Shift+D", "Insert date/time", "Insert"),

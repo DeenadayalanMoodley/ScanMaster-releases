@@ -555,6 +555,12 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_install_uia_filter(
     return SMQH_OK;
 }
 
+SMQH_API void SMQH_CALL smqh_editor_insert_html_document_at_caret(
+    smqh_editor_t* editor, const wchar_t* html, const smqh_image_t* images, int32_t image_count)
+{
+    if (editor) reinterpret_cast<SmqhEditor*>(editor)->insertHtmlDocumentAtCaret(html, images, image_count);
+}
+
 SMQH_API void SMQH_CALL smqh_editor_get_context_menu_point(
     smqh_editor_t* editor, int32_t* out_x, int32_t* out_y)
 {

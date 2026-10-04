@@ -192,6 +192,12 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_load_html_document(
     smqh_editor_t* editor, const wchar_t* html,
     const smqh_image_t* images, int32_t image_count);
 
+// Inserts a whole document at the caret (Insert > File): `html` and
+// `images` as for smqh_editor_load_html_document. The caret's paragraph is
+// split around it; one undo step; the caret ends after the inserted text.
+SMQH_API void SMQH_CALL smqh_editor_insert_html_document_at_caret(
+    smqh_editor_t* editor, const wchar_t* html, const smqh_image_t* images, int32_t image_count);
+
 // Background variant of the above: a worker thread builds the document from
 // `chunks` (each a complete HTML document; appended in order) while the UI thread
 // stays free. Poll with load_html_poll (0 none, 1 running, 2 done, 3 failed or

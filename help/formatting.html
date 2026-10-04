@@ -102,6 +102,23 @@ paragraph: a single foreign word inside an English sentence is left as it is.</p
 formats that can hold languages — and read back when such a file (other than a PDF) is opened. Plain
 text and Markdown have no way to store them.</p>
 
+<h2>Insert a file (combine documents)</h2>
+<p><strong>Insert &rsaquo; File…</strong> puts another document into the one you're working on, at the
+cursor — the way to combine several files into one. Choose any file File &rsaquo; Open can read (Word,
+EPUB, HTML, RTF, text, Markdown, ScanMaster, PDF text, …).</p>
+<ul>
+  <li>The file goes in as its own paragraphs: if the cursor is in the middle of a paragraph, that
+      paragraph is split around it.</li>
+  <li>Its headings, lists, tables, styles, pictures (with their alt text) and language marks come with
+      it. If it is in another language than your document, its paragraphs are marked with that language.
+      Its footnotes and endnotes are added after its text under "Notes".</li>
+  <li>A picture file is inserted as a picture.</li>
+  <li>The cursor ends after the inserted text, ready for the next file. <strong>Edit &rsaquo; Undo</strong>
+      removes the whole insertion in one step.</li>
+  <li>A scanned PDF has no text to insert: open it with File &rsaquo; Open (which can read it with OCR),
+      then copy what you need.</li>
+</ul>
+
 <h2>Symbols, equations, and objects</h2>
 <ul>
   <li><strong>Insert &rsaquo; Symbol…</strong> — insert a special character (such as &plusmn; or &copy;)
