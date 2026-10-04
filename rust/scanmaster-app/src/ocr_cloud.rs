@@ -91,6 +91,22 @@ fn report_status(text: &str) {
     });
 }
 
+/// Waits, if needed, so this provider gets no more than the share of its
+/// per-minute limit chosen in Preferences (see `provider_rate`), then
+/// counts `units` (pages or requests) as sent.
+pub(crate) fn pace(id: &str, units: u32) -> Result<(), String> {
+    let wait = crate::provider_rate::wait_needed(id, units);
+    if !wait.is_zero() {
+        report_status(&format!(
+            "Keeping to the speed set in Preferences: waiting {} seconds before sending more…",
+            wait.as_secs().max(1)
+        ));
+        wait_or_cancel(wait)?;
+    }
+    crate::provider_rate::record(id, units);
+    Ok(())
+}
+
 /// Sleeps for `wait`, waking early (with an error) if the import is cancelled.
 fn wait_or_cancel(wait: std::time::Duration) -> Result<(), String> {
     let end = std::time::Instant::now() + wait;
@@ -411,6 +427,7 @@ fn send_with_retry_policy(
             attempt += 1;
             continue;
         }
+        crate::provider_rate::learn_from_headers(crate::provider_rate::MISTRAL_OCR, response.headers());
         let remaining = ocr_pages_remaining(&response);
         let body = read_body(&mut response);
         return Ok((status, body, remaining));
@@ -429,6 +446,7 @@ pub fn mistral_ocr(image_bytes: &[u8], api_key: &str, model: &str) -> Result<Ocr
     if api_key.is_empty() {
         return Err("Mistral OCR: no API key set (Preferences > Cloud OCR).".to_string());
     }
+    pace(crate::provider_rate::MISTRAL_OCR, 1)?;
     let model = normalize_mistral_ocr_model(model);
     let body = serde_json::json!({
         "model": model,
@@ -467,6 +485,7 @@ pub fn mathpix_ocr(image_bytes: &[u8], app_id: &str, app_key: &str) -> Result<Oc
     if app_id.is_empty() || app_key.is_empty() {
         return Err("Mathpix: app ID/key not set (Preferences > Cloud OCR).".to_string());
     }
+    pace(crate::provider_rate::MATHPIX, 1)?;
     let body = serde_json::json!({ "src": image_data_url(image_bytes), "formats": ["text"] }).to_string();
     let (status, resp_body) = send_with_retry(|| {
         agent(60)
@@ -502,6 +521,7 @@ pub fn datalab_ocr(image_bytes: &[u8], api_key: &str) -> Result<OcrResult, Strin
         return Err("Datalab: no API key set (Preferences > Cloud OCR).".to_string());
     }
 
+    pace(crate::provider_rate::DATALAB, 1)?;
     let boundary = "----ScanMasterBoundary3f7c9a1e5b0d";
     let mut body = Vec::with_capacity(image_bytes.len() + 512);
     body.extend_from_slice(
@@ -596,6 +616,13 @@ const MISTRAL_MAX_PART_BYTES: usize = 40_000_000;
 /// parts when the reported budget is too low.
 const MISTRAL_MAX_PART_PAGES: u32 = 100;
 
+/// Pages per Mistral part: [`MISTRAL_MAX_PART_PAGES`], or fewer when the
+/// speed chosen in Preferences allows fewer pages a minute.
+fn mistral_part_pages() -> u32 {
+    let allowance = crate::provider_rate::get(crate::provider_rate::MISTRAL_OCR).allowance();
+    allowance.map_or(MISTRAL_MAX_PART_PAGES, |a| a.min(MISTRAL_MAX_PART_PAGES))
+}
+
 /// Whole-document Mistral OCR. The PDF is split into parts under Mistral's
 /// size/page limits (`scanmaster_core::pdf::split_pdf_by_size`); each part
 /// is uploaded through the Files API (`POST /v1/files`, purpose `ocr` - raw
@@ -618,7 +645,7 @@ fn mistral_ocr_document(
     // whole - Mistral may read it fine, and a real size error from Mistral
     // is more useful than a local parse error.
     let parts: Vec<(u32, u32, Vec<u8>)> =
-        match scanmaster_core::pdf::split_pdf_by_size(pdf_bytes, MISTRAL_MAX_PART_BYTES, MISTRAL_MAX_PART_PAGES) {
+        match scanmaster_core::pdf::split_pdf_by_size(pdf_bytes, MISTRAL_MAX_PART_BYTES, mistral_part_pages()) {
             Ok(chunks) => chunks.into_iter().map(|c| (c.first_page, c.page_count, c.bytes)).collect(),
             Err(e) => {
                 scanmaster_core::logging::log_warn("CloudOcr", &format!("Couldn't split PDF for Mistral ({e}); sending it whole"));
@@ -649,6 +676,7 @@ fn mistral_ocr_document(
         if cancelled() {
             return Err(CANCELLED.to_string());
         }
+        pace(crate::provider_rate::MISTRAL_OCR, (*page_count).max(1))?;
         match mistral_ocr_uploaded(part, api_key, &model) {
             Ok((part_pages, remaining)) => {
                 budget = remaining;
@@ -826,6 +854,7 @@ fn mathpix_ocr_document(pdf_bytes: &[u8], app_id: &str, app_key: &str) -> Result
         return Err("Mathpix: app ID/key not set (Preferences > Cloud OCR).".to_string());
     }
 
+    pace(crate::provider_rate::MATHPIX, 1)?;
     let boundary = "----ScanMasterBoundary9a1c4e7f2d63";
     let mut body = Vec::with_capacity(pdf_bytes.len() + 512);
     body.extend_from_slice(
@@ -981,6 +1010,7 @@ fn datalab_ocr_document(pdf_bytes: &[u8], api_key: &str) -> Result<Vec<String>, 
         return Err("Datalab: no API key set (Preferences > Cloud OCR).".to_string());
     }
 
+    pace(crate::provider_rate::DATALAB, 1)?;
     let boundary = "----ScanMasterBoundary6c2e8a4f19b7";
     let mut body = Vec::with_capacity(pdf_bytes.len() + 512);
     body.extend_from_slice(

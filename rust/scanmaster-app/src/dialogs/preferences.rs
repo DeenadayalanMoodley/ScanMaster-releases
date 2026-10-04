@@ -72,6 +72,9 @@ pub(crate) const PREF_ID_DATALAB_KEY: i32 = 4464;
 pub(crate) const PREF_ID_MISTRAL_MODEL: i32 = 4465;
 pub(crate) const PREF_ID_MISTRAL_REFRESH: i32 = 4466;
 
+/// Advanced page: shows or hides the debug console (see `debug_console`).
+const PREF_ID_DEBUG_CONSOLE: i32 = 4987;
+
 // Scanning page (4470 block)
 pub(crate) const PREF_ID_SCAN_DRIVER: i32 = 4471;
 pub(crate) const PREF_ID_SCAN_OPERATION: i32 = 4472;
@@ -218,7 +221,8 @@ const PAGE_IDS: &[&[i32]] = &[
     // OCR
     &[4715, 4716, PREF_ID_OCR_ENGINE_COMBO, 4717, PREF_ID_OCR_LANG_COMBO, PREF_ID_MANAGE_LANGUAGE_PACKS],
     // Cloud OCR
-    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY, 4890, PREF_ID_MISTRAL_MODEL, PREF_ID_MISTRAL_REFRESH],
+    &[4718, 4719, PREF_ID_MISTRAL_KEY, 4720, PREF_ID_MATHPIX_APP_ID, 4721, PREF_ID_MATHPIX_APP_KEY, 4722, PREF_ID_DATALAB_KEY, 4890, PREF_ID_MISTRAL_MODEL, PREF_ID_MISTRAL_REFRESH,
+      4974, 4975, 4976, 4977, 4978, 4979, 4980, 4981, 4982, 4983, 4984, 4985, 4986],
     // Scanning
     &[4723, 4724, PREF_ID_SCAN_DRIVER, 4725, PREF_ID_SCAN_OPERATION, 4726, PREF_ID_SCAN_DPI, 4727, PREF_ID_SCAN_COLOR,
       4728, PREF_ID_SCAN_MODE, 4729, PREF_ID_SCAN_INSERT, 4730, PREF_ID_SCAN_DEST, 4731, PREF_ID_SCAN_OCR_ENGINE,
@@ -242,9 +246,10 @@ const PAGE_IDS: &[&[i32]] = &[
     // AI
     &[4747, PREF_ID_AI_ENABLED, 4748, PREF_ID_AI_PROVIDER, 4749, PREF_ID_AI_API_KEY, 4750, PREF_ID_AI_MODEL,
       PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
-      4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT],
+      4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
+      4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002],
     // Advanced
-    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL],
+    &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
 ];
 
 const CATEGORIES: &[&str] = &[
@@ -434,7 +439,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "Categories:", 0, 12, 8, 160, 18, 4300);
     framework::control(hwnd, instance, &listbox_class, "",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0001 | 0x0080 | windows::Win32::UI::WindowsAndMessaging::WS_BORDER.0 | 0x200000,
-        12, 28, 160, 484, PREF_ID_CATEGORY_LIST);
+        12, 28, 160, 614, PREF_ID_CATEGORY_LIST);
     populate_categories(hwnd);
 
     // ── General page ──
@@ -520,6 +525,7 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     let mistral_model = framework::control(hwnd, instance, &combobox_class, "", editable_combo_style, x+130, y+148, 200, 200, PREF_ID_MISTRAL_MODEL);
     populate_combo(mistral_model, crate::ocr_cloud::MISTRAL_OCR_MODEL_PRESETS);
     framework::control(hwnd, instance, &button_class, "Re&fresh", framework::PUSHBUTTON_STYLE, x+336, y+148, 70, 22, PREF_ID_MISTRAL_REFRESH);
+    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::CloudOcr, x, y+186);
 
     // ── Scanning page ──
     let y = 24i32;
@@ -650,7 +656,10 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     populate_combo(prompt_kind, &ai_prompts().map(|p| p.0));
     framework::control(hwnd, instance, &button_class, "Reset to defa&ult", framework::PUSHBUTTON_STYLE, x+260, y+258, 110, 22, PREF_ID_AI_PROMPT_RESET);
     framework::control(hwnd, instance, &static_class, "Prompt te&xt:", 0, x, y+288, 200, 18, 4913);
-    framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+308, 440, 110, PREF_ID_AI_PROMPT_TEXT);
+    let prompt_text = framework::control(hwnd, instance, &edit_class, "", framework::MULTILINE_STYLE | 0x1000 /* ES_WANTRETURN */, x, y+308, 470, 66, PREF_ID_AI_PROMPT_TEXT);
+    // Tab leaves the box (it was trapped); Enter still starts a new line.
+    framework::release_tab_keep_enter(prompt_text);
+    super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::Ai, x, y+384);
 
     // ── Advanced page ──
     let y = 24i32;
@@ -662,10 +671,11 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &static_class, "&Log level:", 0, x, y+120, 60, 18, 4754);
     let log_lvl = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+70, y+118, 150, 200, PREF_ID_LOG_LEVEL);
     populate_combo(log_lvl, &["None", "Info", "Debug", "Verbose (I/O)"]);
+    framework::control(hwnd, instance, &button_class, "Show the &debug output window", framework::CHECKBOX_STYLE, x, y+152, 240, 20, PREF_ID_DEBUG_CONSOLE);
 
     // OK + Cancel
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 510, 540, 100, 24, PREF_ID_OK_BTN);
-    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 618, 540, 90, 24, PREF_ID_CLOSE_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 540, 652, 90, 24, PREF_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 638, 652, 90, 24, PREF_ID_CLOSE_BTN);
 }
 
 fn populate_categories(hwnd: HWND) {
@@ -897,6 +907,11 @@ fn load_all_settings(hwnd: HWND) {
     set_check(hwnd, PREF_ID_BACKUP_ON_SAVE, db.get_setting_bool("prefs.backup_on_save", false));
     set_check(hwnd, PREF_ID_CONFIRM_OVERWRITE, db.get_setting_bool("prefs.confirm_overwrite", true));
     set_combo_sel(hwnd, PREF_ID_LOG_LEVEL, match db.get_setting("prefs.log_level").as_deref() { Some("debug") => 2, Some("verbose") | Some("io") => 3, Some("info") => 1, _ => 0 });
+    set_check(hwnd, PREF_ID_DEBUG_CONSOLE, db.get_setting_bool(crate::debug_console::SETTING, false));
+    // Account and limits (Cloud OCR and AI pages)
+    let ai_key = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
+    super::provider_account_section::load(hwnd, &ai_key);
+    super::provider_account_section::refresh_price(hwnd, &ai_key, &get_text(hwnd, PREF_ID_AI_MODEL));
 }
 
 fn save_all_settings(hwnd: HWND) {
@@ -1020,11 +1035,15 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting_bool("prefs.confirm_overwrite", get_check(hwnd, PREF_ID_CONFIRM_OVERWRITE));
     let lvl = get_combo_sel(hwnd, PREF_ID_LOG_LEVEL);
     let _ = db.set_setting("prefs.log_level", match lvl { 2 => "debug", 3 => "verbose", 1 => "info", _ => "none" });
+    let show_console = get_check(hwnd, PREF_ID_DEBUG_CONSOLE);
+    let _ = db.set_setting_bool(crate::debug_console::SETTING, show_console);
+    crate::debug_console::apply(show_console);
 
     // Push the just-saved live-editor-affecting preferences into the real
     // editor immediately, matching how `dialogs::autocorrect` already
     // does this for its own settings - without this, a saved preference
     // only takes effect on next app restart.
+    super::provider_account_section::save(hwnd, &db);
     crate::reload_live_spell_check();
     crate::reload_autocorrect_settings();
     crate::reload_autosave_settings();
@@ -1046,6 +1065,10 @@ unsafe extern "system" fn preferences_wndproc(
             if super::effect_presets_page::on_command(hwnd, id, code) {
                 return LRESULT(0);
             }
+            let ai_key = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
+            if super::provider_account_section::on_command(hwnd, id, code, &ai_key, &account_credentials) {
+                return LRESULT(0);
+            }
             match id {
                 PREF_ID_CLOSE_BTN => framework::hide_dialog(hwnd),
                 PREF_ID_OK_BTN => { save_all_settings(hwnd); framework::hide_dialog(hwnd); }
@@ -1057,6 +1080,11 @@ unsafe extern "system" fn preferences_wndproc(
                     super::language_packs::show_language_packs_dialog(hwnd);
                 }
                 PREF_ID_AI_PROVIDER if code == 1 /* CBN_SELCHANGE */ => on_ai_provider_changed(hwnd),
+                // The model's price follows the model chosen or typed.
+                PREF_ID_AI_MODEL if code == 1 /* CBN_SELCHANGE */ || code == 4 /* CBN_KILLFOCUS */ => {
+                    let model = if code == 1 { get_combo_text(hwnd, PREF_ID_AI_MODEL) } else { get_text(hwnd, PREF_ID_AI_MODEL) };
+                    super::provider_account_section::refresh_price(hwnd, &ai_key, &model);
+                }
                 PREF_ID_AI_PROMPT_KIND if code == 1 /* CBN_SELCHANGE */ => {
                     stash_shown_prompt(hwnd);
                     show_prompt(hwnd, get_combo_sel(hwnd, PREF_ID_AI_PROMPT_KIND));
@@ -1140,6 +1168,20 @@ unsafe extern "system" fn preferences_wndproc(
                 }
                 _ => {}
             }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_HSCROLL => {
+            if lparam.0 != 0 {
+                super::provider_account_section::on_scroll(hwnd, HWND(lparam.0 as *mut _));
+            }
+            LRESULT(0)
+        }
+        super::provider_account_section::WM_MODEL_PRICE => {
+            super::provider_account_section::on_price(hwnd, &AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone()));
+            LRESULT(0)
+        }
+        super::provider_account_section::WM_ACCOUNT_CHECKED => {
+            super::provider_account_section::on_checked(hwnd, &AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone()));
             LRESULT(0)
         }
         PREF_WM_MISTRAL_MODELS_LOADED => {
@@ -1233,7 +1275,9 @@ fn on_ai_provider_changed(hwnd: HWND) {
     let new_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
     let new_saved_key = db.get_setting(&format!("prefs.ai_api_key_{new_key}")).unwrap_or_default();
     set_text(hwnd, PREF_ID_AI_API_KEY, &new_saved_key);
-    AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = new_key);
+    AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = new_key.clone());
+    super::provider_account_section::show(hwnd, super::provider_account_section::Section::Ai, &new_key);
+    super::provider_account_section::refresh_price(hwnd, &new_key, &get_text(hwnd, PREF_ID_AI_MODEL));
 
     // Real UX correctness matching the C# dialog's own
     // `OnAiProviderChanged`: a fetched model LIST is provider-specific
@@ -1247,6 +1291,25 @@ fn on_ai_provider_changed(hwnd: HWND) {
         if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_MODEL) {
             let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
         }
+    }
+}
+
+/// The credentials an account check uses: what's typed on the page now.
+fn account_credentials(hwnd: HWND, section: super::provider_account_section::Section, id: &str) -> crate::provider_account::Credentials {
+    use crate::provider_account::Credentials;
+    use crate::provider_rate::{DATALAB, MATHPIX};
+    match section {
+        super::provider_account_section::Section::CloudOcr => match id {
+            MATHPIX => Credentials { key: get_text(hwnd, PREF_ID_MATHPIX_APP_KEY), app_id: get_text(hwnd, PREF_ID_MATHPIX_APP_ID), ..Default::default() },
+            DATALAB => Credentials { key: get_text(hwnd, PREF_ID_DATALAB_KEY), ..Default::default() },
+            _ => Credentials { key: get_text(hwnd, PREF_ID_MISTRAL_KEY), model: get_text(hwnd, PREF_ID_MISTRAL_MODEL), ..Default::default() },
+        },
+        super::provider_account_section::Section::Ai => Credentials {
+            key: get_text(hwnd, PREF_ID_AI_API_KEY),
+            model: get_text(hwnd, PREF_ID_AI_MODEL),
+            ollama_host: get_text(hwnd, PREF_ID_AI_OLLAMA_HOST),
+            ..Default::default()
+        },
     }
 }
 

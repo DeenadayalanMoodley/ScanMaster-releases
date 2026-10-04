@@ -553,6 +553,18 @@ pub(crate) fn disable_tab_capture(hwnd: HWND) {
     }
 }
 
+/// Like [`disable_tab_capture`], for an editable multiline box where Enter
+/// starts a new line: Tab and Shift+Tab move to the next and previous
+/// controls, every other key (Enter included) stays with the box.
+pub(crate) fn release_tab_keep_enter(hwnd: HWND) {
+    KEEP_ENTER.with(|k| k.borrow_mut().insert(hwnd.0 as isize));
+    disable_tab_capture(hwnd);
+}
+
+std::thread_local! {
+    static KEEP_ENTER: std::cell::RefCell<std::collections::HashSet<isize>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
 extern "system" fn tab_capture_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -566,6 +578,14 @@ extern "system" fn tab_capture_subclass_proc(
     let previous_proc: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(previous) };
     if msg == WM_GETDLGCODE {
         let result = unsafe { CallWindowProcW(previous_proc, hwnd, msg, wparam, lparam) };
+        // A box that keeps Enter for new lines gives up only Tab: lparam is
+        // the key message being asked about (null when not asking about one).
+        if KEEP_ENTER.with(|k| k.borrow().contains(&(hwnd.0 as isize))) {
+            let key = lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::MSG;
+            let is_tab = !key.is_null()
+                && unsafe { (*key).message == windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN && (*key).wParam.0 == 0x09 };
+            return windows::Win32::Foundation::LRESULT(if is_tab { result.0 & !0x0006 } else { result.0 & !0x0002 });
+        }
         // DLGC_WANTTAB = 0x0002, DLGC_WANTALLKEYS = 0x0004.
         return windows::Win32::Foundation::LRESULT(result.0 & !0x0006);
     }

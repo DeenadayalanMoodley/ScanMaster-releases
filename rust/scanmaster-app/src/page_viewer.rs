@@ -87,8 +87,9 @@ pub(crate) fn create(parent: HWND, instance: windows::Win32::Foundation::HINSTAN
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
+        // CONTROLPARENT: Tab moves between the bar's buttons.
         let hwnd = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            WS_EX_CLIENTEDGE | windows::Win32::UI::WindowsAndMessaging::WS_EX_CONTROLPARENT,
             PCWSTR(class.as_ptr()),
             PCWSTR(framework::to_wide("Page image").as_ptr()),
             WS_CHILD | WS_CLIPCHILDREN,
@@ -113,6 +114,21 @@ pub(crate) fn create(parent: HWND, instance: windows::Win32::Foundation::HINSTAN
         framework::control(hwnd, instance, &static_class, "", 0, x + 98, 9, 160, 18, ID_PAGE_LABEL);
         framework::apply_dialog_font(hwnd);
         hwnd
+    }
+}
+
+/// Puts keyboard focus on the bar (F6): its first enabled button.
+pub(crate) fn focus(viewer: HWND) {
+    let Some(ids) = IDS.with(Cell::get) else { return };
+    for (_, id, _) in buttons(&ids) {
+        if let Ok(button) = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(viewer), id as i32) } {
+            if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(button).as_bool() } {
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(button));
+                }
+                return;
+            }
+        }
     }
 }
 

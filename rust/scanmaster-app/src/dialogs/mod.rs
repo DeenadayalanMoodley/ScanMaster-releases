@@ -53,6 +53,7 @@ pub mod page_reorder;
 pub mod page_setup;
 pub mod plugin_manager;
 pub mod preferences;
+pub mod provider_account_section;
 pub mod print_preview;
 pub mod release_notes;
 pub mod sapi_slider;

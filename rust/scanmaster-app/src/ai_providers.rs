@@ -119,7 +119,9 @@ impl OpenAiCompatible {
         if !key.is_empty() {
             request = request.header("Authorization", format!("Bearer {key}"));
         }
+        crate::ocr_cloud::pace(self.key, 1)?;
         let mut response = request.send(json).map_err(|e| format!("{} chat request failed: {e}", self.display_name))?;
+        crate::provider_rate::learn_from_headers(self.key, response.headers());
         let status = response.status().as_u16();
         let body = read_body(&mut response);
         if !(200..300).contains(&status) {
@@ -209,6 +211,7 @@ const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 impl AnthropicProvider {
     fn post_messages(&self, json: String, cfg: &AiProviderConfig) -> Result<String, String> {
+        crate::ocr_cloud::pace(provider_keys::ANTHROPIC, 1)?;
         let mut response = agent()
             .post(ANTHROPIC_CHAT_URL)
             .header("Content-Type", "application/json")
@@ -217,6 +220,7 @@ impl AnthropicProvider {
             .header("User-Agent", USER_AGENT)
             .send(json)
             .map_err(|e| format!("Anthropic chat request failed: {e}"))?;
+        crate::provider_rate::learn_from_headers(provider_keys::ANTHROPIC, response.headers());
         let status = response.status().as_u16();
         let body = read_body(&mut response);
         if !(200..300).contains(&status) {
@@ -288,6 +292,7 @@ impl GeminiProvider {
     fn post(&self, json: String, cfg: &AiProviderConfig) -> Result<String, String> {
         let key = cfg.api_key.as_deref().unwrap_or("");
         let url = format!("{GEMINI_BASE}/models/{}:generateContent?key={}", urlencode(&cfg.model), urlencode(key));
+        crate::ocr_cloud::pace(provider_keys::GEMINI, 1)?;
         let mut response = agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT).send(json).map_err(|e| format!("Gemini chat request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);
@@ -475,6 +480,7 @@ impl OllamaCloudProvider {
         if !key.is_empty() {
             request = request.header("Authorization", format!("Bearer {key}"));
         }
+        crate::ocr_cloud::pace(provider_keys::OLLAMA_CLOUD, 1)?;
         let mut response = request.send(json).map_err(|e| format!("Ollama Cloud chat request failed: {e}"))?;
         let status = response.status().as_u16();
         let body = read_body(&mut response);

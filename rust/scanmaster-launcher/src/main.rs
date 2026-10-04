@@ -7,6 +7,10 @@
 //! the C# comment describes doesn't apply here; `current_exe()` already
 //! returns the real installed path.
 
+// No console window of its own: the app opens one only when Preferences >
+// Advanced > "Show the debug console window" is on.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 use std::ffi::CString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -54,7 +58,10 @@ fn main() -> ExitCode {
 }
 
 fn run_app(app_exe: &Path, working_dir: &Path, args: &[String]) -> Result<i32, String> {
-    let mut child = Command::new(app_exe).args(args).current_dir(working_dir).spawn().map_err(|e| e.to_string())?;
+    // CREATE_NO_WINDOW: the app is a console program, and would otherwise
+    // get a terminal window; it opens its own if the user asked for one.
+    use std::os::windows::process::CommandExt as _;
+    let mut child = Command::new(app_exe).args(args).current_dir(working_dir).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
     // Real bug fixed here (user-reported: on a fresh launch, NVDA never
     // announces anything - not even a blank document's style - and arrow
     // keys are silent, until the user switches to another window and

@@ -744,6 +744,13 @@ void SmqhEditor::insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image
     QTextDocument part;
     part.setDefaultFont(doc->defaultFont());
     part.setHtml(source);
+    // A piece starting with a table (Insert > Table): the sacrificial
+    // paragraph's break can't go, or the table's first cell goes with it.
+    bool startsWithTable = false;
+    {
+        const QTextBlock second = part.begin().next();
+        startsWithTable = second.isValid() && QTextCursor(second).currentTable() != nullptr;
+    }
     applyStyleTable(&part, readStyleTable(source));
     if (images && image_count > 0) {
         static int s_next_insert_id = 1;
@@ -800,7 +807,8 @@ void SmqhEditor::insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image
     if (doc->characterAt(ePos) == QLatin1Char('x')) {
         QTextCursor d(doc);
         d.setPosition(ePos);
-        d.setPosition(ePos + 2 <= doc->characterCount() ? ePos + 2 : ePos + 1, QTextCursor::KeepAnchor); // the 'x' and its paragraph break
+        // the 'x' and its paragraph break (only the 'x' before a table)
+        d.setPosition(!startsWithTable && ePos + 2 <= doc->characterCount() ? ePos + 2 : ePos + 1, QTextCursor::KeepAnchor);
         removed = d.selectionEnd() - d.selectionStart();
         d.removeSelectedText();
     }

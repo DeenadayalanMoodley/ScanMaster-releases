@@ -33,6 +33,9 @@ mod image_processing;
 mod page_viewer;
 mod effect_presets;
 mod ai_providers;
+mod debug_console;
+mod provider_account;
+mod provider_rate;
 mod audio_export_runner;
 mod editor_backend;
 mod hang_watchdog;
@@ -5424,12 +5427,80 @@ fn do_insert_image(hwnd: HWND) {
 
 /// Insert > Table - shows a simple dialog asking for rows/columns, then
 /// inserts a table via `bridge.insert_table_at_caret`.
+/// An empty `rows` x `cols` table block whose first row is bold (headers).
+fn table_block(rows: i32, cols: i32) -> scanmaster_core::dom::Block {
+    use scanmaster_core::dom::{Block, BlockType, Run};
+    let cell = |header: bool| vec![Block { runs: vec![Run { text: String::new(), bold: header, ..Default::default() }], ..Default::default() }];
+    let rows = (0..rows.max(1)).map(|r| (0..cols.max(1)).map(|_| cell(r == 0)).collect()).collect();
+    Block { block_kind: BlockType::Table, table_rows: Some(rows), ..Default::default() }
+}
+
+/// Insert > Footnote / Endnote: asks for the note's text, puts its number
+/// (superscript) at the cursor, and adds "number. text" under a
+/// "Footnotes" or "Endnotes" heading at the end of the document, numbering
+/// on from the notes already there. (It used to insert a bare "1" with no
+/// note at all.)
+fn do_insert_note(hwnd: HWND, endnote: bool) {
+    let (kind, heading) = if endnote { ("Endnote", "Endnotes") } else { ("Footnote", "Footnotes") };
+    let Some(text) = show_input_dialog(hwnd, &format!("{kind} text:"), &format!("Insert {kind}"), "") else { return };
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    with_active_editor(|editor| {
+        use crate::editor_backend::SelectionRange;
+        // The notes heading, and how many notes follow it.
+        let paragraphs = editor.paragraph_style_ranges();
+        let text_of = |start: i32, end: i32| editor.text_range(SelectionRange { start, end }).trim().to_string();
+        let heading_at = paragraphs
+            .iter()
+            .rposition(|(start, end, style)| style.starts_with("Heading") && text_of(*start, *end) == heading);
+        let existing = heading_at.map_or(0, |i| paragraphs[i + 1..].iter().filter(|(s, e, _)| !text_of(*s, *e).is_empty()).count());
+        let number = (existing + 1).to_string();
+        editor.insert_note_ref_at_caret(&format!("{}{number}", if endnote { "en" } else { "fn" }), &number);
+        let back_to = editor.selection();
+        // The note itself, at the end of the document.
+        let end = editor.document_length();
+        editor.set_selection(SelectionRange { start: end, end });
+        let mut blocks = Vec::new();
+        if heading_at.is_none() {
+            blocks.push(scanmaster_core::dom::Block {
+                block_kind: scanmaster_core::dom::BlockType::Heading,
+                style: "Heading 2".into(),
+                level: 2,
+                runs: vec![scanmaster_core::dom::Run { text: heading.into(), ..Default::default() }],
+                ..Default::default()
+            });
+        }
+        blocks.push(scanmaster_core::dom::Block {
+            runs: vec![scanmaster_core::dom::Run { text: format!("{number}. {text}"), ..Default::default() }],
+            ..Default::default()
+        });
+        let page = scanmaster_core::Page { blocks, ..Default::default() };
+        if !editor.insert_document_at_caret(std::slice::from_ref(&page), None) {
+            editor.insert_at_caret(&format!("\r{number}. {text}"));
+        }
+        editor.set_selection(back_to);
+        editor.mark_dirty();
+    });
+}
+
 fn do_insert_table(hwnd: HWND) {
     let Some((rows, cols)) = dialogs::table::show_table_dialog(hwnd) else {
         println!("[scanmaster-app] Insert > Table cancelled");
         return;
     };
-    with_active_editor(|editor| editor.insert_table_at_caret(rows, cols, None));
+    // A real table (it used to type a "[Table: ...]" placeholder): empty
+    // cells, the first row as the header row, through the same path as
+    // Insert > File. The RichEdit fallback keeps the placeholder.
+    let page = scanmaster_core::Page { blocks: vec![table_block(rows, cols)], ..Default::default() };
+    with_active_editor(|editor| {
+        if editor.insert_document_at_caret(std::slice::from_ref(&page), None) {
+            editor.mark_dirty();
+        } else {
+            editor.insert_table_at_caret(rows, cols, None);
+        }
+    });
     println!("[scanmaster-app] Insert > Table -> {rows}x{cols}");
 }
 
@@ -8189,10 +8260,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // Insert features
         ID_INSERT_EQUATION => do_insert_equation(hwnd),
         ID_INSERT_OBJECT => do_insert_object(hwnd),
-        ID_INSERT_ENDNOTE => {
-            // Insert endnote reference — same pattern as footnote
-            with_active_editor(|editor| editor.insert_note_ref_at_caret("en1", "1"));
-        }
+        ID_INSERT_ENDNOTE => do_insert_note(hwnd, true),
         ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),
         ID_INSERT_TOC => {
             // Table of contents — scan headings and insert a TOC
@@ -8296,9 +8364,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         ID_INSERT_IMAGE => do_insert_image(hwnd),
         ID_INSERT_TABLE => do_insert_table(hwnd),
-        ID_INSERT_FOOTNOTE => {
-            with_active_editor(|editor| editor.insert_note_ref_at_caret("fn1", "1"));
-        }
+        ID_INSERT_FOOTNOTE => do_insert_note(hwnd, false),
         ID_INSERT_DATETIME => do_insert_datetime(),
 
         ID_FORMAT_TEXT_COLOR => do_format_text_color(hwnd),
@@ -9171,8 +9237,10 @@ pub(crate) fn insert_scanned_page_image(index: usize, image_bytes: &[u8]) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PaneKind {
     Toolbar,
+    FormattingToolbar,
     Outline,
     Editor,
+    PageViewer,
     StylesPane,
     StatusBar,
 }
@@ -9181,11 +9249,22 @@ enum PaneKind {
 /// keyboard press if included (the exact bug the C# app's own Phase 10 fixed
 /// in its `CyclePane`: `.Focus()` on a collapsed element silently no-ops).
 fn visible_panes() -> Vec<PaneKind> {
-    let mut panes = vec![PaneKind::Toolbar];
+    let mut panes = Vec::new();
+    if STD_TOOLBAR_VISIBLE.with(std::cell::Cell::get) {
+        panes.push(PaneKind::Toolbar);
+    }
+    // The Formatting toolbar and the page viewer (View > Image Only, Both)
+    // weren't reachable from the keyboard at all.
+    if FMT_TOOLBAR_VISIBLE.with(std::cell::Cell::get) {
+        panes.push(PaneKind::FormattingToolbar);
+    }
     if OUTLINE_VISIBLE.with(std::cell::Cell::get) {
         panes.push(PaneKind::Outline);
     }
     panes.push(PaneKind::Editor);
+    if PAGE_VIEW_MODE.with(std::cell::Cell::get) != PageViewMode::TextOnly {
+        panes.push(PaneKind::PageViewer);
+    }
     if STYLES_PANE_VISIBLE.with(std::cell::Cell::get) {
         panes.push(PaneKind::StylesPane);
     }
@@ -9196,6 +9275,8 @@ fn visible_panes() -> Vec<PaneKind> {
 fn pane_hwnd(pane: PaneKind) -> Option<HWND> {
     match pane {
         PaneKind::Toolbar => TOOLBAR.with(|c| *c.borrow()),
+        PaneKind::FormattingToolbar => FMT_TOOLBAR.with(|c| *c.borrow()),
+        PaneKind::PageViewer => PAGE_IMAGE_PANEL.with(|c| *c.borrow()),
         PaneKind::Outline => OUTLINE.with(|c| *c.borrow()),
         PaneKind::StylesPane => STYLES_PANE.with(|c| *c.borrow()),
         PaneKind::StatusBar => STATUSBAR.with(|c| *c.borrow()),
@@ -9218,7 +9299,8 @@ fn current_pane_index(panes: &[PaneKind]) -> usize {
     let focused = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
     for (i, pane) in panes.iter().enumerate() {
         if let Some(h) = pane_hwnd(*pane) {
-            if h == focused {
+            // The page viewer's focus is on one of its buttons.
+            if h == focused || (*pane == PaneKind::PageViewer && unsafe { windows::Win32::UI::WindowsAndMessaging::IsChild(h, focused).as_bool() }) {
                 return i;
             }
         }
@@ -9242,6 +9324,11 @@ fn focus_pane(pane: PaneKind) {
                     t.editor().focus();
                 }
             });
+        }
+        PaneKind::PageViewer => {
+            if let Some(viewer) = pane_hwnd(PaneKind::PageViewer) {
+                page_viewer::focus(viewer);
+            }
         }
         other => {
             if let Some(hwnd) = pane_hwnd(other) {
@@ -10141,6 +10228,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 }
 
 fn main() -> windows::core::Result<()> {
+    // No terminal window: output goes to the debug output window instead.
+    debug_console::capture_output();
     // Real bug fixed here: `scanmaster_core::logging` (a complete, tested,
     // direct port of `AppLogger.cs` - rotating file, background writer
     // thread, level filtering) existed but was never actually called
@@ -10160,8 +10249,9 @@ fn main() -> windows::core::Result<()> {
         // "none"/unset -> `from_tag(None)` -> Info, so a user who never
         // opens Preferences still gets a real Info-level log file, matching
         // `Level::from_tag`'s own documented default.
-        let level = preferences_db::PreferencesDb::open(&paths.preferences_db_path())
-            .ok()
+        let prefs_db = preferences_db::PreferencesDb::open(&paths.preferences_db_path()).ok();
+        let level = prefs_db
+            .as_ref()
             .and_then(|db| db.get_setting("prefs.log_level"))
             .and_then(|tag| match tag.as_str() {
                 "none" => None,
@@ -10284,6 +10374,7 @@ fn main() -> windows::core::Result<()> {
         // works regardless of this lock, which is exactly why that
         // "fixed" it for the user - not a fluke, the actual mechanism.
         let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+        debug_console::apply_saved(preferences_db_for_dialogs().as_deref());
 
         hwnd
     };
