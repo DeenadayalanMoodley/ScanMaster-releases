@@ -100,6 +100,29 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.15] - 2026-10-04
+
+### New
+
+- **Page clean-up for scans and camera pictures** (Tools > Preferences > Scanning > Page clean-up): split
+  facing pages, correct page orientation (sideways and upside-down pages), deskew, straighten text lines,
+  correct image resolution (to 300 dpi), detect page edges, whiten background, reduce ISO noise, remove
+  motion blur, correct trapezoid distortions, fix inverted colors, convert to black and white, and remove
+  color marks. Each scanned page is cleaned up before OCR reads it; a split book spread becomes two pages.
+- **Page viewer:** View > Image Only and Both now have a bar with First page, Previous page, Next page,
+  Last page and Go to page, and say which page you're on. Image Only uses the whole window, and pages
+  are shown at their real proportions.
+- **Two pages side by side** (View > Two Pages Side by Side, or "Two pages" on the bar), like an open book.
+
+### Fixed
+
+- **Text cut off in dialogs** ("Operatio" for "Operation" and dozens more, in Preferences and other
+  dialogs): dialogs now use the standard Windows font, and any label that still doesn't fit is widened.
+- **Update dialog:** OK is the default button (Enter chooses it) and the dialog is shorter. (Updating from
+  beta.11 or older: OK is below the window's edge there; press Tab once, then Enter.)
+
+---
+
 ## [2.22.0-beta.14] - 2026-10-04
 
 ### New
