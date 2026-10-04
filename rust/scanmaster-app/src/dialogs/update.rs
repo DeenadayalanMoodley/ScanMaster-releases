@@ -225,11 +225,12 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &button_class, "&Remind me later", radio_style, 24, 256, 200, 20, UPD_ID_REMIND_LATER);
     framework::control(hwnd, instance, &button_class, "&Ignore this version", radio_style, 24, 278, 200, 20, UPD_ID_IGNORE);
 
-    framework::control(hwnd, instance, &progress_class_w, "",
-        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0, 12, 314, 480, 20, UPD_ID_PROGRESS_BAR);
+    // Not a Tab stop: it's empty until an update downloads, and stood
+    // between the choices and OK.
+    framework::control(hwnd, instance, &progress_class_w, "", 0, 12, 314, 480, 20, UPD_ID_PROGRESS_BAR);
     framework::control(hwnd, instance, &static_class, "", 0, 12, 338, 480, 18, UPD_ID_STATUS);
 
-    framework::control(hwnd, instance, &button_class, "OK", framework::PUSHBUTTON_STYLE, 312, 362, 85, 26, UPD_ID_OK_BTN);
+    framework::control(hwnd, instance, &button_class, "OK", framework::DEFAULT_PUSHBUTTON_STYLE, 312, 362, 85, 26, UPD_ID_OK_BTN);
     framework::control(hwnd, instance, &button_class, "Cancel", framework::PUSHBUTTON_STYLE, 404, 362, 85, 26, UPD_ID_CLOSE_BTN);
 }
 
