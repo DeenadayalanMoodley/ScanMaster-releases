@@ -100,6 +100,33 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.17] - 2026-10-05
+
+### New
+
+- **Headers and footers for all pages, odd and even pages, the first page, or a single page**
+  (Insert > Header and Footer):
+  - "Different even and odd pages" and "Different first page" give those pages their own header and
+    footer; "This page only" gives the page you're on its own, or none.
+  - The header and footer boxes keep formatting: bold, italic and underline (Ctrl+B, Ctrl+I, Ctrl+U), left,
+    centre or right alignment (Ctrl+L, Ctrl+E, Ctrl+R or the Align list), and font, size and colour
+    (Font…).
+  - Fields for the page number, page count, date and title ({PAGE}, {PAGES}, {DATE}, {TITLE}) are filled in
+    when printing, for example "Page 3 of 10".
+  - The distance of the header and footer from the paper's edge can be set.
+  - **Printed exactly as formatted**, and shown in Print Preview. Saved PDFs carry them too, as page
+    furniture that screen readers skip.
+
+### Fixed
+
+- **Printing and Print Preview used only about a third of the page**: page sizes and margins were handed
+  to Windows in the wrong unit. Pages now print at their real size, with the margins from Page Setup.
+- **Red and blue were swapped** in printed text colours (and in the older RichEdit editor).
+- Reloading formatted text into a rich-edit box no longer carries over the previous text's bold, italic,
+  font or colour.
+
+---
+
 ## [2.22.0-beta.16] - 2026-10-05
 
 ### New

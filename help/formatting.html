@@ -133,14 +133,50 @@ EPUB, HTML, RTF, text, Markdown, ScanMaster, PDF text, …).</p>
       date and/or time, optionally kept up to date automatically.</li>
 </ul>
 
-<h2>Headers, footers, and a table of contents</h2>
+<h2>Headers and footers</h2>
+<p>A header is printed at the top of each page and a footer at the bottom, with the formatting you give
+them. Choose <strong>Insert &rsaquo; Header and Footer…</strong>.</p>
 <ol>
-  <li><strong>Insert &rsaquo; Header and Footer…</strong> — set the header and footer text of the page
-      you're on, such as a title or page number. Each page keeps its own. They are saved in Scan Master's
-      own format (.smdx), but aren't printed or exported to other formats yet.</li>
-  <li><strong>Insert &rsaquo; Table of Contents…</strong> — build a table of contents from your
-      document's headings. Re-run it after adding or renaming headings to refresh it.</li>
+  <li><strong>Show for</strong> chooses which header and footer the two boxes below show:
+    <ul>
+      <li><em>All pages</em> — the header and footer of every page.</li>
+      <li>Tick <strong>Different even and odd pages</strong> and the list has <em>Odd pages</em> (1, 3,
+          5, …) and <em>Even pages</em> (2, 4, 6, …), each with its own header and footer, as in a book
+          where the page number sits on the outside edge.</li>
+      <li>Tick <strong>Different first page</strong> and the list has <em>First page</em>, for a title
+          page with a different header and footer, or none.</li>
+      <li><em>This page only</em> is for the page the cursor is on. Tick <strong>This page has its own
+          header and footer</strong> to give it its own (it starts from the ones it had); leave both boxes
+          empty for a page with none. Untick it to go back to the document's.</li>
+    </ul>
+  </li>
+  <li>Type in the <strong>Header</strong> and <strong>Footer</strong> boxes. Format the text as in the
+      editor: <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd> and <kbd>Ctrl+U</kbd> for bold, italic and underline;
+      <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> (or the <strong>Align</strong> list) to put
+      a line on the left, in the centre or on the right; <strong>Font…</strong> for the font, size, colour
+      and the rest, for the selected text. <kbd>Tab</kbd> moves on to the next control.</li>
+  <li><strong>Insert page number</strong>, <strong>Insert page count</strong>, <strong>Insert date</strong>
+      and <strong>Insert title</strong> put a field at the cursor — {PAGE}, {PAGES}, {DATE} or {TITLE} —
+      which is replaced when printing: for example &ldquo;Page {PAGE} of {PAGES}&rdquo; prints as
+      &ldquo;Page 3 of 10&rdquo;. The title is the one in File &rsaquo; Document Properties, or else the file
+      name. You can also type the fields yourself.</li>
+  <li><strong>Header from top of page</strong> and <strong>Footer from bottom of page</strong> are the
+      distances from the paper's edge, in centimetres (1.27 cm at first). The header sits between that
+      distance and the top margin, the footer between the bottom margin and its distance; set the margins in
+      File &rsaquo; Page Setup.</li>
+  <li>Press <strong>OK</strong>, and save the document to keep them (.smdx).</li>
 </ol>
+<p>Headers and footers are printed exactly as formatted (File &rsaquo; Print, and File &rsaquo; Print
+Preview to see them first) and are put on the pages of a saved PDF, where screen readers skip them as page
+furniture. In a PDF they keep their sizes, bold, italic, underline and alignment, but use the PDF's own
+fonts and are black. Even and odd count the printed pages: a long document page can print on several
+sheets, and each sheet gets the header for its own number. When a document has headers or footers, it
+doesn't get the plain page number a PDF otherwise has at the foot of each page; add {PAGE} to a footer
+instead.</p>
+
+<h2>Table of contents</h2>
+<p><strong>Insert &rsaquo; Table of Contents…</strong> builds a table of contents from your document's
+headings. Re-run it after adding or renaming headings to refresh it.</p>
 
 <h2>Bookmarks</h2>
 <p>Bookmarks mark a spot in a long document so you can jump straight back to it.</p>
