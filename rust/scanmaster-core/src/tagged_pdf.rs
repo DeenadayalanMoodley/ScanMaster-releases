@@ -246,6 +246,12 @@ struct Layout<'a> {
     next_id: usize,
     outline: Vec<(i32, String, usize, f32)>,
     report: TaggedPdfReport,
+    /// The document page being laid out, and the one each PDF page shows.
+    doc_page: usize,
+    page_doc: Vec<usize>,
+    /// Laying out a header or footer: marked as this artifact, into this
+    /// page, with no page breaks.
+    artifact: Option<(ArtifactType, usize)>,
 }
 
 const BODY_SIZE: f32 = 11.0;
@@ -291,11 +297,15 @@ impl<'a> Layout<'a> {
 
     fn new_page(&mut self) {
         self.pages.push(Vec::new());
+        self.page_doc.push(self.doc_page);
         self.y = self.top;
     }
 
     /// Starts a new page unless `height` still fits (or the page is empty).
     fn ensure(&mut self, height: f32) {
+        if self.artifact.is_some() {
+            return;
+        }
         if self.y + height > self.page_h - self.bottom && self.y > self.top + 0.5 {
             self.new_page();
         }
@@ -306,6 +316,14 @@ impl<'a> Layout<'a> {
     }
 
     fn mark(&mut self, kind: MarkKind, ops: Vec<Op>, tagged: bool) -> Option<usize> {
+        if let Some((artifact, page)) = self.artifact {
+            let kind = match kind {
+                MarkKind::Span(_) => MarkKind::Artifact(artifact),
+                other => other,
+            };
+            self.pages[page].push(Marked { kind, ops, id: None });
+            return None;
+        }
         let id = tagged.then(|| {
             self.next_id += 1;
             self.next_id
@@ -523,6 +541,39 @@ impl<'a> Layout<'a> {
             self.y += height;
         }
         (ids, first)
+    }
+}
+
+impl Layout<'_> {
+    /// Lays a header (`from_bottom` false: `distance` from the top edge) or
+    /// footer (`distance` from the bottom edge, ending there) out on page
+    /// `page`, as `artifact`.
+    fn artifact_blocks(&mut self, blocks: &[Block], artifact: ArtifactType, page: usize, distance: f32, from_bottom: bool) {
+        let saved_y = self.y;
+        let run_all = |layout: &mut Self, start: f32| {
+            layout.y = start;
+            for b in blocks {
+                let style = TextStyle { size: BODY_SIZE, bold: false, italic: false, mono: false };
+                let align = if b.alignment.is_empty() { "left" } else { b.alignment.as_str() };
+                layout.text(&b.runs, style, 0.0, 0.0, align, false, None);
+            }
+            layout.y - start
+        };
+        let start = if from_bottom {
+            // Measure on a scratch page, then place it to end at the edge.
+            self.pages.push(Vec::new());
+            let scratch = self.pages.len() - 1;
+            self.artifact = Some((artifact, scratch));
+            let height = run_all(self, 0.0);
+            self.pages.pop();
+            self.page_h - distance - height
+        } else {
+            distance
+        };
+        self.artifact = Some((artifact, page));
+        run_all(self, start);
+        self.artifact = None;
+        self.y = saved_y;
     }
 }
 
@@ -794,6 +845,17 @@ pub fn export_tagged_pdf(doc: &Document) -> Result<(Vec<u8>, TaggedPdfReport), S
 }
 
 pub fn export_tagged_pdf_with(doc: &Document, fonts: &PdfFonts) -> Result<(Vec<u8>, TaggedPdfReport), String> {
+    export_tagged_pdf_inner(doc, fonts, "")
+}
+
+/// [`export_tagged_pdf`], with the date that headers' and footers' {DATE}
+/// field shows.
+pub fn export_tagged_pdf_dated(doc: &Document, date: &str) -> Result<(Vec<u8>, TaggedPdfReport), String> {
+    let fonts = PdfFonts::system()?;
+    export_tagged_pdf_inner(doc, &fonts, date)
+}
+
+fn export_tagged_pdf_inner(doc: &Document, fonts: &PdfFonts, date: &str) -> Result<(Vec<u8>, TaggedPdfReport), String> {
     let pl = &doc.page_layout;
     let twips = |v: i32, default: f32| if v > 0 { v as f32 / 20.0 } else { default };
     let (mut page_w, mut page_h) = (twips(pl.width, 595.28), twips(pl.height, 841.89));
@@ -813,6 +875,9 @@ pub fn export_tagged_pdf_with(doc: &Document, fonts: &PdfFonts) -> Result<(Vec<u
         next_id: 0,
         outline: Vec::new(),
         report: TaggedPdfReport::default(),
+        doc_page: 0,
+        page_doc: Vec::new(),
+        artifact: None,
     };
     if layout.content_width() < 72.0 || layout.page_h - layout.top - layout.bottom < 72.0 {
         layout.left = 72.0;
@@ -825,8 +890,11 @@ pub fn export_tagged_pdf_with(doc: &Document, fonts: &PdfFonts) -> Result<(Vec<u
     let mut nodes: Vec<Node> = Vec::new();
     for (pi, page) in doc.pages.iter().enumerate() {
         // Each page of the document starts a new PDF page.
+        layout.doc_page = pi;
         if pi > 0 && layout.pages.last().is_some_and(|p| !p.is_empty()) {
             layout.new_page();
+        } else if let Some(last) = layout.page_doc.last_mut() {
+            *last = pi;
         }
         let blocks = &page.blocks;
         let mut i = 0;
@@ -866,9 +934,25 @@ pub fn export_tagged_pdf_with(doc: &Document, fonts: &PdfFonts) -> Result<(Vec<u
         layout.pages.pop();
     }
 
-    // Page numbers: artifacts, not content.
+    // Headers and footers (or, without any, a page number), as artifacts.
     let total = layout.pages.len();
-    for p in 0..total {
+    if doc.has_headers_footers() {
+        let title = doc.metadata.title.clone();
+        for p in 0..total {
+            let doc_page = layout.page_doc.get(p).copied().unwrap_or(0);
+            let (header, footer) = doc.header_footer_for(doc_page, p + 1);
+            let header = crate::dom::fill_header_fields(header, p + 1, total, date, &title);
+            let footer = crate::dom::fill_header_fields(footer, p + 1, total, date, &title);
+            let hf = &doc.header_footer;
+            if !header.is_empty() {
+                layout.artifact_blocks(&header, ArtifactType::Header, p, (hf.header_distance as f32 / 20.0).max(0.0), false);
+            }
+            if !footer.is_empty() {
+                layout.artifact_blocks(&footer, ArtifactType::Footer, p, (hf.footer_distance as f32 / 20.0).max(0.0), true);
+            }
+        }
+    }
+    for p in (0..total).filter(|_| !doc.has_headers_footers()) {
         let atoms = layout.atoms(&[Run { text: format!("{}", p + 1), ..Default::default() }], &TextStyle { size: 9.0, bold: false, italic: false, mono: false });
         let width: f32 = atoms.iter().map(|a| a.width).sum();
         let y = page_h - layout.bottom / 2.0;
@@ -1056,6 +1140,33 @@ mod tests {
 
     fn fonts() -> Option<PdfFonts> {
         PdfFonts::system().ok()
+    }
+
+    #[test]
+    fn headers_and_footers_follow_odd_even_first_and_own_pages() {
+        let Some(fonts) = fonts() else { return };
+        let runs = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], alignment: "center".into(), ..Default::default() }];
+        let mut doc = Document { pages: (1..=4).map(|n| Page { blocks: vec![para(&format!("Body of page {n}"))], ..Default::default() }).collect(), ..Default::default() };
+        doc.metadata.title = "Fruit".into();
+        let hf = &mut doc.header_footer;
+        hf.header = runs("Odd header {TITLE}");
+        hf.even_header = runs("Even header");
+        hf.first_header = runs("Title page header");
+        hf.footer = runs("Page {PAGE} of {PAGES}");
+        hf.even_footer = runs("Even {PAGE}");
+        hf.different_even = true;
+        hf.different_first = true;
+        doc.pages[3].own_header_footer = true;
+        doc.pages[3].header = runs("Own header");
+        let (bytes, report) = export_tagged_pdf_inner(&doc, &fonts, "5 October 2026").expect("export");
+        assert_eq!(report.pages, 4);
+        let pdf = lopdf::Document::load_mem(&bytes).expect("reads back");
+        let text = |n: u32| pdf.extract_text(&[n]).unwrap();
+        assert!(text(1).contains("Title page header") && !text(1).contains("Page 1"), "first page: its own pair, no footer: {}", text(1));
+        assert!(text(2).contains("Even header") && text(2).contains("Even 2"), "{}", text(2));
+        assert!(text(3).contains("Odd header Fruit") && text(3).contains("Page 3 of 4"), "{}", text(3));
+        assert!(text(4).contains("Own header") && !text(4).contains("Even"), "own header, no footer: {}", text(4));
+        assert!(text(3).contains("Body of page 3"));
     }
 
     #[test]

@@ -205,7 +205,10 @@ fn render_pages(hwnd: HWND, richedit_hwnd: HWND) {
     let doc_len = DOC_LEN.with(|c| c.get());
     set_text(hwnd, ID_STATUS, "Rendering pages...");
     let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
-    let pages = printing::render_preview_pages(richedit_hwnd, doc_len, margins_from_state(), 420, paper_w, paper_h);
+    let pages = SOURCE.with(|c| {
+        let source = c.borrow();
+        printing::render_preview_pages(richedit_hwnd, doc_len, margins_from_state(), 420, paper_w, paper_h, source.as_ref().and_then(|s| s.headers()))
+    });
 
     if pages.is_empty() {
         set_text(hwnd, ID_STATUS, "No default printer is configured - Print Preview needs a printer to measure real page geometry against.");
@@ -250,7 +253,11 @@ fn do_print(hwnd: HWND) {
     let doc_len = DOC_LEN.with(|c| c.get());
     let title = DOC_TITLE.with(|c| c.borrow().clone());
     let (paper_w, paper_h) = PAPER_SIZE.with(|c| c.get());
-    match printing::print_document(hwnd, source_hwnd, doc_len, margins_from_state(), &title, paper_w, paper_h) {
+    let result = SOURCE.with(|c| {
+        let source = c.borrow();
+        printing::print_document(hwnd, source_hwnd, doc_len, margins_from_state(), &title, paper_w, paper_h, source.as_ref().and_then(|s| s.headers()))
+    });
+    match result {
         Ok(true) => set_text(hwnd, ID_STATUS, "Print job sent."),
         Ok(false) => {} // user cancelled the Print dialog - not an error
         Err(e) => set_text(hwnd, ID_STATUS, &format!("Print failed: {e}")),

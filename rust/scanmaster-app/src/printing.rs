@@ -36,8 +36,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, CreateDCW, DeleteDC, DeleteObject, FillRect,
     GetDeviceCaps, SelectObject, SetMapMode, SetViewportExtEx, SetWindowExtEx, HBRUSH,
-    HDC, HGDIOBJ, LOGPIXELSX, MM_ANISOTROPIC, PHYSICALHEIGHT, PHYSICALOFFSETX,
-    PHYSICALOFFSETY, PHYSICALWIDTH, WHITE_BRUSH,
+    HDC, HGDIOBJ, LOGPIXELSX, MM_ANISOTROPIC, PHYSICALHEIGHT, PHYSICALWIDTH, WHITE_BRUSH,
 };
 use windows::Win32::UI::Controls::RichEdit::{EM_FORMATRANGE, FORMATRANGE};
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
@@ -219,35 +218,29 @@ fn open_printer_dc_for_paper_size(width_twips: i32, height_twips: i32) -> Option
 }
 
 /// Real page geometry: the full page rect (`rc_page`) and the printable
-/// rect after margins (`rc`), both in the DC's own device units (pixels
-/// at the printer's real resolution) - exactly what `EM_FORMATRANGE`
-/// expects.
+/// rect after margins (`rc`), in twips, the unit `EM_FORMATRANGE`'s
+/// rectangles use. (They used to be in printer pixels, which at 600 dpi
+/// squeezed every page into about a third of the paper.)
 fn page_geometry(dc: HDC, margins: MarginsTwips) -> (RECT, RECT) {
     unsafe {
-        let page_w = GetDeviceCaps(Some(dc), PHYSICALWIDTH);
-        let page_h = GetDeviceCaps(Some(dc), PHYSICALHEIGHT);
-        let off_x = GetDeviceCaps(Some(dc), PHYSICALOFFSETX);
-        let off_y = GetDeviceCaps(Some(dc), PHYSICALOFFSETY);
         let dpi_x = GetDeviceCaps(Some(dc), LOGPIXELSX).max(96);
         let dpi_y = GetDeviceCaps(Some(dc), windows::Win32::Graphics::Gdi::LOGPIXELSY).max(96);
-        let twips_to_px_x = |t: i32| t * dpi_x / 1440;
-        let twips_to_px_y = |t: i32| t * dpi_y / 1440;
-
+        let page_w = GetDeviceCaps(Some(dc), PHYSICALWIDTH) * 1440 / dpi_x;
+        let page_h = GetDeviceCaps(Some(dc), PHYSICALHEIGHT) * 1440 / dpi_y;
         let rc_page = RECT { left: 0, top: 0, right: page_w, bottom: page_h };
-        // `EM_FORMATRANGE`'s `rc` is relative to the same origin as
-        // `rcPage`, not the printable-area offset most printers report
-        // via PHYSICALOFFSETX/Y - subtracting the offset here (rather
-        // than adding it) keeps margins measured from the true paper
-        // edge, matching what Page Setup's own preview shows.
-        let _ = (off_x, off_y);
         let rc = RECT {
-            left: twips_to_px_x(margins.left),
-            top: twips_to_px_y(margins.top),
-            right: page_w - twips_to_px_x(margins.right),
-            bottom: page_h - twips_to_px_y(margins.bottom),
+            left: margins.left,
+            top: margins.top,
+            right: page_w - margins.right,
+            bottom: page_h - margins.bottom,
         };
         (rc_page, rc)
     }
+}
+
+/// The page's size in the DC's own pixels (for the preview's mapping).
+fn page_pixels(dc: HDC) -> (i32, i32) {
+    unsafe { (GetDeviceCaps(Some(dc), PHYSICALWIDTH), GetDeviceCaps(Some(dc), PHYSICALHEIGHT)) }
 }
 
 /// Sends one `EM_FORMATRANGE` call and returns the character index where
@@ -282,9 +275,11 @@ fn release_format_range(richedit_hwnd: HWND) {
 /// than silently showing nothing). `paper_width_twips`/`_height` are
 /// Page Setup's chosen size (0/0 for "use the printer's own default" -
 /// see `open_printer_dc_for_paper_size`'s own doc comment).
-pub(crate) fn render_preview_pages(richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32) -> Vec<PreviewPage> {
+pub(crate) fn render_preview_pages(richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, preview_width: i32, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Vec<PreviewPage> {
     let Some(printer_dc) = open_printer_dc_for_paper_size(paper_width_twips, paper_height_twips) else { return Vec::new() };
     let (rc_page, rc) = page_geometry(printer_dc, margins);
+    let total = headers.map_or(0, |_| count_pages(richedit_hwnd, printer_dc, rc, rc_page, doc_len));
+    let (px_w, px_h) = page_pixels(printer_dc);
     let preview_height = if rc_page.right > 0 {
         (preview_width as i64 * rc_page.bottom as i64 / rc_page.right as i64) as i32
     } else {
@@ -300,13 +295,18 @@ pub(crate) fn render_preview_pages(richedit_hwnd: HWND, doc_len: i32, margins: M
             let old_bmp = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
 
             let _ = SetMapMode(mem_dc, MM_ANISOTROPIC);
-            let _ = SetWindowExtEx(mem_dc, rc_page.right.max(1), rc_page.bottom.max(1), None);
+            // The bitmap stands for the page in printer pixels, which is
+            // what EM_FORMATRANGE draws in (it converts from twips itself).
+            let _ = SetWindowExtEx(mem_dc, px_w.max(1), px_h.max(1), None);
             let _ = SetViewportExtEx(mem_dc, preview_width, preview_height, None);
 
             let white = HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(WHITE_BRUSH).0);
-            FillRect(mem_dc, &rc_page, white);
+            FillRect(mem_dc, &RECT { left: 0, top: 0, right: px_w, bottom: px_h }, white);
 
             let next = format_one_page(richedit_hwnd, mem_dc, printer_dc, rc, rc_page, char_start);
+            if let Some(h) = headers {
+                h.draw(mem_dc, printer_dc, rc_page, rc, pages.len() + 1, total, char_start);
+            }
             let _ = SelectObject(mem_dc, old_bmp);
             let _ = DeleteDC(mem_dc);
 
@@ -369,7 +369,7 @@ unsafe extern "system" fn print_dialog_hook(
     0
 }
 
-pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32) -> Result<bool, String> {
+pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32, margins: MarginsTwips, doc_title: &str, paper_width_twips: i32, paper_height_twips: i32, headers: Option<&Headers>) -> Result<bool, String> {
     use windows::Win32::UI::Controls::Dialogs::{PrintDlgW, PRINTDLGW, PD_ENABLEPRINTHOOK, PD_RETURNDC};
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GHND};
 
@@ -422,6 +422,8 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
     }
     let printer_dc = pd.hDC;
     let (rc_page, rc) = page_geometry(printer_dc, margins);
+    let total = headers.map_or(0, |_| count_pages(richedit_hwnd, printer_dc, rc, rc_page, doc_len));
+    let mut printed = 0usize;
 
     let title_w: Vec<u16> = doc_title.encode_utf16().chain(std::iter::once(0)).collect();
     let doc_info = DOCINFOW {
@@ -444,6 +446,10 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
                 return Err("StartPage failed".to_string());
             }
             let next = format_one_page(richedit_hwnd, printer_dc, printer_dc, rc, rc_page, char_start);
+            printed += 1;
+            if let Some(h) = headers {
+                h.draw(printer_dc, printer_dc, rc_page, rc, printed, total, char_start);
+            }
             if EndPage(printer_dc) <= 0 {
                 let _ = EndDoc(printer_dc);
                 let _ = DeleteDC(printer_dc);
@@ -474,6 +480,8 @@ pub(crate) fn print_document(hwnd_owner: HWND, richedit_hwnd: HWND, doc_len: i32
 
 pub(crate) struct PrintSource {
     bridge: std::sync::Arc<crate::richedit_bridge::RichEditBridge>,
+    /// The document's headers and footers, if it has any.
+    headers: Option<Headers>,
     /// Hidden parent that owns `bridge`'s window when we built the formatter
     /// ourselves (Qt tabs); `None` when reusing a RichEdit tab's own control.
     holder: Option<HWND>,
@@ -482,6 +490,7 @@ pub(crate) struct PrintSource {
 impl PrintSource {
     pub(crate) fn hwnd(&self) -> HWND { self.bridge.hwnd() }
     pub(crate) fn doc_len(&self) -> i32 { self.bridge.get_document_length() }
+    pub(crate) fn headers(&self) -> Option<&Headers> { self.headers.as_ref() }
 }
 
 impl Drop for PrintSource {
@@ -498,11 +507,21 @@ pub(crate) fn print_source_for_active_tab() -> Option<PrintSource> {
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
     use windows::core::w;
 
+    let (mut doc, image_data) = crate::with_active_editor(|e| e.extract_document())?;
+    // Headers, footers and page settings live in the tab's own copy.
+    if let Some(cached) = crate::with_active_tab(|t| t.document.clone()).flatten() {
+        crate::merge_document_metadata(&mut doc, &cached);
+    }
+    let title = crate::with_active_tab(|t| t.file_path.clone())
+        .flatten()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()));
+    let title = if doc.metadata.title.trim().is_empty() { title.unwrap_or_default() } else { doc.metadata.title.clone() };
+
     if let Some(bridge) = crate::richedit_bridge_clone() {
-        return Some(PrintSource { bridge, holder: None });
+        let headers = Headers::new(&doc, &title, &bridge);
+        return Some(PrintSource { bridge, holder: None, headers });
     }
 
-    let (doc, image_data) = crate::with_active_editor(|e| e.extract_document())?;
     let holder = unsafe {
         CreateWindowExW(
             Default::default(), w!("STATIC"), w!(""), WS_POPUP,
@@ -518,5 +537,138 @@ pub(crate) fn print_source_for_active_tab() -> Option<PrintSource> {
         }
     };
     bridge.load_pages(&doc.pages, Some(&image_data));
-    Some(PrintSource { bridge, holder: Some(holder) })
+    let headers = Headers::new(&doc, &title, &bridge);
+    Some(PrintSource { bridge, holder: Some(holder), headers })
+}
+
+/// Counts the printed pages (for {PAGES}): a measuring pass, nothing drawn.
+fn count_pages(richedit_hwnd: HWND, dc: HDC, rc: RECT, rc_page: RECT, doc_len: i32) -> usize {
+    let mut count = 0;
+    let mut char_start = 0i32;
+    loop {
+        let fr = FORMATRANGE {
+            hdc: dc,
+            hdcTarget: dc,
+            rc,
+            rcPage: rc_page,
+            chrg: windows::Win32::UI::Controls::RichEdit::CHARRANGE { cpMin: char_start, cpMax: -1 },
+        };
+        let next = unsafe { SendMessageW(richedit_hwnd, EM_FORMATRANGE, Some(WPARAM(0)), Some(LPARAM(&fr as *const _ as isize))).0 as i32 };
+        count += 1;
+        if next < 0 || next <= char_start || next >= doc_len || count >= 2000 {
+            break;
+        }
+        char_start = next;
+    }
+    release_format_range(richedit_hwnd);
+    count
+}
+
+/// Headers and footers for a print job: which one each printed page gets
+/// (`Document::header_footer_for`), with its fields filled in, laid out
+/// with its own formatting by a hidden RichEdit of its own.
+pub(crate) struct Headers {
+    doc: scanmaster_core::Document,
+    /// Where each document page starts in the page formatter.
+    page_starts: Vec<i32>,
+    title: String,
+    date: String,
+    bridge: std::sync::Arc<crate::richedit_bridge::RichEditBridge>,
+    holder: HWND,
+}
+
+impl Drop for Headers {
+    fn drop(&mut self) {
+        unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.holder); }
+    }
+}
+
+impl Headers {
+    /// `None` when the document has no headers or footers at all.
+    fn new(doc: &scanmaster_core::Document, title: &str, body: &crate::richedit_bridge::RichEditBridge) -> Option<Self> {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+        if !doc.has_headers_footers() {
+            return None;
+        }
+        // Each document page starts after a form feed (`load_pages`).
+        let text = body.get_text_range(0, body.get_document_length());
+        let mut page_starts = vec![0];
+        for (i, unit) in text.encode_utf16().enumerate() {
+            if unit == 0x0C {
+                page_starts.push(i as i32 + 1);
+            }
+        }
+        let holder = unsafe {
+            CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 800, 400, None, None, Some(crate::dialogs::framework::module_handle()), None)
+        }
+        .ok()?;
+        let bridge = match unsafe { crate::richedit_bridge::RichEditBridge::create(holder) } {
+            Ok(b) => std::sync::Arc::new(b),
+            Err(_) => {
+                unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(holder); }
+                return None;
+            }
+        };
+        Some(Self {
+            doc: doc.clone(),
+            page_starts,
+            title: title.to_string(),
+            date: chrono::Local::now().format("%-d %B %Y").to_string(),
+            bridge,
+            holder,
+        })
+    }
+
+    /// Draws printed page `printed`'s header and footer (`total` pages in
+    /// all; the page's text starts at `char_start`).
+    fn draw(&self, dc: HDC, target: HDC, rc_page: RECT, rc_body: RECT, printed: usize, total: usize, char_start: i32) {
+        let page_index = self.page_starts.partition_point(|&s| s <= char_start).saturating_sub(1);
+        let (header, footer) = self.doc.header_footer_for(page_index, printed);
+        // Everything here is in twips, like `EM_FORMATRANGE`'s rectangles.
+        let hf = &self.doc.header_footer;
+        if !header.is_empty() {
+            let top = hf.header_distance.max(0);
+            let bottom = if rc_body.top > top + 200 { rc_body.top } else { top + 1440 };
+            let rect = RECT { left: rc_body.left, top, right: rc_body.right, bottom };
+            self.render(header, dc, target, rect, rc_page, printed, total, false);
+        }
+        if !footer.is_empty() {
+            let bottom = rc_page.bottom - hf.footer_distance.max(0);
+            let top = if rc_body.bottom < bottom - 200 { rc_body.bottom } else { bottom - 1440 };
+            let rect = RECT { left: rc_body.left, top, right: rc_body.right, bottom };
+            self.render(footer, dc, target, rect, rc_page, printed, total, true);
+        }
+    }
+
+    /// Lays `blocks` out in `rect`: from its top, or, for a footer, so it
+    /// ends at its bottom.
+    #[allow(clippy::too_many_arguments)]
+    fn render(&self, blocks: &[scanmaster_core::Block], dc: HDC, target: HDC, rect: RECT, rc_page: RECT, printed: usize, total: usize, from_bottom: bool) {
+        let filled = scanmaster_core::fill_header_fields(blocks, printed, total, &self.date, &self.title);
+        let page = scanmaster_core::Page { blocks: filled, ..Default::default() };
+        self.bridge.load_pages(std::slice::from_ref(&page), None);
+        let hwnd = self.bridge.hwnd();
+        let mut rect = rect;
+        if from_bottom {
+            // Measure first: RichEdit sets `rc.bottom` to where the text ends.
+            let mut fr = FORMATRANGE {
+                hdc: dc,
+                hdcTarget: target,
+                rc: rect,
+                rcPage: rc_page,
+                chrg: windows::Win32::UI::Controls::RichEdit::CHARRANGE { cpMin: 0, cpMax: -1 },
+            };
+            unsafe {
+                SendMessageW(hwnd, EM_FORMATRANGE, Some(WPARAM(0)), Some(LPARAM(&mut fr as *mut _ as isize)));
+            }
+            release_format_range(hwnd);
+            let height = fr.rc.bottom - rect.top;
+            if height > 0 && height < rect.bottom - rect.top {
+                rect.top = rect.bottom - height;
+            }
+        }
+        format_one_page(hwnd, dc, target, rect, rc_page, 0);
+        release_format_range(hwnd);
+    }
 }

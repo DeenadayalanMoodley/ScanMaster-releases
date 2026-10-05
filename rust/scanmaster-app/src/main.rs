@@ -5140,14 +5140,16 @@ fn do_file_save_as(hwnd: HWND) {
 /// side fields overwritten, so a page the user added or removed since
 /// `source` was captured is left with real (empty) defaults rather than a
 /// stale mismatched page's data.
-fn merge_document_metadata(doc: &mut scanmaster_core::Document, source: &scanmaster_core::Document) {
+pub(crate) fn merge_document_metadata(doc: &mut scanmaster_core::Document, source: &scanmaster_core::Document) {
     doc.metadata = source.metadata.clone();
     doc.page_layout = source.page_layout.clone();
     doc.styles = source.styles.clone();
     doc.notes = source.notes.clone();
+    doc.header_footer = source.header_footer.clone();
     for (page, source_page) in doc.pages.iter_mut().zip(source.pages.iter()) {
         page.header = source_page.header.clone();
         page.footer = source_page.footer.clone();
+        page.own_header_footer = source_page.own_header_footer;
         page.layout = source_page.layout.clone();
         page.number_format = source_page.number_format.clone();
         page.number_start = source_page.number_start;
@@ -7103,7 +7105,7 @@ static ENCODE_NOTICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(N
 /// languages, bookmarks). If tagging fails the file is still written, by the
 /// old untagged exporter, and the user is told why.
 fn encode_tagged_pdf(doc: &scanmaster_core::Document) -> Result<Vec<u8>, String> {
-    match scanmaster_core::tagged_pdf::export_tagged_pdf(doc) {
+    match scanmaster_core::tagged_pdf::export_tagged_pdf_dated(doc, &chrono::Local::now().format("%-d %B %Y").to_string()) {
         Ok((bytes, report)) => {
             let mut notes = Vec::new();
             if report.images_without_alt > 0 {
@@ -7478,7 +7480,7 @@ fn do_print(hwnd: HWND) {
         .map(|db| (db.get_setting_int("prefs.page_setup_width", 0), db.get_setting_int("prefs.page_setup_height", 0)))
         .unwrap_or((0, 0));
 
-    match printing::print_document(hwnd, source.hwnd(), doc_len, margins, &title, paper_w, paper_h) {
+    match printing::print_document(hwnd, source.hwnd(), doc_len, margins, &title, paper_w, paper_h, source.headers()) {
         Ok(true) => println!("[scanmaster-app] File > Print: job sent"),
         Ok(false) => {} // user cancelled the Print dialog
         Err(e) => { let _ = show_message_box(hwnd, &format!("Print failed: {e}"), "Print"); }
@@ -7582,58 +7584,41 @@ fn do_insert_object(hwnd: HWND) {
 /// with `page_manager::current_page_index` standing in for C#'s own
 /// `CurrentPageIndex` (both are "which page is the caret in right now").
 fn do_insert_header_footer(hwnd: HWND) {
+    // The live pages (the tab's saved copy can lag behind them), with the
+    // headers, footers and page settings from that copy.
     let cached_doc = with_active_tab(|t| t.document.clone()).flatten();
     let Some((page_index, mut doc)) = with_active_editor(|editor| {
-        let idx = page_manager::current_page_index(editor) as usize;
-        let d = cached_doc.unwrap_or_else(|| editor.extract_document().0);
+        let idx = page_manager::current_page_index(editor).max(0) as usize;
+        let mut d = editor.extract_document().0;
+        if let Some(cached) = &cached_doc {
+            merge_document_metadata(&mut d, cached);
+        }
         (idx, d)
     }) else { return };
-    if page_index >= doc.pages.len() {
-        let _ = show_message_box(hwnd, "No current page to edit a header/footer for.", "Header and Footer");
-        return;
+    if doc.pages.is_empty() {
+        doc.pages.push(scanmaster_core::Page::default());
     }
-
-    let header_text = blocks_to_text(&doc.pages[page_index].header);
-    let footer_text = blocks_to_text(&doc.pages[page_index].footer);
-    let Some((new_header, new_footer)) = dialogs::header_footer::show_header_footer_dialog(hwnd, &header_text, &footer_text) else {
+    let page_index = page_index.min(doc.pages.len() - 1);
+    let page = &doc.pages[page_index];
+    let edit = dialogs::header_footer::Edit {
+        header_footer: doc.header_footer.clone(),
+        page_index,
+        page_own: page.has_own_header_footer(),
+        page_header: page.header.clone(),
+        page_footer: page.footer.clone(),
+    };
+    let Some(edit) = dialogs::header_footer::show_header_footer_dialog(hwnd, edit) else {
         println!("[scanmaster-app] Insert > Header and Footer cancelled");
         return;
     };
-
-    doc.pages[page_index].header = text_lines_to_blocks(&new_header);
-    doc.pages[page_index].footer = text_lines_to_blocks(&new_footer);
+    doc.header_footer = edit.header_footer;
+    let page = &mut doc.pages[page_index];
+    page.own_header_footer = edit.page_own;
+    page.header = if edit.page_own { edit.page_header } else { Vec::new() };
+    page.footer = if edit.page_own { edit.page_footer } else { Vec::new() };
     with_active_tab_mut(|t| t.document = Some(doc));
     with_active_editor(|editor| editor.mark_dirty());
-    println!("[scanmaster-app] Insert > Header and Footer -> updated page {}", page_index + 1);
-}
-
-/// Reverse of `text_lines_to_blocks`: one line of plain text per block,
-/// joined with `\n` and trimmed - mirrors C#'s own
-/// `HeaderFooterDialog.BlocksToText` (join each block's run text, one
-/// line per block, `TrimEnd()`).
-fn blocks_to_text(blocks: &[scanmaster_core::Block]) -> String {
-    blocks.iter()
-        .map(scanmaster_core::audio_export::block_text)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end()
-        .to_string()
-}
-
-/// One `BlockType::Paragraph` per line of `text` - the reverse of
-/// `blocks_to_text`, matching `scanmaster_core::text::import_text`'s own
-/// per-line block shape (not reused directly since that function also
-/// paginates at 50 lines/page, a real behavior a header/footer edit box
-/// should never trigger).
-fn text_lines_to_blocks(text: &str) -> Vec<scanmaster_core::Block> {
-    text.lines()
-        .map(|line| scanmaster_core::Block {
-            block_kind: scanmaster_core::BlockType::Paragraph,
-            style: "Normal".to_string(),
-            runs: vec![scanmaster_core::Run { text: line.to_string(), ..Default::default() }],
-            ..Default::default()
-        })
-        .collect()
+    println!("[scanmaster-app] Insert > Header and Footer updated (page {})", page_index + 1);
 }
 
 /// Insert a table of contents based on heading structure.

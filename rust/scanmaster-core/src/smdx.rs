@@ -139,10 +139,57 @@ pub fn document_to_xml_bytes(doc: &Document) -> std::io::Result<Vec<u8>> {
             if !doc.notes.is_empty() {
                 write_notes(w, &doc.notes)?;
             }
+            if !doc.header_footer.is_empty() {
+                write_header_footer(w, &doc.header_footer)?;
+            }
             Ok(())
         })?;
 
     Ok(writer.into_inner().into_inner())
+}
+
+fn write_header_footer<W: std::io::Write>(writer: &mut Writer<W>, hf: &HeaderFooter) -> std::io::Result<()> {
+    let attrs = [
+        ("different-even", hf.different_even.to_string()),
+        ("different-first", hf.different_first.to_string()),
+        ("header-distance", hf.header_distance.to_string()),
+        ("footer-distance", hf.footer_distance.to_string()),
+    ];
+    writer
+        .create_element("headers-footers")
+        .with_attributes(attrs.iter().map(|(k, v)| (*k, v.as_str())))
+        .write_inner_content(|w| {
+            for (tag, blocks) in [
+                ("header", &hf.header),
+                ("footer", &hf.footer),
+                ("even-header", &hf.even_header),
+                ("even-footer", &hf.even_footer),
+                ("first-header", &hf.first_header),
+                ("first-footer", &hf.first_footer),
+            ] {
+                if !blocks.is_empty() {
+                    write_block_container(w, tag, blocks)?;
+                }
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+fn parse_header_footer(e: &XmlNode) -> HeaderFooter {
+    let blocks = |tag: &str| e.child(tag).map(parse_blocks).unwrap_or_default();
+    HeaderFooter {
+        header: blocks("header"),
+        footer: blocks("footer"),
+        even_header: blocks("even-header"),
+        even_footer: blocks("even-footer"),
+        first_header: blocks("first-header"),
+        first_footer: blocks("first-footer"),
+        different_even: e.attr("different-even") == Some("true"),
+        different_first: e.attr("different-first") == Some("true"),
+        header_distance: attr_int(e, "header-distance", 720),
+        footer_distance: attr_int(e, "footer-distance", 720),
+    }
 }
 
 fn write_metadata<W: std::io::Write>(
@@ -272,6 +319,9 @@ fn write_page<W: std::io::Write>(writer: &mut Writer<W>, p: &Page) -> std::io::R
     push_str_opt(&mut attrs, "image-alt", &p.image_alt);
     push_str_opt(&mut attrs, "lang", &p.lang);
     push_str_opt(&mut attrs, "direction", &p.direction);
+    if p.own_header_footer {
+        attrs.push(("own-header-footer".to_string(), "true".to_string()));
+    }
 
     writer
         .create_element("page")
@@ -499,6 +549,7 @@ pub fn parse_document(root: &XmlNode) -> Result<Document, SmdxError> {
 
     let pages = root.children_named("page").map(parse_page).collect();
     let notes = root.child("notes").map(parse_notes).unwrap_or_default();
+    let header_footer = root.child("headers-footers").map(parse_header_footer).unwrap_or_default();
 
     Ok(Document {
         metadata,
@@ -506,6 +557,7 @@ pub fn parse_document(root: &XmlNode) -> Result<Document, SmdxError> {
         styles,
         pages,
         notes,
+        header_footer,
         ..Default::default()
     })
 }
@@ -600,6 +652,7 @@ fn parse_page(e: &XmlNode) -> Page {
         direction: e.attr("direction").map(str::to_string),
         header: e.child("header").map(parse_blocks).unwrap_or_default(),
         footer: e.child("footer").map(parse_blocks).unwrap_or_default(),
+        own_header_footer: e.attr("own-header-footer") == Some("true"),
         blocks: parse_blocks(e),
     }
 }
@@ -715,4 +768,58 @@ fn attr_bool(e: &XmlNode, name: &str) -> bool {
 }
 fn attr_bool_opt(e: &XmlNode, name: &str) -> Option<bool> {
     e.attr(name).map(|v| v.eq_ignore_ascii_case("true"))
+}
+
+#[cfg(test)]
+mod header_footer_tests {
+    use super::*;
+
+    #[test]
+    fn headers_footers_and_own_pages_survive_a_save() {
+        let para = |t: &str, bold: bool| vec![Block { runs: vec![Run { text: t.into(), bold, font_size: Some(20), font_face: Some("Georgia".into()), ..Default::default() }], alignment: "right".into(), ..Default::default() }];
+        let mut doc = Document { pages: vec![Page::default(), Page::default()], ..Default::default() };
+        doc.header_footer.header = para("Odd {PAGE}", true);
+        doc.header_footer.even_footer = para("Even", false);
+        doc.header_footer.first_header = para("First", false);
+        doc.header_footer.different_even = true;
+        doc.header_footer.different_first = true;
+        doc.header_footer.header_distance = 500;
+        doc.pages[1].own_header_footer = true;
+        let back = read_smdx(&write_smdx(&doc).unwrap()).unwrap();
+        assert_eq!(back.header_footer, doc.header_footer);
+        assert!(back.pages[1].own_header_footer && !back.pages[0].own_header_footer);
+        let run = &back.header_footer.header[0].runs[0];
+        assert!(run.bold && run.font_size == Some(20) && run.font_face.as_deref() == Some("Georgia"));
+        assert_eq!(back.header_footer.header[0].alignment, "right");
+    }
+}
+
+#[cfg(test)]
+mod header_footer_sample {
+    use super::*;
+
+    /// Writes a sample for live testing to SCANMASTER_HF_SAMPLE.
+    #[test]
+    #[ignore]
+    fn write_header_footer_sample() {
+        let Ok(path) = std::env::var("SCANMASTER_HF_SAMPLE") else { return };
+        let block = |runs: Vec<Run>, align: &str| vec![Block { runs, alignment: align.into(), ..Default::default() }];
+        let run = |t: &str| Run { text: t.into(), ..Default::default() };
+        let body = |n: usize| {
+            (0..6)
+                .map(|i| Block { runs: vec![run(&format!("Page {n}, paragraph {}. The quick brown fox jumps over the lazy dog, again and again, to fill the line.", i + 1))], ..Default::default() })
+                .collect::<Vec<_>>()
+        };
+        let mut doc = Document { pages: (1..=5).map(|n| Page { blocks: body(n), ..Default::default() }).collect(), ..Default::default() };
+        doc.metadata.title = "Header Test".into();
+        let hf = &mut doc.header_footer;
+        hf.header = block(vec![Run { text: "Odd header - {TITLE}".into(), bold: true, font_face: Some("Georgia".into()), font_size: Some(32), ..Default::default() }], "center");
+        hf.even_header = block(vec![Run { text: "Even header".into(), italic: true, font_size: Some(28), colour: Some("#0000C0".into()), ..Default::default() }], "right");
+        hf.footer = block(vec![run("Page "), Run { text: "{PAGE}".into(), bold: true, ..Default::default() }, run(" of {PAGES}")], "center");
+        hf.even_footer = block(vec![Run { text: "{PAGE} - even".into(), underline: true, ..Default::default() }], "left");
+        hf.different_even = true;
+        doc.pages[2].own_header_footer = true;
+        doc.pages[2].header = block(vec![Run { text: "This page only".into(), bold: true, colour: Some("#C00000".into()), font_size: Some(36), ..Default::default() }], "left");
+        std::fs::write(path, write_smdx(&doc).unwrap()).unwrap();
+    }
 }

@@ -73,8 +73,8 @@ pub const TOM_STORY: i32 = 6;
 pub const TOM_TRUE: i32 = -1;
 pub const TOM_FALSE: i32 = 0;
 pub const TOM_UNDEFINED: i32 = -9999999;
-pub const TOM_AUTO_COLOR: i32 = -9999998;
-pub const TOM_TOGGLE: i32 = -9999997;
+pub const TOM_AUTO_COLOR: i32 = -9999997;
+pub const TOM_TOGGLE: i32 = -9999998;
 
 /// TOM paragraph alignment values.
 pub const TOM_ALIGN_LEFT: i32 = 0;
@@ -414,6 +414,100 @@ impl RichEditBridge {
             }
             String::new()
         }
+    }
+
+    /// The content as paragraphs with their alignment and every run's own
+    /// formatting (font, size, colour, bold, italic, underline, strikethrough,
+    /// superscript, subscript) - `extract_pages` keeps only the text. Reads
+    /// character by character, so it's meant for short content such as a
+    /// header or footer.
+    pub fn formatted_blocks(&self) -> Vec<Block> {
+        #[derive(PartialEq, Clone)]
+        struct Fmt {
+            bold: bool,
+            italic: bool,
+            underline: bool,
+            strike: bool,
+            sup: bool,
+            sub: bool,
+            face: String,
+            half_points: i32,
+            colour: Option<String>,
+        }
+        let mut blocks = Vec::new();
+        let Some(doc) = &self.doc else { return blocks };
+        let len = self.get_document_length();
+        let text: Vec<u16> = self.get_text_range(0, len).encode_utf16().collect();
+        let on = |v: windows::core::Result<i32>| v.unwrap_or(TOM_FALSE) == TOM_TRUE;
+        unsafe {
+            let mut para_start = 0usize;
+            while para_start <= text.len() {
+                let para_end = text[para_start..].iter().position(|&c| c == 13 || c == 11).map_or(text.len(), |p| para_start + p);
+                let mut block = Block { runs: Vec::new(), ..Default::default() };
+                if let Ok(range) = doc.Range(para_start as i32, para_start as i32) {
+                    if let Ok(para) = range.GetPara() {
+                        block.alignment = match para.GetAlignment().unwrap_or(TOM_ALIGN_LEFT) {
+                            TOM_ALIGN_CENTER => "center",
+                            TOM_ALIGN_RIGHT => "right",
+                            TOM_ALIGN_JUSTIFY => "justify",
+                            _ => "left",
+                        }
+                        .to_string();
+                    }
+                }
+                let mut current: Option<(Fmt, Vec<u16>)> = None;
+                for i in para_start..para_end {
+                    let Ok(range) = doc.Range(i as i32, i as i32 + 1) else { continue };
+                    let Ok(font) = range.GetFont() else { continue };
+                    let fore = font.GetForeColor().unwrap_or(TOM_AUTO_COLOR);
+                    let fmt = Fmt {
+                        bold: on(font.GetBold()),
+                        italic: on(font.GetItalic()),
+                        underline: font.GetUnderline().unwrap_or(0) != 0,
+                        strike: on(font.GetStrikeThrough()),
+                        sup: on(font.GetSuperscript()),
+                        sub: on(font.GetSubscript()),
+                        face: font.GetName().map(|b| b.to_string()).unwrap_or_default(),
+                        half_points: (font.GetSize().unwrap_or(self.default_font_size) * 2.0).round() as i32,
+                        colour: (fore != TOM_AUTO_COLOR && fore >= 0).then(|| format!("#{:06X}", colorref_to_rgb(fore))),
+                    };
+                    match &mut current {
+                        Some((f, chars)) if *f == fmt => chars.push(text[i]),
+                        _ => {
+                            if let Some((f, chars)) = current.take() {
+                                block.runs.push(run_from(f.clone(), &chars));
+                            }
+                            current = Some((fmt, vec![text[i]]));
+                        }
+                    }
+                }
+                if let Some((f, chars)) = current.take() {
+                    block.runs.push(run_from(f, &chars));
+                }
+                blocks.push(block);
+                para_start = para_end + 1;
+            }
+        }
+        fn run_from(f: Fmt, chars: &[u16]) -> Run {
+            Run {
+                text: String::from_utf16_lossy(chars),
+                bold: f.bold,
+                italic: f.italic,
+                underline: f.underline,
+                strikethrough: f.strike,
+                superscript: f.sup,
+                subscript: f.sub,
+                font_face: (!f.face.is_empty()).then_some(f.face),
+                font_size: (f.half_points > 0).then_some(f.half_points),
+                colour: f.colour,
+                ..Default::default()
+            }
+        }
+        // A trailing empty paragraph is the control's own final mark.
+        while blocks.last().is_some_and(|b: &Block| b.runs.iter().all(|r| r.text.is_empty())) {
+            blocks.pop();
+        }
+        blocks
     }
 
     /// Gets the total document length (excluding trailing implicit '\r').
@@ -1922,35 +2016,34 @@ impl RichEditBridge {
 
                     if let Ok(range) = doc.Range(start_pos, end_pos) {
                         if let Ok(font) = range.GetFont() {
-                            if run.bold {
-                                let _ = font.SetBold(TOM_TRUE);
-                            }
-                            if run.italic {
-                                let _ = font.SetItalic(TOM_TRUE);
-                            }
-                            if run.underline {
-                                let _ = font.SetUnderline(TOM_TRUE);
-                            }
-                            if run.strikethrough {
-                                let _ = font.SetStrikeThrough(TOM_TRUE);
-                            }
+                            // Every attribute is set, on or off: inserted
+                            // text takes the formatting where it goes in, so
+                            // setting only the "on" ones let the previous
+                            // text's bold, italic, font or colour run on
+                            // (seen when a header box was reloaded).
+                            let tom = |on: bool| if on { TOM_TRUE } else { TOM_FALSE };
+                            let _ = font.SetBold(tom(run.bold));
+                            let _ = font.SetItalic(tom(run.italic));
+                            let _ = font.SetUnderline(tom(run.underline));
+                            let _ = font.SetStrikeThrough(tom(run.strikethrough));
                             // Superscript/Subscript are mutually exclusive
                             let has_superscript = run.superscript || run.note_ref.is_some();
-                            if has_superscript {
-                                let _ = font.SetSuperscript(TOM_TRUE);
-                            } else if run.subscript {
-                                let _ = font.SetSubscript(TOM_TRUE);
+                            let _ = font.SetSuperscript(tom(has_superscript));
+                            if !has_superscript {
+                                let _ = font.SetSubscript(tom(run.subscript));
                             }
-                            if let Some(ref face) = run.font_face {
+                            let face = run.font_face.as_deref().unwrap_or(&self.default_font_face);
+                            if !face.is_empty() {
                                 let _ = font.SetName(&BSTR::from(face));
                             }
-                            if let Some(size) = run.font_size {
-                                // Font size in half-points -> points
-                                let _ = font.SetSize(size as f32 / 2.0);
-                            }
-                            if let Some(ref colour) = run.colour {
-                                if let Some(rgb) = parse_colour(colour) {
+                            // Font size in half-points -> points
+                            let _ = font.SetSize(run.font_size.map_or(self.default_font_size, |size| size as f32 / 2.0));
+                            match run.colour.as_deref().and_then(parse_colour) {
+                                Some(rgb) => {
                                     let _ = font.SetForeColor(rgb_to_colorref(rgb));
+                                }
+                                None => {
+                                    let _ = font.SetForeColor(TOM_AUTO_COLOR);
                                 }
                             }
                             if let Some(ref highlight) = run.highlight {
@@ -2668,18 +2761,30 @@ fn parse_colour(s: &str) -> Option<i32> {
 
 /// Converts an RGB value (0xRRGGBB) to a COLORREF (0xBBGGRR) for TOM.
 fn rgb_to_colorref(rgb: i32) -> i32 {
-    let r = rgb & 0xFF;
+    // 0xRRGGBB -> 0x00BBGGRR. (This used to hand the value back unchanged,
+    // so red and blue were swapped wherever RichEdit drew a colour.)
+    let r = (rgb >> 16) & 0xFF;
     let g = (rgb >> 8) & 0xFF;
-    let b = (rgb >> 16) & 0xFF;
+    let b = rgb & 0xFF;
     (b << 16) | (g << 8) | r
 }
 
 /// Inverse of `rgb_to_colorref` - COLORREF (0xBBGGRR) back to RGB (0xRRGGBB).
 fn colorref_to_rgb(colorref: i32) -> i32 {
-    let b = colorref & 0xFF;
+    let r = colorref & 0xFF;
     let g = (colorref >> 8) & 0xFF;
-    let r = (colorref >> 16) & 0xFF;
+    let b = (colorref >> 16) & 0xFF;
     (r << 16) | (g << 8) | b
+}
+
+#[cfg(test)]
+mod colour_tests {
+    #[test]
+    fn rgb_and_colorref_swap_red_and_blue() {
+        assert_eq!(super::rgb_to_colorref(0x0000C0), 0xC00000, "blue");
+        assert_eq!(super::rgb_to_colorref(0xC00000), 0x0000C0, "red");
+        assert_eq!(super::colorref_to_rgb(super::rgb_to_colorref(0x123456)), 0x123456);
+    }
 }
 
 /// A paragraph's real direct formatting, read for comparison against

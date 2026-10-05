@@ -361,6 +361,7 @@ fn build_slice(
         pages: vec![new_page],
         image_data: src.image_data.clone(),
         notes: src.notes.clone(),
+        header_footer: src.header_footer.clone(),
         table_of_contents: src.table_of_contents.clone(),
     };
     DocumentSlice { title: title.to_string(), document: new_metadata }

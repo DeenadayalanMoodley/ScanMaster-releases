@@ -303,9 +303,78 @@ pub struct Page {
     pub lang: Option<String>,
     pub direction: Option<String>,
 
+    /// This page's own header and footer, used instead of the document's
+    /// (`Document::header_footer`) when `own_header_footer` is set - or,
+    /// for documents from before that flag, when either is non-empty.
     pub header: Vec<Block>,
     pub footer: Vec<Block>,
+    /// The page uses its own header and footer, even if both are empty
+    /// (a page with none, such as a title page).
+    pub own_header_footer: bool,
     pub blocks: Vec<Block>,
+}
+
+impl Page {
+    /// Whether this page's own header and footer replace the document's.
+    pub fn has_own_header_footer(&self) -> bool {
+        self.own_header_footer || !self.header.is_empty() || !self.footer.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HeaderFooter - the document's headers and footers
+// ---------------------------------------------------------------------------
+
+/// The headers and footers printed on every page: one pair for all pages,
+/// or, when `different_even` is set, that pair for odd pages and
+/// `even_*` for even ones; `first_*` for the first page when
+/// `different_first` is set. A page with its own (`Page::header`/`footer`)
+/// uses those instead. Text may hold the fields {PAGE}, {PAGES}, {DATE}
+/// and {TITLE}. Even and odd count printed pages, starting at 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HeaderFooter {
+    pub header: Vec<Block>,
+    pub footer: Vec<Block>,
+    pub even_header: Vec<Block>,
+    pub even_footer: Vec<Block>,
+    pub first_header: Vec<Block>,
+    pub first_footer: Vec<Block>,
+    pub different_even: bool,
+    pub different_first: bool,
+    /// From the top edge of the paper to the header, twips.
+    pub header_distance: i32,
+    /// From the bottom edge of the paper to the footer, twips.
+    pub footer_distance: i32,
+}
+
+impl Default for HeaderFooter {
+    fn default() -> Self {
+        Self {
+            header: Vec::new(),
+            footer: Vec::new(),
+            even_header: Vec::new(),
+            even_footer: Vec::new(),
+            first_header: Vec::new(),
+            first_footer: Vec::new(),
+            different_even: false,
+            different_first: false,
+            header_distance: 720,
+            footer_distance: 720,
+        }
+    }
+}
+
+impl HeaderFooter {
+    pub fn is_empty(&self) -> bool {
+        [&self.header, &self.footer, &self.even_header, &self.even_footer, &self.first_header, &self.first_footer]
+            .iter()
+            .all(|b| b.is_empty())
+            && !self.different_even
+            && !self.different_first
+            && self.header_distance == 720
+            && self.footer_distance == 720
+    }
 }
 
 impl Default for Page {
@@ -321,6 +390,7 @@ impl Default for Page {
             direction: None,
             header: Vec::new(),
             footer: Vec::new(),
+            own_header_footer: false,
             blocks: Vec::new(),
         }
     }
@@ -480,6 +550,9 @@ pub struct Document {
     /// Footnotes and endnotes, referenced from runs via `Run::note_ref`.
     pub notes: Vec<Note>,
 
+    /// Headers and footers for all, even and first pages.
+    pub header_footer: HeaderFooter,
+
     /// Explicit table of contents supplied by the importer (EPUB, CHM).
     /// `None` for formats that don't have a native TOC.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -495,12 +568,71 @@ impl Default for Document {
             pages: Vec::new(),
             image_data: HashMap::new(),
             notes: Vec::new(),
+            header_footer: HeaderFooter::default(),
             table_of_contents: None,
         }
     }
 }
 
+/// Fills in the header and footer fields {PAGE}, {PAGES}, {DATE} and
+/// {TITLE} (any letter case).
+pub fn fill_header_fields(blocks: &[Block], page: usize, pages: usize, date: &str, title: &str) -> Vec<Block> {
+    fn replace_ci(text: &str, field: &str, value: &str) -> String {
+        let lower = text.to_lowercase();
+        if lower.len() != text.len() {
+            return text.replace(field, value).replace(&field.to_uppercase(), value);
+        }
+        let mut out = String::new();
+        let mut rest = 0;
+        while let Some(found) = lower[rest..].find(field) {
+            out.push_str(&text[rest..rest + found]);
+            out.push_str(value);
+            rest += found + field.len();
+        }
+        out.push_str(&text[rest..]);
+        out
+    }
+    let mut blocks = blocks.to_vec();
+    for block in &mut blocks {
+        for run in &mut block.runs {
+            let mut t = replace_ci(&run.text, "{pages}", &pages.to_string());
+            t = replace_ci(&t, "{page}", &page.to_string());
+            t = replace_ci(&t, "{date}", date);
+            t = replace_ci(&t, "{title}", title);
+            run.text = t;
+        }
+    }
+    blocks
+}
+
 impl Document {
+    /// Whether any page gets a header or footer.
+    pub fn has_headers_footers(&self) -> bool {
+        let hf = &self.header_footer;
+        !hf.header.is_empty()
+            || !hf.footer.is_empty()
+            || (hf.different_even && (!hf.even_header.is_empty() || !hf.even_footer.is_empty()))
+            || (hf.different_first && (!hf.first_header.is_empty() || !hf.first_footer.is_empty()))
+            || self.pages.iter().any(|p| !p.header.is_empty() || !p.footer.is_empty())
+    }
+
+    /// The header and footer for printed page `printed` (1-based) showing
+    /// document page `page_index`: the page's own if it has them, else the
+    /// first-page, even-page or all-pages pair.
+    pub fn header_footer_for(&self, page_index: usize, printed: usize) -> (&[Block], &[Block]) {
+        if let Some(page) = self.pages.get(page_index).filter(|p| p.has_own_header_footer()) {
+            return (&page.header, &page.footer);
+        }
+        let hf = &self.header_footer;
+        if hf.different_first && printed == 1 {
+            (&hf.first_header, &hf.first_footer)
+        } else if hf.different_even && printed % 2 == 0 {
+            (&hf.even_header, &hf.even_footer)
+        } else {
+            (&hf.header, &hf.footer)
+        }
+    }
+
     /// Case-insensitive style lookup, matching the C# `Dictionary` built
     /// with `StringComparer.OrdinalIgnoreCase` - see this module's top-level
     /// doc comment for why the underlying map itself stays exact-keyed.
@@ -515,6 +647,34 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_fields_are_filled_in_any_case() {
+        let blocks = vec![Block { runs: vec![Run { text: "Page {PAGE} of {Pages} - {title}, {date} {page}".into(), ..Default::default() }], ..Default::default() }];
+        let out = fill_header_fields(&blocks, 3, 10, "5 October 2026", "Book");
+        assert_eq!(out[0].runs[0].text, "Page 3 of 10 - Book, 5 October 2026 3");
+    }
+
+    #[test]
+    fn header_footer_for_picks_own_first_even_or_all() {
+        let para = |t: &str| vec![Block { runs: vec![Run { text: t.into(), ..Default::default() }], ..Default::default() }];
+        let mut doc = Document { pages: vec![Page::default(), Page::default(), Page::default()], ..Default::default() };
+        doc.header_footer.header = para("odd");
+        doc.header_footer.even_header = para("even");
+        doc.header_footer.first_header = para("first");
+        let text = |b: &[Block]| b.first().map(|b| b.runs[0].text.clone()).unwrap_or_default();
+        assert_eq!(text(doc.header_footer_for(0, 1).0), "odd", "no differences: all pages");
+        assert_eq!(text(doc.header_footer_for(1, 2).0), "odd");
+        doc.header_footer.different_even = true;
+        assert_eq!(text(doc.header_footer_for(1, 2).0), "even");
+        assert_eq!(text(doc.header_footer_for(2, 3).0), "odd");
+        doc.header_footer.different_first = true;
+        assert_eq!(text(doc.header_footer_for(0, 1).0), "first");
+        doc.pages[2].header = para("own");
+        assert_eq!(text(doc.header_footer_for(2, 3).0), "own");
+        doc.pages[1].own_header_footer = true;
+        assert!(doc.header_footer_for(1, 2).0.is_empty(), "own and empty: no header");
+    }
 
     #[test]
     fn strip_control_chars_drops_control_characters_but_keeps_tabs_and_real_text() {

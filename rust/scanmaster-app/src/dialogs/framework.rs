@@ -208,6 +208,13 @@ pub(crate) fn apply_dialog_font(hwnd: HWND) {
     }
     unsafe extern "system" fn set_font(child: HWND, font: LPARAM) -> windows::core::BOOL {
         unsafe {
+            // Rich-edit boxes are skipped: their text has its own formatting,
+            // which WM_SETFONT would replace (and they always report no font).
+            let mut class = [0u16; 32];
+            let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(child, &mut class);
+            if String::from_utf16_lossy(&class[..n.max(0) as usize]).to_ascii_uppercase().starts_with("RICHEDIT") {
+                return true.into();
+            }
             if SendMessageW(child, WM_GETFONT, None, None).0 == 0 {
                 SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
             }
