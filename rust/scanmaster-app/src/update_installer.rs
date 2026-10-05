@@ -63,7 +63,7 @@ fn run_installed(info: &UpdateInstallInfo, user_agent: &str, progress: &mut impl
     let helper = home.as_ref().map(|h| h.join("ScanMaster.UpdateHelper.exe")).filter(|h| h.is_file());
     let Some(helper) = helper else {
         // No helper (unusual): start setup directly; it asks Windows to close ScanMaster.
-        Command::new(&dest).args(&args).spawn().map_err(|e| format!("failed to launch installer: {e}"))?;
+        detached(&mut Command::new(&dest)).args(&args).spawn().map_err(|e| format!("failed to launch installer: {e}"))?;
         return Ok(true);
     };
     let manifest = Manifest {
@@ -79,8 +79,17 @@ fn run_installed(info: &UpdateInstallInfo, user_agent: &str, progress: &mut impl
     std::fs::write(&manifest_path, update_swap::manifest_to_json(&manifest)).map_err(|e| format!("failed to write update manifest: {e}"))?;
     let temp_helper = std::env::temp_dir().join(format!("ScanMaster.UpdateHelper.{}.exe", info.version));
     std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper: {e}"))?;
-    Command::new(&temp_helper).arg(&manifest_path).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
+    detached(&mut Command::new(&temp_helper)).arg(&manifest_path).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
     Ok(true)
+}
+
+/// No inherited input or output: ScanMaster's own output is a pipe to the
+/// debug output window, which closes when ScanMaster exits - and the update
+/// helper outlives ScanMaster (an inherited pipe made it fail on its first
+/// print, so updates from beta.16 on did nothing).
+fn detached(cmd: &mut Command) -> &mut Command {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
 }
 
 fn run_portable(info: &UpdateInstallInfo, home_dir: &Path, user_agent: &str, progress: &mut impl FnMut(f64)) -> Result<bool, String> {
@@ -116,7 +125,7 @@ fn run_portable(info: &UpdateInstallInfo, home_dir: &Path, user_agent: &str, pro
     let temp_helper = std::env::temp_dir().join(format!("ScanMaster.UpdateHelper.{}.exe", info.version));
     std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper to {}: {e}", temp_helper.display()))?;
 
-    Command::new(&temp_helper).arg(&manifest_path).current_dir(&staging).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
+    detached(&mut Command::new(&temp_helper)).arg(&manifest_path).current_dir(&staging).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
     Ok(true)
 }
 

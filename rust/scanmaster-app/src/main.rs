@@ -5644,6 +5644,26 @@ const WM_APP_NEW_DOCUMENTS: u32 = 0x800F;
 static PENDING_NEW_DOCUMENTS: std::sync::Mutex<Option<(Vec<(scanmaster_core::Document, String)>, Option<String>)>> = std::sync::Mutex::new(None);
 
 /// Opens `documents` (document, tab name) as new untitled tabs, from any thread.
+thread_local! {
+    /// New documents waiting for a tab (see `open_queued_new_documents`).
+    static QUEUED_NEW_DOCUMENTS: std::cell::RefCell<std::collections::VecDeque<(scanmaster_core::Document, String)>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Opens queued new documents one at a time: a big one loads into its tab
+/// in the background, and only one background load can run, so the next
+/// waits until it's done (`finish_async_qt_load` comes back here). Two
+/// opened at once (Upload to AI's result and its JSON) used to make the
+/// first load fail as "the editor was closed" and close the result's tab.
+fn open_queued_new_documents(hwnd: HWND) {
+    while !async_qt_load_active() {
+        let Some((doc, label)) = QUEUED_NEW_DOCUMENTS.with(|q| q.borrow_mut().pop_front()) else { return };
+        open_new_tab(hwnd, Some(doc.clone()), None, label);
+        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
+        CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
 pub(crate) fn post_new_documents(hwnd_raw: usize, documents: Vec<(scanmaster_core::Document, String)>, warning: Option<String>) {
     *PENDING_NEW_DOCUMENTS.lock().unwrap() = Some((documents, warning));
     unsafe {
@@ -5838,6 +5858,25 @@ thread_local! {
     static ASYNC_QT_LOAD: std::cell::RefCell<Option<AsyncQtLoad>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Runs `f` on the editor whose window is `editor_hwnd`, in whichever tab
+/// it is (not necessarily the active one).
+fn with_editor_by_hwnd<F, R>(editor_hwnd: isize, f: F) -> Option<R>
+where
+    F: FnOnce(&dyn crate::editor_backend::EditorBackend) -> R,
+{
+    TABS.with(|cell| {
+        let tabs = cell.borrow();
+        let tab = tabs.iter().find(|t| t.editor().hwnd() as isize == editor_hwnd)?;
+        let editor = tab.editor();
+        Some(f(editor.as_ref()))
+    })
+}
+
+/// The index of the tab whose editor window is `editor_hwnd`.
+fn tab_index_by_editor(editor_hwnd: isize) -> Option<usize> {
+    TABS.with(|cell| cell.borrow().iter().position(|t| t.editor().hwnd() as isize == editor_hwnd))
+}
+
 fn async_qt_load_active() -> bool {
     ASYNC_QT_LOAD.with(|c| c.borrow().is_some())
 }
@@ -5897,15 +5936,16 @@ fn poll_async_qt_load() {
     }
 
     if cancel.as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
-        with_active_editor(|e| e.cancel_html_load());
+        with_editor_by_hwnd(editor_hwnd, |e| e.cancel_html_load());
         finish_async_qt_load(AsyncQtOutcome::Cancelled);
         return;
     }
 
-    let polled = with_active_editor(|e| {
-        if e.hwnd() as isize != editor_hwnd { None } else { Some(e.poll_html_load()) }
-    })
-    .flatten();
+    // The loading editor, wherever it is: another tab may have become the
+    // active one meanwhile (Upload to AI opens its JSON in a second tab
+    // straight away), which used to fail the load as "the editor was
+    // closed" and then close the wrong tab.
+    let polled = with_editor_by_hwnd(editor_hwnd, |e| e.poll_html_load());
     if polled.map(|p| p.0) != Some(1) { println!("[scanmaster-app] async load: poll -> {polled:?}"); }
     let Some((state, pct)) = polled else {
         finish_async_qt_load(AsyncQtOutcome::Failed("the editor was closed while loading".into()));
@@ -5923,7 +5963,7 @@ fn poll_async_qt_load() {
             }
         }
         2 => {
-            let ok = with_active_editor(|e| e.finish_html_load()).unwrap_or(false);
+            let ok = with_editor_by_hwnd(editor_hwnd, |e| e.finish_html_load()).unwrap_or(false);
             finish_async_qt_load(if ok {
                 AsyncQtOutcome::Done
             } else {
@@ -5970,9 +6010,17 @@ fn finish_async_qt_load(outcome: AsyncQtOutcome) {
                 Some(state.frame), WM_APP_QT_LOAD_DONE, WPARAM(1), LPARAM(0),
             );
         }
-    } else {
-        // The half-made tab is useless; close it (it is clean, so no prompt).
+    } else if let Some(index) = tab_index_by_editor(state.editor_hwnd) {
+        // The half-made tab is useless; close it (it is clean, so no prompt),
+        // and only it, even if another tab is active.
+        switch_to_tab(state.frame, index);
         do_close_tab(state.frame);
+    }
+    // Documents waiting for this load to finish.
+    if QUEUED_NEW_DOCUMENTS.with(|q| !q.borrow().is_empty()) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(state.frame), WM_APP_NEW_DOCUMENTS, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -9948,15 +9996,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_APP_NEW_DOCUMENTS => {
                 if let Some((documents, warning)) = PENDING_NEW_DOCUMENTS.lock().unwrap().take() {
                     // The first (the converted document) ends up active.
-                    for (doc, label) in documents.into_iter().rev() {
-                        open_new_tab(hwnd, Some(doc.clone()), None, label);
-                        CURRENT_DOCUMENT.with(|cell| *cell.borrow_mut() = Some(doc));
-                        CURRENT_FILE_PATH.with(|cell| *cell.borrow_mut() = None);
-                    }
+                    QUEUED_NEW_DOCUMENTS.with(|q| q.borrow_mut().extend(documents.into_iter().rev()));
                     if let Some(warning) = warning {
                         let _ = show_message_box(hwnd, &warning, "Upload to AI");
                     }
                 }
+                open_queued_new_documents(hwnd);
                 LRESULT(0)
             }
             WM_APP_PDF_IMPORT_DONE => {

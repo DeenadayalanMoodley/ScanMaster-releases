@@ -32,6 +32,20 @@ fn main() {
         let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
     };
     log(&format!("UpdateHelper starting. args={:?}", std::env::args().collect::<Vec<_>>()));
+    // A panic must never end the update silently: say what happened.
+    {
+        let log_path = log_path.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            let entry = format!("PANIC: {info}
+");
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
+            message_box(&format!("The ScanMaster update stopped unexpectedly:
+
+{info}
+
+Your previous installation is intact. Log: {}", log_path.display()));
+        }));
+    }
 
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
@@ -63,7 +77,13 @@ fn main() {
         // Installed mode: run the downloaded setup now that nothing holds
         // ScanMaster's files open. It restarts ScanMaster when it finishes.
         log(&format!("Starting installer {} {:?}", installer.display(), manifest.installer_args));
-        match std::process::Command::new(installer).args(&manifest.installer_args).spawn() {
+        match std::process::Command::new(installer)
+            .args(&manifest.installer_args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
             Ok(_) => log("Installer started."),
             Err(e) => {
                 log(&format!("Installer launch FAILED: {e}"));
@@ -74,7 +94,17 @@ fn main() {
         return;
     }
 
-    let mut report = |msg: &str| println!("{msg}");
+    // Progress goes to the log only. It used to be printed, but this
+    // helper has no console of its own: started by ScanMaster 2.22 beta.16
+    // or later it inherited ScanMaster's output pipe, which closes when
+    // ScanMaster exits, and the first print then panicked - the update
+    // stopped at "DoSwap start" without a word.
+    let progress_log = log_path.clone();
+    let mut report = |msg: &str| {
+        let entry = format!("  {msg}
+");
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(&progress_log).and_then(|mut f| std::io::Write::write_all(&mut f, entry.as_bytes()));
+    };
     match do_swap(&manifest, &mut log, &mut report) {
         Ok(()) => {
             log("DoSwap returned OK.");
@@ -322,6 +352,8 @@ fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) {
 fn restart_app(exe: &Path) -> Result<(), String> {
     let dir = exe.parent();
     let mut cmd = std::process::Command::new(exe);
+    // Nothing inherited (this helper's own handles may be a closed pipe).
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     if let Some(dir) = dir {
         cmd.current_dir(dir);
     }
