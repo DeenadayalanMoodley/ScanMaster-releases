@@ -100,6 +100,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.19] - 2026-10-05
+
+### Fixed
+
+- **Check for updates closed ScanMaster without installing the update** (from beta.16 on). The update
+  helper inherited ScanMaster's output, which closes with ScanMaster, and stopped at its first progress
+  message before changing anything. It now writes its progress to its log only, reports any failure in a
+  message, and is started without ScanMaster's output. **Copies on beta.16, beta.17 or beta.18 need one
+  manual update** (run the new Setup, or unzip the new portable ZIP over the old folder); after that,
+  updates install by themselves again.
+- **Upload to AI: "the book could not be loaded because the editor was closed".** With "Also open the
+  structured JSON", the converted book and its JSON opened at the same moment; for a long book both load
+  in the background, and the second load cut the first one off, which then closed the book's tab. New
+  tabs now open one after the other, and a background load follows its own tab even when another tab
+  is active.
+
+---
+
 ## [2.22.0-beta.18] - 2026-10-05
 
 ### Fixed
