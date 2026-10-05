@@ -73,6 +73,10 @@ have Increase, Decrease, Reset and Set Absolute… (type an exact value):</p>
       Windows voices (SAPI 5), newer neural voices (WinRT), and three on-device neural engines —
       Supertonic, Kokoro, and Piper — for natural-sounding offline speech with no internet connection
       required once installed.</li>
+  <li>Online voices, such as the Microsoft &ldquo;Natural&rdquo; SAPI 5 voices (Andrew, Ava, …), need an
+      internet connection. Scan Master prepares the next sentences while one is being read, so they read
+      without gaps; if the service is slow to answer a sentence, Scan Master asks again rather than
+      stopping.</li>
   <li>Set the <strong>Rate</strong> (speed) and <strong>Volume</strong> with the sliders, and use
       <strong>Test</strong> to hear them.</li>
   <li>Click <strong>OK</strong> to apply.</li>
@@ -122,25 +126,47 @@ before presets, or whose preset was deleted) show as <em>Custom</em> and are kep
 player or phone.</p>
 <ol>
   <li>Open <strong>Speech &rsaquo; Save as Audio…</strong>.</li>
-  <li>Choose the <strong>Format</strong> — MP3, M4A, M4B (audiobook), FLAC, WAV, or OGG.</li>
-  <li>Choose how it is split:
+  <li><strong>Speech profile</strong> — start from one of your speech profiles (its voice, rate, volume
+      and effects), or choose <em>(Custom)</em> and set them below.</li>
+  <li><strong>Format</strong> — MP3, M4A (AAC), M4B (AAC audiobook), FLAC (lossless), WAV (uncompressed)
+      or OGG (Vorbis). <strong>Bitrate</strong> sets the quality of MP3, M4A, M4B and OGG.</li>
+  <li><strong>Split</strong> — how the book is divided:
     <ul>
-      <li><strong>Separate files, split by heading level</strong> — one audio file per chapter. Pick the
-          heading level that marks a new chapter.</li>
+      <li><strong>Single file</strong> — one continuous recording.</li>
       <li><strong>Single file with chapter markers</strong> — one file you can jump through chapter by
-          chapter (best as M4B).</li>
-      <li><strong>Single file, no chapters</strong> — one continuous recording.</li>
+          chapter in an audiobook or podcast player; each heading at the <strong>Heading level</strong>
+          you choose starts a chapter, named after the heading. Best as M4B; MP3 keeps the markers too.</li>
+      <li><strong>Separate files by heading level</strong> — one file per chapter, numbered and named
+          after the heading (for example <code>01_Chapter 1.mp3</code>), in a folder you choose.</li>
+      <li><strong>Separate files by page count</strong> — one file for every so many pages
+          (<strong>Pages per file</strong>), named after the pages they hold (for example
+          <code>01_Pages 1-20.mp3</code>).</li>
     </ul>
   </li>
-  <li>Choose the voice: tick <strong>Use active per-style speech profile</strong> to read headings and
-      body text with the voices you set up above, or untick it and pick a single engine, voice, rate,
-      and volume for the whole book.</li>
-  <li>Click <strong>OK</strong>, then choose where to save. The document is then converted in the
-      background; the status bar shows progress.</li>
+  <li><strong>Engine</strong>, <strong>Voice</strong>, <strong>Rate</strong> and <strong>Volume</strong> —
+      the voice for the book (the volume starts at your reading volume; 100 is full volume). Tick
+      <strong>Use per-style speech profile</strong> to give headings and other styles the voices set up
+      for them in Speech Settings (SAPI 5 voices only).</li>
+  <li><strong>Priority</strong> — how many pieces are made at once: higher is faster but uses more of the
+      computer.</li>
+  <li>Press <strong>OK</strong>, then choose the file name, or, for separate files, the folder: type or
+      paste a folder in the <strong>Folder</strong> box and press <kbd>Enter</kbd> twice (once to open it,
+      once to choose it), or browse to it and press <strong>Select Folder</strong>.</li>
 </ol>
+<p>A progress window counts the parts done (the book is made a few paragraphs at a time, several at
+once). You can keep working meanwhile, and <strong>Cancel</strong> stops within a few seconds. With
+separate files, each chapter's file appears in the folder as soon as that chapter is done, so a stopped
+export keeps the files already made. Each file is tagged with the book's title and author from
+<strong>File &rsaquo; Document Properties</strong> (or the file name), and each chapter file with its
+own title.</p>
+<div class="tip">Online voices, such as the Microsoft &ldquo;Natural&rdquo; voices (Andrew, Ava, …), are
+made by Microsoft's servers, a few seconds per paragraph, so a long book takes a while: about half the
+time it takes to listen to. Voices installed on the computer are much faster.</div>
 <div class="tip">To convert several books at once, use <strong>Speech &rsaquo; Batch Convert to
-Audio…</strong>: add the book files, pick an output folder and the same audio settings, then click
-<strong>Convert</strong>.</div>
+Audio…</strong>: add the books (<strong>Add Files…</strong> or <strong>Add Folder…</strong>), pick an
+output folder, then press <strong>Convert</strong> and choose the audio settings as above; they apply to
+every book. The status line shows which book and part is being made, and a summary appears at the end.
+With separate files, each book gets its own folder.</div>
 <p>Audio export uses a helper program called <strong>ffmpeg</strong> for every format except WAV. If it
 is missing, only WAV will work; ask whoever installed Scan Master to add it (it ships in
 <code>tools\ffmpeg\</code>).</p>

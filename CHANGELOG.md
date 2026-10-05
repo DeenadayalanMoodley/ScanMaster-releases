@@ -100,6 +100,43 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.18] - 2026-10-05
+
+### Fixed
+
+- **Reading with online voices (such as Andrew) no longer stops for a break every so often.** When
+  Microsoft's voice service was slow to answer a sentence, the reading switched to a slower way of
+  speaking with a pause of several seconds; it now asks again and carries on.
+- **Save as Audio:**
+  - Much faster with online voices: the book is made a few paragraphs at a time, several at once.
+    A five-page sample took 18 seconds instead of over two minutes.
+  - The progress window counts parts as they finish; it used to stand still until the whole book was
+    done, which looked like a freeze.
+  - With one file per heading or per page count, each file is written as soon as its chapter is done;
+    before, nothing was written until the end. Cancel stops within a few seconds and keeps the files
+    already made.
+  - Audio files and audiobooks carry the book's title and author (from Document Properties, or the file
+    name); they had none.
+  - Batch Convert to Audio's status line shows which book and part is being made; it never changed.
+  - Choosing the output folder uses the standard Windows folder picker, with a Folder box to type a path.
+  - Tested: single file, single file with chapter markers (M4B and MP3), separate files by heading and by
+    page count, batch conversion, and every format (MP3, M4A, M4B, FLAC, WAV, OGG).
+- **No more console windows popping up** while exporting audio, reading scans with Tesseract,
+  converting with Pandoc, checking grammar or finding network scanners.
+- **Print Preview no longer freezes ScanMaster for up to a minute** with printers that are slow to
+  answer the first time (seen with a network printer): the default printer is contacted in the
+  background when ScanMaster starts, and Print Preview says "Contacting the printer…" if it isn't ready.
+- **OpenAI's newer models** refused requests ("'max_tokens' is not supported with this model. Use
+  'max_completion_tokens'"); ScanMaster now sends what OpenAI expects, and leaves out the temperature
+  for models that accept only the default.
+
+### Changed
+
+- The log (`scanmaster.log`) records reading and audio export: the engine and voice, each file written,
+  any wait for the voice and any error, to help with problem reports.
+
+---
+
 ## [2.22.0-beta.17] - 2026-10-05
 
 ### New
