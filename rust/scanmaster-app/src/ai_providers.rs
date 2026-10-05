@@ -113,6 +113,28 @@ impl OpenAiCompatible {
     }
 
     fn post_chat(&self, json: String, cfg: &AiProviderConfig) -> Result<String, String> {
+        // OpenAI's own API takes `max_completion_tokens` (see
+        // `adapt_openai_body`); the other OpenAI-style services take
+        // `max_tokens`, but get the same fixes if they refuse.
+        let openai = self.key == provider_keys::OPENAI;
+        let mut json = if openai { ai::adapt_openai_body(&json, true, false) } else { json };
+        let mut retried = false;
+        loop {
+            let (status, body) = self.send_chat(&json, cfg)?;
+            if (200..300).contains(&status) {
+                return ai::parse_openai_chat_response(&body, self.display_name);
+            }
+            let (tokens, temperature) = ai::openai_body_fix(&body);
+            if status == 400 && !retried && (tokens || temperature) {
+                retried = true;
+                json = ai::adapt_openai_body(&json, tokens, temperature);
+                continue;
+            }
+            return Err(http_error(self.display_name, "chat", status, &body));
+        }
+    }
+
+    fn send_chat(&self, json: &str, cfg: &AiProviderConfig) -> Result<(u16, String), String> {
         let url = self.resolve_chat_url(cfg);
         let key = cfg.api_key.as_deref().unwrap_or("").trim();
         let mut request = agent().post(url).header("Content-Type", "application/json").header("User-Agent", USER_AGENT);
@@ -123,11 +145,7 @@ impl OpenAiCompatible {
         let mut response = request.send(json).map_err(|e| format!("{} chat request failed: {e}", self.display_name))?;
         crate::provider_rate::learn_from_headers(self.key, response.headers());
         let status = response.status().as_u16();
-        let body = read_body(&mut response);
-        if !(200..300).contains(&status) {
-            return Err(http_error(self.display_name, "chat", status, &body));
-        }
-        ai::parse_openai_chat_response(&body, self.display_name)
+        Ok((status, read_body(&mut response)))
     }
 }
 

@@ -72,6 +72,9 @@ thread_local! {
 }
 
 fn close_dialog(hwnd: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), WAIT_TIMER);
+    }
     SOURCE.with(|c| *c.borrow_mut() = None);
     framework::hide_dialog(hwnd);
 }
@@ -121,11 +124,30 @@ pub(crate) fn show_print_preview_dialog(hwnd_owner: HWND) {
     DOC_TITLE.with(|c| *c.borrow_mut() = title);
 
     let hwnd = ensure_dialog();
-    render_pages(hwnd, source_hwnd);
+    if printing::printer_ready() {
+        render_pages(hwnd, source_hwnd);
+    } else {
+        // The printer is still being contacted (see `printing::warm_up_printer`):
+        // open now and render when it's ready, rather than freezing.
+        printing::warm_up_printer();
+        PAGES.with(|c| printing::free_preview_pages(&c.borrow()));
+        PAGES.with(|c| *c.borrow_mut() = Vec::new());
+        set_text(hwnd, ID_PAGE_LABEL, "");
+        set_text(hwnd, ID_STATUS, "Contacting the printer... The first time after ScanMaster starts, this can take up to a minute.");
+        set_enabled(hwnd, ID_PRINT_BTN, false);
+        set_enabled(hwnd, ID_PREV_BTN, false);
+        set_enabled(hwnd, ID_NEXT_BTN, false);
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(hwnd), WAIT_TIMER, 500, None);
+        }
+    }
     framework::place_dialog(hwnd);
     unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
     framework::focus_first_control(hwnd);
 }
+
+/// Timer that checks whether the printer is ready (see above).
+const WAIT_TIMER: usize = 1;
 
 pub(crate) fn route_print_preview_is_dialog_message(msg: &MSG) -> bool {
     DIALOG.with(|cell| {
@@ -271,6 +293,17 @@ unsafe extern "system" fn wndproc(
 ) -> LRESULT {
     match msg {
         WM_CLOSE => { close_dialog(hwnd); LRESULT(0) }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == WAIT_TIMER => {
+            if printing::printer_ready() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), WAIT_TIMER);
+                if let Some(source_hwnd) = SOURCE.with(|c| c.borrow().as_ref().map(|s| s.hwnd())) {
+                    set_text(hwnd, ID_STATUS, "Rendering pages...");
+                    set_enabled(hwnd, ID_PRINT_BTN, true);
+                    render_pages(hwnd, source_hwnd);
+                }
+            }
+            LRESULT(0)
+        }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => { close_dialog(hwnd); LRESULT(0) }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;

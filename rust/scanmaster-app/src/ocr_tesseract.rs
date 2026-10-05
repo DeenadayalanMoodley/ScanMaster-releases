@@ -395,7 +395,7 @@ fn random_hex() -> String {
 // ---------------------------------------------------------------------------
 
 fn run_tesseract(exe: &Path, args: &[std::ffi::OsString]) -> Result<(), String> {
-    let mut child = Command::new(exe)
+    let mut child = crate::ffmpeg::NoWindow::no_window(&mut Command::new(exe))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

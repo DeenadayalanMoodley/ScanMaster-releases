@@ -91,6 +91,36 @@ pub fn build_openai_chat_body(req: &AiCompletionRequest, model: &str, images: Op
     json!({ "model": model, "messages": messages, "temperature": req.temperature, "max_tokens": req.max_tokens }).to_string()
 }
 
+/// Rewrites an OpenAI-style chat body for OpenAI's own API: the output limit
+/// as `max_completion_tokens` (OpenAI refuses `max_tokens` for its newer
+/// models: "'max_tokens' is not supported with this model. Use
+/// 'max_completion_tokens'") when `completion_tokens`, and, with
+/// `drop_temperature`, no
+/// `temperature` (its reasoning models accept only the default).
+pub fn adapt_openai_body(body: &str, completion_tokens: bool, drop_temperature: bool) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(body) else { return body.to_string() };
+    if let Some(obj) = v.as_object_mut() {
+        if completion_tokens {
+            if let Some(limit) = obj.remove("max_tokens") {
+                obj.insert("max_completion_tokens".to_string(), limit);
+            }
+        }
+        if drop_temperature {
+            obj.remove("temperature");
+        }
+    }
+    v.to_string()
+}
+
+/// What an OpenAI-compatible error says to change, if it's one of the two
+/// fixable refusals: (use `max_completion_tokens`, leave out `temperature`).
+pub fn openai_body_fix(error_body: &str) -> (bool, bool) {
+    let lower = error_body.to_lowercase();
+    let tokens = lower.contains("max_completion_tokens");
+    let temperature = lower.contains("temperature") && (lower.contains("unsupported") || lower.contains("not support") || lower.contains("only the default"));
+    (tokens, temperature)
+}
+
 /// Direct port of `OpenAiCompatibleProvider.PostChatAsync`'s defensive
 /// parse - falls back through `choices[0].message.content`,
 /// `choices[0].text`, then an Anthropic-shape `content[]` array (some
@@ -338,6 +368,26 @@ mod tests {
         assert_eq!(sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
         assert_eq!(sniff_image_mime(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), "image/png");
         assert_eq!(sniff_image_mime(&[0x00, 0x01]), "image/jpeg");
+    }
+
+    #[test]
+    fn openai_bodies_use_max_completion_tokens_and_can_drop_temperature() {
+        let req = AiCompletionRequest { system_prompt: "s".into(), user_prompt: "u".into(), temperature: 0.1, max_tokens: 100 };
+        let body = build_openai_chat_body(&req, "gpt-5", None);
+        let v: Value = serde_json::from_str(&adapt_openai_body(&body, true, false)).unwrap();
+        assert_eq!(v["max_completion_tokens"], 100);
+        assert!(v.get("max_tokens").is_none());
+        assert!(v.get("temperature").is_some());
+        let v: Value = serde_json::from_str(&adapt_openai_body(&body, true, true)).unwrap();
+        assert!(v.get("temperature").is_none());
+        assert_eq!(
+            openai_body_fix(r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}"#),
+            (true, false)
+        );
+        assert_eq!(
+            openai_body_fix(r#"{"error":{"message":"Unsupported value: 'temperature' does not support 0.1 with this model. Only the default (1) value is supported."}}"#),
+            (false, true)
+        );
     }
 
     #[test]

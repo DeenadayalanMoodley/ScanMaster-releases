@@ -58,7 +58,6 @@ thread_local! {
     static FILES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CANCEL_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
-    static STATUS_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Custom messages posted by the background conversion thread so all UI
@@ -171,7 +170,7 @@ unsafe extern "system" fn ba_wndproc(
             LRESULT(0)
         }
         BA_WM_STATUS_UPDATE => {
-            let text = STATUS_TEXT.with(|c| c.borrow().clone());
+            let text = STATUS_TEXT.lock().unwrap_or_else(|e| e.into_inner()).clone();
             set_text(hwnd, BA_ID_STATUS, &text);
             LRESULT(0)
         }
@@ -367,7 +366,7 @@ fn do_convert(hwnd: HWND) {
             let file_label = base_name.clone();
             let on_progress = move |done: u32, chapter_total: u32| {
                 post_status(hwnd_raw2, &format!(
-                    "Converting {file_label} ({}/{total_files}) — chapter {done}/{chapter_total}…", i + 1
+                    "Converting {file_label} ({}/{total_files}): part {done} of {chapter_total}…", i + 1
                 ));
             };
             let result = audio_export_runner::render_document_to_audio(&doc, &settings, output, &cancel_flag, &on_progress);
@@ -391,10 +390,15 @@ fn do_convert(hwnd: HWND) {
     });
 }
 
+/// The status line's text, set by the conversion thread for the UI thread.
+/// (It was a thread-local, so the conversion thread wrote its own copy and
+/// the status line never changed during a batch.)
+static STATUS_TEXT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// Posts a status-text update to the dialog's UI thread - the background
 /// conversion thread never touches the HWND's text directly.
 fn post_status(hwnd_raw: usize, text: &str) {
-    STATUS_TEXT.with(|c| *c.borrow_mut() = text.to_string());
+    *STATUS_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), BA_WM_STATUS_UPDATE, WPARAM(0), LPARAM(0));
@@ -530,27 +534,24 @@ fn show_multi_file_dialog(hwnd: HWND) -> Vec<PathBuf> {
 /// `pub(crate)` so `dialogs::audio_export` can reuse it too, instead of
 /// duplicating this ~25-line block for the "separate files" split modes'
 /// output-folder prompt.
+/// The standard Windows folder picker (the Open dialog choosing folders):
+/// a Folder box to type or paste a path into, plus the usual navigation.
+/// (It used to be the old "Browse for Folder" tree, which had no box to
+/// type a path and was hard to use with a screen reader.)
 pub(crate) fn show_folder_dialog(hwnd: HWND, title: &str) -> Option<PathBuf> {
-    use windows::Win32::UI::Shell::{SHBrowseForFolderW, SHGetPathFromIDListW, BROWSEINFOW, BIF_RETURNONLYFSDIRS, BIF_NEWDIALOGSTYLE};
-    let title_w = framework::to_wide(title);
-    let bi = BROWSEINFOW {
-        hwndOwner: hwnd,
-        pidlRoot: std::ptr::null_mut(),
-        pszDisplayName: windows::core::PWSTR::null(),
-        lpszTitle: PCWSTR(title_w.as_ptr()),
-        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-        lpfn: None,
-        lParam: LPARAM(0),
-        iImage: 0,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
     unsafe {
-        let pidl = SHBrowseForFolderW(&bi);
-        if pidl.is_null() { return None; }
-        let mut buf = [0u16; 260];
-        let ok = SHGetPathFromIDListW(pidl, &mut buf).as_bool();
-        windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _));
-        if !ok { return None; }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let title_w = framework::to_wide(title);
+        let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+        dialog.Show(Some(hwnd)).ok()?; // an error when cancelled
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(PathBuf::from)
     }
 }

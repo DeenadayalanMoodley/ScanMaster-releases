@@ -69,6 +69,7 @@ impl LanguageToolServer {
         let Some(working_dir) = server_jar.parent() else { return false };
 
         let mut cmd = Command::new(self.java_exe());
+        crate::ffmpeg::NoWindow::no_window(&mut cmd);
         cmd.arg("-cp")
             .arg(&server_jar)
             .arg("org.languagetool.server.HTTPServer")

@@ -107,7 +107,7 @@ fn random_hex() -> String {
 fn run_pandoc(pandoc: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     let output_path = args.last().map(|s| Path::new(s).to_path_buf());
 
-    let mut child = Command::new(pandoc)
+    let mut child = crate::ffmpeg::NoWindow::no_window(&mut Command::new(pandoc))
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -147,7 +147,7 @@ fn run_pandoc(pandoc: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 fn is_pandoc_available(pandoc: &Path) -> bool {
-    let Ok(mut child) = Command::new(pandoc).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = crate::ffmpeg::NoWindow::no_window(&mut Command::new(pandoc)).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
         return false;
     };
     let start = Instant::now();

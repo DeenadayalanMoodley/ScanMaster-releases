@@ -6776,7 +6776,18 @@ unsafe extern "system" fn input_dialog_wndproc(
 /// renders them (sequentially - see `run_audio_export`'s own doc comment
 /// for the real, flagged gap: no parallel rendering exists in this port).
 fn do_save_as_audio(hwnd: HWND) {
-    let Some((doc, _images)) = with_active_editor(|editor| editor.extract_document()) else { return };
+    let Some((mut doc, _images)) = with_active_editor(|editor| editor.extract_document()) else { return };
+    // The title and author (File > Document Properties) live in the tab's
+    // own copy; the audio's title tag and an audiobook's name come from
+    // them, or from the file name. (Audiobooks had no title or author.)
+    if let Some(cached) = with_active_tab(|t| t.document.clone()).flatten() {
+        merge_document_metadata(&mut doc, &cached);
+    }
+    if doc.metadata.title.trim().is_empty() {
+        if let Some(stem) = with_active_tab(|t| t.file_path.clone()).flatten().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())) {
+            doc.metadata.title = stem;
+        }
+    }
     let has_content = doc.pages.iter().flat_map(|p| &p.blocks).any(|b| !scanmaster_core::audio_export::block_text(b).trim().is_empty());
     if !has_content {
         let _ = show_message_box(hwnd, "Document is empty. Nothing to export.", "Save as Audio");
@@ -6801,17 +6812,8 @@ fn do_save_as_audio(hwnd: HWND) {
     };
 
     let settings = audio_export_runner::AudioRenderSettings::from(&choice);
-    let total = match choice.split_mode {
-        AudioSplitMode::SingleFile => 1,
-        AudioSplitMode::SingleFileWithChapters | AudioSplitMode::SeparateFilesByHeading => {
-            scanmaster_core::audio_export::plan_chapters(&doc, choice.heading_level).len() as u32
-        }
-        AudioSplitMode::SeparateFilesByPageCount => {
-            scanmaster_core::audio_export::plan_chapters_by_page_count(&doc, choice.pages_per_file.max(1) as usize).len() as u32
-        }
-    };
-
-    let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog(hwnd, "Exporting Audio", "", "Rendering chapter", total.max(1));
+    // Progress counts the parts the export renders (see `render_document_to_audio`).
+    let cancel_flag = dialogs::pdf_progress::show_pdf_progress_dialog(hwnd, "Exporting Audio", "", "Rendering part", 1);
     let progress_hwnd_raw = dialogs::pdf_progress::dialog_hwnd().map(|h| h.0 as usize).unwrap_or(0);
 
     std::thread::spawn(move || {
@@ -10360,6 +10362,8 @@ fn main() -> windows::core::Result<()> {
         // "fixed" it for the user - not a fluke, the actual mechanism.
         let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
         debug_console::apply_saved(preferences_db_for_dialogs().as_deref());
+        // Some printers take close to a minute to open the first time.
+        printing::warm_up_printer();
 
         hwnd
     };

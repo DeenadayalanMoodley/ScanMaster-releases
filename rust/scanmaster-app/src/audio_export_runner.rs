@@ -235,13 +235,16 @@ impl RenderContext {
     /// correctly ordered), to one combined `(samples, sample_rate)`.
     /// Blank/whitespace-only blocks are skipped, matching
     /// `block_text`/`run_audio_export`'s existing trim-and-skip behavior.
-    fn render_chapter(&self, chapter: &AudioChapter) -> Result<(Vec<f32>, u32), String> {
+    fn render_chapter(&self, chapter: &AudioChapter, cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
         let db = crate::preferences_db_for_dialogs();
         let mut samples: Vec<f32> = Vec::new();
         let mut sample_rate = 24000u32;
         let mut got_any = false;
 
         for block in &chapter.blocks {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
             let text = block_text(block);
             let text = text.trim();
             if text.is_empty() { continue; }
@@ -334,7 +337,7 @@ fn render_chapters_parallel(
                     let i = next_index.fetch_add(1, Ordering::Relaxed);
                     if i >= total { break; }
                     let chapter = &chapters[i];
-                    let result = ctx.render_chapter(chapter).and_then(|(samples, sample_rate)| {
+                    let result = ctx.render_chapter(chapter, cancel).and_then(|(samples, sample_rate)| {
                         let duration_secs = samples.len() as f64 / sample_rate.max(1) as f64;
                         let temp_wav = temp_dir.join(format!("chapter_{i:04}.wav"));
                         std::fs::write(&temp_wav, write_wav(&samples, sample_rate)).map_err(|e| e.to_string())?;
@@ -403,14 +406,170 @@ pub(crate) fn render_document_to_audio(
     let cleanup = |temp_dir: &Path| { let _ = std::fs::remove_dir_all(temp_dir); };
 
     let ctx = RenderContext::new(settings.clone());
-    let rendered = match render_chapters_parallel(&ctx, &chapters, &temp_dir, cancel, on_progress) {
+    scanmaster_core::logging::log_info(
+        "AudioExport",
+        &format!(
+            "Start: engine {}, voice {}, {:?}, {} chapter(s), {} block(s)",
+            settings.engine,
+            settings.voice_id.as_deref().unwrap_or("(default)"),
+            settings.split_mode,
+            chapters.len(),
+            chapters.iter().map(|c| c.blocks.len()).sum::<usize>()
+        ),
+    );
+    if matches!(settings.split_mode, AudioSplitMode::SeparateFilesByHeading | AudioSplitMode::SeparateFilesByPageCount) {
+        let result = write_files_as_they_finish(&ctx, &chapters, settings, &output, &doc.metadata.author, &temp_dir, cancel, on_progress);
+        cleanup(&temp_dir);
+        log_outcome(&result);
+        return result;
+    }
+    // Chapters are rendered as small parts, several at once, and joined
+    // again: one chapter (a whole book in single-file mode) used to be
+    // rendered paragraph after paragraph on one thread, with the progress
+    // bar standing still until the very end - with an online voice (3-6 s a
+    // paragraph) that was hours with nothing to show, and looked frozen.
+    let (parts, owners) = split_into_parts(&chapters, PART_BLOCKS);
+    let rendered_parts = match render_chapters_parallel(&ctx, &parts, &temp_dir, cancel, on_progress) {
+        Ok(r) => r,
+        Err(e) => { cleanup(&temp_dir); return Err(e); }
+    };
+    let rendered = match join_parts(rendered_parts, &owners, &chapters, &temp_dir) {
         Ok(r) => r,
         Err(e) => { cleanup(&temp_dir); return Err(e); }
     };
 
     let result = write_output(&rendered, settings, &output, &doc.metadata.title, &doc.metadata.author);
     cleanup(&temp_dir);
+    log_outcome(&result);
     result
+}
+
+fn log_outcome(result: &Result<(), String>) {
+    match result {
+        Ok(()) => scanmaster_core::logging::log_info("AudioExport", "Finished"),
+        Err(e) => scanmaster_core::logging::log_warn("AudioExport", &format!("Stopped: {e}")),
+    }
+}
+
+/// One file per chapter (by heading or page count): each chapter's file is
+/// written as soon as the chapter is rendered (its parts still several at
+/// once), so files appear as the export goes and a stop part-way keeps the
+/// ones done. (All files used to be written only after the whole book.)
+#[allow(clippy::too_many_arguments)]
+fn write_files_as_they_finish(
+    ctx: &RenderContext,
+    chapters: &[AudioChapter],
+    settings: &AudioRenderSettings,
+    output: &AudioOutputTarget,
+    doc_author: &str,
+    temp_dir: &Path,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u32, u32) + Sync),
+) -> Result<(), String> {
+    let AudioOutputTarget::Folder(dir) = output else {
+        return Err("no output folder chosen".to_string());
+    };
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let ffmpeg = crate::ffmpeg::find_ffmpeg();
+    let ffmpeg_available = crate::ffmpeg::is_ffmpeg_available(&ffmpeg);
+    let (parts, owners) = split_into_parts(chapters, PART_BLOCKS);
+    let total = parts.len() as u32;
+    let mut done_before = 0u32;
+    let mut written = 0;
+    for (c, chapter) in chapters.iter().enumerate() {
+        let mine: Vec<AudioChapter> = parts.iter().zip(&owners).filter(|(_, &o)| o == c).map(|(p, _)| p.clone()).collect();
+        let count = mine.len() as u32;
+        let offset = done_before;
+        let progress = |done: u32, _: u32| on_progress(offset + done, total);
+        let rendered = render_chapters_parallel(ctx, &mine, temp_dir, cancel, &progress)?;
+        done_before += count;
+        let joined = join_parts(rendered, &vec![0; count as usize], std::slice::from_ref(chapter), temp_dir)?
+            .pop()
+            .ok_or("a chapter produced nothing")?;
+        if joined.duration_secs <= 0.0 {
+            let _ = std::fs::remove_file(&joined.temp_wav);
+            continue;
+        }
+        written += 1;
+        let stem = format!("{written:02}_{}", sanitize_for_filename(&joined.title));
+        let dest = if settings.format == scanmaster_core::audio_export::AudioFormat::Wav || !ffmpeg_available {
+            let dest = dir.join(format!("{stem}.wav"));
+            std::fs::copy(&joined.temp_wav, &dest).map_err(|e| e.to_string())?;
+            dest
+        } else {
+            let dest = dir.join(format!("{stem}{}", settings.format.extension()));
+            let opts = crate::ffmpeg::EncodeOptions {
+                title: Some(&joined.title),
+                author: (!doc_author.trim().is_empty()).then_some(doc_author),
+                track: Some(written as i32),
+                ..Default::default()
+            };
+            crate::ffmpeg::encode(&ffmpeg, &joined.temp_wav, &dest, settings.format, &settings.bitrate, &opts)?;
+            dest
+        };
+        let _ = std::fs::remove_file(&joined.temp_wav);
+        scanmaster_core::logging::log_info("AudioExport", &format!("Wrote {} ({:.0} s)", dest.display(), joined.duration_secs));
+    }
+    if written == 0 {
+        return Err("Nothing to export.".to_string());
+    }
+    Ok(())
+}
+
+/// Paragraphs per part (see `render_document_to_audio`).
+const PART_BLOCKS: usize = 3;
+
+/// Splits each chapter into parts of at most `per_part` blocks; returns the
+/// parts and, for each, the index of its chapter.
+fn split_into_parts(chapters: &[AudioChapter], per_part: usize) -> (Vec<AudioChapter>, Vec<usize>) {
+    let mut parts = Vec::new();
+    let mut owners = Vec::new();
+    for (c, chapter) in chapters.iter().enumerate() {
+        if chapter.blocks.is_empty() {
+            parts.push(AudioChapter { title: chapter.title.clone(), blocks: Vec::new() });
+            owners.push(c);
+            continue;
+        }
+        for chunk in chapter.blocks.chunks(per_part.max(1)) {
+            parts.push(AudioChapter { title: chapter.title.clone(), blocks: chunk.to_vec() });
+            owners.push(c);
+        }
+    }
+    (parts, owners)
+}
+
+/// Joins each chapter's rendered parts, in order, into one WAV per chapter.
+fn join_parts(parts: Vec<RenderedChapter>, owners: &[usize], chapters: &[AudioChapter], temp_dir: &Path) -> Result<Vec<RenderedChapter>, String> {
+    let mut grouped: Vec<Vec<RenderedChapter>> = (0..chapters.len()).map(|_| Vec::new()).collect();
+    for (part, &owner) in parts.into_iter().zip(owners) {
+        grouped[owner].push(part);
+    }
+    let mut out = Vec::with_capacity(chapters.len());
+    for (c, mut group) in grouped.into_iter().enumerate() {
+        let title = chapters[c].title.clone();
+        if group.len() == 1 {
+            let mut only = group.pop().unwrap();
+            only.title = title;
+            out.push(only);
+            continue;
+        }
+        let mut samples: Vec<f32> = Vec::new();
+        let mut sample_rate = 0u32;
+        for part in &group {
+            let bytes = std::fs::read(&part.temp_wav).map_err(|e| e.to_string())?;
+            let audio = scanmaster_core::audio_export::read_wav(&bytes)?;
+            if sample_rate == 0 {
+                sample_rate = audio.sample_rate;
+            }
+            samples.extend_from_slice(&audio.samples);
+            let _ = std::fs::remove_file(&part.temp_wav);
+        }
+        let sample_rate = sample_rate.max(1);
+        let temp_wav = temp_dir.join(format!("joined_{c:04}.wav"));
+        std::fs::write(&temp_wav, write_wav(&samples, sample_rate)).map_err(|e| e.to_string())?;
+        out.push(RenderedChapter { title, temp_wav, duration_secs: samples.len() as f64 / sample_rate as f64, sample_rate });
+    }
+    Ok(out)
 }
 
 fn write_output(
@@ -430,30 +589,6 @@ fn write_output(
 
     let ffmpeg = crate::ffmpeg::find_ffmpeg();
     let ffmpeg_available = crate::ffmpeg::is_ffmpeg_available(&ffmpeg);
-
-    if matches!(settings.split_mode, SM::SeparateFilesByHeading | SM::SeparateFilesByPageCount) {
-        let AudioOutputTarget::Folder(dir) = output else {
-            return Err("no output folder chosen".to_string());
-        };
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        for (i, chapter) in real_chapters.iter().enumerate() {
-            let stem = format!("{:02}_{}", i + 1, sanitize_for_filename(&chapter.title));
-            if settings.format == Fmt::Wav || !ffmpeg_available {
-                let dest = dir.join(format!("{stem}.wav"));
-                std::fs::copy(&chapter.temp_wav, &dest).map_err(|e| e.to_string())?;
-            } else {
-                let dest = dir.join(format!("{stem}{}", settings.format.extension()));
-                let opts = crate::ffmpeg::EncodeOptions {
-                    title: Some(&chapter.title),
-                    author: (!doc_author.trim().is_empty()).then_some(doc_author),
-                    track: Some((i + 1) as i32),
-                    ..Default::default()
-                };
-                crate::ffmpeg::encode(&ffmpeg, &chapter.temp_wav, &dest, settings.format, &settings.bitrate, &opts)?;
-            }
-        }
-        return Ok(());
-    }
 
     let AudioOutputTarget::SingleFile(path) = output else {
         return Err("no output path chosen".to_string());
@@ -542,3 +677,23 @@ pub(crate) fn sanitize_for_filename(title: &str) -> String {
     let trimmed = cleaned.trim();
     if trimmed.is_empty() { "chapter".to_string() } else { trimmed.chars().take(60).collect() }
 }
+
+#[cfg(test)]
+mod part_tests {
+    use super::*;
+
+    #[test]
+    fn chapters_split_into_parts_that_remember_their_chapter() {
+        let block = |t: &str| Block { runs: vec![scanmaster_core::Run { text: t.into(), ..Default::default() }], ..Default::default() };
+        let chapters = vec![
+            AudioChapter { title: "One".into(), blocks: (0..13).map(|i| block(&i.to_string())).collect() },
+            AudioChapter { title: "Two".into(), blocks: vec![block("x")] },
+            AudioChapter { title: "Empty".into(), blocks: Vec::new() },
+        ];
+        let (parts, owners) = split_into_parts(&chapters, 6);
+        assert_eq!(parts.iter().map(|p| p.blocks.len()).collect::<Vec<_>>(), vec![6, 6, 1, 1, 0]);
+        assert_eq!(owners, vec![0, 0, 0, 1, 2]);
+        assert_eq!(parts[2].blocks[0].runs[0].text, "12", "order kept");
+    }
+}
+

@@ -85,7 +85,7 @@ pub fn discover_devices() -> Result<Vec<EsclDeviceInfo>, String> {
         .collect();
     let encoded = base64_encode(&utf16le_bytes);
 
-    let output = Command::new("powershell.exe")
+    let output = crate::ffmpeg::NoWindow::no_window(&mut Command::new("powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
         .output()
         .map_err(|e| format!("failed to run powershell.exe: {e}"))?;

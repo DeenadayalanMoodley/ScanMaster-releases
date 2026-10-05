@@ -30,6 +30,20 @@ const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// `AppPaths::resolve()` walks up to the real install root correctly;
 /// tried first, falling back to the old flat-layout guess for a dev/
 /// cargo-run build.
+/// Starts console tools without a console window: since ScanMaster itself
+/// runs without one, Windows otherwise opened a new console window for
+/// every run (one per ffmpeg encode, OCR page, ...), each taking focus.
+pub(crate) trait NoWindow {
+    fn no_window(&mut self) -> &mut Self;
+}
+
+impl NoWindow for std::process::Command {
+    fn no_window(&mut self) -> &mut Self {
+        use std::os::windows::process::CommandExt as _;
+        self.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+    }
+}
+
 pub fn find_ffmpeg() -> PathBuf {
     if let Ok(paths) = crate::app_paths::AppPaths::resolve() {
         let bundled = paths.find_tool("ffmpeg");
@@ -53,7 +67,7 @@ pub fn find_ffmpeg() -> PathBuf {
 }
 
 pub fn is_ffmpeg_available(ffmpeg: &Path) -> bool {
-    let Ok(mut child) = Command::new(ffmpeg).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = Command::new(ffmpeg).arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_window().spawn() else {
         return false;
     };
     let start = Instant::now();
@@ -134,7 +148,7 @@ pub fn encode(
     bitrate: &str,
     opts: &EncodeOptions,
 ) -> Result<(), String> {
-    let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
+    let mut args: Vec<String> = vec!["-y".into(), "-nostdin".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
 
     if let Some(n) = opts.max_threads.filter(|&n| n > 0) {
         args.push("-threads".into());
@@ -207,8 +221,10 @@ pub fn encode(
 fn run_ffmpeg(ffmpeg: &Path, args: &[String], expected_output: Option<&Path>) -> Result<(), String> {
     let mut child = Command::new(ffmpeg)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .no_window()
         .spawn()
         .map_err(|e| format!("failed to start ffmpeg: {e}"))?;
 

@@ -769,10 +769,11 @@ pub(crate) fn speak_multi_engine_with_tracking(
     let chunks = synthesis_chunks(&text, &granularity);
     let units: Vec<u16> = text.encode_utf16().collect();
     let pauses: Vec<i32> = chunks.iter().map(|&(s, e)| pause_after_chunk(&units, s, e, pause_sentence, pause_paragraph)).collect();
-    println!(
-        "[scanmaster-app] Speech: {engine} reading in {} {granularity} chunk(s), pauses {pause_sentence}/{pause_paragraph} ms",
-        chunks.len()
+    scanmaster_core::logging::log_info(
+        "Speech",
+        &format!("{engine}: reading {} {granularity} piece(s), pauses {pause_sentence}/{pause_paragraph} ms", chunks.len()),
     );
+    let reading_started = std::time::Instant::now();
     mark_read_step("text split");
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<RenderedChunk, String>>(2);
@@ -786,9 +787,23 @@ pub(crate) fn speak_multi_engine_with_tracking(
     let mut session: Option<crate::wasapi_output::WasapiSession> = None;
     let mut any_played = false;
     let mut failed_first: Option<String> = None;
+    let mut waited_from = std::time::Instant::now();
+    let mut chunk_number = 0usize;
     for item in rx.iter() {
         if cancel.load(Ordering::Relaxed) {
             break;
+        }
+        // A wait here is silence the listener hears: log the long ones
+        // (the voice took longer to render the next piece than the last
+        // one took to play).
+        chunk_number += 1;
+        let waited = waited_from.elapsed();
+        if any_played && waited.as_millis() >= 1000 {
+            let render_ms = item.as_ref().map_or(0, |c| c.render_ms);
+            scanmaster_core::logging::log_info(
+                "Speech",
+                &format!("{engine}: waited {:.1}s for piece {chunk_number} (it took {:.1}s to render)", waited.as_secs_f32(), render_ms as f32 / 1000.0),
+            );
         }
         let chunk = match item {
             Ok(c) => c,
@@ -844,7 +859,9 @@ pub(crate) fn speak_multi_engine_with_tracking(
                 break;
             }
         }
+        waited_from = std::time::Instant::now();
     }
+    scanmaster_core::logging::log_info("Speech", &format!("{engine}: stopped after {chunk_number} piece(s), {:.0}s", reading_started.elapsed().as_secs_f32()));
     drop(rx); // lets the renderer stop if it is still working
     if let Some(s) = session {
         let _ = s.close(&cancel);
@@ -877,6 +894,8 @@ struct RenderedChunk {
     /// (sample index, UTF-16 offset within the chunk) per word, if known.
     words: Vec<(usize, u32)>,
     pause_ms: i32,
+    /// How long rendering took, ms.
+    render_ms: u128,
 }
 
 /// Renders `chunks` of `text` with `engine`, in order, into `tx` (which
@@ -911,6 +930,7 @@ fn render_chunks(
             pending_pause = pending_pause.max(pauses[i]);
             continue;
         }
+        let render_started = std::time::Instant::now();
         let rendered: Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> = match engine {
             "sapi5" | "" => {
                 if sapi.is_none() {
@@ -922,12 +942,38 @@ fn render_chunks(
                         }
                     }
                 }
-                let renderer = sapi.as_ref().unwrap();
                 if rate != sapi_rate {
-                    let _ = renderer.set_rate(rate);
+                    let _ = sapi.as_ref().unwrap().set_rate(rate);
                     sapi_rate = rate;
                 }
-                renderer.render(&piece).map(|(pcm, words)| (pcm, crate::sapi5::SAPI_RENDER_RATE, words)).map_err(|e| format!("SAPI rendering failed: {e}"))
+                // Online voices (the Edge "natural" voices behind a SAPI
+                // adapter) sometimes give up on a slow answer from the
+                // service ("Timer Expired"). That used to end this way of
+                // reading at once and fall back to speaking straight through
+                // the voice - an audible break of several seconds every so
+                // often. Try again (the last time with a fresh voice) first.
+                let mut result = Err(String::new());
+                for attempt in 1..=3 {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if attempt == 3 {
+                        if let Ok(fresh) = crate::sapi5::SapiRenderer::new(voice_id.as_deref(), rate) {
+                            sapi = Some(fresh);
+                        }
+                    }
+                    match sapi.as_ref().unwrap().render(&piece) {
+                        Ok((pcm, words)) => {
+                            result = Ok((pcm, crate::sapi5::SAPI_RENDER_RATE, words));
+                            break;
+                        }
+                        Err(e) => {
+                            scanmaster_core::logging::log_warn("Speech", &format!("sapi5: rendering piece {} failed (try {attempt} of 3): {e}", i + 1));
+                            result = Err(format!("SAPI rendering failed: {e}"));
+                        }
+                    }
+                }
+                result
             }
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
@@ -963,7 +1009,7 @@ fn render_chunks(
             }
         };
         let (pcm, words) = trim_silence(pcm, sample_rate, words);
-        let chunk = RenderedChunk { start, pcm, rate: sample_rate, words, pause_ms: pauses[i].max(pending_pause) };
+        let chunk = RenderedChunk { start, pcm, rate: sample_rate, words, pause_ms: pauses[i].max(pending_pause), render_ms: render_started.elapsed().as_millis() };
         pending_pause = 0;
         if tx.send(Ok(chunk)).is_err() {
             break; // playback stopped

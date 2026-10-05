@@ -88,6 +88,51 @@ fn open_default_printer_dc() -> Option<HDC> {
     }
 }
 
+/// The first printer context a process opens on some printers takes
+/// close to a minute (measured: 48 s for a network Pantum M6550NW, every
+/// call after it 20 ms) - the driver contacts the device - and that froze
+/// ScanMaster when Print Preview opened. So the default printer is opened
+/// once on a background thread (at startup, and again if the default
+/// changes), and Print Preview waits for it without blocking.
+static WARMED: std::sync::Mutex<Option<(Vec<u16>, bool)>> = std::sync::Mutex::new(None);
+
+/// Starts warming the current default printer, unless it's warm or warming.
+pub(crate) fn warm_up_printer() {
+    let Some(name) = default_printer_name() else { return };
+    {
+        let mut warmed = WARMED.lock().unwrap_or_else(|e| e.into_inner());
+        if warmed.as_ref().is_some_and(|(n, _)| *n == name) {
+            return;
+        }
+        *warmed = Some((name.clone(), false));
+    }
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        unsafe {
+            let ic = windows::Win32::Graphics::Gdi::CreateICW(PCWSTR::null(), PCWSTR(name.as_ptr()), None, None);
+            if !ic.is_invalid() {
+                let _ = DeleteDC(ic);
+            }
+        }
+        scanmaster_core::logging::log_info(
+            "Printing",
+            &format!("Printer {} ready in {:.1}s", String::from_utf16_lossy(&name[..name.len().saturating_sub(1)]), started.elapsed().as_secs_f32()),
+        );
+        let mut warmed = WARMED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((n, ready)) = warmed.as_mut() {
+            if *n == name {
+                *ready = true;
+            }
+        }
+    });
+}
+
+/// Whether the default printer can be opened without waiting.
+pub(crate) fn printer_ready() -> bool {
+    let Some(name) = default_printer_name() else { return true };
+    WARMED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(n, ready)| *n == name && *ready)
+}
+
 fn default_printer_name() -> Option<Vec<u16>> {
     unsafe {
         let mut buf = [0u16; 260];
@@ -672,3 +717,4 @@ impl Headers {
         release_format_range(hwnd);
     }
 }
+
