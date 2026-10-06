@@ -376,31 +376,11 @@ fn do_lookup(hwnd: HWND, add_to_history: bool) {
 fn try_ai_thesaurus_fallback(hwnd: HWND, word: &str, mut results: Vec<String>, had_synonyms: bool, had_antonyms: bool) {
     if had_synonyms && had_antonyms { return; }
 
-    let Some(db) = crate::preferences_db_for_dialogs() else { return };
-    if !db.get_setting_bool("prefs.ai_enabled", false) { return; }
-
-    let provider_key = db.get_setting("prefs.ai_provider")
-        .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
-    let Some(provider) = crate::ai_providers::get(&provider_key) else { return };
-
-    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
-    if model.is_empty() { return; }
-
-    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}"));
-    if provider.requires_api_key() && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
-        return;
-    }
-
-    let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
-        db.get_setting("prefs.ai_ollama_host").or_else(|| Some("http://localhost:11434".to_string()))
-    } else {
-        None
-    };
-    let cfg = scanmaster_core::ai::AiProviderConfig {
-        api_key: api_key.map(|s| s.trim().to_string()),
-        base_url,
-        model,
-    };
+    // The provider and model set for the Dictionary (Tools > Preferences > AI Tasks).
+    let Ok(configured) = crate::ai_tasks::configured(crate::ai_tasks::AiTask::Dictionary) else { return };
+    let Some(provider) = crate::ai_providers::get(&configured.provider_key) else { return };
+    let cfg = configured.cfg.clone();
+    let provider_key = configured.provider_key.clone();
 
     set_status(hwnd, "Asking AI for extra synonyms...");
 

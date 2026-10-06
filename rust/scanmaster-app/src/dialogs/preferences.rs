@@ -153,11 +153,12 @@ pub(crate) const PREF_ID_AI_PROMPT_RESET: i32 = 4518;
 
 /// The AI prompts Preferences > AI edits: (label, settings key, default).
 /// A saved empty value means "use the default".
-fn ai_prompts() -> [(&'static str, &'static str, &'static str); 3] {
+fn ai_prompts() -> [(&'static str, &'static str, &'static str); 4] {
     [
         ("Proofread OCR", "prefs.ai_proofread_prompt", crate::ocr_proofreader::DEFAULT_PROOFREAD_PROMPT),
         ("Preserve layout", "prefs.ai_layout_prompt", crate::ocr_proofreader::DEFAULT_STRUCTURED_PROMPT),
         ("Describe images", "prefs.ai_image_alt_prompt", crate::ocr_proofreader::DEFAULT_IMAGE_ALT_PROMPT),
+        ("Grammar check", "prefs.ai_grammar_prompt", super::grammar::DEFAULT_AI_GRAMMAR_PROMPT),
     ]
 }
 
@@ -248,6 +249,8 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_AI_REFRESH, 4751, PREF_ID_AI_OLLAMA_HOST, PREF_ID_AI_PROOFREAD, PREF_ID_AI_LAYOUT, PREF_ID_AI_DESCRIBE,
       4755, PREF_ID_AI_PROMPT_KIND, PREF_ID_AI_PROMPT_RESET, 4913, PREF_ID_AI_PROMPT_TEXT,
       4990, 4992, 4993, 4994, 4995, 4996, 4997, 4998, 4999, 5000, 5001, 5002],
+    // AI Tasks
+    super::ai_tasks_page::PAGE_IDS,
     // Advanced
     &[4752, 4753, PREF_ID_MAX_RECENT, PREF_ID_BACKUP_ON_SAVE, PREF_ID_CONFIRM_OVERWRITE, 4754, PREF_ID_LOG_LEVEL, PREF_ID_DEBUG_CONSOLE],
 ];
@@ -255,7 +258,7 @@ const PAGE_IDS: &[&[i32]] = &[
 const CATEGORIES: &[&str] = &[
     "General", "Appearance", "Languages", "Spelling", "Grammar",
     "OCR", "Cloud OCR", "Scanning", "Speech", "Effect Presets",
-    "Keyboard", "Autocorrect", "AI", "Advanced",
+    "Keyboard", "Autocorrect", "AI", "AI Tasks", "Advanced",
 ];
 
 /// Real freeze fixed here (found while auditing the AI options for
@@ -661,6 +664,9 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::release_tab_keep_enter(prompt_text);
     super::provider_account_section::create(hwnd, instance, super::provider_account_section::Section::Ai, x, y+384);
 
+    // ── AI Tasks page ──
+    super::ai_tasks_page::create(hwnd, instance, x);
+
     // ── Advanced page ──
     let y = 24i32;
     framework::control(hwnd, instance, &static_class, "Advanced", 0, x, y, 200, 18, 4752);
@@ -785,6 +791,7 @@ fn show_page(hwnd: HWND, page_idx: usize) {
 fn load_all_settings(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
     super::effect_presets_page::load(hwnd);
+    super::ai_tasks_page::load(hwnd);
     // General
     set_text(hwnd, PREF_ID_ZOOM_BOX, &db.get_setting_int("prefs.zoom", 100).to_string());
     set_text(hwnd, PREF_ID_LINES_BOX, &db.get_setting_int("prefs.lines_per_scroll", 3).to_string());
@@ -920,6 +927,7 @@ fn load_all_settings(hwnd: HWND) {
 
 fn save_all_settings(hwnd: HWND) {
     let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    super::ai_tasks_page::save(hwnd);
     // General
     if let Ok(v) = get_text(hwnd, PREF_ID_ZOOM_BOX).parse::<i32>() { let _ = db.set_setting_int("prefs.zoom", v); }
     if let Ok(v) = get_text(hwnd, PREF_ID_LINES_BOX).parse::<i32>() { let _ = db.set_setting_int("prefs.lines_per_scroll", v); }
@@ -1068,6 +1076,9 @@ unsafe extern "system" fn preferences_wndproc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if super::ai_tasks_page::on_command(hwnd, id, code) {
+                return LRESULT(0);
+            }
             if super::effect_presets_page::on_command(hwnd, id, code) {
                 return LRESULT(0);
             }
@@ -1215,6 +1226,10 @@ unsafe extern "system" fn preferences_wndproc(
                 }
                 None => {}
             }
+            LRESULT(0)
+        }
+        super::ai_tasks_page::WM_TASK_MODELS_LOADED => {
+            super::ai_tasks_page::on_models_loaded(hwnd);
             LRESULT(0)
         }
         PREF_WM_AI_MODELS_LOADED => {

@@ -100,6 +100,34 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.23] - 2026-10-06
+
+### Added
+
+- **Preferences > AI Tasks: a provider and model for each AI job** -
+  OCR (Upload to AI, including the document services), proofreading,
+  layout, image descriptions, grammar checking, the AI Assistant and the
+  Dictionary - so each can use the model that suits it. "Default" uses
+  the AI page's provider and its model; Refresh model lists fetches the
+  lists for the providers in use; a warning shows when a job that sends
+  pictures is given a provider that can't read them.
+- **Grammar checking with AI.** LanguageTool stays the default; with an
+  AI model chosen for Grammar checking, Tools > Grammar checks the
+  selection (or the whole document) with it, and its findings go in the
+  same list with Apply and Apply All. Its prompt is editable on the AI
+  page.
+
+### Fixed
+
+- **Each AI provider remembers its own model.** The model was one
+  setting for every provider, so after a restart each showed the last
+  model picked anywhere.
+- **After an update, ScanMaster comes back in front.** Restarted by the
+  updater (also after a failed update) it opened behind other windows,
+  went unnoticed, and then blocked the next update and the installer.
+
+---
+
 ## [2.22.0-beta.22] - 2026-10-06
 
 ### Fixed

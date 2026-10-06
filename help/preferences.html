@@ -75,7 +75,8 @@ language packs on the <em>OCR</em> page.</p>
 <dl>
   <dt>Enable grammar check</dt>
   <dd>Turns on Tools &rsaquo; Grammar, which uses LanguageTool. Scan Master comes with LanguageTool and starts
-  it by itself.</dd>
+  it by itself. To check grammar with an AI model instead, choose one for Grammar checking on the
+  <a href="#ai-tasks">AI Tasks</a> page.</dd>
   <dt>LanguageTool host and port</dt>
   <dd>Where LanguageTool runs: <code>localhost</code> and <code>8081</code> for the copy that comes with Scan
   Master. Change them only to use a LanguageTool server of your own.</dd>
@@ -328,6 +329,31 @@ for a name ending in <code>-latest</code> it gives the newest version's price. S
   sends at most 63 pages in any minute, which leaves room for other programs using the same account.
   The text beside the slider says what the setting works out to. Long imports wait when needed and
   say so in the progress window; Cancel still stops at once.</dd>
+</dl>
+
+<h2 id="ai-tasks">AI Tasks</h2>
+<p>The provider and model each AI job uses, so each job can have the model that suits it. For every job
+there is a <strong>provider</strong> list and a <strong>model</strong> box:</p>
+<dl>
+  <dt>OCR</dt>
+  <dd>Reading pages and files with AI (Upload to AI). Also offers the document services Mistral OCR,
+  Mathpix, Datalab and Docling.</dd>
+  <dt>Proofreading, Layout</dt>
+  <dd>Fixing OCR errors, and rebuilding headings, lists and tables (used instead of Proofreading when
+  Preserve layout is on).</dd>
+  <dt>Image descriptions</dt>
+  <dd>Alt text for pictures. Needs a provider that can read images; the page warns you if it can't.</dd>
+  <dt>Grammar checking</dt>
+  <dd>LanguageTool (offline, free) by default. With an AI model, Tools &rsaquo; Grammar checks the
+  selection, or the whole document when nothing is selected, and lists what it finds the same way. Its
+  instructions can be changed under Edit prompt for on the AI page.</dd>
+  <dt>AI Assistant, Dictionary</dt>
+  <dd>Each with its own provider and model.</dd>
+  <dt>Default and an empty model</dt>
+  <dd><em>Default</em> uses the provider on the AI page; an empty model uses the model chosen on the AI page
+  for that provider. API keys and the Ollama host always come from the AI page.</dd>
+  <dt>Refresh model lists</dt>
+  <dd>Fetches the models of every provider the jobs use (the lists are kept for next time).</dd>
 </dl>
 
 <h2>Advanced</h2>

@@ -211,7 +211,7 @@ fn do_fill(hwnd: HWND) {
     if FILLING.with(Cell::get) {
         return;
     }
-    let configured = match crate::ai_describe::configured() {
+    let configured = match crate::ai_tasks::configured_default() {
         Ok(c) => c,
         Err(e) => {
             set(hwnd, ID_STATUS, &e);

@@ -29,6 +29,7 @@ mod addon_manager;
 mod dark_mode;
 mod ai_upload;
 mod ai_describe;
+mod ai_tasks;
 mod image_processing;
 mod page_viewer;
 mod effect_presets;

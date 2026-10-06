@@ -27,6 +27,7 @@
 
 use scanmaster_core::dom::{Block, BlockType, Run};
 
+use crate::ai_tasks::AiTask;
 use crate::preferences_db::PreferencesDb;
 
 #[derive(Clone, Copy, Default)]
@@ -67,69 +68,61 @@ pub(crate) fn proofread_page(
         return fallback();
     }
 
-    let provider_key = db.get_setting("prefs.ai_provider")
-        .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
-    let Some(provider) = crate::ai_providers::get(&provider_key) else { return fallback() };
-
-    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
-    if model.is_empty() { return fallback(); }
-
-    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}"));
-    if provider.requires_api_key() && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
-        return fallback();
-    }
-
-    let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
-        db.get_setting("prefs.ai_ollama_host").or_else(|| Some("http://localhost:11434".to_string()))
-    } else {
-        None
-    };
-    let cfg = scanmaster_core::ai::AiProviderConfig {
-        api_key: api_key.map(|s| s.trim().to_string()),
-        base_url,
-        model,
-    };
-
     let mut out_text = page_text.to_string();
     let mut structured_blocks = None;
 
     // ── Text proofread (and optional layout preservation) ──────────────
+    // Each job uses its own provider and model (Tools > Preferences > AI
+    // Tasks): Layout when the layout is rebuilt (that also fixes errors),
+    // Proofreading otherwise.
     if (opt.fix_errors || opt.preserve_layout) && !page_text.trim().is_empty() {
-        if opt.preserve_layout {
-            match proofread_structured(db, page_text, opt, &*provider, &cfg) {
-                Ok(blocks) => structured_blocks = Some(blocks),
-                Err(e) => println!("[scanmaster-app] AI proofread (structured) failed: {e}"),
-            }
-        } else {
-            match proofread_plain(db, page_text, opt, &*provider, &cfg) {
-                Ok(text) => out_text = text,
-                Err(e) => println!("[scanmaster-app] AI proofread failed: {e}"),
-            }
+        let task = if opt.preserve_layout { AiTask::Layout } else { AiTask::Proofread };
+        match crate::ai_tasks::configured_in(db, task) {
+            Err(e) => println!("[scanmaster-app] AI {}: {e}", task.label()),
+            Ok(c) => match crate::ai_providers::get(&c.provider_key) {
+                None => println!("[scanmaster-app] AI {}: provider '{}' not recognised", task.label(), c.provider_key),
+                Some(provider) if opt.preserve_layout => match proofread_structured(db, page_text, opt, &*provider, &c.cfg) {
+                    Ok(blocks) => structured_blocks = Some(blocks),
+                    Err(e) => println!("[scanmaster-app] AI proofread (structured) failed: {e}"),
+                },
+                Some(provider) => match proofread_plain(db, page_text, opt, &*provider, &c.cfg) {
+                    Ok(text) => out_text = text,
+                    Err(e) => println!("[scanmaster-app] AI proofread failed: {e}"),
+                },
+            },
         }
     }
 
     // ── Image description ───────────────────────────────────────────────
     let mut image_alt = None;
-    let custom_alt_prompt = db.get_setting("prefs.ai_image_alt_prompt").filter(|p| !p.trim().is_empty());
-    if opt.describe_images && provider.supports_vision() && !page_image.is_empty() && custom_alt_prompt.is_none() {
-        // The prompt for the picture's type (detected first) - see `ai_describe`.
-        match crate::ai_describe::configured().and_then(|c| {
-            crate::ai_describe::describe(&c, &crate::ai_describe::descriptions(), page_image, None, scanmaster_core::image_classes::Length::Short, "")
-        }) {
-            Ok((_, alt)) => image_alt = Some(alt),
-            Err(e) => println!("[scanmaster-app] AI vision call failed: {e}"),
-        }
-    } else if opt.describe_images && provider.supports_vision() && !page_image.is_empty() {
-        let alt_prompt = custom_alt_prompt.unwrap_or_else(|| DEFAULT_IMAGE_ALT_PROMPT.to_string());
-        let req = scanmaster_core::ai::AiCompletionRequest {
-            system_prompt: alt_prompt,
-            user_prompt: "Describe this figure.".to_string(),
-            temperature: 0.2,
-            max_tokens: 256,
-        };
-        match provider.complete_with_images(&req, &[page_image.to_vec()], &cfg) {
-            Ok(alt) => image_alt = Some(alt.trim().to_string()),
-            Err(e) => println!("[scanmaster-app] AI vision call failed: {e}"),
+    if opt.describe_images && !page_image.is_empty() {
+        match crate::ai_tasks::configured_in(db, AiTask::Describe) {
+            Err(e) => println!("[scanmaster-app] AI image description: {e}"),
+            Ok(c) if !c.vision => println!("[scanmaster-app] AI image description: {} can't read images", c.provider_name),
+            Ok(c) => {
+                let custom_alt_prompt = db.get_setting("prefs.ai_image_alt_prompt").filter(|p| !p.trim().is_empty());
+                let result = match custom_alt_prompt {
+                    // The prompt for the picture's type (detected first) - see `ai_describe`.
+                    None => crate::ai_describe::describe(&c, &crate::ai_describe::descriptions(), page_image, None, scanmaster_core::image_classes::Length::Short, "")
+                        .map(|(_, alt)| alt),
+                    Some(alt_prompt) => {
+                        let req = scanmaster_core::ai::AiCompletionRequest {
+                            system_prompt: alt_prompt,
+                            user_prompt: "Describe this figure.".to_string(),
+                            temperature: 0.2,
+                            max_tokens: 256,
+                        };
+                        crate::ai_providers::get(&c.provider_key)
+                            .ok_or_else(|| "provider not recognised".to_string())
+                            .and_then(|p| p.complete_with_images(&req, &[page_image.to_vec()], &c.cfg).map_err(|e| e.to_string()))
+                            .map(|alt| alt.trim().to_string())
+                    }
+                };
+                match result {
+                    Ok(alt) => image_alt = Some(alt),
+                    Err(e) => println!("[scanmaster-app] AI vision call failed: {e}"),
+                }
+            }
         }
     }
 
@@ -336,7 +329,7 @@ fn parse_runs(el: &serde_json::Value) -> Vec<Run> {
 /// Direct port of `OcrProofreader.ExtractJson` - strips markdown code
 /// fences and leading/trailing prose LLMs sometimes add despite the
 /// system prompt telling them not to.
-fn extract_json(reply: &str) -> String {
+pub(crate) fn extract_json(reply: &str) -> String {
     let mut reply = reply.trim();
     if reply.starts_with("```") {
         if let Some(nl) = reply.find('\n') {

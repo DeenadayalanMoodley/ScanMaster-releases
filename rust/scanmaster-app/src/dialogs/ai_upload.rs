@@ -195,7 +195,11 @@ fn load_settings(hwnd: HWND) {
         }
     }
     // Last choice, else the provider set up in Preferences > AI.
-    let wanted = setting("prefs.ai_upload_provider").or_else(|| setting("prefs.ai_provider")).unwrap_or_default();
+    // The provider set for OCR (Tools > Preferences > AI Tasks), which is
+    // also where this dialog's choice is kept.
+    let wanted = crate::preferences_db_for_dialogs()
+        .map(|db| crate::ai_tasks::resolve(&db, crate::ai_tasks::AiTask::Ocr).0)
+        .unwrap_or_default();
     let index = targets.iter().position(|(_, t)| ai_upload::target_key(t) == wanted).unwrap_or(0);
     TARGETS.with(|t| *t.borrow_mut() = targets);
     unsafe {
@@ -226,7 +230,12 @@ fn has_models(target: &Target) -> bool {
 
 /// The model saved for a target, else the one set in Preferences.
 fn saved_model(key: &str) -> Option<String> {
-    setting(&model_key(key)).or_else(|| match key {
+    // The OCR task's own model, when it is for this provider.
+    let task_model = crate::preferences_db_for_dialogs().and_then(|db| {
+        let (provider, model) = crate::ai_tasks::chosen(&db, crate::ai_tasks::AiTask::Ocr);
+        (provider == key && !model.is_empty()).then_some(model)
+    });
+    task_model.or_else(|| setting(&model_key(key))).or_else(|| match key {
         "service:mistral_ocr" => setting("prefs.ocr_mistral_model"),
         _ if setting(&format!("prefs.ai_model_{key}")).is_some_and(|m| !m.is_empty()) => setting(&format!("prefs.ai_model_{key}")),
         _ => (setting("prefs.ai_provider").as_deref() == Some(key)).then(|| setting("prefs.ai_model")).flatten(),
@@ -405,11 +414,16 @@ fn do_upload(hwnd: HWND) {
     // Remember everything for next time.
     let key = ai_upload::target_key(&target);
     save_setting("prefs.ai_upload_provider", &key);
-    match &target {
-        Target::Ai { model, .. } => save_setting(&model_key(&key), model.trim()),
-        Target::MistralOcr => save_setting(&model_key(&key), text(hwnd, ID_MODEL).trim()),
-        _ => {}
+    save_setting(&crate::ai_tasks::provider_setting(crate::ai_tasks::AiTask::Ocr), &key);
+    let chosen_model = match &target {
+        Target::Ai { model, .. } => model.trim().to_string(),
+        Target::MistralOcr => text(hwnd, ID_MODEL).trim().to_string(),
+        _ => String::new(),
+    };
+    if matches!(target, Target::Ai { .. } | Target::MistralOcr) {
+        save_setting(&model_key(&key), &chosen_model);
     }
+    save_setting(&crate::ai_tasks::model_setting(crate::ai_tasks::AiTask::Ocr), &chosen_model);
     save_setting("prefs.ai_upload_prompt", &prompt);
     save_setting("prefs.ai_upload_open_json", if open_json { "true" } else { "false" });
     save_setting("prefs.ai_upload_describe_figures", if describe_figures { "true" } else { "false" });

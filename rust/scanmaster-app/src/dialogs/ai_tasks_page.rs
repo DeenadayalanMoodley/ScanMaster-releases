@@ -1,0 +1,290 @@
+//! Preferences > AI Tasks: the provider and model each AI job uses (see
+//! `crate::ai_tasks`). Each job has a Provider list ("Default" = the
+//! provider on the AI page; Grammar's default is LanguageTool; OCR also
+//! offers the document services) and a Model box (empty = the model chosen
+//! for that provider on the AI page).
+
+use std::cell::RefCell;
+use std::sync::Mutex;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL};
+
+use super::framework;
+use crate::ai_tasks::{AiTask, LANGUAGETOOL};
+
+const ID_TITLE: i32 = 5300;
+const ID_INTRO: i32 = 5301;
+const ID_REFRESH: i32 = 5302;
+const ID_STATUS: i32 = 5303;
+/// Per task i: provider label, provider list, model label, model box.
+const ID_ROW0: i32 = 5310;
+
+/// The message posted when the model lists have been fetched.
+pub(crate) const WM_TASK_MODELS_LOADED: u32 = 0x8032;
+
+const fn row_id(task: usize, part: i32) -> i32 {
+    ID_ROW0 + task as i32 * 4 + part
+}
+
+pub(crate) const PAGE_IDS: &[i32] = &[
+    ID_TITLE, ID_INTRO, ID_REFRESH, ID_STATUS,
+    row_id(0, 0), row_id(0, 1), row_id(0, 2), row_id(0, 3),
+    row_id(1, 0), row_id(1, 1), row_id(1, 2), row_id(1, 3),
+    row_id(2, 0), row_id(2, 1), row_id(2, 2), row_id(2, 3),
+    row_id(3, 0), row_id(3, 1), row_id(3, 2), row_id(3, 3),
+    row_id(4, 0), row_id(4, 1), row_id(4, 2), row_id(4, 3),
+    row_id(5, 0), row_id(5, 1), row_id(5, 2), row_id(5, 3),
+    row_id(6, 0), row_id(6, 1), row_id(6, 2), row_id(6, 3),
+];
+
+thread_local! {
+    /// Each task's provider list: (label, key); key "" = Default.
+    static CHOICES: RefCell<Vec<Vec<(String, String)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Model lists fetched in the background: (provider key, models).
+static FETCHED: Mutex<Vec<(String, Result<Vec<String>, String>)>> = Mutex::new(Vec::new());
+
+fn provider_label(task: AiTask) -> &'static str {
+    match task {
+        AiTask::Ocr => "&OCR provider:",
+        AiTask::Proofread => "Proofrea&ding provider:",
+        AiTask::Layout => "La&yout provider:",
+        AiTask::Describe => "Image descri&ptions provider:",
+        AiTask::Grammar => "&Grammar checking provider:",
+        AiTask::Assistant => "AI Assis&tant provider:",
+        AiTask::Dictionary => "Dictionar&y provider:",
+    }
+}
+
+fn choices_for(task: AiTask) -> Vec<(String, String)> {
+    let mut out = vec![if task == AiTask::Grammar {
+        ("LanguageTool (offline, free)".to_string(), String::new())
+    } else {
+        ("Default (as on the AI page)".to_string(), String::new())
+    }];
+    if task == AiTask::Ocr {
+        out.extend(crate::ai_upload::targets().into_iter().map(|(label, t)| (label, crate::ai_upload::target_key(&t))));
+    } else {
+        out.extend(crate::ai_providers::all().into_iter().map(|p| (p.display_name().to_string(), p.key().to_string())));
+    }
+    out
+}
+
+pub(crate) fn create(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE, x: i32) {
+    let static_class = framework::to_wide("STATIC");
+    let button_class = framework::to_wide("BUTTON");
+    let combobox_class = framework::to_wide("COMBOBOX");
+    let list_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 | 0x0020_0000; // CBS_DROPDOWNLIST | WS_VSCROLL
+    let edit_style = windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0002 | 0x0040 | 0x0020_0000; // CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL
+    let y = 24i32;
+    framework::control(hwnd, instance, &static_class, "AI Tasks", 0, x, y, 200, 18, ID_TITLE);
+    framework::control(
+        hwnd, instance, &static_class,
+        "The provider and model each job uses. Default uses the provider on the AI page; an empty model uses the model chosen there for that provider.",
+        0, x, y + 22, 530, 34, ID_INTRO,
+    );
+    let mut all = Vec::new();
+    for (i, task) in AiTask::ALL.into_iter().enumerate() {
+        let top = y + 62 + i as i32 * 58;
+        framework::control(hwnd, instance, &static_class, provider_label(task), 0, x, top + 3, 200, 18, row_id(i, 0));
+        let list = framework::control(hwnd, instance, &combobox_class, "", list_style, x + 205, top, 260, 300, row_id(i, 1));
+        let choices = choices_for(task);
+        for (label, _) in &choices {
+            let w = framework::to_wide(label);
+            unsafe {
+                let _ = SendMessageW(list, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+            }
+        }
+        all.push(choices);
+        let model_label = format!("{} model:", task.label());
+        framework::control(hwnd, instance, &static_class, &model_label, 0, x, top + 29, 200, 18, row_id(i, 2));
+        framework::control(hwnd, instance, &combobox_class, "", edit_style, x + 205, top + 26, 260, 300, row_id(i, 3));
+    }
+    CHOICES.with(|c| *c.borrow_mut() = all);
+    let bottom = y + 62 + AiTask::ALL.len() as i32 * 58;
+    framework::control(hwnd, instance, &button_class, "Refresh model &lists", framework::PUSHBUTTON_STYLE, x, bottom, 140, 24, ID_REFRESH);
+    framework::control(hwnd, instance, &static_class, "", 0, x + 150, bottom + 4, 380, 36, ID_STATUS);
+}
+
+fn item(hwnd: HWND, id: i32) -> HWND {
+    unsafe { GetDlgItem(Some(hwnd), id).unwrap_or_default() }
+}
+
+fn selected_key(hwnd: HWND, i: usize) -> String {
+    let sel = unsafe { SendMessageW(item(hwnd, row_id(i, 1)), CB_GETCURSEL, None, None).0 }.max(0) as usize;
+    CHOICES.with(|c| c.borrow().get(i).and_then(|v| v.get(sel)).map(|(_, k)| k.clone()).unwrap_or_default())
+}
+
+/// The provider a task's row stands for now ("Default" resolved).
+fn effective_provider(hwnd: HWND, i: usize) -> String {
+    let key = selected_key(hwnd, i);
+    if !key.is_empty() {
+        return key;
+    }
+    if AiTask::ALL[i] == AiTask::Grammar {
+        return LANGUAGETOOL.to_string();
+    }
+    crate::preferences_db_for_dialogs().map(|db| crate::ai_tasks::default_provider(&db)).unwrap_or_default()
+}
+
+/// Whether a provider key has models to choose from.
+fn has_models(key: &str) -> bool {
+    key == "service:mistral_ocr" || (!key.starts_with("service:") && key != LANGUAGETOOL && !key.is_empty())
+}
+
+fn cached_models(key: &str) -> Vec<String> {
+    crate::preferences_db_for_dialogs()
+        .and_then(|db| db.get_setting(&format!("prefs.ai_upload_models.{key}")))
+        .map(|s| s.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// Fills a task's model list for its provider, keeping the text typed.
+fn fill_models(hwnd: HWND, i: usize, models: &[String]) {
+    let combo = item(hwnd, row_id(i, 3));
+    let keep = framework::get_control_text(combo);
+    unsafe {
+        let _ = SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for m in models {
+            let w = framework::to_wide(m);
+            let _ = SendMessageW(combo, CB_ADDSTRING, Some(WPARAM(0)), Some(LPARAM(w.as_ptr() as isize)));
+        }
+    }
+    framework::set_control_text(combo, &keep);
+}
+
+fn on_provider_changed(hwnd: HWND, i: usize) {
+    let provider = effective_provider(hwnd, i);
+    framework::set_control_text(item(hwnd, row_id(i, 3)), "");
+    fill_models(hwnd, i, &cached_models(&provider));
+    framework::set_enabled(hwnd, row_id(i, 3), has_models(&provider));
+    update_status(hwnd);
+}
+
+/// Warns about a job that sends pictures to a provider that can't see them.
+fn update_status(hwnd: HWND) {
+    let mut notes = Vec::new();
+    for (i, task) in AiTask::ALL.into_iter().enumerate() {
+        if !task.needs_vision() {
+            continue;
+        }
+        let provider = effective_provider(hwnd, i);
+        if let Some(p) = crate::ai_providers::get(&provider) {
+            if !p.supports_vision() {
+                notes.push(format!("{} can't read images, so it can't do {}.", p.display_name(), task.label()));
+            }
+        }
+    }
+    framework::set_control_text(item(hwnd, ID_STATUS), &notes.join(" "));
+}
+
+pub(crate) fn load(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    for (i, task) in AiTask::ALL.into_iter().enumerate() {
+        let (provider, model) = crate::ai_tasks::chosen(&db, task);
+        let index = CHOICES.with(|c| c.borrow().get(i).and_then(|v| v.iter().position(|(_, k)| *k == provider))).unwrap_or(0);
+        unsafe {
+            let _ = SendMessageW(item(hwnd, row_id(i, 1)), CB_SETCURSEL, Some(WPARAM(index)), None);
+        }
+        let effective = effective_provider(hwnd, i);
+        framework::set_control_text(item(hwnd, row_id(i, 3)), "");
+        fill_models(hwnd, i, &cached_models(&effective));
+        framework::set_control_text(item(hwnd, row_id(i, 3)), &model);
+        framework::set_enabled(hwnd, row_id(i, 3), has_models(&effective));
+    }
+    update_status(hwnd);
+}
+
+pub(crate) fn save(hwnd: HWND) {
+    let Some(db) = crate::preferences_db_for_dialogs() else { return };
+    for (i, task) in AiTask::ALL.into_iter().enumerate() {
+        let provider = selected_key(hwnd, i);
+        let model = framework::get_control_text(item(hwnd, row_id(i, 3))).trim().to_string();
+        let model = if has_models(&effective_provider(hwnd, i)) { model } else { String::new() };
+        let _ = db.set_setting(&crate::ai_tasks::provider_setting(task), &provider);
+        let _ = db.set_setting(&crate::ai_tasks::model_setting(task), &model);
+        if task == AiTask::Ocr {
+            // Upload to AI's own memory of its provider is the OCR task now.
+            let _ = db.set_setting("prefs.ai_upload_provider", &provider);
+        }
+    }
+}
+
+/// Fetches the model lists of every provider the tasks use, in the
+/// background (each is a request to the provider).
+fn refresh(hwnd: HWND) {
+    let mut providers: Vec<String> = (0..AiTask::ALL.len()).map(|i| effective_provider(hwnd, i)).filter(|p| has_models(p)).collect();
+    providers.sort();
+    providers.dedup();
+    if providers.is_empty() {
+        framework::set_control_text(item(hwnd, ID_STATUS), "None of the tasks uses a provider with models to list.");
+        return;
+    }
+    framework::set_enabled(hwnd, ID_REFRESH, false);
+    framework::set_control_text(item(hwnd, ID_STATUS), &format!("Fetching model lists from {} provider(s)...", providers.len()));
+    let hwnd_raw = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let results: Vec<(String, Result<Vec<String>, String>)> = providers
+            .into_iter()
+            .map(|key| {
+                let target = match key.as_str() {
+                    "service:mistral_ocr" => crate::ai_upload::Target::MistralOcr,
+                    _ => crate::ai_upload::Target::Ai { provider: key.clone(), model: String::new() },
+                };
+                let list = crate::ai_upload::list_models(&target);
+                (key, list)
+            })
+            .collect();
+        *FETCHED.lock().unwrap() = results;
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_TASK_MODELS_LOADED, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+pub(crate) fn on_models_loaded(hwnd: HWND) {
+    let results = std::mem::take(&mut *FETCHED.lock().unwrap());
+    let db = crate::preferences_db_for_dialogs();
+    let mut failed = Vec::new();
+    for (key, result) in &results {
+        match result {
+            Ok(models) => {
+                if let Some(db) = &db {
+                    let _ = db.set_setting(&format!("prefs.ai_upload_models.{key}"), &models.join("\n"));
+                }
+            }
+            Err(e) => failed.push(format!("{key}: {e}")),
+        }
+    }
+    for i in 0..AiTask::ALL.len() {
+        let provider = effective_provider(hwnd, i);
+        if has_models(&provider) {
+            fill_models(hwnd, i, &cached_models(&provider));
+        }
+    }
+    framework::set_enabled(hwnd, ID_REFRESH, true);
+    let fetched = results.len() - failed.len();
+    let mut status = format!("Model lists updated for {fetched} provider(s).");
+    if !failed.is_empty() {
+        status.push_str(&format!(" Couldn't fetch: {}", failed.join("; ")));
+    }
+    framework::set_control_text(item(hwnd, ID_STATUS), &status);
+}
+
+/// Handles this page's commands; `true` if it was one of them.
+pub(crate) fn on_command(hwnd: HWND, id: i32, code: u16) -> bool {
+    if id == ID_REFRESH {
+        refresh(hwnd);
+        return true;
+    }
+    if (ID_ROW0..ID_ROW0 + AiTask::ALL.len() as i32 * 4).contains(&id) && (id - ID_ROW0) % 4 == 1 {
+        if code == 1 {
+            // CBN_SELCHANGE
+            on_provider_changed(hwnd, ((id - ID_ROW0) / 4) as usize);
+        }
+        return true;
+    }
+    false
+}

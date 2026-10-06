@@ -216,7 +216,7 @@ fn start(hwnd: HWND) {
     if RUNNING.with(Cell::get) {
         return;
     }
-    let configured = match crate::ai_describe::configured() {
+    let configured = match crate::ai_tasks::configured_default() {
         Ok(c) => c,
         Err(e) => return message(hwnd, &e),
     };

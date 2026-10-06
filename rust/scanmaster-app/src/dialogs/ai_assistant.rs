@@ -275,45 +275,19 @@ fn do_send(hwnd: HWND) {
         return;
     }
 
-    let Some(db) = crate::preferences_db_for_dialogs() else {
-        set_status(hwnd, "Preferences not available.");
-        return;
+    // The provider and model set for the AI Assistant (Tools > Preferences > AI Tasks).
+    let configured = match crate::ai_tasks::configured(crate::ai_tasks::AiTask::Assistant) {
+        Ok(c) => c,
+        Err(e) => {
+            set_status(hwnd, &e);
+            return;
+        }
     };
-
-    if !db.get_setting_bool("prefs.ai_enabled", false) {
-        set_status(hwnd, "AI is disabled. Enable it in Preferences > AI.");
-        return;
-    }
-
-    let provider_key = db.get_setting("prefs.ai_provider")
-        .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
+    let provider_key = configured.provider_key.clone();
+    let cfg = configured.cfg.clone();
     let Some(provider) = crate::ai_providers::get(&provider_key) else {
-        set_status(hwnd, &format!("Provider '{provider_key}' not recognised. Open Preferences > AI."));
+        set_status(hwnd, &format!("Provider '{provider_key}' not recognised."));
         return;
-    };
-
-    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
-    if model.is_empty() {
-        set_status(hwnd, "No model selected. Open Preferences > AI and click Refresh models.");
-        return;
-    }
-
-    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}"));
-    if provider.requires_api_key() && api_key.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
-        set_status(hwnd, &format!("{} API key not configured.", provider.display_name()));
-        return;
-    }
-
-    let base_url = if provider_key == scanmaster_core::ai::provider_keys::OLLAMA {
-        db.get_setting("prefs.ai_ollama_host").or_else(|| Some("http://localhost:11434".to_string()))
-    } else {
-        None
-    };
-
-    let cfg = scanmaster_core::ai::AiProviderConfig {
-        api_key: api_key.map(|s| s.trim().to_string()),
-        base_url,
-        model,
     };
 
     set_status(hwnd, &format!("Waiting for {} ({})...", provider.display_name(), cfg.model));
@@ -391,13 +365,12 @@ fn normalise_line_endings(text: &str) -> String {
 /// Update the provider info label from preferences.
 fn update_provider_info(hwnd: HWND) {
     if let Some(db) = crate::preferences_db_for_dialogs() {
-        let provider_key = db.get_setting("prefs.ai_provider")
-            .unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
-        let model = db.get_setting("prefs.ai_model").unwrap_or_else(|| "(no model selected)".to_string());
+        let (provider_key, model) = crate::ai_tasks::resolve(&db, crate::ai_tasks::AiTask::Assistant);
+        let model = if model.is_empty() { "(no model selected)".to_string() } else { model };
         if let Some(provider) = crate::ai_providers::get(&provider_key) {
             set_text(hwnd, AI_ID_PROVIDER_INFO, &format!("Provider: {}    Model: {}", provider.display_name(), model));
         } else {
-            set_text(hwnd, AI_ID_PROVIDER_INFO, "Provider not configured. Open Preferences > AI to set one up.");
+            set_text(hwnd, AI_ID_PROVIDER_INFO, "Provider not configured. Open Preferences > AI Tasks to set one up.");
         }
     } else {
         set_text(hwnd, AI_ID_PROVIDER_INFO, "Preferences not available.");

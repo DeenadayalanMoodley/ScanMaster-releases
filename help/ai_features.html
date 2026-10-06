@@ -34,8 +34,31 @@ provider <em>you</em> choose and configure.</p>
       it only needs a host address, which defaults to <code>http://localhost:11434</code>).
       Each provider's key is stored separately, so switching providers never loses the others.</li>
   <li>Click <strong>Refresh models</strong> and pick a <strong>Model</strong> from the live
-      list, or type a model name yourself.</li>
+      list, or type a model name yourself. Each provider remembers its own model.</li>
+  <li>Optionally, open the <strong>AI Tasks</strong> tab to give each job its own provider and model
+      (see below). Every job you leave on <em>Default</em> uses the provider and model chosen here.</li>
 </ol>
+
+<h2>Choose a provider and model for each job (AI Tasks)</h2>
+<p>Different jobs suit different models: a strong vision model reads scanned pages best, a cheaper text
+model is fine for proofreading hundreds of pages, and a model that is good at structured output rebuilds
+headings, lists and tables best. <strong>Tools &rsaquo; Preferences &rsaquo; AI Tasks</strong> has a
+<strong>provider</strong> and a <strong>model</strong> for each job:</p>
+<ul>
+  <li><strong>OCR</strong> — reading pages and files with AI (File &rsaquo; Upload to AI). Besides the AI
+      providers it offers the document services Mistral OCR, Mathpix, Datalab and Docling. Choosing a
+      provider in Upload to AI changes this setting too.</li>
+  <li><strong>Proofreading</strong> — fixing OCR errors.</li>
+  <li><strong>Layout</strong> — rebuilding headings, lists and tables from OCR text (this also fixes
+      errors, so it is used instead of Proofreading when Preserve layout is on).</li>
+  <li><strong>Image descriptions</strong> — alt text for pictures and figures.</li>
+  <li><strong>Grammar checking</strong> — LanguageTool (offline and free) unless you choose an AI model.</li>
+  <li><strong>AI Assistant</strong> and <strong>Dictionary</strong> — each with its own choice.</li>
+</ul>
+<p><em>Default</em> uses the provider on the AI tab; an empty model uses the model chosen on the AI tab for
+that provider. Keys and the Ollama host always come from the AI tab. <strong>Refresh model lists</strong>
+fetches the models of every provider the jobs use. OCR and image descriptions send pictures, so the page
+warns you if their provider can't read images.</p>
 <div class="tip">Your API key is encrypted at rest in the settings database (in a portable copy, in a way
 that lets the copy take it to any computer) and is sent
 only to the provider you selected — never to Scan Master's own servers, because it has none.</div>

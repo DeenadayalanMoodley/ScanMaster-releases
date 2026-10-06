@@ -46,29 +46,10 @@ impl Configured {
     }
 }
 
+/// The provider and model set for image descriptions (Tools > Preferences >
+/// AI Tasks), ready to call - or why it can't be.
 pub(crate) fn configured() -> Result<Configured, String> {
-    let db = crate::preferences_db_for_dialogs().ok_or("Preferences are not available.")?;
-    if !db.get_setting_bool("prefs.ai_enabled", false) {
-        return Err("AI is turned off. Turn it on in Tools > Preferences > AI.".into());
-    }
-    let provider_key = db.get_setting("prefs.ai_provider").unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
-    let provider = crate::ai_providers::get(&provider_key).ok_or_else(|| format!("Provider '{provider_key}' isn't recognised. Choose one in Tools > Preferences > AI."))?;
-    let model = db.get_setting("prefs.ai_model").unwrap_or_default();
-    if model.trim().is_empty() {
-        return Err("No model is chosen. Open Tools > Preferences > AI and choose one (Refresh models lists them).".into());
-    }
-    let api_key = db.get_setting(&format!("prefs.ai_api_key_{provider_key}")).map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-    if provider.requires_api_key() && api_key.is_none() {
-        return Err(format!("{} needs an API key: add it in Tools > Preferences > AI.", provider.display_name()));
-    }
-    let base_url = (provider_key == scanmaster_core::ai::provider_keys::OLLAMA)
-        .then(|| db.get_setting("prefs.ai_ollama_host").unwrap_or_else(|| "http://localhost:11434".to_string()));
-    Ok(Configured {
-        provider_name: provider.display_name().to_string(),
-        vision: provider.supports_vision(),
-        provider_key,
-        cfg: AiProviderConfig { api_key, base_url, model: model.trim().to_string() },
-    })
+    crate::ai_tasks::configured(crate::ai_tasks::AiTask::Describe)
 }
 
 const DESCRIBE_SYSTEM: &str = "You describe images in documents for blind and low-vision readers, accurately and without guessing beyond what is shown.";

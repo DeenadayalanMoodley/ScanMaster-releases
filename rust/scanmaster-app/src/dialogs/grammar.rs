@@ -245,6 +245,41 @@ fn do_check(hwnd: HWND) {
     clear_issue_list(hwnd);
     ISSUES.with(|cell| cell.borrow_mut().clear());
 
+    // An AI model checks grammar when one is chosen for it (Tools >
+    // Preferences > AI Tasks); it checks the selection if there is one, as
+    // a whole book is many paid requests.
+    if let Some(db) = crate::preferences_db_for_dialogs().filter(|db| crate::ai_tasks::grammar_uses_ai(db)) {
+        match crate::ai_tasks::configured_in(&db, crate::ai_tasks::AiTask::Grammar) {
+            Ok(c) => {
+                let (base, text) = selection_or_document();
+                if text.trim().is_empty() {
+                    set_status(hwnd, "No text to check.");
+                    CHECK_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                let prompt = db.get_setting("prefs.ai_grammar_prompt").filter(|p| !p.trim().is_empty()).unwrap_or_else(|| DEFAULT_AI_GRAMMAR_PROMPT.to_string());
+                set_status(hwnd, &format!("Checking grammar with {} ({})...", c.provider_name, c.cfg.model));
+                let hwnd_raw = hwnd.0 as usize;
+                std::thread::spawn(move || {
+                    let (issues, note) = match check_with_ai(&c, &prompt, &text, base) {
+                        Ok(issues) => (issues, String::new()),
+                        Err(e) => (Vec::new(), format!("The AI grammar check failed: {e}")),
+                    };
+                    *PENDING_CHECK_RESULT.lock().unwrap() = Some((issues, note, None));
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), GRAM_WM_CHECK_DONE, WPARAM(0), LPARAM(0));
+                    }
+                });
+            }
+            Err(e) => {
+                set_status(hwnd, &e);
+                CHECK_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                let _ = crate::show_message_box(hwnd, &e, "Grammar");
+            }
+        }
+        return;
+    }
+
     let manual_url = get_text(hwnd, GRAM_ID_SERVER_BOX);
     let text = get_editor_text();
     if text.is_empty() {
@@ -537,6 +572,101 @@ fn do_apply_all(hwnd: HWND) {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Instructions for the AI grammar check (editable in Preferences > AI).
+pub(crate) const DEFAULT_AI_GRAMMAR_PROMPT: &str = "You are a careful proofreader. Find grammar, spelling, punctuation and word-usage errors in the text. \
+Do not rewrite for style and do not change the meaning. Reply with JSON only, in this form: \
+{\"issues\":[{\"original\":\"the wrong words, copied exactly from the text\",\"replacement\":\"the corrected words\",\"message\":\"a short explanation\"}]}. \
+Keep each original short (a few words) and exactly as it appears in the text. If there are no errors reply {\"issues\":[]}.";
+
+/// The selected text and where it starts (UTF-16), or the whole document.
+fn selection_or_document() -> (i32, String) {
+    crate::with_active_editor(|editor| {
+        let sel = editor.selection();
+        let (start, end) = (sel.start.min(sel.end), sel.start.max(sel.end));
+        if end > start {
+            (start, editor.text_range(crate::editor_backend::SelectionRange { start, end }))
+        } else {
+            (0, editor.text_range(crate::editor_backend::SelectionRange { start: 0, end: editor.document_length() }))
+        }
+    })
+    .unwrap_or_default()
+}
+
+/// Checks `text` (starting at UTF-16 offset `base` in the document) with
+/// the AI model, a few paragraphs per request. Each error the model names
+/// is found in the text to get its position; ones it can't find are left
+/// out.
+fn check_with_ai(c: &crate::ai_describe::Configured, prompt: &str, text: &str, base: i32) -> Result<Vec<GrammarIssue>, String> {
+    let provider = crate::ai_providers::get(&c.provider_key).ok_or("provider not recognised")?;
+    let mut issues = Vec::new();
+    for (chunk_start, chunk) in ai_chunks(text, 3000) {
+        let req = scanmaster_core::ai::AiCompletionRequest {
+            system_prompt: prompt.to_string(),
+            user_prompt: chunk.to_string(),
+            temperature: 0.0,
+            max_tokens: 4096,
+        };
+        let reply = provider.complete(&req, &c.cfg).map_err(|e| e.to_string())?;
+        let chunk_base = base + text[..chunk_start].encode_utf16().count() as i32;
+        issues.extend(ai_issues_in(chunk, &reply, chunk_base));
+    }
+    Ok(issues)
+}
+
+/// `text` in pieces of about `max` bytes, split at line ends, as (byte
+/// offset, piece).
+fn ai_chunks(text: &str, max: usize) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = (start + max).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < text.len() {
+            if let Some(nl) = text[start..end].rfind(['\n', '\r']) {
+                if nl > 0 {
+                    end = start + nl + 1;
+                }
+            }
+        }
+        out.push((start, &text[start..end]));
+        start = end;
+    }
+    out
+}
+
+/// The issues in the model's JSON `reply` about `chunk`, placed in the
+/// document (`base` = the chunk's UTF-16 offset).
+fn ai_issues_in(chunk: &str, reply: &str, base: i32) -> Vec<GrammarIssue> {
+    let json = crate::ocr_proofreader::extract_json(reply);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return Vec::new() };
+    let list = value.get("issues").and_then(|v| v.as_array()).cloned().or_else(|| value.as_array().cloned()).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    for item in list {
+        let field = |k: &str| item.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let (original, replacement, message) = (field("original"), field("replacement"), field("message"));
+        if original.is_empty() || original == replacement {
+            continue;
+        }
+        // In order where the model kept it, else anywhere.
+        let Some(at) = chunk[from..].find(&original).map(|i| i + from).or_else(|| chunk.find(&original)) else { continue };
+        from = at + original.len();
+        let ctx_start = chunk[..at].char_indices().rev().nth(20).map_or(0, |(i, _)| i);
+        let ctx_end = chunk[from..].char_indices().nth(20).map_or(chunk.len(), |(i, _)| from + i);
+        out.push(GrammarIssue {
+            message: if message.is_empty() { format!("Change to \"{replacement}\"") } else { message },
+            context: chunk[ctx_start..ctx_end].replace(['\r', '\n'], " "),
+            suggestion: replacement.clone(),
+            offset: base + chunk[..at].encode_utf16().count() as i32,
+            length: original.encode_utf16().count() as i32,
+            replacement,
+        });
+    }
+    out
+}
+
 fn get_editor_text() -> String {
     crate::with_active_editor(|editor| {
         use crate::editor_backend::SelectionRange;
@@ -614,5 +744,38 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
             let wide = framework::to_wide(text);
             let _ = SetWindowTextW(child, PCWSTR(wide.as_ptr()));
         }
+    }
+}
+#[cfg(test)]
+mod ai_grammar_tests {
+    use super::*;
+
+    /// The model's findings land on the right text, in UTF-16 positions,
+    /// including after non-ASCII text; ones it made up are dropped.
+    #[test]
+    fn ai_findings_are_placed_in_the_document() {
+        let chunk = "Café owners was happy. They goes home.\r\nThe end.";
+        let reply = r#"```json
+{"issues":[
+ {"original":"owners was","replacement":"owners were","message":"Subject-verb agreement"},
+ {"original":"They goes","replacement":"They go","message":""},
+ {"original":"not in the text","replacement":"x","message":"made up"}
+]}
+```"#;
+        let issues = ai_issues_in(chunk, reply, 100);
+        assert_eq!(issues.len(), 2);
+        assert_eq!((issues[0].offset, issues[0].length), (105, 10)); // "Café " is 5 UTF-16 units
+        assert_eq!(issues[0].replacement, "owners were");
+        assert_eq!(issues[1].offset, 100 + chunk[..chunk.find("They").unwrap()].encode_utf16().count() as i32);
+        assert_eq!(issues[1].message, "Change to \"They go\"");
+    }
+
+    #[test]
+    fn ai_chunks_split_at_line_ends_and_cover_the_text() {
+        let text = "one line\nsecond line here\nthird\n".repeat(50);
+        let chunks = ai_chunks(&text, 100);
+        assert!(chunks.len() > 10);
+        assert_eq!(chunks.iter().map(|(_, c)| *c).collect::<String>(), text);
+        assert!(chunks[..chunks.len() - 1].iter().all(|(_, c)| c.ends_with('\n')));
     }
 }
