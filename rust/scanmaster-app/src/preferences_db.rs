@@ -25,6 +25,11 @@ use windows::Win32::Security::Cryptography::{
 };
 
 const ENCRYPTED_PREFIX: &str = "enc:v1:";
+/// Settings of a portable copy: AES-256-GCM with a key kept in the
+/// database itself, so they can be read on any computer the copy is
+/// taken to. (`enc:v1:` is Windows DPAPI, which only the same Windows user
+/// on the same computer can read.)
+const PORTABLE_PREFIX: &str = "enc:p1:";
 const SETTINGS_ENTROPY: &[u8] = b"ScanMaster.PreferencesDb.Settings.v1";
 
 /// The 22 real typed columns `speech_profiles`/`element_speech_styles`
@@ -179,6 +184,8 @@ pub struct SavedScannerRow {
 
 pub struct PreferencesDb {
     conn: Connection,
+    /// The portable copy's settings key; `None` for an installed copy.
+    portable_key: Option<[u8; 32]>,
 }
 
 impl PreferencesDb {
@@ -187,16 +194,64 @@ impl PreferencesDb {
             let _ = std::fs::create_dir_all(dir);
         }
         let conn = Connection::open(db_path).map_err(|e| format!("failed to open preferences DB: {e}"))?;
-        let db = Self { conn };
+        let mut db = Self { conn, portable_key: None };
         db.init_schema()?;
+        // A portable copy keeps its database next to `portable.marker`.
+        let portable = db_path.parent().is_some_and(|dir| dir.join("portable.marker").exists());
+        if portable {
+            db.make_portable()?;
+        }
         Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
-        let db = Self { conn };
+        let db = Self { conn, portable_key: None };
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Makes this a portable copy's database: settings (API keys included)
+    /// are stored so that any computer can read them. API keys entered on
+    /// one computer used to read back as blank on any other, and saving
+    /// Preferences there then wrote the blanks over them. Settings this
+    /// computer can still read are converted now.
+    fn make_portable(&mut self) -> Result<(), String> {
+        self.conn
+            .execute_batch("CREATE TABLE IF NOT EXISTS portable_secret (id INTEGER PRIMARY KEY CHECK (id = 1), key BLOB NOT NULL);")
+            .map_err(|e| e.to_string())?;
+        let fresh: [u8; 32] = rand::random();
+        self.conn
+            .execute("INSERT OR IGNORE INTO portable_secret (id, key) VALUES (1, ?1)", params![fresh.to_vec()])
+            .map_err(|e| e.to_string())?;
+        let key: Vec<u8> = self.conn.query_row("SELECT key FROM portable_secret WHERE id = 1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        self.portable_key = Some(key.try_into().map_err(|_| "bad portable settings key".to_string())?);
+        let machine_bound: Vec<(String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT key, value FROM settings WHERE value LIKE 'enc:v1:%' OR value NOT LIKE 'enc:%'")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default()))).map_err(|e| e.to_string())?;
+            rows.filter_map(Result::ok).collect()
+        };
+        for (key, raw) in machine_bound {
+            // Ones encrypted on another computer stay as they are; that
+            // computer converts them when the copy next runs there.
+            let plain = if raw.starts_with(ENCRYPTED_PREFIX) { try_decrypt(&raw) } else { Some(raw) };
+            if let Some(plain) = plain {
+                let _ = self.set_setting(&key, &plain);
+            }
+        }
+        Ok(())
+    }
+
+    /// The stored value of `raw` in plain text, or `None` when this
+    /// computer can't read it.
+    fn decrypt_stored(&self, raw: &str) -> Option<String> {
+        if raw.starts_with(PORTABLE_PREFIX) {
+            return portable_decrypt(self.portable_key.as_ref()?, raw);
+        }
+        try_decrypt(raw)
     }
 
     // ── Schema ───────────────────────────────────────────────────────
@@ -434,12 +489,12 @@ impl PreferencesDb {
             self.conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0)).optional().ok().flatten();
         let raw = raw?;
 
-        if !raw.starts_with(ENCRYPTED_PREFIX) {
+        if !raw.starts_with("enc:") {
             // Legacy rows (pre-encryption) are auto-migrated when read.
             let _ = self.set_setting(key, &raw);
             return Some(raw);
         }
-        try_decrypt(&raw)
+        self.decrypt_stored(&raw)
     }
 
     pub fn get_setting_int(&self, key: &str, fallback: i32) -> i32 {
@@ -454,7 +509,19 @@ impl PreferencesDb {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
-        let encrypted = encrypt(value)?;
+        // A value this computer can't read (saved on another computer) shows
+        // as blank; saving that blank back must not wipe it.
+        if value.is_empty() {
+            let raw: Option<String> =
+                self.conn.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0)).optional().ok().flatten();
+            if raw.is_some_and(|raw| raw.starts_with("enc:") && self.decrypt_stored(&raw).is_none()) {
+                return Ok(());
+            }
+        }
+        let encrypted = match &self.portable_key {
+            Some(k) => portable_encrypt(k, value)?,
+            None => encrypt(value)?,
+        };
         self.conn
             .execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, encrypted])
             .map_err(|e| e.to_string())?;
@@ -1442,6 +1509,29 @@ fn encrypt(plaintext: &str) -> Result<String, String> {
     }
 }
 
+fn portable_encrypt(key: &[u8; 32], plaintext: &str) -> Result<String, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(key));
+    let nonce: [u8; 12] = rand::random();
+    let sealed = cipher
+        .encrypt(aes_gcm::Nonce::from_slice(&nonce), plaintext.as_bytes())
+        .map_err(|_| "settings encryption failed".to_string())?;
+    let mut out = nonce.to_vec();
+    out.extend(sealed);
+    Ok(format!("{PORTABLE_PREFIX}{}", base64_encode(&out)))
+}
+
+fn portable_decrypt(key: &[u8; 32], stored: &str) -> Option<String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    let data = base64_decode(stored.strip_prefix(PORTABLE_PREFIX)?)?;
+    if data.len() < 12 {
+        return None;
+    }
+    let cipher = aes_gcm::Aes256Gcm::new(aes_gcm::Key::<aes_gcm::Aes256Gcm>::from_slice(key));
+    let plain = cipher.decrypt(aes_gcm::Nonce::from_slice(&data[..12]), &data[12..]).ok()?;
+    String::from_utf8(plain).ok()
+}
+
 fn try_decrypt(stored: &str) -> Option<String> {
     let payload = stored.strip_prefix(ENCRYPTED_PREFIX)?;
     let cipher = base64_decode(payload)?;
@@ -1498,6 +1588,43 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A portable copy's settings: readable from the database alone (no
+    /// DPAPI, so on any computer), settings saved before are converted, and
+    /// a value saved on another computer is never wiped by a blank.
+    #[test]
+    fn portable_settings_travel_with_the_database() {
+        let dir = std::env::temp_dir().join(format!("sm_portable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan_master.db");
+        {
+            // Saved as an installed copy would (DPAPI), plus one from "another computer".
+            let db = PreferencesDb::open(&path).unwrap();
+            db.set_setting("prefs.ai_api_key_openai", "sk-test-123").unwrap();
+            db.conn.execute("INSERT INTO settings (key, value) VALUES ('prefs.ai_api_key_gemini', 'enc:v1:AAAAAAAAAAAAAAAA')", []).unwrap();
+        }
+        std::fs::write(dir.join("portable.marker"), "portable").unwrap();
+        {
+            let db = PreferencesDb::open(&path).unwrap();
+            let raw: String = db.conn.query_row("SELECT value FROM settings WHERE key = 'prefs.ai_api_key_openai'", [], |r| r.get(0)).unwrap();
+            assert!(raw.starts_with(PORTABLE_PREFIX), "converted: {raw}");
+            assert_eq!(db.get_setting("prefs.ai_api_key_openai").as_deref(), Some("sk-test-123"));
+            // Unreadable here: reads as nothing, and a blank doesn't replace it.
+            assert_eq!(db.get_setting("prefs.ai_api_key_gemini"), None);
+            db.set_setting("prefs.ai_api_key_gemini", "").unwrap();
+            let raw: String = db.conn.query_row("SELECT value FROM settings WHERE key = 'prefs.ai_api_key_gemini'", [], |r| r.get(0)).unwrap();
+            assert_eq!(raw, "enc:v1:AAAAAAAAAAAAAAAA");
+            db.set_setting("prefs.ai_api_key_anthropic", "sk-ant-9").unwrap();
+        }
+        // Readable with nothing but the database (what another computer has).
+        let conn = Connection::open(&path).unwrap();
+        let key: Vec<u8> = conn.query_row("SELECT key FROM portable_secret WHERE id = 1", [], |r| r.get(0)).unwrap();
+        let raw: String = conn.query_row("SELECT value FROM settings WHERE key = 'prefs.ai_api_key_anthropic'", [], |r| r.get(0)).unwrap();
+        assert_eq!(portable_decrypt(&key.try_into().unwrap(), &raw).as_deref(), Some("sk-ant-9"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn base64_round_trips_arbitrary_bytes() {

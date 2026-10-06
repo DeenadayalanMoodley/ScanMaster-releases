@@ -100,6 +100,22 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.21] - 2026-10-06
+
+### Fixed
+
+- **A portable copy's API keys (and other settings) now go with it to
+  other computers.** Every setting was encrypted with Windows DPAPI,
+  which only the same Windows user on the same computer can read, so on
+  another computer the keys read back as blank - and saving Preferences
+  there wrote the blanks over the real keys, so they were gone on the
+  first computer too. A portable copy now encrypts its settings with a
+  key kept in its own database (settings this computer can still read
+  are converted the first time it starts), and a value that can't be
+  read is never overwritten by a blank. Installed copies keep DPAPI.
+
+---
+
 ## [2.22.0-beta.20] - 2026-10-06
 
 ### Fixed

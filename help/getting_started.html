@@ -27,7 +27,13 @@ footer { margin-top: 2em; padding-top: 0.5em; border-top: 1px solid #ccc; color:
 <div class="tip">Scan Master needs nothing else installed — it runs on its own. An installed copy keeps
 your settings in <code>%LOCALAPPDATA%\ScanMaster\scan_master.db</code>. The portable copy (the ZIP)
 keeps them in <code>scan_master.db</code> next to the program instead, so you can copy the whole folder to
-another computer, or a USB drive, and keep your settings.</div>
+another computer, or a USB drive, and keep your settings, API keys included.</div>
+<div class="tip">An installed copy encrypts your settings and API keys so that only your Windows account
+on that computer can read them. A portable copy encrypts them with a key kept in its own folder, so
+they work on any computer; that also means anyone who has a copy of the folder can use your API keys,
+so keep it as safe as you would the keys themselves. (Before beta.21 a portable copy's API keys could
+only be read on the computer where they were entered: enter any missing keys once more and they will
+travel with the copy from then on.)</div>
 
 <h2>2. Learn the screen</h2>
 <p>From top to bottom, the window has:</p>
