@@ -100,6 +100,25 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.24] - 2026-10-06
+
+### Fixed
+
+- **Voice effects are heard when reading aloud.** A profile with a
+  Document Elements style that has its own voice (for example Heading 1
+  in another voice) was read straight through the SAPI voice, with no
+  effects at all and for SAPI 5 only. Every reading now goes through the
+  rendered pipeline: styles get their own voice, rate, pauses and
+  effects with every engine, and the profile's effects apply everywhere
+  else. Switching voices between styles no longer re-prepares the voice
+  each time.
+- **Test Voice plays the chosen effects**, before they are saved (it
+  used to speak straight through the voice).
+- **Effects chosen with no speech profile were thrown away**; a profile
+  named Default is now made for them.
+
+---
+
 ## [2.22.0-beta.23] - 2026-10-06
 
 ### Added

@@ -95,6 +95,11 @@ impl WasapiOutput {
         self.volume = (volume_percent.min(100) as f32) / 100.0;
     }
 
+    /// Takes the effects out, for a caller that applies them itself.
+    pub fn take_effects(&mut self) -> Option<VoiceEffectSettings> {
+        self.effects.take()
+    }
+
     pub fn set_effects(&mut self, effects: Option<VoiceEffectSettings>) {
         self.effects = effects;
     }

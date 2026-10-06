@@ -310,103 +310,6 @@ fn speak_queued(
     }
 }
 
-/// One utterance's worth of the real `speak_async` + `GetStatus`-poll +
-/// caret-report loop `speak_with_tracking`'s own doc comment describes -
-/// factored out so `speak_styled_with_tracking` (Document Element per-
-/// style voice/rate overrides, e.g. a different voice for Heading 1) can
-/// run it once per styled segment, switching `voice`'s live voice/rate
-/// between segments, while still sharing one continuous `cancel` flag and
-/// caret-tracking mechanism across the whole read. Returns `true` if
-/// `cancel` was observed (caller should stop iterating further segments).
-fn speak_one_segment(voice: &Sapi5Voice, text: &str, base_offset: i32, hwnd_raw: usize, cancel: &AtomicBool) -> bool {
-    if text.is_empty() {
-        return cancel.load(Ordering::Relaxed);
-    }
-    if let Err(e) = voice.speak_async(text) {
-        scanmaster_core::logging::log_error("Speech", &format!("speak_async failed: {e:?}"));
-        return cancel.load(Ordering::Relaxed);
-    }
-
-    // Real race fixed here: `SpeakAsync` returns before SAPI's engine has
-    // actually started rendering - `GetStatus` can genuinely report
-    // `is_speaking == false` for the first poll or two while the
-    // utterance is still queuing. Treating that as "already finished"
-    // (this loop's first, naive version did) meant the loop broke
-    // immediately, before ever reporting a single position - Read All/
-    // Read From Cursor LOOKED like they weren't tracking anything because
-    // the tracking loop had already exited. Only treat `is_speaking ==
-    // false` as real completion once speech has been observed to have
-    // actually started, or after a bounded startup grace window (a
-    // genuine failure to start at all shouldn't spin this thread forever).
-    //
-    // Second real bug fixed here (user-reported: pause, resume, pause
-    // again, then Stop - after that Read All/Read From Cursor do nothing
-    // at all): `ISpVoice::GetStatus`'s `dwRunningState` only has two
-    // documented values, `SPRS_DONE` and `SPRS_IS_SPEAKING` - there is no
-    // third "paused" state. Calling real `ISpVoice::Pause()` mid-utterance
-    // makes `GetStatus` report `SPRS_DONE` (`is_speaking == false`)
-    // immediately, even though the utterance is only suspended, not
-    // actually finished. Before this fix, the very next poll after Pause
-    // hit the `Ok(_) if ever_started_speaking => return false` arm below,
-    // treating the pause as genuine completion: this whole tracking
-    // thread exited, posted `WM_APP_SPEECH_DONE` (which clears
-    // `SPEECH_CANCEL` and `SPEECH_READING` on the UI thread), and nothing
-    // was left running to notice a later `Resume()` at all - the
-    // underlying SAPI voice genuinely did resume playing (confirmed live:
-    // audio continued), but with no tracking thread left alive to poll it,
-    // the caret stopped following and the app's own read-state bookkeeping
-    // said "not reading" while audio was still actually going. Fixed by
-    // consulting the real, cross-thread `SPEECH_PAUSED` flag: while it's
-    // set, a `SPRS_DONE` reading is treated as "we're paused, keep
-    // waiting" rather than "finished" - the loop parks on the same 100ms
-    // poll cadence until either `Resume()` flips `SPEECH_PAUSED` back to
-    // `false` (speaking resumes and `is_speaking` goes back to `true`) or
-    // `cancel` is set (Stop), which is still checked every iteration
-    // regardless of pause state.
-    let mut ever_started_speaking = false;
-    let mut startup_grace_polls = 0u32;
-    // Online neural voices (e.g. the Natural Voice SAPI adapter's Edge
-    // voices) can take several seconds before the first audio; 2 s made the
-    // loop give up and lose track of a reading that was about to start.
-    const MAX_STARTUP_GRACE_POLLS: u32 = 150; // ~15s at 100ms/poll
-    let mut last_reported_pos: i32 = -1;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            escalating_stop(voice, hwnd_raw);
-            return true;
-        }
-        match voice.get_status() {
-            Ok(status) if status.is_speaking => {
-                if !ever_started_speaking && !FIRST_AUDIO_LOGGED.swap(true, Ordering::Relaxed) {
-                    mark_read_step("SAPI started speaking");
-                }
-                ever_started_speaking = true;
-                let pos = base_offset + status.word_char_pos as i32;
-                if pos != last_reported_pos {
-                    crate::post_speech_caret_update(hwnd_raw, pos);
-                    last_reported_pos = pos;
-                }
-            }
-            Ok(_) if SPEECH_PAUSED.load(Ordering::Relaxed) => {
-                // Paused, not finished - GetStatus has no real "paused"
-                // state to report; keep polling until Resume or Stop.
-            }
-            Ok(_) if ever_started_speaking => return false, // genuinely finished
-            Ok(_) => {
-                startup_grace_polls += 1;
-                if startup_grace_polls > MAX_STARTUP_GRACE_POLLS {
-                    scanmaster_core::logging::log_warn("Speech", "speak_async never reported is_speaking within the startup grace window");
-                    return false;
-                }
-            }
-            Err(e) => {
-                scanmaster_core::logging::log_error("Speech", &format!("get_status failed: {e:?}"));
-                return false;
-            }
-        }
-        pump_messages_for(Duration::from_millis(100));
-    }
-}
 
 /// Real, verified Stop - direct port of C#'s `RobustSpeechStopper`
 /// (`ScanMaster.Core/Speech/RobustSpeechStopper.cs`), which exists
@@ -485,20 +388,6 @@ fn pump_messages_for(wait: Duration) {
     }
 }
 
-fn cancellable_sleep(ms: i32, cancel: &AtomicBool) -> bool {
-    const STEP_MS: u64 = 50;
-    let mut waited = 0i64;
-    let total = ms.max(0) as i64;
-    while waited < total {
-        if cancel.load(Ordering::Relaxed) {
-            return true;
-        }
-        let remaining = (total - waited) as u64;
-        std::thread::sleep(Duration::from_millis(remaining.min(STEP_MS)));
-        waited += STEP_MS as i64;
-    }
-    cancel.load(Ordering::Relaxed)
-}
 
 /// Splits `text` into `(start_utf16, end_utf16, ends_paragraph)` chunks
 /// at sentence boundaries (`.`/`!`/`?` followed by whitespace or
@@ -560,6 +449,8 @@ pub(crate) struct StyledTextBlock {
     /// element") - genuinely new, C# has no equivalent.
     pub pause_before_ms: i32,
     pub pause_after_ms: i32,
+    /// The style's own voice effects (no-op = the profile's).
+    pub effects: scanmaster_core::audio_effects::VoiceEffectSettings,
 }
 
 /// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
@@ -585,7 +476,7 @@ pub(crate) fn build_styled_blocks(
         .get_element_speech_styles(profile_id)
         .unwrap_or_default()
         .into_iter()
-        .filter(|e| !e.voice_id.is_empty() || e.rate != 0 || e.pause_before_ms != 0 || e.pause_after_ms != 0)
+        .filter(|e| !e.voice_id.is_empty() || e.rate != 0 || e.pause_before_ms != 0 || e.pause_after_ms != 0 || !e.effects.is_no_op())
         .map(|e| (e.element.clone(), e))
         .collect();
     if styles.is_empty() {
@@ -613,100 +504,19 @@ pub(crate) fn build_styled_blocks(
         // voice/rate override) used to be silently skipped entirely -
         // this condition originally only asked "does this style change
         // voice or rate", which a pause-only style answers "no" to.
-        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 {
+        if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 && elem.effects.is_no_op() {
             continue;
         }
         blocks.push(StyledTextBlock {
             rel_start, rel_end, voice_id, rate,
             pause_before_ms: elem.pause_before_ms,
             pause_after_ms: elem.pause_after_ms,
+            effects: elem.effects,
         });
     }
     blocks
 }
 
-/// Real port of C#'s `SpeechManager.SpeakStyledAsync`: reads `full_text`
-/// as a sequence of segments - the gaps between/around `blocks` use
-/// `voice`'s current (default) voice and `default_rate`; each block's own
-/// span temporarily switches to its own voice/rate for that segment, then
-/// restores the default before the next gap. Real per-word caret tracking
-/// (`speak_one_segment`) and cancellation both continue seamlessly across
-/// segment/voice switches, not just within one. Always leaves `voice`
-/// restored to the default voice/rate before returning, even on
-/// cancellation or a mid-utterance error, so nothing downstream (a
-/// following unrelated Pronounce/Test, or the next plain Read All) is
-/// left stuck on a heading's voice.
-pub(crate) fn speak_styled_with_tracking(
-    voice: Sapi5Voice,
-    default_voice_id: Option<String>,
-    default_rate: i32,
-    full_text: String,
-    base_offset: i32,
-    hwnd_raw: usize,
-    cancel: Arc<AtomicBool>,
-    mut blocks: Vec<StyledTextBlock>,
-) {
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-    }
-    // Real gap closed here (user-reported: merge the two pause systems) -
-    // see `speak_chunked_with_pauses`'s own doc comment. Sentence/
-    // paragraph pauses now fire within every segment below (gap or
-    // styled), on top of pause-before/after firing at each styled block's
-    // own boundary - previously a document with ANY per-element override
-    // took this path and lost sentence/paragraph pauses entirely, only
-    // the plain path (`speak_with_tracking`) ever honored them.
-    let (pause_sentence, pause_paragraph) = read_pause_prefs();
-    blocks.sort_by_key(|b| b.rel_start);
-
-    let mut cursor: i32 = 0;
-    let text_len = full_text.encode_utf16().count() as i32;
-    let mut cancelled = false;
-
-    for block in &blocks {
-        let start = block.rel_start.clamp(0, text_len);
-        let end = block.rel_end.clamp(0, text_len);
-        if start > cursor {
-            let gap = utf16_slice(&full_text, cursor, start);
-            cancelled = speak_chunked_with_pauses(&voice, &gap, base_offset + cursor, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
-            if cancelled { break; }
-        }
-        if end > start {
-            if block.pause_before_ms > 0 {
-                cancelled = cancellable_sleep(block.pause_before_ms, &cancel);
-                if cancelled { break; }
-            }
-            if let Some(id) = &block.voice_id {
-                let _ = voice.set_voice_by_id(id);
-            }
-            if let Some(rate) = block.rate {
-                let _ = voice.set_rate(rate);
-            }
-            let styled = utf16_slice(&full_text, start, end);
-            cancelled = speak_chunked_with_pauses(&voice, &styled, base_offset + start, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
-            // Restore the default voice/rate before the next (unstyled)
-            // gap, regardless of whether this segment finished or was
-            // cancelled.
-            if let Some(id) = &default_voice_id {
-                let _ = voice.set_voice_by_id(id);
-            }
-            let _ = voice.set_rate(default_rate);
-            if cancelled { break; }
-            if block.pause_after_ms > 0 {
-                cancelled = cancellable_sleep(block.pause_after_ms, &cancel);
-                if cancelled { break; }
-            }
-        }
-        cursor = end.max(cursor);
-    }
-    if !cancelled && cursor < text_len {
-        let tail = utf16_slice(&full_text, cursor, text_len);
-        speak_chunked_with_pauses(&voice, &tail, base_offset + cursor, hwnd_raw, &cancel, pause_sentence, pause_paragraph);
-    }
-
-    crate::post_speech_done(hwnd_raw);
-    unsafe { windows::Win32::System::Com::CoUninitialize() };
-}
 
 /// Real gap closed here (user-reported: Read All/Read From Cursor always
 /// used SAPI5 regardless of `prefs.speech_engine` - WinRT/Kokoro/Piper/
@@ -743,14 +553,89 @@ pub(crate) fn live_speech_output() -> crate::wasapi_output::WasapiOutput {
     out
 }
 
+/// The pieces `text` is read in: split at the edges of `blocks` (sorted;
+/// relative UTF-16 ranges) and then by `granularity`, with each piece's
+/// style (index into `blocks`) and the pause after it - the Preferences
+/// pauses, plus a style's own pause before and after it.
+fn plan_pieces(
+    text: &str,
+    blocks: &[StyledTextBlock],
+    granularity: &str,
+    pause_sentence: i32,
+    pause_paragraph: i32,
+) -> (Vec<(i32, i32)>, Vec<Option<usize>>, Vec<i32>) {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let text_len = units.len() as i32;
+    let mut segments: Vec<(i32, i32, Option<usize>)> = Vec::new();
+    let mut cursor = 0;
+    for (bi, b) in blocks.iter().enumerate() {
+        let start = b.rel_start.clamp(cursor, text_len);
+        let end = b.rel_end.clamp(start, text_len);
+        if start > cursor {
+            segments.push((cursor, start, None));
+        }
+        if end > start {
+            segments.push((start, end, Some(bi)));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < text_len {
+        segments.push((cursor, text_len, None));
+    }
+    let mut chunks: Vec<(i32, i32)> = Vec::new();
+    let mut chunk_styles: Vec<Option<usize>> = Vec::new();
+    for (start, end, style) in segments {
+        let piece = utf16_slice(text, start, end);
+        for (s, e) in synthesis_chunks(&piece, granularity) {
+            chunks.push((start + s, start + e));
+            chunk_styles.push(style);
+        }
+    }
+    let mut pauses: Vec<i32> = chunks.iter().map(|&(s, e)| pause_after_chunk(&units, s, e, pause_sentence, pause_paragraph)).collect();
+    for i in 0..chunks.len() {
+        let Some(bi) = chunk_styles[i] else { continue };
+        if i > 0 && chunk_styles[i - 1] != Some(bi) {
+            pauses[i - 1] += blocks[bi].pause_before_ms.max(0);
+        }
+        if i + 1 == chunks.len() || chunk_styles[i + 1] != Some(bi) {
+            pauses[i] = pauses[i].max(blocks[bi].pause_after_ms);
+        }
+    }
+    (chunks, chunk_styles, pauses)
+}
+
+/// Speaks `text` in `voice_id` the way reading does (rate, volume, output
+/// device), with `effects` - the ones being chosen in Speech Settings, so
+/// they can be heard before they're saved. Test Voice used to speak
+/// straight through the voice, without any effects.
+pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scanmaster_core::audio_effects::VoiceEffectSettings) {
+    let mut output = live_speech_output();
+    output.set_effects(Some(effects));
+    let rate = SPEECH_RATE.with(|c| c.get());
+    let cancel = crate::install_speech_cancel_flag();
+    let engine = engine.to_lowercase();
+    let block = StyledTextBlock {
+        rel_start: 0,
+        rel_end: text.encode_utf16().count() as i32,
+        voice_id: Some(voice_id.to_string()),
+        rate: None,
+        pause_before_ms: 0,
+        pause_after_ms: 0,
+        effects: Default::default(),
+    };
+    let text = text.to_string();
+    std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
+}
+
 pub(crate) fn speak_multi_engine_with_tracking(
     engine: String,
     text: String,
     base_offset: i32,
     hwnd_raw: usize,
     cancel: Arc<AtomicBool>,
-    output: crate::wasapi_output::WasapiOutput,
+    mut output: crate::wasapi_output::WasapiOutput,
     rate: i32,
+    mut blocks: Vec<StyledTextBlock>,
 ) {
     // The reading pipeline for every engine (SAPI 5 included): a helper
     // thread renders the chunks (Speech Settings > Chunk granularity) a
@@ -766,12 +651,23 @@ pub(crate) fn speak_multi_engine_with_tracking(
     }
     let (pause_sentence, pause_paragraph) = read_pause_prefs();
     let granularity = if pause_sentence > 0 { "sentence".to_string() } else { chunk_granularity() };
-    let chunks = synthesis_chunks(&text, &granularity);
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let pauses: Vec<i32> = chunks.iter().map(|&(s, e)| pause_after_chunk(&units, s, e, pause_sentence, pause_paragraph)).collect();
+    // Styles with their own voice, rate, pauses or effects (Speech Settings
+    // > Document Elements) are read in pieces of their own. They used to
+    // be read straight through the SAPI voice, with no effects at all and
+    // for SAPI 5 only.
+    blocks.sort_by_key(|b| b.rel_start);
+    let (chunks, chunk_styles, pauses) = plan_pieces(&text, &blocks, &granularity, pause_sentence, pause_paragraph);
+    // Effects go on each piece as it is made (a style's own, else the
+    // profile's), not on the whole output.
+    let profile_effects = output.take_effects().unwrap_or_default();
     scanmaster_core::logging::log_info(
         "Speech",
-        &format!("{engine}: reading {} {granularity} piece(s), pauses {pause_sentence}/{pause_paragraph} ms", chunks.len()),
+        &format!(
+            "{engine}: reading {} {granularity} piece(s) ({} in a style of their own), pauses {pause_sentence}/{pause_paragraph} ms, voice effects {}",
+            chunks.len(),
+            chunk_styles.iter().filter(|s| s.is_some()).count(),
+            if profile_effects.is_no_op() && blocks.iter().all(|b| b.effects.is_no_op()) { "off" } else { "on" }
+        ),
     );
     let reading_started = std::time::Instant::now();
     mark_read_step("text split");
@@ -781,7 +677,8 @@ pub(crate) fn speak_multi_engine_with_tracking(
     let producer_text = text.clone();
     let producer_engine = engine.clone();
     let producer = std::thread::spawn(move || {
-        render_chunks(&producer_engine, &producer_text, &chunks, &pauses, rate, &producer_cancel, &tx);
+        let styles = ChunkStyles { of_chunk: &chunk_styles, blocks: &blocks, profile_effects };
+        render_chunks(&producer_engine, &producer_text, &chunks, &pauses, rate, &styles, &producer_cancel, &tx);
     });
 
     let mut session: Option<crate::wasapi_output::WasapiSession> = None;
@@ -900,12 +797,22 @@ struct RenderedChunk {
 
 /// Renders `chunks` of `text` with `engine`, in order, into `tx` (which
 /// holds only a couple, so rendering stays just ahead of playback).
+/// Which style each piece is read in, and the effects for pieces without
+/// their own.
+struct ChunkStyles<'a> {
+    of_chunk: &'a [Option<usize>],
+    blocks: &'a [StyledTextBlock],
+    profile_effects: scanmaster_core::audio_effects::VoiceEffectSettings,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_chunks(
     engine: &str,
     text: &str,
     chunks: &[(i32, i32)],
     pauses: &[i32],
     rate: i32,
+    styles: &ChunkStyles,
     cancel: &AtomicBool,
     tx: &std::sync::mpsc::SyncSender<Result<RenderedChunk, String>>,
 ) {
@@ -914,9 +821,12 @@ fn render_chunks(
     }
     let voice_id = crate::preferences_db_for_dialogs().and_then(|db| db.get_setting("prefs.speech_voice")).filter(|v| !v.is_empty());
     let home_dir = crate::app_paths_for_dialogs().map(|p| p.home_directory.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut sapi: Option<crate::sapi5::SapiRenderer> = None;
-    let mut sapi_rate = rate;
+    // One prepared SAPI voice per voice used (a style can have its own) and
+    // the rate it's set to: preparing a voice takes seconds, so switching
+    // between styles mustn't do it every time.
+    let mut sapi_voices: std::collections::HashMap<Option<String>, (crate::sapi5::SapiRenderer, i32)> = std::collections::HashMap::new();
     let mut neural: Option<LoadedNeural> = None;
+    let mut neural_voice = voice_id.clone();
     let mut pending_pause = 0i32;
     for (i, &(start, end)) in chunks.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -924,7 +834,9 @@ fn render_chunks(
         }
         // Speech > Rate while reading: picked up from the next chunk
         // rendered (playback runs a couple of chunks behind).
-        let rate = SPEECH_RATE.get();
+        let style = styles.of_chunk.get(i).copied().flatten().and_then(|b| styles.blocks.get(b));
+        let rate = style.and_then(|b| b.rate).unwrap_or_else(|| SPEECH_RATE.get());
+        let chunk_voice = style.and_then(|b| b.voice_id.clone()).or_else(|| voice_id.clone());
         let piece = utf16_slice(text, start, end);
         if piece.trim().is_empty() {
             pending_pause = pending_pause.max(pauses[i]);
@@ -933,18 +845,22 @@ fn render_chunks(
         let render_started = std::time::Instant::now();
         let rendered: Result<(Vec<f32>, u32, Vec<(usize, u32)>), String> = match engine {
             "sapi5" | "" => {
-                if sapi.is_none() {
-                    match crate::sapi5::SapiRenderer::new(voice_id.as_deref(), rate) {
-                        Ok(r) => sapi = Some(r),
+                if !sapi_voices.contains_key(&chunk_voice) {
+                    match crate::sapi5::SapiRenderer::new(chunk_voice.as_deref(), rate) {
+                        Ok(r) => {
+                            sapi_voices.insert(chunk_voice.clone(), (r, rate));
+                        }
                         Err(e) => {
                             let _ = tx.send(Err(format!("SAPI voice could not be prepared: {e}")));
                             break;
                         }
                     }
                 }
-                if rate != sapi_rate {
-                    let _ = sapi.as_ref().unwrap().set_rate(rate);
-                    sapi_rate = rate;
+                if let Some((renderer, renderer_rate)) = sapi_voices.get_mut(&chunk_voice) {
+                    if rate != *renderer_rate {
+                        let _ = renderer.set_rate(rate);
+                        *renderer_rate = rate;
+                    }
                 }
                 // Online voices (the Edge "natural" voices behind a SAPI
                 // adapter) sometimes give up on a slow answer from the
@@ -958,11 +874,11 @@ fn render_chunks(
                         break;
                     }
                     if attempt == 3 {
-                        if let Ok(fresh) = crate::sapi5::SapiRenderer::new(voice_id.as_deref(), rate) {
-                            sapi = Some(fresh);
+                        if let Ok(fresh) = crate::sapi5::SapiRenderer::new(chunk_voice.as_deref(), rate) {
+                            sapi_voices.insert(chunk_voice.clone(), (fresh, rate));
                         }
                     }
-                    match sapi.as_ref().unwrap().render(&piece) {
+                    match sapi_voices[&chunk_voice].0.render(&piece) {
                         Ok((pcm, words)) => {
                             result = Ok((pcm, crate::sapi5::SAPI_RENDER_RATE, words));
                             break;
@@ -977,7 +893,7 @@ fn render_chunks(
             }
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                crate::winrt_tts::synthesize_to_wav_blocking(&piece, voice_id.as_deref(), speaking_rate)
+                crate::winrt_tts::synthesize_to_wav_blocking(&piece, chunk_voice.as_deref(), speaking_rate)
                     .map_err(|e| format!("WinRT synthesis failed: {e:?}"))
                     .and_then(|wav| decode_wav_mono(&wav))
                     .map(|(pcm, r)| (pcm, r, Vec::new()))
@@ -997,7 +913,15 @@ fn render_chunks(
                         }
                     }
                 }
-                neural.as_mut().unwrap().synthesize(&piece, rate).map(|(pcm, r)| (pcm, r, Vec::new()))
+                let model = neural.as_mut().unwrap();
+                if chunk_voice != neural_voice {
+                    if let Some(v) = chunk_voice.as_deref() {
+                        if model.set_voice(&home_dir, v) {
+                            neural_voice = chunk_voice.clone();
+                        }
+                    }
+                }
+                model.synthesize(&piece, rate).map(|(pcm, r)| (pcm, r, Vec::new()))
             }
             other => Err(format!("unknown speech engine {other:?}")),
         };
@@ -1008,7 +932,12 @@ fn render_chunks(
                 break;
             }
         };
-        let (pcm, words) = trim_silence(pcm, sample_rate, words);
+        let (mut pcm, words) = trim_silence(pcm, sample_rate, words);
+        let effects = style.map(|b| b.effects).filter(|e| !e.is_no_op()).unwrap_or(styles.profile_effects);
+        if !effects.is_no_op() {
+            let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
+            scanmaster_core::audio_effects::apply_chain(&mut chain, &mut pcm, 1);
+        }
         let chunk = RenderedChunk { start, pcm, rate: sample_rate, words, pause_ms: pauses[i].max(pending_pause), render_ms: render_started.elapsed().as_millis() };
         pending_pause = 0;
         if tx.send(Ok(chunk)).is_err() {
@@ -1016,7 +945,12 @@ fn render_chunks(
         }
     }
     // Kept for the next reading (loading Kokoro takes seconds).
-    if let (Some(loaded), Some(kind)) = (neural, neural_kind(engine)) {
+    if let (Some(mut loaded), Some(kind)) = (neural, neural_kind(engine)) {
+        if neural_voice != voice_id {
+            if let Some(v) = voice_id.as_deref() {
+                loaded.set_voice(&home_dir, v);
+            }
+        }
         keep_neural(kind, &home_dir, voice_id.as_deref(), loaded);
     }
     unsafe { windows::Win32::System::Com::CoUninitialize() };
@@ -2735,5 +2669,40 @@ mod kokoro_tests {
         assert!(l_secs > s_secs * ratio * 0.7, "long paragraph cut short");
         assert!(longest_inner_gap(&l_pcm, rate) < 0.8);
         std::fs::write(std::env::temp_dir().join("kokoro_long.wav"), scanmaster_core::audio_export::write_wav(&l_pcm, rate)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod plan_pieces_tests {
+    use super::*;
+
+    /// A styled heading is its own piece, with its pauses around it; the
+    /// text around it keeps the Preferences pauses.
+    #[test]
+    fn styled_blocks_are_pieces_of_their_own_with_their_pauses() {
+        let text = "Intro text.\rChapter One\rBody one. Body two.\r";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let h_start = text.find("Chapter").unwrap() as i32;
+        let h_end = h_start + "Chapter One\r".len() as i32;
+        let blocks = vec![StyledTextBlock {
+            rel_start: h_start,
+            rel_end: h_end,
+            voice_id: Some("jenny".into()),
+            rate: None,
+            pause_before_ms: 400,
+            pause_after_ms: 700,
+            effects: Default::default(),
+        }];
+        let (chunks, styles, pauses) = plan_pieces(text, &blocks, "sentence", 100, 300);
+        let pieces: Vec<String> = chunks.iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect();
+        assert_eq!(pieces, vec!["Intro text.", "Chapter One", "Body one.", "Body two."]);
+        assert_eq!(styles, vec![None, Some(0), None, None]);
+        // Intro ends a paragraph (300) plus the heading's pause before (400);
+        // the heading's own pause after (700); a sentence pause; a paragraph pause.
+        assert_eq!(pauses, vec![700, 700, 100, 300]);
+        // No styles: one plain reading.
+        let (plain, plain_styles, _) = plan_pieces(text, &[], "sentence", 0, 0);
+        assert_eq!(plain.len(), 4);
+        assert!(plain_styles.iter().all(Option::is_none));
     }
 }

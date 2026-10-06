@@ -6092,6 +6092,9 @@ pub(crate) fn install_speech_cancel_flag() -> std::sync::Arc<std::sync::atomic::
 /// background thread to post a real caret-position update back to the UI
 /// thread.
 pub(crate) fn post_speech_caret_update(hwnd_raw: usize, absolute_pos: i32) {
+    if hwnd_raw == 0 {
+        return; // not reading the document (Test Voice)
+    }
     *PENDING_SPEECH_CARET.lock().unwrap() = Some(absolute_pos);
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -6103,6 +6106,9 @@ pub(crate) fn post_speech_caret_update(hwnd_raw: usize, absolute_pos: i32) {
 /// background thread once it's genuinely finished (naturally or via
 /// cancellation).
 pub(crate) fn post_speech_done(hwnd_raw: usize) {
+    if hwnd_raw == 0 {
+        return;
+    }
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_APP_SPEECH_DONE, WPARAM(0), LPARAM(0));
@@ -6371,18 +6377,8 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     // The reading rate lives on this (UI) thread; the reading thread used
     // to read its own always-default copy, so neural voices ignored it.
     let rate = speech_manager::SPEECH_RATE.with(|c| c.get());
-    if engine != "sapi5" && speech_manager::engine_is_ready(&engine) {
-        SPEECH_READING.with(|c| c.set(true));
-        let cancel = install_speech_cancel_flag();
-        let output = speech_manager::live_speech_output();
-        std::thread::spawn(move || {
-            speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel, output, rate);
-        });
-        return;
-    }
-
+    let engine = if engine != "sapi5" && speech_manager::engine_is_ready(&engine) { engine } else { "sapi5".to_string() };
     speech_manager::mark_read_step("engine checked");
-    let Some(voice) = SAPI_VOICE.with(|cell| cell.borrow().clone()) else { return };
     SPEECH_READING.with(|c| c.set(true));
     let cancel = install_speech_cancel_flag();
     speech_manager::mark_read_step("previous speech stopped");
@@ -6404,35 +6400,38 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     // `get_element_speech_styles` (a cheap SQL query, not a document
     // walk) FIRST - the expensive paragraph-range scan only runs when the
     // active profile genuinely has at least one override to apply.
-    let styled = crate::preferences_db_for_dialogs().and_then(|db| {
-        let profile = db.get_active_speech_profile().ok().flatten()?;
-        let has_any_element_styles = db.get_element_speech_styles(profile.id).map(|s| !s.is_empty()).unwrap_or(false);
-        if !has_any_element_styles {
-            return None;
-        }
-        let blocks = speech_manager::build_styled_blocks(editor, base_offset, profile.id, &db);
-        if blocks.is_empty() { None } else { Some((profile, blocks)) }
-    });
-
+    let blocks = crate::preferences_db_for_dialogs()
+        .and_then(|db| {
+            let profile = db.get_active_speech_profile().ok().flatten()?;
+            let has_any_element_styles = db.get_element_speech_styles(profile.id).map(|s| !s.is_empty()).unwrap_or(false);
+            if !has_any_element_styles {
+                return None;
+            }
+            Some(speech_manager::build_styled_blocks(editor, base_offset, profile.id, &db))
+        })
+        .unwrap_or_default();
+    // A style's voice is used when it is one of this engine's voices.
+    let blocks = if blocks.iter().any(|b| b.voice_id.is_some()) {
+        let voices: std::collections::HashSet<String> = speech_manager::voices_for_engine(&engine).into_iter().map(|(_, id)| id).collect();
+        blocks
+            .into_iter()
+            .map(|mut b| {
+                b.voice_id = b.voice_id.filter(|v| voices.contains(v));
+                b
+            })
+            .collect()
+    } else {
+        blocks
+    };
     speech_manager::mark_read_step("element styles checked");
-    match styled {
-        Some((profile, blocks)) => {
-            let default_voice_id = if profile.voice.is_empty() { None } else { Some(profile.voice.clone()) };
-            let default_rate = speech_manager::SPEECH_RATE.with(|c| c.get());
-            std::thread::spawn(move || {
-                speech_manager::speak_styled_with_tracking(voice, default_voice_id, default_rate, text, base_offset, hwnd_raw, cancel, blocks);
-            });
-        }
-        None => {
-            // Rendered ahead and played back to back with exactly the
-            // configured pauses (see speak_multi_engine_with_tracking).
-            let _ = voice;
-            let output = speech_manager::live_speech_output();
-            std::thread::spawn(move || {
-                speech_manager::speak_multi_engine_with_tracking("sapi5".to_string(), text, base_offset, hwnd_raw, cancel, output, rate);
-            });
-        }
-    }
+
+    // Every engine, styled or not, is rendered ahead and played back to back
+    // with exactly the configured pauses and the profile's (or a style's)
+    // voice effects (see speak_multi_engine_with_tracking).
+    let output = speech_manager::live_speech_output();
+    std::thread::spawn(move || {
+        speech_manager::speak_multi_engine_with_tracking(engine, text, base_offset, hwnd_raw, cancel, output, rate, blocks);
+    });
 }
 
 fn do_speech_stop() {

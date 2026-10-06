@@ -378,7 +378,7 @@ fn try_ai_thesaurus_fallback(hwnd: HWND, word: &str, mut results: Vec<String>, h
 
     // The provider and model set for the Dictionary (Tools > Preferences > AI Tasks).
     let Ok(configured) = crate::ai_tasks::configured(crate::ai_tasks::AiTask::Dictionary) else { return };
-    let Some(provider) = crate::ai_providers::get(&configured.provider_key) else { return };
+    if crate::ai_providers::get(&configured.provider_key).is_none() { return; }
     let cfg = configured.cfg.clone();
     let provider_key = configured.provider_key.clone();
 

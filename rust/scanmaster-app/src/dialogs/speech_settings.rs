@@ -1280,6 +1280,14 @@ fn do_edit_profile_effects(hwnd: HWND) {
     let current = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
     if let Some(edited) = super::voice_effects::show_voice_effects_dialog(owner, &current) {
         CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = edited);
+        // Effects belong to a speech profile; with none selected they used
+        // to be dropped without a word. Make one.
+        if selected_profile_id(hwnd).is_none() {
+            if get_text(hwnd, SS_ID_PROFILE_NAME_BOX).trim().is_empty() {
+                set_control_text(hwnd, SS_ID_PROFILE_NAME_BOX, "Default");
+            }
+            save_current_profile(hwnd);
+        }
     }
 }
 
@@ -1593,26 +1601,11 @@ unsafe extern "system" fn speech_wndproc(
                     // dispatches to the real Kokoro/Piper/Supertonic
                     // synthesis path.
                     match (selected, engine.as_deref()) {
-                        (Some(id), Some("sapi5")) | (Some(id), None) => {
-                            if let Ok(voice) = crate::sapi5::Sapi5Voice::new() {
-                                let _ = voice.set_voice_by_id(&id);
-                                let rate = crate::speech_manager::SPEECH_RATE.with(|c| c.get());
-                                let volume = crate::speech_manager::SPEECH_VOLUME.with(|c| c.get());
-                                let _ = voice.set_rate(rate);
-                                let _ = voice.set_volume(volume as u32);
-                                let _ = voice.set_output_device(crate::active_speech_output_device().as_deref());
-                                let text = "This is a test of the selected voice.";
-                                std::thread::spawn(move || {
-                                    unsafe {
-                                        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-                                    }
-                                    let _ = voice.speak_blocking(text);
-                                    unsafe { windows::Win32::System::Com::CoUninitialize() };
-                                });
-                            }
-                        }
-                        (Some(_), Some(_)) => {
-                            crate::speech_manager::speak_async("This is a test of the selected voice.");
+                        // Played as reading plays it, with the voice effects
+                        // chosen here (heard before they're saved).
+                        (Some(id), engine) => {
+                            let effects = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
+                            crate::speech_manager::test_voice(engine.unwrap_or("sapi5"), &id, "This is a test of the selected voice.", effects);
                         }
                         (None, _) => {
                             let _ = crate::speak_text_via_main("This is a test of the selected voice.");
