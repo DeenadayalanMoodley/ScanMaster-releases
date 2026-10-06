@@ -273,7 +273,8 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
   is stored separately (<code>prefs.ai_api_key_&lt;provider&gt;</code>) so switching
   providers doesn't lose your other keys.</dd>
   <dt>API key</dt>
-  <dd>API key for the selected provider. Ollama (local) needs no key — only a host URL.</dd>
+  <dd>API key for the selected provider. Each provider keeps its own key. Ollama (local) needs no key —
+  only a host URL.</dd>
   <dt>Ollama host</dt>
   <dd>Only visible when Ollama (local) is selected. Defaults to
   <code>http://localhost:11434</code>.</dd>
@@ -281,7 +282,8 @@ Gargle and Equalizer). Speech Settings offers these presets for a voice or a doc
   <dd>Editable list — pick from the live model list (fetched via the
   provider's API) or type a custom name. For HuggingFace Inference, the
   model field is a repo path such as <code>Qwen/Qwen2-VL-7B-Instruct</code> or
-  <code>deepseek-ai/DeepSeek-OCR</code>.</dd>
+  <code>deepseek-ai/DeepSeek-OCR</code>. Each provider remembers its own model: switching provider
+  shows the model last chosen for it, and the AI features use the selected provider's model.</dd>
   <dt>Post-OCR defaults</dt>
   <dd>Whether AI proofread / layout-preserving mode / image description run
   by default after each new OCR pass.</dd>

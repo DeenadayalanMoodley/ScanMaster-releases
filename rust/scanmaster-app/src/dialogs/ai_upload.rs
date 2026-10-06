@@ -228,6 +228,7 @@ fn has_models(target: &Target) -> bool {
 fn saved_model(key: &str) -> Option<String> {
     setting(&model_key(key)).or_else(|| match key {
         "service:mistral_ocr" => setting("prefs.ocr_mistral_model"),
+        _ if setting(&format!("prefs.ai_model_{key}")).is_some_and(|m| !m.is_empty()) => setting(&format!("prefs.ai_model_{key}")),
         _ => (setting("prefs.ai_provider").as_deref() == Some(key)).then(|| setting("prefs.ai_model")).flatten(),
     })
 }

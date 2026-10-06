@@ -889,8 +889,12 @@ fn load_all_settings(hwnd: HWND) {
     let saved_provider_key = db.get_setting("prefs.ai_provider").unwrap_or_else(|| scanmaster_core::ai::provider_keys::OPENAI.to_string());
     set_combo_sel_by_text(hwnd, PREF_ID_AI_PROVIDER, ai_provider_display_from_key(&saved_provider_key));
     set_text(hwnd, PREF_ID_AI_API_KEY, &db.get_setting(&format!("prefs.ai_api_key_{saved_provider_key}")).unwrap_or_default());
-    AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = saved_provider_key);
-    set_text(hwnd, PREF_ID_AI_MODEL, &db.get_setting("prefs.ai_model").unwrap_or_default());
+    AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = saved_provider_key.clone());
+    // Each provider remembers its own model; `prefs.ai_model` (the current
+    // provider's, read everywhere else) is the fallback for settings saved
+    // before models were kept per provider.
+    let saved_model = db.get_setting(&format!("prefs.ai_model_{saved_provider_key}")).filter(|m| !m.is_empty()).or_else(|| db.get_setting("prefs.ai_model"));
+    set_text(hwnd, PREF_ID_AI_MODEL, &saved_model.unwrap_or_default());
     set_text(hwnd, PREF_ID_AI_OLLAMA_HOST, &db.get_setting("prefs.ai_ollama_host").unwrap_or_else(|| "http://localhost:11434".to_string()));
     set_check(hwnd, PREF_ID_AI_PROOFREAD, db.get_setting_bool("prefs.ai_proofread_ocr_default", false));
     set_check(hwnd, PREF_ID_AI_LAYOUT, db.get_setting_bool("prefs.ai_preserve_layout_default", false));
@@ -1017,7 +1021,9 @@ fn save_all_settings(hwnd: HWND) {
     let ai_provider_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
     let _ = db.set_setting("prefs.ai_provider", &ai_provider_key);
     let _ = db.set_setting(&format!("prefs.ai_api_key_{ai_provider_key}"), &get_text(hwnd, PREF_ID_AI_API_KEY));
-    let _ = db.set_setting("prefs.ai_model", &get_text(hwnd, PREF_ID_AI_MODEL));
+    let ai_model = typed_ai_model(hwnd);
+    let _ = db.set_setting("prefs.ai_model", &ai_model);
+    let _ = db.set_setting(&format!("prefs.ai_model_{ai_provider_key}"), &ai_model);
     let _ = db.set_setting("prefs.ai_ollama_host", &get_text(hwnd, PREF_ID_AI_OLLAMA_HOST));
     let _ = db.set_setting_bool("prefs.ai_proofread_ocr_default", get_check(hwnd, PREF_ID_AI_PROOFREAD));
     let _ = db.set_setting_bool("prefs.ai_preserve_layout_default", get_check(hwnd, PREF_ID_AI_LAYOUT));
@@ -1271,27 +1277,38 @@ fn on_ai_provider_changed(hwnd: HWND) {
     let old_key = AI_CURRENT_PROVIDER_KEY.with(|c| c.borrow().clone());
     let typed = get_text(hwnd, PREF_ID_AI_API_KEY);
     let _ = db.set_setting(&format!("prefs.ai_api_key_{old_key}"), &typed);
+    // The model goes with its provider too (it used to be one setting for
+    // all of them, so each provider showed the last model chosen anywhere).
+    let _ = db.set_setting(&format!("prefs.ai_model_{old_key}"), &typed_ai_model(hwnd));
 
     let new_key = ai_provider_key_from_display(&get_combo_text(hwnd, PREF_ID_AI_PROVIDER));
     let new_saved_key = db.get_setting(&format!("prefs.ai_api_key_{new_key}")).unwrap_or_default();
     set_text(hwnd, PREF_ID_AI_API_KEY, &new_saved_key);
+    let new_model = db.get_setting(&format!("prefs.ai_model_{new_key}")).unwrap_or_default();
     AI_CURRENT_PROVIDER_KEY.with(|c| *c.borrow_mut() = new_key.clone());
     super::provider_account_section::show(hwnd, super::provider_account_section::Section::Ai, &new_key);
-    super::provider_account_section::refresh_price(hwnd, &new_key, &get_text(hwnd, PREF_ID_AI_MODEL));
 
     // Real UX correctness matching the C# dialog's own
     // `OnAiProviderChanged`: a fetched model LIST is provider-specific
     // (OpenAI's model IDs mean nothing to Anthropic) - leaving the old
     // provider's dropdown items in place after switching would let the
     // user pick a model that doesn't exist for the newly selected
-    // provider. Clears the list only; the free-typed model TEXT itself is
-    // left alone, matching C#'s own "not per-provider" `prefs.ai_model`.
+    // provider. Then the new provider's own model goes in the box.
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, CB_RESETCONTENT};
         if let Ok(combo) = GetDlgItem(Some(hwnd), PREF_ID_AI_MODEL) {
             let _ = SendMessageW(combo, CB_RESETCONTENT, Some(WPARAM(0)), Some(LPARAM(0)));
         }
     }
+    set_text(hwnd, PREF_ID_AI_MODEL, &new_model);
+    super::provider_account_section::refresh_price(hwnd, &new_key, &new_model);
+}
+
+/// The model in the AI page's box, without the placeholder shown while the
+/// list loads.
+fn typed_ai_model(hwnd: HWND) -> String {
+    let model = get_text(hwnd, PREF_ID_AI_MODEL);
+    if model == "Loading models…" { String::new() } else { model.trim().to_string() }
 }
 
 /// The credentials an account check uses: what's typed on the page now.
