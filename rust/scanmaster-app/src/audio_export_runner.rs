@@ -28,8 +28,8 @@
 //!   temp files (falls back to the old full-in-memory concatenation only
 //!   if ffmpeg genuinely isn't available - a real, but rare, degraded
 //!   path, not the common case).
-//! - **Real per-style speech-profile resolution** for SAPI5 exports
-//!   (`resolve_block_style`), the same `ElementSpeechStyle`
+//! - **Per-style speech-profile settings** for every engine
+//!   (`RenderContext::block_style`), the same `ElementSpeechStyle`
 //!   lookup-by-`Block::style` logic `speech_manager::build_styled_blocks`
 //!   already uses for live reading - applied here directly against each
 //!   block's own DOM style name, no live RichEdit access needed.
@@ -115,24 +115,17 @@ fn degree_for_priority(priority: AudioExportPriority) -> usize {
     }
 }
 
-/// Resolves a block's own per-style voice/rate/pause override from the
-/// active speech profile's `ElementSpeechStyle` table - same lookup
-/// `speech_manager::build_styled_blocks` already does for live reading,
-/// applied here directly against `Block::style` (export already has each
-/// block's real DOM style name, no live RichEdit paragraph-range walk
-/// needed the way the live-reading path requires).
-fn resolve_block_style(
-    block: &Block,
-    profile_id: i64,
-    db: &crate::preferences_db::PreferencesDb,
-) -> Option<(Option<String>, Option<i32>, i32, i32)> {
-    let elem = db.get_element_speech_style(profile_id, &block.style).ok().flatten()?;
-    let voice_id = if elem.voice_id.is_empty() { None } else { Some(elem.voice_id.clone()) };
-    let rate = if elem.rate != 0 { Some(elem.rate) } else { None };
-    if voice_id.is_none() && rate.is_none() && elem.pause_before_ms == 0 && elem.pause_after_ms == 0 {
-        return None;
-    }
-    Some((voice_id, rate, elem.pause_before_ms, elem.pause_after_ms))
+/// One block's own settings from the chosen profile's style settings
+/// (Speech Settings > Document Elements), looked up by `Block::style` -
+/// the same table `speech_manager::build_styled_blocks` uses for live
+/// reading.
+#[derive(Default)]
+struct BlockStyle {
+    voice_id: Option<String>,
+    rate: Option<i32>,
+    volume: Option<i32>,
+    pause_before_ms: i32,
+    pause_after_ms: i32,
 }
 
 /// Shared rendering state for one export run - one `RenderContext` is
@@ -141,28 +134,28 @@ fn resolve_block_style(
 struct RenderContext {
     settings: AudioRenderSettings,
     home_dir: String,
-    /// Piper/Kokoro/Supertonic share exactly ONE loaded instance across
-    /// every worker thread, regardless of `Degree` - loading a second
-    /// (Supertonic: four ONNX sessions) per worker is what would exhaust
-    /// memory on a modest machine, matching C#'s own documented reasoning
-    /// for the identical restriction in `AudioExporter`.
-    neural: Mutex<Option<crate::speech_manager::LoadedNeural>>,
-    /// The selected speech profile's id, if any (`AudioRenderSettings::profile_id`) -
-    /// drives both `profile_effects` below (any engine) and, gated
-    /// further by `use_style_override`, per-element voice/rate overrides.
+    /// Piper/Kokoro/Supertonic share ONE loaded model across every worker
+    /// thread, regardless of `Degree` - loading one per worker (Supertonic:
+    /// four ONNX sessions) is what would exhaust memory on a modest
+    /// machine. Keyed by voice for Piper only, whose voices are separate
+    /// models; Kokoro and Supertonic switch voice within the one model.
+    neural: Mutex<std::collections::HashMap<String, crate::speech_manager::LoadedNeural>>,
+    /// The selected speech profile's id, if any (`AudioRenderSettings::profile_id`).
     profile_id: Option<i64>,
-    /// Whether per-element voice/rate/pause overrides should be resolved
-    /// per block - real per-style voice switching only ever existed for
-    /// SAPI5 (matching the live-reading path's own limitation), and now
-    /// additionally requires a real profile to be selected (the
-    /// "(Custom)" choice has no profile to resolve elements against).
-    use_style_override: bool,
-    /// The selected profile's own effects, resolved once up front -
-    /// applied to every block that has no more specific per-element
-    /// override (see `effects_for_block`). Unlike voice/rate overrides,
-    /// effects are pure post-synthesis DSP and apply for ANY engine, not
-    /// just SAPI5.
+    /// The profile's style settings by style name, when "Use the profile's
+    /// style settings" is ticked (empty otherwise) - for every engine. A
+    /// style's voice is used only when it is one of the chosen engine's
+    /// voices (`engine_voices`).
+    styles: std::collections::HashMap<String, crate::preferences_db::ElementSpeechStyle>,
+    engine_voices: std::collections::HashSet<String>,
+    /// The profile's own effects, applied to every block whose style has
+    /// none of its own (see `effects_for_block`). Pure post-synthesis DSP,
+    /// so for any engine.
     profile_effects: scanmaster_core::audio_effects::VoiceEffectSettings,
+    /// Preferences > Speech "Pause after sentence" / "Pause after
+    /// paragraph", in ms, as live reading uses them.
+    pause_sentence_ms: i32,
+    pause_paragraph_ms: i32,
 }
 
 impl RenderContext {
@@ -170,73 +163,107 @@ impl RenderContext {
         let home_dir = crate::app_paths_for_dialogs()
             .map(|p| p.home_directory.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let db = crate::preferences_db_for_dialogs();
         let profile = settings.profile_id.and_then(|id| {
-            crate::preferences_db_for_dialogs()
+            db.as_ref()
                 .and_then(|db| db.get_speech_profiles().ok())
                 .and_then(|profiles| profiles.into_iter().find(|p| p.id == id))
         });
         let profile_effects = profile.as_ref().map(|p| p.effects).unwrap_or_default();
-        let use_style_override = settings.engine == "sapi5" && settings.use_per_style && settings.profile_id.is_some();
+        let styles: std::collections::HashMap<String, crate::preferences_db::ElementSpeechStyle> = match (settings.use_per_style, settings.profile_id, db.as_ref()) {
+            (true, Some(id), Some(db)) => db
+                .get_element_speech_styles(id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| (e.element.clone(), e))
+                .collect(),
+            _ => Default::default(),
+        };
+        let engine_voices = if styles.is_empty() {
+            Default::default()
+        } else {
+            crate::speech_manager::voices_for_engine(&settings.engine).into_iter().map(|(_, id)| id).collect()
+        };
+        let (pause_sentence_ms, pause_paragraph_ms) = crate::speech_manager::read_pause_prefs();
         let profile_id = settings.profile_id;
-        Self { settings, home_dir, neural: Mutex::new(None), profile_id, use_style_override, profile_effects }
-    }
-
-    /// Resolves the effects chain a block should render through: the
-    /// block's own element style's effects if it has any configured,
-    /// otherwise the whole profile's effects, otherwise none (no profile
-    /// selected). Looked up regardless of `use_style_override` - unlike
-    /// voice/rate overrides, effects aren't SAPI5-specific.
-    fn effects_for_block(&self, block: &Block, db: Option<&crate::preferences_db::PreferencesDb>) -> scanmaster_core::audio_effects::VoiceEffectSettings {
-        let Some(profile_id) = self.profile_id else { return Default::default() };
-        if let Some(db) = db {
-            if let Ok(Some(style)) = db.get_element_speech_style(profile_id, &block.style) {
-                if !style.effects.is_no_op() {
-                    return style.effects;
-                }
-            }
+        Self {
+            settings, home_dir, neural: Mutex::new(Default::default()), profile_id, styles, engine_voices,
+            profile_effects, pause_sentence_ms, pause_paragraph_ms,
         }
-        self.profile_effects
     }
 
-    /// Renders one segment of text to PCM samples using this context's
-    /// configured engine, honoring a per-block voice/rate override when
-    /// given (SAPI5 only - see `AudioExportChoice`'s own doc comment for
-    /// why per-style resolution is scoped to SAPI5).
-    fn render_text(&self, text: &str, voice_override: Option<&str>, rate_override: Option<i32>) -> Result<(Vec<f32>, u32), String> {
+    fn block_style(&self, block: &Block) -> BlockStyle {
+        let Some(elem) = self.styles.get(&block.style) else { return BlockStyle::default() };
+        BlockStyle {
+            voice_id: Some(elem.voice_id.clone()).filter(|v| self.engine_voices.contains(v)),
+            rate: Some(elem.rate).filter(|&r| r != 0),
+            volume: Some(elem.volume).filter(|&v| v > 0),
+            pause_before_ms: elem.pause_before_ms.max(0),
+            pause_after_ms: elem.pause_after_ms.max(0),
+        }
+    }
+
+    /// The effects a block renders through: its style's own effects if it
+    /// has any, otherwise the whole profile's effects, otherwise none (no
+    /// profile selected).
+    fn effects_for_block(&self, block: &Block) -> scanmaster_core::audio_effects::VoiceEffectSettings {
+        if self.profile_id.is_none() {
+            return Default::default();
+        }
+        match self.styles.get(&block.style) {
+            Some(style) if !style.effects.is_no_op() => style.effects,
+            _ => self.profile_effects,
+        }
+    }
+
+    /// Renders one piece of text with the chosen engine, in `voice_override`
+    /// and at `rate_override` when given, at `volume` (0-100).
+    fn render_text(&self, text: &str, voice_override: Option<&str>, rate_override: Option<i32>, volume: i32) -> Result<(Vec<f32>, u32), String> {
         let rate = rate_override.unwrap_or(self.settings.rate);
         let voice_id = voice_override.or(self.settings.voice_id.as_deref());
-        match self.settings.engine.as_str() {
+        let (mut pcm, sample_rate) = match self.settings.engine.as_str() {
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
                 let wav = crate::winrt_tts::synthesize_to_wav_blocking(text, voice_id, speaking_rate)
                     .map_err(|e| format!("{e:?}"))?;
                 let audio = scanmaster_core::audio_export::read_wav(&wav)?;
-                Ok((audio.samples, audio.sample_rate))
+                (audio.samples, audio.sample_rate)
             }
             "piper" | "kokoro" | "supertonic" => {
-                let mut guard = self.neural.lock().unwrap();
-                if guard.is_none() {
+                let mut models = self.neural.lock().unwrap();
+                let key = if self.settings.engine == "piper" { voice_id.unwrap_or_default().to_string() } else { String::new() };
+                if !models.contains_key(&key) {
                     let kind = crate::speech_manager::NeuralEngine::from_str(&self.settings.engine)
                         .ok_or_else(|| format!("unknown engine {}", self.settings.engine))?;
-                    *guard = Some(crate::speech_manager::LoadedNeural::load(kind, &self.home_dir, self.settings.voice_id.as_deref())?);
+                    models.insert(key.clone(), crate::speech_manager::LoadedNeural::load(kind, &self.home_dir, voice_id)?);
                 }
-                guard.as_mut().unwrap().synthesize(text, rate)
+                let model = models.get_mut(&key).unwrap();
+                if let Some(voice) = voice_id {
+                    model.set_voice(&self.home_dir, voice);
+                }
+                model.synthesize(text, rate)?
             }
             _ => {
-                let wav = crate::synthesize_sapi5_to_wav_with_voice(text, rate, self.settings.volume, voice_id)?;
+                // SAPI applies the volume itself.
+                let wav = crate::synthesize_sapi5_to_wav_with_voice(text, rate, volume, voice_id)?;
                 let audio = scanmaster_core::audio_export::read_wav(&wav)?;
-                Ok((audio.samples, audio.sample_rate))
+                return Ok((audio.samples, audio.sample_rate));
             }
+        };
+        if volume < 100 {
+            let gain = volume.max(0) as f32 / 100.0;
+            pcm.iter_mut().for_each(|s| *s *= gain);
         }
+        Ok((pcm, sample_rate))
     }
 
     /// Renders one whole chapter's blocks, sequentially within the
-    /// chapter (so per-block voice switches and pause-before/after stay
-    /// correctly ordered), to one combined `(samples, sample_rate)`.
-    /// Blank/whitespace-only blocks are skipped, matching
-    /// `block_text`/`run_audio_export`'s existing trim-and-skip behavior.
+    /// chapter (so per-block voice switches and pauses stay in order), to
+    /// one combined `(samples, sample_rate)`. Blank blocks are skipped.
+    /// Between blocks goes the style's pause after, else Preferences'
+    /// paragraph pause (0.3 s when that is 0), and between the sentences of
+    /// a block Preferences' sentence pause, as in live reading.
     fn render_chapter(&self, chapter: &AudioChapter, cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
-        let db = crate::preferences_db_for_dialogs();
         let mut samples: Vec<f32> = Vec::new();
         let mut sample_rate = 24000u32;
         let mut got_any = false;
@@ -249,43 +276,43 @@ impl RenderContext {
             let text = text.trim();
             if text.is_empty() { continue; }
 
-            let mut voice_override = None;
-            let mut rate_override = None;
-            let mut pause_before = 0i32;
-            let mut pause_after = 0i32;
-            if self.use_style_override {
-                if let (Some(profile_id), Some(db)) = (self.profile_id, db.as_ref()) {
-                    if let Some((v, r, before, after)) = resolve_block_style(block, profile_id, db) {
-                        voice_override = v;
-                        rate_override = r;
-                        pause_before = before;
-                        pause_after = after;
-                    }
+            let style = self.block_style(block);
+            let volume = style.volume.unwrap_or(self.settings.volume);
+            if style.pause_before_ms > 0 {
+                samples.extend(silence(sample_rate, style.pause_before_ms as f64 / 1000.0));
+            }
+            let pieces = if self.pause_sentence_ms > 0 {
+                crate::speech_manager::sentences(text)
+            } else {
+                vec![text.to_string()]
+            };
+            let mut pcm = Vec::new();
+            for (i, piece) in pieces.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".to_string());
+                }
+                let (piece_pcm, sr) = self.render_text(piece, style.voice_id.as_deref(), style.rate, volume)?;
+                sample_rate = sr;
+                pcm.extend(piece_pcm);
+                if i + 1 < pieces.len() {
+                    pcm.extend(silence(sample_rate, self.pause_sentence_ms as f64 / 1000.0));
                 }
             }
-
-            if pause_before > 0 {
-                samples.extend(silence(sample_rate, pause_before as f64 / 1000.0));
-            }
-            let (mut pcm, sr) = self.render_text(text, voice_override.as_deref(), rate_override)?;
-            sample_rate = sr;
-            let effects = self.effects_for_block(block, db.as_deref());
+            let effects = self.effects_for_block(block);
             if !effects.is_no_op() {
-                let mut chain = scanmaster_core::audio_effects::build_chain(sr, 1, &effects);
+                let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
                 scanmaster_core::audio_effects::apply_chain(&mut chain, &mut pcm, 1);
             }
             samples.extend_from_slice(&pcm);
             got_any = true;
-            if pause_after > 0 {
-                samples.extend(silence(sample_rate, pause_after as f64 / 1000.0));
+            let after_ms = if style.pause_after_ms > 0 {
+                style.pause_after_ms
+            } else if self.pause_paragraph_ms > 0 {
+                self.pause_paragraph_ms.max(if scanmaster_core::audio_export::ends_sentence(text) { self.pause_sentence_ms } else { 0 })
             } else {
-                // A short breath between blocks even with no explicit
-                // per-style pause configured - matches the live-reading
-                // path's own sentence/paragraph pause convention (0.3s is
-                // the same default this port's `AudioChapter` concatenation
-                // already used before this rewrite).
-                samples.extend(silence(sample_rate, 0.3));
-            }
+                300
+            };
+            samples.extend(silence(sample_rate, after_ms as f64 / 1000.0));
         }
         if !got_any {
             return Ok((Vec::new(), sample_rate));
@@ -530,7 +557,13 @@ fn split_into_parts(chapters: &[AudioChapter], per_part: usize) -> (Vec<AudioCha
             owners.push(c);
             continue;
         }
-        for chunk in chapter.blocks.chunks(per_part.max(1)) {
+        let blocks = scanmaster_core::audio_export::join_wrapped_lines(&chapter.blocks);
+        if blocks.is_empty() {
+            parts.push(AudioChapter { title: chapter.title.clone(), blocks: Vec::new() });
+            owners.push(c);
+            continue;
+        }
+        for chunk in blocks.chunks(per_part.max(1)) {
             parts.push(AudioChapter { title: chapter.title.clone(), blocks: chunk.to_vec() });
             owners.push(c);
         }

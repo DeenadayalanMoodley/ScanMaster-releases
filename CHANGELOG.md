@@ -7,6 +7,30 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Save as Audio / Batch Convert: no more pauses in the middle of a
+  sentence.** Text and PDF books hold one paragraph per printed line;
+  each line was voiced on its own with a 0.3 s gap, so every line break
+  was a pause and a fresh start of the intonation. Lines that run on are
+  now joined back into sentences (a word hyphenated at the line end is
+  rejoined). Kokoro also left about 0.8 s of its own silence at every
+  join, and cut any paragraph over 510 phonemes short; it now speaks a
+  sentence at a time with its silence trimmed (live reading too).
+- **Choosing a speech profile applies all of it.** The dialog opens with
+  the active profile applied (it used to show it selected with the
+  engine and voice still at their defaults); a profile ticks "Use the
+  profile's style settings" when it has any, and those per-style voices,
+  rates, volumes, pauses and effects now work with every engine, not
+  only SAPI 5. The profile's volume now applies to every engine, and the
+  Preferences sentence and paragraph pauses are used in audio files.
+- **NVDA no longer waits a few seconds after a book opens.** Qt decoded
+  every image on the UI thread during the layout after loading, only to
+  learn its size, in slices of up to 0.35 s that each screen-reader
+  request had to wait out. Images now get their size from the file
+  header: on Pro Git the busy time after opening fell from about 1.1 s
+  (until 1.85 s) to 0.2 s (until 0.6 s).
+
 ### Changed
 
 - **Phase 1 dialog framework landed: F/R dialog migrated out of

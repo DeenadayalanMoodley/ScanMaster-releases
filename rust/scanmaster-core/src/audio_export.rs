@@ -280,6 +280,61 @@ pub fn block_text(b: &Block) -> String {
     b.runs.iter().filter(|r| r.note_ref.is_none()).map(|r| r.text.as_str()).collect()
 }
 
+/// Whether `text` ends a sentence: `.`, `!`, `?` or an ellipsis, before any
+/// closing quotes or brackets.
+pub fn ends_sentence(text: &str) -> bool {
+    let t = text.trim_end().trim_end_matches(['"', '\'', ')', ']', '\u{2019}', '\u{201D}', '\u{BB}']);
+    t.ends_with(['.', '!', '?', '\u{2026}'])
+}
+
+/// The blocks to speak, with a paragraph that was split into one block per
+/// printed line (text and PDF imports do that) joined back together: a
+/// line that doesn't end a sentence runs on into the next line of the
+/// same style, across page breaks, with a word hyphenated at the line end
+/// rejoined. Spoken a line at a time, every line break became a pause and
+/// a fresh start of the voice's intonation in the middle of a sentence.
+/// Empty blocks (page breaks) are left out; headings, list items and other
+/// kinds are never joined.
+pub fn join_wrapped_lines(blocks: &[Block]) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    // Text of the last block in `out`, when it is a paragraph still open
+    // for the next line.
+    let mut open: Option<String> = None;
+    for b in blocks {
+        let text = block_text(b);
+        let trimmed = text.trim();
+        if trimmed.is_empty() && b.block_kind != BlockType::Image {
+            continue;
+        }
+        let joinable = b.block_kind == BlockType::Paragraph;
+        if let (true, Some(prev)) = (joinable, open.as_mut()) {
+            let last = out.last().unwrap();
+            let next_lower = trimmed.chars().next().is_some_and(|c| c.is_lowercase());
+            let prev_trim = prev.trim_end();
+            let runs_on = last.style == b.style
+                && !ends_sentence(prev_trim)
+                && (next_lower || prev_trim.chars().count() >= 40 || prev_trim.ends_with([',', ';', '-', '\u{2013}', '\u{2014}']));
+            if runs_on {
+                let hyphenated = prev_trim.ends_with('-')
+                    && prev_trim.chars().rev().nth(1).is_some_and(|c| c.is_alphabetic())
+                    && next_lower;
+                let joined = if hyphenated {
+                    format!("{}{}", prev_trim.trim_end_matches('-'), trimmed)
+                } else {
+                    format!("{prev_trim} {trimmed}")
+                };
+                *prev = joined.clone();
+                let last = out.last_mut().unwrap();
+                last.runs = vec![crate::Run { text: joined, ..Default::default() }];
+                continue;
+            }
+        }
+        out.push(b.clone());
+        open = joinable.then(|| trimmed.to_string());
+    }
+    out
+}
+
 /// Groups all document blocks (across pages) into chapters, splitting at
 /// every heading whose level is `<= heading_level`. Content preceding the
 /// first such heading becomes an "Intro" chapter - direct port of
@@ -350,6 +405,30 @@ pub fn plan_chapters_by_page_count(doc: &Document, pages_per_file: usize) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_lines_join_back_into_sentences() {
+        let para = |t: &str| Block { block_kind: BlockType::Paragraph, style: "Normal".into(), runs: vec![crate::Run { text: t.into(), ..Default::default() }], ..Default::default() };
+        let blocks = vec![
+            para("CHAPTER ONE"),
+            para("It was a bright cold day in April, and the clocks were"),
+            Block { block_kind: BlockType::Break, break_type: "page".into(), ..Default::default() },
+            para("striking thirteen. Winston Smith, his chin nuzzled into his"),
+            para("breast in an effort to escape the vile wind, slipped quick-"),
+            para("ly through the glass doors."),
+            para("Next paragraph starts here."),
+            Block { block_kind: BlockType::Heading, level: 2, style: "Heading 2".into(), runs: vec![crate::Run { text: "Part".into(), ..Default::default() }], ..Default::default() },
+        ];
+        let texts: Vec<String> = join_wrapped_lines(&blocks).iter().map(block_text).collect();
+        assert_eq!(texts, vec![
+            "CHAPTER ONE".to_string(),
+            "It was a bright cold day in April, and the clocks were striking thirteen. Winston Smith, his chin nuzzled into his breast in an effort to escape the vile wind, slipped quickly through the glass doors.".to_string(),
+            "Next paragraph starts here.".to_string(),
+            "Part".to_string(),
+        ]);
+        assert!(ends_sentence("He said \"stop.\""));
+        assert!(!ends_sentence("and then"));
+    }
 
     #[test]
     fn write_then_read_wav_round_trips_within_16_bit_quantization() {

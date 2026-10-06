@@ -1599,15 +1599,110 @@ impl LoadedNeural {
                 Ok((pcm, inference.sample_rate()))
             }
             LoadedNeural::Kokoro { inference, g2p, voice_id } => {
-                let phonemes = g2p.phonemize(text);
-                let pcm = inference.synthesize(&phonemes, voice_id, speed)?;
-                Ok((pcm, 24000))
+                // A sentence at a time, as Piper does: Kokoro takes at most
+                // 510 phonemes per call and used to cut a longer paragraph
+                // off there. A sentence that is still too long is split at
+                // a comma (or between words) near its middle. Every call
+                // comes back with about 0.3 s of silence before the speech
+                // and 0.5 s after it, so that is trimmed and the pieces
+                // joined with a short gap inside a sentence and a normal
+                // one between sentences - 0.8 s of silence at each join
+                // was heard as a pause in the middle of the sentence.
+                const RATE: u32 = crate::kokoro_inference::SAMPLE_RATE;
+                let mut pcm = Vec::new();
+                let sentences = sentences(text);
+                for (i, sentence) in sentences.iter().enumerate() {
+                    let pieces = kokoro_phoneme_pieces(g2p, sentence);
+                    for (j, phonemes) in pieces.iter().enumerate() {
+                        let piece = inference.synthesize(phonemes, voice_id, speed)?;
+                        pcm.extend(trim_silence(piece, RATE, Vec::new()).0);
+                        let gap = if j + 1 < pieces.len() {
+                            0.12
+                        } else if i + 1 < sentences.len() {
+                            0.25
+                        } else {
+                            0.1
+                        };
+                        pcm.extend(std::iter::repeat_n(0.0f32, (gap * RATE as f64) as usize));
+                    }
+                }
+                Ok((pcm, RATE))
             }
             LoadedNeural::Supertonic { inference, style } => {
                 let (pcm, _duration) = inference.synthesize(text, "en", style, 8, speed, 0.3)?;
                 Ok((pcm, inference.sample_rate() as u32))
             }
         }
+    }
+}
+
+impl LoadedNeural {
+    /// Switches to `voice` without loading the model again, where the
+    /// engine allows it (Kokoro voices share one model, Supertonic voices
+    /// are style files). `false` when it can't (Piper: one model per
+    /// voice) or `voice` isn't one of this engine's voices.
+    pub(crate) fn set_voice(&mut self, home_dir: &str, voice: &str) -> bool {
+        match self {
+            LoadedNeural::Kokoro { inference, voice_id, .. } => {
+                if voice_id == voice {
+                    return true;
+                }
+                if !inference.voice_ids().contains(&voice) {
+                    return false;
+                }
+                *voice_id = voice.to_string();
+                true
+            }
+            LoadedNeural::Supertonic { style, .. } => {
+                let path = std::path::Path::new(home_dir).join("speech").join("supertonic").join("voice_styles").join(format!("{voice}.json"));
+                match std::fs::read_to_string(path).ok().and_then(|json| crate::supertonic_inference::SupertonicInference::load_style(&json).ok()) {
+                    Some(loaded) => {
+                        *style = loaded;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            LoadedNeural::Piper { .. } => false,
+        }
+    }
+}
+
+/// The sentences of `text`, trimmed, without empty ones.
+pub(crate) fn sentences(text: &str) -> Vec<String> {
+    split_into_pause_chunks(text)
+        .into_iter()
+        .map(|(s, e, _)| utf16_slice(text, s, e).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Kokoro's phonemes for `text` in pieces it can take in one call (at most
+/// 510 phonemes): split at the comma, semicolon, colon or dash nearest the
+/// middle, or else between the words nearest the middle, until each fits.
+fn kokoro_phoneme_pieces(g2p: &scanmaster_core::kokoro::KokoroG2P, text: &str) -> Vec<String> {
+    const MAX: usize = 500;
+    let phonemes = g2p.phonemize(text);
+    if phonemes.chars().count() <= MAX {
+        return vec![phonemes];
+    }
+    let mid = text.len() / 2;
+    let cut_after = |pred: &dyn Fn(char) -> bool| {
+        text.char_indices()
+            .filter(|&(_, c)| pred(c))
+            .map(|(i, c)| i + c.len_utf8())
+            .filter(|&i| !text[..i].trim().is_empty() && !text[i..].trim().is_empty())
+            .min_by_key(|&i| i.abs_diff(mid))
+    };
+    let cut = cut_after(&|c| matches!(c, ',' | ';' | ':' | '–' | '—'))
+        .or_else(|| cut_after(&|c| c.is_whitespace()));
+    match cut {
+        Some(i) => {
+            let mut out = kokoro_phoneme_pieces(g2p, text[..i].trim());
+            out.extend(kokoro_phoneme_pieces(g2p, text[i..].trim()));
+            out
+        }
+        None => vec![phonemes],
     }
 }
 
@@ -2591,5 +2686,54 @@ mod styled_blocks_tests {
         let phonemes = g2p.phonemize("The quick brown fox jumps over the lazy dog.");
         assert!(!phonemes.is_empty());
         assert!(!phonemes.contains('❓'), "unexpected unknown-word marker for ordinary prose: {phonemes:?}");
+    }
+}
+
+#[cfg(test)]
+mod kokoro_tests {
+    use super::*;
+
+    /// Longest run of near-silence inside `pcm` (ignoring the ends), in seconds.
+    fn longest_inner_gap(pcm: &[f32], rate: u32) -> f64 {
+        let win = (rate / 100) as usize; // 10 ms
+        let loud: Vec<bool> = pcm.chunks(win).map(|c| c.iter().map(|s| s.abs()).fold(0.0, f32::max) > 0.02).collect();
+        let (first, last) = (loud.iter().position(|&l| l), loud.iter().rposition(|&l| l));
+        let (Some(first), Some(last)) = (first, last) else { return 0.0 };
+        let (mut best, mut run) = (0usize, 0usize);
+        for &l in &loud[first..=last] {
+            run = if l { 0 } else { run + 1 };
+            best = best.max(run);
+        }
+        best as f64 * 0.01
+    }
+
+    /// Real Kokoro run (needs the model: set SM_KOKORO_HOME to a folder
+    /// holding speech\kokoro). A paragraph far over Kokoro's 510-phoneme
+    /// limit is spoken whole, and no gap inside it is longer than a
+    /// sentence break.
+    #[test]
+    #[ignore]
+    fn kokoro_speaks_a_long_paragraph_whole() {
+        let Ok(home) = std::env::var("SM_KOKORO_HOME") else { return };
+        let mut model = LoadedNeural::load(NeuralEngine::Kokoro, &home, Some("af_heart")).unwrap();
+        let short = "It was a bright cold day in April, and the clocks were striking thirteen.";
+        let long = "It was a bright cold day in April, and the clocks were striking thirteen. Winston Smith, his chin nuzzled into his breast in an effort to escape the vile wind, slipped quickly through the glass doors of Victory Mansions, though not quickly enough to prevent a swirl of gritty dust from entering along with him. The hallway smelt of boiled cabbage and old rag mats. At one end of it a coloured poster, too large for indoor display, had been tacked to the wall. It depicted simply an enormous face, more than a metre wide: the face of a man of about forty-five, with a heavy black moustache and ruggedly handsome features. Winston made for the stairs. It was no use trying the lift. Even at the best of times it was seldom working, and at present the electric current was cut off during daylight hours.";
+        let (s_pcm, rate) = model.synthesize(short, 0).unwrap();
+        let (l_pcm, _) = model.synthesize(long, 0).unwrap();
+        let (s_secs, l_secs) = (s_pcm.len() as f64 / rate as f64, l_pcm.len() as f64 / rate as f64);
+        let ratio = long.len() as f64 / short.len() as f64;
+        println!("short {s_secs:.1}s, long {l_secs:.1}s (text {ratio:.1}x), longest gap {:.2}s / {:.2}s", longest_inner_gap(&s_pcm, rate), longest_inner_gap(&l_pcm, rate));
+        // Where each sentence starts, and every gap over 0.3 s.
+        let mut t = 0.0;
+        for sentence in sentences(long) {
+            let (pcm, _) = model.synthesize(&sentence, 0).unwrap();
+            let lead = pcm.iter().position(|s| s.abs() > 0.02).unwrap_or(0) as f64 / rate as f64;
+            let trail = (pcm.len() - pcm.iter().rposition(|s| s.abs() > 0.02).unwrap_or(0)) as f64 / rate as f64;
+            println!("  {t:6.2}s lead {lead:.2} trail {trail:.2} gap {:.2}: {}", longest_inner_gap(&pcm, rate), &sentence[..sentence.len().min(40)]);
+            t += pcm.len() as f64 / rate as f64;
+        }
+        assert!(l_secs > s_secs * ratio * 0.7, "long paragraph cut short");
+        assert!(longest_inner_gap(&l_pcm, rate) < 0.8);
+        std::fs::write(std::env::temp_dir().join("kokoro_long.wav"), scanmaster_core::audio_export::write_wav(&l_pcm, rate)).unwrap();
     }
 }

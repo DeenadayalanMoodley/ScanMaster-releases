@@ -260,7 +260,7 @@ fn create_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTANCE) 
     framework::control(hwnd, instance, &static_class, "&Priority:", 0, 12, 298, 100, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "", combo_style, 140, 296, 260, 200, AE_ID_PRIORITY_COMBO);
 
-    framework::control(hwnd, instance, &button_class, "Use per-st&yle speech profile (SAPI5 only)",
+    framework::control(hwnd, instance, &button_class, "Use the profile's st&yle settings (headings, quotes and other styles)",
         windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* BS_AUTOCHECKBOX */,
         12, 330, 380, 22, AE_ID_PER_STYLE_CHECK);
 
@@ -333,7 +333,10 @@ fn populate_combos(hwnd: HWND) {
 
     populate_voice_combo(hwnd, &current_engine);
     populate_profile_combo(hwnd);
-    update_enablement(hwnd);
+    // The profile shown as chosen is applied too: the dialog used to open
+    // with the active profile selected but the engine, voice, rate and
+    // volume still at their defaults.
+    do_profile_selection_changed(hwnd);
 }
 
 /// Populates the Speech Profile combo with "(Custom)" plus every saved
@@ -386,6 +389,12 @@ fn do_profile_selection_changed(hwnd: HWND) {
             }
             set_text(hwnd, AE_ID_RATE_BOX, &p.rate.to_string());
             set_text(hwnd, AE_ID_VOLUME_BOX, &p.volume.to_string());
+            // All of the profile: its per-style voices, rates, volumes,
+            // pauses and effects too, when it has any.
+            let has_styles = crate::preferences_db_for_dialogs()
+                .and_then(|db| db.get_element_speech_styles(p.id).ok())
+                .is_some_and(|styles| !styles.is_empty());
+            set_checked(hwnd, AE_ID_PER_STYLE_CHECK, has_styles);
         }
     }
     update_enablement(hwnd);
@@ -429,11 +438,9 @@ fn update_enablement(hwnd: HWND) {
     set_enabled(hwnd, AE_ID_HEADING_LEVEL_BOX, matches!(split_mode, AudioSplitMode::SingleFileWithChapters | AudioSplitMode::SeparateFilesByHeading));
     set_enabled(hwnd, AE_ID_PAGES_PER_FILE_BOX, matches!(split_mode, AudioSplitMode::SeparateFilesByPageCount));
 
-    let engine_idx = get_combo_sel(hwnd, AE_ID_ENGINE_COMBO);
-    let is_sapi5 = CURRENT_ENGINES.with(|c| c.borrow().get(engine_idx.max(0) as usize).map(|(id, _)| *id == "sapi5").unwrap_or(true));
     let has_profile = get_combo_sel(hwnd, AE_ID_PROFILE_COMBO) > 0;
-    set_enabled(hwnd, AE_ID_PER_STYLE_CHECK, is_sapi5 && has_profile);
-    if !is_sapi5 || !has_profile {
+    set_enabled(hwnd, AE_ID_PER_STYLE_CHECK, has_profile);
+    if !has_profile {
         set_checked(hwnd, AE_ID_PER_STYLE_CHECK, false);
     }
 }

@@ -337,6 +337,34 @@ void SmqhEditor::setPlainText(const wchar_t* text)
 // percent-escaped. These turn N back into the block's UserProperty style name
 // (what paragraph_style_ranges / setParagraphStyleName use), on the detached
 // document, so no accessibility events fire.
+// Gives an inserted image both a width and a height, from the book's own
+// size where it has one and from the image header (read without decoding)
+// otherwise. With both set Qt lays the image out without decoding it; with
+// either missing it decoded every image on the UI thread during the layout
+// after a book opened - slices of up to 0.7 s that kept a screen reader
+// waiting for seconds.
+static void setImageSize(QTextImageFormat& fmt, QIODevice* data, int width, int height)
+{
+    QSize natural;
+    if (width <= 0 || height <= 0) {
+        data->seek(0);
+        QImageReader reader(data);
+        natural = reader.size();
+    }
+    if (natural.isValid() && natural.width() > 0 && natural.height() > 0) {
+        if (width > 0 && height <= 0)
+            height = qMax(1, qRound(qreal(width) * natural.height() / natural.width()));
+        else if (height > 0 && width <= 0)
+            width = qMax(1, qRound(qreal(height) * natural.width() / natural.height()));
+        else if (width <= 0 && height <= 0) {
+            width = natural.width();
+            height = natural.height();
+        }
+    }
+    if (width > 0)  fmt.setWidth(width);
+    if (height > 0) fmt.setHeight(height);
+}
+
 namespace {
 
 QStringList readStyleTable(const QString& html)
@@ -424,8 +452,9 @@ void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* image
                 doc->addResource(QTextDocument::ImageResource, url, QVariant::fromValue(blob));
                 QTextImageFormat fmt;
                 fmt.setName(url.toString());
-                if (im.width > 0)  fmt.setWidth(im.width);
-                if (im.height > 0) fmt.setHeight(im.height);
+                QBuffer sized(&blob);
+                sized.open(QIODevice::ReadOnly);
+                setImageSize(fmt, &sized, im.width, im.height);
                 if (im.alt_utf16) {
                     const QString alt = QString::fromWCharArray(im.alt_utf16);
                     if (!alt.isEmpty()) fmt.setProperty(QTextFormat::ImageAltText, alt);
@@ -554,8 +583,9 @@ void SmqhEditor::loadWorker()
                 doc->addResource(QTextDocument::ImageResource, url, QVariant::fromValue(im.blob));
                 QTextImageFormat fmt;
                 fmt.setName(url.toString());
-                if (im.width > 0)  fmt.setWidth(im.width);
-                if (im.height > 0) fmt.setHeight(im.height);
+                QBuffer sized(&im.blob);
+                sized.open(QIODevice::ReadOnly);
+                setImageSize(fmt, &sized, im.width, im.height);
                 if (!im.alt.isEmpty()) fmt.setProperty(QTextFormat::ImageAltText, im.alt);
                 found.insertImage(fmt);
             }
@@ -777,8 +807,9 @@ void SmqhEditor::insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image
                 part.addResource(QTextDocument::ImageResource, url, QVariant::fromValue(blob));
                 QTextImageFormat fmt;
                 fmt.setName(url.toString());
-                if (im.width > 0)  fmt.setWidth(im.width);
-                if (im.height > 0) fmt.setHeight(im.height);
+                QBuffer sized(&blob);
+                sized.open(QIODevice::ReadOnly);
+                setImageSize(fmt, &sized, im.width, im.height);
                 if (im.alt_utf16) {
                     const QString alt = QString::fromWCharArray(im.alt_utf16);
                     if (!alt.isEmpty()) fmt.setProperty(QTextFormat::ImageAltText, alt);
