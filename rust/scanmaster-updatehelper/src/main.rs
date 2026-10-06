@@ -429,6 +429,13 @@ fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) {
 }
 
 fn restart_app(exe: &Path) -> Result<(), String> {
+    // Let the restarted ScanMaster take the foreground: started from this
+    // background helper its window used to open behind everything, unseen
+    // (a screen reader didn't move to it), and stayed open - which then
+    // blocked the next update attempt and the installer.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+    }
     let dir = exe.parent();
     let mut cmd = std::process::Command::new(exe);
     // Nothing inherited (this helper's own handles may be a closed pipe).
