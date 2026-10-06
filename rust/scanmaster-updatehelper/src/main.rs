@@ -73,6 +73,16 @@ Your previous installation is intact. Log: {}", log_path.display()));
     wait_for_process_exit(manifest.pid, std::time::Duration::from_secs(24 * 60 * 60));
     log("ScanMaster exited.");
 
+    // Every other ScanMaster running from this folder (a second window,
+    // and the launcher each window keeps open) holds its files too: the
+    // update used to fail at once with "the process cannot access the
+    // file", roll back, and leave the user on the old version.
+    if !wait_for_other_copies(&manifest.target_root, &mut log) {
+        log("Update cancelled: other copies still open.");
+        let _ = restart_app(&manifest.restart_exe);
+        return;
+    }
+
     if let Some(installer) = &manifest.installer {
         // Installed mode: run the downloaded setup now that nothing holds
         // ScanMaster's files open. It restarts ScanMaster when it finishes.
@@ -129,6 +139,75 @@ fn message_box(text: &str) {
     let title: Vec<u16> = "ScanMaster Update".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
+}
+
+/// Processes (other than this helper) whose program is inside `root`, as
+/// (pid, program path).
+fn processes_under(root: &Path) -> Vec<(u32, PathBuf)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    let root = root.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase() + "\\";
+    let me = std::process::id();
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut entry).is_ok();
+        while more {
+            let pid = entry.th32ProcessID;
+            if pid != me && pid != 0 {
+                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    let mut buf = [0u16; 1024];
+                    let mut len = buf.len() as u32;
+                    if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                        let path = String::from_utf16_lossy(&buf[..len as usize]);
+                        if path.to_lowercase().starts_with(&root) {
+                            out.push((pid, PathBuf::from(path)));
+                        }
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+            more = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// Waits for every program running from `root` to close: a launcher
+/// exits a moment after its window, so give that 20 seconds, then ask the
+/// user to close what is still open (Retry) or give up (Cancel, `false`).
+fn wait_for_other_copies(root: &Path, log: &mut impl FnMut(&str)) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL, MB_SETFOREGROUND};
+    loop {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut open = processes_under(root);
+        while !open.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            open = processes_under(root);
+        }
+        if open.is_empty() {
+            return true;
+        }
+        let list: Vec<String> = open.iter().map(|(pid, p)| format!("{} (process {pid})", p.display())).collect();
+        log(&format!("Still running from the ScanMaster folder: {}", list.join(", ")));
+        let windows = open.iter().filter(|(_, p)| p.parent().and_then(|d| d.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("app"))).count();
+        let text = format!(
+            "ScanMaster can't be updated while {} still open from {}.\n\nClose {} (save your work first), then press Retry. Cancel leaves ScanMaster as it is.",
+            if windows > 1 { format!("{windows} other ScanMaster windows are") } else { "another ScanMaster window is".to_string() },
+            root.display(),
+            if windows > 1 { "them" } else { "it" },
+        );
+        let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let title: Vec<u16> = "ScanMaster Update".encode_utf16().chain(std::iter::once(0)).collect();
+        let answer = unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) };
+        if answer != IDRETRY {
+            return false;
+        }
     }
 }
 
@@ -464,6 +543,22 @@ mod tests {
         // Should return almost immediately (already-exited process), not
         // block for anywhere near the 10s timeout.
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "waiting on an already-exited real process should return promptly");
+    }
+
+    /// A program still running from the ScanMaster folder is found (and so
+    /// waited for), and one running elsewhere isn't.
+    #[test]
+    fn processes_under_finds_a_program_running_from_the_folder() {
+        let dir = unique_temp_dir("procs_under");
+        let exe = dir.join("PING.EXE");
+        std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).args(["-n", "4", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let found = processes_under(&dir);
+        assert!(found.iter().any(|(pid, _)| *pid == child.id()), "{found:?}");
+        assert!(processes_under(&dir.join("elsewhere")).is_empty());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

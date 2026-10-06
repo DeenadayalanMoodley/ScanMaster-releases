@@ -122,11 +122,29 @@ fn run_portable(info: &UpdateInstallInfo, home_dir: &Path, user_agent: &str, pro
     // ScanMaster.UpdateHelper.exe - but Windows refuses to overwrite a
     // running .exe. Running the helper from %TEMP% leaves the install-dir
     // copy unlocked and freely replaceable.
+    //
+    // The helper comes from the NEW version where it can, so a fix to the
+    // updater itself already applies to the update that delivers it (an
+    // updater fault otherwise needed a manual update to get past).
     let temp_helper = std::env::temp_dir().join(format!("ScanMaster.UpdateHelper.{}.exe", info.version));
-    std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper to {}: {e}", temp_helper.display()))?;
+    if let Err(e) = extract_helper(&manifest.source_zip, &temp_helper) {
+        scanmaster_core::logging::log_warn("Update", &format!("using this version's update helper: {e}"));
+        std::fs::copy(&helper, &temp_helper).map_err(|e| format!("could not stage update helper to {}: {e}", temp_helper.display()))?;
+    }
 
     detached(&mut Command::new(&temp_helper)).arg(&manifest_path).current_dir(&staging).spawn().map_err(|e| format!("failed to launch update helper: {e}"))?;
     Ok(true)
+}
+
+/// Copies the new version's `ScanMaster.UpdateHelper.exe` out of the
+/// downloaded portable zip to `dest`.
+fn extract_helper(zip_path: &Path, dest: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut entry = archive.by_name("ScanMaster.UpdateHelper.exe").map_err(|e| e.to_string())?;
+    let mut out = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Real streamed download with progress reporting - direct port of

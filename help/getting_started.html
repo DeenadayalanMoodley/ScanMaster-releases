@@ -127,6 +127,13 @@ inside the file itself.</p>
 <strong>Update now</strong>: Scan Master downloads the update, then closes (asking you to save any
 unsaved work), installs it and starts again by itself. If you choose not to close yet, the update is
 installed the next time you close Scan Master.</p>
+<p>If more than one Scan Master window is open from the same folder, the update waits for all of them
+to close. Any that are still open after a few seconds are named in a message: save your work there,
+close them, then press <strong>Retry</strong> (or <strong>Cancel</strong> to keep the version you have).</p>
+<div class="tip"><strong>Updating from beta.20 or beta.21?</strong> Close every other Scan Master window
+before you choose <strong>Update now</strong>: those versions' updater gave up, and left the old version
+in place, if another window was still open. From beta.22 on it waits and asks instead, and each update
+uses the new version's own updater, so a fix to the updater applies straight away.</div>
 <div class="tip"><strong>Coming from beta.16, beta.17 or beta.18?</strong> Their updater could close Scan
 Master without installing the update (a fault fixed in beta.19). Update those copies once by hand: run the
 new <code>ScanMasterSetup</code> for an installed copy, or, for a portable copy, unzip the new portable

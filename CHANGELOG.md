@@ -100,6 +100,24 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.22] - 2026-10-06
+
+### Fixed
+
+- **Updating a portable copy failed when a second ScanMaster window was
+  open.** The update helper waited only for the window that started the
+  update; another window (or the launcher each window keeps running)
+  still held `ScanMaster.exe`, so the update stopped with "the process
+  cannot access the file", rolled back and left the old version. It now
+  waits for every ScanMaster program running from the folder, and after
+  20 seconds names what is still open and asks to close it (Retry) or
+  keep the current version (Cancel).
+- **Updates now use the new version's update helper** (taken from the
+  downloaded zip), so a fix to the updater applies to the update that
+  delivers it instead of needing a manual update.
+
+---
+
 ## [2.22.0-beta.21] - 2026-10-06
 
 ### Fixed
