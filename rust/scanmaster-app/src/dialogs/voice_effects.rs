@@ -57,6 +57,12 @@ thread_local! {
 pub(crate) fn show_voice_effects_dialog(hwnd_owner: HWND, current: &VoiceEffectSettings) -> Option<VoiceEffectSettings> {
     OWNER_HWND.with(|cell| *cell.borrow_mut() = Some(hwnd_owner));
     let hwnd = ensure_dialog();
+    // The window is made once and reused: give it to this owner, so closing
+    // it goes back to the window it was opened from.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, hwnd_owner.0 as isize);
+    }
     RESULT.with(|c| *c.borrow_mut() = None);
     DONE.with(|c| c.set(false));
     SEED.with(|c| c.set(*current));

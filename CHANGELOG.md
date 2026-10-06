@@ -100,6 +100,19 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.25] - 2026-10-06
+
+### Fixed
+
+- **Voice Effects returned to the editor.** Pressing OK in Voice Effects
+  (and closing the delete confirmations and pronunciation boxes) put
+  focus back in the editor with Speech Settings left behind it, so the
+  effect couldn't be tested or saved. These windows now belong to Speech
+  Settings, and Voice Effects returns to its button. The same fix for
+  Keyboard Manager's New Profile box.
+
+---
+
 ## [2.22.0-beta.24] - 2026-10-06
 
 ### Fixed

@@ -733,7 +733,7 @@ unsafe extern "system" fn km_wndproc(
 }
 
 fn do_new_profile(hwnd: HWND) {
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Keyboard Manager, so focus comes back here
     let Some(name) = crate::show_input_dialog(owner, "Profile name:", "New Profile", "") else { return; };
     let name = name.trim().to_string();
     if name.is_empty() { return; }

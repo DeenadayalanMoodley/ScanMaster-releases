@@ -1109,7 +1109,7 @@ fn do_elem_save(hwnd: HWND) {
 fn do_elem_delete(hwnd: HWND) {
     let Some(profile_id) = CURRENT_PROFILE_ID.with(std::cell::Cell::get) else { return };
     let Some(element) = selected_elem_name(hwnd) else { return };
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Speech Settings, so focus comes back here
     if !confirm_yes_no(owner, &format!("Delete element style for \"{element}\"?"), "Delete Element Style") {
         return;
     }
@@ -1276,9 +1276,11 @@ fn current_profile_voice_engine(hwnd: HWND) -> (String, String) {
 /// on OK, the edited settings replace it (not yet persisted - Save/Rename
 /// Profile is what actually persists it).
 fn do_edit_profile_effects(hwnd: HWND) {
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Speech Settings, so focus comes back here
     let current = CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow());
-    if let Some(edited) = super::voice_effects::show_voice_effects_dialog(owner, &current) {
+    let edited = super::voice_effects::show_voice_effects_dialog(owner, &current);
+    framework::focus_control(hwnd, SS_ID_PROFILE_EFFECTS_BTN);
+    if let Some(edited) = edited {
         CURRENT_PROFILE_EFFECTS.with(|c| *c.borrow_mut() = edited);
         // Effects belong to a speech profile; with none selected they used
         // to be dropped without a word. Make one.
@@ -1294,9 +1296,11 @@ fn do_edit_profile_effects(hwnd: HWND) {
 /// Same as `do_edit_profile_effects`, for the currently selected Document
 /// Elements row.
 fn do_edit_elem_effects(hwnd: HWND) {
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Speech Settings, so focus comes back here
     let current = CURRENT_ELEM_EFFECTS.with(|c| *c.borrow());
-    if let Some(edited) = super::voice_effects::show_voice_effects_dialog(owner, &current) {
+    let edited = super::voice_effects::show_voice_effects_dialog(owner, &current);
+    framework::focus_control(hwnd, SS_ID_ELEM_EFFECTS_BTN);
+    if let Some(edited) = edited {
         CURRENT_ELEM_EFFECTS.with(|c| *c.borrow_mut() = edited);
     }
 }
@@ -1443,7 +1447,7 @@ fn do_delete_profile(hwnd: HWND) {
         message_box_ok(hwnd, "The Default profile cannot be deleted.", "Delete Profile");
         return;
     }
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Speech Settings, so focus comes back here
     if !confirm_yes_no(owner, &format!("Delete profile \"{}\"?", name.trim()), "Delete Profile") {
         return;
     }
@@ -1757,7 +1761,7 @@ fn selected_pron_entry(hwnd: HWND) -> Option<crate::preferences_db::Pronunciatio
 }
 
 fn do_pron_add(hwnd: HWND) {
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Speech Settings, so focus comes back here
     let Some(word) = crate::show_input_dialog(owner, "Word:", "Add Pronunciation", "") else { return; };
     let word = word.trim().to_string();
     if word.is_empty() { return; }
@@ -1774,7 +1778,7 @@ fn do_pron_add(hwnd: HWND) {
 
 fn do_pron_edit(hwnd: HWND) {
     let Some(entry) = selected_pron_entry(hwnd) else { return; };
-    let owner = OWNER_HWND.with(|c| c.borrow().unwrap_or(hwnd));
+    let owner = hwnd; // owned by Speech Settings, so focus comes back here
     let prompt = format!("Phoneme for \"{}\":", entry.word);
     let Some(phoneme) = crate::show_input_dialog(owner, &prompt, "Edit Pronunciation", &entry.phoneme) else { return; };
     let phoneme = phoneme.trim().to_string();
