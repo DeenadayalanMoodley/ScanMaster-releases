@@ -6924,7 +6924,9 @@ fn do_save_as_audio(hwnd: HWND) {
 /// `Sapi5Voice::set_voice_by_id` uses) before speaking, since this
 /// function constructs its own bare `ISpVoice` for `SetOutput`/
 /// `SetBaseStream` stream capture rather than going through `Sapi5Voice`.
-pub(crate) fn synthesize_sapi5_to_wav_with_voice(text: &str, rate: i32, volume: i32, voice_id: Option<&str>) -> Result<Vec<u8>, String> {
+/// `xml`: `text` is SAPI XML (speech tags obeyed); otherwise it is plain
+/// text, never read as XML.
+pub(crate) fn synthesize_sapi5_to_wav_with_voice(text: &str, rate: i32, volume: i32, voice_id: Option<&str>, xml: bool) -> Result<Vec<u8>, String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::Media::Audio::WAVEFORMATEX;
     use windows::Win32::Media::Speech::{
@@ -6985,7 +6987,7 @@ pub(crate) fn synthesize_sapi5_to_wav_with_voice(text: &str, rate: i32, volume: 
 
         let text_hstring = HSTRING::from(text);
         voice
-            .Speak(&text_hstring, SPF_DEFAULT.0 as u32, None)
+            .Speak(&text_hstring, SPF_DEFAULT.0 as u32 | if xml { 0x08 /* SPF_IS_XML */ } else { 0x10 /* SPF_IS_NOT_XML */ }, None)
             .map_err(|e| format!("Speak failed: {e}"))?;
 
         // Read the captured PCM bytes back from the base stream.

@@ -401,6 +401,16 @@ impl SapiRenderer {
     }
 
     pub fn render(&self, text: &str) -> Result<(Vec<f32>, Vec<(usize, u32)>)> {
+        self.render_as(text, false)
+    }
+
+    /// `render` for SAPI XML (speech tags such as `<rate>` and `<silence>`
+    /// take effect); word positions are positions in `xml`.
+    pub fn render_xml(&self, xml: &str) -> Result<(Vec<f32>, Vec<(usize, u32)>)> {
+        self.render_as(xml, true)
+    }
+
+    fn render_as(&self, text: &str, xml: bool) -> Result<(Vec<f32>, Vec<(usize, u32)>)> {
         use windows::Win32::Foundation::HGLOBAL;
         use windows::Win32::Media::Audio::WAVEFORMATEX;
         use windows::Win32::Media::Speech::{ISpEventSource, ISpStream, SpStream, SPEVENT};
@@ -409,6 +419,7 @@ impl SapiRenderer {
         use windows::core::Interface;
         const SPDFID_WAVE_FORMAT_EX: windows::core::GUID = windows::core::GUID::from_u128(0xC31ADBAE_527F_4ff5_A230_F62BB61FF70C);
         const SPF_IS_NOT_XML: u32 = 0x10;
+        const SPF_IS_XML: u32 = 0x08;
         unsafe {
             let base = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
             let format = WAVEFORMATEX {
@@ -424,7 +435,7 @@ impl SapiRenderer {
             stream.SetBaseStream(&base, &SPDFID_WAVE_FORMAT_EX, &format)?;
             self.voice.SetOutput(&stream, false)?;
             let text_w = windows::core::HSTRING::from(text);
-            self.voice.Speak(&text_w, SPF_DEFAULT.0 as u32 | SPF_IS_NOT_XML, None)?;
+            self.voice.Speak(&text_w, SPF_DEFAULT.0 as u32 | if xml { SPF_IS_XML } else { SPF_IS_NOT_XML }, None)?;
 
             let mut words = Vec::new();
             let source: ISpEventSource = self.voice.cast()?;
@@ -469,5 +480,34 @@ mod render_tests {
             let tail = pcm.len() - pcm.iter().rposition(|s| s.abs() > 0.01).unwrap_or(0);
             println!("{:?}: {} samples ({:.2}s) in {:?}, lead {:.2}s tail {:.2}s, words {:?}", id.map(|i| &i[i.len()-20..]), pcm.len(), pcm.len() as f32 / 22050.0, t.elapsed(), lead as f32/22050.0, tail as f32/22050.0, words);
         }
+    }
+}
+
+#[cfg(test)]
+mod xml_render_tests {
+    /// Speech tags are obeyed, not read: `cargo test --release sapi_tags_are_obeyed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sapi_tags_are_obeyed() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let r = super::SapiRenderer::new(Some(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\Tokens\TTS_MS_EN-US_ZIRA_11.0"), 0).unwrap();
+        let tagged = "Hello <rate speed=\"-10\">slow words</rate><silence msec=\"1000\"/> done";
+        let secs = |pcm: &[f32]| pcm.len() as f32 / super::SAPI_RENDER_RATE as f32;
+        let (plain, plain_words) = r.render("Hello slow words done").unwrap();
+        let (xml, map, _) = scanmaster_core::sapi_xml::to_sapi_xml(tagged, &[]);
+        let (obeyed, obeyed_words) = r.render_xml(&xml).unwrap();
+        let (read_out, read_words) = r.render(tagged).unwrap();
+        let placed: Vec<String> = obeyed_words
+            .iter()
+            .map(|&(_, at)| {
+                let p = map[at as usize] as usize;
+                tagged.encode_utf16().skip(p).take(5).map(|u| char::from_u32(u as u32).unwrap_or('?')).collect()
+            })
+            .collect();
+        println!("plain {:.2}s {} words; tags obeyed {:.2}s {} words {:?}; tags read out (old) {:.2}s {} words",
+            secs(&plain), plain_words.len(), secs(&obeyed), obeyed_words.len(), placed, secs(&read_out), read_words.len());
+        assert_eq!(obeyed_words.len(), plain_words.len(), "tags not spoken as words");
+        assert!(secs(&obeyed) > secs(&plain) + 1.0, "slow rate and the 1 s silence took effect");
+        assert!(read_words.len() > plain_words.len(), "the old way read the tags out");
     }
 }

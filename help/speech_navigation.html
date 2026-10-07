@@ -234,7 +234,8 @@ around the selected text (or at the cursor): <em>Voice…</em>, <em>Rate…</em>
 &ldquo;…&rdquo; ask for a value first.</p>
 <p>The tags are typed into the document as text in angle brackets, for example
 <code>&lt;rate absspeed="5"&gt;…&lt;/rate&gt;</code>. Windows SAPI 5 voices obey them and don't read
-them out; the other voices skip them. Because they are part of the text, they also appear when you print
+them out, both when reading aloud and in Save as Audio; the other voices skip them, but still pause for a
+Silence tag. A tag can cover several sentences or paragraphs. Because they are part of the text, they also appear when you print
 or export, so keep them for documents meant for listening. <strong>Find Next Quoted Text</strong>
 (<kbd>Alt+Q</kbd>) and <strong>Find Previous Quoted Text</strong> (<kbd>Alt+Shift+Q</kbd>) jump to the
 next or previous paragraph in the Quote style, and read it.</p>

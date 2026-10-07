@@ -797,6 +797,27 @@ struct RenderedChunk {
 
 /// Renders `chunks` of `text` with `engine`, in order, into `tx` (which
 /// holds only a couple, so rendering stays just ahead of playback).
+/// Synthesizes each text part of a piece with `synth` and joins them, with
+/// the silences between them (the parts of a piece with speech tags, for
+/// engines that don't read SAPI XML; silences at the very start and end are
+/// added by the caller).
+pub(crate) fn join_parts(parts: &[(String, u32)], mut synth: impl FnMut(&str) -> Result<(Vec<f32>, u32), String>) -> Result<(Vec<f32>, u32), String> {
+    let mut pcm = Vec::new();
+    let mut rate = 24000u32;
+    let spoken: Vec<usize> = (0..parts.len()).filter(|&i| !parts[i].0.trim().is_empty()).collect();
+    for (n, &i) in spoken.iter().enumerate() {
+        let (part, r) = synth(parts[i].0.trim())?;
+        rate = r;
+        pcm.extend(part);
+        if n + 1 < spoken.len() {
+            // Every silence up to the next spoken part.
+            let ms: u32 = parts[i..spoken[n + 1]].iter().map(|(_, ms)| *ms).sum();
+            pcm.extend(std::iter::repeat_n(0.0f32, (rate as usize * ms as usize) / 1000));
+        }
+    }
+    Ok((pcm, rate))
+}
+
 /// Which style each piece is read in, and the effects for pieces without
 /// their own.
 struct ChunkStyles<'a> {
@@ -827,6 +848,8 @@ fn render_chunks(
     let mut sapi_voices: std::collections::HashMap<Option<String>, (crate::sapi5::SapiRenderer, i32)> = std::collections::HashMap::new();
     let mut neural: Option<LoadedNeural> = None;
     let mut neural_voice = voice_id.clone();
+    // SAPI speech tags still open (a tag can span pieces).
+    let mut open_tags: Vec<String> = Vec::new();
     let mut pending_pause = 0i32;
     for (i, &(start, end)) in chunks.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -838,8 +861,19 @@ fn render_chunks(
         let rate = style.and_then(|b| b.rate).unwrap_or_else(|| SPEECH_RATE.get());
         let chunk_voice = style.and_then(|b| b.voice_id.clone()).or_else(|| voice_id.clone());
         let piece = utf16_slice(text, start, end);
-        if piece.trim().is_empty() {
-            pending_pause = pending_pause.max(pauses[i]);
+        let tags_before = std::mem::take(&mut open_tags);
+        open_tags = scanmaster_core::sapi_xml::open_tags_after(&piece, &tags_before);
+        // Speech tags (Speech > Insert SAPI Tag) are obeyed, never read out:
+        // SAPI voices are given the piece as SAPI XML, other engines the text
+        // without the tags, with `<silence>` as a pause.
+        let tagged = !tags_before.is_empty() || scanmaster_core::sapi_xml::has_tags(&piece);
+        let parts = if tagged { scanmaster_core::sapi_xml::plain_parts(&piece) } else { vec![(piece.clone(), 0)] };
+        // A silence at either end of the piece would be trimmed with the
+        // voice's own; it goes back on after trimming.
+        let lead_ms = parts.first().filter(|(t, _)| t.trim().is_empty()).map_or(0, |(_, ms)| *ms);
+        let trail_ms = parts.last().filter(|(t, _)| !t.trim().is_empty()).map_or(0, |(_, ms)| *ms);
+        if piece.trim().is_empty() || parts.iter().all(|(t, _)| t.trim().is_empty()) {
+            pending_pause = pending_pause.max(pauses[i]) + (lead_ms + trail_ms) as i32;
             continue;
         }
         let render_started = std::time::Instant::now();
@@ -878,7 +912,16 @@ fn render_chunks(
                             sapi_voices.insert(chunk_voice.clone(), (fresh, rate));
                         }
                     }
-                    match sapi_voices[&chunk_voice].0.render(&piece) {
+                    let rendered = if tagged {
+                        let (xml, map, _) = scanmaster_core::sapi_xml::to_sapi_xml(&piece, &tags_before);
+                        sapi_voices[&chunk_voice].0.render_xml(&xml).map(|(pcm, words)| {
+                            let words = words.into_iter().map(|(sample, at)| (sample, map.get(at as usize).copied().unwrap_or(0))).collect();
+                            (pcm, words)
+                        })
+                    } else {
+                        sapi_voices[&chunk_voice].0.render(&piece)
+                    };
+                    match rendered {
                         Ok((pcm, words)) => {
                             result = Ok((pcm, crate::sapi5::SAPI_RENDER_RATE, words));
                             break;
@@ -893,10 +936,12 @@ fn render_chunks(
             }
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                crate::winrt_tts::synthesize_to_wav_blocking(&piece, chunk_voice.as_deref(), speaking_rate)
-                    .map_err(|e| format!("WinRT synthesis failed: {e:?}"))
-                    .and_then(|wav| decode_wav_mono(&wav))
-                    .map(|(pcm, r)| (pcm, r, Vec::new()))
+                join_parts(&parts, |t| {
+                    crate::winrt_tts::synthesize_to_wav_blocking(t, chunk_voice.as_deref(), speaking_rate)
+                        .map_err(|e| format!("WinRT synthesis failed: {e:?}"))
+                        .and_then(|wav| decode_wav_mono(&wav))
+                })
+                .map(|(pcm, r)| (pcm, r, Vec::new()))
             }
             "piper" | "kokoro" | "supertonic" => {
                 if neural.is_none() {
@@ -921,7 +966,7 @@ fn render_chunks(
                         }
                     }
                 }
-                model.synthesize(&piece, rate).map(|(pcm, r)| (pcm, r, Vec::new()))
+                join_parts(&parts, |t| model.synthesize(t, rate)).map(|(pcm, r)| (pcm, r, Vec::new()))
             }
             other => Err(format!("unknown speech engine {other:?}")),
         };
@@ -932,7 +977,13 @@ fn render_chunks(
                 break;
             }
         };
-        let (mut pcm, words) = trim_silence(pcm, sample_rate, words);
+        let (mut pcm, mut words) = trim_silence(pcm, sample_rate, words);
+        if lead_ms > 0 {
+            let lead = (sample_rate as usize * lead_ms as usize) / 1000;
+            pcm.splice(0..0, std::iter::repeat_n(0.0f32, lead));
+            words.iter_mut().for_each(|(sample, _)| *sample += lead);
+        }
+        pcm.extend(std::iter::repeat_n(0.0f32, (sample_rate as usize * trail_ms as usize) / 1000));
         let effects = style.map(|b| b.effects).filter(|e| !e.is_no_op()).unwrap_or(styles.profile_effects);
         if !effects.is_no_op() {
             let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);

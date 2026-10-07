@@ -218,16 +218,22 @@ impl RenderContext {
 
     /// Renders one piece of text with the chosen engine, in `voice_override`
     /// and at `rate_override` when given, at `volume` (0-100).
-    fn render_text(&self, text: &str, voice_override: Option<&str>, rate_override: Option<i32>, volume: i32) -> Result<(Vec<f32>, u32), String> {
+    /// `open_tags`: SAPI speech tags opened earlier and still open. Tags are
+    /// obeyed, never spoken: SAPI voices get SAPI XML, other engines the
+    /// text without them (a `<silence>` becoming a pause).
+    fn render_text(&self, text: &str, voice_override: Option<&str>, rate_override: Option<i32>, volume: i32, open_tags: &[String]) -> Result<(Vec<f32>, u32), String> {
         let rate = rate_override.unwrap_or(self.settings.rate);
         let voice_id = voice_override.or(self.settings.voice_id.as_deref());
+        let tagged = !open_tags.is_empty() || scanmaster_core::sapi_xml::has_tags(text);
+        let parts = if tagged { scanmaster_core::sapi_xml::plain_parts(text) } else { vec![(text.to_string(), 0)] };
         let (mut pcm, sample_rate) = match self.settings.engine.as_str() {
             "winrt" => {
                 let speaking_rate = crate::winrt_tts::sapi_rate_to_speaking_rate(rate);
-                let wav = crate::winrt_tts::synthesize_to_wav_blocking(text, voice_id, speaking_rate)
-                    .map_err(|e| format!("{e:?}"))?;
-                let audio = scanmaster_core::audio_export::read_wav(&wav)?;
-                (audio.samples, audio.sample_rate)
+                crate::speech_manager::join_parts(&parts, |t| {
+                    let wav = crate::winrt_tts::synthesize_to_wav_blocking(t, voice_id, speaking_rate).map_err(|e| format!("{e:?}"))?;
+                    let audio = scanmaster_core::audio_export::read_wav(&wav)?;
+                    Ok((audio.samples, audio.sample_rate))
+                })?
             }
             "piper" | "kokoro" | "supertonic" => {
                 let mut models = self.neural.lock().unwrap();
@@ -241,11 +247,16 @@ impl RenderContext {
                 if let Some(voice) = voice_id {
                     model.set_voice(&self.home_dir, voice);
                 }
-                model.synthesize(text, rate)?
+                crate::speech_manager::join_parts(&parts, |t| model.synthesize(t, rate))?
             }
             _ => {
                 // SAPI applies the volume itself.
-                let wav = crate::synthesize_sapi5_to_wav_with_voice(text, rate, volume, voice_id)?;
+                let wav = if tagged {
+                    let (xml, _, _) = scanmaster_core::sapi_xml::to_sapi_xml(text, open_tags);
+                    crate::synthesize_sapi5_to_wav_with_voice(&xml, rate, volume, voice_id, true)?
+                } else {
+                    crate::synthesize_sapi5_to_wav_with_voice(text, rate, volume, voice_id, false)?
+                };
                 let audio = scanmaster_core::audio_export::read_wav(&wav)?;
                 return Ok((audio.samples, audio.sample_rate));
             }
@@ -267,6 +278,8 @@ impl RenderContext {
         let mut samples: Vec<f32> = Vec::new();
         let mut sample_rate = 24000u32;
         let mut got_any = false;
+        // SAPI speech tags still open (a tag can span pieces).
+        let mut open_tags: Vec<String> = Vec::new();
 
         for block in &chapter.blocks {
             if cancel.load(Ordering::Relaxed) {
@@ -291,7 +304,15 @@ impl RenderContext {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("cancelled".to_string());
                 }
-                let (piece_pcm, sr) = self.render_text(piece, style.voice_id.as_deref(), style.rate, volume)?;
+                let tags_before = std::mem::take(&mut open_tags);
+                open_tags = scanmaster_core::sapi_xml::open_tags_after(piece, &tags_before);
+                if scanmaster_core::sapi_xml::strip_tags(piece).trim().is_empty() {
+                    // Only tags: just the silence they ask for, if any.
+                    let ms: u32 = scanmaster_core::sapi_xml::plain_parts(piece).iter().map(|(_, ms)| *ms).sum();
+                    pcm.extend(silence(sample_rate, ms as f64 / 1000.0));
+                    continue;
+                }
+                let (piece_pcm, sr) = self.render_text(piece, style.voice_id.as_deref(), style.rate, volume, &tags_before)?;
                 sample_rate = sr;
                 pcm.extend(piece_pcm);
                 if i + 1 < pieces.len() {

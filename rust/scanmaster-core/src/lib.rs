@@ -11,6 +11,7 @@ pub mod docx;
 pub mod epub;
 pub mod audio_effects;
 pub mod audio_export;
+pub mod sapi_xml;
 pub mod addon_catalog;
 pub mod addon_models;
 pub mod ai;

@@ -102,6 +102,17 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ## [2.22.0-beta.26] - 2026-10-07
 
+### Fixed
+
+- **SAPI tags were read out instead of obeyed.** Reading renders the
+  speech ahead, and the SAPI voice was always given the text as plain
+  text, so a tag such as `<rate speed="5">` was spoken aloud. SAPI voices
+  now get each piece as SAPI XML - tags still open from an earlier piece
+  re-opened, other `&` and `<` escaped, the voice's word positions mapped
+  back so the cursor still follows - and other engines get the text
+  without the tags, with `<silence>` as a pause. The same in Save as
+  Audio (where a tag only worked if the paragraph began with it).
+
 ### Added
 
 - **Delete on the Edit and context menus.** Edit has Delete (the
