@@ -47,3 +47,5 @@ chrono = "0.4"
 mdns-sd = "0.21.0"
 if-addrs = "0.15.0"
 aes-gcm = "0.10"
+# Speech (and braille) for equations, from MathML; its rules are built in.
+mathcat = { version = "0.7.7-alpha.1", features = ["include-zip"] }

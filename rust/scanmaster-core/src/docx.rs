@@ -47,6 +47,8 @@ use crate::dom::*;
 use crate::xmltree::XmlNode;
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+/// Office Math, for equations.
+const M_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 
 #[derive(Debug)]
 pub enum DocxError {
@@ -412,6 +414,17 @@ fn math_text(node: &XmlNode) -> String {
     out
 }
 
+/// An Office Math equation as a run holding its MathML, with the readable
+/// one-line form as its text (just its characters if that can't be made).
+fn math_run(node: &XmlNode) -> Option<Run> {
+    let mathml = crate::math::omml_to_mathml(node);
+    let text = crate::math::mathml_to_linear(&mathml).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| math_text(node));
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(Run { text, math: Some(mathml), ..Default::default() })
+}
+
 fn read_zip_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
     let mut entry = zip.by_name(name).ok()?;
     let mut buf = Vec::new();
@@ -452,6 +465,7 @@ fn build_notes_xml(
     writer
         .create_element(format!("w:{kind_tag}"))
         .with_attribute(("xmlns:w", W_NS))
+        .with_attribute(("xmlns:m", M_NS))
         .write_inner_content(|w| {
             let note_tag = if is_footnote { "w:footnote" } else { "w:endnote" };
 
@@ -638,6 +652,7 @@ fn build_document_xml(
     writer
         .create_element("w:document")
         .with_attribute(("xmlns:w", W_NS))
+        .with_attribute(("xmlns:m", M_NS))
         .write_inner_content(|w| {
             let mut wrote_any = false;
             w.create_element("w:body").write_inner_content(|w| {
@@ -702,11 +717,32 @@ fn write_paragraph<W: std::io::Write>(
 ) -> std::io::Result<()> {
     writer.create_element("w:p").write_inner_content(|w| {
         write_paragraph_properties(w, block)?;
-        for run in &block.runs {
-            write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
-        }
+        write_block_runs(w, block, footnote_ids, endnote_ids)?;
         Ok(())
     })?;
+    Ok(())
+}
+
+/// A paragraph's runs; an equation as Word's Office Math (a display
+/// equation on its own in its paragraph as `<m:oMathPara>`).
+fn write_block_runs<W: std::io::Write>(
+    w: &mut Writer<W>,
+    block: &Block,
+    footnote_ids: &HashMap<String, i32>,
+    endnote_ids: &HashMap<String, i32>,
+) -> std::io::Result<()> {
+    let alone = block.runs.iter().filter(|r| !r.text.trim().is_empty()).count() == 1;
+    for run in &block.runs {
+        if let Some(omml) = run.math.as_deref().and_then(crate::math::mathml_to_omml) {
+            let omml = match omml.strip_prefix("<m:oMathPara>").and_then(|o| o.strip_suffix("</m:oMathPara>")) {
+                Some(inline) if !alone => inline.to_string(),
+                _ => omml,
+            };
+            w.write_event(Event::Text(BytesText::from_escaped(omml)))?;
+            continue;
+        }
+        write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
+    }
     Ok(())
 }
 
@@ -776,9 +812,7 @@ fn write_list_paragraph<W: std::io::Write>(
             })?;
             Ok(())
         })?;
-        for run in &block.runs {
-            write_run(w, run, block.lang.as_deref(), footnote_ids, endnote_ids)?;
-        }
+        write_block_runs(w, block, footnote_ids, endnote_ids)?;
         Ok(())
     })?;
     Ok(())
@@ -960,12 +994,7 @@ fn convert_paragraph(p: &XmlNode) -> Option<Block> {
         match c.name.as_str() {
             "r" => runs.extend(convert_run(c)),
             "hyperlink" | "ins" | "smartTag" => runs.extend(c.children_named("r").filter_map(convert_run)),
-            "oMath" | "oMathPara" => {
-                let text = math_text(c);
-                if !text.is_empty() {
-                    runs.push(Run { text, ..Default::default() });
-                }
-            }
+            "oMath" | "oMathPara" => runs.extend(math_run(c)),
             _ => {}
         }
     }
@@ -1354,13 +1383,39 @@ mod tests {
     }
 
     #[test]
+    fn equations_are_exported_as_office_math() {
+        let mathml = crate::math::latex_to_mathml(r"\frac{a}{b}", false).unwrap();
+        let doc = Document {
+            pages: vec![crate::Page {
+                blocks: vec![Block {
+                    block_kind: BlockType::Paragraph,
+                    runs: vec![
+                        Run { text: "Half: ".into(), ..Default::default() },
+                        Run { text: "a/b".into(), math: Some(mathml), ..Default::default() },
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let bytes = write_docx(&doc).unwrap();
+        let back = read_docx(&bytes, "t").unwrap();
+        let run = back.pages[0].blocks[0].runs.iter().find(|r| r.math.is_some()).expect("the equation comes back as an equation");
+        assert!(run.math.as_deref().unwrap().contains("<mfrac>"), "{:?}", run.math);
+        assert_eq!(run.text, "a/b");
+    }
+
+    #[test]
     fn equation_text_is_imported() {
         let bytes = docx_from_body(
             r#"<w:p><w:r><w:t xml:space="preserve">Area: </w:t></w:r><m:oMath><m:r><m:t>A=πr</m:t></m:r><m:sSup><m:e><m:r><m:t></m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>"#,
         );
         let doc = read_docx(&bytes, "t").unwrap();
         let text = page_text(&doc.pages[0]);
-        assert!(text.contains("A=πr2"), "equation characters must survive import, got {text:?}");
+        assert!(text.contains("A = πr²"), "an equation is imported in its readable form, got {text:?}");
+        let run = doc.pages[0].blocks[0].runs.iter().find(|r| r.math.is_some()).expect("the equation keeps its MathML");
+        assert!(run.math.as_deref().unwrap().contains("<msup>"), "{:?}", run.math);
     }
 
     #[test]

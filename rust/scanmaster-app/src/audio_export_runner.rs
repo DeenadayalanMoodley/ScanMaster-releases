@@ -218,9 +218,14 @@ impl RenderContext {
         }
         for run in block.runs.iter().filter(|r| r.note_ref.is_none()) {
             let style = run.char_style.clone().filter(|n| self.styles.contains_key(n));
+            // An equation is read as MathCAT speaks it.
+            let text = match run.math.as_deref() {
+                Some(m) => format!(" {} ", crate::math_speech::speak_or(m, &run.text)),
+                None => run.text.clone(),
+            };
             match out.last_mut() {
-                Some((text, last)) if *last == style => text.push_str(&run.text),
-                _ => out.push((run.text.clone(), style)),
+                Some((t, last)) if *last == style => t.push_str(&text),
+                _ => out.push((text, style)),
             }
         }
         out

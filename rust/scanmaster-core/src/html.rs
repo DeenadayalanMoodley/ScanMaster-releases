@@ -317,6 +317,12 @@ fn style_attr(b: &Block) -> String {
 
 fn append_runs(out: &mut String, runs: &[Run]) {
     for r in runs {
+        // An equation is written as its MathML, which browsers, EPUB readers
+        // and screen readers (MathCAT, MathPlayer) understand.
+        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")) {
+            out.push_str(m);
+            continue;
+        }
         let mut t = esc(&r.text);
         if r.bold {
             t = format!("<strong>{t}</strong>");
@@ -692,6 +698,22 @@ fn collect_inline(el: &HtmlNode, fmt: InlineFmt, out: &mut Vec<InlinePiece>) {
                     // glue the words on either side together.
                     "br" => out.push(InlinePiece::Text(fmt.run("\n"))),
                     "img" => out.push(InlinePiece::Image(make_image_block(node))),
+                    "math" => out.push(InlinePiece::Text(math_run(node, &fmt))),
+                    // The editor saves an equation as <span data-math="MATHML">.
+                    // Pieces of one equation next to each other are one run.
+                    _ if attr_of(node, "data-math").is_some_and(|m| !m.is_empty()) => {
+                        let mathml = attr_of(node, "data-math").unwrap_or_default().to_string();
+                        let text = element_value(node);
+                        if let Some(InlinePiece::Text(last)) = out.last_mut() {
+                            if last.math.as_deref() == Some(mathml.as_str()) {
+                                last.text.push_str(&text);
+                                continue;
+                            }
+                        }
+                        let mut r = fmt.run(&text);
+                        r.math = Some(mathml);
+                        out.push(InlinePiece::Text(r));
+                    }
                     _ => collect_inline(node, fmt.clone().with_tag(&tag, node), out),
                 }
             }
@@ -710,6 +732,47 @@ fn inline_runs(el: &HtmlNode, fmt: InlineFmt) -> Vec<Run> {
             InlinePiece::Image(_) => None,
         })
         .collect()
+}
+
+/// An HTML `<math>` element as an equation run: its MathML, and the
+/// readable one-line form as its text.
+fn math_run(el: &HtmlNode, fmt: &InlineFmt) -> Run {
+    let mut mathml = String::new();
+    write_markup(el, &mut mathml, true);
+    let text = crate::math::mathml_to_linear(&mathml)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| element_value(el).split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut r = fmt.run(&text);
+    r.math = Some(mathml);
+    r
+}
+
+/// `node` written back as markup (the root `<math>` given the MathML
+/// namespace).
+fn write_markup(node: &HtmlNode, out: &mut String, root: bool) {
+    match node {
+        HtmlNode::Text(t) => out.push_str(&esc(t)),
+        HtmlNode::Element { name, attrs, children } => {
+            out.push('<');
+            out.push_str(name);
+            if root && name == "math" {
+                out.push_str(" xmlns=\"http://www.w3.org/1998/Math/MathML\"");
+            }
+            for (k, v) in attrs {
+                let k = k.rsplit(':').next().unwrap_or(k);
+                out.push_str(&format!(" {k}=\"{}\"", esc_attr(v)));
+            }
+            if children.is_empty() {
+                out.push_str("/>");
+                return;
+            }
+            out.push('>');
+            for c in children {
+                write_markup(c, out, false);
+            }
+            out.push_str(&format!("</{name}>"));
+        }
+    }
 }
 
 /// `style="text-align:..."` -> the DOM alignment name ("" = left/default).
@@ -820,6 +883,14 @@ fn parse_element(el: &HtmlNode, blocks: &mut Vec<Block>) {
             flush(&mut runs, blocks);
         }
         "img" => blocks.push(make_image_block(el)),
+        // An equation on its own between paragraphs.
+        "math" => blocks.push(Block {
+            block_kind: BlockType::Paragraph,
+            style: "Normal".to_string(),
+            alignment: "center".to_string(),
+            runs: vec![math_run(el, &InlineFmt::default())],
+            ..Default::default()
+        }),
         "figcaption" => {
             let runs = inline_runs(el, InlineFmt::default());
             if !runs.is_empty() {

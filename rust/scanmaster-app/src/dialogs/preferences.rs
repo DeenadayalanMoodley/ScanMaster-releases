@@ -128,6 +128,14 @@ pub(crate) const PREF_ID_SPEECH_HL_SENTENCE_COLOUR: i32 = 4500;
 pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH: i32 = 4506;
 pub(crate) const PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR: i32 = 4507;
 pub(crate) const PREF_ID_SPEECH_TRACK_INSERTION: i32 = 4508;
+// Mathematics group (MathCAT): how equations are spoken and brailled.
+pub(crate) const PREF_ID_MATH_STYLE: i32 = 5341;
+pub(crate) const PREF_ID_MATH_VERBOSITY: i32 = 5343;
+pub(crate) const PREF_ID_MATH_BRAILLE: i32 = 5345;
+/// (stored value, name shown) for each Mathematics combo.
+const MATH_STYLES: [(&str, &str); 3] = [("ClearSpeak", "ClearSpeak"), ("SimpleSpeak", "SimpleSpeak"), ("MathSpeak", "MathSpeak")];
+const MATH_VERBOSITY: [(&str, &str); 3] = [("Terse", "Brief"), ("Medium", "Medium"), ("Verbose", "Full")];
+const MATH_BRAILLE: [(&str, &str); 2] = [("Nemeth", "Nemeth"), ("UEB", "Unified English Braille (UEB)")];
 
 // Keyboard page (4500 block)
 pub(crate) const PREF_ID_KB_PROFILE: i32 = 4501;
@@ -237,7 +245,8 @@ const PAGE_IDS: &[&[i32]] = &[
       PREF_ID_SPEECH_HL_WORD, 4910, PREF_ID_SPEECH_HL_WORD_COLOUR,
       PREF_ID_SPEECH_HL_SENTENCE, 4911, PREF_ID_SPEECH_HL_SENTENCE_COLOUR,
       PREF_ID_SPEECH_HL_PARAGRAPH, 4912, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR,
-      PREF_ID_SPEECH_TRACK_INSERTION],
+      PREF_ID_SPEECH_TRACK_INSERTION,
+      5340, 5342, PREF_ID_MATH_STYLE, 5344, PREF_ID_MATH_VERBOSITY, 5346, PREF_ID_MATH_BRAILLE],
     // Effect Presets
     super::effect_presets_page::PAGE_IDS,
     // Keyboard
@@ -618,6 +627,18 @@ fn create_all_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINSTAN
     framework::control(hwnd, instance, &edit_class, "#E8F4FF", framework::EDIT_STYLE, x+245, y+342, 70, 22, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR);
     framework::control(hwnd, instance, &button_class, "&Track insertion pointer with speech", framework::CHECKBOX_STYLE, x, y+368, 260, 20, PREF_ID_SPEECH_TRACK_INSERTION);
 
+    // Mathematics: how MathCAT speaks and brailles equations.
+    framework::control(hwnd, instance, &static_class, "Mathematics (equations)", 0, x, y+400, 200, 18, 5340);
+    framework::control(hwnd, instance, &static_class, "&Math speech style:", 0, x, y+426, 110, 18, 5342);
+    let math_style = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+115, y+424, 130, 200, PREF_ID_MATH_STYLE);
+    populate_combo(math_style, &MATH_STYLES.map(|m| m.1));
+    framework::control(hwnd, instance, &static_class, "&Detail:", 0, x+260, y+426, 50, 18, 5344);
+    let math_verbosity = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+315, y+424, 100, 200, PREF_ID_MATH_VERBOSITY);
+    populate_combo(math_verbosity, &MATH_VERBOSITY.map(|m| m.1));
+    framework::control(hwnd, instance, &static_class, "Math &braille:", 0, x, y+456, 110, 18, 5346);
+    let math_braille = framework::control(hwnd, instance, &combobox_class, "", combo_style, x+115, y+454, 220, 200, PREF_ID_MATH_BRAILLE);
+    populate_combo(math_braille, &MATH_BRAILLE.map(|m| m.1));
+
     // ── Effect Presets page ──
     super::effect_presets_page::create(hwnd, instance, x);
 
@@ -876,6 +897,13 @@ fn load_all_settings(hwnd: HWND) {
     set_check(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH, db.get_setting_bool("prefs.speech_highlight_paragraph", false));
     set_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR, &db.get_setting("prefs.speech_highlight_paragraph_colour").unwrap_or_else(|| "#E8F4FF".to_string()));
     set_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION, db.get_setting_bool("prefs.speech_track_insertion", true));
+    let math_index = |key: &str, options: &[(&str, &str)]| {
+        let saved = db.get_setting(key).unwrap_or_default();
+        options.iter().position(|(v, _)| *v == saved).unwrap_or(if options.len() == 3 && key.ends_with("verbosity") { 1 } else { 0 })
+    };
+    set_combo_sel(hwnd, PREF_ID_MATH_STYLE, math_index("prefs.math_speech_style", &MATH_STYLES));
+    set_combo_sel(hwnd, PREF_ID_MATH_VERBOSITY, math_index("prefs.math_verbosity", &MATH_VERBOSITY));
+    set_combo_sel(hwnd, PREF_ID_MATH_BRAILLE, math_index("prefs.math_braille_code", &MATH_BRAILLE));
     // Keyboard - real gap fixed: this combo was created but never
     // populated/selected/saved, a permanently-empty dropdown sitting right
     // above a label pointing at the real picker in Tools > Keyboard
@@ -1013,6 +1041,15 @@ fn save_all_settings(hwnd: HWND) {
     let _ = db.set_setting_bool("prefs.speech_highlight_paragraph", get_check(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH));
     let _ = db.set_setting("prefs.speech_highlight_paragraph_colour", get_text(hwnd, PREF_ID_SPEECH_HL_PARAGRAPH_COLOUR).trim());
     let _ = db.set_setting_bool("prefs.speech_track_insertion", get_check(hwnd, PREF_ID_SPEECH_TRACK_INSERTION));
+    if let Some((v, _)) = MATH_STYLES.get(get_combo_sel(hwnd, PREF_ID_MATH_STYLE)) {
+        let _ = db.set_setting("prefs.math_speech_style", v);
+    }
+    if let Some((v, _)) = MATH_VERBOSITY.get(get_combo_sel(hwnd, PREF_ID_MATH_VERBOSITY)) {
+        let _ = db.set_setting("prefs.math_verbosity", v);
+    }
+    if let Some((v, _)) = MATH_BRAILLE.get(get_combo_sel(hwnd, PREF_ID_MATH_BRAILLE)) {
+        let _ = db.set_setting("prefs.math_braille_code", v);
+    }
     // Keyboard
     if let Ok(profiles) = db.get_keyboard_profiles() {
         let idx = get_combo_sel(hwnd, PREF_ID_KB_PROFILE);

@@ -39,6 +39,7 @@ pub mod header_footer;
 pub mod heading_lint;
 pub mod help;
 pub mod hyperlink;
+pub mod equation;
 pub mod insert_object;
 pub mod key_capture;
 pub mod language;

@@ -73,6 +73,11 @@ pub struct Run {
     /// Direct character formatting below overrides the style's properties.
     pub char_style: Option<String>,
 
+    /// An equation, as MathML (`<math>...</math>`). `text` is then its
+    /// readable one-line form (`math::mathml_to_linear`), which the editor
+    /// shows; speech (MathCAT) and export use the MathML.
+    pub math: Option<String>,
+
     // Character formatting.
     pub bold: bool,
     pub italic: bool,

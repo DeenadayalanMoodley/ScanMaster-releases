@@ -195,6 +195,9 @@ impl EditorBackend for QtEditorRef {
     fn set_char_style(&self, name: Option<&str>) { self.0.set_char_style(name) }
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { self.0.char_style_at(position) }
+    fn math_ranges(&self) -> Vec<(i32, i32)> { self.0.math_ranges() }
+    fn math_at(&self, position: i32) -> Option<String> { self.0.math_at(position) }
+    fn insert_math(&self, mathml: &str, text: &str) { self.0.insert_math(mathml, text) }
     fn copy(&self) { self.0.copy() }
     fn paste(&self) { self.0.paste() }
     fn select_all(&self) { self.0.select_all() }
@@ -415,12 +418,23 @@ pub(crate) fn build_html_chunks<'a>(
                     (sup, "sup"),
                     (run.subscript && !sup, "sub"),
                 ];
-                // A character style travels as an anchor name, which Qt's
-                // HTML reader keeps; the editor turns it into the style.
+                // A character style, or an equation's MathML, travels as an
+                // anchor name, which Qt's HTML reader keeps; the editor turns
+                // it into the style or the equation.
+                let math = run.math.as_deref().filter(|m| !m.is_empty());
                 let char_style = run.char_style.as_deref().filter(|s| !s.is_empty());
-                if let Some(cs) = char_style {
-                    out.push_str("<a name=\"smqhcs:");
-                    for b in cs.bytes() {
+                let anchor = match (math, char_style) {
+                    (Some(m), _) => Some(("smqhmath:", m)),
+                    (None, Some(cs)) => Some(("smqhcs:", cs)),
+                    _ => None,
+                };
+                // Its length too: Qt gives the anchor's names to its first
+                // character only, so the editor needs to know how far it goes.
+                if let Some((prefix, value)) = anchor {
+                    out.push_str("<a name=\"");
+                    out.push_str(prefix);
+                    out.push_str(&format!("{}:", cleaned.encode_utf16().count()));
+                    for b in value.bytes() {
                         if b.is_ascii_alphanumeric() { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
                     }
                     out.push_str("\">");
@@ -432,7 +446,7 @@ pub(crate) fn build_html_chunks<'a>(
                 for (on, t) in tags.iter().rev() {
                     if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
                 }
-                if char_style.is_some() {
+                if anchor.is_some() {
                     out.push_str("</a>");
                 }
             }
@@ -1295,6 +1309,16 @@ pub trait EditorBackend {
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
     /// The character style at `position`.
     fn char_style_at(&self, _position: i32) -> Option<String> { None }
+    /// Every equation (text carrying MathML): (start, end). Only the Qt
+    /// editor keeps equations.
+    fn math_ranges(&self) -> Vec<(i32, i32)> { Vec::new() }
+    /// The MathML of the equation at `position`.
+    fn math_at(&self, _position: i32) -> Option<String> { None }
+    /// Replaces the selection with an equation: `text` (its readable form)
+    /// carrying `mathml`. Without equation support, just the text.
+    fn insert_math(&self, _mathml: &str, text: &str) {
+        self.insert_at_caret(text);
+    }
     fn copy(&self);
     fn paste(&self);
     fn select_all(&self);
@@ -1541,6 +1565,9 @@ impl EditorBackend for QtEditor {
     fn set_char_style(&self, name: Option<&str>) { self.inner.set_char_style(name); }
     fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.char_style_ranges() }
     fn char_style_at(&self, position: i32) -> Option<String> { Some(self.inner.char_style_at(position)).filter(|s| !s.is_empty()) }
+    fn math_ranges(&self) -> Vec<(i32, i32)> { self.inner.math_ranges() }
+    fn math_at(&self, position: i32) -> Option<String> { Some(self.inner.math_at(position)).filter(|s| !s.is_empty()) }
+    fn insert_math(&self, mathml: &str, text: &str) { self.inner.insert_math(mathml, text); }
     fn copy(&self) { self.inner.copy(); }
     fn paste(&self) { self.inner.paste(); }
     fn select_all(&self) { self.inner.select_all(); }

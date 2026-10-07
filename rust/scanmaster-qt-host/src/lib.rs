@@ -82,6 +82,7 @@ pub struct LoadImage<'a> {
 }
 type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
 type FnGetAtStr = unsafe extern "system" fn(*mut SmqhEditor, i32, *mut u16, i32) -> i32;
+type FnSet2Str = unsafe extern "system" fn(*mut SmqhEditor, *const u16, *const u16) -> c_int;
 type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
 type FnSetMarks = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, i32);
@@ -227,6 +228,9 @@ struct RawFns {
     set_char_style: FnSetStr,
     get_char_style_ranges: FnGetPlain,
     get_char_style_at: FnGetAtStr,
+    get_math_ranges: FnGetPlain,
+    get_math_at: FnGetAtStr,
+    insert_math: FnSet2Str,
     copy: FnVoidOp,
     paste: FnVoidOp,
     select_all: FnVoidOp,
@@ -372,6 +376,9 @@ impl QtHost {
         let set_char_style = sym!(FnSetStr, "smqh_editor_set_char_style");
         let get_char_style_ranges = sym!(FnGetPlain, "smqh_editor_get_char_style_ranges");
         let get_char_style_at = sym!(FnGetAtStr, "smqh_editor_get_char_style_at");
+        let get_math_ranges = sym!(FnGetPlain, "smqh_editor_get_math_ranges");
+        let get_math_at = sym!(FnGetAtStr, "smqh_editor_get_math_at");
+        let insert_math = sym!(FnSet2Str, "smqh_editor_insert_math");
         let copy = sym!(FnVoidOp, "smqh_editor_copy");
         let paste = sym!(FnVoidOp, "smqh_editor_paste");
         let select_all = sym!(FnVoidOp, "smqh_editor_select_all");
@@ -433,7 +440,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, get_math_ranges, get_math_at, insert_math, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1059,6 +1066,47 @@ impl Editor {
         let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
         String::from_utf16_lossy(&buf[..written.min(buf.len())])
     }
+    /// Every equation (text carrying MathML): (start, end) in UTF-16 positions.
+    pub fn math_ranges(&self) -> Vec<(i32, i32)> {
+        let f = self.host.fns.get_math_ranges;
+        let needed = unsafe { f(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+            .lines()
+            .filter_map(|line| {
+                let (s, e) = line.split_once('\t')?;
+                Some((s.parse().ok()?, e.parse().ok()?))
+            })
+            .collect()
+    }
+
+    /// The MathML of the equation the character at `position` is in (empty
+    /// if none).
+    pub fn math_at(&self, position: i32) -> String {
+        let f = self.host.fns.get_math_at;
+        let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
+
+    /// Replaces the selection with an equation: `text`, its readable form,
+    /// carrying `mathml`.
+    pub fn insert_math(&self, mathml: &str, text: &str) {
+        let mut m: Vec<u16> = mathml.encode_utf16().collect();
+        m.push(0);
+        let mut t: Vec<u16> = text.encode_utf16().collect();
+        t.push(0);
+        unsafe { (self.host.fns.insert_math)(self.raw, m.as_ptr(), t.as_ptr()); }
+    }
+
     pub fn copy(&self)       { unsafe { (self.host.fns.copy)(self.raw); } }
     pub fn paste(&self)      { unsafe { (self.host.fns.paste)(self.raw); } }
     pub fn select_all(&self) { unsafe { (self.host.fns.select_all)(self.raw); } }

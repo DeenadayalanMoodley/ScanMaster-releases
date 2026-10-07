@@ -392,6 +392,25 @@ SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* edit
     return copyOut(reinterpret_cast<SmqhEditor*>(editor)->charStyleRanges(), buffer, capacity);
 }
 
+SMQH_API int32_t SMQH_CALL smqh_editor_get_math_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->mathRanges(), buffer, capacity);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->mathAt(position), buffer, capacity);
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16)
+{
+    if (!editor || !mathml_utf16 || !text_utf16) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->insertMath(QString::fromWCharArray(mathml_utf16), QString::fromWCharArray(text_utf16));
+    return SMQH_OK;
+}
+
 SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
 {
     if (!editor) return 0;

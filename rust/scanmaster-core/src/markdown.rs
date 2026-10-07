@@ -10,7 +10,7 @@
 //! `crate::html::import_html`.
 
 use crate::{Block, BlockType, Document, Run};
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, Event, Options, Parser};
 
 pub fn export_markdown(doc: &Document) -> String {
     let mut out = String::new();
@@ -146,6 +146,13 @@ fn escape_leading_syntax(text: &str) -> std::borrow::Cow<'_, str> {
 
 fn append_inline(out: &mut String, runs: &[Run]) {
     for r in runs {
+        // An equation made from LaTeX goes back as LaTeX ($...$ or $$...$$);
+        // others as their readable text.
+        if let Some(latex) = r.math.as_deref().and_then(crate::math::latex_of) {
+            let fence = if r.math.as_deref().is_some_and(crate::math::is_display) { "$$" } else { "$" };
+            out.push_str(&format!("{fence}{latex}{fence}"));
+            continue;
+        }
         let mut t = r
             .text
             .replace('\\', "\\\\")
@@ -226,17 +233,63 @@ pub fn import_markdown(md: &str, title: &str) -> Document {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_MATH);
 
-    let parser = Parser::new_ext(md, options);
+    // Equations ($...$, $$...$$; OCR services and AI models write them in
+    // LaTeX) become MathML, which the HTML importer keeps as equations. One
+    // that can't be converted stays as its LaTeX text.
+    let md = latex_delimiters_to_dollars(md);
+    let parser = Parser::new_ext(&md, options).map(|event| match event {
+        Event::InlineMath(latex) | Event::DisplayMath(latex) if latex.trim().is_empty() => Event::Text(latex),
+        Event::InlineMath(latex) => match crate::math::latex_to_mathml(&latex, false) {
+            Ok(mathml) => Event::InlineHtml(mathml.into()),
+            Err(_) => Event::Text(format!("${latex}$").into()),
+        },
+        Event::DisplayMath(latex) => match crate::math::latex_to_mathml(&latex, true) {
+            Ok(mathml) => Event::InlineHtml(mathml.into()),
+            Err(_) => Event::Text(format!("$${latex}$$").into()),
+        },
+        other => other,
+    });
     let mut html_out = String::new();
     html::push_html(&mut html_out, parser);
 
     crate::html::import_html(&html_out, title)
 }
 
+/// `\(...\)` and `\[...\]` (Mathpix's math delimiters) as `$...$` and
+/// `$$...$$`, which the Markdown reader knows. Markdown would otherwise
+/// read `\(` as an escaped bracket and lose the equation.
+fn latex_delimiters_to_dollars(md: &str) -> String {
+    static DISPLAY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)\\\[(.+?)\\\]").expect("valid regex"));
+    static INLINE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\\\((.+?)\\\)").expect("valid regex"));
+    if !md.contains("\\(") && !md.contains("\\[") {
+        return md.to_string();
+    }
+    let md = DISPLAY.replace_all(md, |c: &regex::Captures| format!("$${}$$", c[1].trim()));
+    INLINE.replace_all(&md, |c: &regex::Captures| format!("${}$", c[1].trim())).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equations_become_mathml() {
+        let doc = import_markdown("Einstein: $E = mc^2$ and\n\n$$\\int_0^1 x\\,dx = \\frac{1}{2}$$\n\nMathpix: \\(a^2+b^2\\) and \\[\\sqrt{2}\\]. Price $5 and $10.", "t");
+        let runs: Vec<&Run> = doc.pages[0].blocks.iter().flat_map(|b| b.runs.iter()).collect();
+        let maths: Vec<&str> = runs.iter().filter(|r| r.math.is_some()).map(|r| r.text.as_str()).collect();
+        assert_eq!(maths.len(), 4, "{maths:?}");
+        assert_eq!(maths[0], "E = mc²");
+        assert!(crate::math::is_display(runs.iter().find(|r| r.text.contains('∫')).unwrap().math.as_deref().unwrap()));
+        let all: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(all.contains("Price $5 and $10."), "{all}");
+        // And back out as LaTeX.
+        let md = export_markdown(&doc);
+        assert!(md.contains("$E = mc^2$") && md.contains(r"$$\int_0^1"), "{md}");
+    }
     use crate::{Document, Page};
 
     #[test]

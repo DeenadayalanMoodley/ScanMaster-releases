@@ -459,6 +459,7 @@ fn write_block<W: std::io::Write>(writer: &mut Writer<W>, b: &Block) -> std::io:
 fn write_run<W: std::io::Write>(writer: &mut Writer<W>, r: &Run) -> std::io::Result<()> {
     let mut attrs: Vec<(String, String)> = Vec::new();
     push_str_opt(&mut attrs, "char-style", &r.char_style);
+    push_str_opt(&mut attrs, "math", &r.math);
     push_str_opt(&mut attrs, "note-ref", &r.note_ref);
     if r.bold {
         attrs.push(("bold".to_string(), "true".to_string()));
@@ -735,6 +736,7 @@ fn parse_run(e: &XmlNode) -> Run {
     Run {
         text: e.text.clone(),
         char_style: e.attr("char-style").map(str::to_string),
+        math: e.attr("math").filter(|m| !m.is_empty()).map(str::to_string),
         note_ref: e.attr("note-ref").map(str::to_string),
         bold: attr_bool(e, "bold"),
         italic: attr_bool(e, "italic"),

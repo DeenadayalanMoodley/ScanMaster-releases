@@ -439,6 +439,7 @@ fn split_into_pause_chunks(text: &str) -> Vec<(i32, i32, bool)> {
 /// to the text passed to `speak_styled_with_tracking`, matching the C#
 /// convention exactly (both computed the same way, from
 /// `RichEditBridge::get_paragraph_style_ranges`/`GetParagraphStyleRanges`).
+#[derive(Clone, Default)]
 pub(crate) struct StyledTextBlock {
     pub rel_start: i32,
     pub rel_end: i32,
@@ -451,6 +452,9 @@ pub(crate) struct StyledTextBlock {
     pub pause_after_ms: i32,
     /// The style's own voice effects (no-op = the profile's).
     pub effects: scanmaster_core::audio_effects::VoiceEffectSettings,
+    /// An equation's MathML: the stretch is read as MathCAT speaks it, not
+    /// as its characters.
+    pub math: Option<String>,
 }
 
 /// Real port of C#'s `MainWindow.BuildStyledBlocksNative`: walks the
@@ -512,6 +516,7 @@ pub(crate) fn build_styled_blocks(
             pause_before_ms: elem.pause_before_ms,
             pause_after_ms: elem.pause_after_ms,
             effects: elem.effects,
+            math: None,
         });
     }
     // Character (inline) styles - each speaker in a dialogue - inside
@@ -531,9 +536,40 @@ pub(crate) fn build_styled_blocks(
             pause_before_ms: elem.pause_before_ms,
             pause_after_ms: elem.pause_after_ms,
             effects: elem.effects,
+            math: None,
         });
     }
     overlay_styled_blocks(blocks, inline)
+}
+
+/// The equations in the text being read (from `start_from`) laid over
+/// `blocks`: each read as MathCAT speaks it, in the voice, rate and effects
+/// of the style it sits in.
+pub(crate) fn with_math_blocks(editor: &dyn EditorBackend, start_from: i32, blocks: Vec<StyledTextBlock>) -> Vec<StyledTextBlock> {
+    let mut math = Vec::new();
+    for (start, end) in editor.math_ranges() {
+        if end <= start_from {
+            continue;
+        }
+        let Some(mathml) = editor.math_at(start.max(start_from)) else { continue };
+        let (rel_start, rel_end) = (start.max(start_from) - start_from, end - start_from);
+        let around = blocks.iter().find(|b| b.rel_start <= rel_start && b.rel_end >= rel_end);
+        math.push(StyledTextBlock {
+            rel_start,
+            rel_end,
+            voice_id: around.and_then(|b| b.voice_id.clone()),
+            rate: around.and_then(|b| b.rate),
+            effects: around.map(|b| b.effects).unwrap_or_default(),
+            math: Some(mathml),
+            ..Default::default()
+        });
+    }
+    if math.is_empty() {
+        return blocks;
+    }
+    let mut blocks = blocks;
+    blocks.sort_by_key(|b| b.rel_start);
+    overlay_styled_blocks(blocks, math)
 }
 
 /// `inline` styled stretches laid over `paragraphs` (both sorted, neither
@@ -568,6 +604,7 @@ pub(crate) fn overlay_styled_blocks(paragraphs: Vec<StyledTextBlock>, mut inline
                 pause_before_ms: if k == 0 && s == p.rel_start { p.pause_before_ms } else { 0 },
                 pause_after_ms: if k + 1 == n && e == p.rel_end { p.pause_after_ms } else { 0 },
                 effects: p.effects,
+                math: None,
             });
         }
     }
@@ -644,6 +681,12 @@ fn plan_pieces(
     let mut chunks: Vec<(i32, i32)> = Vec::new();
     let mut chunk_styles: Vec<Option<usize>> = Vec::new();
     for (start, end, style) in segments {
+        // An equation is spoken whole.
+        if style.is_some_and(|bi| blocks[bi].math.is_some()) {
+            chunks.push((start, end));
+            chunk_styles.push(style);
+            continue;
+        }
         let piece = utf16_slice(text, start, end);
         for (s, e) in synthesis_chunks(&piece, granularity) {
             chunks.push((start + s, start + e));
@@ -681,6 +724,7 @@ pub(crate) fn test_voice(engine: &str, voice_id: &str, text: &str, effects: scan
         pause_before_ms: 0,
         pause_after_ms: 0,
         effects: Default::default(),
+        math: None,
     };
     let text = text.to_string();
     std::thread::spawn(move || speak_multi_engine_with_tracking(engine, text, 0, 0, cancel, output, rate, vec![block]));
@@ -920,12 +964,19 @@ fn render_chunks(
         let rate = style.and_then(|b| b.rate).unwrap_or_else(|| SPEECH_RATE.get());
         let chunk_voice = style.and_then(|b| b.voice_id.clone()).or_else(|| voice_id.clone());
         let piece = utf16_slice(text, start, end);
-        let tags_before = std::mem::take(&mut open_tags);
-        open_tags = scanmaster_core::sapi_xml::open_tags_after(&piece, &tags_before);
+        // An equation: what MathCAT says for it. Its words can't be followed
+        // in the text, so the caret stays at its start.
+        let equation = style.and_then(|b| b.math.as_deref()).map(|m| crate::math_speech::speak_or(m, &piece));
+        let is_equation = equation.is_some();
+        let piece = equation.unwrap_or(piece);
+        let tags_before = if is_equation { Vec::new() } else { std::mem::take(&mut open_tags) };
+        if !is_equation {
+            open_tags = scanmaster_core::sapi_xml::open_tags_after(&piece, &tags_before);
+        }
         // Speech tags (Speech > Insert SAPI Tag) are obeyed, never read out:
         // SAPI voices are given the piece as SAPI XML, other engines the text
         // without the tags, with `<silence>` as a pause.
-        let tagged = !tags_before.is_empty() || scanmaster_core::sapi_xml::has_tags(&piece);
+        let tagged = !is_equation && (!tags_before.is_empty() || scanmaster_core::sapi_xml::has_tags(&piece));
         let parts = if tagged { scanmaster_core::sapi_xml::plain_parts(&piece) } else { vec![(piece.clone(), 0)] };
         // A silence at either end of the piece would be trimmed with the
         // voice's own; it goes back on after trimming.
@@ -1036,6 +1087,7 @@ fn render_chunks(
                 break;
             }
         };
+        let words = if is_equation { Vec::new() } else { words };
         let (mut pcm, mut words) = trim_silence(pcm, sample_rate, words);
         if lead_ms > 0 {
             let lead = (sample_rate as usize * lead_ms as usize) / 1000;
@@ -2802,6 +2854,7 @@ mod plan_pieces_tests {
             pause_before_ms: 400,
             pause_after_ms: 700,
             effects: Default::default(),
+            math: None,
         }];
         let (chunks, styles, pauses) = plan_pieces(text, &blocks, "sentence", 100, 300);
         let pieces: Vec<String> = chunks.iter().map(|&(s, e)| String::from_utf16_lossy(&units[s as usize..e as usize]).trim().to_string()).collect();
@@ -2822,7 +2875,7 @@ mod overlay_tests {
     use super::*;
 
     fn block(s: i32, e: i32, voice: &str, before: i32, after: i32) -> StyledTextBlock {
-        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default() }
+        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default(), math: None }
     }
 
     /// Two speakers inside a narrated paragraph: the paragraph is cut around

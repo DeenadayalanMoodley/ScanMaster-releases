@@ -31,6 +31,7 @@ mod ai_upload;
 mod ai_describe;
 mod ai_tasks;
 mod char_styles;
+mod math_speech;
 mod image_processing;
 mod page_viewer;
 mod effect_presets;
@@ -267,6 +268,7 @@ const ID_INSERT_BOOKMARK_NEXT: usize = 1313;
 const ID_INSERT_BOOKMARK_PREV: usize = 1314;
 const ID_INSERT_BOOKMARK_MANAGE: usize = 1315;
 const ID_INSERT_FILE: usize = 1316;
+const ID_INSERT_EXPLORE_EQUATION: usize = 1317;
 
 // Format menu. Bold/Italic/Underline/Superscript/Subscript/Strikethrough are
 // REAL toggles (read current formatting via `get_selection_formatting`/
@@ -2171,7 +2173,8 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_HYPERLINK, "&Hyperlink…\tCtrl+K");
         append_str(insert_menu, ID_INSERT_SYMBOL, "&Symbol…");
-        append_str(insert_menu, ID_INSERT_EQUATION, "&Equation");
+        append_str(insert_menu, ID_INSERT_EQUATION, "&Equation…");
+        append_str(insert_menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
         append_str(insert_menu, ID_INSERT_OBJECT, "Insert &Object");
         append_sep(insert_menu);
         append_str(insert_menu, ID_INSERT_FOOTNOTE, "&Footnote");
@@ -2488,7 +2491,7 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("insert.prev_bookmark", ID_INSERT_BOOKMARK_PREV),
     ("insert.manage_bookmarks", ID_INSERT_BOOKMARK_MANAGE),
     ("insert.hyperlink", ID_INSERT_HYPERLINK), ("insert.symbol", ID_INSERT_SYMBOL),
-    ("insert.equation", ID_INSERT_EQUATION), ("insert.object", ID_INSERT_OBJECT),
+    ("insert.equation", ID_INSERT_EQUATION), ("insert.explore_equation", ID_INSERT_EXPLORE_EQUATION), ("insert.object", ID_INSERT_OBJECT),
     ("insert.footnote", ID_INSERT_FOOTNOTE), ("insert.endnote", ID_INSERT_ENDNOTE),
     ("insert.header_footer", ID_INSERT_HEADER_FOOTER), ("insert.toc", ID_INSERT_TOC),
 
@@ -2695,11 +2698,11 @@ fn show_editor_context_menu(hwnd: HWND) {
         DestroyMenu, EnableMenuItem, PostMessageW, TrackPopupMenu, MF_BYCOMMAND, MF_GRAYED, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND,
     };
     let Some((x, y)) = with_active_editor(|e| e.context_menu_point()).flatten() else { return };
-    let (has_image, has_selection) = with_active_editor(|e| {
+    let (has_image, has_selection, on_equation) = with_active_editor(|e| {
         let s = e.selection();
-        (e.image_at(s.start).is_some(), s.end > s.start)
+        (e.image_at(s.start).is_some(), s.end > s.start, e.math_at(s.start).is_some())
     })
-    .unwrap_or((false, false));
+    .unwrap_or((false, false, false));
     unsafe {
         let menu = CreatePopupMenu_checked();
         append_str(menu, ID_EDIT_UNDO, "&Undo");
@@ -2713,6 +2716,11 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_sep(menu);
         append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
         append_sep(menu);
+        if on_equation {
+            append_str(menu, ID_INSERT_EQUATION, "Edit E&quation…");
+            append_str(menu, ID_INSERT_EXPLORE_EQUATION, "E&xplore Equation");
+            append_sep(menu);
+        }
         append_str(menu, ID_FORMAT_DESCRIBE_IMAGE, "Describe &Image with AI…");
         append_str(menu, ID_FORMAT_DESCRIBE_ALL_IMAGES, "Describe All I&mages with AI…");
         append_sep(menu);
@@ -3065,6 +3073,7 @@ fn run_app(
                 || dialogs::clips::route_clips_is_dialog_message(&msg)
                 || dialogs::keyboard_manager::route_keyboard_manager_is_dialog_message(&msg)
                 || dialogs::hyperlink::route_hyperlink_is_dialog_message(&msg)
+                || dialogs::equation::route_equation_is_dialog_message(&msg)
                 || dialogs::symbol::route_symbol_is_dialog_message(&msg)
                 || dialogs::goto_line::route_goto_line_is_dialog_message(&msg)
                 || dialogs::tabs::route_tabs_is_dialog_message(&msg)
@@ -3140,6 +3149,19 @@ extern "system" fn qt_browse_key_filter(
     modifiers: i32,
     _user: *mut std::ffi::c_void,
 ) -> i32 {
+    // Exploring an equation: keys move through it (MathCAT's navigation)
+    // until Escape; nothing is typed. Alt and Windows-key chords still work.
+    if MATH_EXPLORE.with(std::cell::Cell::get) && modifiers & (4 | 8) == 0 {
+        if !matches!(vk, 0x10 | 0x11 | 0x12 | 0x14 | 0x5B | 0x5C) {
+            if let Some(main_hwnd) = MAIN_HWND.with(|c| *c.borrow()) {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+                    let _ = PostMessageW(Some(main_hwnd), WM_APP_MATH_KEY, WPARAM(vk as usize), LPARAM(modifiers as isize));
+                }
+            }
+        }
+        return 1;
+    }
     // A shortcut key Qt's own event processing took from the queue never
     // met `TranslateAcceleratorW`, so the shortcut would silently do
     // nothing (at random, depending on which loop got the key): run it
@@ -5671,6 +5693,63 @@ const WM_APP_BROWSE_KEY: u32 = 0x8090;
 const WM_APP_AUTOCORRECT: u32 = 0x8091;
 /// Qt editor: Shift+Tab - outdent.
 const WM_APP_SHIFT_TAB: u32 = 0x8092;
+/// A key pressed while exploring an equation: wParam = virtual key, lParam
+/// = the key filter's modifiers (1 Shift, 2 Ctrl).
+const WM_APP_MATH_KEY: u32 = 0x8093;
+thread_local! {
+    /// Exploring an equation (Insert > Explore Equation): keys go to MathCAT.
+    static MATH_EXPLORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Braille of the part of the equation being explored, for the status bar.
+    static MATH_EXPLORE_BRAILLE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Insert > Explore Equation: with the cursor on an equation, the arrow keys
+/// move through it - Left/Right to the previous/next part, Down into a part
+/// (a fraction's numerator, say), Up back out, Home/End, Space to read the
+/// current part, Enter (or Escape) to stop - with MathCAT saying each part,
+/// as NVDA's MathCAT add-on does; its braille is on the status bar.
+fn start_equation_explore() {
+    let mathml = with_active_editor(|e| e.math_at(e.selection().start)).flatten();
+    let Some(mathml) = mathml else {
+        announce_for_screen_reader("The cursor is not on an equation.".into());
+        return;
+    };
+    match math_speech::explore_start(&mathml) {
+        Ok((spoken, braille)) => {
+            MATH_EXPLORE.with(|c| c.set(true));
+            MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
+            update_status_bar();
+            announce_for_screen_reader(format!("Exploring equation. {spoken}. Arrow keys move through it, Escape stops."));
+        }
+        Err(e) => announce_for_screen_reader(format!("The equation can't be explored: {e}")),
+    }
+}
+
+fn end_equation_explore() {
+    MATH_EXPLORE.with(|c| c.set(false));
+    MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = None);
+    update_status_bar();
+    announce_for_screen_reader("Done exploring the equation.".into());
+}
+
+/// A key while exploring an equation (see `start_equation_explore`).
+fn equation_explore_key(vk: u16, modifiers: i32) {
+    // Escape, Enter and Tab stop exploring.
+    if matches!(vk, 0x1B | 0x0D | 0x09) {
+        end_equation_explore();
+        return;
+    }
+    match math_speech::explore_key(vk, modifiers & 1 != 0, modifiers & 2 != 0, false) {
+        Ok((spoken, braille)) => {
+            MATH_EXPLORE_BRAILLE.with(|c| *c.borrow_mut() = Some(braille));
+            update_status_bar();
+            if !spoken.trim().is_empty() {
+                announce_for_screen_reader(spoken);
+            }
+        }
+        Err(e) => announce_for_screen_reader(e),
+    }
+}
 thread_local! {
     static PENDING_TAB_NOTIFICATION: RefCell<Option<(isize, String)>> = const { RefCell::new(None) };
 }
@@ -6476,6 +6555,8 @@ fn start_tracked_speech(editor: &dyn crate::editor_backend::EditorBackend, text:
     } else {
         blocks
     };
+    // Equations are read as MathCAT speaks them.
+    let blocks = speech_manager::with_math_blocks(editor, base_offset, blocks);
     speech_manager::mark_read_step("element styles checked");
 
     // Every engine, styled or not, is rendered ahead and played back to back
@@ -6617,6 +6698,11 @@ fn update_status_bar_inner() {
     let text = match page_part {
         Some(page) => format!("{page}   {speech_part}"),
         None => speech_part,
+    };
+    // Exploring an equation: its braille first (NVDA+End reads it).
+    let text = match MATH_EXPLORE_BRAILLE.with(|c| c.borrow().clone()) {
+        Some(braille) => format!("Equation braille: {braille}   {text}"),
+        None => text,
     };
     let wide = to_wide(&text);
     unsafe {
@@ -7107,7 +7193,7 @@ fn show_save_audio_dialog(hwnd: HWND, ext: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Show a simple MessageBox.
-fn show_message_box(hwnd: HWND, text: &str, title: &str) -> windows::core::Result<()> {
+pub(crate) fn show_message_box(hwnd: HWND, text: &str, title: &str) -> windows::core::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let text_w = to_wide(text);
     let title_w = to_wide(title);
@@ -7594,6 +7680,13 @@ fn do_print(hwnd: HWND) {
 
 // ── Insert features ──
 
+/// Insert > Equation: typed as LaTeX, kept as MathML, read by MathCAT; on an
+/// equation, edits it (see `dialogs::equation`). Used to type the LaTeX in
+/// as plain text in Cambria Math.
+fn do_insert_equation(hwnd: HWND) {
+    dialogs::equation::show_equation_dialog(hwnd);
+}
+
 /// Real port of C#'s `MainWindow.ShowInsertObject` - real gap fixed:
 /// `Insert > Object` previously just inserted a hardcoded `"[Object]"`
 /// text placeholder with no dialog at all. Image files get genuinely
@@ -7601,36 +7694,6 @@ fn do_print(hwnd: HWND) {
 /// content inserted; the 4 special elements mirror C#'s own `switch`
 /// exactly, including the documented "hr" approximation (a plain-text
 /// Unicode box-drawing rule, not a real bordered paragraph).
-/// Real gap fixed here: this used to insert a hardcoded, unprompted
-/// `"[Equation]"` literal with no way for the user to type an actual
-/// expression. Direct port of C#'s `InsertEquation` - not a visual
-/// equation editor (a screen reader can't voice one), just a plain-text/
-/// LaTeX-style expression typed by the user and rendered in Cambria Math
-/// so it's visually distinguishable, exactly like the C# original's own
-/// doc comment describes.
-fn do_insert_equation(hwnd: HWND) {
-    let Some(expr) = show_input_dialog(
-        hwnd,
-        "Enter equation (plain text or LaTeX, e.g. x^2 + y^2 = z^2):",
-        "Insert Equation",
-        "",
-    ) else { return };
-    let expr = expr.trim().to_string();
-    if expr.is_empty() { return; }
-
-    with_active_editor(|editor| {
-        use crate::editor_backend::SelectionRange;
-        let sel = editor.selection();
-        let start = sel.start;
-        editor.insert_at_caret(&expr);
-        let end = start + expr.encode_utf16().count() as i32;
-        editor.set_selection(SelectionRange { start, end });
-        editor.set_font_family("Cambria Math");
-        editor.set_selection(SelectionRange { start: end, end });
-        editor.mark_dirty();
-    });
-}
-
 fn do_insert_object(hwnd: HWND) {
     let Some(choice) = dialogs::insert_object::show_insert_object_dialog(hwnd) else {
         println!("[scanmaster-app] Insert > Object cancelled");
@@ -8373,6 +8436,7 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
 
         // Insert features
         ID_INSERT_EQUATION => do_insert_equation(hwnd),
+        ID_INSERT_EXPLORE_EQUATION => start_equation_explore(),
         ID_INSERT_OBJECT => do_insert_object(hwnd),
         ID_INSERT_ENDNOTE => do_insert_note(hwnd, true),
         ID_INSERT_HEADER_FOOTER => do_insert_header_footer(hwnd),
@@ -9916,6 +9980,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 with_active_editor(autocorrect_after_trigger);
                 LRESULT(0)
             }
+            WM_APP_MATH_KEY => {
+                equation_explore_key(wparam.0 as u16, lparam.0 as i32);
+                LRESULT(0)
+            }
             WM_APP_SHIFT_TAB => {
                 // Same outdent as the RichEdit editor: only a collapsed caret
                 // right after a real tab character.
@@ -10322,6 +10390,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if kind == scanmaster_qt_host::EventKind::SelectionChanged as usize && !SPEECH_READING.with(std::cell::Cell::get) {
                     if let Some(name) = with_active_editor(|editor| char_styles::entered_style(editor)).flatten() {
                         announce_for_screen_reader(name);
+                    }
+                    // Moving onto an equation says it as MathCAT speaks it.
+                    if let Some(spoken) = with_active_editor(|editor| math_speech::entered_equation(editor)).flatten() {
+                        announce_for_screen_reader(spoken);
                     }
                 }
                 // Text changes flip the dirty flag - mirror

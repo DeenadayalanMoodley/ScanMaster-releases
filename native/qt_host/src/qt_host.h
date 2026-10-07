@@ -130,6 +130,9 @@ public:
     void setCharStyle(const QString& name);
     QString charStyleRanges() const;
     QString charStyleAt(int position) const;
+    QString mathRanges() const;
+    QString mathAt(int position) const;
+    void insertMath(const QString& mathml, const QString& text);
     bool canUndo() const;
     bool canRedo() const;
     // Fills each out-param with 1 (on), 0 (off), or -1 (mixed).

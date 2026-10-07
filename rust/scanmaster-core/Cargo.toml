@@ -25,6 +25,7 @@ rustybuzz = "0.20.1"
 image = "0.25.6"
 sha2 = "0.10.9"
 base64 = "0.22"
+math-core = "0.8.2"
 
 [dev-dependencies]
 oar-ocr = { version = "0.6.3", features = ["download-binaries"] }

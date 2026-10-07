@@ -236,6 +236,12 @@ fn append_block(out: &mut String, b: &Block) {
 
 fn append_runs(out: &mut String, runs: &[Run]) {
     for r in runs {
+        // An equation as MathML (EPUB 3 reading systems and screen readers
+        // speak and navigate it).
+        if let Some(m) = r.math.as_deref().filter(|m| m.trim_start().starts_with("<math")) {
+            out.push_str(m);
+            continue;
+        }
         let mut t = esc(&r.text);
         if r.bold {
             t = format!("<strong>{t}</strong>");
@@ -260,6 +266,15 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         }
         out.push_str(&t);
     }
+}
+
+/// Whether any paragraph or table cell on `page` holds an equation.
+fn page_has_math(page: &crate::Page) -> bool {
+    fn block_has(b: &crate::Block) -> bool {
+        b.runs.iter().any(|r| r.math.is_some())
+            || b.table_rows.as_ref().is_some_and(|rows| rows.iter().flatten().flatten().any(block_has))
+    }
+    page.blocks.iter().any(block_has)
 }
 
 fn build_opf(doc: &Document, chapters: &[String]) -> String {
@@ -294,7 +309,9 @@ fn build_opf(doc: &Document, chapters: &[String]) -> String {
     out.push_str("  <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n");
     out.push_str("  <item id=\"css\" href=\"style.css\"  media-type=\"text/css\"/>\n");
     for (i, c) in chapters.iter().enumerate() {
-        out.push_str(&format!("  <item id=\"c{}\" href=\"{c}\" media-type=\"application/xhtml+xml\"/>\n", i + 1));
+        // A chapter with equations must say so (EPUB 3's "mathml" property).
+        let props = if doc.pages.get(i).is_some_and(page_has_math) { " properties=\"mathml\"" } else { "" };
+        out.push_str(&format!("  <item id=\"c{}\" href=\"{c}\" media-type=\"application/xhtml+xml\"{props}/>\n", i + 1));
     }
     out.push_str("</manifest>\n");
     out.push_str("<spine>\n");

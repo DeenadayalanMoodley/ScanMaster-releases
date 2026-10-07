@@ -363,6 +363,14 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_char_style(smqh_editor_t* edito
 SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
 // The character style at `position`; returns the length needed.
 SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
+// Equations: text carrying MathML (loaded from <a name="smqhmath:MATHML">,
+// saved as <span data-math="MATHML">). Every equation as "start\tend\n"
+// lines; the MathML of the equation at `position`; and replacing the
+// selection with an equation (its readable text carrying the MathML). The
+// getters return the length needed.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_math_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+SMQH_API int32_t SMQH_CALL smqh_editor_get_math_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_insert_math(smqh_editor_t* editor, const wchar_t* mathml_utf16, const wchar_t* text_utf16);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor);
 

@@ -216,6 +216,17 @@ SmqhEditor::SmqhEditor(void* parentHwnd, int x, int y, int w, int h)
                      this, &SmqhEditor::onTextChanged);
     QObject::connect(m_edit.data(), &QTextEdit::selectionChanged,
                      this, &SmqhEditor::onSelectionChanged);
+    // Text typed next to (or inside) an equation is not part of it: Qt would
+    // give it the equation's format, MathML and all. Only the format for
+    // typing is changed (with a selection it would change the selection).
+    QObject::connect(m_edit.data(), &QTextEdit::currentCharFormatChanged,
+                     this, [this](const QTextCharFormat& f) {
+        const int mathProperty = QTextFormat::UserProperty + 3; // kMathProperty
+        if (!m_edit || !f.hasProperty(mathProperty) || m_edit->textCursor().hasSelection()) return;
+        QTextCharFormat typing = f;
+        typing.clearProperty(mathProperty);
+        m_edit->setCurrentCharFormat(typing);
+    });
 
     // ScanMaster's own context menu (Describe Image and so on) instead of
     // Qt's: the host is told and shows a native menu.
@@ -389,37 +400,65 @@ constexpr int kLanguageProperty = QTextFormat::UserProperty + 1;
 // spoken by one speaker in a dialogue, for example ("Speaker 2").
 constexpr int kCharStyleProperty = QTextFormat::UserProperty + 2;
 
-// The host marks text in a character style as <a name="smqhcs:NAME">
-// (NAME percent-encoded): Qt's HTML reader keeps anchor names, unlike other
-// attributes. Turns them into the character-style property.
+// Character property holding an equation's MathML; the text it is on is the
+// equation's readable one-line form.
+constexpr int kMathProperty = QTextFormat::UserProperty + 3;
+
+// The host marks text in a character style as <a name="smqhcs:LEN:NAME">,
+// and an equation as <a name="smqhmath:LEN:MATHML"> (LEN its length in
+// UTF-16 units, the rest percent-encoded): Qt's HTML reader keeps anchor
+// names, unlike other attributes - but on the anchor's first character only,
+// so the length says how far it goes (only the first character of a style
+// used to keep it when a document was opened). Turns them into the
+// character-style and equation properties.
 void applyCharStyleAnchors(QTextDocument* doc)
 {
     static const QString prefix = QStringLiteral("smqhcs:");
-    struct Span { int start; int end; QString name; };
+    static const QString mathPrefix = QStringLiteral("smqhmath:");
+    struct Span { int start; int end; QString name; QString math; QTextCharFormat first; int firstLen; };
     QVector<Span> spans;
+    // "LEN:VALUE" -> VALUE, setting `end` from LEN when there is one.
+    auto value = [](const QString& rest, int start, int& end) {
+        const int colon = rest.indexOf(QLatin1Char(':'));
+        bool ok = false;
+        const int len = colon > 0 ? rest.left(colon).toInt(&ok) : 0;
+        if (!ok) return QUrl::fromPercentEncoding(rest.toUtf8());
+        if (len > 0) end = qMax(end, start + len);
+        return QUrl::fromPercentEncoding(rest.mid(colon + 1).toUtf8());
+    };
     for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
         for (auto it = b.begin(); !it.atEnd(); ++it) {
             const QTextFragment f = it.fragment();
             if (!f.isValid()) continue;
             const QTextCharFormat cf = f.charFormat();
             if (!cf.isAnchor()) continue;
+            Span sp{ f.position(), f.position() + f.length(), QString(), QString(), cf, f.length() };
             for (const QString& n : cf.anchorNames()) {
-                if (n.startsWith(prefix)) {
-                    spans.push_back({ f.position(), f.position() + f.length(),
-                                      QUrl::fromPercentEncoding(n.mid(prefix.size()).toUtf8()) });
-                    break;
-                }
+                if (n.startsWith(prefix))
+                    sp.name = value(n.mid(prefix.size()), sp.start, sp.end);
+                else if (n.startsWith(mathPrefix))
+                    sp.math = value(n.mid(mathPrefix.size()), sp.start, sp.end);
             }
+            if (!sp.name.isEmpty() || !sp.math.isEmpty()) spans.push_back(sp);
         }
     }
     for (const Span& sp : spans) {
+        // The anchor itself is taken off its first character (cleared, not
+        // just switched off: a leftover empty property kept that character
+        // a fragment of its own, and the equation was saved in two pieces).
         QTextCursor c(doc);
+        c.setPosition(sp.start);
+        c.setPosition(sp.start + sp.firstLen, QTextCursor::KeepAnchor);
+        QTextCharFormat first = sp.first;
+        first.clearProperty(QTextFormat::IsAnchor);
+        first.clearProperty(QTextFormat::AnchorName);
+        first.clearProperty(QTextFormat::AnchorHref);
+        c.setCharFormat(first);
         c.setPosition(sp.start);
         c.setPosition(sp.end, QTextCursor::KeepAnchor);
         QTextCharFormat f;
-        f.setProperty(kCharStyleProperty, sp.name);
-        f.setAnchor(false);
-        f.setAnchorNames(QStringList());
+        if (!sp.name.isEmpty()) f.setProperty(kCharStyleProperty, sp.name);
+        if (!sp.math.isEmpty()) f.setProperty(kMathProperty, sp.math);
         c.mergeCharFormat(f);
     }
 }
@@ -1643,6 +1682,65 @@ QString SmqhEditor::charStyleRanges() const
     return out;
 }
 
+// "start\tend\n" for every equation (stretch of text carrying MathML).
+QString SmqhEditor::mathRanges() const
+{
+    QString out;
+    if (!m_edit) return out;
+    int runStart = -1, runEnd = -1;
+    QString runMath;
+    auto flush = [&]() {
+        if (!runMath.isEmpty() && runEnd > runStart)
+            out += QStringLiteral("%1\t%2\n").arg(runStart).arg(runEnd);
+        runMath.clear();
+    };
+    for (QTextBlock b = m_edit->document()->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const QString math = f.charFormat().property(kMathProperty).toString();
+            const int fs = f.position(), fe = f.position() + f.length();
+            if (!math.isEmpty() && math == runMath && fs == runEnd) {
+                runEnd = fe;
+            } else {
+                flush();
+                if (!math.isEmpty()) { runMath = math; runStart = fs; runEnd = fe; }
+            }
+        }
+    }
+    flush();
+    return out;
+}
+
+// The MathML of the equation the character at `position` is in (empty if none).
+QString SmqhEditor::mathAt(int position) const
+{
+    if (!m_edit) return QString();
+    QTextDocument* doc = m_edit->document();
+    if (position < 0 || position >= doc->characterCount() - 1) return QString();
+    QTextCursor c(doc);
+    c.setPosition(position + 1);
+    return c.charFormat().property(kMathProperty).toString();
+}
+
+// Replaces the selection with an equation: `text` (its readable form)
+// carrying `mathml`. Text typed straight after it is not part of it.
+void SmqhEditor::insertMath(const QString& mathml, const QString& text)
+{
+    if (!m_edit || text.isEmpty()) return;
+    QTextCursor c = m_edit->textCursor();
+    c.beginEditBlock();
+    QTextCharFormat base = c.charFormat();
+    base.clearProperty(kMathProperty);
+    QTextCharFormat f = base;
+    f.setProperty(kMathProperty, mathml);
+    c.insertText(text, f);
+    c.endEditBlock();
+    c.setCharFormat(base);
+    m_edit->setTextCursor(c);
+    m_edit->setCurrentCharFormat(base);
+}
+
 // The character style of the character at `position` (empty if none).
 QString SmqhEditor::charStyleAt(int position) const
 {
@@ -1766,9 +1864,15 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         };
         static const char* const tags[] = { "b", "i", "u", "s", "sup", "sub" };
         const QString charStyle = cf.property(kCharStyleProperty).toString();
+        const QString math = cf.property(kMathProperty).toString();
         if (!charStyle.isEmpty()) {
             out += QStringLiteral("<span data-char-style=\"");
             appendEscaped(out, charStyle);
+            out += QStringLiteral("\">");
+        }
+        if (!math.isEmpty()) {
+            out += QStringLiteral("<span data-math=\"");
+            appendEscaped(out, math);
             out += QStringLiteral("\">");
         }
         for (int i = 0; i < 6; ++i)
@@ -1776,6 +1880,7 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
         appendEscaped(out, text);
         for (int i = 5; i >= 0; --i)
             if (on[i]) out += QStringLiteral("</%1>").arg(QLatin1String(tags[i]));
+        if (!math.isEmpty()) out += QStringLiteral("</span>");
         if (!charStyle.isEmpty()) out += QStringLiteral("</span>");
     }
 }
