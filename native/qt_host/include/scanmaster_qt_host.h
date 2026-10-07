@@ -355,6 +355,14 @@ SMQH_API void SMQH_CALL smqh_editor_select_all(smqh_editor_t* editor);
 // before it; 2 Ctrl+Delete - to the end of the word; 3 Ctrl+Backspace - to
 // the start of the word. Does nothing in a read-only editor.
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_delete_action(smqh_editor_t* editor, int32_t action);
+// Character (inline) styles. Puts the named style on the selection (null or
+// empty removes it); with no selection, text typed next takes it.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_char_style(smqh_editor_t* editor, const wchar_t* name_utf16_or_null);
+// Every stretch in a character style, as "start\tend\tname\n" lines;
+// returns the length needed (call with capacity 0 to ask).
+SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity);
+// The character style at `position`; returns the length needed.
+SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor);
 

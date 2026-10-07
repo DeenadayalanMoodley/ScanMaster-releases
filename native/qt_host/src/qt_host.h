@@ -127,6 +127,9 @@ public:
     void paste();
     void selectAll();
     void deleteAction(int action);
+    void setCharStyle(const QString& name);
+    QString charStyleRanges() const;
+    QString charStyleAt(int position) const;
     bool canUndo() const;
     bool canRedo() const;
     // Fills each out-param with 1 (on), 0 (off), or -1 (mixed).

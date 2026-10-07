@@ -36,6 +36,8 @@ pub(crate) const ST_ID_SPACE_BEFORE_BOX: i32 = 5020;
 pub(crate) const ST_ID_SPACE_AFTER_BOX: i32 = 5021;
 pub(crate) const ST_ID_PREVIEW: i32 = 5022;
 pub(crate) const ST_ID_APPLY_BTN: i32 = 5031;
+/// Paragraph or Character (inline: a speaker in a dialogue, say).
+pub(crate) const ST_ID_TYPE_COMBO: i32 = 5032;
 pub(crate) const ST_ID_OK_BTN: i32 = 1;
 pub(crate) const ST_ID_CLOSE_BTN: i32 = 2;
 
@@ -132,6 +134,11 @@ fn create_styles_controls(hwnd: HWND, instance: windows::Win32::Foundation::HINS
     let x = 184;
     framework::control(hwnd, instance, &static_class, "Style na&me:", 0, x, 10, 80, 18, 0);
     framework::control(hwnd, instance, &edit_class, "", framework::EDIT_STYLE, x, 30, 200, 22, ST_ID_NAME_BOX);
+    framework::control(hwnd, instance, &static_class, "T&ype:", 0, x + 210, 10, 80, 18, 0);
+    let type_combo = framework::control(hwnd, instance, &combobox_class, "",
+        windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0 | 0x0003 /* CBS_DROPDOWNLIST */,
+        x + 210, 30, 120, 200, ST_ID_TYPE_COMBO);
+    populate_combo(type_combo, &["Paragraph", "Character"]);
 
     framework::control(hwnd, instance, &static_class, "Bas&ed on:", 0, x, 60, 80, 18, 0);
     framework::control(hwnd, instance, &combobox_class, "",
@@ -231,6 +238,11 @@ fn select_style_in_list(hwnd: HWND, name: &str) {
 fn load_style_into_editor(hwnd: HWND, index: usize) {
     let Some(style) = CURRENT_STYLES.with(|c| c.borrow().get(index).cloned()) else { return };
     set_text(hwnd, ST_ID_NAME_BOX, &style.name);
+    let character = crate::char_styles::is_character(&style);
+    select_combo_text(get_dlg(hwnd, ST_ID_TYPE_COMBO), if character { "Character" } else { "Paragraph" });
+    // A built-in style keeps its type.
+    framework::set_enabled(hwnd, ST_ID_TYPE_COMBO, !is_builtin_style_name(&style.name));
+    update_type_enablement(hwnd);
     select_combo_text(get_dlg(hwnd, ST_ID_BASED_ON_COMBO), style.based_on.as_deref().unwrap_or("(none)"));
     framework::set_control_text(get_dlg(hwnd, ST_ID_FONT_COMBO), style.font_face.as_deref().unwrap_or(""));
     set_text(hwnd, ST_ID_SIZE_BOX, &style.font_size.map(|hp| format!("{:.1}", hp as f32 / 2.0)).unwrap_or_default());
@@ -245,6 +257,14 @@ fn load_style_into_editor(hwnd: HWND, index: usize) {
     select_combo_text(get_dlg(hwnd, ST_ID_ALIGN_COMBO), align_label);
     set_text(hwnd, ST_ID_SPACE_BEFORE_BOX, &style.space_before.map(|v| v.to_string()).unwrap_or_default());
     set_text(hwnd, ST_ID_SPACE_AFTER_BOX, &style.space_after.map(|v| v.to_string()).unwrap_or_default());
+}
+
+/// Alignment and spacing belong to paragraphs: off for a character style.
+fn update_type_enablement(hwnd: HWND) {
+    let paragraph = framework::get_control_text(get_dlg(hwnd, ST_ID_TYPE_COMBO)) != "Character";
+    for id in [ST_ID_ALIGN_COMBO, ST_ID_SPACE_BEFORE_BOX, ST_ID_SPACE_AFTER_BOX] {
+        framework::set_enabled(hwnd, id, paragraph);
+    }
 }
 
 fn select_combo_text(combo: HWND, text: &str) {
@@ -289,6 +309,7 @@ unsafe extern "system" fn styles_wndproc(
                 ST_ID_APPLY_BTN => { apply_style(hwnd); }
                 ST_ID_NEW_BTN => do_new_style(hwnd),
                 ST_ID_DELETE_BTN => do_delete_style(hwnd),
+                ST_ID_TYPE_COMBO if code == 1 /* CBN_SELCHANGE */ => update_type_enablement(hwnd),
                 ST_ID_STYLE_LIST if code == 1 /* LBN_SELCHANGE */ => {
                     // Real gap closed here (previously only the Name box
                     // was populated on selection) - load every field.
@@ -325,7 +346,13 @@ fn apply_style(hwnd: HWND) {
     if name.is_empty() { return; }
     let style = read_style_from_editor(hwnd, &name);
 
-    crate::with_active_editor(|editor| editor.apply_style_formatting(&style));
+    // A character style goes on the selected text, a paragraph style on the
+    // paragraph.
+    if crate::char_styles::is_character(&style) {
+        crate::with_active_editor(|editor| crate::char_styles::apply(editor, &style));
+    } else {
+        crate::with_active_editor(|editor| editor.apply_style_formatting(&style));
+    }
 
     if !is_builtin_style_name(&name) {
         if let Some(db) = crate::preferences_db_for_dialogs() {
@@ -359,8 +386,11 @@ fn read_style_from_editor(hwnd: HWND, name: &str) -> scanmaster_core::dom::Style
     let space_before = framework::get_control_text(get_dlg(hwnd, ST_ID_SPACE_BEFORE_BOX)).trim().parse::<i32>().ok();
     let space_after = framework::get_control_text(get_dlg(hwnd, ST_ID_SPACE_AFTER_BOX)).trim().parse::<i32>().ok();
 
+    let character = framework::get_control_text(get_dlg(hwnd, ST_ID_TYPE_COMBO)) == "Character";
+    let (alignment, space_before, space_after) = if character { (None, None, None) } else { (alignment, space_before, space_after) };
     scanmaster_core::dom::Style {
         name: name.to_string(),
+        style_type: if character { "character".to_string() } else { "paragraph".to_string() },
         based_on,
         font_face,
         font_size,
@@ -403,6 +433,9 @@ fn do_new_style(hwnd: HWND) {
     // style rather than showing whatever the last-selected style left
     // behind, then focus the name box so it's immediately editable.
     set_text(hwnd, ST_ID_NAME_BOX, &name);
+    select_combo_text(get_dlg(hwnd, ST_ID_TYPE_COMBO), "Paragraph");
+    framework::set_enabled(hwnd, ST_ID_TYPE_COMBO, true);
+    update_type_enablement(hwnd);
     select_combo_text(get_dlg(hwnd, ST_ID_BASED_ON_COMBO), "(none)");
     framework::set_control_text(get_dlg(hwnd, ST_ID_FONT_COMBO), "");
     set_text(hwnd, ST_ID_SIZE_BOX, "");

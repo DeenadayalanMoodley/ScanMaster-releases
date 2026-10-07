@@ -339,6 +339,9 @@ fn append_runs(out: &mut String, runs: &[Run]) {
         if let Some(colour) = &r.colour {
             t = format!("<span style=\"color:{}\">{t}</span>", esc_attr(colour));
         }
+        if let Some(cs) = r.char_style.as_deref().filter(|s| !s.is_empty()) {
+            t = format!("<span data-char-style=\"{}\">{t}</span>", esc_attr(cs));
+        }
         out.push_str(&t);
     }
 }
@@ -622,7 +625,7 @@ fn make_image_block(el: &HtmlNode) -> Block {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct InlineFmt {
     bold: bool,
     italic: bool,
@@ -630,10 +633,15 @@ struct InlineFmt {
     strike: bool,
     sup: bool,
     sub: bool,
+    /// A character style (`<span data-char-style="Speaker 1">`).
+    char_style: Option<String>,
 }
 
 impl InlineFmt {
-    fn with_tag(mut self, tag: &str) -> Self {
+    fn with_tag(mut self, tag: &str, node: &HtmlNode) -> Self {
+        if let Some(cs) = attr_of(node, "data-char-style").filter(|s| !s.is_empty()) {
+            self.char_style = Some(cs.to_string());
+        }
         match tag {
             "b" | "strong" => self.bold = true,
             "i" | "em" => self.italic = true,
@@ -646,9 +654,10 @@ impl InlineFmt {
         self
     }
 
-    fn run(self, text: &str) -> Run {
+    fn run(&self, text: &str) -> Run {
         Run {
             text: text.to_string(),
+            char_style: self.char_style.clone(),
             bold: self.bold,
             italic: self.italic,
             underline: self.underline,
@@ -683,7 +692,7 @@ fn collect_inline(el: &HtmlNode, fmt: InlineFmt, out: &mut Vec<InlinePiece>) {
                     // glue the words on either side together.
                     "br" => out.push(InlinePiece::Text(fmt.run("\n"))),
                     "img" => out.push(InlinePiece::Image(make_image_block(node))),
-                    _ => collect_inline(node, fmt.with_tag(&tag), out),
+                    _ => collect_inline(node, fmt.clone().with_tag(&tag, node), out),
                 }
             }
         }

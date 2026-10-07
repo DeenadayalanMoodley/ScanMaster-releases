@@ -79,6 +79,12 @@ pub fn all() -> Vec<Style> {
         character_style("Emphasis", None, Some(true), None, None, None),
         character_style("Strong", Some(true), None, None, None, None),
         character_style("Code Char", None, Some(false), None, Some("Courier New"), None),
+        // Speakers in a dialogue: no look of their own, a voice each in
+        // Speech Settings > Document Elements.
+        character_style("Speaker 1", None, None, None, None, None),
+        character_style("Speaker 2", None, None, None, None, None),
+        character_style("Speaker 3", None, None, None, None, None),
+        character_style("Speaker 4", None, None, None, None, None),
     ]
 }
 

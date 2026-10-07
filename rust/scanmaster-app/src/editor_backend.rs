@@ -192,6 +192,9 @@ impl EditorBackend for QtEditorRef {
     fn redo(&self) { self.0.redo() }
     fn cut(&self) { self.0.cut() }
     fn delete_action(&self, action: DeleteAction) { self.0.delete_action(action) }
+    fn set_char_style(&self, name: Option<&str>) { self.0.set_char_style(name) }
+    fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.0.char_style_ranges() }
+    fn char_style_at(&self, position: i32) -> Option<String> { self.0.char_style_at(position) }
     fn copy(&self) { self.0.copy() }
     fn paste(&self) { self.0.paste() }
     fn select_all(&self) { self.0.select_all() }
@@ -412,12 +415,25 @@ pub(crate) fn build_html_chunks<'a>(
                     (sup, "sup"),
                     (run.subscript && !sup, "sub"),
                 ];
+                // A character style travels as an anchor name, which Qt's
+                // HTML reader keeps; the editor turns it into the style.
+                let char_style = run.char_style.as_deref().filter(|s| !s.is_empty());
+                if let Some(cs) = char_style {
+                    out.push_str("<a name=\"smqhcs:");
+                    for b in cs.bytes() {
+                        if b.is_ascii_alphanumeric() { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
+                    }
+                    out.push_str("\">");
+                }
                 for (on, t) in tags.iter() {
                     if *on { out.push('<'); out.push_str(t); out.push('>'); }
                 }
                 esc(&cleaned, out);
                 for (on, t) in tags.iter().rev() {
                     if *on { out.push_str("</"); out.push_str(t); out.push('>'); }
+                }
+                if char_style.is_some() {
+                    out.push_str("</a>");
                 }
             }
             any
@@ -1271,6 +1287,14 @@ pub trait EditorBackend {
             self.replace_range(range, "");
         }
     }
+    /// Character (inline) styles - a speaker in a dialogue, say. Puts the
+    /// style on the selection (`None` removes it). Only the Qt editor has
+    /// them.
+    fn set_char_style(&self, _name: Option<&str>) {}
+    /// Every stretch in a character style: (start, end, name).
+    fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { Vec::new() }
+    /// The character style at `position`.
+    fn char_style_at(&self, _position: i32) -> Option<String> { None }
     fn copy(&self);
     fn paste(&self);
     fn select_all(&self);
@@ -1514,6 +1538,9 @@ impl EditorBackend for QtEditor {
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
     fn delete_action(&self, action: DeleteAction) { self.inner.delete_action(action as i32); }
+    fn set_char_style(&self, name: Option<&str>) { self.inner.set_char_style(name); }
+    fn char_style_ranges(&self) -> Vec<(i32, i32, String)> { self.inner.char_style_ranges() }
+    fn char_style_at(&self, position: i32) -> Option<String> { Some(self.inner.char_style_at(position)).filter(|s| !s.is_empty()) }
     fn copy(&self) { self.inner.copy(); }
     fn paste(&self) { self.inner.paste(); }
     fn select_all(&self) { self.inner.select_all(); }

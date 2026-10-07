@@ -81,6 +81,7 @@ pub struct LoadImage<'a> {
     pub height: i32,
 }
 type FnGetPlain = unsafe extern "system" fn(*mut SmqhEditor, *mut u16, i32) -> i32;
+type FnGetAtStr = unsafe extern "system" fn(*mut SmqhEditor, i32, *mut u16, i32) -> i32;
 type FnAnnounce = unsafe extern "system" fn(*mut SmqhEditor, *const u16, i32);
 type FnSetKeyFilter = unsafe extern "system" fn(*mut SmqhEditor, KeyFilter, *mut c_void);
 type FnSetMarks = unsafe extern "system" fn(*mut SmqhEditor, *const i32, *const i32, i32);
@@ -223,6 +224,9 @@ struct RawFns {
     redo: FnVoidOp,
     cut: FnVoidOp,
     delete_action: FnHeadingLevel,
+    set_char_style: FnSetStr,
+    get_char_style_ranges: FnGetPlain,
+    get_char_style_at: FnGetAtStr,
     copy: FnVoidOp,
     paste: FnVoidOp,
     select_all: FnVoidOp,
@@ -365,6 +369,9 @@ impl QtHost {
         let redo = sym!(FnVoidOp, "smqh_editor_redo");
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
         let delete_action = sym!(FnHeadingLevel, "smqh_editor_delete_action");
+        let set_char_style = sym!(FnSetStr, "smqh_editor_set_char_style");
+        let get_char_style_ranges = sym!(FnGetPlain, "smqh_editor_get_char_style_ranges");
+        let get_char_style_at = sym!(FnGetAtStr, "smqh_editor_get_char_style_at");
         let copy = sym!(FnVoidOp, "smqh_editor_copy");
         let paste = sym!(FnVoidOp, "smqh_editor_paste");
         let select_all = sym!(FnVoidOp, "smqh_editor_select_all");
@@ -426,7 +433,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, delete_action, copy, paste, select_all,
+                undo, redo, cut, delete_action, set_char_style, get_char_style_ranges, get_char_style_at, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1011,6 +1018,47 @@ impl Editor {
     pub fn cut(&self)        { unsafe { (self.host.fns.cut)(self.raw); } }
     /// Deletes as the editing key does: 0 Delete, 1 Backspace, 2 Ctrl+Delete, 3 Ctrl+Backspace.
     pub fn delete_action(&self, action: i32) { unsafe { (self.host.fns.delete_action)(self.raw, action); } }
+
+    /// Puts a character (inline) style on the selection; `None` removes it.
+    /// With no selection, text typed next takes it.
+    pub fn set_char_style(&self, name: Option<&str>) {
+        let mut u: Vec<u16> = name.unwrap_or("").encode_utf16().collect();
+        u.push(0);
+        unsafe { (self.host.fns.set_char_style)(self.raw, u.as_ptr()); }
+    }
+
+    /// Every stretch of text in a character style: (start, end, name), in
+    /// UTF-16 positions.
+    pub fn char_style_ranges(&self) -> Vec<(i32, i32, String)> {
+        let f = self.host.fns.get_char_style_ranges;
+        let needed = unsafe { f(self.raw, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let start = parts.next()?.parse().ok()?;
+                let end = parts.next()?.parse().ok()?;
+                Some((start, end, parts.next()?.to_string()))
+            })
+            .collect()
+    }
+
+    /// The character style of the character at `position` (empty if none).
+    pub fn char_style_at(&self, position: i32) -> String {
+        let f = self.host.fns.get_char_style_at;
+        let needed = unsafe { f(self.raw, position, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return String::new();
+        }
+        let mut buf: Vec<u16> = vec![0; needed as usize + 1];
+        let written = unsafe { f(self.raw, position, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..written.min(buf.len())])
+    }
     pub fn copy(&self)       { unsafe { (self.host.fns.copy)(self.raw); } }
     pub fn paste(&self)      { unsafe { (self.host.fns.paste)(self.raw); } }
     pub fn select_all(&self) { unsafe { (self.host.fns.select_all)(self.raw); } }

@@ -323,9 +323,38 @@ pub fn join_wrapped_lines(blocks: &[Block]) -> Vec<Block> {
                 } else {
                     format!("{prev_trim} {trimmed}")
                 };
-                *prev = joined.clone();
+                *prev = joined;
+                // The runs are kept (a speaker's character style, say), with
+                // the line break made a space - or, for a hyphenated word,
+                // the hyphen taken out.
                 let last = out.last_mut().unwrap();
-                last.runs = vec![crate::Run { text: joined, ..Default::default() }];
+                while last.runs.last().is_some_and(|r| r.text.trim().is_empty()) {
+                    last.runs.pop();
+                }
+                if let Some(r) = last.runs.last_mut() {
+                    let t = r.text.trim_end().to_string();
+                    r.text = if hyphenated { t.trim_end_matches('-').to_string() } else { t };
+                }
+                if !hyphenated {
+                    // In the speaker's style when the line break falls inside
+                    // what one speaker says, so it stays one stretch.
+                    let before = last.runs.last().and_then(|r| r.char_style.clone());
+                    let after = b.runs.iter().find(|r| !r.text.trim().is_empty()).and_then(|r| r.char_style.clone());
+                    let char_style = if before == after { before } else { None };
+                    last.runs.push(crate::Run { text: " ".into(), char_style, ..Default::default() });
+                }
+                let mut first = true;
+                for r in &b.runs {
+                    let mut r = r.clone();
+                    if first {
+                        r.text = r.text.trim_start().to_string();
+                        if r.text.is_empty() {
+                            continue;
+                        }
+                        first = false;
+                    }
+                    last.runs.push(r);
+                }
                 continue;
             }
         }
@@ -405,6 +434,21 @@ pub fn plan_chapters_by_page_count(doc: &Document, pages_per_file: usize) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_lines_keep_character_styles() {
+        let run = |t: &str, cs: Option<&str>| crate::Run { text: t.into(), char_style: cs.map(str::to_string), ..Default::default() };
+        let para = |runs: Vec<crate::Run>| Block { block_kind: BlockType::Paragraph, style: "Normal".into(), runs, ..Default::default() };
+        let blocks = vec![
+            para(vec![run("The two friends met at the gate and ", None), run("\"Hello there,", Some("Speaker 1"))]),
+            para(vec![run("Bob,\" ", Some("Speaker 1")), run("said Alice.", None)]),
+        ];
+        let joined = join_wrapped_lines(&blocks);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(block_text(&joined[0]), "The two friends met at the gate and \"Hello there, Bob,\" said Alice.");
+        let speaker: String = joined[0].runs.iter().filter(|r| r.char_style.as_deref() == Some("Speaker 1")).map(|r| r.text.as_str()).collect();
+        assert_eq!(speaker, "\"Hello there, Bob,\" ");
+    }
 
     #[test]
     fn wrapped_lines_join_back_into_sentences() {

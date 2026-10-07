@@ -369,6 +369,35 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_paragraph_style_name(
     return SMQH_OK;
 }
 
+static int32_t copyOut(const QString& s, wchar_t* buffer, int32_t capacity)
+{
+    const int needed = s.size();
+    if (!buffer || capacity <= 0) return needed;
+    const int to_copy = (needed < capacity - 1) ? needed : capacity - 1;
+    memcpy(buffer, s.utf16(), size_t(to_copy) * sizeof(wchar_t));
+    buffer[to_copy] = L'\0';
+    return needed;
+}
+
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_char_style(smqh_editor_t* editor, const wchar_t* name_utf16_or_null)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->setCharStyle(name_utf16_or_null ? QString::fromWCharArray(name_utf16_or_null) : QString());
+    return SMQH_OK;
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_ranges(smqh_editor_t* editor, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->charStyleRanges(), buffer, capacity);
+}
+
+SMQH_API int32_t SMQH_CALL smqh_editor_get_char_style_at(smqh_editor_t* editor, int32_t position, wchar_t* buffer, int32_t capacity)
+{
+    if (!editor) return 0;
+    return copyOut(reinterpret_cast<SmqhEditor*>(editor)->charStyleAt(position), buffer, capacity);
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_delete_action(smqh_editor_t* editor, int32_t action)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;

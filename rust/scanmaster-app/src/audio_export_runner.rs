@@ -119,7 +119,7 @@ fn degree_for_priority(priority: AudioExportPriority) -> usize {
 /// (Speech Settings > Document Elements), looked up by `Block::style` -
 /// the same table `speech_manager::build_styled_blocks` uses for live
 /// reading.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct BlockStyle {
     voice_id: Option<String>,
     rate: Option<i32>,
@@ -193,14 +193,37 @@ impl RenderContext {
     }
 
     fn block_style(&self, block: &Block) -> BlockStyle {
-        let Some(elem) = self.styles.get(&block.style) else { return BlockStyle::default() };
-        BlockStyle {
+        self.style_named(&block.style).unwrap_or_default()
+    }
+
+    /// The settings of the style called `name` (paragraph or character),
+    /// if the profile has any for it.
+    fn style_named(&self, name: &str) -> Option<BlockStyle> {
+        let elem = self.styles.get(name)?;
+        Some(BlockStyle {
             voice_id: Some(elem.voice_id.clone()).filter(|v| self.engine_voices.contains(v)),
             rate: Some(elem.rate).filter(|&r| r != 0),
             volume: Some(elem.volume).filter(|&v| v > 0),
             pause_before_ms: elem.pause_before_ms.max(0),
             pause_after_ms: elem.pause_after_ms.max(0),
+        })
+    }
+
+    /// A block's text in stretches by character style (a speaker in a
+    /// dialogue): (text, style name when the profile has settings for it).
+    fn char_segments(&self, block: &Block) -> Vec<(String, Option<String>)> {
+        let mut out: Vec<(String, Option<String>)> = Vec::new();
+        if block.block_kind == scanmaster_core::BlockType::Image {
+            return vec![(block_text(block), None)];
         }
+        for run in block.runs.iter().filter(|r| r.note_ref.is_none()) {
+            let style = run.char_style.clone().filter(|n| self.styles.contains_key(n));
+            match out.last_mut() {
+                Some((text, last)) if *last == style => text.push_str(&run.text),
+                _ => out.push((run.text.clone(), style)),
+            }
+        }
+        out
     }
 
     /// The effects a block renders through: its style's own effects if it
@@ -290,39 +313,65 @@ impl RenderContext {
             if text.is_empty() { continue; }
 
             let style = self.block_style(block);
-            let volume = style.volume.unwrap_or(self.settings.volume);
             if style.pause_before_ms > 0 {
                 samples.extend(silence(sample_rate, style.pause_before_ms as f64 / 1000.0));
             }
-            let pieces = if self.pause_sentence_ms > 0 {
-                crate::speech_manager::sentences(text)
-            } else {
-                vec![text.to_string()]
-            };
+            // Each stretch in a character style (a speaker in a dialogue) in
+            // that style's voice, rate, volume, pauses and effects; the rest
+            // in the paragraph's.
             let mut pcm = Vec::new();
-            for (i, piece) in pieces.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("cancelled".to_string());
-                }
-                let tags_before = std::mem::take(&mut open_tags);
-                open_tags = scanmaster_core::sapi_xml::open_tags_after(piece, &tags_before);
-                if scanmaster_core::sapi_xml::strip_tags(piece).trim().is_empty() {
-                    // Only tags: just the silence they ask for, if any.
-                    let ms: u32 = scanmaster_core::sapi_xml::plain_parts(piece).iter().map(|(_, ms)| *ms).sum();
-                    pcm.extend(silence(sample_rate, ms as f64 / 1000.0));
+            for (segment, char_style) in self.char_segments(block) {
+                let seg_text = segment.trim();
+                if seg_text.is_empty() {
                     continue;
                 }
-                let (piece_pcm, sr) = self.render_text(piece, style.voice_id.as_deref(), style.rate, volume, &tags_before)?;
-                sample_rate = sr;
-                pcm.extend(piece_pcm);
-                if i + 1 < pieces.len() {
-                    pcm.extend(silence(sample_rate, self.pause_sentence_ms as f64 / 1000.0));
+                let inline = char_style.as_deref().and_then(|n| self.style_named(n));
+                let seg_style = inline.clone().unwrap_or_else(|| style.clone());
+                if let Some(i) = &inline {
+                    if i.pause_before_ms > 0 {
+                        pcm.extend(silence(sample_rate, i.pause_before_ms as f64 / 1000.0));
+                    }
                 }
-            }
-            let effects = self.effects_for_block(block);
-            if !effects.is_no_op() {
-                let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
-                scanmaster_core::audio_effects::apply_chain(&mut chain, &mut pcm, 1);
+                let volume = seg_style.volume.unwrap_or(self.settings.volume);
+                let pieces = if self.pause_sentence_ms > 0 {
+                    crate::speech_manager::sentences(seg_text)
+                } else {
+                    vec![seg_text.to_string()]
+                };
+                let mut seg_pcm = Vec::new();
+                for (i, piece) in pieces.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".to_string());
+                    }
+                    let tags_before = std::mem::take(&mut open_tags);
+                    open_tags = scanmaster_core::sapi_xml::open_tags_after(piece, &tags_before);
+                    if scanmaster_core::sapi_xml::strip_tags(piece).trim().is_empty() {
+                        // Only tags: just the silence they ask for, if any.
+                        let ms: u32 = scanmaster_core::sapi_xml::plain_parts(piece).iter().map(|(_, ms)| *ms).sum();
+                        seg_pcm.extend(silence(sample_rate, ms as f64 / 1000.0));
+                        continue;
+                    }
+                    let (piece_pcm, sr) = self.render_text(piece, seg_style.voice_id.as_deref(), seg_style.rate, volume, &tags_before)?;
+                    sample_rate = sr;
+                    seg_pcm.extend(piece_pcm);
+                    if i + 1 < pieces.len() {
+                        seg_pcm.extend(silence(sample_rate, self.pause_sentence_ms as f64 / 1000.0));
+                    }
+                }
+                let effects = match char_style.as_deref().and_then(|n| self.styles.get(n)) {
+                    Some(e) if !e.effects.is_no_op() => e.effects,
+                    _ => self.effects_for_block(block),
+                };
+                if !effects.is_no_op() {
+                    let mut chain = scanmaster_core::audio_effects::build_chain(sample_rate, 1, &effects);
+                    scanmaster_core::audio_effects::apply_chain(&mut chain, &mut seg_pcm, 1);
+                }
+                pcm.extend(seg_pcm);
+                if let Some(i) = &inline {
+                    if i.pause_after_ms > 0 {
+                        pcm.extend(silence(sample_rate, i.pause_after_ms as f64 / 1000.0));
+                    }
+                }
             }
             samples.extend_from_slice(&pcm);
             got_any = true;

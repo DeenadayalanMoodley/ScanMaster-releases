@@ -486,7 +486,7 @@ pub(crate) fn build_styled_blocks(
     // now"): a paragraph actually formatted as a custom style used to
     // always read back as "Normal" here, so per-element speech overrides
     // configured for that custom style could never actually apply to it.
-    let custom_styles = db.get_custom_styles().unwrap_or_default();
+    let custom_styles: Vec<_> = db.get_custom_styles().unwrap_or_default().into_iter().filter(|s| !crate::char_styles::is_character(s)).collect();
     for (r_start, r_end, style_name) in editor.paragraph_style_ranges_with_custom_styles(&custom_styles) {
         if r_end <= start_from {
             continue;
@@ -514,7 +514,66 @@ pub(crate) fn build_styled_blocks(
             effects: elem.effects,
         });
     }
-    blocks
+    // Character (inline) styles - each speaker in a dialogue - inside
+    // those paragraphs: they win over the paragraph's own style.
+    let mut inline = Vec::new();
+    for (r_start, r_end, style_name) in editor.char_style_ranges() {
+        let (rel_start, rel_end) = (r_start.max(start_from) - start_from, r_end - start_from);
+        if rel_end <= rel_start {
+            continue;
+        }
+        let Some(elem) = styles.get(&style_name) else { continue };
+        inline.push(StyledTextBlock {
+            rel_start,
+            rel_end,
+            voice_id: Some(elem.voice_id.clone()).filter(|v| !v.is_empty()),
+            rate: Some(elem.rate).filter(|&r| r != 0),
+            pause_before_ms: elem.pause_before_ms,
+            pause_after_ms: elem.pause_after_ms,
+            effects: elem.effects,
+        });
+    }
+    overlay_styled_blocks(blocks, inline)
+}
+
+/// `inline` styled stretches laid over `paragraphs` (both sorted, neither
+/// overlapping itself): a paragraph block is cut around each stretch in it,
+/// keeping its pause before on its first piece and its pause after on its
+/// last.
+pub(crate) fn overlay_styled_blocks(paragraphs: Vec<StyledTextBlock>, mut inline: Vec<StyledTextBlock>) -> Vec<StyledTextBlock> {
+    if inline.is_empty() {
+        return paragraphs;
+    }
+    inline.sort_by_key(|b| b.rel_start);
+    let mut out: Vec<StyledTextBlock> = Vec::new();
+    for p in paragraphs {
+        let mut pieces: Vec<(i32, i32)> = Vec::new();
+        let mut at = p.rel_start;
+        for i in inline.iter().filter(|i| i.rel_end > p.rel_start && i.rel_start < p.rel_end) {
+            if i.rel_start > at {
+                pieces.push((at, i.rel_start));
+            }
+            at = at.max(i.rel_end);
+        }
+        if at < p.rel_end {
+            pieces.push((at, p.rel_end));
+        }
+        let n = pieces.len();
+        for (k, (s, e)) in pieces.into_iter().enumerate() {
+            out.push(StyledTextBlock {
+                rel_start: s,
+                rel_end: e,
+                voice_id: p.voice_id.clone(),
+                rate: p.rate,
+                pause_before_ms: if k == 0 && s == p.rel_start { p.pause_before_ms } else { 0 },
+                pause_after_ms: if k + 1 == n && e == p.rel_end { p.pause_after_ms } else { 0 },
+                effects: p.effects,
+            });
+        }
+    }
+    out.extend(inline);
+    out.sort_by_key(|b| b.rel_start);
+    out
 }
 
 
@@ -2755,5 +2814,33 @@ mod plan_pieces_tests {
         let (plain, plain_styles, _) = plan_pieces(text, &[], "sentence", 0, 0);
         assert_eq!(plain.len(), 4);
         assert!(plain_styles.iter().all(Option::is_none));
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn block(s: i32, e: i32, voice: &str, before: i32, after: i32) -> StyledTextBlock {
+        StyledTextBlock { rel_start: s, rel_end: e, voice_id: Some(voice.into()), rate: None, pause_before_ms: before, pause_after_ms: after, effects: Default::default() }
+    }
+
+    /// Two speakers inside a narrated paragraph: the paragraph is cut around
+    /// them, its pauses kept at its own ends.
+    #[test]
+    fn inline_styles_cut_the_paragraph_around_them() {
+        let para = vec![block(0, 100, "narrator", 200, 500)];
+        let inline = vec![block(60, 80, "bob", 0, 0), block(10, 30, "alice", 0, 0)];
+        let out = overlay_styled_blocks(para, inline);
+        let got: Vec<(i32, i32, String, i32, i32)> = out.iter().map(|b| (b.rel_start, b.rel_end, b.voice_id.clone().unwrap(), b.pause_before_ms, b.pause_after_ms)).collect();
+        assert_eq!(got, vec![
+            (0, 10, "narrator".into(), 200, 0),
+            (10, 30, "alice".into(), 0, 0),
+            (30, 60, "narrator".into(), 0, 0),
+            (60, 80, "bob".into(), 0, 0),
+            (80, 100, "narrator".into(), 0, 500),
+        ]);
+        // Inline styles in an unstyled paragraph stand alone.
+        assert_eq!(overlay_styled_blocks(Vec::new(), vec![block(5, 9, "x", 0, 0)]).len(), 1);
     }
 }

@@ -115,6 +115,16 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ### Added
 
+- **Character (inline) styles, for speakers in a dialogue.** Format >
+  Character Style (also on the context menu) puts Speaker 1-4
+  (Ctrl+Alt+Shift+1-4) on the selected words, or your own character
+  styles made in the Styles dialog (new Type: Paragraph / Character, with
+  optional bold, italic, underline, colour and font); Remove Character
+  Style (Ctrl+Alt+Shift+0) takes it off. Speech Settings > Document
+  Elements lists them, so each speaker gets a voice, rate, pauses and
+  effects: reading aloud and Save as Audio switch voices inside the
+  paragraph. The screen reader is told the style's name when the cursor
+  moves into it. Kept in .smdx, Word and HTML files.
 - **Delete on the Edit and context menus.** Edit has Delete (the
   selection, or the character after the cursor), Delete Previous
   Character, Delete Word and Delete Previous Word, shown with their keys

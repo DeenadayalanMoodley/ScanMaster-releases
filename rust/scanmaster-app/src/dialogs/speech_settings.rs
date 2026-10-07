@@ -885,8 +885,16 @@ fn element_names_for_combo() -> Vec<String> {
     for style in &custom_styles {
         remaining.insert(style.name.clone());
     }
+    // Character styles (speakers in a dialogue...) come after the
+    // paragraph styles, always listed so a voice can be set up before use.
+    let char_names: Vec<String> = crate::char_styles::character_styles().into_iter().map(|s| s.name).collect();
+    for name in &char_names {
+        remaining.remove(name);
+    }
     if remaining.is_empty() {
-        return ELEMENT_NAMES.iter().map(|s| s.to_string()).collect();
+        let mut out: Vec<String> = ELEMENT_NAMES.iter().map(|s| s.to_string()).collect();
+        out.extend(char_names);
+        return out;
     }
     let mut ordered = Vec::new();
     for pref in ELEMENT_NAMES {
@@ -896,6 +904,7 @@ fn element_names_for_combo() -> Vec<String> {
         }
     }
     ordered.extend(remaining); // BTreeSet is already alphabetical
+    ordered.extend(char_names);
     ordered
 }
 

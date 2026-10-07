@@ -385,6 +385,45 @@ QStringList readStyleTable(const QString& html)
 // QTextFormat::UserProperty holds the named style.
 constexpr int kLanguageProperty = QTextFormat::UserProperty + 1;
 
+// Character property holding a character (inline) style's name - text
+// spoken by one speaker in a dialogue, for example ("Speaker 2").
+constexpr int kCharStyleProperty = QTextFormat::UserProperty + 2;
+
+// The host marks text in a character style as <a name="smqhcs:NAME">
+// (NAME percent-encoded): Qt's HTML reader keeps anchor names, unlike other
+// attributes. Turns them into the character-style property.
+void applyCharStyleAnchors(QTextDocument* doc)
+{
+    static const QString prefix = QStringLiteral("smqhcs:");
+    struct Span { int start; int end; QString name; };
+    QVector<Span> spans;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const QTextCharFormat cf = f.charFormat();
+            if (!cf.isAnchor()) continue;
+            for (const QString& n : cf.anchorNames()) {
+                if (n.startsWith(prefix)) {
+                    spans.push_back({ f.position(), f.position() + f.length(),
+                                      QUrl::fromPercentEncoding(n.mid(prefix.size()).toUtf8()) });
+                    break;
+                }
+            }
+        }
+    }
+    for (const Span& sp : spans) {
+        QTextCursor c(doc);
+        c.setPosition(sp.start);
+        c.setPosition(sp.end, QTextCursor::KeepAnchor);
+        QTextCharFormat f;
+        f.setProperty(kCharStyleProperty, sp.name);
+        f.setAnchor(false);
+        f.setAnchorNames(QStringList());
+        c.mergeCharFormat(f);
+    }
+}
+
 // Each table entry is "style" or "style<U+001F>language" (either part may be
 // empty); the host builds it in `build_html_chunks`.
 void applyStyleTable(QTextDocument* doc, const QStringList& names)
@@ -423,6 +462,7 @@ void SmqhEditor::loadHtmlDocument(const wchar_t* html, const smqh_image_t* image
         const QString source = QString::fromWCharArray(html ? html : L"");
         doc->setHtml(source);
         applyStyleTable(doc, readStyleTable(source));
+        applyCharStyleAnchors(doc);
     }
 
     if (images && image_count > 0) {
@@ -531,6 +571,7 @@ void SmqhEditor::loadWorker()
         if (i == 0) {
             doc->setHtml(m_loadChunks[i]);
             applyStyleTable(doc, styleNames);
+            applyCharStyleAnchors(doc);
         } else {
             QTextCursor cur(doc);
             cur.movePosition(QTextCursor::End);
@@ -549,6 +590,7 @@ void SmqhEditor::loadWorker()
             QTextDocument part;
             part.setHtml(c);
             applyStyleTable(&part, styleNames);
+            applyCharStyleAnchors(&part);
             cur.insertFragment(QTextDocumentFragment(&part));
             if (ePos >= 1 && doc->characterAt(ePos) == QLatin1Char('x')) {
                 QTextCursor d(doc);
@@ -782,6 +824,7 @@ void SmqhEditor::insertHtmlDocumentAtCaret(const wchar_t* html, const smqh_image
         startsWithTable = second.isValid() && QTextCursor(second).currentTable() != nullptr;
     }
     applyStyleTable(&part, readStyleTable(source));
+    applyCharStyleAnchors(&part);
     if (images && image_count > 0) {
         static int s_next_insert_id = 1;
         const QString marker(QChar(0xFFFC));
@@ -1522,6 +1565,94 @@ void SmqhEditor::deleteAction(int action)
     QKeyEvent release(QEvent::KeyRelease, keys[action].key, keys[action].mods);
     QCoreApplication::sendEvent(m_edit, &release);
 }
+
+// Character (inline) styles: a name on the selected text, kept as a
+// character property. No selection: text typed next takes it.
+void SmqhEditor::setCharStyle(const QString& name)
+{
+    if (!m_edit || m_edit->isReadOnly()) return;
+    QTextCursor c = m_edit->textCursor();
+    if (!c.hasSelection()) {
+        QTextCharFormat f = m_edit->currentCharFormat();
+        if (name.isEmpty()) f.clearProperty(kCharStyleProperty);
+        else f.setProperty(kCharStyleProperty, name);
+        m_edit->setCurrentCharFormat(f);
+        return;
+    }
+    QTextDocument* doc = m_edit->document();
+    const int s = c.selectionStart(), e = c.selectionEnd();
+    c.beginEditBlock();
+    if (!name.isEmpty()) {
+        QTextCharFormat f;
+        f.setProperty(kCharStyleProperty, name);
+        c.mergeCharFormat(f);
+    } else {
+        // A property can't be cleared by merging: rewrite each piece's format.
+        struct Piece { int start; int end; QTextCharFormat fmt; };
+        QVector<Piece> pieces;
+        for (QTextBlock b = doc->findBlock(s); b.isValid() && b.position() < e; b = b.next()) {
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextFragment f = it.fragment();
+                if (!f.isValid()) continue;
+                const int fs = qMax(f.position(), s), fe = qMin(f.position() + f.length(), e);
+                if (fe <= fs || !f.charFormat().hasProperty(kCharStyleProperty)) continue;
+                QTextCharFormat cf = f.charFormat();
+                cf.clearProperty(kCharStyleProperty);
+                pieces.push_back({ fs, fe, cf });
+            }
+        }
+        for (const Piece& p : pieces) {
+            QTextCursor pc(doc);
+            pc.joinPreviousEditBlock();
+            pc.setPosition(p.start);
+            pc.setPosition(p.end, QTextCursor::KeepAnchor);
+            pc.setCharFormat(p.fmt);
+            pc.endEditBlock();
+        }
+    }
+    c.endEditBlock();
+}
+
+// "start\tend\tname\n" for every stretch of text in a character style.
+QString SmqhEditor::charStyleRanges() const
+{
+    QString out;
+    if (!m_edit) return out;
+    int runStart = -1, runEnd = -1;
+    QString runName;
+    auto flush = [&]() {
+        if (!runName.isEmpty() && runEnd > runStart)
+            out += QStringLiteral("%1\t%2\t%3\n").arg(runStart).arg(runEnd).arg(runName);
+        runName.clear();
+    };
+    for (QTextBlock b = m_edit->document()->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            if (!f.isValid()) continue;
+            const QString name = f.charFormat().property(kCharStyleProperty).toString();
+            const int fs = f.position(), fe = f.position() + f.length();
+            if (!name.isEmpty() && name == runName && fs <= runEnd + 1) {
+                runEnd = fe;
+            } else {
+                flush();
+                if (!name.isEmpty()) { runName = name; runStart = fs; runEnd = fe; }
+            }
+        }
+    }
+    flush();
+    return out;
+}
+
+// The character style of the character at `position` (empty if none).
+QString SmqhEditor::charStyleAt(int position) const
+{
+    if (!m_edit) return QString();
+    QTextDocument* doc = m_edit->document();
+    if (position < 0 || position >= doc->characterCount() - 1) return QString();
+    QTextCursor c(doc);
+    c.setPosition(position + 1);
+    return c.charFormat().property(kCharStyleProperty).toString();
+}
 void SmqhEditor::copy()       { if (m_edit) m_edit->copy(); }
 void SmqhEditor::paste()      { if (m_edit) m_edit->paste(); }
 void SmqhEditor::selectAll()  { if (m_edit) m_edit->selectAll(); }
@@ -1634,11 +1765,18 @@ void appendInline(QString& out, const QTextBlock& block, bool inHeading = false)
             va == QTextCharFormat::AlignSubScript,
         };
         static const char* const tags[] = { "b", "i", "u", "s", "sup", "sub" };
+        const QString charStyle = cf.property(kCharStyleProperty).toString();
+        if (!charStyle.isEmpty()) {
+            out += QStringLiteral("<span data-char-style=\"");
+            appendEscaped(out, charStyle);
+            out += QStringLiteral("\">");
+        }
         for (int i = 0; i < 6; ++i)
             if (on[i]) out += QStringLiteral("<%1>").arg(QLatin1String(tags[i]));
         appendEscaped(out, text);
         for (int i = 5; i >= 0; --i)
             if (on[i]) out += QStringLiteral("</%1>").arg(QLatin1String(tags[i]));
+        if (!charStyle.isEmpty()) out += QStringLiteral("</span>");
     }
 }
 

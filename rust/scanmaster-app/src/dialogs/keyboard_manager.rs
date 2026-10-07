@@ -78,6 +78,12 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("edit.select_all", "Ctrl+A", "Select All", "Edit"),
     // Unbound by default: Del, Backspace, Ctrl+Del and Ctrl+Backspace are
     // the editor's own keys and always work; a shortcut set here is extra.
+    ("format.char_speaker1", "Ctrl+Alt+Shift+D1", "Character style Speaker 1", "Format"),
+    ("format.char_speaker2", "Ctrl+Alt+Shift+D2", "Character style Speaker 2", "Format"),
+    ("format.char_speaker3", "Ctrl+Alt+Shift+D3", "Character style Speaker 3", "Format"),
+    ("format.char_speaker4", "Ctrl+Alt+Shift+D4", "Character style Speaker 4", "Format"),
+    ("format.char_styles", "", "Other character styles", "Format"),
+    ("format.char_remove", "Ctrl+Alt+Shift+D0", "Remove character style", "Format"),
     ("edit.delete", "", "Delete (the selection or the next character)", "Edit"),
     ("edit.delete_prev_char", "", "Delete previous character", "Edit"),
     ("edit.delete_word", "", "Delete word", "Edit"),

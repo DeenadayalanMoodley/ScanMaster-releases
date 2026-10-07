@@ -30,6 +30,7 @@ mod dark_mode;
 mod ai_upload;
 mod ai_describe;
 mod ai_tasks;
+mod char_styles;
 mod image_processing;
 mod page_viewer;
 mod effect_presets;
@@ -310,6 +311,12 @@ const ID_FORMAT_STYLE_H4: usize = 1425;
 const ID_FORMAT_STYLE_H5: usize = 1426;
 const ID_FORMAT_STYLE_H6: usize = 1427;
 const ID_FORMAT_STYLES_DIALOG: usize = 1428;
+const ID_FORMAT_CHAR_SPEAKER1: usize = 1440;
+const ID_FORMAT_CHAR_SPEAKER2: usize = 1441;
+const ID_FORMAT_CHAR_SPEAKER3: usize = 1442;
+const ID_FORMAT_CHAR_SPEAKER4: usize = 1443;
+const ID_FORMAT_CHAR_STYLES: usize = 1444;
+const ID_FORMAT_CHAR_REMOVE: usize = 1445;
 
 // Tools menu. Word Count and Sort Lines are REAL, both composed from
 // existing text-op primitives (`get_text_range`/`replace_range`) with no
@@ -2225,6 +2232,7 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_sep(styles_menu);
         append_str(styles_menu, ID_FORMAT_STYLES_DIALOG, "&Styles…");
         append_popup(format_menu, styles_menu, "St&yles");
+        append_popup(format_menu, char_style_menu(), "Cha&racter Style");
 
         let tools_menu = CreatePopupMenu_checked();
         append_str(tools_menu, ID_TOOLS_SPELLING, "&Spelling…\tF7");
@@ -2442,6 +2450,9 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("edit.copy", ID_EDIT_COPY), ("edit.paste", ID_EDIT_PASTE),
     ("edit.paste_plain", ID_EDIT_PASTE_PLAIN), ("edit.paste_special", ID_EDIT_PASTE_SPECIAL),
     ("edit.select_all", ID_EDIT_SELECT_ALL),
+    ("format.char_speaker1", ID_FORMAT_CHAR_SPEAKER1), ("format.char_speaker2", ID_FORMAT_CHAR_SPEAKER2),
+    ("format.char_speaker3", ID_FORMAT_CHAR_SPEAKER3), ("format.char_speaker4", ID_FORMAT_CHAR_SPEAKER4),
+    ("format.char_styles", ID_FORMAT_CHAR_STYLES), ("format.char_remove", ID_FORMAT_CHAR_REMOVE),
     ("edit.delete", ID_EDIT_DELETE), ("edit.delete_prev_char", ID_EDIT_DELETE_PREV_CHAR),
     ("edit.delete_word", ID_EDIT_DELETE_WORD), ("edit.delete_prev_word", ID_EDIT_DELETE_PREV_WORD),
     ("edit.select_current_page", ID_EDIT_SELECT_CURRENT_PAGE),
@@ -2665,6 +2676,20 @@ fn label_menu_shortcuts(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
 /// Shift+F10): the Qt editor reports the request and where, and this shows
 /// ScanMaster's commands there - editing, describing images, dictionary and
 /// styles. The chosen command runs exactly as from the main menus.
+/// Format > Character Style (also on the editor's context menu): the
+/// speaker styles, the Styles dialog for the others, and Remove.
+unsafe fn char_style_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
+    let menu = CreatePopupMenu_checked();
+    append_str(menu, ID_FORMAT_CHAR_SPEAKER1, "Speaker &1");
+    append_str(menu, ID_FORMAT_CHAR_SPEAKER2, "Speaker &2");
+    append_str(menu, ID_FORMAT_CHAR_SPEAKER3, "Speaker &3");
+    append_str(menu, ID_FORMAT_CHAR_SPEAKER4, "Speaker &4");
+    append_sep(menu);
+    append_str(menu, ID_FORMAT_CHAR_STYLES, "&Other Character Styles…");
+    append_str(menu, ID_FORMAT_CHAR_REMOVE, "&Remove Character Style");
+    menu
+}
+
 fn show_editor_context_menu(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         DestroyMenu, EnableMenuItem, PostMessageW, TrackPopupMenu, MF_BYCOMMAND, MF_GRAYED, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND,
@@ -2707,6 +2732,7 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_str(styles, ID_FORMAT_STYLE_H5, "Heading &5");
         append_str(styles, ID_FORMAT_STYLE_H6, "Heading &6");
         append_popup(menu, styles, "St&yles");
+        append_popup(menu, char_style_menu(), "Cha&racter Style");
         if !has_image {
             let _ = EnableMenuItem(menu, ID_FORMAT_DESCRIBE_IMAGE as u32, MF_BYCOMMAND | MF_GRAYED);
         }
@@ -8163,6 +8189,18 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         ID_FORMAT_BORDERS_SHADING => dialogs::borders_shading::show_borders_shading_dialog(hwnd),
         ID_FORMAT_STYLES_APPLY => dialogs::styles::show_styles_dialog(hwnd),
         ID_FORMAT_STYLES_DIALOG => dialogs::styles::show_styles_dialog(hwnd),
+        ID_FORMAT_CHAR_SPEAKER1 | ID_FORMAT_CHAR_SPEAKER2 | ID_FORMAT_CHAR_SPEAKER3 | ID_FORMAT_CHAR_SPEAKER4 => {
+            let name = char_styles::SPEAKERS[id - ID_FORMAT_CHAR_SPEAKER1];
+            if let Some(style) = char_styles::find(name) {
+                with_active_editor(|editor| char_styles::apply(editor, &style));
+                announce_for_screen_reader(format!("{name} applied"));
+            }
+        }
+        ID_FORMAT_CHAR_STYLES => dialogs::styles::show_styles_dialog(hwnd),
+        ID_FORMAT_CHAR_REMOVE => {
+            with_active_editor(|editor| char_styles::remove(editor));
+            announce_for_screen_reader("Character style removed".to_string());
+        }
         ID_FORMAT_DESCRIBE_IMAGE => dialogs::describe_image::show_describe_image_dialog(hwnd),
         ID_FORMAT_DESCRIBE_ALL_IMAGES => dialogs::describe_all_images::show_describe_all_images_dialog(hwnd),
         ID_FORMAT_DETECT_LANGUAGES => dialogs::detect_language::show_detect_language_dialog(hwnd),
@@ -10278,6 +10316,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if kind == scanmaster_qt_host::EventKind::ContextMenu as usize {
                     show_editor_context_menu(hwnd);
                     return LRESULT(0);
+                }
+                // Moving into text in a character style (a speaker, say)
+                // says which - not while reading aloud moves the cursor.
+                if kind == scanmaster_qt_host::EventKind::SelectionChanged as usize && !SPEECH_READING.with(std::cell::Cell::get) {
+                    if let Some(name) = with_active_editor(|editor| char_styles::entered_style(editor)).flatten() {
+                        announce_for_screen_reader(name);
+                    }
                 }
                 // Text changes flip the dirty flag - mirror
                 // RichEditBridge's own EN_CHANGE bookkeeping.
