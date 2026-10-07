@@ -350,6 +350,11 @@ SMQH_API void SMQH_CALL smqh_editor_cut(smqh_editor_t* editor);
 SMQH_API void SMQH_CALL smqh_editor_copy(smqh_editor_t* editor);
 SMQH_API void SMQH_CALL smqh_editor_paste(smqh_editor_t* editor);
 SMQH_API void SMQH_CALL smqh_editor_select_all(smqh_editor_t* editor);
+// Deletes the way the editing key does (the selection, if any, otherwise):
+// 0 Delete - the character after the caret; 1 Backspace - the character
+// before it; 2 Ctrl+Delete - to the end of the word; 3 Ctrl+Backspace - to
+// the start of the word. Does nothing in a read-only editor.
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_delete_action(smqh_editor_t* editor, int32_t action);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_undo(smqh_editor_t* editor);
 SMQH_API int32_t SMQH_CALL smqh_editor_can_redo(smqh_editor_t* editor);
 

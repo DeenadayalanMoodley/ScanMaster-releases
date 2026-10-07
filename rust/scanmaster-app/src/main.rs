@@ -182,6 +182,20 @@ const ID_EDIT_FIND: usize = 1115;
 const ID_EDIT_REPLACE: usize = 1116;
 const ID_EDIT_GOTO_PAGE: usize = 1117;
 const ID_EDIT_GOTO_LINE: usize = 1118;
+const ID_EDIT_DELETE: usize = 1119;
+const ID_EDIT_DELETE_PREV_CHAR: usize = 1120;
+const ID_EDIT_DELETE_WORD: usize = 1121;
+const ID_EDIT_DELETE_PREV_WORD: usize = 1122;
+
+/// Commands whose usual key is the editor's own (not an accelerator, so it
+/// keeps working exactly as typed, and stays inert in browse mode): the
+/// menus show it when no other shortcut is set in the Keyboard Manager.
+const NATIVE_KEY_LABELS: &[(usize, &str)] = &[
+    (ID_EDIT_DELETE, "Del"),
+    (ID_EDIT_DELETE_PREV_CHAR, "Backspace"),
+    (ID_EDIT_DELETE_WORD, "Ctrl+Del"),
+    (ID_EDIT_DELETE_PREV_WORD, "Ctrl+Backspace"),
+];
 
 // Find & Replace dialog's own child-control IDs (`FR_ID_*`) have moved
 // to `dialogs::find_replace` (Tier 1 item 1 of
@@ -2060,6 +2074,11 @@ fn build_menu() -> windows::Win32::UI::WindowsAndMessaging::HMENU {
         append_str(edit_menu, ID_EDIT_PASTE_PLAIN, "Paste Pl&ain Text\tCtrl+Shift+V");
         append_str(edit_menu, ID_EDIT_PASTE_SPECIAL, "Past&e Special");
         append_sep(edit_menu);
+        append_str(edit_menu, ID_EDIT_DELETE, "Delete\tDel");
+        append_str(edit_menu, ID_EDIT_DELETE_PREV_CHAR, "Delete Previous C&haracter\tBackspace");
+        append_str(edit_menu, ID_EDIT_DELETE_WORD, "Delete &Word\tCtrl+Del");
+        append_str(edit_menu, ID_EDIT_DELETE_PREV_WORD, "Delete Pre&vious Word\tCtrl+Backspace");
+        append_sep(edit_menu);
 
         let selection_menu = CreatePopupMenu_checked();
         append_str(selection_menu, ID_EDIT_SELECT_ALL, "Select &All\tCtrl+A");
@@ -2423,6 +2442,8 @@ const FEATURE_COMMAND_MAP: &[(&str, usize)] = &[
     ("edit.copy", ID_EDIT_COPY), ("edit.paste", ID_EDIT_PASTE),
     ("edit.paste_plain", ID_EDIT_PASTE_PLAIN), ("edit.paste_special", ID_EDIT_PASTE_SPECIAL),
     ("edit.select_all", ID_EDIT_SELECT_ALL),
+    ("edit.delete", ID_EDIT_DELETE), ("edit.delete_prev_char", ID_EDIT_DELETE_PREV_CHAR),
+    ("edit.delete_word", ID_EDIT_DELETE_WORD), ("edit.delete_prev_word", ID_EDIT_DELETE_PREV_WORD),
     ("edit.select_current_page", ID_EDIT_SELECT_CURRENT_PAGE),
     ("edit.select_prev_page", ID_EDIT_SELECT_PREV_PAGE),
     ("edit.select_next_page", ID_EDIT_SELECT_NEXT_PAGE),
@@ -2618,7 +2639,12 @@ fn label_menu_shortcuts(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
                 let Some(chord) = chord_for(info.wID as usize) else { continue };
                 let text = String::from_utf16_lossy(&buf[..info.cch as usize]);
                 let label = text.split('\t').next().unwrap_or("");
-                let new_text = if chord.is_empty() { label.to_string() } else { format!("{label}\t{}", keybindings::display_chord(&chord)) };
+                let native = NATIVE_KEY_LABELS.iter().find(|(c, _)| *c == info.wID as usize).map(|(_, k)| *k);
+                let new_text = match (chord.is_empty(), native) {
+                    (false, _) => format!("{label}\t{}", keybindings::display_chord(&chord)),
+                    (true, Some(key)) => format!("{label}\t{key}"),
+                    (true, None) => label.to_string(),
+                };
                 if new_text != text {
                     let mut wide = to_wide(&new_text);
                     let set = MENUITEMINFOW {
@@ -2658,6 +2684,7 @@ fn show_editor_context_menu(hwnd: HWND) {
         append_str(menu, ID_EDIT_COPY, "&Copy");
         append_str(menu, ID_EDIT_PASTE, "&Paste");
         append_str(menu, ID_EDIT_PASTE_PLAIN, "Paste Pl&ain Text");
+        append_str(menu, ID_EDIT_DELETE, "Delete");
         append_sep(menu);
         append_str(menu, ID_EDIT_SELECT_ALL, "Select A&ll");
         append_sep(menu);
@@ -8022,6 +8049,18 @@ pub(crate) fn handle_command(id: usize, hwnd: HWND) {
         // RichEdit's implementation does the same via WM_CUT/COPY/PASTE),
         // so no manual GetClipboardData plumbing is needed here.
         ID_EDIT_CUT => { with_active_editor(|editor| editor.cut()); }
+        // Delete and its relatives: the selection, or the character / word
+        // after or before the caret - exactly what the editing key does.
+        ID_EDIT_DELETE | ID_EDIT_DELETE_PREV_CHAR | ID_EDIT_DELETE_WORD | ID_EDIT_DELETE_PREV_WORD => {
+            use crate::editor_backend::DeleteAction;
+            let action = match id {
+                ID_EDIT_DELETE => DeleteAction::Delete,
+                ID_EDIT_DELETE_PREV_CHAR => DeleteAction::Backspace,
+                ID_EDIT_DELETE_WORD => DeleteAction::WordRight,
+                _ => DeleteAction::WordLeft,
+            };
+            with_active_editor(|editor| editor.delete_action(action));
+        }
         ID_EDIT_COPY => { with_active_editor(|editor| editor.copy()); }
         // Paste Plain routes to the SAME real paste as Paste - this editor
         // has no rich-clipboard-format distinction to strip in the first

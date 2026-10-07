@@ -222,6 +222,7 @@ struct RawFns {
     undo: FnVoidOp,
     redo: FnVoidOp,
     cut: FnVoidOp,
+    delete_action: FnHeadingLevel,
     copy: FnVoidOp,
     paste: FnVoidOp,
     select_all: FnVoidOp,
@@ -363,6 +364,7 @@ impl QtHost {
         let undo = sym!(FnVoidOp, "smqh_editor_undo");
         let redo = sym!(FnVoidOp, "smqh_editor_redo");
         let cut = sym!(FnVoidOp, "smqh_editor_cut");
+        let delete_action = sym!(FnHeadingLevel, "smqh_editor_delete_action");
         let copy = sym!(FnVoidOp, "smqh_editor_copy");
         let paste = sym!(FnVoidOp, "smqh_editor_paste");
         let select_all = sym!(FnVoidOp, "smqh_editor_select_all");
@@ -424,7 +426,7 @@ impl QtHost {
                 set_list_type,
                 set_left_indent, set_space_before, set_space_after,
                 set_read_only, is_read_only, get_selected_text,
-                undo, redo, cut, copy, paste, select_all,
+                undo, redo, cut, delete_action, copy, paste, select_all,
                 can_undo, can_redo,
                 destroy,
             }),
@@ -1007,6 +1009,8 @@ impl Editor {
     pub fn undo(&self)       { unsafe { (self.host.fns.undo)(self.raw); } }
     pub fn redo(&self)       { unsafe { (self.host.fns.redo)(self.raw); } }
     pub fn cut(&self)        { unsafe { (self.host.fns.cut)(self.raw); } }
+    /// Deletes as the editing key does: 0 Delete, 1 Backspace, 2 Ctrl+Delete, 3 Ctrl+Backspace.
+    pub fn delete_action(&self, action: i32) { unsafe { (self.host.fns.delete_action)(self.raw, action); } }
     pub fn copy(&self)       { unsafe { (self.host.fns.copy)(self.raw); } }
     pub fn paste(&self)      { unsafe { (self.host.fns.paste)(self.raw); } }
     pub fn select_all(&self) { unsafe { (self.host.fns.select_all)(self.raw); } }

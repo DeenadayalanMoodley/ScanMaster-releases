@@ -191,6 +191,7 @@ impl EditorBackend for QtEditorRef {
     fn undo(&self) { self.0.undo() }
     fn redo(&self) { self.0.redo() }
     fn cut(&self) { self.0.cut() }
+    fn delete_action(&self, action: DeleteAction) { self.0.delete_action(action) }
     fn copy(&self) { self.0.copy() }
     fn paste(&self) { self.0.paste() }
     fn select_all(&self) { self.0.select_all() }
@@ -238,6 +239,20 @@ pub struct LoadImage<'a> {
     pub alt: Option<&'a str>,
     pub width: i32,
     pub height: i32,
+}
+
+/// What Edit > Delete and its relatives remove (the selection, if there is
+/// one, for all of them), as the editing keys do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteAction {
+    /// Delete: the character after the caret.
+    Delete = 0,
+    /// Backspace: the character before the caret.
+    Backspace = 1,
+    /// Ctrl+Delete: to the start of the next word.
+    WordRight = 2,
+    /// Ctrl+Backspace: to the start of the word.
+    WordLeft = 3,
 }
 
 /// A minimal cross-backend selection state.
@@ -1227,6 +1242,35 @@ pub trait EditorBackend {
     fn undo(&self);
     fn redo(&self);
     fn cut(&self);
+    /// Deletes as the editing key does. This default works from the
+    /// selection and the text around the caret; the Qt editor is handed the
+    /// key itself.
+    fn delete_action(&self, action: DeleteAction) {
+        let sel = self.selection();
+        let (start, end) = (sel.start.min(sel.end), sel.start.max(sel.end));
+        if end > start {
+            self.replace_range(SelectionRange { start, end }, "");
+            return;
+        }
+        let len = self.document_length();
+        let pos = start.clamp(0, len);
+        let range = match action {
+            DeleteAction::Delete | DeleteAction::WordRight => {
+                let ahead: Vec<u16> = self.text_range(SelectionRange { start: pos, end: (pos + 400).min(len) }).encode_utf16().collect();
+                let n = if action == DeleteAction::Delete { char_len_forward(&ahead) } else { word_len_forward(&ahead) };
+                SelectionRange { start: pos, end: pos + n as i32 }
+            }
+            DeleteAction::Backspace | DeleteAction::WordLeft => {
+                let from = (pos - 400).max(0);
+                let behind: Vec<u16> = self.text_range(SelectionRange { start: from, end: pos }).encode_utf16().collect();
+                let n = if action == DeleteAction::Backspace { char_len_backward(&behind) } else { word_len_backward(&behind) };
+                SelectionRange { start: pos - n as i32, end: pos }
+            }
+        };
+        if range.end > range.start {
+            self.replace_range(range, "");
+        }
+    }
     fn copy(&self);
     fn paste(&self);
     fn select_all(&self);
@@ -1469,6 +1513,7 @@ impl EditorBackend for QtEditor {
     fn undo(&self) { self.inner.undo(); }
     fn redo(&self) { self.inner.redo(); }
     fn cut(&self) { self.inner.cut(); }
+    fn delete_action(&self, action: DeleteAction) { self.inner.delete_action(action as i32); }
     fn copy(&self) { self.inner.copy(); }
     fn paste(&self) { self.inner.paste(); }
     fn select_all(&self) { self.inner.select_all(); }
@@ -1813,5 +1858,89 @@ mod html_chunk_tests {
         assert!(html.contains("<tr><td><b>vi</b></td><td><b>Emacs</b></td></tr>"), "{html}");
         assert!(html.contains("<td>CTRL-p<br>&lt;prev&gt;</td>"), "{html}");
         assert!(html.contains("</table><p>After</p>"), "{html}");
+    }
+}
+
+fn is_word_unit(u: u16) -> bool {
+    char::from_u32(u as u32).is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'') || (0xD800..=0xDFFF).contains(&u)
+}
+
+fn is_space_unit(u: u16) -> bool {
+    matches!(u, 0x20 | 0x09 | 0xA0)
+}
+
+/// UTF-16 units of the character at the start of `ahead` (a surrogate pair,
+/// or CR LF, counts as one).
+fn char_len_forward(ahead: &[u16]) -> usize {
+    match ahead {
+        [] => 0,
+        [0x0D, 0x0A, ..] => 2,
+        [h, l, ..] if (0xD800..0xDC00).contains(h) && (0xDC00..0xE000).contains(l) => 2,
+        _ => 1,
+    }
+}
+
+fn char_len_backward(behind: &[u16]) -> usize {
+    match behind {
+        [] => 0,
+        [.., 0x0D, 0x0A] => 2,
+        [.., h, l] if (0xD800..0xDC00).contains(h) && (0xDC00..0xE000).contains(l) => 2,
+        _ => 1,
+    }
+}
+
+/// Units from the caret to the start of the next word (Ctrl+Delete): the
+/// rest of the word and the spaces after it, or one other character.
+fn word_len_forward(ahead: &[u16]) -> usize {
+    let mut i = 0;
+    if ahead.first().is_some_and(|&u| is_word_unit(u)) {
+        while i < ahead.len() && is_word_unit(ahead[i]) {
+            i += 1;
+        }
+    } else if ahead.first().is_some_and(|&u| !is_space_unit(u)) {
+        i = char_len_forward(ahead);
+    }
+    while i < ahead.len() && is_space_unit(ahead[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// Units from the start of the word to the caret (Ctrl+Backspace): the
+/// spaces before the caret and the word before them, or one other character.
+fn word_len_backward(behind: &[u16]) -> usize {
+    let mut i = behind.len();
+    while i > 0 && is_space_unit(behind[i - 1]) {
+        i -= 1;
+    }
+    if i > 0 && is_word_unit(behind[i - 1]) {
+        while i > 0 && is_word_unit(behind[i - 1]) {
+            i -= 1;
+        }
+    } else if i > 0 {
+        i -= char_len_backward(&behind[..i]);
+    }
+    behind.len() - i
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    fn u(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn word_and_character_spans() {
+        assert_eq!(word_len_forward(&u("hello world")), 6);
+        assert_eq!(word_len_forward(&u("   world")), 3);
+        assert_eq!(word_len_forward(&u(", next")), 2);
+        assert_eq!(word_len_backward(&u("say hello")), 5);
+        assert_eq!(word_len_backward(&u("say hello   ")), 8);
+        assert_eq!(word_len_backward(&u("end.")), 1);
+        assert_eq!(char_len_forward(&u("\r\nx")), 2);
+        assert_eq!(char_len_backward(&u("a😀")), 2);
+        assert_eq!(word_len_backward(&u("don't")), 5);
     }
 }

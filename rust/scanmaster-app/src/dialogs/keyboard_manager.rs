@@ -76,6 +76,12 @@ pub(crate) const FEATURE_REGISTRY: &[(&str, &str, &str, &str)] = &[
     ("edit.paste", "Ctrl+V", "Paste", "Edit"),
     ("edit.paste_plain", "Ctrl+Shift+V", "Paste plain text", "Edit"),
     ("edit.select_all", "Ctrl+A", "Select All", "Edit"),
+    // Unbound by default: Del, Backspace, Ctrl+Del and Ctrl+Backspace are
+    // the editor's own keys and always work; a shortcut set here is extra.
+    ("edit.delete", "", "Delete (the selection or the next character)", "Edit"),
+    ("edit.delete_prev_char", "", "Delete previous character", "Edit"),
+    ("edit.delete_word", "", "Delete word", "Edit"),
+    ("edit.delete_prev_word", "", "Delete previous word", "Edit"),
     ("edit.find", "Ctrl+F", "Find", "Edit"),
     ("edit.replace", "Ctrl+H", "Replace", "Edit"),
     ("edit.goto_page", "Ctrl+G", "Go to page", "Edit"),

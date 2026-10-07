@@ -100,6 +100,21 @@ Dates use ISO 8601 (YYYY-MM-DD).
 
 ---
 
+## [2.22.0-beta.26] - 2026-10-07
+
+### Added
+
+- **Delete on the Edit and context menus.** Edit has Delete (the
+  selection, or the character after the cursor), Delete Previous
+  Character, Delete Word and Delete Previous Word, shown with their keys
+  (Del, Backspace, Ctrl+Del, Ctrl+Backspace); the editor's context menu
+  has Delete. They do exactly what the keys do (the editor is handed the
+  same key press, so undo and screen-reader output match), and each can
+  have an extra shortcut in the Keyboard Manager while the keys
+  themselves keep working as before.
+
+---
+
 ## [2.22.0-beta.25] - 2026-10-06
 
 ### Fixed

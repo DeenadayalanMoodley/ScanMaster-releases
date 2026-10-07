@@ -1502,6 +1502,26 @@ void SmqhEditor::markClean()
 void SmqhEditor::undo()       { if (m_edit) m_edit->undo(); }
 void SmqhEditor::redo()       { if (m_edit) m_edit->redo(); }
 void SmqhEditor::cut()        { if (m_edit) m_edit->cut(); }
+
+// Edit > Delete and its relatives (menus, context menu, Keyboard Manager):
+// the editor is handed the very key press the keyboard would give it, so
+// the edit, its undo step and what a screen reader hears are exactly the
+// key's own.
+void SmqhEditor::deleteAction(int action)
+{
+    if (!m_edit || m_edit->isReadOnly()) return;
+    static const struct { int key; Qt::KeyboardModifiers mods; } keys[] = {
+        { Qt::Key_Delete, Qt::NoModifier },
+        { Qt::Key_Backspace, Qt::NoModifier },
+        { Qt::Key_Delete, Qt::ControlModifier },
+        { Qt::Key_Backspace, Qt::ControlModifier },
+    };
+    if (action < 0 || action > 3) return;
+    QKeyEvent press(QEvent::KeyPress, keys[action].key, keys[action].mods);
+    QCoreApplication::sendEvent(m_edit, &press);
+    QKeyEvent release(QEvent::KeyRelease, keys[action].key, keys[action].mods);
+    QCoreApplication::sendEvent(m_edit, &release);
+}
 void SmqhEditor::copy()       { if (m_edit) m_edit->copy(); }
 void SmqhEditor::paste()      { if (m_edit) m_edit->paste(); }
 void SmqhEditor::selectAll()  { if (m_edit) m_edit->selectAll(); }

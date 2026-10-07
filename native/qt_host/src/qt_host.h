@@ -126,6 +126,7 @@ public:
     void copy();
     void paste();
     void selectAll();
+    void deleteAction(int action);
     bool canUndo() const;
     bool canRedo() const;
     // Fills each out-param with 1 (on), 0 (off), or -1 (mixed).

@@ -369,6 +369,13 @@ SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_paragraph_style_name(
     return SMQH_OK;
 }
 
+SMQH_API smqh_status_t SMQH_CALL smqh_editor_delete_action(smqh_editor_t* editor, int32_t action)
+{
+    if (!editor) return SMQH_ERR_INVALID_ARG;
+    reinterpret_cast<SmqhEditor*>(editor)->deleteAction(action);
+    return SMQH_OK;
+}
+
 SMQH_API smqh_status_t SMQH_CALL smqh_editor_set_list_type(smqh_editor_t* editor, int32_t list_type)
 {
     if (!editor) return SMQH_ERR_INVALID_ARG;
